@@ -1,0 +1,110 @@
+"""Auto-registered FastAPI router for in-memory GitHub auth, ticket drafting & mirror sync."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from codaf.db.repos import FactoryRepo
+from codaf.github.client import GitHubClient
+from codaf.github.service import TicketService
+from codaf.github.vault import GitHubAuthError, GitHubTokenVault
+from codaf.llm.client import MockLLMClient
+from codaf.memory.preferences import PreferenceStore
+
+router = APIRouter(tags=["github"])
+
+
+class DevicePollRequest(BaseModel):
+    device_code: str = Field(min_length=1, max_length=256)
+
+
+class DraftTicketsRequest(BaseModel):
+    factory_id: str = Field(min_length=1, max_length=128)
+    factory_intent: str = Field(default="", max_length=4000)
+    request: str = Field(min_length=1, max_length=8000)
+
+
+def _get_vault(request: Request) -> GitHubTokenVault:
+    vault = getattr(request.app.state, "github_vault", None)
+    if vault is None:
+        vault = GitHubTokenVault(client_id="codaf-unconfigured")
+        request.app.state.github_vault = vault
+    return vault
+
+
+@router.get("/api/github/auth/status")
+async def github_auth_status(request: Request) -> dict[str, Any]:
+    return _get_vault(request).status()
+
+
+@router.post("/api/github/auth/start")
+async def github_auth_start(request: Request) -> dict[str, Any]:
+    """WebAuthn-guarded (default-deny) initiation of in-memory GitHub device flow."""
+    try:
+        return await _get_vault(request).start_device_flow()
+    except GitHubAuthError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/api/github/auth/poll")
+async def github_auth_poll(payload: DevicePollRequest, request: Request) -> dict[str, Any]:
+    """Exempt non-privileged poll of an already-initiated device flow."""
+    try:
+        return await _get_vault(request).poll_device_flow(payload.device_code)
+    except GitHubAuthError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/api/github/auth/logout")
+async def github_auth_logout(request: Request) -> dict[str, Any]:
+    """WebAuthn-guarded clear of the in-memory GitHub token."""
+    _get_vault(request).clear()
+    return {"authenticated": False}
+
+
+@router.post("/api/tickets/draft")
+async def draft_tickets_preview(payload: DraftTicketsRequest, request: Request) -> dict[str, Any]:
+    """Exempt preview-only drafting: NEVER writes to GitHub."""
+    conn = getattr(request.app.state, "db_conn", None)
+    if conn is None:
+        raise HTTPException(status_code=503, detail="Database connection not configured")
+    owner = str(request.scope["state"]["owner_user"])
+    llm = getattr(request.app.state, "llm_client", None) or MockLLMClient(responses=["[]"])
+    svc = TicketService(conn=conn, gh=None, llm=llm, prefs=PreferenceStore(conn))
+    drafts = await svc.draft_tickets(
+        owner=owner,
+        factory_id=payload.factory_id,
+        factory_intent=payload.factory_intent,
+        user_request=payload.request,
+    )
+    return {"factory_id": payload.factory_id, "drafts": drafts}
+
+
+@router.post("/api/github/factories/{factory_id}/sync")
+async def sync_factory_tickets(factory_id: str, request: Request) -> dict[str, Any]:
+    """WebAuthn-guarded GitHub issue mirror sync into codaf.tickets."""
+    conn = getattr(request.app.state, "db_conn", None)
+    if conn is None:
+        raise HTTPException(status_code=503, detail="Database connection not configured")
+    factory = await FactoryRepo(conn).get_factory(factory_id)
+    if factory is None:
+        raise HTTPException(status_code=404, detail="Factory not found")
+    vault = _get_vault(request)
+    owner = str(request.scope["state"]["owner_user"])
+    llm = getattr(request.app.state, "llm_client", None) or MockLLMClient(responses=["[]"])
+    svc = TicketService(
+        conn=conn,
+        gh=GitHubClient(vault),
+        llm=llm,
+        prefs=PreferenceStore(conn),
+    )
+    items = await svc.sync_factory_tickets(
+        factory_id=factory_id,
+        repo=str(factory["config"]["repo"]),
+        team_id=str(factory["team_id"]),
+        launched_by=owner,
+    )
+    return {"factory_id": factory_id, "synced": len(items), "tickets": items}
