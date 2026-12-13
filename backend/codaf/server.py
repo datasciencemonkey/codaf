@@ -164,12 +164,39 @@ class DualListenerServer:
 
 
 def main() -> None:
-    """Entrypoint for `python -m codaf.server`."""
+    """Entrypoint for `python -m codaf.server` with automatic Postgres runtime bootstrap."""
+    from codaf.runtime import bootstrap_runtime, resolve_pg_dsn
+
     settings = load_settings()
-    server = DualListenerServer(settings=settings)
+    dsn = resolve_pg_dsn()
 
     async def _run() -> None:
         loop = asyncio.get_running_loop()
+        if dsn:
+            enable_omni = os.environ.get("CODAF_ENABLE_OMNIGENT_HOST", "").lower() in {
+                "1",
+                "true",
+                "yes",
+            }
+            async with bootstrap_runtime(
+                settings,
+                dsn=dsn,
+                enable_omnigent_host=enable_omni,
+            ) as rt:
+                server = DualListenerServer(
+                    settings=settings,
+                    webauthn_store=rt.webauthn_store,
+                    broker=rt.broker,
+                    worker_coro=rt.run_worker_loop,
+                )
+                rt.attach_to(server.main_app, server.path_a_app)
+                for sig in (signal.SIGINT, signal.SIGTERM):
+                    with contextlib.suppress(NotImplementedError):
+                        loop.add_signal_handler(sig, server.request_shutdown)
+                await server.serve()
+            return
+
+        server = DualListenerServer(settings=settings)
         for sig in (signal.SIGINT, signal.SIGTERM):
             with contextlib.suppress(NotImplementedError):
                 loop.add_signal_handler(sig, server.request_shutdown)

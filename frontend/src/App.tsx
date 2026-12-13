@@ -1,10 +1,16 @@
 import { useEffect, useState } from "react";
 import { A2UISurface, type A2UIEnvelope } from "./a2ui/A2UISurface";
+import { buildWebAuthnHeader } from "./auth/webauthn";
 import { AttentionQueue, type AttentionItem } from "./components/AttentionQueue";
 import { PreferencesPanel, type PreferenceItem } from "./components/PreferencesPanel";
+import {
+  SetupPanel,
+  type OmnigentStatusData,
+  type SetupStatusData,
+} from "./components/SetupPanel";
 import { TerminalView, type TerminalTab } from "./terminal/TerminalView";
 
-type TabId = "attention" | "workspace" | "factories" | "terminal" | "preferences";
+type TabId = "attention" | "workspace" | "factories" | "terminal" | "preferences" | "setup";
 type PromptMode = "ask_genie" | "plan_coding";
 
 interface FactorySummary {
@@ -49,6 +55,7 @@ export function App({
   const [mode, setMode] = useState<PromptMode>("ask_genie");
   const [prompt, setPrompt] = useState("");
   const [paused, setPaused] = useState(false);
+  const [devMode, setDevMode] = useState(true);
   const [csrfToken, setCsrfToken] = useState<string>("");
   const [authState, setAuthState] = useState<string>(initialAuthState);
   const [githubLogin, setGithubLogin] = useState<string | null>(initialGithubLogin);
@@ -59,6 +66,8 @@ export function App({
   const [runs, setRuns] = useState<RunSummary[]>([]);
   const [runTranscript, setRunTranscript] = useState<{ runId: string; text: string } | null>(null);
   const [terminalTabs, setTerminalTabs] = useState<TerminalTab[]>([]);
+  const [setupStatus, setSetupStatus] = useState<SetupStatusData | null>(null);
+  const [omnigentStatus, setOmnigentStatus] = useState<OmnigentStatusData | null>(null);
   const [surface, setSurface] = useState<A2UIEnvelope | null>(null);
   const [actionBanner, setActionBanner] = useState<string | null>(null);
 
@@ -67,14 +76,29 @@ export function App({
   const [newFacRepo, setNewFacRepo] = useState("");
   const [newFacIntent, setNewFacIntent] = useState("");
 
-  const mutatingHeaders = (): Record<string, string> => ({
-    "Content-Type": "application/json",
-    ...(csrfToken ? { "X-CoDAF-CSRF": csrfToken } : {}),
-  });
+  const mutatingHeaders = async (
+    method = "POST",
+    pathWithQuery = "",
+    rawBody = ""
+  ): Promise<Record<string, string>> => {
+    const base: Record<string, string> = {
+      "Content-Type": "application/json",
+      ...(csrfToken ? { "X-CoDAF-CSRF": csrfToken } : {}),
+    };
+    if (!devMode && pathWithQuery && csrfToken) {
+      base["X-CoDAF-WebAuthn"] = await buildWebAuthnHeader({
+        method,
+        pathWithQuery,
+        rawBody,
+        csrfToken,
+      });
+    }
+    return base;
+  };
 
   const refreshLiveState = async () => {
     try {
-      const [meR, authR, ghR, attR, facR, runR, prefR, termR] = await Promise.all([
+      const [meR, authR, ghR, attR, facR, runR, prefR, termR, setupR, omniR] = await Promise.all([
         fetch("/api/me"),
         fetch("/api/auth/status"),
         fetch("/api/github/auth/status"),
@@ -83,10 +107,13 @@ export function App({
         fetch("/api/runs"),
         fetch("/api/preferences"),
         fetch("/api/terminal/sessions"),
+        fetch("/api/setup/status"),
+        fetch("/api/omnigent/status"),
       ]);
       if (meR.ok) {
         const me = await meR.json();
         setCsrfToken(String(me.csrf_token ?? ""));
+        setDevMode(Boolean(me.dev_mode));
         if (me.app_host) setWorkspaceHost(String(me.app_host));
       }
       if (authR.ok) {
@@ -117,6 +144,12 @@ export function App({
         const t = await termR.json();
         setTerminalTabs(Array.isArray(t.sessions) ? t.sessions : []);
       }
+      if (setupR.ok) {
+        setSetupStatus((await setupR.json()) as SetupStatusData);
+      }
+      if (omniR.ok) {
+        setOmnigentStatus((await omniR.json()) as OmnigentStatusData);
+      }
     } catch {
       // Standalone unit-test mode without HTTP server
     }
@@ -132,7 +165,10 @@ export function App({
     const nextPaused = !paused;
     if (isLiveMode && csrfToken) {
       const endpoint = nextPaused ? "/api/worker/pause" : "/api/worker/resume";
-      const resp = await fetch(endpoint, { method: "POST", headers: mutatingHeaders() });
+      const resp = await fetch(endpoint, {
+        method: "POST",
+        headers: await mutatingHeaders("POST", endpoint, ""),
+      });
       if (resp.ok) {
         const data = await resp.json();
         setPaused(Boolean(data.paused));
@@ -147,21 +183,22 @@ export function App({
       return;
     }
     if (isLiveMode && csrfToken) {
+      const rawBody = JSON.stringify({
+        factory_id: newFacId.trim(),
+        team_id: "default",
+        name: newFacName.trim(),
+        config: {
+          intent: newFacIntent.trim(),
+          repo: newFacRepo.trim(),
+          default_branch: "main",
+          skills: ["superpowers"],
+          execution_target: "sandbox",
+        },
+      });
       const resp = await fetch("/api/factories", {
         method: "POST",
-        headers: mutatingHeaders(),
-        body: JSON.stringify({
-          factory_id: newFacId.trim(),
-          team_id: "default",
-          name: newFacName.trim(),
-          config: {
-            intent: newFacIntent.trim(),
-            repo: newFacRepo.trim(),
-            default_branch: "main",
-            skills: ["superpowers"],
-            execution_target: "sandbox",
-          },
-        }),
+        headers: await mutatingHeaders("POST", "/api/factories", rawBody),
+        body: rawBody,
       });
       if (resp.ok) {
         setActionBanner(`Created factory ${newFacId.trim()}`);
@@ -185,10 +222,11 @@ export function App({
 
   const handleApproveTicket = async (item: AttentionItem) => {
     if (isLiveMode && csrfToken && item.factory_id && item.issue_number !== undefined) {
-      const resp = await fetch(
-        `/api/tickets/${encodeURIComponent(item.factory_id)}/${item.issue_number}/approve`,
-        { method: "POST", headers: mutatingHeaders() }
-      );
+      const path = `/api/tickets/${encodeURIComponent(item.factory_id)}/${item.issue_number}/approve`;
+      const resp = await fetch(path, {
+        method: "POST",
+        headers: await mutatingHeaders("POST", path, ""),
+      });
       if (resp.ok) {
         setActionBanner(`Approved ticket #${item.issue_number}`);
         await refreshLiveState();
@@ -200,10 +238,12 @@ export function App({
     if (!answer.trim()) return;
     const runId = item.run_id ?? item.id;
     if (isLiveMode && csrfToken) {
-      const resp = await fetch(`/api/runs/${encodeURIComponent(runId)}/input`, {
+      const path = `/api/runs/${encodeURIComponent(runId)}/input`;
+      const rawBody = JSON.stringify({ answer });
+      const resp = await fetch(path, {
         method: "POST",
-        headers: mutatingHeaders(),
-        body: JSON.stringify({ answer }),
+        headers: await mutatingHeaders("POST", path, rawBody),
+        body: rawBody,
       });
       if (resp.ok) {
         setActionBanner(`Recorded answer for ${runId}`);
@@ -214,9 +254,10 @@ export function App({
 
   const handleConfirmPreference = async (prefId: string) => {
     if (isLiveMode && csrfToken) {
-      const resp = await fetch(`/api/preferences/${encodeURIComponent(prefId)}/activate`, {
+      const path = `/api/preferences/${encodeURIComponent(prefId)}/activate`;
+      const resp = await fetch(path, {
         method: "POST",
-        headers: mutatingHeaders(),
+        headers: await mutatingHeaders("POST", path, ""),
       });
       if (resp.ok) {
         setActionBanner(`Activated preference ${prefId}`);
@@ -227,9 +268,10 @@ export function App({
 
   const handlePromotePreference = async (prefId: string) => {
     if (isLiveMode && csrfToken) {
-      const resp = await fetch(`/api/preferences/${encodeURIComponent(prefId)}/promote`, {
+      const path = `/api/preferences/${encodeURIComponent(prefId)}/promote`;
+      const resp = await fetch(path, {
         method: "POST",
-        headers: mutatingHeaders(),
+        headers: await mutatingHeaders("POST", path, ""),
       });
       if (resp.ok) {
         setActionBanner(`Promoted preference ${prefId} to global`);
@@ -240,10 +282,11 @@ export function App({
 
   const handleCreateTerminal = async (sshCommand?: string) => {
     if (isLiveMode && csrfToken) {
+      const rawBody = JSON.stringify({ ssh_command: sshCommand ?? null });
       const resp = await fetch("/api/terminal/sessions", {
         method: "POST",
-        headers: mutatingHeaders(),
-        body: JSON.stringify({ ssh_command: sshCommand ?? null }),
+        headers: await mutatingHeaders("POST", "/api/terminal/sessions", rawBody),
+        body: rawBody,
       });
       if (resp.ok) {
         setActionBanner("Started PTY session");
@@ -252,17 +295,46 @@ export function App({
     }
   };
 
+  const handleStartDeviceCode = async () => {
+    if (isLiveMode && csrfToken) {
+      const path = "/api/auth/device-code/start";
+      const resp = await fetch(path, {
+        method: "POST",
+        headers: await mutatingHeaders("POST", path, ""),
+      });
+      if (resp.ok) {
+        setActionBanner("Databricks Device-Code login ready");
+        await refreshLiveState();
+      }
+    }
+  };
+
+  const handleLogoutGitHub = async () => {
+    if (isLiveMode && csrfToken) {
+      const path = "/api/github/auth/logout";
+      const resp = await fetch(path, {
+        method: "POST",
+        headers: await mutatingHeaders("POST", path, ""),
+      });
+      if (resp.ok) {
+        setActionBanner("Cleared in-memory GitHub session");
+        await refreshLiveState();
+      }
+    }
+  };
+
   const handleSubmitPrompt = async () => {
     if (!prompt.trim()) return;
     if (isLiveMode && csrfToken) {
+      const rawBody = JSON.stringify({
+        mode,
+        prompt: prompt.trim(),
+        factory_id: factories[0]?.factory_id ?? null,
+      });
       const resp = await fetch("/api/a2ui/turn", {
         method: "POST",
-        headers: mutatingHeaders(),
-        body: JSON.stringify({
-          mode,
-          prompt: prompt.trim(),
-          factory_id: factories[0]?.factory_id ?? null,
-        }),
+        headers: await mutatingHeaders("POST", "/api/a2ui/turn", rawBody),
+        body: rawBody,
       });
       if (resp.ok) {
         const env = (await resp.json()) as A2UIEnvelope;
@@ -351,6 +423,13 @@ export function App({
               <span className="codaf-nav-count" aria-hidden="true">
                 {preferences.length}
               </span>
+            </button>
+            <button
+              type="button"
+              className={`codaf-nav-btn ${tab === "setup" ? "is-active" : ""}`}
+              onClick={() => setTab("setup")}
+            >
+              <span>Setup &amp; Auth</span>
             </button>
           </nav>
         </div>
@@ -558,6 +637,16 @@ export function App({
             preferences={preferences}
             onConfirm={(id) => void handleConfirmPreference(id)}
             onPromoteGlobal={(id) => void handlePromotePreference(id)}
+          />
+        )}
+
+        {tab === "setup" && (
+          <SetupPanel
+            setup={setupStatus}
+            omnigent={omnigentStatus}
+            devMode={devMode}
+            onStartDeviceCode={() => void handleStartDeviceCode()}
+            onLogoutGitHub={() => void handleLogoutGitHub()}
           />
         )}
       </main>

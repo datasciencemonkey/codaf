@@ -217,6 +217,7 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
 
             a2ui_engine = A2UIEngine(workspace_host=f"127.0.0.1:{port}")
             srv.main_app.state.db_conn = conn
+            srv.path_a_app.state.db_conn = conn
             srv.main_app.state.github_vault = vault
             srv.main_app.state.frontend_dist_dir = FRONTEND_DIST
             srv.main_app.state.a2ui_engine = a2ui_engine
@@ -371,6 +372,17 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                 "?.textContent || '').includes('Worker: ACTIVE')"
             )
 
+            # 7b. Setup & Auth onboarding CUJ
+            page.get_by_role("button", name="Setup & Auth").click()
+            page.wait_for_selector('[data-testid="setup-databricks-card"]')
+            page.wait_for_selector('[data-testid="setup-tools-card"]')
+            page.get_by_role("button", name="Start Device-Code Login").click()
+            page.wait_for_function(
+                "() => (document.querySelector('[data-testid=\"action-banner\"]')"
+                "?.textContent || '').includes('Device-Code')"
+            )
+            page.screenshot(path=str(screenshot_dir / "06-setup-and-auth.png"), full_page=True)
+
             # Confirm ZERO console errors & ZERO page errors across entire CUJ!
             assert page_errors == [], f"Unexpected browser page errors: {page_errors}"
             assert console_errors == [], f"Unexpected browser console errors: {console_errors}"
@@ -397,9 +409,11 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
 
             browser.close()
 
-        # 9. Verify Path A Unix-socket CLI works concurrently against the same running server
+        # 9. Verify Path A Unix-socket CLI returns live Postgres factories created from Chrome!
         path_a_res = asyncio.run(run_cli(["--socket", str(sock_path), "factories", "list"]))
         assert path_a_res["principal"] == "loopback_cli"
+        fac_ids = {f["factory_id"] for f in path_a_res["factories"]}
+        assert {"codaf-demo", "analytics-factory"}.issubset(fac_ids)
 
         # 10. Verify DB persistence in real PostgreSQL 16.2!
         async def _check_db() -> tuple[str | None, str | None, int]:
