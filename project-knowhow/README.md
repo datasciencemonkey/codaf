@@ -14,4 +14,5 @@ Durable, high-signal engineering learnings captured before every pull request. E
 - [`local-dev-and-ci.md`](local-dev-and-ci.md) — Arca `uv run --no-sync`, public lockfile rewriting, Marketplace audit, and root DAB placement.
 - [`postgres-testing.md`](postgres-testing.md) — Real `pgserver==0.1.4` (PG 16.2) fixture patterns, `codaf.leader` epoch fencing, partial-unique `NULLS NOT DISTINCT` preferences, and worktree `uv sync --frozen`.
 - [`github-in-process.md`](github-in-process.md) — Strictly in-memory `GitHubTokenVault` (no `workflow` scope), in-process `httpx` Git Data API push, author normalization, and `state_reason == "completed"` dependency rules.
-- [`git-bundle-and-execution.md`](git-bundle-and-execution.md) — Why `lstrip("./")` breaks `.github/**` deny-lists, hardened bare-repo `BundleChecker` quarantine, and `PAUSED_AUTH` stall suspension.
+- [`git-bundle-and-execution.md`](git-bundle-and-execution.md) — Why `lstrip("./")` breaks `.github/**` dotfile deny-lists, hardened bare-repo `BundleChecker` quarantine, and `PAUSED_AUTH` stall suspension.
+- [`playwright-cuj-testing.md`](playwright-cuj-testing.md) — Zero-download Playwright + `/usr/bin/google-chrome` CUJ testing loop against live `DualListenerServer` + real `pgserver` Postgres 16.2 + real Chrome CSP proofs.

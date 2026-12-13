@@ -85,6 +85,9 @@ uv run ruff check backend extras tests
 # Frontend deps, unit tests & production build
 cd frontend && npm ci && npm test -- --run && npm run build
 
+# Real-browser Playwright CUJ verification (uses pre-installed /usr/bin/google-chrome)
+CODAF_CUJ_SCREENSHOT_DIR=".factory/code-a-f/cuj-screenshots" uv run --no-sync pytest tests/test_e2e_playwright_cuj.py -v
+
 # Databricks Asset Bundle validation
 databricks bundle validate
 ```
@@ -95,8 +98,9 @@ databricks bundle validate
 
 1. **Never commit or push directly to `main`.** Work in an isolated git worktree on branch `factory/code-a-f/issue-<N>-<slug>`.
 2. **Strict TDD & Local Atomic Commits (Red → Green → Refactor → Commit):** Write the failing test first, observe it fail, implement minimal passing code, verify tests pass locally, and **immediately make a clean atomic local git commit** after every passing step/task so progress is never lost.
-3. **Maintain `.gitignore` Continuously:** `.gitignore` is initialized in Issue #1 and MUST be adapted whenever a new issue introduces generated files, caches, or build artifacts.
-4. **Mandatory Learnings Step Before Cutting a PR:** Before running final verification and opening a PR, capture every durable discovery into concise topic Markdown files under `project-knowhow/` and index them in `project-knowhow/README.md`. Update `AGENTS.md` if a new repo-wide rule emerged.
-5. **Fresh Verification Evidence:** Run full relevant test, lint, Marketplace audit, and build suites after your final edit and include exact observed output in the PR description.
-6. **No PR Pollution:** Never commit `.factory/`, `.human_docs/`, `.omc/`, or temporary worktree artifacts (ignored via both `.gitignore` and `.git/info/exclude`).
-7. **Ready PRs, No Auto-Merge:** Link `Closes #<N>` in every PR description; never auto-merge.
+3. **Real-Browser Playwright CUJ Verification Cycles:** Whenever adding or modifying user-facing flows, API wiring, SSE/WebSocket streams, or CSP/security UI, extend and run `tests/test_e2e_playwright_cuj.py` against the live `DualListenerServer` + real `pgserver` Postgres 16.2 using pre-installed `/usr/bin/google-chrome` (see `project-knowhow/playwright-cuj-testing.md`). Fix any console error, CSP violation, or persistence bug in tight cycles until green.
+4. **Maintain `.gitignore` Continuously:** `.gitignore` is initialized in Issue #1 and MUST be adapted whenever a new issue introduces generated files, caches, or build artifacts.
+5. **Mandatory Learnings Step Before Cutting a PR:** Before running final verification and opening a PR, capture every durable discovery into concise topic Markdown files under `project-knowhow/` and index them in `project-knowhow/README.md`. Update `AGENTS.md` if a new repo-wide rule emerged.
+6. **Fresh Verification Evidence:** Run full relevant test, lint, Marketplace audit, Playwright CUJ, and build suites after your final edit and include exact observed output in the PR description.
+7. **No PR Pollution:** Never commit `.factory/`, `.human_docs/`, `.omc/`, or temporary worktree artifacts (ignored via both `.gitignore` and `.git/info/exclude`).
+8. **Ready PRs, No Auto-Merge:** Link `Closes #<N>` in every PR description; never auto-merge.

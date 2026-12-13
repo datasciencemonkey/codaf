@@ -33,16 +33,17 @@ def verify_csrf_token(secret: str, owner_user: str, token: str | None) -> bool:
     return hmac.compare_digest(expected, token.strip())
 
 
-def build_csp_header(app_host: str) -> str:
+def build_csp_header(app_host: str, *, dev_mode: bool = False) -> str:
     """Build CoDAF's strict Content-Security-Policy header scoped to app_host."""
     host = app_host.strip() or "localhost"
+    connect_src = f"'self' ws://{host} wss://{host}" if dev_mode else f"'self' wss://{host}"
     return (
         "default-src 'self'; "
         "script-src 'self'; "
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data:; "
         "media-src 'none'; "
-        f"connect-src 'self' wss://{host}; "
+        f"connect-src {connect_src}; "
         "object-src 'none'; "
         "base-uri 'none'; "
         "form-action 'self'; "
@@ -69,7 +70,7 @@ class TrustBoundaryMiddleware:
         self.app = app
         self.settings = settings
         self.jwks_verifier = jwks_verifier
-        self._csp = build_csp_header(settings.app_host).encode("latin1")
+        self._csp = build_csp_header(settings.app_host, dev_mode=settings.dev_mode).encode("latin1")
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         scope_type = scope["type"]

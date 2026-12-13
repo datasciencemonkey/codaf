@@ -24,6 +24,36 @@ def _get_conn(request: Request):
     return conn
 
 
+@router.get("")
+async def list_runs(request: Request) -> dict[str, Any]:
+    conn = _get_conn(request)
+    cur = await conn.execute(
+        """
+        SELECT run_id, factory_id, issue_number, attempt, target, sandbox_name, state, pr_url
+        FROM codaf.runs
+        ORDER BY started_at DESC
+        LIMIT 50
+        """
+    )
+    rows = await cur.fetchall()
+    return {
+        "runs": [
+            {
+                "run_id": r[0],
+                "factory_id": r[1],
+                "issue_number": int(r[2]),
+                "attempt": int(r[3]),
+                "target": r[4],
+                "sandbox_name": r[5],
+                "state": r[6],
+                "pr_url": r[7],
+                "ssh_command": f"databricks sandbox ssh {r[5]}" if r[5] else None,
+            }
+            for r in rows
+        ]
+    }
+
+
 @router.get("/{run_id}")
 async def get_run(run_id: str, request: Request) -> dict[str, Any]:
     conn = _get_conn(request)
