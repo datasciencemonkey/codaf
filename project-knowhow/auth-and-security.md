@@ -23,3 +23,9 @@ Verified lessons captured while building and testing CoDAF Issue #1 (FastAPI `0.
 - Synced passkeys (iCloud Keychain / Google Password Manager) report `sign_count == 0` on every assertion. Treat `stored == 0 and new == 0` as "counter unsupported" (allowed), while rejecting any regression or stagnation once `stored > 0` (e.g., `5 -> 5` rejected).
 - Browser WebSockets cannot send custom HTTP headers; mint a single-use WS ticket via WebAuthn-verified `POST /api/auth/webauthn/ws-ticket` bound to `(owner_user, session_id)` and consume it once on WS upgrade.
 - Always refuse `CODAF_DEV_MODE=true` when `DATABRICKS_APP_NAME` or `DATABRICKS_APP_PORT` are present, and refuse `InMemoryWebAuthnStore` in production (otherwise restarts reopen TOFU registration).
+
+## DB-Serialized `DatabricksCredentialBroker` & Night Owl Plugin Isolation
+- Single-use rotating device-code refresh tokens MUST be serialized across redeploy overlaps via `SELECT ... FOR UPDATE` inside a Postgres transaction on `codaf.credentials` (`backend/codaf/auth/broker.py`).
+- Bind `key_id` into AES-GCM AAD (`f"{key_name}:{key_id}"`) so `CODAF_CRED_KEY` can be rotated without decrypting/rewriting all rows during downtime, and hard-reject any key containing `github` / `gh_` from Lakebase storage.
+- Never discard a freshly rotated single-use refresh token on a transient DB write failure: retain it in memory first and retry persistence; on IdP `invalid_grant`, back off and re-read `codaf.credentials` before entering `PAUSED_AUTH`.
+- Keep ALL Night Owl code strictly inside separate top-level package `extras/codaf_night_owl/` registered via `codaf.auth_plugins` entry point; never reference Night Owl routes or symbols inside `backend/codaf/`.
