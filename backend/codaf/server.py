@@ -1,0 +1,182 @@
+"""Single-process dual-listener ASGI server (main TCP + pre-bound 0600 Unix socket)."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import ctypes
+import logging
+import os
+import signal
+import socket
+import sys
+from collections.abc import Awaitable, Callable, Iterator
+from pathlib import Path
+
+import uvicorn
+
+from codaf.api.path_a_app import create_path_a_app
+from codaf.app import create_main_app
+from codaf.auth.middleware import JwksVerifier
+from codaf.config import Settings, load_settings
+from codaf.protocols import CredentialBroker, WebAuthnCredentialStore
+
+logger = logging.getLogger(__name__)
+
+PR_SET_DUMPABLE = 4
+WorkerCoroutine = Callable[[asyncio.Event], Awaitable[None]]
+
+
+def harden_process_dumpable() -> bool:
+    """Best-effort Linux prctl(PR_SET_DUMPABLE, 0) to harden /proc/<pid>/environ."""
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        rc = int(libc.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0))
+        return rc == 0
+    except OSError:
+        return False
+
+
+def bind_path_a_socket(sock_path: Path | str) -> socket.socket:
+    """Pre-bind a 0600 Unix socket inside a 0700 directory so uvicorn cannot chmod 0666."""
+    target = Path(sock_path)
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(target.parent, 0o700)
+    if target.exists():
+        target.unlink()
+
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    old_umask = os.umask(0o077)
+    try:
+        sock.bind(str(target))
+        os.chmod(target, 0o600)
+        sock.listen(128)
+        sock.setblocking(False)
+    except Exception:
+        sock.close()
+        raise
+    finally:
+        os.umask(old_umask)
+    return sock
+
+
+class _NoSignalUvicornServer(uvicorn.Server):
+    """Uvicorn server whose signal handling is delegated to the shared DualListenerServer."""
+
+    @contextlib.contextmanager
+    def capture_signals(self) -> Iterator[None]:
+        yield
+
+
+class DualListenerServer:
+    """Runs the main TCP app, 6-route Path A Unix-socket app, and worker on one asyncio loop."""
+
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        *,
+        webauthn_store: WebAuthnCredentialStore | None = None,
+        broker: CredentialBroker | None = None,
+        jwks_verifier: JwksVerifier | None = None,
+        worker_coro: WorkerCoroutine | None = None,
+    ) -> None:
+        self.settings = load_settings() if settings is None else settings
+        self.main_app = create_main_app(
+            settings=self.settings,
+            webauthn_store=webauthn_store,
+            broker=broker,
+            jwks_verifier=jwks_verifier,
+        )
+        self.path_a_app = create_path_a_app(settings=self.settings, broker=broker)
+        self._worker_coro = worker_coro
+        self._stop_event = asyncio.Event()
+        self.ready = asyncio.Event()
+
+        self._tcp_server = _NoSignalUvicornServer(
+            uvicorn.Config(
+                self.main_app,
+                host=self.settings.bind_host,
+                port=self.settings.bind_port,
+                proxy_headers=False,
+                log_level="warning",
+            )
+        )
+        self._uds_server = _NoSignalUvicornServer(
+            uvicorn.Config(
+                self.path_a_app,
+                proxy_headers=False,
+                log_level="warning",
+            )
+        )
+
+    def request_shutdown(self) -> None:
+        """Signal both ASGI servers and the background worker to shut down cleanly."""
+        self._tcp_server.should_exit = True
+        self._uds_server.should_exit = True
+        self._stop_event.set()
+
+    async def serve(self) -> None:
+        harden_process_dumpable()
+        sock_path = Path(self.settings.path_a_socket)
+        unix_sock = bind_path_a_socket(sock_path)
+
+        tcp_task = asyncio.create_task(self._tcp_server.serve(), name="codaf-tcp")
+        uds_task = asyncio.create_task(
+            self._uds_server.serve(sockets=[unix_sock]),
+            name="codaf-path-a-uds",
+        )
+        worker_task = (
+            asyncio.create_task(self._worker_coro(self._stop_event), name="codaf-worker")
+            if self._worker_coro is not None
+            else None
+        )
+
+        async def _wait_ready() -> None:
+            while not (self._tcp_server.started and self._uds_server.started):
+                if tcp_task.done() or uds_task.done() or self._stop_event.is_set():
+                    return
+                await asyncio.sleep(0.02)
+            self.ready.set()
+
+        ready_task = asyncio.create_task(_wait_ready(), name="codaf-ready")
+        tasks: list[asyncio.Task[object]] = [tcp_task, uds_task]
+        if worker_task is not None:
+            tasks.append(worker_task)
+
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            self.request_shutdown()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            for finished in done:
+                exc = finished.exception()
+                if exc is not None:
+                    raise exc
+        finally:
+            ready_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await ready_task
+            unix_sock.close()
+            if sock_path.exists():
+                with contextlib.suppress(OSError):
+                    sock_path.unlink()
+
+
+def main() -> None:
+    """Entrypoint for `python -m codaf.server`."""
+    settings = load_settings()
+    server = DualListenerServer(settings=settings)
+
+    async def _run() -> None:
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with contextlib.suppress(NotImplementedError):
+                loop.add_signal_handler(sig, server.request_shutdown)
+        await server.serve()
+
+    asyncio.run(_run())
+
+
+if __name__ == "__main__":
+    main()
