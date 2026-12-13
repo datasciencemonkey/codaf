@@ -1,0 +1,32 @@
+# Playwright Real-Browser CUJ Verification Know-How
+
+Every user-facing CoDAF feature and security boundary (CSP, Untrusted Agent Question rendering, A2UI surfaces, WebSocket terminal I/O, CSRF/WebAuthn flows, Postgres persistence) MUST be verified end-to-end in a **real headless Google Chrome browser via Playwright** — not jsdom mocks alone.
+
+## Zero-Download Setup on Arca
+- `/usr/bin/google-chrome` (`/opt/google/chrome/google-chrome`) is pre-installed on Databricks Arcas. Do NOT run `playwright install chromium` (blocked by Arca's external egress firewall).
+- Install the Python Playwright client into your worktree `.venv` from the internal PyPI proxy without mutating `uv.lock`:
+  ```bash
+  UV_DEFAULT_INDEX="https://pypi-proxy.cloud.databricks.com/simple" \
+    uv pip install --python .venv/bin/python playwright==1.65.3
+  ```
+- Launch Chrome directly with `executable_path="/usr/bin/google-chrome"` and `args=["--no-sandbox"]`:
+  ```python
+  browser = p.chromium.launch(
+      executable_path="/usr/bin/google-chrome",
+      headless=True,
+      args=["--no-sandbox"],
+  )
+  ```
+
+## Standard E2E CUJ Verification Cycle (`tests/test_e2e_playwright_cuj.py`)
+1. **Build fresh SPA assets first:** `cd frontend && npm test -- --run && npm run build`.
+2. **Boot real dependencies:**
+   - Session-scoped real embedded PostgreSQL 16.2 (`pgserver==0.1.4`) via `pg_dsn` fixture.
+   - Real `DualListenerServer` (`uvicorn` TCP serving `frontend/dist/` + all FastAPI routers + pre-bound `0600` Path A Unix socket) on an ephemeral free TCP port.
+3. **Assert real browser invariants on every cycle:**
+   - **Zero console errors & zero uncaught page errors** (this caught a real `/favicon.ico` 404 in Chrome!).
+   - **Real Chrome CSP enforcement:** inject `<img src="https://evil.example/tracking-pixel.gif">` via `page.evaluate` and assert `window.addEventListener("securitypolicyviolation", ...)` fires with `img-src`.
+   - **Real XSS / phishing inertness:** seed adversarial `<script>window.__xss=1</script> [phish](https://evil.example)` in `awaiting_input`, assert `window.__xss === undefined` and zero `<a>` tags rendered inside the `"Untrusted Agent Question"` banner.
+   - **Real end-to-end persistence:** click real UI buttons (Create Factory, Approve Ticket, Send Answer, Submit A2UI turn, Activate/Promote Preference, run live command in WebSocket Terminal, Pause/Resume Worker) and query **real PostgreSQL 16.2** afterward to confirm durable DB state.
+   - **Capture visual screenshots:** pass `CODAF_CUJ_SCREENSHOT_DIR` pointing into git-ignored `.factory/code-a-f/cuj-screenshots/` and visually inspect PNGs before opening the PR.
+4. **Iterate until green:** if Playwright surfaces any layout, 404, CSP, WebSocket, or persistence issue, fix it with a regression test, commit atomically, and re-run the full CUJ cycle.
