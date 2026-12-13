@@ -18,6 +18,16 @@ interface FactorySummary {
   };
 }
 
+interface RunSummary {
+  run_id: string;
+  factory_id: string;
+  issue_number: number;
+  attempt: number;
+  target: string;
+  state: string;
+  ssh_command?: string | null;
+}
+
 export interface AppProps {
   initialAttention?: AttentionItem[];
   initialPreferences?: PreferenceItem[];
@@ -45,9 +55,17 @@ export function App({
   const [attention, setAttention] = useState<AttentionItem[]>(initialAttention ?? []);
   const [preferences, setPreferences] = useState<PreferenceItem[]>(initialPreferences ?? []);
   const [factories, setFactories] = useState<FactorySummary[]>([]);
+  const [runs, setRuns] = useState<RunSummary[]>([]);
+  const [runTranscript, setRunTranscript] = useState<{ runId: string; text: string } | null>(null);
   const [terminalTabs, setTerminalTabs] = useState<TerminalTab[]>([]);
   const [surface, setSurface] = useState<A2UIEnvelope | null>(null);
   const [actionBanner, setActionBanner] = useState<string | null>(null);
+
+  // Create Factory form state
+  const [newFacId, setNewFacId] = useState("");
+  const [newFacName, setNewFacName] = useState("");
+  const [newFacRepo, setNewFacRepo] = useState("");
+  const [newFacIntent, setNewFacIntent] = useState("");
 
   const mutatingHeaders = (): Record<string, string> => ({
     "Content-Type": "application/json",
@@ -56,12 +74,13 @@ export function App({
 
   const refreshLiveState = async () => {
     try {
-      const [meR, authR, ghR, attR, facR, prefR, termR] = await Promise.all([
+      const [meR, authR, ghR, attR, facR, runR, prefR, termR] = await Promise.all([
         fetch("/api/me"),
         fetch("/api/auth/status"),
         fetch("/api/github/auth/status"),
         fetch("/api/attention"),
         fetch("/api/factories"),
+        fetch("/api/runs"),
         fetch("/api/preferences"),
         fetch("/api/terminal/sessions"),
       ]);
@@ -85,6 +104,10 @@ export function App({
       if (facR.ok) {
         const f = await facR.json();
         setFactories(Array.isArray(f.factories) ? f.factories : []);
+      }
+      if (runR.ok) {
+        const rr = await runR.json();
+        setRuns(Array.isArray(rr.runs) ? rr.runs : []);
       }
       if (prefR.ok) {
         const p = await prefR.json();
@@ -117,6 +140,47 @@ export function App({
       }
     }
     setPaused(nextPaused);
+  };
+
+  const handleCreateFactory = async () => {
+    if (!newFacId.trim() || !newFacName.trim() || !newFacRepo.trim() || !newFacIntent.trim()) {
+      return;
+    }
+    if (isLiveMode && csrfToken) {
+      const resp = await fetch("/api/factories", {
+        method: "POST",
+        headers: mutatingHeaders(),
+        body: JSON.stringify({
+          factory_id: newFacId.trim(),
+          team_id: "default",
+          name: newFacName.trim(),
+          config: {
+            intent: newFacIntent.trim(),
+            repo: newFacRepo.trim(),
+            default_branch: "main",
+            skills: ["superpowers"],
+            execution_target: "sandbox",
+          },
+        }),
+      });
+      if (resp.ok) {
+        setActionBanner(`Created factory ${newFacId.trim()}`);
+        setNewFacId("");
+        setNewFacName("");
+        setNewFacRepo("");
+        setNewFacIntent("");
+        await refreshLiveState();
+      }
+    }
+  };
+
+  const handleStreamRun = async (runId: string) => {
+    if (!isLiveMode) return;
+    const resp = await fetch(`/api/runs/${encodeURIComponent(runId)}/stream`);
+    if (resp.ok) {
+      const text = await resp.text();
+      setRunTranscript({ runId, text });
+    }
   };
 
   const handleApproveTicket = async (item: AttentionItem) => {
@@ -310,30 +374,80 @@ export function App({
 
       {tab === "factories" && (
         <section aria-label="Factories and Live Runs">
-          <h2>Factories &amp; Live Runs ({factories.length})</h2>
-          {factories.length === 0 ? (
-            <p>Connect your Lakebase instance to manage factories and stream live run transcripts.</p>
-          ) : (
-            factories.map((f) => (
-              <article key={f.factory_id} data-testid={`factory-${f.factory_id}`}>
-                <strong>
-                  {f.name} ({f.factory_id})
-                </strong>
-                <span>
-                  Repo: <code>{f.config.repo}</code> · Target: <code>{f.config.execution_target}</code>{" "}
-                  · v{f.config_version}
-                </span>
-                <span>Intent: {f.config.intent}</span>
-              </article>
-            ))
+          <h2>Factories ({factories.length}) &amp; Live Runs ({runs.length})</h2>
+          <article data-testid="create-factory-form">
+            <strong>New Factory</strong>
+            <div>
+              <input
+                aria-label="Factory ID"
+                placeholder="Factory ID (e.g. analytics-bot)"
+                value={newFacId}
+                onChange={(e) => setNewFacId(e.target.value)}
+              />
+              <input
+                aria-label="Factory Name"
+                placeholder="Display Name"
+                value={newFacName}
+                onChange={(e) => setNewFacName(e.target.value)}
+              />
+              <input
+                aria-label="Factory Repo"
+                placeholder="owner/repo"
+                value={newFacRepo}
+                onChange={(e) => setNewFacRepo(e.target.value)}
+              />
+              <input
+                aria-label="Factory Intent"
+                placeholder="Factory intent..."
+                value={newFacIntent}
+                onChange={(e) => setNewFacIntent(e.target.value)}
+              />
+              <button type="button" onClick={() => void handleCreateFactory()}>
+                Create Factory (WebAuthn)
+              </button>
+            </div>
+          </article>
+
+          {factories.map((f) => (
+            <article key={f.factory_id} data-testid={`factory-${f.factory_id}`}>
+              <strong>
+                {f.name} ({f.factory_id})
+              </strong>
+              <span>
+                Repo: <code>{f.config.repo}</code> · Target: <code>{f.config.execution_target}</code>{" "}
+                · v{f.config_version}
+              </span>
+              <span>Intent: {f.config.intent}</span>
+            </article>
+          ))}
+
+          {runs.map((r) => (
+            <article key={r.run_id} data-testid={`run-${r.run_id}`}>
+              <strong>
+                Run {r.run_id} · #{r.issue_number} [{r.state}] ({r.target})
+              </strong>
+              <div>
+                <button type="button" onClick={() => void handleStreamRun(r.run_id)}>
+                  Stream SSE Transcript
+                </button>
+                {r.ssh_command && <code>{r.ssh_command}</code>}
+              </div>
+            </article>
+          ))}
+
+          {runTranscript && (
+            <article data-testid="run-sse-transcript">
+              <strong>Live SSE Transcript ({runTranscript.runId})</strong>
+              <pre>{runTranscript.text}</pre>
+            </article>
           )}
         </section>
       )}
 
       {tab === "terminal" && (
         <TerminalView
-          key={terminalTabs.length}
           initialTabs={terminalTabs}
+          liveWebSocket={isLiveMode}
           onCreateSession={(cmd) => void handleCreateTerminal(cmd)}
         />
       )}

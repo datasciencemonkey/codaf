@@ -64,6 +64,10 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
         json.dumps({"question": adversarial_q, "session_id": "sess-cuj-1"}),
         encoding="utf-8",
     )
+    (run_folder / "events.jsonl").write_text(
+        json.dumps({"type": "assistant", "text": "Analyzing Lakebase schema..."}) + "\n",
+        encoding="utf-8",
+    )
 
     screenshot_dir = Path(os.environ.get("CODAF_CUJ_SCREENSHOT_DIR", str(tmp_path / "screenshots")))
     screenshot_dir.mkdir(parents=True, exist_ok=True)
@@ -234,13 +238,27 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             )
             page.screenshot(path=str(screenshot_dir / "02-a2ui-workspace.png"), full_page=True)
 
-            # 4. Factories view shows live Postgres factory
+            # 4. Factories & Live Runs CUJ: create new factory + stream real SSE run transcript!
             page.get_by_role("button", name="Factories & Runs").click()
             page.wait_for_selector('[data-testid="factory-codaf-demo"]')
             assert (
                 "datasciencemonkey/codaf"
                 in page.locator('[data-testid="factory-codaf-demo"]').inner_text()
             )
+            page.get_by_label("Factory ID").fill("analytics-factory")
+            page.get_by_label("Factory Name").fill("Analytics Factory")
+            page.get_by_label("Factory Repo").fill("datasciencemonkey/analytics")
+            page.get_by_label("Factory Intent").fill("Automate DBSQL metric views")
+            page.get_by_role("button", name="Create Factory (WebAuthn)").click()
+            page.wait_for_selector('[data-testid="factory-analytics-factory"]')
+
+            page.get_by_role("button", name="Stream SSE Transcript").click()
+            page.wait_for_selector('[data-testid="run-sse-transcript"]')
+            assert (
+                "Analyzing Lakebase schema..."
+                in page.locator('[data-testid="run-sse-transcript"]').inner_text()
+            )
+            page.screenshot(path=str(screenshot_dir / "05-factories-live-sse.png"), full_page=True)
 
             # 5. Preferences CUJ: quarantined verbatim + raw_signal -> Activate -> Promote Global
             page.get_by_role("button", name="Preferences").click()
@@ -261,10 +279,16 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                 "?.textContent || '').includes('[global')"
             )
 
-            # 6. Browser Terminal CUJ: spawns a real live PTY via POST /api/terminal/sessions
+            # 6. Browser Terminal CUJ: spawn real PTY AND run real command over live WebSocket!
             page.get_by_role("button", name="Browser Terminal").click()
             page.get_by_role("button", name="New Terminal Tab").click()
-            page.wait_for_selector('[data-testid="terminal-pane"]')
+            page.wait_for_selector('[data-testid="terminal-output"]')
+            page.get_by_label("Terminal Command").fill("echo CODAF_PTY_LIVE_OK")
+            page.get_by_role("button", name="Run Command").click()
+            page.wait_for_function(
+                "() => (document.querySelector('[data-testid=\"terminal-output\"]')"
+                "?.textContent || '').includes('CODAF_PTY_LIVE_OK')"
+            )
             page.screenshot(path=str(screenshot_dir / "04-browser-terminal.png"), full_page=True)
 
             # 7. Worker Pause/Resume CUJ
