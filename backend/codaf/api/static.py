@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse
 
 router = APIRouter(tags=["frontend"])
@@ -15,6 +15,11 @@ _DEFAULT_DIST = Path(__file__).resolve().parents[3] / "frontend" / "dist"
 def _dist_dir(request: Request) -> Path:
     custom = getattr(request.app.state, "frontend_dist_dir", None)
     return Path(custom) if custom is not None else _DEFAULT_DIST
+
+
+@router.get("/favicon.ico", include_in_schema=False)
+async def favicon() -> Response:
+    return Response(status_code=204)
 
 
 @router.get("/", response_model=None)

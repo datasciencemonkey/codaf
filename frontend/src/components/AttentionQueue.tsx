@@ -3,7 +3,9 @@ import { useState } from "react";
 export interface AttentionItem {
   kind: "needs_human" | "awaiting_input" | "ticket_approval" | "mcp_write_approval" | "auth_warning";
   id: string;
+  run_id?: string;
   factory_id?: string;
+  issue_number?: number;
   title?: string;
   question?: string;
   summary?: string;
@@ -12,8 +14,8 @@ export interface AttentionItem {
 
 interface Props {
   items: AttentionItem[];
-  onApproveTicket?: (id: string) => void;
-  onReplyInput?: (id: string, answer: string) => void;
+  onApproveTicket?: (item: AttentionItem) => void;
+  onReplyInput?: (item: AttentionItem, answer: string) => void;
 }
 
 export function AttentionQueue({ items, onApproveTicket, onReplyInput }: Props) {
@@ -32,22 +34,24 @@ export function AttentionQueue({ items, onApproveTicket, onReplyInput }: Props) 
               </div>
               {/* Strictly plain text node: React escapes all HTML/Markdown inertly */}
               <pre data-testid="agent-question-text">{item.question ?? ""}</pre>
-              <input
-                aria-label={`Answer for ${item.id}`}
-                value={answers[item.id] ?? ""}
-                onChange={(e) => setAnswers({ ...answers, [item.id]: e.target.value })}
-              />
-              <button
-                type="button"
-                onClick={() => onReplyInput?.(item.id, answers[item.id] ?? "")}
-              >
-                Send Answer (WebAuthn)
-              </button>
+              <div>
+                <input
+                  aria-label={`Answer for ${item.id}`}
+                  value={answers[item.id] ?? ""}
+                  onChange={(e) => setAnswers({ ...answers, [item.id]: e.target.value })}
+                />
+                <button
+                  type="button"
+                  onClick={() => onReplyInput?.(item, answers[item.id] ?? "")}
+                >
+                  Send Answer (WebAuthn)
+                </button>
+              </div>
             </div>
           ) : item.kind === "ticket_approval" ? (
             <div>
-              <strong>Ticket Approval:</strong> {item.title}
-              <button type="button" onClick={() => onApproveTicket?.(item.id)}>
+              <strong>Ticket Approval:</strong> {item.title}{" "}
+              <button type="button" onClick={() => onApproveTicket?.(item)}>
                 Approve Ticket (WebAuthn)
               </button>
             </div>
