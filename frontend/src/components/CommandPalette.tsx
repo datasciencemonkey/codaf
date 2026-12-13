@@ -1,0 +1,127 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { CloseIcon, SearchIcon } from "./Icons";
+
+export interface PaletteCommand {
+  id: string;
+  label: string;
+  group: string;
+  shortcut?: string;
+  run: () => void;
+}
+
+interface Props {
+  open: boolean;
+  onClose: () => void;
+  commands: PaletteCommand[];
+}
+
+export function CommandPalette({ open, onClose, commands }: Props) {
+  const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return commands;
+    return commands.filter(
+      (c) => c.label.toLowerCase().includes(q) || c.group.toLowerCase().includes(q)
+    );
+  }, [commands, query]);
+
+  useEffect(() => {
+    if (open) {
+      setQuery("");
+      setActiveIndex(0);
+      setTimeout(() => inputRef.current?.focus(), 0);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (activeIndex >= filtered.length) {
+      setActiveIndex(0);
+    }
+  }, [filtered.length, activeIndex]);
+
+  if (!open) return null;
+
+  const execute = (cmd: PaletteCommand | undefined) => {
+    if (!cmd) return;
+    onClose();
+    cmd.run();
+  };
+
+  return (
+    <div
+      className="codaf-palette-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Command Palette"
+      data-testid="command-palette"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="codaf-palette">
+        <div className="codaf-palette-head">
+          <SearchIcon size={16} />
+          <input
+            ref={inputRef}
+            aria-label="Filter commands"
+            placeholder="Jump to view, factory, or action..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                onClose();
+              } else if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setActiveIndex((i) => (filtered.length ? (i + 1) % filtered.length : 0));
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setActiveIndex((i) =>
+                  filtered.length ? (i - 1 + filtered.length) % filtered.length : 0
+                );
+              } else if (e.key === "Enter") {
+                e.preventDefault();
+                execute(filtered[activeIndex]);
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="btn-ghost btn-icon"
+            aria-label="Close command palette"
+            onClick={onClose}
+          >
+            <CloseIcon size={15} />
+          </button>
+        </div>
+
+        <div className="codaf-palette-list" role="listbox">
+          {filtered.length === 0 ? (
+            <div className="codaf-palette-empty">No matching commands for “{query}”.</div>
+          ) : (
+            filtered.map((cmd, idx) => (
+              <button
+                key={cmd.id}
+                type="button"
+                role="option"
+                aria-selected={idx === activeIndex}
+                className={`codaf-palette-item ${idx === activeIndex ? "is-selected" : ""}`}
+                onMouseEnter={() => setActiveIndex(idx)}
+                onClick={() => execute(cmd)}
+              >
+                <span className="codaf-palette-label">
+                  <span className="codaf-palette-group">{cmd.group}</span>
+                  <span>{cmd.label}</span>
+                </span>
+                {cmd.shortcut && <kbd className="codaf-kbd">{cmd.shortcut}</kbd>}
+              </button>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

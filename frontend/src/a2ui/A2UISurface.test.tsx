@@ -82,4 +82,91 @@ describe("Custom-Catalog A2UI v1.0 Renderer", () => {
     expect(isAllowedOpenUrl("https://evil.example/phish", "ws.cloud.databricks.com")).toBe(false);
     expect(isAllowedOpenUrl("javascript:alert(1)", "ws.cloud.databricks.com")).toBe(false);
   });
+
+  it("renders all 18 custom-catalog components including Table, DiffPreview, Progress, and Form controls", () => {
+    const onAction = vi.fn();
+    const env: A2UIEnvelope = {
+      envelope_seq: 2,
+      surface_id: "s-all",
+      message: {
+        version: "1.0",
+        updateComponents: {
+          surfaceId: "s-all",
+          components: [
+            {
+              id: "c1",
+              component: "Container",
+              children: [
+                {
+                  id: "r1",
+                  component: "Row",
+                  children: [
+                    { id: "m1", component: "Metric", props: { label: "Spend", value: "$4.20" } },
+                    { id: "p1", component: "Progress", props: { label: "Gate checks", value: 5, max: 6 } },
+                  ],
+                },
+                {
+                  id: "col1",
+                  component: "Column",
+                  children: [
+                    {
+                      id: "tbl1",
+                      component: "Table",
+                      props: { columns: ["Factory", "Target"], rows: [["codaf", "sandbox"]] },
+                    },
+                    {
+                      id: "diff1",
+                      component: "DiffPreview",
+                      props: { path: "backend/codaf/api/attention.py", diff: "@@ -1 +1 @@\n-old\n+new" },
+                    },
+                    {
+                      id: "cb1",
+                      component: "CodeBlock",
+                      props: { language: "sql", code: "SELECT count(*) FROM codaf.runs;" },
+                    },
+                    {
+                      id: "al1",
+                      component: "Alert",
+                      props: { tone: "warning", title: "Notice", message: "Review paths before approving" },
+                    },
+                    {
+                      id: "f1",
+                      component: "Form",
+                      props: { action: "draft_ticket_preview" },
+                      children: [
+                        { id: "in1", component: "Input", props: { name: "title", label: "Title" } },
+                        {
+                          id: "sel1",
+                          component: "Select",
+                          props: { name: "target", label: "Target", options: ["sandbox", "in_app"] },
+                        },
+                        { id: "chk1", component: "CheckBox", props: { name: "strict", label: "Strict TDD" } },
+                        { id: "sub1", component: "Button", props: { label: "Draft Preview", type: "submit" } },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+
+    render(<A2UISurface envelope={env} workspaceHost="ws.cloud.databricks.com" onAction={onAction} />);
+    expect(screen.getByTestId("a2ui-metric").textContent).toContain("$4.20");
+    expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("83");
+    expect(screen.getByTestId("a2ui-table").textContent).toContain("sandbox");
+    expect(screen.getByTestId("a2ui-diff").textContent).toContain("attention.py");
+    expect(screen.getByTestId("a2ui-codeblock").textContent).toContain("SELECT count(*)");
+    expect(screen.getByTestId("a2ui-alert").textContent).toContain("Review paths");
+
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Harden PTY" } });
+    fireEvent.click(screen.getByLabelText("Strict TDD"));
+    fireEvent.click(screen.getByRole("button", { name: "Draft Preview" }));
+    expect(onAction).toHaveBeenCalledWith(
+      "draft_ticket_preview",
+      expect.objectContaining({ title: "Harden PTY", strict: true })
+    );
+  });
 });

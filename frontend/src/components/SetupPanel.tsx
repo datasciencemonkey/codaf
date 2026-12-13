@@ -1,3 +1,5 @@
+import { CheckIcon, ShieldIcon } from "./Icons";
+
 export interface SetupStatusData {
   min_databricks_cli: string;
   databricks_auth_state: string;
@@ -20,7 +22,9 @@ interface Props {
   setup: SetupStatusData | null;
   omnigent: OmnigentStatusData | null;
   devMode: boolean;
+  factoryCount?: number;
   onStartDeviceCode?: () => void;
+  onStartGitHubLogin?: () => void;
   onLogoutGitHub?: () => void;
 }
 
@@ -28,27 +32,63 @@ export function SetupPanel({
   setup,
   omnigent,
   devMode,
+  factoryCount = 0,
   onStartDeviceCode,
+  onStartGitHubLogin,
   onLogoutGitHub,
 }: Props) {
   const toolEntries = Object.entries(setup?.tools ?? {});
+  const requiredToolsReady =
+    toolEntries.length > 0 &&
+    toolEntries.filter(([, meta]) => meta.required).every(([, meta]) => meta.installed);
+  const databricksReady = setup?.databricks_auth_state === "RUNNING";
+  const githubReady = Boolean(setup?.github_authenticated);
+  const factoryReady = factoryCount > 0;
+
+  const steps = [
+    { label: "Databricks U2M Session", done: databricksReady },
+    { label: "GitHub In-Memory Auth", done: githubReady },
+    { label: "Required Container Tools", done: requiredToolsReady },
+    { label: "Factory Registered", done: factoryReady },
+  ];
+  const completedSteps = steps.filter((s) => s.done).length;
 
   return (
     <section className="codaf-section" aria-label="Setup and Auth">
       <div className="codaf-section-head">
         <h2>Setup &amp; Auth</h2>
-        <span className="codaf-pill">
-          {devMode ? "Dev mode (WebAuthn bypass)" : "Production (WebAuthn required)"}
+        <span className={devMode ? "codaf-pill is-warn" : "codaf-pill is-ok"}>
+          <ShieldIcon size={13} />
+          <span>{devMode ? "Dev mode (WebAuthn bypass)" : "Production (WebAuthn enforced)"}</span>
         </span>
       </div>
+
+      <article className="codaf-item" data-testid="setup-checklist">
+        <div className="codaf-item-row">
+          <strong>Workstation Readiness</strong>
+          <span className="codaf-pill codaf-tabular">
+            {completedSteps} / {steps.length} complete
+          </span>
+        </div>
+        <div className="codaf-checklist">
+          {steps.map((step) => (
+            <div key={step.label} className={`codaf-check-step ${step.done ? "is-done" : ""}`}>
+              <span className="codaf-check-dot" aria-hidden="true">
+                {step.done ? <CheckIcon size={12} /> : null}
+              </span>
+              <span>{step.label}</span>
+            </div>
+          ))}
+        </div>
+      </article>
 
       <article className="codaf-item" data-testid="setup-databricks-card">
         <div className="codaf-item-row">
           <div>
             <strong>Databricks U2M Device-Code Session</strong>
-            <div>
-              Current state: <code>{setup?.databricks_auth_state ?? "unknown"}</code> (CLI floor:{" "}
-              <code>{setup?.min_databricks_cli ?? "1.31.0"}</code>)
+            <div className="codaf-muted">
+              State: <code>{setup?.databricks_auth_state ?? "loading"}</code> · CLI floor:{" "}
+              <code>{setup?.min_databricks_cli ?? "1.31.0"}</code>
             </div>
           </div>
           <button type="button" className="btn-primary" onClick={() => onStartDeviceCode?.()}>
@@ -60,18 +100,26 @@ export function SetupPanel({
       <article className="codaf-item" data-testid="setup-github-card">
         <div className="codaf-item-row">
           <div>
-            <strong>GitHub In-Memory Session (zero disk / zero workflow scope)</strong>
-            <div>
+            <strong>GitHub In-Memory Session (zero disk, zero workflow scope)</strong>
+            <div className="codaf-muted">
               {setup?.github_authenticated
                 ? `Signed in as ${setup.github_login ?? "owner"}`
-                : "Not signed in — required only for issue sync and PR publishing"}
+                : "Not signed in — required for issue mirror sync and Git Data API PR publishing"}
             </div>
           </div>
-          {setup?.github_authenticated && (
-            <button type="button" onClick={() => onLogoutGitHub?.()}>
-              Clear GitHub Session
-            </button>
-          )}
+          <div className="codaf-input-row">
+            {setup?.github_authenticated ? (
+              <button type="button" onClick={() => onLogoutGitHub?.()}>
+                Clear GitHub Session
+              </button>
+            ) : (
+              onStartGitHubLogin && (
+                <button type="button" onClick={() => onStartGitHubLogin()}>
+                  Sign In to GitHub
+                </button>
+              )
+            )}
+          </div>
         </div>
       </article>
 
@@ -79,28 +127,59 @@ export function SetupPanel({
         <div className="codaf-item-row">
           <div>
             <strong>Opt-In Omnigent Host (Path A Unix Socket)</strong>
-            <div>
+            <div className="codaf-muted">
               {omnigent?.enabled
-                ? `Enabled (${omnigent.running ? "running" : "stopped"})`
+                ? `Enabled (${omnigent.running ? "running" : "stopped"}${omnigent.paused_for_auth ? " · paused for auth" : ""})`
                 : "Disabled by default (set CODAF_ENABLE_OMNIGENT_HOST=true to opt in)"}
             </div>
           </div>
+          <span className={omnigent?.running ? "codaf-pill is-ok" : "codaf-pill"}>
+            {omnigent?.running ? "Running" : "Standby"}
+          </span>
         </div>
       </article>
 
       <article className="codaf-item" data-testid="setup-tools-card">
         <strong>Container Tooling Checklist</strong>
-        <div className="codaf-pref-grid">
-          {toolEntries.map(([name, meta]) => (
-            <div key={name} className="codaf-pref-box">
-              <span className="codaf-pref-label">
-                {name} ({meta.required ? "required" : "optional"})
-              </span>
-              <span className={meta.installed ? "codaf-pill is-ok" : "codaf-pill"}>
-                {meta.installed ? `Installed (${meta.binary})` : "Not installed"}
-              </span>
-            </div>
-          ))}
+        <div className="codaf-table-wrap">
+          <table className="codaf-table">
+            <thead>
+              <tr>
+                <th>Tool</th>
+                <th>Role</th>
+                <th>Binary</th>
+                <th>Min Version</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {toolEntries.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="codaf-muted">
+                    Tooling manifest unavailable
+                  </td>
+                </tr>
+              ) : (
+                toolEntries.map(([name, meta]) => (
+                  <tr key={name}>
+                    <td>
+                      <strong>{name}</strong>
+                    </td>
+                    <td>{meta.required ? "Required" : "Optional"}</td>
+                    <td>
+                      <code>{meta.binary}</code>
+                    </td>
+                    <td className="codaf-tabular">{meta.min_version}</td>
+                    <td>
+                      <span className={meta.installed ? "codaf-pill is-ok" : "codaf-pill"}>
+                        {meta.installed ? "Installed" : "Not installed"}
+                      </span>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
       </article>
     </section>
