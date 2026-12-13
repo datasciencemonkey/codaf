@@ -1,0 +1,35 @@
+"""Auto-registered FastAPI router for Intake queue submission (/api/intake)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from codaf.db.repos import IntakeRepo
+
+router = APIRouter(prefix="/api/intake", tags=["intake"])
+
+
+class EnqueueIntakeRequest(BaseModel):
+    team_id: str = Field(default="default", min_length=1, max_length=128)
+    factory_id: str = Field(min_length=1, max_length=128)
+    source: str = Field(default="chat", min_length=1, max_length=64)
+    body: str = Field(min_length=1, max_length=16000)
+
+
+@router.post("")
+async def enqueue_intake(payload: EnqueueIntakeRequest, request: Request) -> dict[str, Any]:
+    conn = getattr(request.app.state, "db_conn", None)
+    if conn is None:
+        raise HTTPException(status_code=503, detail="Database connection not configured")
+    owner = str(request.scope["state"]["owner_user"])
+    intake_id = await IntakeRepo(conn).enqueue(
+        team_id=payload.team_id,
+        launched_by=owner,
+        factory_id=payload.factory_id,
+        source=payload.source,
+        body=payload.body,
+    )
+    return {"intake_id": intake_id, "state": "queued"}
