@@ -1,0 +1,142 @@
+"""Databricks OIDC device-code wiring and ephemeral short-lived CLI token handoff (Issue #15)."""
+
+from __future__ import annotations
+
+import os
+import time
+from collections.abc import Callable
+from typing import Any
+
+import httpx
+
+from codaf.auth.broker import CREDENTIAL_ROW_KEY, OAuthTokenBundle
+from codaf.auth.cred_store import EncryptedCredentialStore
+
+DEFAULT_DEVICE_SCOPES = "all-apis offline_access"
+MAX_DEVICE_SESSION_SECONDS = 86_400  # Verified 24h non-extendable ceiling
+
+
+class DatabricksOIDCError(RuntimeError):
+    """Raised on Databricks OIDC discovery or device-code login failures."""
+
+
+def build_ephemeral_cli_env(
+    *,
+    workspace_host: str,
+    access_token: str,
+    base_env: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Build a short-lived CLI subprocess env without writing ~/.databricks/token-cache.json."""
+    if not access_token.strip():
+        raise DatabricksOIDCError("Empty access_token for ephemeral CLI handoff")
+    env = dict(os.environ if base_env is None else base_env)
+    # Strip any static profile/client secrets and disable ~/.databrickscfg + plaintext cache
+    for k in (
+        "DATABRICKS_CLIENT_ID",
+        "DATABRICKS_CLIENT_SECRET",
+        "DATABRICKS_CONFIG_PROFILE",
+        "GH_TOKEN",
+        "CODAF_CRED_KEY",
+    ):
+        env.pop(k, None)
+    env["DATABRICKS_HOST"] = workspace_host.rstrip("/")
+    env["DATABRICKS_TOKEN"] = access_token.strip()
+    env["DATABRICKS_CONFIG_FILE"] = "/dev/null"
+    env["DATABRICKS_AUTH_TYPE"] = "pat"
+    return env
+
+
+class DatabricksDeviceCodeClient:
+    """Runs OIDC device-code flow directly in Python and persists encrypted cache to Lakebase."""
+
+    def __init__(
+        self,
+        *,
+        workspace_host: str,
+        cred_store: EncryptedCredentialStore,
+        client_id: str = "databricks-cli",
+        transport: httpx.AsyncBaseTransport | httpx.BaseTransport | None = None,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self._base = workspace_host.rstrip("/")
+        self._store = cred_store
+        self._client_id = client_id
+        self._transport = transport
+        self._clock = time.time if clock is None else clock
+
+    async def discover_endpoints(self) -> dict[str, str]:
+        url = f"{self._base}/oidc/.well-known/oauth-authorization-server"
+        async with httpx.AsyncClient(transport=self._transport, timeout=20.0) as client:
+            resp = await client.get(url)
+        if resp.status_code >= 400:
+            raise DatabricksOIDCError(f"OIDC discovery failed ({resp.status_code}): {resp.text}")
+        data = resp.json()
+        device_ep = str(
+            data.get("device_authorization_endpoint") or f"{self._base}/oidc/v1/device/code"
+        )
+        token_ep = str(data.get("token_endpoint") or f"{self._base}/oidc/v1/token")
+        return {"device_authorization_endpoint": device_ep, "token_endpoint": token_ep}
+
+    async def start_device_login(self, scopes: str = DEFAULT_DEVICE_SCOPES) -> dict[str, Any]:
+        eps = await self.discover_endpoints()
+        async with httpx.AsyncClient(transport=self._transport, timeout=20.0) as client:
+            resp = await client.post(
+                eps["device_authorization_endpoint"],
+                data={"client_id": self._client_id, "scope": scopes},
+            )
+        if resp.status_code >= 400:
+            raise DatabricksOIDCError(
+                f"Device-code start failed ({resp.status_code}); "
+                "verify Workspace Device Code Authorization preview is enabled"
+            )
+        data = resp.json()
+        return {
+            "device_code": str(data["device_code"]),
+            "user_code": str(data["user_code"]),
+            "verification_uri": str(
+                data.get("verification_uri_complete") or data["verification_uri"]
+            ),
+            "expires_in": int(data.get("expires_in", 600)),
+            "interval": int(data.get("interval", 5)),
+            "token_endpoint": eps["token_endpoint"],
+        }
+
+    async def poll_device_login(
+        self,
+        *,
+        device_code: str,
+        token_endpoint: str | None = None,
+    ) -> dict[str, Any]:
+        ep = token_endpoint or (await self.discover_endpoints())["token_endpoint"]
+        async with httpx.AsyncClient(transport=self._transport, timeout=20.0) as client:
+            resp = await client.post(
+                ep,
+                data={
+                    "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                    "client_id": self._client_id,
+                    "device_code": device_code,
+                },
+            )
+        if resp.status_code == 400:
+            err = str(resp.json().get("error") or "")
+            if err in {"authorization_pending", "slow_down"}:
+                return {"status": "pending", "error": err}
+            raise DatabricksOIDCError(f"Device-code poll error: {err}")
+        if resp.status_code >= 400:
+            raise DatabricksOIDCError(f"Device-code poll failed ({resp.status_code}): {resp.text}")
+
+        data = resp.json()
+        now = self._clock()
+        expires_in = int(data.get("expires_in", 3600))
+        bundle = OAuthTokenBundle(
+            access_token=str(data["access_token"]),
+            refresh_token=str(data["refresh_token"]),
+            access_expires_at=now + expires_in,
+            session_expires_at=now + MAX_DEVICE_SESSION_SECONDS,
+        )
+        version = await self._store.save(CREDENTIAL_ROW_KEY, bundle.to_dict())
+        return {
+            "status": "authenticated",
+            "version": version,
+            "session_expires_at": bundle.session_expires_at,
+        }

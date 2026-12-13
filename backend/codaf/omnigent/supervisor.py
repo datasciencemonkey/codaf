@@ -1,0 +1,114 @@
+"""Opt-in OmnigentHostSupervisor holding dedicated advisory lock 0x434F44410002."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from codaf.db.leader import OMNIGENT_ADVISORY_LOCK_KEY
+from codaf.protocols import CredentialBroker, LeaderLease
+
+DEFAULT_SKILL_SOURCE = Path(__file__).resolve().parents[3] / "skills" / "codaf" / "SKILL.md"
+
+
+class OmnigentHostSupervisor:
+    """Supervises `omni host --server <url>` strictly when opted in, under its own advisory lock."""
+
+    def __init__(
+        self,
+        *,
+        enabled: bool = False,
+        server_url: str,
+        lease: LeaderLease,
+        broker: CredentialBroker,
+        skill_install_dir: Path | None = None,
+        process_spawner: Callable[[list[str]], Any] | None = None,
+    ) -> None:
+        self.enabled = enabled
+        self.server_url = server_url.rstrip("/")
+        self._lease = lease
+        self._broker = broker
+        self._skill_install_dir = skill_install_dir
+        self._spawner = process_spawner
+        self._running = False
+        self._paused_for_auth = False
+        self._restarts = 0
+        self._proc: Any = None
+
+    def install_path_a_skill(self, source: Path = DEFAULT_SKILL_SOURCE) -> Path | None:
+        """Install packaged skills/codaf/SKILL.md into the Omnigent host workspace."""
+        if self._skill_install_dir is None or not source.exists():
+            return None
+        dest_dir = self._skill_install_dir / "codaf"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / "SKILL.md"
+        shutil.copy2(source, dest)
+        return dest
+
+    def build_host_argv(self) -> list[str]:
+        omni_bin = shutil.which("omnigent") or shutil.which("omni") or "omni"
+        return [omni_bin, "host", "--server", self.server_url]
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "running": self._running,
+            "paused_for_auth": self._paused_for_auth,
+            "server_url": self.server_url,
+            "restarts": self._restarts,
+            "advisory_lock_key": hex(OMNIGENT_ADVISORY_LOCK_KEY),
+        }
+
+    async def start(self) -> dict[str, Any]:
+        if not self.enabled:
+            return self.status()
+        auth_state = await self._broker.auth_state()
+        if auth_state in {"UNAUTHENTICATED", "PAUSED_AUTH", "INTERACTIVE_OBO_ONLY"}:
+            self._paused_for_auth = True
+            self._running = False
+            return self.status()
+
+        await self._lease.acquire(OMNIGENT_ADVISORY_LOCK_KEY, holder="codaf-omnigent-host")
+        self.install_path_a_skill()
+        argv = self.build_host_argv()
+        if self._spawner is not None:
+            self._proc = self._spawner(argv)
+        else:
+            self._proc = await asyncio.create_subprocess_exec(*argv)
+        self._paused_for_auth = False
+        self._running = True
+        return self.status()
+
+    async def check_and_supervise_once(self) -> dict[str, Any]:
+        """Single health check tick: pause on PAUSED_AUTH or restart crashed process."""
+        if not self.enabled:
+            return self.status()
+        auth_state = await self._broker.auth_state()
+        if auth_state in {"UNAUTHENTICATED", "PAUSED_AUTH", "INTERACTIVE_OBO_ONLY"}:
+            await self.stop(paused_for_auth=True)
+            return self.status()
+        if self._paused_for_auth and not self._running:
+            return await self.start()
+        if self._running and self._proc is not None and self._proc.returncode is not None:
+            self._restarts += 1
+            argv = self.build_host_argv()
+            self._proc = (
+                self._spawner(argv)
+                if self._spawner is not None
+                else await asyncio.create_subprocess_exec(*argv)
+            )
+        return self.status()
+
+    async def stop(self, *, paused_for_auth: bool = False) -> dict[str, Any]:
+        if self._proc is not None:
+            with contextlib.suppress(Exception):
+                self._proc.terminate()
+            self._proc = None
+        self._running = False
+        self._paused_for_auth = paused_for_auth
+        await self._lease.release()
+        return self.status()
