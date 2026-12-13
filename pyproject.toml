@@ -20,6 +20,9 @@ dependencies = [
     "psycopg-pool>=3.2.0,<4.0.0",
 ]
 
+[project.scripts]
+codaf = "codaf.cli:main"
+
 [dependency-groups]
 dev = [
     "pytest>=8.3.0,<9.0.0",
