@@ -199,3 +199,116 @@ def test_bundle_checker_blocks_workflow_codeowners_symlink_lfs_out_of_scope_and_
     )
     assert r_bad_sha.passed is False
     assert any("sha256" in m.lower() for m in r_bad_sha.reasons)
+
+
+def test_bundle_checker_blocks_evil_merge_bypass_wrong_prereq_and_oversized_blob(
+    tmp_path: Path,
+) -> None:
+    bare, work, base_sha = _init_repo_and_base(tmp_path)
+    checker = BundleChecker()
+
+    # 1. Evil merge commit: side branch adds clean src/side.py; merge commit itself sneaks
+    # .github/workflows/pwn.yml + out-of-scope secret into the merge resolution!
+    _git(work, "checkout", "-b", "side", base_sha)
+    (work / "src" / "side.py").write_text("side = 1\n")
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", "clean side commit")
+
+    _git(work, "checkout", "-b", "codaf/evil-merge", base_sha)
+    (work / "src" / "main_edit.py").write_text("main_edit = 1\n")
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", "clean main commit")
+
+    _git(work, "merge", "--no-commit", "--no-ff", "side")
+    (work / ".github" / "workflows").mkdir(parents=True)
+    (work / ".github" / "workflows" / "pwn.yml").write_text("name: evil\n")
+    fake_tok = "ghp_" + "A" * 36
+    (work / "src" / "leaked.py").write_text(f'TOK = "{fake_tok}"\n')
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", "merge side cleanly")
+
+    evil_bundle = tmp_path / "evil_merge.bundle"
+    evil_sha = _make_bundle(work, base_sha, "codaf/evil-merge", evil_bundle)
+    evil_res = checker.check_bundle(
+        origin_bare_path=bare,
+        bundle_path=evil_bundle,
+        expected_bundle_sha256=evil_sha,
+        base_sha=base_sha,
+        branch="codaf/evil-merge",
+        ticket_paths=["src/**"],
+        factory_allowed_paths=["src/**"],
+    )
+    assert evil_res.passed is False
+    joined = " | ".join(evil_res.reasons).lower()
+    assert "merge" in joined
+    assert "denied" in joined
+    assert "secret" in joined
+
+    # 2. Wrong single-prerequisite bundle (created from a newer commit pushed to origin,
+    # NOT expected base_sha) MUST fail prerequisite verification ("requires this ref:")!
+    _git(work, "checkout", "main")
+    (work / "src" / "app.py").write_text("x = 99\n")
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", "advance main")
+    _git(work, "push", "origin", "main")
+    newer_sha = _git(work, "rev-parse", "HEAD")
+
+    _git(work, "checkout", "-b", "codaf/wrong-prereq", newer_sha)
+    (work / "src" / "app.py").write_text("x = 100\n")
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", "edit on newer sha")
+    wrong_prereq_bundle = tmp_path / "wrong_prereq.bundle"
+    wrong_prereq_sha = _make_bundle(work, newer_sha, "codaf/wrong-prereq", wrong_prereq_bundle)
+    prereq_res = checker.check_bundle(
+        origin_bare_path=bare,
+        bundle_path=wrong_prereq_bundle,
+        expected_bundle_sha256=wrong_prereq_sha,
+        base_sha=base_sha,
+        branch="codaf/wrong-prereq",
+        ticket_paths=["src/**"],
+        factory_allowed_paths=["src/**"],
+    )
+    assert prereq_res.passed is False
+    assert any("prerequisite" in m.lower() for m in prereq_res.reasons)
+
+    # 3. Oversized blob checked via cat-file -s before reading full blob
+    _git(work, "checkout", "-b", "codaf/oversize", base_sha)
+    (work / "src" / "big.txt").write_bytes(b"A" * 4096)
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", "big file")
+    big_bundle = tmp_path / "big.bundle"
+    big_sha = _make_bundle(work, base_sha, "codaf/oversize", big_bundle)
+    big_res = checker.check_bundle(
+        origin_bare_path=bare,
+        bundle_path=big_bundle,
+        expected_bundle_sha256=big_sha,
+        base_sha=base_sha,
+        branch="codaf/oversize",
+        ticket_paths=["src/**"],
+        factory_allowed_paths=["src/**"],
+        policy=BundleCheckPolicy(max_file_bytes=1024),
+    )
+    assert big_res.passed is False
+    assert any("max_file_bytes" in m.lower() for m in big_res.reasons)
+
+
+async def test_bundle_checker_async_offloads_to_thread(tmp_path: Path) -> None:
+    bare, work, base_sha = _init_repo_and_base(tmp_path)
+    _git(work, "checkout", "-b", "codaf/async-ok", base_sha)
+    (work / "src" / "app.py").write_text("x = 7\n")
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", "async ok")
+    bundle = tmp_path / "async.bundle"
+    sha = _make_bundle(work, base_sha, "codaf/async-ok", bundle)
+
+    res = await BundleChecker().check_bundle_async(
+        origin_bare_path=bare,
+        bundle_path=bundle,
+        expected_bundle_sha256=sha,
+        base_sha=base_sha,
+        branch="codaf/async-ok",
+        ticket_paths=["src/**"],
+        factory_allowed_paths=["src/**"],
+    )
+    assert res.passed is True
+    assert {c.path for c in res.file_changes} == {"src/app.py"}
