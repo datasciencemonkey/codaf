@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import contextlib
 import os
 from typing import Any
@@ -30,7 +31,9 @@ def _get_manager(app: Any) -> PtySessionManager:
 
 @router.get("/api/terminal/sessions")
 async def list_terminal_sessions(request: Request) -> dict[str, Any]:
-    return {"sessions": _get_manager(request.app).list_sessions()}
+    mgr = _get_manager(request.app)
+    await mgr.reap_exited_sessions()
+    return {"sessions": mgr.list_sessions()}
 
 
 @router.post("/api/terminal/sessions")
@@ -58,25 +61,47 @@ async def delete_terminal_session(session_id: str, request: Request) -> dict[str
 async def terminal_websocket(websocket: WebSocket, session_id: str) -> None:
     """WebSocket PTY bridge (Origin & single-use WebAuthn WS ticket verified by middleware)."""
     mgr = _get_manager(websocket.app)
+    await mgr.reap_exited_sessions()
     sess = mgr.get_session(session_id)
     if sess is None:
         await websocket.close(code=4404, reason="Terminal session not found")
         return
+    if not mgr.try_attach_ws(session_id):
+        await websocket.close(code=4409, reason="Terminal session already attached")
+        return
 
     await websocket.accept()
+    loop = asyncio.get_running_loop()
+    readable = asyncio.Event()
     stop = asyncio.Event()
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    fd = sess.master_fd
+
+    with contextlib.suppress(NotImplementedError, ValueError, OSError):
+        loop.add_reader(fd, readable.set)
 
     async def _read_pty() -> None:
-        while not stop.is_set():
-            try:
-                data = os.read(sess.master_fd, 4096)
-                if not data:
+        try:
+            while not stop.is_set():
+                try:
+                    data = os.read(fd, 4096)
+                    if not data:
+                        break
+                    text = decoder.decode(data, final=False)
+                    if text:
+                        await websocket.send_text(text)
+                except BlockingIOError:
+                    readable.clear()
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(readable.wait(), timeout=0.5)
+                except OSError:
                     break
-                await websocket.send_text(data.decode("utf-8", errors="replace"))
-            except BlockingIOError:
-                await asyncio.sleep(0.02)
-            except OSError:
-                break
+            tail = decoder.decode(b"", final=True)
+            if tail:
+                with contextlib.suppress(Exception):
+                    await websocket.send_text(tail)
+        finally:
+            await mgr.reap_exited_sessions()
 
     reader = asyncio.create_task(_read_pty())
     try:
@@ -87,11 +112,28 @@ async def terminal_websocket(websocket: WebSocket, session_id: str) -> None:
                 if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
                     mgr.resize(session_id, rows=int(parts[0]), cols=int(parts[1]))
             else:
-                os.write(sess.master_fd, msg.encode("utf-8"))
+                raw = msg.encode("utf-8")
+                view = memoryview(raw)
+                written = 0
+                while written < len(view):
+                    try:
+                        n = os.write(fd, view[written:])
+                        if n <= 0:
+                            break
+                        written += n
+                    except BlockingIOError:
+                        await asyncio.sleep(0.005)
+                    except OSError:
+                        break
     except WebSocketDisconnect:
         pass
     finally:
         stop.set()
+        readable.set()
+        with contextlib.suppress(NotImplementedError, ValueError, OSError):
+            loop.remove_reader(fd)
         reader.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await reader
+        mgr.detach_ws(session_id)
+        await mgr.reap_exited_sessions()

@@ -13,6 +13,7 @@ import httpx
 import psycopg
 
 from codaf.auth.cred_store import EncryptedCredentialStore
+from codaf.db.pool import DbTarget, acquire_connection
 
 CREDENTIAL_ROW_KEY = "databricks_oauth"
 WARNING_LEAD_SECONDS = 7200  # Warn 2 full hours BEFORE launches stop at max_wall_clock
@@ -76,7 +77,7 @@ class DatabricksCredentialBroker:
     def __init__(
         self,
         *,
-        conn: psycopg.AsyncConnection,
+        conn: DbTarget,
         cred_store: EncryptedCredentialStore,
         token_endpoint: str,
         client_id: str = "databricks-cli",
@@ -125,8 +126,11 @@ class DatabricksCredentialBroker:
         """Return a valid short-lived access token, serializing refresh via Postgres FOR UPDATE."""
         async with self._local_lock:
             now = self._clock()
-            async with self._conn.transaction():
-                raw, version = await self._store.load(CREDENTIAL_ROW_KEY, for_update=True)
+            async with acquire_connection(self._conn) as tx_conn, tx_conn.transaction():
+                load_kwargs: dict[str, Any] = {"for_update": True}
+                if tx_conn is not self._conn:
+                    load_kwargs["conn"] = tx_conn
+                raw, version = await self._store.load(CREDENTIAL_ROW_KEY, **load_kwargs)
                 if raw is None and self._in_memory_bundle is None:
                     raise RuntimeError("No Databricks OAuth session configured (UNAUTHENTICATED)")
                 bundle = (
@@ -152,7 +156,11 @@ class DatabricksCredentialBroker:
                     # Retain immediately in memory so transient DB write failure never drops it
                     self._in_memory_bundle = refreshed
                     self._paused_due_to_error = False
-                    await self._persist_with_retry(refreshed, expected_version=version)
+                    await self._persist_with_retry(
+                        refreshed,
+                        expected_version=version,
+                        conn=tx_conn,
+                    )
                     return refreshed.access_token
 
             # Backoff & re-read after invalid_grant before marking PAUSED_AUTH
@@ -201,16 +209,25 @@ class DatabricksCredentialBroker:
         bundle: OAuthTokenBundle,
         *,
         expected_version: int,
+        conn: psycopg.AsyncConnection | None = None,
         attempts: int = 3,
     ) -> None:
         last_exc: Exception | None = None
         for _ in range(attempts):
             try:
-                await self._store.save(
-                    CREDENTIAL_ROW_KEY,
-                    bundle.to_dict(),
-                    expected_version=expected_version,
-                )
+                if conn is not None and conn is not self._conn:
+                    await self._store.save(
+                        CREDENTIAL_ROW_KEY,
+                        bundle.to_dict(),
+                        expected_version=expected_version,
+                        conn=conn,
+                    )
+                else:
+                    await self._store.save(
+                        CREDENTIAL_ROW_KEY,
+                        bundle.to_dict(),
+                        expected_version=expected_version,
+                    )
                 return
             except OSError as exc:
                 last_exc = exc

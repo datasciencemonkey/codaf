@@ -230,6 +230,91 @@ async def test_genie_read_only_allowlist_and_hash_bound_fresh_obo_write_approval
         "Bearer obo-fresh-2",
     )
 
+    # Re-approving the already-executed approval MUST fail (no double-execution!)
+    with pytest.raises(PermissionError):
+        await client.approve_and_execute_write(
+            approval_id=approval_id,
+            expected_args_sha256=expected_hash,
+            approver="owner-42",
+            fresh_obo_token="obo-fresh-3",
+        )
+
+    # Invalid mcp_service with path traversal rejected
+    with pytest.raises(ValueError, match="Invalid mcp_service"):
+        await client.invoke_tool(
+            tool_name="genie_ask",
+            arguments={"question": "x"},
+            team_id="t1",
+            owner_user="owner-42",
+            factory_id="f1",
+            obo_token="obo-fresh-1",
+            mcp_service="../../admin/secrets",
+        )
+
+    # HTTP endpoint POST /api/mcp-approvals/{id}/approve enforces hash & fresh OBO token
+    w2 = await client.invoke_tool(
+        tool_name="jira_create_issue",
+        arguments={"project": "ENG", "summary": "Test"},
+        team_id="t1",
+        owner_user="owner-42",
+        factory_id="f1",
+        obo_token="obo-fresh-1",
+    )
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    app = create_main_app(
+        settings=settings,
+        webauthn_store=PostgresWebAuthnStore(db_conn),
+        broker=FakeCredentialBroker(),
+    )
+    app.state.db_conn = db_conn
+    app.state.genie_client = client
+    csrf = issue_csrf_token(settings.csrf_secret, settings.owner_user)
+    hdrs = {
+        "X-Forwarded-User": "owner-42",
+        "Origin": "http://localhost:8000",
+        "X-CoDAF-CSRF": csrf,
+    }
+    transport = httpx.ASGITransport(app=app, client=("203.0.113.5", 44444))
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost:8000") as hc:
+        # Attention queue includes args_json for human inspection
+        att = await hc.get("/api/attention", headers=hdrs)
+        mcp_items = [i for i in att.json()["items"] if i["kind"] == "mcp_write_approval"]
+        assert any(
+            i["approval_id"] == w2["approval_id"]
+            and i["args_json"] == {"project": "ENG", "summary": "Test"}
+            for i in mcp_items
+        )
+
+        # Missing fresh OBO token -> 401
+        no_obo = await hc.post(
+            f"/api/mcp-approvals/{w2['approval_id']}/approve",
+            json={"expected_args_sha256": w2["args_sha256"]},
+            headers=hdrs,
+        )
+        assert no_obo.status_code == 401
+
+        # Wrong hash -> 409
+        bad_hash = await hc.post(
+            f"/api/mcp-approvals/{w2['approval_id']}/approve",
+            json={"expected_args_sha256": "f" * 64},
+            headers={**hdrs, "X-Forwarded-Access-Token": "obo-fresh-http"},
+        )
+        assert bad_hash.status_code == 409
+
+        # Correct hash + fresh OBO -> 200 and executes
+        ok_http = await hc.post(
+            f"/api/mcp-approvals/{w2['approval_id']}/approve",
+            json={"expected_args_sha256": w2["args_sha256"]},
+            headers={**hdrs, "X-Forwarded-Access-Token": "obo-fresh-http"},
+        )
+        assert ok_http.status_code == 200
+        assert ok_http.json()["status"] == "executed"
+        assert executed_calls[-1] == (
+            "jira_create_issue",
+            {"project": "ENG", "summary": "Test"},
+            "Bearer obo-fresh-http",
+        )
+
 
 async def test_a2ui_sse_envelope_seq_conflict_and_llm_suggested_preference(
     db_conn: psycopg.AsyncConnection,

@@ -11,6 +11,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from codaf.a2ui.engine import ALLOWED_ACTIONS, A2UIEngine, A2UIValidationError
+from codaf.db.pool import request_db_connection
 from codaf.memory.preferences import PreferenceError, PreferenceStore
 
 router = APIRouter(prefix="/api/a2ui", tags=["a2ui"])
@@ -121,23 +122,22 @@ async def handle_a2ui_event(payload: A2UIEventRequest, request: Request) -> dict
         raise HTTPException(status_code=409, detail=detail)
 
     if payload.action == "save_preference_suggestion":
-        conn = getattr(request.app.state, "db_conn", None)
-        if conn is None:
-            raise HTTPException(status_code=503, detail="Database connection not configured")
         owner = str(request.scope["state"]["owner_user"])
         principal = str(request.scope["state"]["principal"])
         try:
-            pref = await PreferenceStore(conn).suggest_quarantined(
-                principal=principal,
-                team_id=str(payload.payload.get("team_id") or "default"),
-                owner=owner,
-                factory_id=str(payload.payload.get("factory_id") or ""),
-                pref_key=str(payload.payload.get("pref_key") or ""),
-                value_text=str(payload.payload.get("value_text") or ""),
-                raw_signal=str(payload.payload.get("raw_signal") or ""),
-                source_type="llm_suggested",
-                source_ref=payload.surface_id,
-            )
+            async with request_db_connection(request) as conn:
+                assert conn is not None
+                pref = await PreferenceStore(conn).suggest_quarantined(
+                    principal=principal,
+                    team_id=str(payload.payload.get("team_id") or "default"),
+                    owner=owner,
+                    factory_id=str(payload.payload.get("factory_id") or ""),
+                    pref_key=str(payload.payload.get("pref_key") or ""),
+                    value_text=str(payload.payload.get("value_text") or ""),
+                    raw_signal=str(payload.payload.get("raw_signal") or ""),
+                    source_type="llm_suggested",
+                    source_ref=payload.surface_id,
+                )
         except PreferenceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, "action": payload.action, "preference": pref}

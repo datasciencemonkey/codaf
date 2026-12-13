@@ -16,5 +16,10 @@ Verified lessons captured while building and testing CoDAF Issue #4 against real
 - Pair it with `CHECK ((scope = 'global') = (factory_id IS NULL))` so global rows always have `factory_id IS NULL` and factory rows always have a non-null `factory_id`.
 - Inside `activate()` and `promote_to_global()`, wrap `UPDATE ... SET status = 'superseded'` and `UPDATE ... SET status = 'active'` in one `async with conn.transaction():` block with `FOR UPDATE` on the target row so quarantined replacements never trigger unique-constraint races.
 
+## `AsyncConnectionPool` Per-Request Isolation & Safe `make_conninfo` (`#54`)
+- NEVER share a single `psycopg.AsyncConnection` across concurrent FastAPI HTTP handlers, background worker ticks, and `DatabricksCredentialBroker` (`async with conn.transaction():`) — concurrent coroutines collide with `OutOfOrderTransactionNesting`, `InFailedSqlTransaction`, and silent rollbacks of unrelated autocommit writes.
+- Use `psycopg_pool.AsyncConnectionPool(conninfo=dsn, min_size=2, max_size=12, open=False, kwargs={"autocommit": True})` attached to `app.state.db_pool`, borrowing isolated connections via `codaf.db.pool.request_db_connection(request)` and `acquire_connection(db)`.
+- Always construct `PG*` DSNs via `psycopg.conninfo.make_conninfo(...)` — string-interpolated `postgresql://{user}:{password}@...` crashes with `psycopg.ProgrammingError` whenever `PGPASSWORD` contains `@`, `:`, `#`, `%`, or `/`.
+
 ## `uv sync` in Fresh Worktrees
 - Running `UV_DEFAULT_INDEX=https://pypi-proxy.cloud.databricks.com/simple uv sync` without `--frozen` rewrites `uv.lock` with internal proxy URLs (caught automatically by `scripts/audit_marketplace_build.py`). Prefer `uv sync --frozen` when dependencies haven't changed, or run `scripts/rewrite_lockfiles.py` after intentional lock updates.

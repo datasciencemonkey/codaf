@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -78,6 +80,7 @@ async def run_foreground_wrapper(
         env=proc_env,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
+        start_new_session=True,
     )
 
     timed_out = False
@@ -86,10 +89,12 @@ async def run_foreground_wrapper(
         async def _pump() -> None:
             assert proc.stdout is not None
             while True:
-                line = await proc.stdout.readline()
-                if not line:
+                # Chunked reads avoid asyncio StreamReader's 64 KiB readline() ValueError
+                # on large stream-json tool outputs.
+                chunk = await proc.stdout.read(65536)
+                if not chunk:
                     break
-                ev_fh.write(line)
+                ev_fh.write(chunk)
                 ev_fh.flush()
 
         try:
@@ -97,7 +102,11 @@ async def run_foreground_wrapper(
             exit_code = await asyncio.wait_for(proc.wait(), timeout=30.0)
         except TimeoutError:
             timed_out = True
-            proc.kill()
+            # Kill the entire process group (harness + any grandchildren holding stdout)
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
             await proc.wait()
             exit_code = 124
 

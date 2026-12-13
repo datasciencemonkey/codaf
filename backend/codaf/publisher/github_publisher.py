@@ -47,7 +47,7 @@ class GitHubPublisher:
         factory_allowed_paths: list[str],
         policy: BundleCheckPolicy | None = None,
     ) -> PublishOutcome:
-        checked = self._checker.check_bundle(
+        checked = await self._checker.check_bundle_async(
             origin_bare_path=origin_bare_path,
             bundle_path=bundle_path,
             expected_bundle_sha256=expected_bundle_sha256,

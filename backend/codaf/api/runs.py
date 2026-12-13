@@ -10,6 +10,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from codaf.db.pool import request_db_connection
+
 router = APIRouter(prefix="/api/runs", tags=["runs"])
 
 
@@ -17,25 +19,19 @@ class RunInputRequest(BaseModel):
     answer: str = Field(min_length=1, max_length=8000)
 
 
-def _get_conn(request: Request):
-    conn = getattr(request.app.state, "db_conn", None)
-    if conn is None:
-        raise HTTPException(status_code=503, detail="Database connection not configured")
-    return conn
-
-
 @router.get("")
 async def list_runs(request: Request) -> dict[str, Any]:
-    conn = _get_conn(request)
-    cur = await conn.execute(
-        """
-        SELECT run_id, factory_id, issue_number, attempt, target, sandbox_name, state, pr_url
-        FROM codaf.runs
-        ORDER BY started_at DESC
-        LIMIT 50
-        """
-    )
-    rows = await cur.fetchall()
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        cur = await conn.execute(
+            """
+            SELECT run_id, factory_id, issue_number, attempt, target, sandbox_name, state, pr_url
+            FROM codaf.runs
+            ORDER BY started_at DESC
+            LIMIT 50
+            """
+        )
+        rows = await cur.fetchall()
     return {
         "runs": [
             {
@@ -56,17 +52,18 @@ async def list_runs(request: Request) -> dict[str, Any]:
 
 @router.get("/{run_id}")
 async def get_run(run_id: str, request: Request) -> dict[str, Any]:
-    conn = _get_conn(request)
-    cur = await conn.execute(
-        """
-        SELECT run_id, factory_id, issue_number, attempt, target, sandbox_id,
-               sandbox_name, state, exit_code, pr_url, usd_spent, summary, run_folder
-        FROM codaf.runs
-        WHERE run_id = %s
-        """,
-        (run_id,),
-    )
-    r = await cur.fetchone()
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        cur = await conn.execute(
+            """
+            SELECT run_id, factory_id, issue_number, attempt, target, sandbox_id,
+                   sandbox_name, state, exit_code, pr_url, usd_spent, summary, run_folder
+            FROM codaf.runs
+            WHERE run_id = %s
+            """,
+            (run_id,),
+        )
+        r = await cur.fetchone()
     if r is None:
         raise HTTPException(status_code=404, detail="Run not found")
     return {
@@ -89,12 +86,13 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
 @router.get("/{run_id}/stream")
 async def stream_run_events(run_id: str, request: Request) -> StreamingResponse:
     """SSE stream replaying events.jsonl with Last-Event-ID resume & proxy-safe headers."""
-    conn = _get_conn(request)
-    cur = await conn.execute(
-        "SELECT run_folder FROM codaf.runs WHERE run_id = %s",
-        (run_id,),
-    )
-    row = await cur.fetchone()
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        cur = await conn.execute(
+            "SELECT run_folder FROM codaf.runs WHERE run_id = %s",
+            (run_id,),
+        )
+        row = await cur.fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Run not found")
     run_folder = Path(row[0]) if row[0] else None
@@ -134,26 +132,27 @@ async def answer_run_input(
     request: Request,
 ) -> dict[str, Any]:
     """WebAuthn-guarded owner_browser-only answer to an awaiting_input run (NOT on Path A)."""
-    conn = _get_conn(request)
     owner = str(request.scope["state"]["owner_user"])
-    cur = await conn.execute(
-        """
-        SELECT team_id, factory_id, state
-        FROM codaf.runs
-        WHERE run_id = %s AND state = 'awaiting_input'
-        """,
-        (run_id,),
-    )
-    row = await cur.fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Run not awaiting input")
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        cur = await conn.execute(
+            """
+            SELECT team_id, factory_id, state
+            FROM codaf.runs
+            WHERE run_id = %s AND state = 'awaiting_input'
+            """,
+            (run_id,),
+        )
+        row = await cur.fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Run not awaiting input")
 
-    await conn.execute(
-        """
-        INSERT INTO codaf.messages
-          (team_id, launched_by, factory_id, run_id, direction, body, answered_at)
-        VALUES (%s, %s, %s, %s, 'owner_to_run', %s, NOW())
-        """,
-        (row[0], owner, row[1], run_id, payload.answer),
-    )
+        await conn.execute(
+            """
+            INSERT INTO codaf.messages
+              (team_id, launched_by, factory_id, run_id, direction, body, answered_at)
+            VALUES (%s, %s, %s, %s, 'owner_to_run', %s, NOW())
+            """,
+            (row[0], owner, row[1], run_id, payload.answer),
+        )
     return {"run_id": run_id, "recorded": True}

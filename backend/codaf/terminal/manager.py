@@ -24,6 +24,7 @@ class PtySession:
     master_fd: int
     shell: str
     ssh_command: str | None = None
+    ws_attached: bool = False
 
 
 class PtySessionManager:
@@ -39,13 +40,17 @@ class PtySessionManager:
         shell: str = "/bin/sh",
         ssh_command: str | None = None,
     ) -> dict[str, Any]:
+        await self.reap_exited_sessions()
         session_id = f"term_{uuid.uuid4().hex[:10]}"
         await self._capacity.admit(session_id)
         try:
             pid, master_fd = pty.fork()
             if pid == 0:
-                env = build_safe_pty_env()
-                os.execve(shell, [shell], env)  # noqa: S606
+                try:
+                    env = build_safe_pty_env()
+                    os.execve(shell, [shell], env)  # noqa: S606
+                except BaseException:
+                    os._exit(127)
             os.set_blocking(master_fd, False)
             sess = PtySession(
                 session_id=session_id,
@@ -64,6 +69,38 @@ class PtySessionManager:
         except Exception:
             await self._capacity.release(session_id)
             raise
+
+    async def reap_exited_sessions(self) -> list[str]:
+        """Reap any PTY child processes that exited voluntarily and free their capacity slots."""
+        dead_ids: list[str] = []
+        for sid, sess in list(self._sessions.items()):
+            try:
+                waited_pid, _status = os.waitpid(sess.pid, os.WNOHANG)
+                if waited_pid != 0:
+                    dead_ids.append(sid)
+            except ChildProcessError:
+                dead_ids.append(sid)
+        for sid in dead_ids:
+            sess = self._sessions.pop(sid, None)
+            if sess is not None:
+                with contextlib.suppress(OSError):
+                    os.close(sess.master_fd)
+                await self._capacity.release(sid)
+        return dead_ids
+
+    def try_attach_ws(self, session_id: str) -> bool:
+        """Atomically claim the single active WebSocket attachment for a PTY session."""
+        sess = self._sessions.get(session_id)
+        if sess is None or sess.ws_attached:
+            return False
+        sess.ws_attached = True
+        return True
+
+    def detach_ws(self, session_id: str) -> None:
+        """Release the active WebSocket attachment for a PTY session."""
+        sess = self._sessions.get(session_id)
+        if sess is not None:
+            sess.ws_attached = False
 
     def list_sessions(self) -> list[dict[str, Any]]:
         return [
