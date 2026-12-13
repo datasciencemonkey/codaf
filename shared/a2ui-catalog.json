@@ -1,0 +1,38 @@
+{
+  "catalogId": "codaf.custom.v1",
+  "version": "1.0",
+  "description": "CoDAF restricted A2UI v1.0 custom catalog (never registers basicCatalog; excludes Image, Video, AudioPlayer).",
+  "maxDepth": 12,
+  "maxPayloadBytes": 262144,
+  "components": [
+    "Container",
+    "Row",
+    "Column",
+    "Card",
+    "Text",
+    "Markdown",
+    "Badge",
+    "Metric",
+    "Table",
+    "CodeBlock",
+    "DiffPreview",
+    "Progress",
+    "Alert",
+    "Form",
+    "Input",
+    "Select",
+    "CheckBox",
+    "Button"
+  ],
+  "functions": {
+    "openUrl": {
+      "allowlistedSchemes": ["https"],
+      "allowlistedHostRules": ["github.com", "<workspace_host>"]
+    }
+  },
+  "allowedActions": [
+    "draft_ticket_preview",
+    "run_genie_followup",
+    "save_preference_suggestion"
+  ]
+}
