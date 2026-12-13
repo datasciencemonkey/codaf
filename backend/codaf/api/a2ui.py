@@ -40,6 +40,19 @@ def _get_engine(request: Request) -> A2UIEngine:
 @router.post("/turn")
 async def create_a2ui_turn(payload: TurnRequest, request: Request) -> dict[str, Any]:
     """Explicit-mode turn (Ask Genie vs Plan Coding); never silently switches modes."""
+    orchestrator = getattr(request.app.state, "orchestrator", None)
+    if orchestrator is not None:
+        owner = str(request.scope["state"]["owner_user"])
+        obo = request.headers.get("x-forwarded-access-token")
+        result = await orchestrator.run_turn(
+            owner_user=owner,
+            mode=payload.mode,
+            prompt=payload.prompt,
+            factory_id=payload.factory_id,
+            obo_token=obo,
+        )
+        return result.envelope
+
     engine = _get_engine(request)
     # Strip HTML brackets from echo so generated Markdown always passes strict sanitizer
     safe_prompt = payload.prompt.replace("<", "").replace(">", "")
