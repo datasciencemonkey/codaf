@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -15,6 +16,7 @@ from codaf.db.pool import DbTarget, acquire_connection
 from codaf.protocols import CredentialBroker
 
 _MCP_SERVICE_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+MCP_PROTOCOL_VERSION = "2025-03-26"
 
 
 def _validate_mcp_service(mcp_service: str) -> str:
@@ -65,6 +67,173 @@ class GenieOneClient:
         self._broker = broker
         self._read_allowlist = set(DEFAULT_READ_ONLY_TOOLS) | set(extra_read_only_tools or set())
         self._transport = transport
+        self._sessions: dict[str, str] = {}
+
+    async def _rpc(
+        self,
+        *,
+        mcp_service: str,
+        method: str,
+        params: dict[str, Any],
+        token: str,
+    ) -> dict[str, Any]:
+        service = _validate_mcp_service(mcp_service)
+        url = f"{self._base}/ai-gateway/mcp-services/{service}"
+        headers: dict[str, str] = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
+        session_id = self._sessions.get(service)
+        if session_id:
+            headers["Mcp-Session-Id"] = session_id
+
+        rpc_body = {
+            "jsonrpc": "2.0",
+            "id": f"rpc_{uuid.uuid4().hex[:12]}",
+            "method": method,
+            "params": params,
+        }
+        async with httpx.AsyncClient(transport=self._transport, timeout=30.0) as client:
+            resp = await client.post(url, headers=headers, json=rpc_body)
+
+        new_sid = resp.headers.get("mcp-session-id")
+        if new_sid:
+            self._sessions[service] = new_sid
+
+        if resp.status_code >= 400:
+            raise RuntimeError(f"MCP JSON-RPC {method} failed ({resp.status_code}): {resp.text}")
+
+        data = resp.json()
+        if isinstance(data, dict) and "error" in data and data["error"] is not None:
+            err = data["error"]
+            raise RuntimeError(f"MCP JSON-RPC {method} error: {err}")
+        if isinstance(data, dict) and "result" in data:
+            res = data["result"]
+            return res if isinstance(res, dict) else {"value": res}
+        return data if isinstance(data, dict) else {"value": data}
+
+    async def discover_tools(
+        self,
+        *,
+        mcp_service: str = "system.ai.genie_one_mcp",
+        obo_token: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Initialize a streamable-HTTP MCP session and list tools tagged with read_only."""
+        service = _validate_mcp_service(mcp_service)
+        token = await self._resolve_token(obo_token)
+        if service not in self._sessions:
+            await self._rpc(
+                mcp_service=service,
+                method="initialize",
+                params={
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "codaf", "version": "0.1.0"},
+                },
+                token=token,
+            )
+        listed = await self._rpc(
+            mcp_service=service,
+            method="tools/list",
+            params={},
+            token=token,
+        )
+        raw_tools = listed.get("tools") or []
+        out: list[dict[str, Any]] = []
+        for t in raw_tools:
+            if not isinstance(t, dict) or not t.get("name"):
+                continue
+            name = str(t["name"])
+            out.append(
+                {
+                    "name": name,
+                    "description": str(t.get("description") or ""),
+                    "inputSchema": dict(t.get("inputSchema") or {}),
+                    "read_only": name in self._read_allowlist,
+                    "mcp_service": service,
+                }
+            )
+        return out
+
+    async def ask_and_poll(
+        self,
+        *,
+        question: str,
+        team_id: str,
+        owner_user: str,
+        factory_id: str | None,
+        obo_token: str | None = None,
+        conversation_id: str | None = None,
+        mcp_service: str = "system.ai.genie_one_mcp",
+        max_polls: int = 6,
+        poll_interval_seconds: float = 0.05,
+    ) -> dict[str, Any]:
+        """Run Genie One workflow: genie_ask -> bounded poll -> genie_get_query_result."""
+        ask_args: dict[str, Any] = {"question": question}
+        if conversation_id:
+            ask_args["conversation_id"] = conversation_id
+        ask_res = await self.invoke_tool(
+            tool_name="genie_ask",
+            arguments=ask_args,
+            team_id=team_id,
+            owner_user=owner_user,
+            factory_id=factory_id,
+            obo_token=obo_token,
+            mcp_service=mcp_service,
+        )
+        payload = ask_res.get("result")
+        if not isinstance(payload, dict):
+            return {"status": "completed", "conversation_id": conversation_id, "result": payload}
+
+        conv_id = str(payload.get("conversation_id") or conversation_id or "")
+        msg_id = payload.get("message_id")
+        status = str(payload.get("status") or "COMPLETED").upper()
+
+        poll_payload = payload
+        if msg_id and status not in {"COMPLETED", "FAILED", "CANCELLED"}:
+            for attempt in range(max_polls):
+                if attempt > 0 and poll_interval_seconds > 0:
+                    await asyncio.sleep(poll_interval_seconds * min(2**attempt, 8))
+                polled = await self.invoke_tool(
+                    tool_name="genie_poll_response",
+                    arguments={"conversation_id": conv_id, "message_id": str(msg_id)},
+                    team_id=team_id,
+                    owner_user=owner_user,
+                    factory_id=factory_id,
+                    obo_token=obo_token,
+                    mcp_service=mcp_service,
+                )
+                if isinstance(polled.get("result"), dict):
+                    poll_payload = polled["result"]
+                    status = str(poll_payload.get("status") or "COMPLETED").upper()
+                    if status in {"COMPLETED", "FAILED", "CANCELLED"}:
+                        break
+
+        query_result: Any = None
+        if status == "COMPLETED" and msg_id and poll_payload.get("attachment_id"):
+            qr = await self.invoke_tool(
+                tool_name="genie_get_query_result",
+                arguments={
+                    "conversation_id": conv_id,
+                    "message_id": str(msg_id),
+                    "attachment_id": str(poll_payload["attachment_id"]),
+                },
+                team_id=team_id,
+                owner_user=owner_user,
+                factory_id=factory_id,
+                obo_token=obo_token,
+                mcp_service=mcp_service,
+            )
+            query_result = qr.get("result")
+
+        return {
+            "status": status.lower(),
+            "conversation_id": conv_id or None,
+            "message_id": msg_id,
+            "response": poll_payload,
+            "query_result": query_result,
+        }
 
     async def _resolve_token(self, obo_token: str | None) -> str:
         tok = (obo_token or "").strip()
@@ -198,15 +367,28 @@ class GenieOneClient:
         arguments: dict[str, Any],
         token: str,
     ) -> Any:
-        service = _validate_mcp_service(mcp_service)
-        url = f"{self._base}/ai-gateway/mcp-services/{service}"
-        async with httpx.AsyncClient(transport=self._transport, timeout=30.0) as client:
-            resp = await client.post(
-                url,
-                headers={"Authorization": f"Bearer {token}"},
-                json={"tool": tool_name, "arguments": arguments},
-            )
-        if resp.status_code >= 400:
-            raise RuntimeError(f"MCP call failed ({resp.status_code}): {resp.text}")
-        data = resp.json()
-        return data.get("result", data)
+        result = await self._rpc(
+            mcp_service=mcp_service,
+            method="tools/call",
+            params={"name": tool_name, "arguments": arguments},
+            token=token,
+        )
+        # Unwrap standard MCP tools/call `content` blocks if present, preserving structured payload
+        if isinstance(result, dict) and "structuredContent" in result:
+            return result["structuredContent"]
+        if isinstance(result, dict) and isinstance(result.get("content"), list):
+            texts = [
+                str(block.get("text"))
+                for block in result["content"]
+                if isinstance(block, dict) and block.get("type") == "text" and "text" in block
+            ]
+            if len(texts) == 1:
+                try:
+                    return json.loads(texts[0])
+                except json.JSONDecodeError:
+                    return texts[0]
+            if texts:
+                return "\n".join(texts)
+        if isinstance(result, dict) and set(result.keys()) == {"value"}:
+            return result["value"]
+        return result
