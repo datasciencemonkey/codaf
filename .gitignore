@@ -37,3 +37,4 @@ npm-debug.log*
 .human_docs/
 .omc/
 .npmrc
+*.tsbuildinfo
