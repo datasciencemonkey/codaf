@@ -2,6 +2,7 @@ import type { FitAddon } from "@xterm/addon-fit";
 import type { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
+import { mintTerminalWsTicket } from "../auth/webauthn";
 import { CloseIcon, TerminalIcon } from "../components/Icons";
 
 export interface TerminalTab {
@@ -14,6 +15,8 @@ type WsState = "idle" | "connecting" | "connected" | "disconnected" | "conflict"
 interface Props {
   initialTabs?: TerminalTab[];
   liveWebSocket?: boolean;
+  csrfToken?: string;
+  devMode?: boolean;
   onCreateSession?: (sshCommand?: string) => void;
   onCloseSession?: (sessionId: string) => void;
 }
@@ -21,6 +24,8 @@ interface Props {
 export function TerminalView({
   initialTabs = [],
   liveWebSocket = false,
+  csrfToken = "",
+  devMode = true,
   onCreateSession,
   onCloseSession,
 }: Props) {
@@ -130,47 +135,61 @@ export function TerminalView({
       setWsState("idle");
       return;
     }
+    let cancelled = false;
+    let ws: WebSocket | null = null;
     setWsState("connecting");
-    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(
-      `${proto}//${window.location.host}/ws/terminal/${encodeURIComponent(activeId)}`
-    );
-    wsRef.current = ws;
 
-    ws.onopen = () => {
-      setWsState("connected");
-      if (xtermRef.current && fitRef.current) {
-        try {
-          fitRef.current.fit();
-          ws.send(`\x1b]resize:${xtermRef.current.rows},${xtermRef.current.cols}`);
-        } catch {
-          // Ignore fit errors in headless/zero-size containers
-        }
+    void (async () => {
+      try {
+        const ticket =
+          !devMode && csrfToken ? await mintTerminalWsTicket(activeId, csrfToken, false) : null;
+        if (cancelled) return;
+        const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+        const qs = ticket ? `?ws_ticket=${encodeURIComponent(ticket)}` : "";
+        ws = new WebSocket(
+          `${proto}//${window.location.host}/ws/terminal/${encodeURIComponent(activeId)}${qs}`
+        );
+        wsRef.current = ws;
+
+        ws.onopen = () => {
+          setWsState("connected");
+          if (xtermRef.current && fitRef.current) {
+            try {
+              fitRef.current.fit();
+              ws?.send(`\x1b]resize:${xtermRef.current.rows},${xtermRef.current.cols}`);
+            } catch {
+              // Ignore fit errors in headless/zero-size containers
+            }
+          }
+        };
+
+        ws.onmessage = (ev) => {
+          const text = String(ev.data ?? "");
+          xtermRef.current?.write(text);
+          setOutput((prev) => ({
+            ...prev,
+            [activeId]: ((prev[activeId] ?? "") + text).slice(-24000),
+          }));
+        };
+
+        ws.onclose = (ev) => {
+          setWsState(ev.code === 4409 ? "conflict" : "disconnected");
+        };
+
+        ws.onerror = () => {
+          setWsState("disconnected");
+        };
+      } catch {
+        if (!cancelled) setWsState("disconnected");
       }
-    };
-
-    ws.onmessage = (ev) => {
-      const text = String(ev.data ?? "");
-      xtermRef.current?.write(text);
-      setOutput((prev) => ({
-        ...prev,
-        [activeId]: ((prev[activeId] ?? "") + text).slice(-24000),
-      }));
-    };
-
-    ws.onclose = (ev) => {
-      setWsState(ev.code === 4409 ? "conflict" : "disconnected");
-    };
-
-    ws.onerror = () => {
-      setWsState("disconnected");
-    };
+    })();
 
     return () => {
-      ws.close();
+      cancelled = true;
+      ws?.close();
       wsRef.current = null;
     };
-  }, [liveWebSocket, activeId]);
+  }, [liveWebSocket, activeId, csrfToken, devMode]);
 
   const handleNew = () => {
     if (liveWebSocket && onCreateSession) {

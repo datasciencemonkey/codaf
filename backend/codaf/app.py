@@ -9,6 +9,10 @@ from codaf.auth.middleware import JwksVerifier, TrustBoundaryMiddleware
 from codaf.auth.peer import IPAddress, PeerPolicyMiddleware
 from codaf.auth.webauthn import DefaultDenyWebAuthnMiddleware, WebAuthnService
 from codaf.config import Settings, load_settings
+from codaf.observability import (
+    SecurityHeadersAndRequestIdMiddleware,
+    register_error_handlers,
+)
 from codaf.protocols import (
     CredentialBroker,
     FakeCredentialBroker,
@@ -40,13 +44,16 @@ def create_main_app(
     app.state.webauthn = webauthn
     app.state.broker = broker or FakeCredentialBroker()
     app.state.mounted_routers = register_routers(app, build_variant=cfg.build_variant)
+    register_error_handlers(app)
 
     # Middleware order (Starlette wraps outside-in: last added runs first):
-    # 1. PeerPolicyMiddleware (outermost — rejects local peers before reading headers/body)
-    # 2. TrustBoundaryMiddleware (owner, JWKS, Origin, CSRF, raw body hash <= 1MB, CSP)
-    # 3. DefaultDenyWebAuthnMiddleware (innermost — verifies WebAuthn using body hash + owner)
+    # 1. SecurityHeadersAndRequestIdMiddleware (outermost — headers + X-Request-ID even on 403)
+    # 2. PeerPolicyMiddleware (rejects local peers before reading headers/body)
+    # 3. TrustBoundaryMiddleware (owner, JWKS, Origin, CSRF, raw body hash <= 1MB, CSP)
+    # 4. DefaultDenyWebAuthnMiddleware (innermost — verifies WebAuthn using body hash + owner)
     app.add_middleware(DefaultDenyWebAuthnMiddleware, settings=cfg, webauthn=webauthn)
     app.add_middleware(TrustBoundaryMiddleware, settings=cfg, jwks_verifier=jwks_verifier)
     app.add_middleware(PeerPolicyMiddleware, settings=cfg, local_ips=local_ips)
+    app.add_middleware(SecurityHeadersAndRequestIdMiddleware, settings=cfg)
 
     return app

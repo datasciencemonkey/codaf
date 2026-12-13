@@ -1,4 +1,11 @@
-/** Browser WebAuthn passkey step-up client (ES256 assertion bound to method, path & body SHA-256). */
+/** Browser WebAuthn passkey enrollment & step-up client (ES256 assertion + WS tickets). */
+
+export class WebAuthnCancelledError extends Error {
+  constructor(message = "Passkey prompt was cancelled") {
+    super(message);
+    this.name = "WebAuthnCancelledError";
+  }
+}
 
 function toBase64Url(buf: ArrayBuffer | Uint8Array): string {
   const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
@@ -20,6 +27,18 @@ function fromBase64Url(b64u: string): Uint8Array {
   return out;
 }
 
+/** Convert a SubjectPublicKeyInfo DER ArrayBuffer to PEM format. */
+export function spkiToPem(spki: ArrayBuffer): string {
+  const bytes = new Uint8Array(spki);
+  let binary = "";
+  for (let i = 0; i < bytes.byteLength; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  const b64 = btoa(binary);
+  const lines = b64.match(/.{1,64}/g) ?? [b64];
+  return `-----BEGIN PUBLIC KEY-----\n${lines.join("\n")}\n-----END PUBLIC KEY-----\n`;
+}
+
 export async function sha256Hex(rawBody: string): Promise<string> {
   const data = new TextEncoder().encode(rawBody);
   const digest = await crypto.subtle.digest("SHA-256", data);
@@ -33,6 +52,90 @@ export interface StepUpParams {
   pathWithQuery: string;
   rawBody: string;
   csrfToken: string;
+}
+
+export interface RegisterPasskeyParams {
+  ownerUser: string;
+  rpId: string;
+  csrfToken: string;
+  setupCode?: string;
+}
+
+/** Enroll a new ES256 passkey via navigator.credentials.create() and register it with CoDAF. */
+export async function registerPasskey({
+  ownerUser,
+  rpId,
+  csrfToken,
+  setupCode,
+}: RegisterPasskeyParams): Promise<{ credential_id: string; registered: boolean }> {
+  if (typeof navigator === "undefined" || !navigator.credentials?.create) {
+    throw new Error("Passkey creation is not supported in this browser");
+  }
+  const challengeBytes = new Uint8Array(32);
+  crypto.getRandomValues(challengeBytes);
+  const userIdBytes = new TextEncoder().encode(ownerUser).slice(0, 64);
+
+  let created: PublicKeyCredential | null;
+  try {
+    created = (await navigator.credentials.create({
+      publicKey: {
+        challenge: challengeBytes.buffer as ArrayBuffer,
+        rp: { id: rpId, name: "CoDAF Control Plane" },
+        user: {
+          id: userIdBytes.buffer as ArrayBuffer,
+          name: ownerUser,
+          displayName: ownerUser,
+        },
+        pubKeyCredParams: [{ type: "public-key", alg: -7 }], // ES256 (P-256)
+        authenticatorSelection: {
+          userVerification: "required",
+          residentKey: "preferred",
+        },
+        attestation: "none",
+        timeout: 60_000,
+      },
+    })) as PublicKeyCredential | null;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "NotAllowedError") {
+      throw new WebAuthnCancelledError("Passkey enrollment was cancelled or timed out");
+    }
+    throw err;
+  }
+
+  if (!created) {
+    throw new WebAuthnCancelledError("Passkey enrollment was cancelled");
+  }
+
+  const attResp = created.response as AuthenticatorAttestationResponse;
+  const spki = attResp.getPublicKey?.();
+  if (!spki) {
+    throw new Error("Browser authenticator did not expose ES256 SPKI public key");
+  }
+  const publicKeyPem = spkiToPem(spki);
+
+  const resp = await fetch("/api/auth/webauthn/register", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-CoDAF-CSRF": csrfToken,
+    },
+    body: JSON.stringify({
+      credential_id: created.id,
+      public_key_pem: publicKeyPem,
+      setup_code: setupCode?.trim() || null,
+    }),
+  });
+  if (!resp.ok) {
+    let detail = `Passkey registration failed (${resp.status})`;
+    try {
+      const data = await resp.json();
+      if (typeof data?.detail === "string") detail = data.detail;
+    } catch {
+      // ignore
+    }
+    throw new Error(detail);
+  }
+  return (await resp.json()) as { credential_id: string; registered: boolean };
 }
 
 /** Request a single-use challenge and sign an assertion via browser navigator.credentials.get. */
@@ -64,17 +167,25 @@ export async function buildWebAuthnHeader({
   const { challenge, rp_id } = (await chResp.json()) as { challenge: string; rp_id: string };
   const challengeBytes = fromBase64Url(challenge);
 
-  const cred = (await navigator.credentials.get({
-    publicKey: {
-      challenge: challengeBytes.buffer as ArrayBuffer,
-      rpId: rp_id,
-      userVerification: "required",
-      timeout: 60_000,
-    },
-  })) as PublicKeyCredential | null;
+  let cred: PublicKeyCredential | null;
+  try {
+    cred = (await navigator.credentials.get({
+      publicKey: {
+        challenge: challengeBytes.buffer as ArrayBuffer,
+        rpId: rp_id,
+        userVerification: "required",
+        timeout: 60_000,
+      },
+    })) as PublicKeyCredential | null;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "NotAllowedError") {
+      throw new WebAuthnCancelledError("Passkey verification was cancelled");
+    }
+    throw err;
+  }
 
   if (!cred) {
-    throw new Error("WebAuthn assertion cancelled by user");
+    throw new WebAuthnCancelledError("WebAuthn assertion cancelled by user");
   }
   const resp = cred.response as AuthenticatorAssertionResponse;
   const payload = {
