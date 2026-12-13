@@ -21,9 +21,14 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from codaf.auth.middleware import MUTATING_METHODS
 from codaf.config import Settings
+from codaf.observability import emit_security_audit
 from codaf.protocols import WebAuthnCredential, WebAuthnCredentialStore
 
 MAX_CHALLENGE_TTL_SECONDS = 120
+MAX_LIVE_CHALLENGES = 32
+MAX_LIVE_WS_TICKETS = 32
+MAX_CONSECUTIVE_STEPUP_FAILURES = 5
+STEPUP_LOCKOUT_SECONDS = 60.0
 FLAG_UP = 0x01
 FLAG_UV = 0x04
 
@@ -89,6 +94,8 @@ class WebAuthnService:
         self._clock = time.time if clock is None else clock
         self._challenges: dict[str, IssuedChallenge] = {}
         self._ws_tickets: dict[str, _WsTicket] = {}
+        self._failure_counts: dict[str, int] = {}
+        self._locked_until: dict[str, float] = {}
 
     def issue_challenge(
         self,
@@ -102,6 +109,10 @@ class WebAuthnService:
             msg = f"Challenge TTL must be between 1 and {MAX_CHALLENGE_TTL_SECONDS} seconds"
             raise ValueError(msg)
         self._prune_expired()
+        # Enforce strict upper bound on live challenges (FIFO eviction prevents memory DoS)
+        while len(self._challenges) >= MAX_LIVE_CHALLENGES:
+            oldest_key = next(iter(self._challenges))
+            self._challenges.pop(oldest_key, None)
         token = _b64u_encode(secrets.token_bytes(32))
         issued = IssuedChallenge(
             challenge=token,
@@ -156,6 +167,59 @@ class WebAuthnService:
 
     async def verify_assertion(
         self,
+        owner_user: str,
+        method: str,
+        path_with_query: str,
+        body_sha256: str,
+        assertion: dict[str, Any],
+    ) -> WebAuthnCredential:
+        now = self._clock()
+        locked_until = self._locked_until.get(owner_user, 0.0)
+        if now < locked_until:
+            emit_security_audit(
+                "webauthn_lockout_denied",
+                actor=owner_user,
+                details={"method": method, "path": path_with_query},
+            )
+            raise WebAuthnError("Too many failed WebAuthn attempts; step-up temporarily locked")
+        try:
+            cred = await self._verify_assertion_inner(
+                owner_user=owner_user,
+                method=method,
+                path_with_query=path_with_query,
+                body_sha256=body_sha256,
+                assertion=assertion,
+            )
+        except WebAuthnError as exc:
+            fails = self._failure_counts.get(owner_user, 0) + 1
+            self._failure_counts[owner_user] = fails
+            if fails >= MAX_CONSECUTIVE_STEPUP_FAILURES:
+                self._locked_until[owner_user] = self._clock() + STEPUP_LOCKOUT_SECONDS
+                self._failure_counts[owner_user] = 0
+                emit_security_audit(
+                    "webauthn_lockout_triggered",
+                    actor=owner_user,
+                    details={"lockout_seconds": STEPUP_LOCKOUT_SECONDS},
+                )
+            else:
+                emit_security_audit(
+                    "webauthn_stepup_failed",
+                    actor=owner_user,
+                    details={"reason": str(exc), "consecutive_failures": fails},
+                )
+            raise
+        self._failure_counts[owner_user] = 0
+        self._locked_until.pop(owner_user, None)
+        emit_security_audit(
+            "webauthn_stepup_ok",
+            actor=owner_user,
+            details={"cred_id": cred.cred_id, "method": method, "path": path_with_query},
+        )
+        return cred
+
+    async def _verify_assertion_inner(
+        self,
+        *,
         owner_user: str,
         method: str,
         path_with_query: str,
@@ -239,6 +303,9 @@ class WebAuthnService:
             msg = f"WS ticket TTL must be between 1 and {MAX_CHALLENGE_TTL_SECONDS} seconds"
             raise ValueError(msg)
         self._prune_expired()
+        while len(self._ws_tickets) >= MAX_LIVE_WS_TICKETS:
+            oldest_key = next(iter(self._ws_tickets))
+            self._ws_tickets.pop(oldest_key, None)
         token = _b64u_encode(secrets.token_bytes(32))
         self._ws_tickets[token] = _WsTicket(
             owner_user=owner_user,
