@@ -44,7 +44,8 @@ def _parse_cidrs(raw: str | None) -> tuple[IPNetwork, ...]:
         try:
             nets.append(ipaddress.ip_network(token, strict=False))
         except ValueError as exc:
-            raise ConfigurationError(f"Invalid CIDR in CODAF_ALLOWED_PEER_CIDRS: {token!r}") from exc
+            msg = f"Invalid CIDR in CODAF_ALLOWED_PEER_CIDRS: {token!r}"
+            raise ConfigurationError(msg) from exc
     return tuple(nets)
 
 
