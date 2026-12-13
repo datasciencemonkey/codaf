@@ -1,23 +1,62 @@
-"""Single-writer fenced FactoryWorker joined on singleton codaf.leader.epoch."""
+"""Single-writer fenced FactoryWorker joined on singleton codaf.leader.epoch (#55, #65)."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import json
 import shutil
+import tempfile
 import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY
+from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, fenced_tx
 from codaf.db.pool import DbTarget, acquire_connection
+from codaf.db.repos import FactoryConfig, FactoryRepo, IntakeRepo
+from codaf.execution.base import ExecutionTarget, TargetHandle
+from codaf.execution.compiler import RunBundleCompiler
+from codaf.gate.evaluator import GateContext, GateEvaluator, TicketGateInput
+from codaf.memory.preferences import PreferenceStore
 from codaf.protocols import CredentialBroker, LeaderLease
+from codaf.publisher.github_publisher import GitHubPublisher
 
 DEFAULT_STALL_WINDOW_SECONDS = 3600
 DEFAULT_RUN_RETENTION_DAYS = 14
 
+TargetResolver = Callable[[str, dict[str, Any]], ExecutionTarget | None]
+OriginRepoResolver = Callable[[str, dict[str, Any]], Path | None]
+
+
+@dataclass(slots=True)
+class _ActiveExecution:
+    run_id: str
+    factory_id: str
+    issue_number: int
+    branch: str
+    base_sha: str
+    repo: str
+    base_branch: str
+    title: str
+    ticket_paths: list[str]
+    factory_allowed_paths: list[str]
+    run_folder: Path
+    target: ExecutionTarget
+    handle: TargetHandle
+    task: asyncio.Task[Any]
+
 
 class FactoryWorker:
-    """Deterministic always-on worker fenced by codaf.leader and LeaderLease."""
+    """Deterministic always-on worker fenced by codaf.leader and LeaderLease.
+
+    Drives the complete fenced delivery pipeline:
+      claim intake -> Gate (6 checks) -> compile bundle -> target create/start ->
+      poll & download_artifacts -> BundleChecker + GitHubPublisher -> in_review / needs_human.
+    """
 
     def __init__(
         self,
@@ -28,6 +67,12 @@ class FactoryWorker:
         worker_id: str = "codaf-worker-1",
         stall_window_seconds: int = DEFAULT_STALL_WINDOW_SECONDS,
         runs_root: Path | None = None,
+        gate: GateEvaluator | None = None,
+        compiler: RunBundleCompiler | None = None,
+        target_resolver: TargetResolver | None = None,
+        publisher: GitHubPublisher | None = None,
+        origin_repo_resolver: OriginRepoResolver | None = None,
+        workspace_host: str = "https://localhost",
     ) -> None:
         self._conn = conn
         self._lease = lease
@@ -35,8 +80,20 @@ class FactoryWorker:
         self.worker_id = worker_id
         self.stall_window_seconds = stall_window_seconds
         self.runs_root = runs_root
+        self._gate = gate or GateEvaluator()
+        self._compiler = compiler or RunBundleCompiler()
+        self._target_resolver = target_resolver
+        self._publisher = publisher
+        self._origin_repo_resolver = origin_repo_resolver
+        self._workspace_host = workspace_host
         self.paused = False
         self._epoch = 0
+        self.wake_event = asyncio.Event()
+        self._active: dict[str, _ActiveExecution] = {}
+
+    def wake(self) -> None:
+        """Immediately wake the worker loop after intake, approval, or input events."""
+        self.wake_event.set()
 
     @property
     def fencing_epoch(self) -> int:
@@ -56,6 +113,13 @@ class FactoryWorker:
         return self._epoch
 
     async def stop(self) -> None:
+        for active in list(self._active.values()):
+            active.task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await active.task
+            with contextlib.suppress(Exception):
+                await active.target.cleanup(active.handle)
+        self._active.clear()
         await self._lease.release()
 
     async def _require_live_lease(self) -> bool:
@@ -109,6 +173,510 @@ class FactoryWorker:
                 (self.worker_id, self._epoch, expires_at, auth_state),
             )
 
+    async def claim_intake_items(self, limit: int = 5) -> list[int]:
+        """Claim queued codaf.intake rows under fenced_tx so intake never stalls."""
+        if not await self._require_live_lease():
+            return []
+        claimed_ids: list[int] = []
+        for _ in range(limit):
+            async with acquire_connection(self._conn) as db:
+                async with fenced_tx(db, expected_epoch=self._epoch) as tx:
+                    item = await IntakeRepo(tx).claim_next()
+                    if item is None:
+                        break
+                    await tx.execute(
+                        "UPDATE codaf.intake SET state = 'triaged' WHERE intake_id = %s",
+                        (item["intake_id"],),
+                    )
+                    claimed_ids.append(int(item["intake_id"]))
+        return claimed_ids
+
+    async def resume_answered_runs(self) -> list[str]:
+        """Queue attempt+1 for awaiting_input runs that received an owner_to_run reply."""
+        if not await self._require_live_lease():
+            return []
+        resumed: list[str] = []
+        async with acquire_connection(self._conn) as db:
+            cur = await db.execute(
+                """
+                SELECT r.run_id, r.team_id, r.launched_by, r.factory_id, r.issue_number,
+                       r.attempt, r.target, r.base_sha, r.harness
+                FROM codaf.runs r
+                WHERE r.state = 'awaiting_input'
+                  AND EXISTS (
+                      SELECT 1 FROM codaf.messages m
+                      WHERE m.run_id = r.run_id
+                        AND m.direction = 'owner_to_run'
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM codaf.runs child
+                      WHERE child.parent_run_id = r.run_id
+                  )
+                """
+            )
+            rows = await cur.fetchall()
+            for r in rows:
+                new_id = f"run_{uuid.uuid4().hex[:12]}"
+                async with fenced_tx(db, expected_epoch=self._epoch) as tx:
+                    await tx.execute(
+                        """
+                        INSERT INTO codaf.runs
+                          (run_id, team_id, launched_by, factory_id, issue_number, attempt,
+                           parent_run_id, target, base_sha, harness, state, fencing_epoch)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'queued', %s)
+                        """,
+                        (
+                            new_id,
+                            r[1],
+                            r[2],
+                            r[3],
+                            int(r[4]),
+                            int(r[5]) + 1,
+                            r[0],
+                            r[6],
+                            r[7],
+                            r[8],
+                            self._epoch,
+                        ),
+                    )
+                    await tx.execute(
+                        """
+                        UPDATE codaf.runs
+                        SET state = 'done', ended_at = NOW(), last_event_at = NOW()
+                        WHERE run_id = %s AND state = 'awaiting_input'
+                        """,
+                        (r[0],),
+                    )
+                resumed.append(new_id)
+        return resumed
+
+    async def dispatch_queued_runs(self) -> list[str]:
+        """Evaluate the 6-check Gate on queued runs and launch approved executions."""
+        if not await self._require_live_lease() or self._target_resolver is None:
+            return []
+        dispatched: list[str] = []
+
+        async with acquire_connection(self._conn) as db:
+            cur = await db.execute(
+                """
+                SELECT r.run_id, r.team_id, r.launched_by, r.factory_id, r.issue_number,
+                       r.target, r.base_sha
+                FROM codaf.runs r
+                WHERE r.state = 'queued'
+                ORDER BY r.started_at ASC
+                LIMIT 10
+                """
+            )
+            queued_rows = await cur.fetchall()
+
+        for run_id, _team_id, owner, factory_id, issue_num, _target_name, base_sha in queued_rows:
+            if not await self._require_live_lease():
+                break
+            async with acquire_connection(self._conn) as db:
+                factory = await FactoryRepo(db).get_factory(factory_id)
+                if factory is None:
+                    continue
+                cfg = FactoryConfig.model_validate(factory["config"])
+
+                t_cur = await db.execute(
+                    """
+                    SELECT title, body_hash, paths, depends_on, est_usd,
+                           approved_by, approved_body_hash, approved_paths, approved_depends_on
+                    FROM codaf.tickets
+                    WHERE factory_id = %s AND issue_number = %s
+                    """,
+                    (factory_id, int(issue_num)),
+                )
+                t_row = await t_cur.fetchone()
+                if t_row is None:
+                    continue
+
+                ticket_input = TicketGateInput(
+                    factory_id=factory_id,
+                    issue_number=int(issue_num),
+                    body_hash=str(t_row[1]),
+                    paths=list(t_row[2] or []),
+                    depends_on=[int(x) for x in (t_row[3] or [])],
+                    est_usd=float(t_row[4] or 0.0),
+                    approved_by=t_row[5],
+                    approved_body_hash=t_row[6],
+                    approved_paths=list(t_row[7]) if t_row[7] is not None else None,
+                    approved_depends_on=(
+                        [int(x) for x in t_row[8]] if t_row[8] is not None else None
+                    ),
+                )
+
+                # Build live GateContext from Postgres + broker
+                c_cur = await db.execute(
+                    """
+                    SELECT
+                      COUNT(*) FILTER (WHERE factory_id = %s),
+                      COUNT(*),
+                      COUNT(*) FILTER (WHERE target = 'in_app')
+                    FROM codaf.runs
+                    WHERE state IN ('dispatched', 'running', 'publishing')
+                    """,
+                    (factory_id,),
+                )
+                c_row = await c_cur.fetchone()
+                assert c_row is not None
+
+                p_cur = await db.execute(
+                    """
+                    SELECT t.paths
+                    FROM codaf.runs r
+                    JOIN codaf.tickets t
+                      ON t.factory_id = r.factory_id AND t.issue_number = r.issue_number
+                    WHERE r.factory_id = %s
+                      AND r.state IN ('dispatched', 'running', 'publishing')
+                    """,
+                    (factory_id,),
+                )
+                active_paths = [list(pr[0] or []) for pr in await p_cur.fetchall()]
+
+                s_cur = await db.execute(
+                    """
+                    SELECT
+                      COALESCE(SUM(usd_spent) FILTER (WHERE factory_id = %s), 0),
+                      COALESCE(SUM(usd_spent), 0)
+                    FROM codaf.runs
+                    WHERE started_at >= date_trunc('day', NOW())
+                    """,
+                    (factory_id,),
+                )
+                s_row = await s_cur.fetchone()
+                assert s_row is not None
+
+                d_cur = await db.execute(
+                    """
+                    SELECT issue_number
+                    FROM codaf.runs
+                    WHERE factory_id = %s AND state = 'done'
+                    """,
+                    (factory_id,),
+                )
+                satisfied_deps = {int(dr[0]) for dr in await d_cur.fetchall()}
+
+                ttl = await self.broker.remaining_ttl_seconds()
+                ctx = GateContext(
+                    execution_target=cfg.execution_target,
+                    factory_max_concurrency=cfg.max_concurrency,
+                    active_factory_runs=int(c_row[0]),
+                    active_industry_runs=int(c_row[1]),
+                    active_in_app_runs=int(c_row[2]),
+                    active_ticket_paths=active_paths,
+                    factory_today_spend_usd=float(s_row[0]),
+                    industry_today_spend_usd=float(s_row[1]),
+                    factory_daily_cap_usd=cfg.daily_spend_cap_usd,
+                    wall_clock_limit_seconds=cfg.wall_clock_limit_minutes * 60,
+                    remaining_auth_ttl_seconds=ttl,
+                    satisfied_dependencies=satisfied_deps,
+                )
+                decision = self._gate.evaluate(ticket_input, ctx)
+                if not decision.allowed:
+                    continue
+
+                target = self._target_resolver(factory_id, factory)
+                if target is None:
+                    continue
+
+                base_root = self.runs_root or (Path(tempfile.gettempdir()) / "codaf_runs")
+                run_folder = base_root / run_id
+                bundle_dir = run_folder / "bundle"
+                branch = f"codaf/{int(issue_num)}-{run_id}"
+
+                # Fenced CAS: queued -> dispatched
+                cas_cur = await db.execute(
+                    """
+                    UPDATE codaf.runs r
+                    SET state = 'dispatched',
+                        fencing_epoch = %s,
+                        run_folder = %s,
+                        last_event_at = NOW()
+                    FROM codaf.leader l
+                    WHERE r.run_id = %s
+                      AND r.state = 'queued'
+                      AND l.id = 1
+                      AND l.epoch = %s
+                    RETURNING r.run_id
+                    """,
+                    (self._epoch, str(run_folder), run_id, self._epoch),
+                )
+                if await cas_cur.fetchone() is None:
+                    continue
+
+                pref_ctx = await PreferenceStore(db).format_prompt_context(
+                    owner=str(owner), factory_id=factory_id
+                )
+
+            self._compiler.compile(
+                dest_dir=bundle_dir,
+                run_id=run_id,
+                factory_id=factory_id,
+                factory_config=cfg,
+                issue_number=int(issue_num),
+                branch=branch,
+                base_sha=str(base_sha),
+                approved_title=str(t_row[0]),
+                approved_body=str(t_row[0]),
+                preferences_prompt=pref_ctx,
+                workspace_host=self._workspace_host,
+            )
+
+            handle = await target.create(
+                run_id=run_id,
+                factory_id=factory_id,
+                base_sha=str(base_sha),
+            )
+
+            async with acquire_connection(self._conn) as db:
+                await db.execute(
+                    """
+                    UPDATE codaf.runs r
+                    SET state = 'running',
+                        sandbox_id = %s,
+                        sandbox_name = %s,
+                        fencing_epoch = %s,
+                        last_event_at = NOW()
+                    FROM codaf.leader l
+                    WHERE r.run_id = %s
+                      AND r.state = 'dispatched'
+                      AND l.id = 1
+                      AND l.epoch = %s
+                    """,
+                    (handle.sandbox_id, handle.sandbox_name, self._epoch, run_id, self._epoch),
+                )
+
+            async def _run_target(
+                _target: ExecutionTarget = target,
+                _handle: TargetHandle = handle,
+                _bundle_dir: Path = bundle_dir,
+                _run_folder: Path = run_folder,
+            ) -> TargetHandle:
+                return await _target.start(
+                    _handle,
+                    run_bundle_dir=_bundle_dir,
+                    repo_bundle_path=None,
+                    run_folder=_run_folder,
+                )
+
+            task = asyncio.create_task(_run_target(), name=f"codaf-run-{run_id}")
+            task.add_done_callback(lambda _t: self.wake())
+            self._active[run_id] = _ActiveExecution(
+                run_id=run_id,
+                factory_id=factory_id,
+                issue_number=int(issue_num),
+                branch=branch,
+                base_sha=str(base_sha),
+                repo=cfg.repo,
+                base_branch=cfg.default_branch,
+                title=str(t_row[0]),
+                ticket_paths=list(t_row[2] or ["**"]),
+                factory_allowed_paths=list(cfg.allowed_paths or ["**"]),
+                run_folder=run_folder,
+                target=target,
+                handle=handle,
+                task=task,
+            )
+            dispatched.append(run_id)
+
+        return dispatched
+
+    async def reconcile_active_runs(self) -> list[dict[str, Any]]:
+        """Poll finished executions, validate result.json LAST, and publish via BundleChecker."""
+        if not await self._require_live_lease():
+            return []
+        reconciled: list[dict[str, Any]] = []
+
+        for run_id, active in list(self._active.items()):
+            if not active.task.done():
+                status = await active.target.poll(active.handle)
+                if status.alive:
+                    continue
+
+            self._active.pop(run_id, None)
+            try:
+                if active.task.done() and not active.task.cancelled():
+                    exc = active.task.exception()
+                    if exc is not None:
+                        await self._fenced_transition(
+                            run_id,
+                            expected="running",
+                            new_state="needs_human",
+                            summary=f"Target execution raised error: {exc}",
+                        )
+                        reconciled.append({"run_id": run_id, "state": "needs_human"})
+                        continue
+
+                artifacts_dir = active.run_folder / "artifacts"
+                artifacts = await active.target.download_artifacts(active.handle, artifacts_dir)
+                if artifacts.result_json_path is None or not artifacts.result_json_path.exists():
+                    await self._fenced_transition(
+                        run_id,
+                        expected="running",
+                        new_state="needs_human",
+                        summary="Run exited without writing result.json",
+                    )
+                    reconciled.append({"run_id": run_id, "state": "needs_human"})
+                    continue
+
+                res_data = json.loads(artifacts.result_json_path.read_text(encoding="utf-8"))
+                status_str = str(res_data.get("status") or "failed")
+                exit_code = res_data.get("exit_code")
+
+                if status_str == "awaiting_input":
+                    question = str(res_data.get("question") or "Agent requested human input")
+                    await self._fenced_transition(
+                        run_id,
+                        expected="running",
+                        new_state="awaiting_input",
+                        summary=question,
+                        exit_code=int(exit_code) if exit_code is not None else 42,
+                    )
+                    reconciled.append({"run_id": run_id, "state": "awaiting_input"})
+                elif status_str == "ok" and artifacts.bundle_path is not None:
+                    expected_sha = str(res_data.get("bundle_sha256") or "")
+                    outcome = await self._publish_completed_run(
+                        active=active,
+                        bundle_path=artifacts.bundle_path,
+                        expected_sha=expected_sha,
+                        exit_code=int(exit_code) if exit_code is not None else 0,
+                    )
+                    reconciled.append(outcome)
+                else:
+                    await self._fenced_transition(
+                        run_id,
+                        expected="running",
+                        new_state="needs_human",
+                        summary=f"Run finished with status={status_str} (exit_code={exit_code})",
+                        exit_code=int(exit_code) if exit_code is not None else None,
+                    )
+                    reconciled.append({"run_id": run_id, "state": "needs_human"})
+            finally:
+                with contextlib.suppress(Exception):
+                    await active.target.cleanup(active.handle)
+
+        return reconciled
+
+    async def _publish_completed_run(
+        self,
+        *,
+        active: _ActiveExecution,
+        bundle_path: Path,
+        expected_sha: str,
+        exit_code: int,
+    ) -> dict[str, Any]:
+        moved = await self._fenced_transition(
+            active.run_id,
+            expected="running",
+            new_state="publishing",
+            exit_code=exit_code,
+        )
+        if not moved:
+            return {"run_id": active.run_id, "state": "skipped_stale_epoch"}
+
+        origin_bare = (
+            self._origin_repo_resolver(active.factory_id, {"repo": active.repo})
+            if self._origin_repo_resolver is not None
+            else None
+        )
+        if self._publisher is None or origin_bare is None:
+            await self._fenced_transition(
+                active.run_id,
+                expected="publishing",
+                new_state="needs_human",
+                summary="GitHubPublisher or origin bare repository not configured",
+            )
+            return {"run_id": active.run_id, "state": "needs_human"}
+
+        outcome = await self._publisher.publish_run(
+            repo=active.repo,
+            base_branch=active.base_branch,
+            base_sha=active.base_sha,
+            head_branch=active.branch,
+            issue_number=active.issue_number,
+            run_id=active.run_id,
+            pr_title=active.title,
+            pr_summary=f"Automated CoDAF delivery for issue #{active.issue_number}.",
+            origin_bare_path=origin_bare,
+            bundle_path=bundle_path,
+            expected_bundle_sha256=expected_sha,
+            ticket_paths=active.ticket_paths,
+            factory_allowed_paths=active.factory_allowed_paths,
+        )
+        if outcome.status == "in_review":
+            await self._fenced_transition(
+                active.run_id,
+                expected="publishing",
+                new_state="in_review",
+                pr_number=outcome.pr_number,
+                pr_url=outcome.pr_url,
+                summary=f"Opened PR #{outcome.pr_number}",
+            )
+            return {
+                "run_id": active.run_id,
+                "state": "in_review",
+                "pr_number": outcome.pr_number,
+                "pr_url": outcome.pr_url,
+            }
+
+        reason_text = "; ".join(outcome.reasons) or "BundleChecker rejected bundle"
+        await self._fenced_transition(
+            active.run_id,
+            expected="publishing",
+            new_state="needs_human",
+            summary=reason_text,
+        )
+        return {"run_id": active.run_id, "state": "needs_human", "reasons": list(outcome.reasons)}
+
+    async def _fenced_transition(
+        self,
+        run_id: str,
+        *,
+        expected: str,
+        new_state: str,
+        summary: str | None = None,
+        exit_code: int | None = None,
+        pr_number: int | None = None,
+        pr_url: str | None = None,
+    ) -> bool:
+        if not await self._require_live_lease():
+            return False
+        terminal = new_state in {"in_review", "done", "needs_human", "failed", "cancelled"}
+        async with acquire_connection(self._conn) as db:
+            cur = await db.execute(
+                """
+                UPDATE codaf.runs r
+                SET state = %s,
+                    fencing_epoch = %s,
+                    summary = COALESCE(%s, r.summary),
+                    exit_code = COALESCE(%s, r.exit_code),
+                    pr_number = COALESCE(%s, r.pr_number),
+                    pr_url = COALESCE(%s, r.pr_url),
+                    ended_at = CASE WHEN %s THEN NOW() ELSE r.ended_at END,
+                    last_event_at = NOW()
+                FROM codaf.leader l
+                WHERE r.run_id = %s
+                  AND r.state = %s
+                  AND l.id = 1
+                  AND l.epoch = %s
+                RETURNING r.run_id
+                """,
+                (
+                    new_state,
+                    self._epoch,
+                    summary,
+                    exit_code,
+                    pr_number,
+                    pr_url,
+                    terminal,
+                    run_id,
+                    expected,
+                    self._epoch,
+                ),
+            )
+            return (await cur.fetchone()) is not None
+
     async def detect_stalls(self) -> list[str]:
         """Flag stalled running runs -> needs_human; SUSPENDED during PAUSED_AUTH."""
         if not await self._require_live_lease():
@@ -155,11 +723,19 @@ class FactoryWorker:
         await self.write_heartbeat()
         if self.paused:
             return {"status": "paused", "epoch": self._epoch}
+        claimed = await self.claim_intake_items()
+        reconciled = await self.reconcile_active_runs()
+        resumed = await self.resume_answered_runs()
+        dispatched = await self.dispatch_queued_runs()
         stalled = await self.detect_stalls()
         pruned = self.prune_old_run_folders()
         return {
             "status": "ok",
             "epoch": self._epoch,
+            "claimed_intake": claimed,
+            "reconciled_runs": reconciled,
+            "resumed_runs": resumed,
+            "dispatched_runs": dispatched,
             "stalled_runs": stalled,
             "pruned_folders": len(pruned),
         }

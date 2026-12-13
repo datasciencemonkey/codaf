@@ -23,8 +23,11 @@ class InAppConcurrencyError(RuntimeError):
 
 
 def _default_harness_argv(manifest: dict[str, Any]) -> list[str]:
+    prompt = str(manifest.get("instructions_text") or "").strip()
     if manifest.get("harness") == "codex":
-        return ["codex", "exec", "--json"]
+        return ["codex", "exec", "--json", prompt] if prompt else ["codex", "exec", "--json"]
+    if prompt:
+        return ["claude", "-p", prompt, "--output-format", "stream-json"]
     return ["claude", "-p", "--output-format", "stream-json"]
 
 
@@ -102,6 +105,9 @@ class InAppWorktreeTarget:
     ) -> TargetHandle:
         assert handle.work_dir is not None
         manifest = json.loads((run_bundle_dir / "manifest.json").read_text(encoding="utf-8"))
+        instr_path = run_bundle_dir / str(manifest.get("instructions_file") or "instructions.md")
+        if instr_path.exists():
+            manifest["instructions_text"] = instr_path.read_text(encoding="utf-8")
         branch = str(manifest["branch"])
         base_sha = str(manifest["base_sha"])
         _git_exec(handle.work_dir, "checkout", "-B", branch, base_sha)

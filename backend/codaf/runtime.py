@@ -92,13 +92,27 @@ class BootstrappedRuntime:
         *,
         tick_interval_seconds: float = 60.0,
     ) -> None:
-        """Run the fenced single-writer background worker loop until stop_event is set."""
+        """Run the fenced single-writer background worker loop with immediate wake_event."""
         await self.worker.start_leader(WORKER_ADVISORY_LOCK_KEY)
         try:
             while not stop_event.is_set():
+                self.worker.wake_event.clear()
                 await self.worker.tick()
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(stop_event.wait(), timeout=tick_interval_seconds)
+                stop_wait = asyncio.create_task(stop_event.wait())
+                wake_wait = asyncio.create_task(self.worker.wake_event.wait())
+                try:
+                    await asyncio.wait(
+                        [stop_wait, wake_wait],
+                        timeout=tick_interval_seconds,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                finally:
+                    stop_wait.cancel()
+                    wake_wait.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await stop_wait
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await wake_wait
         finally:
             await self.worker.stop()
 

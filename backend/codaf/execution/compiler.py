@@ -25,8 +25,10 @@ class RunBundleCompiler:
         approved_title: str,
         approved_body: str,
         preferences_prompt: str,
+        workspace_host: str = "https://localhost",
     ) -> dict[str, Any]:
         dest_dir.mkdir(parents=True, exist_ok=True)
+        instructions_path = dest_dir / "instructions.md"
         manifest: dict[str, Any] = {
             "run_id": run_id,
             "factory_id": factory_id,
@@ -34,32 +36,55 @@ class RunBundleCompiler:
             "branch": branch,
             "base_sha": base_sha,
             "harness": factory_config.harness,
+            "engine": factory_config.engine,
             "wall_clock_limit_seconds": factory_config.wall_clock_limit_minutes * 60,
             "mcp_services": list(factory_config.mcp_services),
             "skills": list(factory_config.skills),
             "allowed_paths": list(factory_config.allowed_paths),
+            "instructions_file": "instructions.md",
         }
         (dest_dir / "manifest.json").write_text(
             json.dumps(manifest, indent=2),
             encoding="utf-8",
         )
 
+        allowed_list = ", ".join(f"`{p}`" for p in factory_config.allowed_paths) or "`**`"
+        skills_list = ", ".join(f"`{s}`" for s in factory_config.skills) or "none"
         instructions = [
             f"# CoDAF Run `{run_id}` — Issue #{issue_number}: {approved_title}",
             "",
             "## Factory Intent",
             factory_config.intent,
             "",
+            "## Execution Contract",
+            f"- **Engine:** `{factory_config.engine}`",
+            f"- **Skills:** {skills_list}",
+            f"- **Target branch:** `{branch}` branched cleanly from `{base_sha}`",
+            f"- **Allowed paths:** {allowed_list}",
+            "- **Forbidden paths (hard-rejected by BundleChecker):** `.github/**`, `CODEOWNERS`, "
+            "`.gitmodules`, `.gitattributes`, `.devcontainer/**`, `.vscode/**`, `.husky/**`, "
+            "symlinks, submodules, LFS pointers, and secrets in any commit.",
+            "- **Git history:** Commit linear changes only (no merge commits).",
+            "- **Human input protocol:** If you genuinely cannot proceed without an owner "
+            'decision, write `{"question": "<plain text>", "session_id": "<id>"}` to '
+            "`$CODAF_RUN_FOLDER/input_request.json` and exit with code `42`.",
+            "",
             "## Approved Ticket Specification",
             approved_body,
         ]
         if preferences_prompt.strip():
             instructions.extend(["", preferences_prompt.strip()])
-        (dest_dir / "instructions.md").write_text("\n".join(instructions) + "\n", encoding="utf-8")
+        instructions_path.write_text("\n".join(instructions) + "\n", encoding="utf-8")
 
+        base_url = workspace_host.rstrip("/")
+        if not base_url.startswith(("http://", "https://")):
+            base_url = f"https://{base_url}"
         mcp_cfg = {
             "mcpServers": {
-                svc: {"type": "unity_gateway", "securable": svc}
+                svc: {
+                    "type": "http",
+                    "url": f"{base_url}/ai-gateway/mcp-services/{svc}",
+                }
                 for svc in factory_config.mcp_services
             }
         }

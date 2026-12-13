@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -109,13 +110,15 @@ def create_path_a_app(
     async def request_launch(payload: _LaunchRequest, request: Request) -> dict[str, Any]:
         await _require_broker_for_write(request)
         results: list[dict[str, Any]] = []
+        queued_any = False
         async with request_db_connection(request, required=False) as conn:
             for issue_num in payload.issues:
                 status = "needs_approval"
+                run_id: str | None = None
                 if conn is not None:
                     cur = await conn.execute(
                         """
-                        SELECT approved_by, body_hash, approved_body_hash
+                        SELECT approved_by, body_hash, approved_body_hash, team_id
                         FROM codaf.tickets
                         WHERE factory_id = %s AND issue_number = %s
                         """,
@@ -124,7 +127,52 @@ def create_path_a_app(
                     row = await cur.fetchone()
                     if row and row[0] and row[1] == row[2]:
                         status = "queued_for_gate"
-                results.append({"issue": issue_num, "status": status})
+                        # Idempotently insert a queued codaf.runs row if none active
+                        existing = await conn.execute(
+                            """
+                            SELECT run_id FROM codaf.runs
+                            WHERE factory_id = %s AND issue_number = %s
+                              AND state IN ('queued', 'dispatched', 'running', 'publishing')
+                            LIMIT 1
+                            """,
+                            (payload.factory_id, issue_num),
+                        )
+                        ex_row = await existing.fetchone()
+                        if ex_row is not None:
+                            run_id = str(ex_row[0])
+                        else:
+                            fac = await FactoryRepo(conn).get_factory(payload.factory_id)
+                            target_kind = (
+                                str(fac["config"].get("execution_target") or "sandbox")
+                                if fac
+                                else "sandbox"
+                            )
+                            run_id = f"run_{uuid.uuid4().hex[:12]}"
+                            await conn.execute(
+                                """
+                                INSERT INTO codaf.runs
+                                  (run_id, team_id, launched_by, factory_id, issue_number,
+                                   target, base_sha, state)
+                                VALUES (%s, %s, %s, %s, %s, %s, 'HEAD', 'queued')
+                                """,
+                                (
+                                    run_id,
+                                    str(row[3]),
+                                    settings.owner_user,
+                                    payload.factory_id,
+                                    issue_num,
+                                    target_kind,
+                                ),
+                            )
+                            queued_any = True
+                entry: dict[str, Any] = {"issue": issue_num, "status": status}
+                if run_id is not None:
+                    entry["run_id"] = run_id
+                results.append(entry)
+        if queued_any:
+            worker = getattr(request.app.state, "worker", None)
+            if worker is not None and hasattr(worker, "wake"):
+                worker.wake()
         return {
             "principal": request.scope["state"]["principal"],
             "factory_id": payload.factory_id,
