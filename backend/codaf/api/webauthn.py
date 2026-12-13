@@ -30,6 +30,22 @@ class WsTicketRequest(BaseModel):
     session_id: str = Field(min_length=1, max_length=128)
 
 
+@router.get("/credentials")
+async def list_credentials(request: Request) -> dict[str, object]:
+    """List registered WebAuthn passkey metadata for the authenticated owner."""
+    svc: WebAuthnService = request.app.state.webauthn
+    owner_user = str(request.scope["state"]["owner_user"])
+    creds = await svc.store.list_credentials(owner_user)
+    return {
+        "rp_id": svc.settings.app_host,
+        "count": len(creds),
+        "credentials": [
+            {"credential_id": c.cred_id, "sign_count": c.sign_count}
+            for c in creds
+        ],
+    }
+
+
 @router.post("/challenge")
 async def create_challenge(payload: ChallengeRequest, request: Request) -> dict[str, object]:
     svc: WebAuthnService = request.app.state.webauthn

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { CheckIcon, ShieldIcon } from "./Icons";
 
 export interface SetupStatusData {
@@ -23,9 +24,11 @@ interface Props {
   omnigent: OmnigentStatusData | null;
   devMode: boolean;
   factoryCount?: number;
+  passkeyCount?: number;
   onStartDeviceCode?: () => void;
   onStartGitHubLogin?: () => void;
   onLogoutGitHub?: () => void;
+  onEnrollPasskey?: (setupCode?: string) => void;
 }
 
 export function SetupPanel({
@@ -33,10 +36,13 @@ export function SetupPanel({
   omnigent,
   devMode,
   factoryCount = 0,
+  passkeyCount = 0,
   onStartDeviceCode,
   onStartGitHubLogin,
   onLogoutGitHub,
+  onEnrollPasskey,
 }: Props) {
+  const [setupCode, setSetupCode] = useState("");
   const toolEntries = Object.entries(setup?.tools ?? {});
   const requiredToolsReady =
     toolEntries.length > 0 &&
@@ -80,6 +86,45 @@ export function SetupPanel({
             </div>
           ))}
         </div>
+      </article>
+
+      <article className="codaf-item" data-testid="setup-passkey-card">
+        <div className="codaf-item-row">
+          <div>
+            <strong>Passkey Enrollment (WebAuthn Human-Presence Step-Up)</strong>
+            <div className="codaf-muted">
+              {passkeyCount > 0
+                ? `${passkeyCount} passkey${passkeyCount === 1 ? "" : "s"} registered for hardware-verified mutations`
+                : devMode
+                  ? "No passkey enrolled yet — dev mode bypasses step-up locally, required in production"
+                  : "Enroll your first passkey (TOFU) to authorize ticket approvals, runs, and terminal sessions"}
+            </div>
+          </div>
+          <span className={passkeyCount > 0 ? "codaf-pill is-ok" : "codaf-pill is-warn"}>
+            {passkeyCount > 0 ? `${passkeyCount} enrolled` : "Not enrolled"}
+          </span>
+        </div>
+        {onEnrollPasskey && (
+          <form
+            className="codaf-input-row"
+            onSubmit={(e) => {
+              e.preventDefault();
+              onEnrollPasskey(setupCode);
+              setSetupCode("");
+            }}
+          >
+            <input
+              aria-label="Startup Setup Code"
+              placeholder="Optional startup setup code (if configured)"
+              value={setupCode}
+              onChange={(e) => setSetupCode(e.target.value)}
+            />
+            <button type="submit" className="btn-primary">
+              <ShieldIcon size={14} />
+              <span>Enroll Passkey</span>
+            </button>
+          </form>
+        )}
       </article>
 
       <article className="codaf-item" data-testid="setup-databricks-card">

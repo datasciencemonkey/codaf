@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { A2UISurface, type A2UIEnvelope } from "./a2ui/A2UISurface";
-import { buildWebAuthnHeader } from "./auth/webauthn";
+import {
+  buildWebAuthnHeader,
+  registerPasskey,
+  WebAuthnCancelledError,
+} from "./auth/webauthn";
 import { AttentionQueue, type AttentionItem } from "./components/AttentionQueue";
 import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
+import { StepUpSheet, type StepUpSheetState } from "./components/StepUpSheet";
 import {
   AlertIcon,
   CloseIcon,
@@ -145,6 +150,9 @@ export function App({
 
   const [paused, setPaused] = useState(false);
   const [devMode, setDevMode] = useState(true);
+  const [ownerUser, setOwnerUser] = useState("owner");
+  const [passkeyCount, setPasskeyCount] = useState(0);
+  const [stepUpState, setStepUpState] = useState<StepUpSheetState | null>(null);
   const [csrfToken, setCsrfToken] = useState<string>("");
   const [authState, setAuthState] = useState<string>(
     initialAuthState ?? (isLiveMode ? "LOADING" : "RUNNING")
@@ -223,28 +231,61 @@ export function App({
   }, []);
 
   const mutatingHeaders = useCallback(
-    async (method = "POST", pathWithQuery = "", rawBody = ""): Promise<Record<string, string>> => {
+    async (
+      method = "POST",
+      pathWithQuery = "",
+      rawBody = "",
+      actionLabel = "privileged action"
+    ): Promise<Record<string, string>> => {
       const base: Record<string, string> = {
         "Content-Type": "application/json",
         ...(csrfToken ? { "X-CoDAF-CSRF": csrfToken } : {}),
       };
       if (!devMode && pathWithQuery && csrfToken) {
-        base["X-CoDAF-WebAuthn"] = await buildWebAuthnHeader({
-          method,
-          pathWithQuery,
-          rawBody,
-          csrfToken,
-        });
+        setStepUpState({ status: "waiting", actionLabel });
+        try {
+          base["X-CoDAF-WebAuthn"] = await buildWebAuthnHeader({
+            method,
+            pathWithQuery,
+            rawBody,
+            csrfToken,
+          });
+          setStepUpState(null);
+        } catch (err) {
+          if (err instanceof WebAuthnCancelledError) {
+            setStepUpState({
+              status: "cancelled",
+              actionLabel,
+              message: err.message,
+            });
+          } else {
+            setStepUpState({
+              status: "error",
+              actionLabel,
+              message: err instanceof Error ? err.message : "Passkey verification failed",
+            });
+          }
+          throw err;
+        }
       }
       return base;
     },
     [csrfToken, devMode]
   );
 
+  const runGuarded = useCallback(async (fn: () => Promise<void>) => {
+    try {
+      await fn();
+    } catch (err) {
+      if (err instanceof WebAuthnCancelledError) return;
+      showNotice(err instanceof Error ? err.message : "Action failed", "err");
+    }
+  }, [showNotice]);
+
   const refreshLiveState = useCallback(async () => {
     setRefreshing(true);
     try {
-      const [meR, authR, ghR, attR, facR, runR, prefR, termR, setupR, omniR, workerR] =
+      const [meR, authR, ghR, attR, facR, runR, prefR, termR, setupR, omniR, workerR, credR] =
         await Promise.all([
           fetch("/api/me"),
           fetch("/api/auth/status"),
@@ -257,6 +298,7 @@ export function App({
           fetch("/api/setup/status"),
           fetch("/api/omnigent/status"),
           fetch("/api/worker/status"),
+          fetch("/api/auth/webauthn/credentials"),
         ]);
 
       if (!meR.ok) {
@@ -266,7 +308,12 @@ export function App({
       const me = await meR.json();
       setCsrfToken(String(me.csrf_token ?? ""));
       setDevMode(Boolean(me.dev_mode));
+      if (me.owner_user) setOwnerUser(String(me.owner_user));
       if (me.app_host) setWorkspaceHost(String(me.app_host));
+      if (credR.ok) {
+        const cr = await credR.json();
+        setPasskeyCount(Number(cr.count ?? 0));
+      }
 
       if (authR.ok) {
         const a = await authR.json();
@@ -676,13 +723,39 @@ export function App({
       const path = "/api/github/auth/logout";
       const resp = await fetch(path, {
         method: "POST",
-        headers: await mutatingHeaders("POST", path, ""),
+        headers: await mutatingHeaders("POST", path, "", "Clear GitHub session"),
       });
       if (resp.ok) {
         showNotice("Cleared in-memory GitHub session");
         await refreshLiveState();
       } else {
         showNotice(await readErrorDetail(resp), "err");
+      }
+    }
+  };
+
+  const handleEnrollPasskey = async (setupCode?: string) => {
+    if (!isLiveMode || !csrfToken) return;
+    setStepUpState({ status: "waiting", actionLabel: "Enroll Passkey" });
+    try {
+      const res = await registerPasskey({
+        ownerUser,
+        rpId: workspaceHost,
+        csrfToken,
+        setupCode,
+      });
+      setStepUpState(null);
+      showNotice(`Enrolled passkey ${res.credential_id.slice(0, 12)}…`);
+      await refreshLiveState();
+    } catch (err) {
+      if (err instanceof WebAuthnCancelledError) {
+        setStepUpState({ status: "cancelled", actionLabel: "Enroll Passkey", message: err.message });
+      } else {
+        setStepUpState({
+          status: "error",
+          actionLabel: "Enroll Passkey",
+          message: err instanceof Error ? err.message : "Passkey enrollment failed",
+        });
       }
     }
   };
@@ -979,6 +1052,15 @@ export function App({
             </span>
           </div>
           <div className="codaf-topbar-actions">
+            {devMode && (
+              <span
+                className="codaf-pill is-warn"
+                data-testid="dev-mode-chip"
+                title="CODAF_DEV_MODE=true bypasses WebAuthn step-up locally"
+              >
+                Dev bypass
+              </span>
+            )}
             <button
               type="button"
               className="codaf-cmd-trigger"
@@ -1325,8 +1407,10 @@ export function App({
             <TerminalView
               initialTabs={terminalTabs}
               liveWebSocket={isLiveMode}
-              onCreateSession={(cmd) => void handleCreateTerminal(cmd)}
-              onCloseSession={(sid) => void handleCloseTerminal(sid)}
+              csrfToken={csrfToken}
+              devMode={devMode}
+              onCreateSession={(cmd) => void runGuarded(() => handleCreateTerminal(cmd))}
+              onCloseSession={(sid) => void runGuarded(() => handleCloseTerminal(sid))}
             />
           )}
 
@@ -1334,10 +1418,14 @@ export function App({
             <PreferencesPanel
               preferences={preferences}
               factoryIds={factories.map((f) => f.factory_id)}
-              onConfirm={(id) => void handleConfirmPreference(id)}
-              onPromoteGlobal={(id) => void handlePromotePreference(id)}
-              onDelete={isLiveMode ? (id) => void handleDeletePreference(id) : undefined}
-              onSuggest={isLiveMode ? (inp) => void handleSuggestPreference(inp) : undefined}
+              onConfirm={(id) => void runGuarded(() => handleConfirmPreference(id))}
+              onPromoteGlobal={(id) => void runGuarded(() => handlePromotePreference(id))}
+              onDelete={
+                isLiveMode ? (id) => void runGuarded(() => handleDeletePreference(id)) : undefined
+              }
+              onSuggest={
+                isLiveMode ? (inp) => void runGuarded(() => handleSuggestPreference(inp)) : undefined
+              }
             />
           )}
 
@@ -1347,9 +1435,11 @@ export function App({
               omnigent={omnigentStatus}
               devMode={devMode}
               factoryCount={factories.length}
-              onStartDeviceCode={() => void handleStartDeviceCode()}
-              onStartGitHubLogin={() => void handleStartGitHubLogin()}
-              onLogoutGitHub={() => void handleLogoutGitHub()}
+              passkeyCount={passkeyCount}
+              onStartDeviceCode={() => void runGuarded(() => handleStartDeviceCode())}
+              onStartGitHubLogin={() => void runGuarded(() => handleStartGitHubLogin())}
+              onLogoutGitHub={() => void runGuarded(() => handleLogoutGitHub())}
+              onEnrollPasskey={(code) => void handleEnrollPasskey(code)}
             />
           )}
         </main>
@@ -1360,6 +1450,7 @@ export function App({
         onClose={() => setPaletteOpen(false)}
         commands={paletteCommands}
       />
+      <StepUpSheet state={stepUpState} onDismiss={() => setStepUpState(null)} />
     </div>
   );
 }
