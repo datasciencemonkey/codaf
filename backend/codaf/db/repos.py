@@ -1,0 +1,279 @@
+"""Operational Postgres repositories for factories, SKIP LOCKED intake, runs, and events."""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Literal
+
+import psycopg
+from pydantic import BaseModel, Field
+
+
+class FactoryConfig(BaseModel):
+    """Versioned factory configuration enforcing the 5 required fields from v4 spec."""
+
+    intent: str = Field(min_length=1)
+    repo: str = Field(min_length=1)
+    default_branch: str = Field(default="main", min_length=1)
+    skills: list[str] = Field(default_factory=list)
+    mcp_services: list[str] = Field(default_factory=lambda: ["system.ai.genie_one_mcp"])
+    execution_target: Literal["sandbox", "in_app"] = "sandbox"
+    harness: Literal["claude", "codex"] = "claude"
+    wall_clock_limit_minutes: int = Field(default=240, ge=5, lt=1440)
+    max_concurrency: int = Field(default=4, ge=1, le=20)
+    daily_spend_cap_usd: float = Field(default=25.0, gt=0)
+    allowed_paths: list[str] = Field(default_factory=lambda: ["**"])
+
+
+class FactoryRepo:
+    """CRUD and versioning for codaf.factories."""
+
+    def __init__(self, conn: psycopg.AsyncConnection) -> None:
+        self._conn = conn
+
+    async def upsert_factory(
+        self,
+        *,
+        factory_id: str,
+        team_id: str,
+        launched_by: str,
+        owner: str,
+        name: str,
+        config: FactoryConfig,
+    ) -> dict[str, Any]:
+        payload = json.dumps(config.model_dump())
+        cur = await self._conn.execute(
+            """
+            INSERT INTO codaf.factories
+              (factory_id, team_id, launched_by, owner, name, config, config_version)
+            VALUES (%s, %s, %s, %s, %s, %s::jsonb, 1)
+            ON CONFLICT (factory_id) DO UPDATE
+            SET name = EXCLUDED.name,
+                config = EXCLUDED.config,
+                config_version = codaf.factories.config_version + 1,
+                updated_at = NOW()
+            RETURNING factory_id, team_id, launched_by, owner, name, config, config_version
+            """,
+            (factory_id, team_id, launched_by, owner, name, payload),
+        )
+        row = await cur.fetchone()
+        assert row is not None
+        return {
+            "factory_id": row[0],
+            "team_id": row[1],
+            "launched_by": row[2],
+            "owner": row[3],
+            "name": row[4],
+            "config": row[5],
+            "config_version": int(row[6]),
+        }
+
+    async def list_factories(self, owner: str | None = None) -> list[dict[str, Any]]:
+        if owner is None:
+            cur = await self._conn.execute(
+                """
+                SELECT factory_id, team_id, launched_by, owner, name, config, config_version
+                FROM codaf.factories
+                ORDER BY created_at ASC
+                """
+            )
+        else:
+            cur = await self._conn.execute(
+                """
+                SELECT factory_id, team_id, launched_by, owner, name, config, config_version
+                FROM codaf.factories
+                WHERE owner = %s
+                ORDER BY created_at ASC
+                """,
+                (owner,),
+            )
+        rows = await cur.fetchall()
+        return [
+            {
+                "factory_id": r[0],
+                "team_id": r[1],
+                "launched_by": r[2],
+                "owner": r[3],
+                "name": r[4],
+                "config": r[5],
+                "config_version": int(r[6]),
+            }
+            for r in rows
+        ]
+
+    async def get_factory(self, factory_id: str) -> dict[str, Any] | None:
+        cur = await self._conn.execute(
+            """
+            SELECT factory_id, team_id, launched_by, owner, name, config, config_version
+            FROM codaf.factories
+            WHERE factory_id = %s
+            """,
+            (factory_id,),
+        )
+        r = await cur.fetchone()
+        if r is None:
+            return None
+        return {
+            "factory_id": r[0],
+            "team_id": r[1],
+            "launched_by": r[2],
+            "owner": r[3],
+            "name": r[4],
+            "config": r[5],
+            "config_version": int(r[6]),
+        }
+
+
+class IntakeRepo:
+    """Intake queue with atomic FOR UPDATE SKIP LOCKED claiming."""
+
+    def __init__(self, conn: psycopg.AsyncConnection) -> None:
+        self._conn = conn
+
+    async def enqueue(
+        self,
+        *,
+        team_id: str,
+        launched_by: str,
+        factory_id: str,
+        source: str,
+        body: str,
+    ) -> int:
+        cur = await self._conn.execute(
+            """
+            INSERT INTO codaf.intake (team_id, launched_by, factory_id, source, body, state)
+            VALUES (%s, %s, %s, %s, %s, 'queued')
+            RETURNING intake_id
+            """,
+            (team_id, launched_by, factory_id, source, body),
+        )
+        row = await cur.fetchone()
+        assert row is not None
+        return int(row[0])
+
+    async def claim_next(self) -> dict[str, Any] | None:
+        cur = await self._conn.execute(
+            """
+            WITH next_item AS (
+                SELECT intake_id
+                FROM codaf.intake
+                WHERE state = 'queued'
+                ORDER BY intake_id ASC
+                FOR UPDATE SKIP LOCKED
+                LIMIT 1
+            )
+            UPDATE codaf.intake i
+            SET state = 'claimed', claimed_at = NOW()
+            FROM next_item n
+            WHERE i.intake_id = n.intake_id
+            RETURNING i.intake_id, i.team_id, i.launched_by, i.factory_id, i.source, i.body, i.state
+            """
+        )
+        row = await cur.fetchone()
+        if row is None:
+            return None
+        return {
+            "intake_id": int(row[0]),
+            "team_id": row[1],
+            "launched_by": row[2],
+            "factory_id": row[3],
+            "source": row[4],
+            "body": row[5],
+            "state": row[6],
+        }
+
+
+class RunEventRepo:
+    """Fenced CAS run transitions (joined on codaf.leader) and append-only event log."""
+
+    def __init__(self, conn: psycopg.AsyncConnection) -> None:
+        self._conn = conn
+
+    async def create_run(
+        self,
+        *,
+        run_id: str,
+        team_id: str,
+        launched_by: str,
+        factory_id: str,
+        issue_number: int,
+        target: str,
+        base_sha: str,
+        attempt: int = 1,
+        parent_run_id: str | None = None,
+    ) -> None:
+        await self._conn.execute(
+            """
+            INSERT INTO codaf.runs
+              (run_id, team_id, launched_by, factory_id, issue_number, attempt,
+               parent_run_id, target, base_sha, state)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'queued')
+            """,
+            (
+                run_id,
+                team_id,
+                launched_by,
+                factory_id,
+                issue_number,
+                attempt,
+                parent_run_id,
+                target,
+                base_sha,
+            ),
+        )
+
+    async def transition_run_fenced(
+        self,
+        *,
+        run_id: str,
+        expected_state: str,
+        new_state: str,
+        fencing_epoch: int,
+    ) -> bool:
+        """Compare-and-set run state joined on singleton codaf.leader.epoch."""
+        cur = await self._conn.execute(
+            """
+            UPDATE codaf.runs r
+            SET state = %s, fencing_epoch = %s, last_event_at = NOW()
+            FROM codaf.leader l
+            WHERE r.run_id = %s
+              AND r.state = %s
+              AND l.id = 1
+              AND l.epoch = %s
+            RETURNING r.run_id
+            """,
+            (new_state, fencing_epoch, run_id, expected_state, fencing_epoch),
+        )
+        return (await cur.fetchone()) is not None
+
+    async def append_event(
+        self,
+        *,
+        team_id: str,
+        launched_by: str,
+        factory_id: str,
+        run_id: str | None,
+        source: str,
+        event_type: str,
+        data: dict[str, Any] | None = None,
+    ) -> int:
+        cur = await self._conn.execute(
+            """
+            INSERT INTO codaf.events
+              (team_id, launched_by, factory_id, run_id, source, type, data)
+            VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb)
+            RETURNING event_id
+            """,
+            (
+                team_id,
+                launched_by,
+                factory_id,
+                run_id,
+                source,
+                event_type,
+                json.dumps(data or {}),
+            ),
+        )
+        row = await cur.fetchone()
+        assert row is not None
+        return int(row[0])
