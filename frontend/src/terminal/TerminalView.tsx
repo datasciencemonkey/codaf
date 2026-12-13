@@ -32,7 +32,9 @@ export function TerminalView({
   useEffect(() => {
     if (!liveWebSocket || !activeId || typeof WebSocket === "undefined") return;
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws/terminal/${encodeURIComponent(activeId)}`);
+    const ws = new WebSocket(
+      `${proto}//${window.location.host}/ws/terminal/${encodeURIComponent(activeId)}`
+    );
     wsRef.current = ws;
     ws.onmessage = (ev) => {
       setOutput((prev) => ({
@@ -68,14 +70,14 @@ export function TerminalView({
   const active = tabs.find((t) => t.session_id === activeId) ?? null;
 
   return (
-    <section aria-label="Browser Terminal">
-      <div>
+    <section className="codaf-section" aria-label="Browser Terminal">
+      <div className="codaf-section-head">
         <h2>Browser Terminal</h2>
-        <button type="button" onClick={handleNew}>
+        <button type="button" className="btn-primary" onClick={handleNew}>
           New Terminal Tab
         </button>
       </div>
-      <div role="tablist">
+      <div role="tablist" className="codaf-tablist">
         {tabs.map((t) => (
           <button
             key={t.session_id}
@@ -88,24 +90,34 @@ export function TerminalView({
           </button>
         ))}
       </div>
-      {active && (
-        <div data-testid="terminal-pane">
-          <code>{active.ssh_command ?? `Connected to ${active.session_id}`}</code>
+      {active ? (
+        <div className="codaf-console" data-testid="terminal-pane">
+          <div className="codaf-console-bar">
+            <code>{active.ssh_command ?? `Connected to ${active.session_id}`}</code>
+            <span>Scrubbed PTY environment</span>
+          </div>
           {liveWebSocket && (
-            <div>
+            <>
               <pre data-testid="terminal-output">{output[active.session_id] ?? ""}</pre>
-              <input
-                aria-label="Terminal Command"
-                value={cmdInput}
-                onChange={(e) => setCmdInput(e.target.value)}
-                placeholder="Type a shell command..."
-              />
-              <button type="button" onClick={handleSend}>
-                Run Command
-              </button>
-            </div>
+              <div className="codaf-console-input">
+                <input
+                  aria-label="Terminal Command"
+                  value={cmdInput}
+                  onChange={(e) => setCmdInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") handleSend();
+                  }}
+                  placeholder="Type a shell command..."
+                />
+                <button type="button" className="btn-primary" onClick={handleSend}>
+                  Run Command
+                </button>
+              </div>
+            </>
           )}
         </div>
+      ) : (
+        <p>Start a terminal tab to launch interactive CLIs or SSH into a running Databricks Sandbox.</p>
       )}
     </section>
   );
