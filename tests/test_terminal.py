@@ -110,3 +110,39 @@ async def test_pty_session_manager_and_rest_api_lifecycle() -> None:
         d = await client.delete(f"/api/terminal/sessions/{sid}", headers=headers)
         assert d.status_code == 200
         assert d.json()["closed"] is True
+
+
+async def test_pty_manager_reaps_exited_shell_releases_capacity_and_enforces_single_ws() -> None:
+    import asyncio
+    import os
+
+    cap = CapacityGuard(max_sessions=1, memory_reader=lambda: None)
+    mgr = PtySessionManager(capacity=cap)
+
+    created = await mgr.create_session()
+    sid = created["session_id"]
+    sess = mgr.get_session(sid)
+    assert sess is not None
+
+    # Single active WS attachment enforced
+    assert mgr.try_attach_ws(sid) is True
+    assert mgr.try_attach_ws(sid) is False
+    mgr.detach_ws(sid)
+    assert mgr.try_attach_ws(sid) is True
+    mgr.detach_ws(sid)
+
+    # Exit the shell voluntarily; manager must reap it and free the capacity slot
+    os.write(sess.master_fd, b"exit\n")
+    for _ in range(40):
+        await mgr.reap_exited_sessions()
+        if mgr.get_session(sid) is None:
+            break
+        await asyncio.sleep(0.05)
+
+    assert mgr.get_session(sid) is None
+    assert mgr.list_sessions() == []
+
+    # Creating a new session with max_sessions=1 MUST succeed (no capacity leak!)
+    created2 = await mgr.create_session()
+    assert created2["session_id"] != sid
+    await mgr.close_session(created2["session_id"])
