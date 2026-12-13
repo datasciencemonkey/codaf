@@ -5,7 +5,6 @@ from __future__ import annotations
 import ipaddress
 
 import httpx
-import pytest
 from fastapi import FastAPI, Request
 
 from codaf.auth.middleware import (
@@ -83,7 +82,9 @@ async def test_peer_policy_rejects_local_and_non_loopback_interface_ips() -> Non
 
     for peer in ("127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1", "10.42.0.9"):
         transport = httpx.ASGITransport(app=app, client=(peer, 54321))
-        async with httpx.AsyncClient(transport=transport, base_url="https://codaf.cloud.databricksapps.com") as client:
+        async with httpx.AsyncClient(
+            transport=transport, base_url="https://codaf.cloud.databricksapps.com"
+        ) as client:
             # Forged X-Forwarded-For must NOT fool PeerPolicyMiddleware
             resp = await client.get(
                 "/api/me",
@@ -96,7 +97,9 @@ async def test_peer_policy_rejects_local_and_non_loopback_interface_ips() -> Non
 
     # External proxy IP succeeds
     transport = httpx.ASGITransport(app=app, client=("203.0.113.10", 54321))
-    async with httpx.AsyncClient(transport=transport, base_url="https://codaf.cloud.databricksapps.com") as client:
+    async with httpx.AsyncClient(
+        transport=transport, base_url="https://codaf.cloud.databricksapps.com"
+    ) as client:
         resp = await client.get("/api/me", headers={"X-Forwarded-User": "owner-uid-42"})
         assert resp.status_code == 200
         assert resp.json() == {"principal": "owner_browser"}
@@ -110,12 +113,16 @@ async def test_peer_policy_allow_cidrs_mode() -> None:
     app = _build_test_app(settings, local_ips=frozenset())
 
     bad = httpx.ASGITransport(app=app, client=("203.0.113.9", 50000))
-    async with httpx.AsyncClient(transport=bad, base_url="https://codaf.cloud.databricksapps.com") as client:
+    async with httpx.AsyncClient(
+        transport=bad, base_url="https://codaf.cloud.databricksapps.com"
+    ) as client:
         r = await client.get("/api/me", headers={"X-Forwarded-User": "owner-uid-42"})
         assert r.status_code == 403
 
     good = httpx.ASGITransport(app=app, client=("198.51.100.42", 50000))
-    async with httpx.AsyncClient(transport=good, base_url="https://codaf.cloud.databricksapps.com") as client:
+    async with httpx.AsyncClient(
+        transport=good, base_url="https://codaf.cloud.databricksapps.com"
+    ) as client:
         r = await client.get("/api/me", headers={"X-Forwarded-User": "owner-uid-42"})
         assert r.status_code == 200
 
@@ -128,7 +135,9 @@ async def test_trust_boundary_enforces_owner_origin_csrf_body_limit_and_csp() ->
     assert verify_csrf_token(settings.csrf_secret, settings.owner_user, "bad") is False
 
     transport = httpx.ASGITransport(app=app, client=("203.0.113.10", 50000))
-    async with httpx.AsyncClient(transport=transport, base_url="https://codaf.cloud.databricksapps.com") as client:
+    async with httpx.AsyncClient(
+        transport=transport, base_url="https://codaf.cloud.databricksapps.com"
+    ) as client:
         # Health is unauthenticated and carries strict CSP
         h = await client.get("/api/health")
         assert h.status_code == 200
@@ -210,7 +219,9 @@ async def test_jwks_verifier_hook_rejects_invalid_access_token() -> None:
     settings = _prod_settings(CODAF_PEER_POLICY="off")
     app = _build_test_app(settings, local_ips=frozenset(), jwks_verifier=reject_bad_token)
     transport = httpx.ASGITransport(app=app, client=("203.0.113.10", 50000))
-    async with httpx.AsyncClient(transport=transport, base_url="https://codaf.cloud.databricksapps.com") as client:
+    async with httpx.AsyncClient(
+        transport=transport, base_url="https://codaf.cloud.databricksapps.com"
+    ) as client:
         r1 = await client.get(
             "/api/me",
             headers={"X-Forwarded-User": "owner-uid-42", "X-Forwarded-Access-Token": "forged"},
