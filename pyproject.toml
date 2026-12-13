@@ -1,0 +1,52 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "codaf"
+version = "0.1.0"
+description = "CoDA Factory (CoDAF) — Personal AI workstation & software delivery factory on Databricks Apps"
+readme = "AGENTS.md"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "fastapi>=0.115.0,<1.0.0",
+    "uvicorn[standard]>=0.34.0,<1.0.0",
+    "httpx>=0.28.0,<1.0.0",
+    "pydantic>=2.10.0,<3.0.0",
+    "pydantic-settings>=2.7.0,<3.0.0",
+    "cryptography>=44.0.0",
+    "pyyaml>=6.0.2,<7.0.0",
+    "psycopg[binary]>=3.2.0,<4.0.0",
+    "psycopg-pool>=3.2.0,<4.0.0",
+]
+
+[project.scripts]
+codaf = "codaf.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0,<9.0.0",
+    "pytest-asyncio>=0.25.0,<1.0.0",
+    "ruff>=0.9.0,<1.0.0",
+    "pgserver==0.1.4",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["backend/codaf"]
+
+[tool.pytest.ini_options]
+pythonpath = ["backend", "."]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["backend", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "S"]
+ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S105", "S106", "S107", "S108"]

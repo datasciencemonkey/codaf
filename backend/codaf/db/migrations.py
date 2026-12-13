@@ -1,0 +1,250 @@
+"""Idempotent single-schema `codaf` Postgres migrations (executed under advisory lock)."""
+
+from __future__ import annotations
+
+import re
+
+import psycopg
+
+MIGRATION_ADVISORY_LOCK_KEY = 0x434F44410099
+
+EXPECTED_TABLES: frozenset[str] = frozenset(
+    {
+        "leader",
+        "factories",
+        "intake",
+        "tickets",
+        "runs",
+        "events",
+        "messages",
+        "credentials",
+        "heartbeat",
+        "preferences",
+        "webauthn_credentials",
+        "mcp_write_approvals",
+    }
+)
+
+_ROLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,127}$")
+
+SCHEMA_SQL: tuple[str, ...] = (
+    "CREATE SCHEMA IF NOT EXISTS codaf",
+    """
+    CREATE TABLE IF NOT EXISTS codaf.leader (
+        id INT PRIMARY KEY CHECK (id = 1),
+        epoch BIGINT NOT NULL DEFAULT 0,
+        holder TEXT,
+        renewed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    """
+    INSERT INTO codaf.leader (id, epoch, holder)
+    VALUES (1, 0, NULL)
+    ON CONFLICT (id) DO NOTHING
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS codaf.factories (
+        factory_id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        name TEXT NOT NULL,
+        config JSONB NOT NULL,
+        config_version INT NOT NULL DEFAULT 1,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS codaf.intake (
+        intake_id BIGSERIAL PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        factory_id TEXT NOT NULL,
+        source TEXT NOT NULL,
+        body TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'queued',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        claimed_at TIMESTAMPTZ,
+        resolved_at TIMESTAMPTZ
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS codaf.tickets (
+        factory_id TEXT NOT NULL,
+        issue_number INT NOT NULL,
+        team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body_hash TEXT NOT NULL,
+        depends_on INT[] NOT NULL DEFAULT '{}',
+        paths TEXT[] NOT NULL DEFAULT '{}',
+        gate_state TEXT NOT NULL DEFAULT 'planned',
+        approved_by TEXT,
+        approved_at TIMESTAMPTZ,
+        approved_body_hash TEXT,
+        approved_paths TEXT[],
+        approved_depends_on INT[],
+        est_usd NUMERIC(10, 4) NOT NULL DEFAULT 5.0,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (factory_id, issue_number)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS codaf.runs (
+        run_id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        factory_id TEXT NOT NULL,
+        issue_number INT NOT NULL,
+        attempt INT NOT NULL DEFAULT 1,
+        parent_run_id TEXT,
+        target TEXT NOT NULL,
+        sandbox_id TEXT,
+        sandbox_name TEXT,
+        command_id TEXT,
+        session_id TEXT,
+        base_sha TEXT,
+        bundle_sha256 TEXT,
+        run_folder TEXT,
+        harness TEXT NOT NULL DEFAULT 'claude',
+        state TEXT NOT NULL DEFAULT 'queued',
+        fencing_epoch BIGINT NOT NULL DEFAULT 0,
+        exit_code INT,
+        bundle_check JSONB,
+        pr_url TEXT,
+        pr_number INT,
+        ci_state TEXT,
+        usd_spent NUMERIC(10, 4) NOT NULL DEFAULT 0.0,
+        summary TEXT,
+        last_event_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        ended_at TIMESTAMPTZ,
+        sandbox_deleted_at TIMESTAMPTZ
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS codaf.events (
+        event_id BIGSERIAL PRIMARY KEY,
+        at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        factory_id TEXT NOT NULL,
+        run_id TEXT,
+        source TEXT NOT NULL CHECK (
+            source IN ('github', 'sandbox', 'run_folder', 'worker', 'human')
+        ),
+        type TEXT NOT NULL,
+        data JSONB NOT NULL DEFAULT '{}'::jsonb
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS codaf.messages (
+        msg_id BIGSERIAL PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        factory_id TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        body TEXT NOT NULL,
+        at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        answered_at TIMESTAMPTZ
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS codaf.credentials (
+        key TEXT PRIMARY KEY,
+        key_id TEXT NOT NULL,
+        ciphertext BYTEA NOT NULL,
+        version BIGINT NOT NULL DEFAULT 1,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS codaf.heartbeat (
+        worker_id TEXT PRIMARY KEY,
+        fencing_epoch BIGINT NOT NULL DEFAULT 0,
+        at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        signin_expires_at TIMESTAMPTZ,
+        auth_state TEXT NOT NULL DEFAULT 'UNAUTHENTICATED'
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS codaf.preferences (
+        pref_id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        scope TEXT NOT NULL CHECK (scope IN ('factory', 'global')),
+        factory_id TEXT,
+        pref_key TEXT NOT NULL,
+        value_text VARCHAR(200) NOT NULL,
+        raw_signal TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('quarantined', 'active', 'superseded')),
+        source_type TEXT NOT NULL,
+        source_ref TEXT,
+        created_by TEXT NOT NULL,
+        expires_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CHECK ((scope = 'global') = (factory_id IS NULL))
+    )
+    """,
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_codaf_prefs_active
+    ON codaf.preferences (scope, factory_id, pref_key)
+    NULLS NOT DISTINCT
+    WHERE status = 'active'
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS codaf.webauthn_credentials (
+        cred_id TEXT PRIMARY KEY,
+        owner_user TEXT NOT NULL,
+        public_key BYTEA NOT NULL,
+        sign_count BIGINT NOT NULL DEFAULT 0,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS codaf.mcp_write_approvals (
+        approval_id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        factory_id TEXT,
+        tool_name TEXT NOT NULL,
+        args_json JSONB NOT NULL,
+        args_sha256 TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'executed')),
+        approved_by TEXT,
+        approved_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+)
+
+
+async def run_migrations(conn: psycopg.AsyncConnection) -> None:
+    """Apply idempotent codaf schema DDL serialized under a Postgres advisory lock."""
+    await conn.execute("SELECT pg_advisory_lock(%s)", (MIGRATION_ADVISORY_LOCK_KEY,))
+    try:
+        for stmt in SCHEMA_SQL:
+            await conn.execute(stmt)
+    finally:
+        await conn.execute("SELECT pg_advisory_unlock(%s)", (MIGRATION_ADVISORY_LOCK_KEY,))
+
+
+def grant_app_sp_only_sql(app_sp_role: str) -> str:
+    """Return explicit SQL revoking PUBLIC DML and granting codaf.* exclusively to app_sp_role."""
+    if not _ROLE_RE.match(app_sp_role):
+        msg = f"Invalid Postgres role identifier: {app_sp_role!r}"
+        raise ValueError(msg)
+    quoted = f'"{app_sp_role}"'
+    return "\n".join(
+        [
+            "REVOKE ALL ON SCHEMA codaf FROM PUBLIC;",
+            "REVOKE ALL ON ALL TABLES IN SCHEMA codaf FROM PUBLIC;",
+            "REVOKE ALL ON ALL SEQUENCES IN SCHEMA codaf FROM PUBLIC;",
+            f"GRANT USAGE ON SCHEMA codaf TO {quoted};",
+            f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA codaf TO {quoted};",
+            f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA codaf TO {quoted};",
+        ]
+    )

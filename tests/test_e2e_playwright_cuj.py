@@ -1,0 +1,346 @@
+"""End-to-end real-browser Playwright CUJ test against live DualListenerServer + Postgres 16.2."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import socket
+import threading
+from pathlib import Path
+
+import psycopg
+import pytest
+
+from codaf.cli import run_cli
+from codaf.config import load_settings
+from codaf.db.repos import FactoryConfig, FactoryRepo, RunEventRepo
+from codaf.db.webauthn_store import PostgresWebAuthnStore
+from codaf.github.vault import GitHubIdentity, GitHubTokenVault
+from codaf.memory.preferences import PreferenceStore
+from codaf.protocols import FakeCredentialBroker
+from codaf.server import DualListenerServer
+
+CHROME_PATH = shutil.which("google-chrome") or "/usr/bin/google-chrome"
+FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+
+
+def _has_playwright_and_chrome() -> bool:
+    if not Path(CHROME_PATH).exists() or not (FRONTEND_DIST / "index.html").exists():
+        return False
+    try:
+        import playwright.sync_api  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+@pytest.mark.skipif(
+    not _has_playwright_and_chrome(),
+    reason="Playwright, google-chrome, or built frontend/dist not available in this environment",
+)
+def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
+    pg_dsn: str,
+    tmp_path: Path,
+) -> None:
+    """Drives the complete CoDAF Control Plane CUJ in headless Google Chrome."""
+    from playwright.sync_api import sync_playwright
+
+    from codaf.db.migrations import run_migrations
+
+    port = _free_port()
+    sock_path = tmp_path / "sock" / "path-a.sock"
+    run_folder = tmp_path / "runs" / "run-ask-cuj"
+    run_folder.mkdir(parents=True)
+    adversarial_q = "<script>window.__xss=1</script> [phish](https://evil.example/steal)"
+    (run_folder / "input_request.json").write_text(
+        json.dumps({"question": adversarial_q, "session_id": "sess-cuj-1"}),
+        encoding="utf-8",
+    )
+
+    screenshot_dir = Path(os.environ.get("CODAF_CUJ_SCREENSHOT_DIR", str(tmp_path / "screenshots")))
+    screenshot_dir.mkdir(parents=True, exist_ok=True)
+
+    # Seed real Postgres 16.2 and run real DualListenerServer on a background asyncio thread
+    started = threading.Event()
+    server_holder: dict[str, object] = {}
+
+    async def _run_server() -> None:
+        async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as conn:
+            await conn.execute("DROP SCHEMA IF EXISTS codaf CASCADE")
+            await run_migrations(conn)
+
+            # Seed Factory
+            await FactoryRepo(conn).upsert_factory(
+                factory_id="codaf-demo",
+                team_id="default",
+                launched_by="owner-42",
+                owner="owner-42",
+                name="CoDAF Demo Factory",
+                config=FactoryConfig(
+                    intent="Ship verified Databricks App PRs autonomously",
+                    repo="datasciencemonkey/codaf",
+                    default_branch="main",
+                    skills=["superpowers", "databricks-apps-python"],
+                    execution_target="in_app",
+                ),
+            )
+            # Seed Unapproved Ticket
+            await conn.execute(
+                """
+                INSERT INTO codaf.tickets
+                  (factory_id, issue_number, team_id, launched_by, title, body_hash,
+                   depends_on, paths, est_usd)
+                VALUES ('codaf-demo', 1, 'default', 'owner-42',
+                        'Add Lakebase health metric', 'hash-1', '{}', ARRAY['backend/'], 4.50)
+                """
+            )
+            # Seed awaiting_input run with adversarial question
+            await RunEventRepo(conn).create_run(
+                run_id="run-ask-cuj",
+                team_id="default",
+                launched_by="owner-42",
+                factory_id="codaf-demo",
+                issue_number=2,
+                target="in_app",
+                base_sha="abc123",
+            )
+            await conn.execute(
+                "UPDATE codaf.runs SET state = 'awaiting_input', run_folder = %s "
+                "WHERE run_id = 'run-ask-cuj'",
+                (str(run_folder),),
+            )
+            # Seed quarantined preference
+            await PreferenceStore(conn).suggest_quarantined(
+                principal="owner_browser",
+                team_id="default",
+                owner="owner-42",
+                factory_id="codaf-demo",
+                pref_key="test_harness",
+                value_text="Always verify against real pgserver Postgres 16.2",
+                raw_signal="no sqlite shims please",
+                source_type="human_prefer",
+            )
+
+            settings = load_settings(
+                {
+                    "CODAF_DEV_MODE": "true",
+                    "CODAF_OWNER_USER": "owner-42",
+                    "CODAF_APP_HOST": f"127.0.0.1:{port}",
+                    "CODAF_ALLOWED_ORIGINS": f"http://127.0.0.1:{port}",
+                    "CODAF_PORT": str(port),
+                    "CODAF_PATH_A_SOCKET": str(sock_path),
+                }
+            )
+            vault = GitHubTokenVault(client_id="Iv1.cuj")
+            vault.set_token_for_testing(
+                "gho_cuj_memory_only",
+                identity=GitHubIdentity(
+                    login="datasciencemonkey",
+                    name="Sathish",
+                    email="dev@example.com",
+                ),
+            )
+            srv = DualListenerServer(
+                settings=settings,
+                webauthn_store=PostgresWebAuthnStore(conn),
+                broker=FakeCredentialBroker(state="RUNNING", remaining_ttl_seconds=22000),
+            )
+            srv.main_app.state.db_conn = conn
+            srv.main_app.state.github_vault = vault
+            srv.main_app.state.frontend_dist_dir = FRONTEND_DIST
+            server_holder["server"] = srv
+            server_holder["loop"] = asyncio.get_running_loop()
+
+            serve_task = asyncio.create_task(srv.serve())
+            await asyncio.wait_for(srv.ready.wait(), timeout=5.0)
+            started.set()
+            await serve_task
+
+    thread = threading.Thread(target=lambda: asyncio.run(_run_server()), daemon=True)
+    thread.start()
+    assert started.wait(timeout=10.0), "DualListenerServer failed to become ready"
+
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+    csp_violations: list[dict[str, str]] = []
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(
+                executable_path=CHROME_PATH,
+                headless=True,
+                args=["--no-sandbox"],
+            )
+            context = browser.new_context(viewport={"width": 1280, "height": 840})
+            page = context.new_page()
+
+            page.on(
+                "console",
+                lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+            )
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+            # 1. Load live Control Plane SPA served by FastAPI
+            page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
+            page.wait_for_selector('[data-testid="attention-awaiting_input"]')
+            assert "Auth: RUNNING" in page.locator('[data-testid="status-bar"]').inner_text()
+            assert (
+                "GitHub: datasciencemonkey"
+                in page.locator('[data-testid="status-bar"]').inner_text()
+            )
+            assert "Worker: ACTIVE" in page.locator('[data-testid="status-bar"]').inner_text()
+
+            # Verify zero XSS & zero links inside Untrusted Agent Question banner
+            assert page.evaluate("() => window.__xss === undefined") is True
+            assert page.locator('[data-testid="untrusted-agent-banner"]').is_visible()
+            q_text = page.locator('[data-testid="agent-question-text"]').inner_text()
+            assert "<script>window.__xss=1</script>" in q_text
+            assert page.locator('[data-testid="attention-awaiting_input"] a').count() == 0
+
+            # Screenshot 1: Attention Queue
+            page.screenshot(path=str(screenshot_dir / "01-attention-queue.png"), full_page=True)
+
+            # 2. Approve ticket & reply to agent question (real FastAPI + CSRF + Postgres 16.2)
+            page.get_by_role("button", name="Approve Ticket (WebAuthn)").click()
+            page.wait_for_selector('[data-testid="action-banner"]')
+            assert (
+                "Approved ticket #1" in page.locator('[data-testid="action-banner"]').inner_text()
+            )
+
+            page.get_by_label("Answer for run-ask-cuj").fill("Use Option A with pgserver")
+            page.get_by_role("button", name="Send Answer (WebAuthn)").click()
+            page.wait_for_function(
+                "() => (document.querySelector('[data-testid=\"action-banner\"]')"
+                "?.textContent || '').includes('run-ask-cuj')"
+            )
+
+            # 3. A2UI Dynamic Workspace CUJ: explicit mode toggle + real POST /api/a2ui/turn
+            page.get_by_role("button", name="A2UI Workspace").click()
+            page.get_by_role("button", name="Ask Genie (Non-Code)").click()
+            page.get_by_label("Unified CoDAF Prompt").fill("Summarize active Databricks factories")
+            page.get_by_role("button", name="Submit").click()
+            page.wait_for_selector('[data-testid="a2ui-surface"]')
+            assert (
+                "Summarize active Databricks factories"
+                in page.locator('[data-testid="a2ui-surface"]').inner_text()
+            )
+            page.screenshot(path=str(screenshot_dir / "02-a2ui-workspace.png"), full_page=True)
+
+            # 4. Factories view shows live Postgres factory
+            page.get_by_role("button", name="Factories & Runs").click()
+            page.wait_for_selector('[data-testid="factory-codaf-demo"]')
+            assert (
+                "datasciencemonkey/codaf"
+                in page.locator('[data-testid="factory-codaf-demo"]').inner_text()
+            )
+
+            # 5. Preferences CUJ: quarantined verbatim + raw_signal -> Activate -> Promote Global
+            page.get_by_role("button", name="Preferences").click()
+            page.wait_for_selector('[data-testid="pref-quarantined"]')
+            assert (
+                page.locator('[data-testid="pref-raw-signal"]').inner_text()
+                == "no sqlite shims please"
+            )
+            page.screenshot(
+                path=str(screenshot_dir / "03-preferences-quarantine.png"), full_page=True
+            )
+
+            page.get_by_role("button", name="Confirm & Activate (WebAuthn)").click()
+            page.wait_for_selector('[data-testid="pref-active"]')
+            page.get_by_role("button", name="Promote to Global (WebAuthn)").click()
+            page.wait_for_function(
+                "() => (document.querySelector('[data-testid=\"pref-active\"]')"
+                "?.textContent || '').includes('[global')"
+            )
+
+            # 6. Browser Terminal CUJ: spawns a real live PTY via POST /api/terminal/sessions
+            page.get_by_role("button", name="Browser Terminal").click()
+            page.get_by_role("button", name="New Terminal Tab").click()
+            page.wait_for_selector('[data-testid="terminal-pane"]')
+            page.screenshot(path=str(screenshot_dir / "04-browser-terminal.png"), full_page=True)
+
+            # 7. Worker Pause/Resume CUJ
+            page.get_by_role("button", name="Pause Worker").click()
+            page.wait_for_function(
+                "() => (document.querySelector('[data-testid=\"status-bar\"]')"
+                "?.textContent || '').includes('Worker: PAUSED')"
+            )
+            page.get_by_role("button", name="Resume Worker").click()
+            page.wait_for_function(
+                "() => (document.querySelector('[data-testid=\"status-bar\"]')"
+                "?.textContent || '').includes('Worker: ACTIVE')"
+            )
+
+            # Confirm ZERO console errors & ZERO page errors across entire CUJ!
+            assert page_errors == [], f"Unexpected browser page errors: {page_errors}"
+            assert console_errors == [], f"Unexpected browser console errors: {console_errors}"
+
+            # 8. Real Browser CSP Proof: remote tracking pixel MUST be blocked by Chrome CSP
+            violation = page.evaluate(
+                """() => new Promise((resolve) => {
+                    window.addEventListener('securitypolicyviolation', (e) => {
+                        resolve({
+                            violatedDirective: e.violatedDirective,
+                            blockedURI: e.blockedURI,
+                        });
+                    }, { once: true });
+                    const img = document.createElement('img');
+                    img.src = 'https://evil.example/tracking-pixel.gif';
+                    document.body.appendChild(img);
+                    setTimeout(() => resolve(null), 1500);
+                })"""
+            )
+            assert violation is not None, "Chrome CSP did not block remote tracking pixel!"
+            csp_violations.append(violation)
+            assert "img-src" in violation["violatedDirective"]
+            assert "evil.example" in violation["blockedURI"]
+
+            browser.close()
+
+        # 9. Verify Path A Unix-socket CLI works concurrently against the same running server
+        path_a_res = asyncio.run(run_cli(["--socket", str(sock_path), "factories", "list"]))
+        assert path_a_res["principal"] == "loopback_cli"
+
+        # 10. Verify DB persistence in real PostgreSQL 16.2!
+        async def _check_db() -> tuple[str | None, str | None, int]:
+            async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as c:
+                r1 = await (
+                    await c.execute(
+                        "SELECT approved_by FROM codaf.tickets "
+                        "WHERE factory_id = 'codaf-demo' AND issue_number = 1"
+                    )
+                ).fetchone()
+                r2 = await (
+                    await c.execute(
+                        "SELECT scope FROM codaf.preferences WHERE pref_key = 'test_harness'"
+                    )
+                ).fetchone()
+                r3 = await (
+                    await c.execute(
+                        "SELECT COUNT(*) FROM codaf.messages WHERE run_id = 'run-ask-cuj'"
+                    )
+                ).fetchone()
+                return (
+                    None if r1 is None else r1[0],
+                    None if r2 is None else r2[0],
+                    0 if r3 is None else int(r3[0]),
+                )
+
+        approved_by, pref_scope, msg_count = asyncio.run(_check_db())
+        assert approved_by == "owner-42"
+        assert pref_scope == "global"
+        assert msg_count == 1
+    finally:
+        srv = server_holder.get("server")
+        loop = server_holder.get("loop")
+        if srv is not None and loop is not None:
+            loop.call_soon_threadsafe(srv.request_shutdown)  # type: ignore[union-attr]
+        thread.join(timeout=5.0)

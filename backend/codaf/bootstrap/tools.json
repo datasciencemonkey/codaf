@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "tools": {
+    "databricks": {
+      "required": true,
+      "min_version": "1.31.0",
+      "binary": "databricks",
+      "notes": "Required for Sandbox CLI & device-code OAuth; also available as PyPI wheel."
+    },
+    "tmux": {
+      "required": true,
+      "min_version": "3.0",
+      "binary": "tmux",
+      "notes": "Required by foreground wrapper and browser terminal attach."
+    },
+    "ug": {
+      "required": false,
+      "min_version": "0.1.0",
+      "binary": "ug",
+      "notes": "Optional dev-only Unity Gateway CLI (excluded as hard requirement for Marketplace)."
+    },
+    "omni": {
+      "required": false,
+      "min_version": "0.1.0",
+      "binary": "omnigent",
+      "notes": "Optional opt-in Omnigent host CLI (disabled by default)."
+    }
+  }
+}

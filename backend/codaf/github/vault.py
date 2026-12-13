@@ -1,0 +1,192 @@
+"""Strictly in-memory GitHubTokenVault with in-process httpx device flow (no workflow scope)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+DEFAULT_GITHUB_HOST = "github.com"
+DEFAULT_DEVICE_SCOPES: tuple[str, ...] = ("repo", "read:org")
+FORBIDDEN_SCOPES = frozenset({"workflow"})
+
+
+class GitHubAuthError(PermissionError):
+    """Raised on missing, invalid, or overly-broad (e.g. workflow-scoped) GitHub auth."""
+
+
+@dataclass(frozen=True, slots=True)
+class GitHubIdentity:
+    login: str
+    name: str
+    email: str
+
+
+def api_base_url(host: str = DEFAULT_GITHUB_HOST) -> str:
+    cleaned = host.strip().lower().rstrip("/")
+    if cleaned in {"github.com", "https://github.com"}:
+        return "https://api.github.com"
+    if not cleaned.startswith("http"):
+        cleaned = f"https://{cleaned}"
+    return f"{cleaned}/api/v3"
+
+
+def web_base_url(host: str = DEFAULT_GITHUB_HOST) -> str:
+    cleaned = host.strip().lower().rstrip("/")
+    if not cleaned.startswith("http"):
+        cleaned = f"https://{cleaned}"
+    return cleaned
+
+
+class GitHubTokenVault:
+    """Holds the owner's GitHub OAuth token strictly in FastAPI process memory.
+
+    Never writes to disk, ~/.config/gh/hosts.yml, Lakebase, or subprocess environments.
+    """
+
+    def __init__(
+        self,
+        *,
+        client_id: str,
+        host: str = DEFAULT_GITHUB_HOST,
+        transport: httpx.AsyncBaseTransport | httpx.BaseTransport | None = None,
+    ) -> None:
+        self._client_id = client_id
+        self._host = host
+        self._transport = transport
+        self._token: str | None = None
+        self._scopes: tuple[str, ...] = ()
+        self._identity: GitHubIdentity | None = None
+
+    @property
+    def host(self) -> str:
+        return self._host
+
+    @property
+    def identity(self) -> GitHubIdentity | None:
+        return self._identity
+
+    def status(self) -> dict[str, Any]:
+        """Return safe, token-free status metadata for UI/API display."""
+        return {
+            "authenticated": self._token is not None,
+            "host": self._host,
+            "login": self._identity.login if self._identity else None,
+            "scopes": list(self._scopes),
+        }
+
+    def get_token(self) -> str:
+        """Internal in-process accessor ONLY (never expose over HTTP or pass to subprocesses)."""
+        if not self._token:
+            raise GitHubAuthError("GitHub in-memory session is not authenticated")
+        return self._token
+
+    def clear(self) -> None:
+        self._token = None
+        self._scopes = ()
+        self._identity = None
+
+    def set_token_for_testing(
+        self,
+        token: str,
+        *,
+        scopes: tuple[str, ...] = DEFAULT_DEVICE_SCOPES,
+        identity: GitHubIdentity | None = None,
+    ) -> None:
+        self._validate_scopes(scopes)
+        self._token = token
+        self._scopes = scopes
+        self._identity = identity or GitHubIdentity(
+            login="owner",
+            name="Owner",
+            email="owner@example.com",
+        )
+
+    @staticmethod
+    def _validate_scopes(scopes: tuple[str, ...]) -> None:
+        normalized = {s.strip().lower() for s in scopes if s.strip()}
+        forbidden = normalized & FORBIDDEN_SCOPES
+        if forbidden:
+            msg = (
+                f"GitHub token includes forbidden scope(s): {sorted(forbidden)}; "
+                "'workflow' scope is strictly excluded as defense-in-depth"
+            )
+            raise GitHubAuthError(msg)
+
+    async def start_device_flow(
+        self,
+        scopes: tuple[str, ...] = DEFAULT_DEVICE_SCOPES,
+    ) -> dict[str, Any]:
+        self._validate_scopes(scopes)
+        url = f"{web_base_url(self._host)}/login/device/code"
+        async with httpx.AsyncClient(transport=self._transport, timeout=30.0) as client:
+            resp = await client.post(
+                url,
+                headers={"Accept": "application/json"},
+                data={"client_id": self._client_id, "scope": " ".join(scopes)},
+            )
+        if resp.status_code >= 400:
+            raise GitHubAuthError(f"GitHub device flow start failed ({resp.status_code})")
+        data = resp.json()
+        return {
+            "device_code": str(data["device_code"]),
+            "user_code": str(data["user_code"]),
+            "verification_uri": str(data["verification_uri"]),
+            "expires_in": int(data.get("expires_in", 900)),
+            "interval": int(data.get("interval", 5)),
+        }
+
+    async def poll_device_flow(self, device_code: str) -> dict[str, Any]:
+        url = f"{web_base_url(self._host)}/login/oauth/access_token"
+        async with httpx.AsyncClient(transport=self._transport, timeout=30.0) as client:
+            resp = await client.post(
+                url,
+                headers={"Accept": "application/json"},
+                data={
+                    "client_id": self._client_id,
+                    "device_code": device_code,
+                    "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                },
+            )
+            if resp.status_code >= 400:
+                raise GitHubAuthError(f"GitHub device poll failed ({resp.status_code})")
+            data = resp.json()
+            err = data.get("error")
+            if err in {"authorization_pending", "slow_down"}:
+                return {"status": "pending", "error": err}
+            if err:
+                raise GitHubAuthError(f"GitHub device flow error: {err}")
+
+            token = str(data.get("access_token") or "").strip()
+            if not token:
+                raise GitHubAuthError("GitHub device flow returned empty access_token")
+
+            raw_scope = str(data.get("scope") or "")
+            parsed_scopes = tuple(
+                s.strip() for s in raw_scope.replace(",", " ").split() if s.strip()
+            )
+            self._validate_scopes(parsed_scopes)
+
+            user_resp = await client.get(
+                f"{api_base_url(self._host)}/user",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/vnd.github+json",
+                },
+            )
+            if user_resp.status_code >= 400:
+                raise GitHubAuthError(f"GitHub /user lookup failed ({user_resp.status_code})")
+            u = user_resp.json()
+            login = str(u.get("login") or "owner")
+            name = str(u.get("name") or login)
+            email = str(u.get("email") or f"{login}@users.noreply.{self._host}")
+
+            self._token = token
+            self._scopes = parsed_scopes
+            self._identity = GitHubIdentity(login=login, name=name, email=email)
+            return {
+                "status": "authenticated",
+                "login": login,
+                "scopes": list(parsed_scopes),
+            }

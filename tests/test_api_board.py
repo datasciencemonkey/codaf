@@ -1,0 +1,106 @@
+"""TDD tests for auto-registered /api/factories, /api/preferences, and /api/intake routers."""
+
+from __future__ import annotations
+
+import httpx
+import psycopg
+
+from codaf.app import create_main_app
+from codaf.auth.middleware import issue_csrf_token
+from codaf.config import load_settings
+from codaf.db.webauthn_store import PostgresWebAuthnStore
+from codaf.protocols import FakeCredentialBroker
+
+BASE_URL = "http://localhost:8000"
+
+
+def _dev_settings():
+    return load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+
+
+async def test_factories_preferences_and_intake_routers_end_to_end_on_real_postgres(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    settings = _dev_settings()
+    app = create_main_app(
+        settings=settings,
+        webauthn_store=PostgresWebAuthnStore(db_conn),
+        broker=FakeCredentialBroker(),
+    )
+    app.state.db_conn = db_conn
+
+    assert "factories" in app.state.mounted_routers
+    assert "preferences" in app.state.mounted_routers
+    assert "intake" in app.state.mounted_routers
+
+    csrf = issue_csrf_token(settings.csrf_secret, settings.owner_user)
+    headers = {
+        "X-Forwarded-User": "owner-42",
+        "Origin": BASE_URL,
+        "X-CoDAF-CSRF": csrf,
+    }
+    transport = httpx.ASGITransport(app=app, client=("203.0.113.5", 44444))
+
+    async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+        # 1. Create factory via /api/factories
+        f_resp = await client.post(
+            "/api/factories",
+            json={
+                "factory_id": "codaf-core",
+                "team_id": "default",
+                "name": "CoDAF Core",
+                "config": {
+                    "intent": "Build CoDAF",
+                    "repo": "datasciencemonkey/codaf",
+                    "default_branch": "main",
+                    "skills": ["superpowers"],
+                    "execution_target": "in_app",
+                },
+            },
+            headers=headers,
+        )
+        assert f_resp.status_code == 200
+        assert f_resp.json()["config_version"] == 1
+
+        listed = await client.get("/api/factories", headers=headers)
+        assert listed.status_code == 200
+        assert len(listed.json()["factories"]) == 1
+
+        # 2. Suggest quarantined preference -> activate -> promote to global
+        sug = await client.post(
+            "/api/preferences/suggest",
+            json={
+                "team_id": "default",
+                "factory_id": "codaf-core",
+                "pref_key": "testing",
+                "value_text": "Use real pgserver Postgres",
+                "raw_signal": "no sqlite shims",
+                "source_type": "human_prefer",
+            },
+            headers=headers,
+        )
+        assert sug.status_code == 200
+        pref_id = sug.json()["pref_id"]
+        assert sug.json()["status"] == "quarantined"
+
+        act = await client.post(f"/api/preferences/{pref_id}/activate", headers=headers)
+        assert act.status_code == 200
+        assert act.json()["status"] == "active"
+
+        prom = await client.post(f"/api/preferences/{pref_id}/promote", headers=headers)
+        assert prom.status_code == 200
+        assert prom.json()["scope"] == "global"
+
+        # 3. Enqueue intake item
+        inq = await client.post(
+            "/api/intake",
+            json={
+                "team_id": "default",
+                "factory_id": "codaf-core",
+                "source": "chat",
+                "body": "Build Issue #5",
+            },
+            headers=headers,
+        )
+        assert inq.status_code == 200
+        assert inq.json()["intake_id"] >= 1

@@ -1,0 +1,219 @@
+"""DB-serialized single-refresh DatabricksCredentialBroker and expiry state machine."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
+
+import httpx
+import psycopg
+
+from codaf.auth.cred_store import EncryptedCredentialStore
+
+CREDENTIAL_ROW_KEY = "databricks_oauth"
+WARNING_LEAD_SECONDS = 7200  # Warn 2 full hours BEFORE launches stop at max_wall_clock
+ACCESS_REFRESH_SKEW_SECONDS = 60
+
+
+class AuthState(StrEnum):
+    UNAUTHENTICATED = "UNAUTHENTICATED"
+    INTERACTIVE_OBO_ONLY = "INTERACTIVE_OBO_ONLY"
+    RUNNING = "RUNNING"
+    EXPIRING_SOON = "EXPIRING_SOON"
+    PAUSED_AUTH = "PAUSED_AUTH"
+
+
+@dataclass(frozen=True, slots=True)
+class OAuthTokenBundle:
+    access_token: str
+    refresh_token: str
+    access_expires_at: float
+    session_expires_at: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "access_token": self.access_token,
+            "refresh_token": self.refresh_token,
+            "access_expires_at": self.access_expires_at,
+            "session_expires_at": self.session_expires_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> OAuthTokenBundle:
+        return cls(
+            access_token=str(data["access_token"]),
+            refresh_token=str(data["refresh_token"]),
+            access_expires_at=float(data["access_expires_at"]),
+            session_expires_at=float(data["session_expires_at"]),
+        )
+
+
+def compute_auth_state(
+    *,
+    has_session: bool,
+    remaining_ttl_seconds: int,
+    max_wall_clock_seconds: int,
+    obo_available: bool = False,
+) -> AuthState:
+    """Compute global auth state; warning fires at T-(max_wall_clock + 2h)."""
+    if not has_session:
+        return AuthState.INTERACTIVE_OBO_ONLY if obo_available else AuthState.UNAUTHENTICATED
+    if remaining_ttl_seconds <= 0:
+        return AuthState.PAUSED_AUTH
+    warn_threshold = max_wall_clock_seconds + WARNING_LEAD_SECONDS
+    if remaining_ttl_seconds < warn_threshold:
+        return AuthState.EXPIRING_SOON
+    return AuthState.RUNNING
+
+
+class DatabricksCredentialBroker:
+    """Single-refresh owner for Databricks device-code OAuth tokens with persist-before-use."""
+
+    def __init__(
+        self,
+        *,
+        conn: psycopg.AsyncConnection,
+        cred_store: EncryptedCredentialStore,
+        token_endpoint: str,
+        client_id: str = "databricks-cli",
+        max_wall_clock_seconds: int = 14400,
+        obo_available: bool = True,
+        transport: httpx.AsyncBaseTransport | httpx.BaseTransport | None = None,
+        clock: Callable[[], float] | None = None,
+        invalid_grant_backoff_seconds: float = 0.5,
+    ) -> None:
+        self._conn = conn
+        self._store = cred_store
+        self._token_endpoint = token_endpoint
+        self._client_id = client_id
+        self._max_wall_clock_seconds = max_wall_clock_seconds
+        self._obo_available = obo_available
+        self._transport = transport
+        self._clock = time.time if clock is None else clock
+        self._invalid_grant_backoff = invalid_grant_backoff_seconds
+        self._local_lock = asyncio.Lock()
+        self._in_memory_bundle: OAuthTokenBundle | None = None
+        self._paused_due_to_error = False
+
+    async def remaining_ttl_seconds(self) -> int:
+        if self._paused_due_to_error:
+            return 0
+        raw, _ = await self._store.load(CREDENTIAL_ROW_KEY)
+        bundle = OAuthTokenBundle.from_dict(raw) if raw is not None else self._in_memory_bundle
+        if bundle is None:
+            return 0
+        return max(0, int(bundle.session_expires_at - self._clock()))
+
+    async def auth_state(self) -> str:
+        if self._paused_due_to_error:
+            return AuthState.PAUSED_AUTH.value
+        raw, _ = await self._store.load(CREDENTIAL_ROW_KEY)
+        has_session = raw is not None or self._in_memory_bundle is not None
+        ttl = await self.remaining_ttl_seconds()
+        return compute_auth_state(
+            has_session=has_session,
+            remaining_ttl_seconds=ttl,
+            max_wall_clock_seconds=self._max_wall_clock_seconds,
+            obo_available=self._obo_available,
+        ).value
+
+    async def get_access_token(self) -> str:
+        """Return a valid short-lived access token, serializing refresh via Postgres FOR UPDATE."""
+        async with self._local_lock:
+            now = self._clock()
+            async with self._conn.transaction():
+                raw, version = await self._store.load(CREDENTIAL_ROW_KEY, for_update=True)
+                if raw is None and self._in_memory_bundle is None:
+                    raise RuntimeError("No Databricks OAuth session configured (UNAUTHENTICATED)")
+                bundle = (
+                    OAuthTokenBundle.from_dict(raw) if raw is not None else self._in_memory_bundle
+                )
+                assert bundle is not None
+
+                if bundle.session_expires_at <= now:
+                    self._paused_due_to_error = True
+                    raise RuntimeError("Databricks OAuth session expired (PAUSED_AUTH)")
+
+                if bundle.access_expires_at > now + ACCESS_REFRESH_SKEW_SECONDS:
+                    self._paused_due_to_error = False
+                    self._in_memory_bundle = bundle
+                    return bundle.access_token
+
+                # Refresh single-use rotating refresh token under DB row lock
+                refreshed = await self._refresh_with_idp(bundle)
+                if refreshed is None:
+                    # invalid_grant: release tx, backoff, re-read in case sibling refreshed
+                    pass
+                else:
+                    # Retain immediately in memory so transient DB write failure never drops it
+                    self._in_memory_bundle = refreshed
+                    self._paused_due_to_error = False
+                    await self._persist_with_retry(refreshed, expected_version=version)
+                    return refreshed.access_token
+
+            # Backoff & re-read after invalid_grant before marking PAUSED_AUTH
+            await asyncio.sleep(self._invalid_grant_backoff)
+            reread, _ = await self._store.load(CREDENTIAL_ROW_KEY)
+            if reread is not None:
+                candidate = OAuthTokenBundle.from_dict(reread)
+                if candidate.access_expires_at > self._clock() + ACCESS_REFRESH_SKEW_SECONDS:
+                    self._in_memory_bundle = candidate
+                    self._paused_due_to_error = False
+                    return candidate.access_token
+
+            self._paused_due_to_error = True
+            raise RuntimeError("Databricks refresh rejected with invalid_grant (PAUSED_AUTH)")
+
+    async def _refresh_with_idp(self, bundle: OAuthTokenBundle) -> OAuthTokenBundle | None:
+        async with httpx.AsyncClient(transport=self._transport, timeout=30.0) as client:
+            resp = await client.post(
+                self._token_endpoint,
+                data={
+                    "grant_type": "refresh_token",
+                    "client_id": self._client_id,
+                    "refresh_token": bundle.refresh_token,
+                },
+            )
+        if resp.status_code == 400:
+            try:
+                if resp.json().get("error") == "invalid_grant":
+                    return None
+            except Exception:  # noqa: S110
+                pass
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Databricks OIDC refresh failed ({resp.status_code}): {resp.text}")
+        data = resp.json()
+        now = self._clock()
+        expires_in = int(data.get("expires_in", 3600))
+        return OAuthTokenBundle(
+            access_token=str(data["access_token"]),
+            refresh_token=str(data.get("refresh_token") or bundle.refresh_token),
+            access_expires_at=now + expires_in,
+            session_expires_at=bundle.session_expires_at,
+        )
+
+    async def _persist_with_retry(
+        self,
+        bundle: OAuthTokenBundle,
+        *,
+        expected_version: int,
+        attempts: int = 3,
+    ) -> None:
+        last_exc: Exception | None = None
+        for _ in range(attempts):
+            try:
+                await self._store.save(
+                    CREDENTIAL_ROW_KEY,
+                    bundle.to_dict(),
+                    expected_version=expected_version,
+                )
+                return
+            except OSError as exc:
+                last_exc = exc
+                await asyncio.sleep(0.01)
+        if last_exc is not None:
+            raise last_exc

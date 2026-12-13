@@ -1,0 +1,40 @@
+# Python / uv
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+*.egg-info/
+
+# Embedded Postgres (pgserver) & local runtime state
+.pgdata/
+.codaf-run/
+*.sock
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+npm-debug.log*
+
+# Databricks Asset Bundles local state
+.databricks/
+
+# Secrets & local env overrides
+.env
+.env.*
+!.env.example
+
+# Editor / OS / local factory artifacts
+.DS_Store
+*.swp
+.factory/
+.human_docs/
+.omc/
+.npmrc
+*.tsbuildinfo

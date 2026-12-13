@@ -1,0 +1,375 @@
+"""Default-deny WebAuthn human-presence step-up backend, TOFU registration, and WS tickets."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import secrets
+import struct
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from codaf.auth.middleware import MUTATING_METHODS
+from codaf.config import Settings
+from codaf.protocols import WebAuthnCredential, WebAuthnCredentialStore
+
+MAX_CHALLENGE_TTL_SECONDS = 120
+FLAG_UP = 0x01
+FLAG_UV = 0x04
+
+# Explicit, tested allowlist of non-privileged mutating routes exempt from WebAuthn step-up.
+# Every other POST/PUT/PATCH/DELETE and every WS upgrade on the main TCP app is default-deny.
+WEBAUTHN_EXEMPT_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/auth/webauthn/challenge"),
+        ("POST", "/api/auth/webauthn/register"),
+        ("POST", "/api/tickets/draft"),
+        ("POST", "/api/preferences/suggest"),
+        ("POST", "/api/a2ui/event"),
+        ("POST", "/api/github/auth/poll"),
+    }
+)
+
+
+class WebAuthnError(PermissionError):
+    """Raised when WebAuthn registration or step-up assertion verification fails."""
+
+
+@dataclass(frozen=True, slots=True)
+class IssuedChallenge:
+    challenge: str
+    owner_user: str
+    method: str
+    path_with_query: str
+    body_sha256: str
+    expires_at: float
+
+
+@dataclass(frozen=True, slots=True)
+class _WsTicket:
+    owner_user: str
+    session_id: str
+    expires_at: float
+
+
+def _b64u_decode(val: str) -> bytes:
+    padding = "=" * (-len(val) % 4)
+    try:
+        return base64.urlsafe_b64decode(val + padding)
+    except Exception as exc:
+        raise WebAuthnError("Invalid base64url encoding in WebAuthn payload") from exc
+
+
+def _b64u_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+class WebAuthnService:
+    """Manages WebAuthn challenges, ES256 assertion checks, TOFU registration, and WS tickets."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        store: WebAuthnCredentialStore,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        settings.validate_webauthn_store(store)
+        self.settings = settings
+        self.store = store
+        self._clock = time.time if clock is None else clock
+        self._challenges: dict[str, IssuedChallenge] = {}
+        self._ws_tickets: dict[str, _WsTicket] = {}
+
+    def issue_challenge(
+        self,
+        owner_user: str,
+        method: str,
+        path_with_query: str,
+        body_sha256: str,
+        ttl_seconds: int = MAX_CHALLENGE_TTL_SECONDS,
+    ) -> IssuedChallenge:
+        if ttl_seconds <= 0 or ttl_seconds > MAX_CHALLENGE_TTL_SECONDS:
+            msg = f"Challenge TTL must be between 1 and {MAX_CHALLENGE_TTL_SECONDS} seconds"
+            raise ValueError(msg)
+        self._prune_expired()
+        token = _b64u_encode(secrets.token_bytes(32))
+        issued = IssuedChallenge(
+            challenge=token,
+            owner_user=owner_user,
+            method=method.upper(),
+            path_with_query=path_with_query,
+            body_sha256=body_sha256,
+            expires_at=self._clock() + ttl_seconds,
+        )
+        self._challenges[token] = issued
+        return issued
+
+    async def register_credential(
+        self,
+        owner_user: str,
+        cred_id: str,
+        public_key_pem: bytes,
+        *,
+        setup_code: str | None = None,
+        step_up_verified: bool = False,
+    ) -> WebAuthnCredential:
+        if not cred_id.strip():
+            raise WebAuthnError("credential_id must be non-empty")
+        try:
+            loaded_key = serialization.load_pem_public_key(public_key_pem)
+        except Exception as exc:
+            raise WebAuthnError("Invalid public_key_pem") from exc
+        if not isinstance(loaded_key, ec.EllipticCurvePublicKey):
+            raise WebAuthnError("Only EC (ES256/P-256) public keys are supported")
+
+        existing = await self.store.list_credentials(owner_user)
+        if not existing:
+            expected_code = self.settings.webauthn_setup_code
+            if expected_code and (
+                not setup_code or not hmac.compare_digest(expected_code, setup_code)
+            ):
+                raise WebAuthnError("Invalid startup setup code for TOFU WebAuthn registration")
+        elif not step_up_verified:
+            raise WebAuthnError(
+                "Adding a credential when credentials already exist requires an existing "
+                "credential step-up assertion"
+            )
+
+        cred = WebAuthnCredential(
+            cred_id=cred_id,
+            owner_user=owner_user,
+            public_key_pem=public_key_pem,
+            sign_count=0,
+        )
+        await self.store.save_credential(cred)
+        return cred
+
+    async def verify_assertion(
+        self,
+        owner_user: str,
+        method: str,
+        path_with_query: str,
+        body_sha256: str,
+        assertion: dict[str, Any],
+    ) -> WebAuthnCredential:
+        cred_id = str(assertion.get("credential_id", "")).strip()
+        client_data_raw = _b64u_decode(str(assertion.get("client_data_json", "")))
+        auth_data = _b64u_decode(str(assertion.get("authenticator_data", "")))
+        signature = _b64u_decode(str(assertion.get("signature", "")))
+
+        try:
+            client_data = json.loads(client_data_raw.decode("utf-8"))
+        except Exception as exc:
+            raise WebAuthnError("Malformed clientDataJSON") from exc
+
+        if client_data.get("type") != "webauthn.get":
+            raise WebAuthnError("Invalid clientDataJSON type")
+
+        origin = str(client_data.get("origin", "")).rstrip("/")
+        if origin not in self.settings.allowed_origins:
+            raise WebAuthnError("WebAuthn origin not allowed")
+
+        challenge_str = str(client_data.get("challenge", ""))
+        issued = self._challenges.pop(challenge_str, None)
+        if issued is None:
+            raise WebAuthnError("Unknown or already-consumed WebAuthn challenge")
+
+        if self._clock() > issued.expires_at:
+            raise WebAuthnError("WebAuthn challenge expired")
+
+        if (
+            not hmac.compare_digest(issued.owner_user, owner_user)
+            or issued.method != method.upper()
+            or issued.path_with_query != path_with_query
+            or not hmac.compare_digest(issued.body_sha256, body_sha256)
+        ):
+            raise WebAuthnError("WebAuthn request binding mismatch (method, path, or body_hash)")
+
+        if len(auth_data) < 37:
+            raise WebAuthnError("authenticatorData too short")
+
+        expected_rp_hash = hashlib.sha256(self.settings.app_host.encode("utf-8")).digest()
+        if not hmac.compare_digest(auth_data[:32], expected_rp_hash):
+            raise WebAuthnError("WebAuthn RP ID hash mismatch")
+
+        flags = auth_data[32]
+        if not (flags & FLAG_UP) or not (flags & FLAG_UV):
+            raise WebAuthnError("WebAuthn user presence (UP) and user verification (UV) required")
+
+        cred = await self.store.get_credential(cred_id)
+        if cred is None or not hmac.compare_digest(cred.owner_user, owner_user):
+            raise WebAuthnError("Unknown WebAuthn credential for owner")
+
+        signed_payload = auth_data + hashlib.sha256(client_data_raw).digest()
+        pub_key = serialization.load_pem_public_key(cred.public_key_pem)
+        if not isinstance(pub_key, ec.EllipticCurvePublicKey):
+            raise WebAuthnError("Unsupported WebAuthn key type")
+        try:
+            pub_key.verify(signature, signed_payload, ec.ECDSA(hashes.SHA256()))
+        except InvalidSignature as exc:
+            raise WebAuthnError("Invalid WebAuthn cryptographic signature") from exc
+
+        new_sign_count = struct.unpack(">I", auth_data[33:37])[0]
+        # Synced passkeys report 0/0 ("counter not supported"); any non-zero counter must advance.
+        if not (cred.sign_count == 0 and new_sign_count == 0) and new_sign_count <= cred.sign_count:
+            raise WebAuthnError("WebAuthn sign_count regression detected")
+
+        if new_sign_count != cred.sign_count:
+            await self.store.update_sign_count(cred.cred_id, new_sign_count)
+
+        return cred
+
+    def mint_ws_ticket(
+        self,
+        owner_user: str,
+        session_id: str,
+        ttl_seconds: int = 60,
+    ) -> str:
+        if ttl_seconds <= 0 or ttl_seconds > MAX_CHALLENGE_TTL_SECONDS:
+            msg = f"WS ticket TTL must be between 1 and {MAX_CHALLENGE_TTL_SECONDS} seconds"
+            raise ValueError(msg)
+        self._prune_expired()
+        token = _b64u_encode(secrets.token_bytes(32))
+        self._ws_tickets[token] = _WsTicket(
+            owner_user=owner_user,
+            session_id=session_id,
+            expires_at=self._clock() + ttl_seconds,
+        )
+        return token
+
+    def consume_ws_ticket(self, owner_user: str, ticket: str, session_id: str) -> bool:
+        entry = self._ws_tickets.get(ticket)
+        if entry is None:
+            return False
+        if self._clock() > entry.expires_at:
+            self._ws_tickets.pop(ticket, None)
+            return False
+        if not (
+            hmac.compare_digest(entry.owner_user, owner_user)
+            and hmac.compare_digest(entry.session_id, session_id)
+        ):
+            return False
+        # Consume atomically only on match
+        self._ws_tickets.pop(ticket, None)
+        return True
+
+    def _prune_expired(self) -> None:
+        now = self._clock()
+        self._challenges = {k: v for k, v in self._challenges.items() if v.expires_at > now}
+        self._ws_tickets = {k: v for k, v in self._ws_tickets.items() if v.expires_at > now}
+
+
+class DefaultDenyWebAuthnMiddleware:
+    """Default-deny WebAuthn step-up enforcement for all mutating TCP HTTP & WS routes."""
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        settings: Settings,
+        webauthn: WebAuthnService,
+        exempt_routes: frozenset[tuple[str, str]] = WEBAUTHN_EXEMPT_ROUTES,
+    ) -> None:
+        self.app = app
+        self.settings = settings
+        self.webauthn = webauthn
+        self.exempt_routes = exempt_routes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        scope_type = scope["type"]
+        if scope_type not in {"http", "websocket"}:
+            await self.app(scope, receive, send)
+            return
+
+        state = scope.setdefault("state", {})
+        if self.settings.dev_mode:
+            state["webauthn_verified"] = True
+            await self.app(scope, receive, send)
+            return
+
+        if scope_type == "websocket":
+            # Browser WebSockets cannot send custom headers: require single-use WS ticket
+            # minted via WebAuthn-verified POST /api/auth/webauthn/ws-ticket.
+            owner_user = str(state.get("owner_user", ""))
+            query_str = scope.get("query_string", b"").decode("latin1")
+            params = dict(p.split("=", 1) for p in query_str.split("&") if "=" in p)
+            ticket = params.get("ws_ticket", "")
+            path = scope.get("path", "")
+            session_id = path.rstrip("/").rsplit("/", 1)[-1]
+            if (
+                not owner_user
+                or not ticket
+                or not self.webauthn.consume_ws_ticket(owner_user, ticket, session_id)
+            ):
+                msg: Message = {
+                    "type": "websocket.close",
+                    "code": 4403,
+                    "reason": "WebAuthn single-use WS step-up ticket required",
+                }
+                await send(msg)
+                return
+            state["webauthn_verified"] = True
+            await self.app(scope, receive, send)
+            return
+
+        method = scope.get("method", "").upper()
+        if method not in MUTATING_METHODS:
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        if (method, path) in self.exempt_routes:
+            state["webauthn_verified"] = False
+            await self.app(scope, receive, send)
+            return
+
+        headers = {
+            k.decode("latin1").lower(): v.decode("latin1") for k, v in scope.get("headers", [])
+        }
+        raw_header = headers.get("x-codaf-webauthn", "").strip()
+        if not raw_header:
+            await self._deny(receive, send, "WebAuthn step-up assertion required")
+            return
+
+        try:
+            assertion = json.loads(_b64u_decode(raw_header).decode("utf-8"))
+        except Exception:
+            try:
+                assertion = json.loads(raw_header)
+            except Exception:
+                await self._deny(receive, send, "Malformed X-CoDAF-WebAuthn header")
+                return
+
+        query_bytes = scope.get("query_string", b"")
+        path_with_query = f"{path}?{query_bytes.decode('latin1')}" if query_bytes else path
+        owner_user = str(state.get("owner_user", ""))
+        body_sha256 = str(state.get("raw_body_sha256", ""))
+
+        try:
+            await self.webauthn.verify_assertion(
+                owner_user=owner_user,
+                method=method,
+                path_with_query=path_with_query,
+                body_sha256=body_sha256,
+                assertion=assertion,
+            )
+        except WebAuthnError as exc:
+            await self._deny(receive, send, str(exc))
+            return
+
+        state["webauthn_verified"] = True
+        await self.app(scope, receive, send)
+
+    @staticmethod
+    async def _deny(receive: Receive, send: Send, detail: str) -> None:
+        response: Any = JSONResponse({"detail": detail}, status_code=403)
+        await response({"type": "http"}, receive, send)

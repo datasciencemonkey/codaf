@@ -1,0 +1,175 @@
+"""Fail-closed configuration and startup validation for CoDAF."""
+
+from __future__ import annotations
+
+import ipaddress
+import os
+import secrets
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Any
+
+from codaf.protocols import InMemoryWebAuthnStore, WebAuthnCredentialStore
+
+IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
+
+
+class ConfigurationError(ValueError):
+    """Raised when CoDAF startup settings violate a security invariant."""
+
+
+class PeerPolicy(StrEnum):
+    """Controls how the main TCP listener treats peer client IP addresses."""
+
+    REJECT_LOCAL = "reject_local"
+    ALLOW_CIDRS = "allow_cidrs"
+    OFF = "off"
+
+
+def _parse_bool(raw: str | None, default: bool = False) -> bool:
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_cidrs(raw: str | None) -> tuple[IPNetwork, ...]:
+    if not raw:
+        return ()
+    nets: list[IPNetwork] = []
+    for part in raw.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(token, strict=False))
+        except ValueError as exc:
+            msg = f"Invalid CIDR in CODAF_ALLOWED_PEER_CIDRS: {token!r}"
+            raise ConfigurationError(msg) from exc
+    return tuple(nets)
+
+
+def _parse_origins(raw: str | None, app_host: str) -> tuple[str, ...]:
+    if raw:
+        return tuple(o.strip().rstrip("/") for o in raw.split(",") if o.strip())
+    if app_host:
+        return (f"https://{app_host}",)
+    return ()
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    """Validated runtime settings for a CoDAF Industry instance."""
+
+    owner_user: str
+    dev_mode: bool = False
+    peer_policy: PeerPolicy = PeerPolicy.REJECT_LOCAL
+    allowed_peer_cidrs: tuple[IPNetwork, ...] = ()
+    app_host: str = "localhost"
+    allowed_origins: tuple[str, ...] = ()
+    csrf_secret: str = field(repr=False, default_factory=lambda: secrets.token_hex(32))
+    path_a_socket: str = "/tmp/codaf-run/path-a.sock"  # noqa: S108
+    bind_host: str = "0.0.0.0"  # noqa: S104
+    bind_port: int = 8000
+    build_variant: str = "marketplace"
+    allow_in_memory_webauthn: bool = False
+    webauthn_setup_code: str | None = field(repr=False, default=None)
+    max_body_bytes: int = 1_048_576
+    jwks_url: str | None = None
+
+    def validate_webauthn_store(self, store: WebAuthnCredentialStore) -> None:
+        """Refuse to run production with an ephemeral InMemoryWebAuthnStore."""
+        if (
+            not self.dev_mode
+            and not self.allow_in_memory_webauthn
+            and isinstance(store, InMemoryWebAuthnStore)
+        ):
+            raise ConfigurationError(
+                "InMemoryWebAuthnStore is forbidden in production because restarts reopen TOFU "
+                "registration. Wire a durable Postgres WebAuthnCredentialStore or set "
+                "CODAF_DEV_MODE=true locally."
+            )
+
+
+def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
+    """Load and fail-closed validate CoDAF settings from environment."""
+    source: Mapping[str, Any] = os.environ if env is None else env
+
+    dev_mode = _parse_bool(source.get("CODAF_DEV_MODE"), default=False)
+    in_databricks_apps = any(
+        bool(source.get(key)) for key in ("DATABRICKS_APP_NAME", "DATABRICKS_APP_PORT")
+    )
+    if dev_mode and in_databricks_apps:
+        raise ConfigurationError(
+            "CODAF_DEV_MODE=true is forbidden when DATABRICKS_APP_* runtime variables are present."
+        )
+
+    owner_user = (source.get("CODAF_OWNER_USER") or "").strip()
+    if not owner_user:
+        if dev_mode:
+            owner_user = "dev-owner"
+        else:
+            raise ConfigurationError(
+                "CODAF_OWNER_USER must be set in production (fail-closed single-owner boundary)."
+            )
+
+    raw_policy = (source.get("CODAF_PEER_POLICY") or PeerPolicy.REJECT_LOCAL.value).strip().lower()
+    try:
+        peer_policy = PeerPolicy(raw_policy)
+    except ValueError as exc:
+        raise ConfigurationError(f"Invalid CODAF_PEER_POLICY: {raw_policy!r}") from exc
+
+    allowed_peer_cidrs = _parse_cidrs(source.get("CODAF_ALLOWED_PEER_CIDRS"))
+    if peer_policy is PeerPolicy.ALLOW_CIDRS and not allowed_peer_cidrs:
+        raise ConfigurationError(
+            "CODAF_ALLOWED_PEER_CIDRS must be non-empty when CODAF_PEER_POLICY=allow_cidrs."
+        )
+
+    app_host = (source.get("CODAF_APP_HOST") or ("localhost" if dev_mode else "")).strip()
+    if not app_host and not dev_mode:
+        raise ConfigurationError(
+            "CODAF_APP_HOST must be set in production for WebAuthn RP ID, Origin, and CSP."
+        )
+
+    allowed_origins = _parse_origins(source.get("CODAF_ALLOWED_ORIGINS"), app_host)
+    if dev_mode and not source.get("CODAF_ALLOWED_ORIGINS"):
+        allowed_origins = (
+            "http://localhost:8000",
+            "http://localhost:5173",
+            "http://127.0.0.1:8000",
+            "http://127.0.0.1:5173",
+        )
+
+    raw_port = source.get("DATABRICKS_APP_PORT") or source.get("CODAF_PORT") or "8000"
+    try:
+        bind_port = int(raw_port)
+    except ValueError as exc:
+        raise ConfigurationError(f"Invalid port value: {raw_port!r}") from exc
+
+    build_variant = (source.get("CODAF_BUILD_VARIANT") or "marketplace").strip().lower()
+    if build_variant not in {"marketplace", "dev"}:
+        raise ConfigurationError(f"Invalid CODAF_BUILD_VARIANT: {build_variant!r}")
+
+    csrf_secret = (source.get("CODAF_CSRF_SECRET") or "").strip() or secrets.token_hex(32)
+    path_a_socket = (
+        source.get("CODAF_PATH_A_SOCKET") or "/tmp/codaf-run/path-a.sock"  # noqa: S108
+    ).strip()
+    allow_in_memory = _parse_bool(source.get("CODAF_ALLOW_IN_MEMORY_WEBAUTHN"), default=False)
+    setup_code = (source.get("CODAF_WEBAUTHN_SETUP_CODE") or "").strip() or None
+    jwks_url = (source.get("CODAF_JWKS_URL") or "").strip() or None
+
+    return Settings(
+        owner_user=owner_user,
+        dev_mode=dev_mode,
+        peer_policy=peer_policy,
+        allowed_peer_cidrs=allowed_peer_cidrs,
+        app_host=app_host,
+        allowed_origins=allowed_origins,
+        csrf_secret=csrf_secret,
+        path_a_socket=path_a_socket,
+        bind_port=bind_port,
+        build_variant=build_variant,
+        allow_in_memory_webauthn=allow_in_memory,
+        webauthn_setup_code=setup_code,
+        jwks_url=jwks_url,
+    )

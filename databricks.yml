@@ -1,0 +1,74 @@
+bundle:
+  name: codaf
+
+variables:
+  app_name:
+    description: "Databricks App name for this single-user CoDAF Industry instance"
+    default: codaf
+  owner_user:
+    description: "Stable Databricks user ID of the single app owner"
+    default: ${workspace.current_user.userName}
+  cred_key_secret_scope:
+    description: "Databricks secret scope holding CODAF_CRED_KEY"
+    default: codaf
+  cred_key_secret_key:
+    description: "Databricks secret key name for CODAF_CRED_KEY"
+    default: cred_key
+  lakebase_database_name:
+    description: "Lakebase Postgres database instance name for the codaf schema"
+    default: codaf-db
+
+resources:
+  apps:
+    codaf_app:
+      name: ${var.app_name}
+      description: "CoDAF (CoDA Factory) — Personal AI workstation & software delivery factory"
+      source_code_path: .
+      user_api_scopes:
+        - model-serving
+        - sql
+        - genie
+        - files
+        - vector-search
+      resources:
+        - name: codaf-cred-key
+          secret:
+            scope: ${var.cred_key_secret_scope}
+            key: ${var.cred_key_secret_key}
+            permission: READ
+        - name: codaf-lakebase
+          database:
+            instance_name: ${var.lakebase_database_name}
+            database_name: databricks_postgres
+            permission: CAN_CONNECT_AND_CREATE
+
+targets:
+  dev:
+    default: true
+    mode: development
+    sync:
+      include:
+        - frontend/dist/**
+      exclude:
+        - tests/**
+        - frontend/src/**
+        - frontend/node_modules/**
+        - .venv/**
+        - .factory/**
+        - .human_docs/**
+        - .omc/**
+
+  marketplace:
+    mode: production
+    sync:
+      include:
+        - frontend/dist/**
+      exclude:
+        - extras/**
+        - tests/**
+        - frontend/src/**
+        - frontend/node_modules/**
+        - .venv/**
+        - .factory/**
+        - .human_docs/**
+        - .omc/**
