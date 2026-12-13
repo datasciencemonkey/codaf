@@ -8,8 +8,18 @@ Verified lessons captured while building CoDAF Issue #5 (`BundleChecker`, `GateE
 
 ## Hardened Bare-Repo Bundle Quarantine (`backend/codaf/publisher/bundle_checker.py`)
 - Clone into a **bare** temp repo (`git clone --bare`) — zero working-tree checkout — with `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `HOME=<temp_dir>`, `-c transfer.fsckObjects=true`, `-c fetch.fsckObjects=true`, and `-c core.hooksPath=/dev/null`.
+- **Evil-Merge Bypass Trap (`#34`):** Plain `git diff-tree -r --raw -z <commit>` outputs **nothing** for merge commits (2+ parents) and skips root commits without `--root`! An attacker can hide `.github/workflows/evil.yml` in a merge commit's resolution and sail past per-commit inspection into `_extract_final_changes`. Always:
+  1. Run `git rev-list --parents <base>..<head>` and explicitly reject merge (`len(parents) > 1`) and root (`len(parents) == 0`) commits.
+  2. Run the full policy & blob secret-scan check directly over the **final `base_sha..head_sha` diff** as defense-in-depth.
+- **Single-Prerequisite Bundle Header Trap:** `git bundle verify` prints `"The bundle requires this ref:"` (singular) for 1 prerequisite and `"requires these N refs:"` (plural) for >1. Parse `-<40-hex>` lines directly from the raw bundle header (before `\n\n`) and assert `set(prereqs) == {base_sha}` (non-empty).
+- **Blob OOM Guard:** Always call `git cat-file -s <sha>` and reject if `size > max_file_bytes` *before* calling `git cat-file -p <sha>`.
 - Scan **every commit** in `rev-list base_sha..head_sha` (not just the tip) so secrets committed and deleted in a later commit are still caught before push.
-- Check `git diff-tree -r --raw -z` for symlinks (`120000`), submodules (`160000`), unexpected executable flips (`100644 -> 100755`), Git LFS pointer headers (`version https://git-lfs.github.com/spec/v1`), and `ticket.paths ∩ factory.allowed_paths`.
+- Offload `check_bundle` via `asyncio.to_thread` (`check_bundle_async`) and enforce explicit `subprocess.run(..., timeout=...)`.
+
+## Foreground Wrapper & PTY Hardening (`#59`, `#63`)
+- **Never use `asyncio.StreamReader.readline()` on agent `stream-json` output:** Python's default 64 KiB `StreamReader` limit raises `ValueError: Separator is not found, and chunk exceed the limit` on large tool-result lines. Pump raw chunks via `await proc.stdout.read(65536)` instead.
+- Launch harnesses with `start_new_session=True` and terminate the whole process group via `os.killpg(proc.pid, signal.SIGKILL)` on timeout so grandchildren holding stdout open cannot hang cleanup.
+- After `pty.fork()`, wrap child `os.execve(...)` in `try/except BaseException: os._exit(127)` so a bad shell binary never continues running the FastAPI parent process. Reap exited PTY children (`os.waitpid(pid, os.WNOHANG)`) to free `CapacityGuard` slots, use `codecs.getincrementaldecoder("utf-8")` across reads, and enforce single active WS attachment (`4409`).
 
 ## Worker Stall Suspension During `PAUSED_AUTH`
 - `FactoryWorker.detect_stalls()` MUST be suspended while `broker.auth_state() == "PAUSED_AUTH"` so in-flight Sandboxes waiting for the owner to renew their 24h device-code sign-in are not falsely transitioned to `needs_human`.
