@@ -15,6 +15,7 @@ interface FactorySummary {
     intent: string;
     repo: string;
     execution_target: string;
+    engine?: string;
   };
 }
 
@@ -61,7 +62,6 @@ export function App({
   const [surface, setSurface] = useState<A2UIEnvelope | null>(null);
   const [actionBanner, setActionBanner] = useState<string | null>(null);
 
-  // Create Factory form state
   const [newFacId, setNewFacId] = useState("");
   const [newFacName, setNewFacName] = useState("");
   const [newFacRepo, setNewFacRepo] = useState("");
@@ -294,171 +294,273 @@ export function App({
   };
 
   return (
-    <main>
-      <header>
-        <h1>CoDAF — CoDA Factory</h1>
-        <p>Control Plane Shell (Marketplace-safe default)</p>
-        <div data-testid="status-bar">
-          <span>Auth: {authState}</span>
-          <span> · GitHub: {githubLogin ?? "Sign in required (in-memory)"}</span>
-          <span> · Worker: {paused ? "PAUSED" : "ACTIVE"}</span>
+    <div className="codaf-shell">
+      <aside className="codaf-rail">
+        <div>
+          <header className="codaf-brand">
+            <div className="codaf-brand-row">
+              <span className="codaf-mark" aria-hidden="true">
+                CF
+              </span>
+              <h1>CoDAF</h1>
+            </div>
+            <p className="codaf-subtitle">Control Plane Shell</p>
+          </header>
+
+          <nav className="codaf-nav" aria-label="Control Plane Views">
+            <button
+              type="button"
+              className={`codaf-nav-btn ${tab === "attention" ? "is-active" : ""}`}
+              onClick={() => setTab("attention")}
+            >
+              <span>Attention Queue</span>
+              <span className="codaf-nav-count" aria-hidden="true">
+                {attention.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              className={`codaf-nav-btn ${tab === "workspace" ? "is-active" : ""}`}
+              onClick={() => setTab("workspace")}
+            >
+              <span>A2UI Workspace</span>
+            </button>
+            <button
+              type="button"
+              className={`codaf-nav-btn ${tab === "factories" ? "is-active" : ""}`}
+              onClick={() => setTab("factories")}
+            >
+              <span>Factories &amp; Runs</span>
+              <span className="codaf-nav-count" aria-hidden="true">
+                {factories.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              className={`codaf-nav-btn ${tab === "terminal" ? "is-active" : ""}`}
+              onClick={() => setTab("terminal")}
+            >
+              <span>Browser Terminal</span>
+            </button>
+            <button
+              type="button"
+              className={`codaf-nav-btn ${tab === "preferences" ? "is-active" : ""}`}
+              onClick={() => setTab("preferences")}
+            >
+              <span>Preferences</span>
+              <span className="codaf-nav-count" aria-hidden="true">
+                {preferences.length}
+              </span>
+            </button>
+          </nav>
+        </div>
+
+        <div className="codaf-rail-status" data-testid="status-bar">
+          <div className="codaf-status-row">
+            <span className={authState === "RUNNING" ? "codaf-pill is-ok" : "codaf-pill is-warn"}>
+              <span className="codaf-dot" />
+              Auth: {authState}
+            </span>
+          </div>
+          <div className="codaf-status-row">
+            <span className="codaf-pill" title={githubLogin ?? "Sign in required"}>
+              GitHub: {githubLogin ?? "Sign in required"}
+            </span>
+          </div>
+          <div className="codaf-status-row">
+            <span className={paused ? "codaf-pill is-warn" : "codaf-pill is-ok"}>
+              <span className="codaf-dot" />
+              Worker: {paused ? "PAUSED" : "ACTIVE"}
+            </span>
+          </div>
           <button type="button" onClick={() => void handleTogglePause()}>
             {paused ? "Resume Worker" : "Pause Worker"}
           </button>
         </div>
+      </aside>
+
+      <main className="codaf-workbench">
+        <div className="codaf-kpi-strip" aria-label="Workstation Overview">
+          <div className="codaf-kpi">
+            <span className="codaf-kpi-label">Awaiting you</span>
+            <span className="codaf-kpi-val">{attention.length}</span>
+          </div>
+          <div className="codaf-kpi">
+            <span className="codaf-kpi-label">Factories</span>
+            <span className="codaf-kpi-val">{factories.length}</span>
+          </div>
+          <div className="codaf-kpi">
+            <span className="codaf-kpi-label">Runs</span>
+            <span className="codaf-kpi-val">{runs.length}</span>
+          </div>
+          <div className="codaf-kpi">
+            <span className="codaf-kpi-label">Preferences</span>
+            <span className="codaf-kpi-val">{preferences.length}</span>
+          </div>
+        </div>
+
         {actionBanner && (
-          <div role="status" data-testid="action-banner">
+          <div role="status" className="codaf-banner" data-testid="action-banner">
             {actionBanner}
           </div>
         )}
-        <nav aria-label="Control Plane Views">
-          <button type="button" onClick={() => setTab("attention")}>
-            Attention Queue
-          </button>
-          <button type="button" onClick={() => setTab("workspace")}>
-            A2UI Workspace
-          </button>
-          <button type="button" onClick={() => setTab("factories")}>
-            Factories &amp; Runs
-          </button>
-          <button type="button" onClick={() => setTab("terminal")}>
-            Browser Terminal
-          </button>
-          <button type="button" onClick={() => setTab("preferences")}>
-            Preferences
-          </button>
-        </nav>
-      </header>
 
-      {tab === "attention" && (
-        <AttentionQueue
-          items={attention}
-          onApproveTicket={(item) => void handleApproveTicket(item)}
-          onReplyInput={(item, answer) => void handleReplyInput(item, answer)}
-        />
-      )}
+        {tab === "attention" && (
+          <AttentionQueue
+            items={attention}
+            onApproveTicket={(item) => void handleApproveTicket(item)}
+            onReplyInput={(item, answer) => void handleReplyInput(item, answer)}
+          />
+        )}
 
-      {tab === "workspace" && (
-        <section aria-label="A2UI Dynamic Workspace">
-          <h2>A2UI Dynamic Workspace</h2>
-          <div role="radiogroup" aria-label="Explicit Mode Switch">
-            <button
-              type="button"
-              aria-pressed={mode === "ask_genie"}
-              onClick={() => setMode("ask_genie")}
-            >
-              Ask Genie (Non-Code)
-            </button>
-            <button
-              type="button"
-              aria-pressed={mode === "plan_coding"}
-              onClick={() => setMode("plan_coding")}
-            >
-              Plan Coding Task
-            </button>
-          </div>
-          <div>
-            <input
-              aria-label="Unified CoDAF Prompt"
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              placeholder="Ask Genie One or plan coding tickets..."
-            />
-            <button type="button" onClick={() => void handleSubmitPrompt()}>
-              Submit
-            </button>
-          </div>
-          {surface && <A2UISurface envelope={surface} workspaceHost={workspaceHost} />}
-        </section>
-      )}
-
-      {tab === "factories" && (
-        <section aria-label="Factories and Live Runs">
-          <h2>Factories ({factories.length}) &amp; Live Runs ({runs.length})</h2>
-          <article data-testid="create-factory-form">
-            <strong>New Factory</strong>
-            <div>
+        {tab === "workspace" && (
+          <section className="codaf-section" aria-label="A2UI Dynamic Workspace">
+            <div className="codaf-section-head">
+              <h2>A2UI Dynamic Workspace</h2>
+              <div role="radiogroup" className="codaf-segmented" aria-label="Explicit Mode Switch">
+                <button
+                  type="button"
+                  aria-pressed={mode === "ask_genie"}
+                  onClick={() => setMode("ask_genie")}
+                >
+                  Ask Genie (Non-Code)
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={mode === "plan_coding"}
+                  onClick={() => setMode("plan_coding")}
+                >
+                  Plan Coding Task
+                </button>
+              </div>
+            </div>
+            <div className="codaf-input-row">
               <input
-                aria-label="Factory ID"
-                placeholder="Factory ID (e.g. analytics-bot)"
-                value={newFacId}
-                onChange={(e) => setNewFacId(e.target.value)}
+                aria-label="Unified CoDAF Prompt"
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void handleSubmitPrompt();
+                }}
+                placeholder="Ask Genie One a data question or draft coding tickets..."
               />
-              <input
-                aria-label="Factory Name"
-                placeholder="Display Name"
-                value={newFacName}
-                onChange={(e) => setNewFacName(e.target.value)}
-              />
-              <input
-                aria-label="Factory Repo"
-                placeholder="owner/repo"
-                value={newFacRepo}
-                onChange={(e) => setNewFacRepo(e.target.value)}
-              />
-              <input
-                aria-label="Factory Intent"
-                placeholder="Factory intent..."
-                value={newFacIntent}
-                onChange={(e) => setNewFacIntent(e.target.value)}
-              />
-              <button type="button" onClick={() => void handleCreateFactory()}>
-                Create Factory (WebAuthn)
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => void handleSubmitPrompt()}
+              >
+                Submit
               </button>
             </div>
-          </article>
+            {surface && <A2UISurface envelope={surface} workspaceHost={workspaceHost} />}
+          </section>
+        )}
 
-          {factories.map((f) => (
-            <article key={f.factory_id} data-testid={`factory-${f.factory_id}`}>
-              <strong>
-                {f.name} ({f.factory_id})
-              </strong>
-              <span>
-                Repo: <code>{f.config.repo}</code> · Target: <code>{f.config.execution_target}</code>{" "}
-                · v{f.config_version}
-              </span>
-              <span>Intent: {f.config.intent}</span>
-            </article>
-          ))}
+        {tab === "factories" && (
+          <section className="codaf-section" aria-label="Factories and Live Runs">
+            <div className="codaf-section-head">
+              <h2>Factories ({factories.length}) &amp; Live Runs ({runs.length})</h2>
+            </div>
 
-          {runs.map((r) => (
-            <article key={r.run_id} data-testid={`run-${r.run_id}`}>
-              <strong>
-                Run {r.run_id} · #{r.issue_number} [{r.state}] ({r.target})
-              </strong>
-              <div>
-                <button type="button" onClick={() => void handleStreamRun(r.run_id)}>
-                  Stream SSE Transcript
+            <article className="codaf-item" data-testid="create-factory-form">
+              <strong>Register a factory</strong>
+              <div className="codaf-input-row">
+                <input
+                  aria-label="Factory ID"
+                  placeholder="Factory ID (e.g. analytics-bot)"
+                  value={newFacId}
+                  onChange={(e) => setNewFacId(e.target.value)}
+                />
+                <input
+                  aria-label="Factory Name"
+                  placeholder="Display Name"
+                  value={newFacName}
+                  onChange={(e) => setNewFacName(e.target.value)}
+                />
+                <input
+                  aria-label="Factory Repo"
+                  placeholder="owner/repo"
+                  value={newFacRepo}
+                  onChange={(e) => setNewFacRepo(e.target.value)}
+                />
+                <input
+                  aria-label="Factory Intent"
+                  placeholder="Factory intent..."
+                  value={newFacIntent}
+                  onChange={(e) => setNewFacIntent(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => void handleCreateFactory()}
+                >
+                  Create Factory (WebAuthn)
                 </button>
-                {r.ssh_command && <code>{r.ssh_command}</code>}
               </div>
             </article>
-          ))}
 
-          {runTranscript && (
-            <article data-testid="run-sse-transcript">
-              <strong>Live SSE Transcript ({runTranscript.runId})</strong>
-              <pre>{runTranscript.text}</pre>
-            </article>
-          )}
-        </section>
-      )}
+            {factories.map((f) => (
+              <article key={f.factory_id} className="codaf-item" data-testid={`factory-${f.factory_id}`}>
+                <div className="codaf-item-row">
+                  <strong>
+                    {f.name} ({f.factory_id})
+                  </strong>
+                  <span className="codaf-pill">
+                    {f.config.execution_target} / {f.config.engine ?? "superpowers"} / v{f.config_version}
+                  </span>
+                </div>
+                <div>
+                  Repository: <code>{f.config.repo}</code>
+                </div>
+                <div>{f.config.intent}</div>
+              </article>
+            ))}
 
-      {tab === "terminal" && (
-        <TerminalView
-          initialTabs={terminalTabs}
-          liveWebSocket={isLiveMode}
-          onCreateSession={(cmd) => void handleCreateTerminal(cmd)}
-        />
-      )}
+            {runs.map((r) => (
+              <article key={r.run_id} className="codaf-item" data-testid={`run-${r.run_id}`}>
+                <div className="codaf-item-row">
+                  <strong>
+                    Run {r.run_id} (#{r.issue_number})
+                  </strong>
+                  <span className="codaf-pill">{r.state}</span>
+                </div>
+                <div className="codaf-input-row">
+                  <button type="button" onClick={() => void handleStreamRun(r.run_id)}>
+                    Stream SSE Transcript
+                  </button>
+                  {r.ssh_command && <code>{r.ssh_command}</code>}
+                </div>
+              </article>
+            ))}
 
-      {tab === "preferences" && (
-        <PreferencesPanel
-          preferences={preferences}
-          onConfirm={(id) => void handleConfirmPreference(id)}
-          onPromoteGlobal={(id) => void handlePromotePreference(id)}
-        />
-      )}
-    </main>
+            {runTranscript && (
+              <div className="codaf-console" data-testid="run-sse-transcript">
+                <div className="codaf-console-bar">
+                  <strong>Live SSE Transcript ({runTranscript.runId})</strong>
+                  <span>text/event-stream</span>
+                </div>
+                <pre>{runTranscript.text}</pre>
+              </div>
+            )}
+          </section>
+        )}
+
+        {tab === "terminal" && (
+          <TerminalView
+            initialTabs={terminalTabs}
+            liveWebSocket={isLiveMode}
+            onCreateSession={(cmd) => void handleCreateTerminal(cmd)}
+          />
+        )}
+
+        {tab === "preferences" && (
+          <PreferencesPanel
+            preferences={preferences}
+            onConfirm={(id) => void handleConfirmPreference(id)}
+            onPromoteGlobal={(id) => void handlePromotePreference(id)}
+          />
+        )}
+      </main>
+    </div>
   );
 }

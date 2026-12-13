@@ -19,6 +19,7 @@ class FactoryConfig(BaseModel):
     mcp_services: list[str] = Field(default_factory=lambda: ["system.ai.genie_one_mcp"])
     execution_target: Literal["sandbox", "in_app"] = "sandbox"
     harness: Literal["claude", "codex"] = "claude"
+    engine: Literal["superpowers", "omc-autopilot", "omc-ultragoal", "omc-ralph"] = "superpowers"
     wall_clock_limit_minutes: int = Field(default=240, ge=5, lt=1440)
     max_concurrency: int = Field(default=4, ge=1, le=20)
     daily_spend_cap_usd: float = Field(default=25.0, gt=0)

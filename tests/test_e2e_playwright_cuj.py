@@ -10,14 +10,17 @@ import socket
 import threading
 from pathlib import Path
 
+import httpx2
 import psycopg
 import pytest
 
+from codaf.a2ui.engine import A2UIEngine
 from codaf.cli import run_cli
 from codaf.config import load_settings
 from codaf.db.repos import FactoryConfig, FactoryRepo, RunEventRepo
 from codaf.db.webauthn_store import PostgresWebAuthnStore
 from codaf.github.vault import GitHubIdentity, GitHubTokenVault
+from codaf.llm.orchestrator import DEFAULT_ORCHESTRATOR_MODEL, AnthropicOrchestrator
 from codaf.memory.preferences import PreferenceStore
 from codaf.protocols import FakeCredentialBroker
 from codaf.server import DualListenerServer
@@ -152,14 +155,79 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                     email="dev@example.com",
                 ),
             )
+            broker = FakeCredentialBroker(state="RUNNING", remaining_ttl_seconds=22000)
             srv = DualListenerServer(
                 settings=settings,
                 webauthn_store=PostgresWebAuthnStore(conn),
-                broker=FakeCredentialBroker(state="RUNNING", remaining_ttl_seconds=22000),
+                broker=broker,
             )
+
+            # Wire real Anthropic SDK Tool Runner Orchestrator into POST /api/a2ui/turn
+            orch_turns: list[dict] = []
+
+            def _anthropic_mock(request: httpx2.Request) -> httpx2.Response:
+                body = json.loads(request.content.decode("utf-8"))
+                orch_turns.append(body)
+                if len(orch_turns) == 1:
+                    return httpx2.Response(
+                        200,
+                        json={
+                            "id": "msg_cuj_1",
+                            "type": "message",
+                            "role": "assistant",
+                            "model": DEFAULT_ORCHESTRATOR_MODEL,
+                            "content": [
+                                {
+                                    "type": "tool_use",
+                                    "id": "toolu_cuj_1",
+                                    "name": "list_factories",
+                                    "input": {},
+                                }
+                            ],
+                            "stop_reason": "tool_use",
+                            "stop_sequence": None,
+                            "usage": {"input_tokens": 90, "output_tokens": 25},
+                        },
+                    )
+                # Parse real Postgres tool_result returned by @beta_async_tool list_factories
+                msgs_dump = json.dumps(body["messages"])
+                assert "datasciencemonkey/codaf" in msgs_dump
+                return httpx2.Response(
+                    200,
+                    json={
+                        "id": "msg_cuj_2",
+                        "type": "message",
+                        "role": "assistant",
+                        "model": DEFAULT_ORCHESTRATOR_MODEL,
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": (
+                                    "## Active Factories (via Anthropic Tool Runner)\n"
+                                    "CoDAF Demo Factory (datasciencemonkey/codaf) is active "
+                                    "and verified from PostgreSQL 16.2."
+                                ),
+                            }
+                        ],
+                        "stop_reason": "end_turn",
+                        "stop_sequence": None,
+                        "usage": {"input_tokens": 140, "output_tokens": 35},
+                    },
+                )
+
+            a2ui_engine = A2UIEngine(workspace_host=f"127.0.0.1:{port}")
             srv.main_app.state.db_conn = conn
             srv.main_app.state.github_vault = vault
             srv.main_app.state.frontend_dist_dir = FRONTEND_DIST
+            srv.main_app.state.a2ui_engine = a2ui_engine
+            srv.main_app.state.orchestrator = AnthropicOrchestrator(
+                conn=conn,
+                workspace_host="https://ws.cloud.databricks.com",
+                a2ui_engine=a2ui_engine,
+                broker=broker,
+                transport=httpx2.MockTransport(_anthropic_mock),
+            )
+            server_holder["orch_turns"] = orch_turns
             server_holder["server"] = srv
             server_holder["loop"] = asyncio.get_running_loop()
 
@@ -226,16 +294,16 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                 "?.textContent || '').includes('run-ask-cuj')"
             )
 
-            # 3. A2UI Dynamic Workspace CUJ: explicit mode toggle + real POST /api/a2ui/turn
+            # 3. A2UI Workspace CUJ -> live POST /api/a2ui/turn -> Anthropic SDK Tool Runner!
             page.get_by_role("button", name="A2UI Workspace").click()
             page.get_by_role("button", name="Ask Genie (Non-Code)").click()
             page.get_by_label("Unified CoDAF Prompt").fill("Summarize active Databricks factories")
             page.get_by_role("button", name="Submit").click()
             page.wait_for_selector('[data-testid="a2ui-surface"]')
-            assert (
-                "Summarize active Databricks factories"
-                in page.locator('[data-testid="a2ui-surface"]').inner_text()
-            )
+            a2ui_text = page.locator('[data-testid="a2ui-surface"]').inner_text()
+            assert "via Anthropic Tool Runner" in a2ui_text
+            assert "CoDAF Demo Factory (datasciencemonkey/codaf)" in a2ui_text
+            assert len(server_holder["orch_turns"]) == 2  # type: ignore[arg-type]
             page.screenshot(path=str(screenshot_dir / "02-a2ui-workspace.png"), full_page=True)
 
             # 4. Factories & Live Runs CUJ: create new factory + stream real SSE run transcript!
