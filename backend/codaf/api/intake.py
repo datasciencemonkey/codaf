@@ -32,4 +32,7 @@ async def enqueue_intake(payload: EnqueueIntakeRequest, request: Request) -> dic
             source=payload.source,
             body=payload.body,
         )
+    worker = getattr(request.app.state, "worker", None)
+    if worker is not None and hasattr(worker, "wake"):
+        worker.wake()
     return {"intake_id": intake_id, "state": "queued"}

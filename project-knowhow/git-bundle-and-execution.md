@@ -23,3 +23,14 @@ Verified lessons captured while building CoDAF Issue #5 (`BundleChecker`, `GateE
 
 ## Worker Stall Suspension During `PAUSED_AUTH`
 - `FactoryWorker.detect_stalls()` MUST be suspended while `broker.auth_state() == "PAUSED_AUTH"` so in-flight Sandboxes waiting for the owner to renew their 24h device-code sign-in are not falsely transitioned to `needs_human`.
+
+## Full Fenced Worker Pipeline & Standalone `codaf_wrapper.py` (`#55`, `#65`)
+- `FactoryWorker.tick()` executes 6 deterministic leader-fenced phases: `write_heartbeat` → `claim_intake_items` (`fenced_tx`) → `reconcile_active_runs` (`running → publishing → in_review | needs_human` via `BundleChecker` + `GitHubPublisher`) → `resume_answered_runs` → `dispatch_queued_runs` (`GateEvaluator` 6 checks → `RunBundleCompiler` → `ExecutionTarget` in tracked task) → `detect_stalls` / `prune_old_run_folders`.
+- Immediate wake (`worker.wake_event`) is triggered on ticket approval, intake enqueue, Path A run launch, run input reply, and background target task completion so the worker loop reacts immediately instead of waiting for the 60s timer.
+- `backend/codaf/execution/codaf_wrapper.py` is stdlib-only and uploaded directly by `SandboxTarget.start()` alongside `manifest.json`, `instructions.md`, and harness-valid HTTP `mcp.json`.
+
+## Persistent Multi-Turn Anthropic Orchestrator & Real MCP JSON-RPC (`#64`, `#66`, `#67`, `#68`)
+- `codaf.turns` stores verbatim assistant `thinking` + `signature` + `text` content blocks so multi-turn Opus 5.5 conversations replay byte-identical prefixes across turns and restarts (preserving prompt cache + thinking binding).
+- Escape raw HTML tags (`escape_markdown_html`) instead of stripping `<` / `>` characters, which silently corrupted SQL comparisons (`revenue > 1000 AND cost < 500`).
+- `GenieOneClient` speaks standard streamable-HTTP MCP JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`) tracking `Mcp-Session-Id` per service and chaining `genie_ask → genie_poll_response → genie_get_query_result` via `ask_and_poll()`.
+- Never fall back silently to `MockLLMClient` in `/api/tickets/draft`; prefer `AnthropicOrchestrator.draft_structured_tickets()` using `output_config.format` JSON schema (zero `temperature`) grounded on `factory.config.allowed_paths` and open `codaf.tickets`, returning `503` when unconfigured.

@@ -22,6 +22,9 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
         "preferences",
         "webauthn_credentials",
         "mcp_write_approvals",
+        "conversations",
+        "turns",
+        "a2ui_surfaces",
     }
 )
 
@@ -217,6 +220,48 @@ SCHEMA_SQL: tuple[str, ...] = (
         approved_by TEXT,
         approved_at TIMESTAMPTZ,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS codaf.conversations (
+        conversation_id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        factory_id TEXT,
+        mode TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS codaf.turns (
+        turn_id BIGSERIAL PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES codaf.conversations(conversation_id)
+            ON DELETE CASCADE,
+        team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        factory_id TEXT,
+        seq INT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+        content_blocks JSONB NOT NULL,
+        input_tokens INT NOT NULL DEFAULT 0,
+        output_tokens INT NOT NULL DEFAULT 0,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (conversation_id, seq)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS codaf.a2ui_surfaces (
+        surface_id TEXT NOT NULL,
+        envelope_seq INT NOT NULL,
+        conversation_id TEXT,
+        team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        factory_id TEXT,
+        envelope_json JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (surface_id, envelope_seq)
     )
     """,
 )

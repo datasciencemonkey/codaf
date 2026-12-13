@@ -136,6 +136,11 @@ class SandboxTarget:
             fpath = run_bundle_dir / fname
             if fpath.exists():
                 await self._sdk.upload_file(handle.sandbox_id, fpath, f"{remote_dir}/{fname}")
+        wrapper_path = Path(__file__).resolve().with_name("codaf_wrapper.py")
+        if wrapper_path.exists():
+            await self._sdk.upload_file(
+                handle.sandbox_id, wrapper_path, f"{remote_dir}/codaf_wrapper.py"
+            )
         if repo_bundle_path is not None and repo_bundle_path.exists():
             await self._sdk.upload_file(
                 handle.sandbox_id, repo_bundle_path, f"{remote_dir}/repo.bundle"

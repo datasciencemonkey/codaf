@@ -24,6 +24,26 @@
     "CheckBox",
     "Button"
   ],
+  "componentSchemas": {
+    "Container": { "optional": [] },
+    "Row": { "optional": [] },
+    "Column": { "optional": [] },
+    "Card": { "optional": ["title", "subtitle"] },
+    "Text": { "required": ["text"] },
+    "Markdown": { "required": ["text"] },
+    "Badge": { "required": ["label"], "optional": ["tone"] },
+    "Metric": { "required": ["label", "value"], "optional": ["delta"] },
+    "Table": { "required": ["columns", "rows"] },
+    "CodeBlock": { "required": ["code"], "optional": ["language"] },
+    "DiffPreview": { "required": ["diff"], "optional": ["path"] },
+    "Progress": { "required": ["value"], "optional": ["max", "label"] },
+    "Alert": { "required": ["message"], "optional": ["tone", "title"] },
+    "Form": { "optional": ["action"] },
+    "Input": { "required": ["name"], "optional": ["label", "placeholder", "defaultValue"] },
+    "Select": { "required": ["name", "options"], "optional": ["label", "defaultValue"] },
+    "CheckBox": { "required": ["name"], "optional": ["label", "defaultChecked"] },
+    "Button": { "required": ["label"], "optional": ["variant", "type", "onClick"] }
+  },
   "functions": {
     "openUrl": {
       "allowlistedSchemes": ["https"],

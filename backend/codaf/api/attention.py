@@ -197,6 +197,9 @@ async def approve_ticket(
                     "re-review before approving"
                 ),
             )
+    worker = getattr(request.app.state, "worker", None)
+    if worker is not None and hasattr(worker, "wake"):
+        worker.wake()
     return {
         "factory_id": row[0],
         "issue_number": int(row[1]),

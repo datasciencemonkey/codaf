@@ -169,4 +169,36 @@ describe("Custom-Catalog A2UI v1.0 Renderer", () => {
       expect.objectContaining({ title: "Harden PTY", strict: true })
     );
   });
+
+  it("resolves RFC 6901 @path pointers against updateDataModel for tabular Genie results", () => {
+    const env: A2UIEnvelope = {
+      envelope_seq: 3,
+      surface_id: "s-data",
+      message: {
+        version: "1.0",
+        updateDataModel: {
+          genie: {
+            columns: ["Region", "Revenue"],
+            rows: [["EMEA", "$840k"]],
+          },
+        },
+        updateComponents: {
+          surfaceId: "s-data",
+          components: [
+            {
+              id: "t1",
+              component: "Table",
+              props: {
+                columns: { "@path": "/genie/columns" },
+                rows: { "@path": "/genie/rows" },
+              },
+            },
+          ],
+        },
+      },
+    };
+    render(<A2UISurface envelope={env} workspaceHost="ws.cloud.databricks.com" />);
+    expect(screen.getByTestId("a2ui-table").textContent).toContain("EMEA");
+    expect(screen.getByTestId("a2ui-table").textContent).toContain("$840k");
+  });
 });

@@ -10,10 +10,15 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from codaf.db.pool import DbTarget, acquire_connection
+
 _CATALOG_PATH = Path(__file__).resolve().parents[3] / "shared" / "a2ui-catalog.json"
 _CATALOG_DATA = json.loads(_CATALOG_PATH.read_text(encoding="utf-8"))
 
 ALLOWED_COMPONENTS: frozenset[str] = frozenset(_CATALOG_DATA["components"])
+COMPONENT_SCHEMAS: dict[str, dict[str, list[str]]] = dict(
+    _CATALOG_DATA.get("componentSchemas") or {}
+)
 ALLOWED_ACTIONS: frozenset[str] = frozenset(_CATALOG_DATA["allowedActions"])
 MAX_DEPTH: int = int(_CATALOG_DATA["maxDepth"])
 MAX_PAYLOAD_BYTES: int = int(_CATALOG_DATA["maxPayloadBytes"])
@@ -21,6 +26,14 @@ MAX_PAYLOAD_BYTES: int = int(_CATALOG_DATA["maxPayloadBytes"])
 _MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 _RAW_HTML_RE = re.compile(r"<[a-zA-Z/!][^>]*>")
 _JSON_POINTER_RE = re.compile(r"^(/([^/~]|~[01])*)*$")
+
+
+def escape_markdown_html(text: str) -> str:
+    """Escape raw HTML tags while preserving SQL comparisons like `a < 10 AND b > 5`."""
+    return _RAW_HTML_RE.sub(
+        lambda m: m.group(0).replace("<", "&lt;").replace(">", "&gt;"),
+        text,
+    )
 
 
 class A2UIValidationError(ValueError):
@@ -124,10 +137,11 @@ class A2UISurfaceState:
 
 
 class A2UIEngine:
-    """Manages validated A2UI v1.0 surfaces and monotonic SSE envelopes."""
+    """Manages validated A2UI v1.0 surfaces and monotonic SSE envelopes (with optional PG store)."""
 
-    def __init__(self, *, workspace_host: str) -> None:
+    def __init__(self, *, workspace_host: str, db: DbTarget | None = None) -> None:
         self._workspace_host = workspace_host
+        self._db = db
         self._surfaces: dict[str, A2UISurfaceState] = {}
 
     def emit(self, surface_id: str, message: dict[str, Any]) -> dict[str, Any]:
@@ -142,8 +156,48 @@ class A2UIEngine:
         surf.envelopes.append(envelope)
         return envelope
 
-    def create_turn_surface(self, *, mode: str, prompt: str, answer_text: str) -> dict[str, Any]:
+    async def persist_envelope(
+        self,
+        envelope: dict[str, Any],
+        *,
+        team_id: str = "default",
+        launched_by: str = "owner",
+        factory_id: str | None = None,
+        conversation_id: str | None = None,
+    ) -> None:
+        """Persist a validated envelope to codaf.a2ui_surfaces when Postgres is wired."""
+        if self._db is None:
+            return
+        async with acquire_connection(self._db) as conn:
+            await conn.execute(
+                """
+                INSERT INTO codaf.a2ui_surfaces
+                  (surface_id, envelope_seq, conversation_id, team_id, launched_by,
+                   factory_id, envelope_json)
+                VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb)
+                ON CONFLICT (surface_id, envelope_seq) DO NOTHING
+                """,
+                (
+                    str(envelope["surface_id"]),
+                    int(envelope["envelope_seq"]),
+                    conversation_id,
+                    team_id,
+                    launched_by,
+                    factory_id,
+                    json.dumps(envelope),
+                ),
+            )
+
+    def create_turn_surface(
+        self,
+        *,
+        mode: str,
+        prompt: str,
+        answer_text: str,
+        title: str | None = None,
+    ) -> dict[str, Any]:
         surface_id = f"surf_{uuid.uuid4().hex[:12]}"
+        heading = (title or "").strip() or f"CoDAF ({mode})"
         msg = {
             "version": "1.0",
             "updateComponents": {
@@ -152,7 +206,7 @@ class A2UIEngine:
                     {
                         "id": "root",
                         "component": "Card",
-                        "props": {"title": f"CoDAF ({mode})"},
+                        "props": {"title": heading},
                         "children": [
                             {
                                 "id": "badge-mode",
@@ -162,7 +216,7 @@ class A2UIEngine:
                             {
                                 "id": "answer-md",
                                 "component": "Markdown",
-                                "props": {"text": answer_text},
+                                "props": {"text": escape_markdown_html(answer_text)},
                             },
                         ],
                     }
@@ -171,5 +225,89 @@ class A2UIEngine:
         }
         return self.emit(surface_id, msg)
 
+    def create_structured_surface(
+        self,
+        *,
+        title: str,
+        mode: str,
+        blocks: list[dict[str, Any]],
+        data_model: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Build and validate a structured custom-catalog surface (+ optional updateDataModel)."""
+        surface_id = f"surf_{uuid.uuid4().hex[:12]}"
+        children: list[dict[str, Any]] = [
+            {"id": "badge-mode", "component": "Badge", "props": {"label": mode}}
+        ]
+        for idx, raw_block in enumerate(blocks):
+            if not isinstance(raw_block, dict):
+                raise A2UIValidationError(f"Block #{idx} must be a JSON object")
+            comp = str(raw_block.get("component") or "")
+            if comp not in ALLOWED_COMPONENTS:
+                raise A2UIValidationError(
+                    f"Component {comp!r} is not in custom catalog ({sorted(ALLOWED_COMPONENTS)})"
+                )
+            props = dict(raw_block.get("props") or {})
+            schema = COMPONENT_SCHEMAS.get(comp, {})
+            for req in schema.get("required", []):
+                if req not in props:
+                    raise A2UIValidationError(
+                        f"Component {comp!r} missing required prop {req!r}"
+                    )
+            if comp == "Markdown" and isinstance(props.get("text"), str):
+                props["text"] = escape_markdown_html(props["text"])
+            node: dict[str, Any] = {
+                "id": str(raw_block.get("id") or f"blk_{idx}"),
+                "component": comp,
+                "props": props,
+            }
+            if raw_block.get("children"):
+                node["children"] = list(raw_block["children"])
+            children.append(node)
+
+        msg: dict[str, Any] = {
+            "version": "1.0",
+            "updateComponents": {
+                "surfaceId": surface_id,
+                "components": [
+                    {
+                        "id": "root",
+                        "component": "Card",
+                        "props": {"title": title.strip() or f"CoDAF ({mode})"},
+                        "children": children,
+                    }
+                ],
+            },
+        }
+        if data_model is not None:
+            msg["updateDataModel"] = data_model
+        return self.emit(surface_id, msg)
+
     def get_surface(self, surface_id: str) -> A2UISurfaceState | None:
         return self._surfaces.get(surface_id)
+
+    async def get_surface_async(self, surface_id: str) -> A2UISurfaceState | None:
+        """Look up surface in memory, falling back to codaf.a2ui_surfaces after app restarts."""
+        cached = self._surfaces.get(surface_id)
+        if cached is not None:
+            return cached
+        if self._db is None:
+            return None
+        async with acquire_connection(self._db) as conn:
+            cur = await conn.execute(
+                """
+                SELECT envelope_json
+                FROM codaf.a2ui_surfaces
+                WHERE surface_id = %s
+                ORDER BY envelope_seq ASC
+                """,
+                (surface_id,),
+            )
+            rows = await cur.fetchall()
+        if not rows:
+            return None
+        state = A2UISurfaceState(
+            surface_id=surface_id,
+            envelopes=[dict(r[0]) for r in rows],
+        )
+        self._surfaces[surface_id] = state
+        return state

@@ -158,8 +158,19 @@ async def test_genie_read_only_allowlist_and_hash_bound_fresh_obo_write_approval
         import json
 
         body = json.loads(request.content.decode("utf-8"))
-        executed_calls.append((body["tool"], body["arguments"], request.headers["authorization"]))
-        return httpx.Response(200, json={"result": f"ran:{body['tool']}"})
+        assert body["jsonrpc"] == "2.0"
+        assert body["method"] == "tools/call"
+        tool = body["params"]["name"]
+        args = body["params"]["arguments"]
+        executed_calls.append((tool, args, request.headers["authorization"]))
+        return httpx.Response(
+            200,
+            json={
+                "jsonrpc": "2.0",
+                "id": body["id"],
+                "result": {"content": [{"type": "text", "text": f"ran:{tool}"}]},
+            },
+        )
 
     client = GenieOneClient(
         conn=db_conn,
@@ -314,6 +325,122 @@ async def test_genie_read_only_allowlist_and_hash_bound_fresh_obo_write_approval
             {"project": "ENG", "summary": "Test"},
             "Bearer obo-fresh-http",
         )
+
+
+async def test_genie_mcp_jsonrpc_session_discovery_and_ask_poll_result(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    import json
+
+    rpc_log: list[tuple[str, str | None]] = []
+    poll_count = 0
+
+    def rpc_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal poll_count
+        body = json.loads(request.content.decode("utf-8"))
+        method = body["method"]
+        sid = request.headers.get("mcp-session-id")
+        rpc_log.append((method, sid))
+
+        if method == "initialize":
+            return httpx.Response(
+                200,
+                headers={"Mcp-Session-Id": "sess-mcp-99"},
+                json={"jsonrpc": "2.0", "id": body["id"], "result": {"capabilities": {}}},
+            )
+        if method == "tools/list":
+            assert sid == "sess-mcp-99"
+            return httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "tools": [
+                            {"name": "genie_ask", "description": "Ask Genie One"},
+                            {"name": "slack_post_message", "description": "Post to Slack"},
+                        ]
+                    },
+                },
+            )
+        if method == "tools/call":
+            assert sid == "sess-mcp-99"
+            name = body["params"]["name"]
+            if name == "genie_ask":
+                return httpx.Response(
+                    200,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": {
+                            "structuredContent": {
+                                "conversation_id": "gconv-1",
+                                "message_id": "gmsg-1",
+                                "status": "EXECUTING_QUERY",
+                            }
+                        },
+                    },
+                )
+            if name == "genie_poll_response":
+                poll_count += 1
+                st = "COMPLETED" if poll_count >= 2 else "EXECUTING_QUERY"
+                return httpx.Response(
+                    200,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": {
+                            "structuredContent": {
+                                "conversation_id": "gconv-1",
+                                "message_id": "gmsg-1",
+                                "status": st,
+                                "attachment_id": "att-1" if st == "COMPLETED" else None,
+                            }
+                        },
+                    },
+                )
+            if name == "genie_get_query_result":
+                return httpx.Response(
+                    200,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": {
+                            "structuredContent": {
+                                "columns": ["region", "revenue"],
+                                "rows": [["NA", 125000]],
+                            }
+                        },
+                    },
+                )
+        raise AssertionError(f"Unexpected MCP RPC: {body}")
+
+    client = GenieOneClient(
+        conn=db_conn,
+        workspace_host="https://ws.cloud.databricks.com",
+        broker=FakeCredentialBroker(state="RUNNING", token="broker-tok"),
+        transport=httpx.MockTransport(rpc_handler),
+    )
+
+    tools = await client.discover_tools(obo_token="obo-1")
+    by_name = {t["name"]: t for t in tools}
+    assert by_name["genie_ask"]["read_only"] is True
+    assert by_name["slack_post_message"]["read_only"] is False
+
+    res = await client.ask_and_poll(
+        question="Top revenue by region",
+        team_id="t1",
+        owner_user="owner-42",
+        factory_id="f1",
+        obo_token="obo-1",
+        poll_interval_seconds=0.0,
+    )
+    assert res["status"] == "completed"
+    assert res["conversation_id"] == "gconv-1"
+    assert res["query_result"] == {"columns": ["region", "revenue"], "rows": [["NA", 125000]]}
+    assert poll_count == 2
+    assert rpc_log[0] == ("initialize", None)
+    assert rpc_log[1] == ("tools/list", "sess-mcp-99")
 
 
 async def test_a2ui_sse_envelope_seq_conflict_and_llm_suggested_preference(

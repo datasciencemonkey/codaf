@@ -141,6 +141,7 @@ export function App({
   const [selectedFactoryId, setSelectedFactoryId] = useState<string>("");
   const [submittingTurn, setSubmittingTurn] = useState(false);
   const [turnError, setTurnError] = useState<string | null>(null);
+  const [conversationId, setConversationId] = useState<string | null>(null);
   const [turns, setTurns] = useState<WorkspaceTurn[]>([]);
 
   const [paused, setPaused] = useState(false);
@@ -703,6 +704,7 @@ export function App({
           mode,
           prompt: cleanPrompt,
           factory_id: selectedFactoryId || factories[0]?.factory_id || null,
+          conversation_id: conversationId,
         });
         const resp = await fetch("/api/a2ui/turn", {
           method: "POST",
@@ -714,6 +716,9 @@ export function App({
           return;
         }
         const env = (await resp.json()) as A2UIEnvelope;
+        if (env.conversation_id) {
+          setConversationId(env.conversation_id);
+        }
         setTurns((prev) => [
           ...prev,
           { id: `${env.surface_id}-${env.envelope_seq}`, mode, prompt: cleanPrompt, envelope: env },

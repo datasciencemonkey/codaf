@@ -155,4 +155,7 @@ async def answer_run_input(
             """,
             (row[0], owner, row[1], run_id, payload.answer),
         )
+    worker = getattr(request.app.state, "worker", None)
+    if worker is not None and hasattr(worker, "wake"):
+        worker.wake()
     return {"run_id": run_id, "recorded": True}

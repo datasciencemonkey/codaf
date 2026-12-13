@@ -1,13 +1,16 @@
-"""In-app CoDAF Orchestrator using official Anthropic Python SDK Tool Runner (Issue #29).
+"""In-app CoDAF Orchestrator using official Anthropic Python SDK Tool Runner (#29, #64, #67, #68).
 
 Uses AsyncAnthropic + @beta_async_tool + client.beta.messages.tool_runner targeting Databricks
 Unity Gateway's native `anthropic/v1/messages` endpoint with `claude-opus-5-5`, adaptive thinking,
-automatic prompt caching, and strictly bounded read-only/drafting tools (ZERO Bash/Edit/FS tools).
+automatic prompt caching, persistent multi-turn conversations (preserving verbatim thinking blocks),
+schema-typed `render_surface`, grounded structured `draft_tickets`, and strictly bounded tools
+(ZERO Bash/Edit/FS tools).
 """
 
 from __future__ import annotations
 
 import json
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
@@ -15,17 +18,55 @@ import anthropic
 import httpx2
 from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient, beta_async_tool
 
-from codaf.a2ui.engine import A2UIEngine
+from codaf.a2ui.engine import ALLOWED_COMPONENTS, A2UIEngine, A2UIValidationError
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.db.repos import FactoryRepo
 from codaf.genie.client import GenieOneClient
+from codaf.github.parser import TicketDraft, compute_ticket_hash, render_ticket_body
 from codaf.memory.preferences import PreferenceStore
 from codaf.protocols import CredentialBroker
+from codaf.publisher.bundle_checker import DENIED_PATH_PATTERNS, _path_matches_any
 
 DEFAULT_ORCHESTRATOR_MODEL = "claude-opus-5-5"
 BOUNDED_TOOL_NAMES: frozenset[str] = frozenset(
-    {"list_factories", "query_runs", "genie_ask", "emit_a2ui_surface"}
+    {
+        "list_factories",
+        "query_runs",
+        "genie_ask",
+        "invoke_mcp_tool",
+        "draft_tickets",
+        "render_surface",
+    }
 )
+
+TICKET_DRAFT_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["tickets"],
+    "properties": {
+        "tickets": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": [
+                    "title",
+                    "goal",
+                    "acceptance_criteria",
+                    "declared_paths",
+                    "depends_on",
+                ],
+                "properties": {
+                    "title": {"type": "string"},
+                    "goal": {"type": "string"},
+                    "acceptance_criteria": {"type": "array", "items": {"type": "string"}},
+                    "declared_paths": {"type": "array", "items": {"type": "string"}},
+                    "depends_on": {"type": "array", "items": {"type": "integer"}},
+                },
+            },
+        }
+    },
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,10 +78,37 @@ class OrchestratorTurnResult:
     input_tokens: int
     output_tokens: int
     cache_read_input_tokens: int
+    conversation_id: str
+
+
+def _serialize_content_blocks(blocks: list[Any]) -> list[dict[str, Any]]:
+    """Serialize Anthropic assistant blocks verbatim (preserving thinking + signature blocks)."""
+    out: list[dict[str, Any]] = []
+    for block in blocks:
+        btype = getattr(block, "type", None)
+        if btype == "thinking":
+            item: dict[str, Any] = {
+                "type": "thinking",
+                "thinking": str(getattr(block, "thinking", "")),
+            }
+            sig = getattr(block, "signature", None)
+            if sig is not None:
+                item["signature"] = str(sig)
+            out.append(item)
+        elif btype == "redacted_thinking":
+            out.append(
+                {
+                    "type": "redacted_thinking",
+                    "data": str(getattr(block, "data", "")),
+                }
+            )
+        elif btype == "text":
+            out.append({"type": "text", "text": str(getattr(block, "text", ""))})
+    return out
 
 
 class AnthropicOrchestrator:
-    """Stateless-per-turn in-app orchestrator built on Anthropic SDK Tool Runner."""
+    """Multi-turn persistent in-app orchestrator built on Anthropic SDK Tool Runner."""
 
     def __init__(
         self,
@@ -63,11 +131,236 @@ class AnthropicOrchestrator:
         self._max_iterations = max_iterations
         self._transport = transport
 
+    async def _resolve_token(self, obo_token: str | None) -> str:
+        tok = (obo_token or "").strip()
+        if tok:
+            return tok
+        if self._broker is not None:
+            return await self._broker.get_access_token()
+        raise RuntimeError("No OBO token or CredentialBroker available for AnthropicOrchestrator")
+
+    def _make_client(self, token: str) -> AsyncAnthropic:
+        http_client = (
+            DefaultAsyncHttpxClient(transport=self._transport)
+            if self._transport is not None
+            else None
+        )
+        return AsyncAnthropic(
+            api_key=token,
+            base_url=self._base_url,
+            http_client=http_client,
+            max_retries=2,
+        )
+
+    async def _load_or_create_conversation(
+        self,
+        *,
+        conversation_id: str | None,
+        team_id: str,
+        owner_user: str,
+        factory_id: str | None,
+        mode: str,
+        title: str,
+    ) -> tuple[str, list[dict[str, Any]], int]:
+        conv_id = (conversation_id or "").strip() or f"conv_{uuid.uuid4().hex[:12]}"
+        async with acquire_connection(self._conn) as db:
+            await db.execute(
+                """
+                INSERT INTO codaf.conversations
+                  (conversation_id, team_id, launched_by, factory_id, mode, title)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                ON CONFLICT (conversation_id) DO UPDATE
+                SET updated_at = NOW()
+                """,
+                (conv_id, team_id, owner_user, factory_id, mode, title[:160]),
+            )
+            cur = await db.execute(
+                """
+                SELECT seq, role, content_blocks
+                FROM codaf.turns
+                WHERE conversation_id = %s
+                ORDER BY seq ASC
+                """,
+                (conv_id,),
+            )
+            rows = await cur.fetchall()
+        history: list[dict[str, Any]] = []
+        last_seq = 0
+        for seq, role, blocks in rows:
+            last_seq = max(last_seq, int(seq))
+            history.append({"role": str(role), "content": list(blocks or [])})
+        return conv_id, history, last_seq
+
+    async def _append_turns(
+        self,
+        *,
+        conversation_id: str,
+        team_id: str,
+        owner_user: str,
+        factory_id: str | None,
+        next_seq: int,
+        user_blocks: list[dict[str, Any]],
+        assistant_blocks: list[dict[str, Any]],
+        input_tokens: int,
+        output_tokens: int,
+    ) -> None:
+        async with acquire_connection(self._conn) as db:
+            await db.execute(
+                """
+                INSERT INTO codaf.turns
+                  (conversation_id, team_id, launched_by, factory_id, seq, role, content_blocks)
+                VALUES (%s, %s, %s, %s, %s, 'user', %s::jsonb)
+                """,
+                (
+                    conversation_id,
+                    team_id,
+                    owner_user,
+                    factory_id,
+                    next_seq,
+                    json.dumps(user_blocks),
+                ),
+            )
+            await db.execute(
+                """
+                INSERT INTO codaf.turns
+                  (conversation_id, team_id, launched_by, factory_id, seq, role, content_blocks,
+                   input_tokens, output_tokens)
+                VALUES (%s, %s, %s, %s, %s, 'assistant', %s::jsonb, %s, %s)
+                """,
+                (
+                    conversation_id,
+                    team_id,
+                    owner_user,
+                    factory_id,
+                    next_seq + 1,
+                    json.dumps(assistant_blocks),
+                    input_tokens,
+                    output_tokens,
+                ),
+            )
+
+    async def draft_structured_tickets(
+        self,
+        *,
+        owner_user: str,
+        factory_id: str,
+        user_request: str,
+        obo_token: str | None = None,
+        repo_tree: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Draft grounded, schema-validated TicketDraft[] via Anthropic output_config.format."""
+        token = await self._resolve_token(obo_token)
+        async with acquire_connection(self._conn) as db:
+            factory = await FactoryRepo(db).get_factory(factory_id)
+            pref_ctx = await PreferenceStore(db).format_prompt_context(
+                owner=owner_user, factory_id=factory_id
+            )
+            cur = await db.execute(
+                """
+                SELECT issue_number, title
+                FROM codaf.tickets
+                WHERE factory_id = %s
+                ORDER BY issue_number ASC
+                """,
+                (factory_id,),
+            )
+            open_tickets = [(int(r[0]), str(r[1])) for r in await cur.fetchall()]
+
+        allowed_paths = (
+            list(factory["config"].get("allowed_paths") or ["**"]) if factory else ["**"]
+        )
+        factory_intent = str(factory["config"].get("intent") or "") if factory else ""
+        known_issue_nums = {n for n, _ in open_tickets}
+
+        system_lines = [
+            "You are CoDAF's structured ticket planner.",
+            "Draft concrete, narrow GitHub tickets grounded strictly in the factory's "
+            "allowed_paths and existing open tickets.",
+            f"Allowed paths: {json.dumps(allowed_paths)}",
+            "NEVER touch denied paths (.github/**, CODEOWNERS, .gitmodules, .devcontainer/**).",
+        ]
+        if open_tickets:
+            system_lines.append(
+                "Existing open tickets: "
+                + ", ".join(f"#{n} ({t})" for n, t in open_tickets[:25])
+            )
+        if repo_tree:
+            system_lines.append("Repository paths sample: " + ", ".join(repo_tree[:60]))
+        if pref_ctx:
+            system_lines.extend(["", pref_ctx])
+
+        client = self._make_client(token)
+        try:
+            msg = await client.messages.create(
+                model=self._model,
+                max_tokens=4096,
+                thinking={"type": "adaptive"},
+                output_config={
+                    "effort": "high",
+                    "format": {"type": "json_schema", "schema": TICKET_DRAFT_JSON_SCHEMA},
+                },
+                system="\n".join(system_lines),
+                messages=[
+                    {
+                        "role": "user",
+                        "content": f"Factory intent: {factory_intent}\nRequest: {user_request}",
+                    }
+                ],
+            )
+        finally:
+            await client.close()
+
+        raw_text = "\n".join(
+            b.text for b in msg.content if getattr(b, "type", None) == "text"
+        ).strip()
+        parsed = json.loads(raw_text or '{"tickets": []}')
+        raw_items = parsed.get("tickets") if isinstance(parsed, dict) else parsed
+
+        validated: list[dict[str, Any]] = []
+        for item in raw_items or []:
+            declared = [
+                str(p).strip() for p in (item.get("declared_paths") or []) if str(p).strip()
+            ]
+            for p in declared:
+                if _path_matches_any(p, DENIED_PATH_PATTERNS, ci=True):
+                    raise ValueError(f"Drafted ticket touches denied path: {p}")
+                if not _path_matches_any(p, allowed_paths, ci=False):
+                    raise ValueError(
+                        f"Drafted ticket path {p!r} is outside factory allowed_paths "
+                        f"{allowed_paths}"
+                    )
+            deps = [int(d) for d in (item.get("depends_on") or [])]
+            for d in deps:
+                if d <= 0 or (known_issue_nums and d not in known_issue_nums):
+                    raise ValueError(
+                        f"Drafted ticket references unknown depends_on issue #{d}"
+                    )
+
+            draft = TicketDraft(
+                title=str(item["title"]),
+                goal=str(item.get("goal") or ""),
+                acceptance_criteria=[str(x) for x in item.get("acceptance_criteria") or []],
+                declared_paths=declared,
+                depends_on=deps,
+            )
+            body = render_ticket_body(draft)
+            validated.append(
+                {
+                    "title": draft.title,
+                    "body": body,
+                    "body_hash": compute_ticket_hash(draft.title, body),
+                    "declared_paths": draft.declared_paths,
+                    "depends_on": draft.depends_on,
+                }
+            )
+        return validated
+
     def _build_bounded_tools(
         self,
         *,
         owner_user: str,
         team_id: str,
+        mode: str,
         factory_id: str | None,
         obo_token: str | None,
         emitted_envelopes: list[dict[str, Any]],
@@ -76,6 +369,8 @@ class AnthropicOrchestrator:
         conn = self._conn
         genie = self._genie
         a2ui = self._a2ui
+        orchestrator = self
+        repair_attempts = {"count": 0}
 
         @beta_async_tool
         async def list_factories() -> str:
@@ -116,51 +411,135 @@ class AnthropicOrchestrator:
             return json.dumps(rows)
 
         @beta_async_tool
-        async def genie_ask(question: str) -> str:
-            """Ask Databricks Genie One MCP a read-only data or workspace question.
+        async def genie_ask(question: str, conversation_id: str = "") -> str:
+            """Ask Databricks Genie One MCP a read-only question and poll until completion.
 
             Args:
-                question: Natural-language question for Genie One.
+                question: Natural-language data or workspace question for Genie One.
+                conversation_id: Optional existing Genie conversation ID to continue.
             """
             if genie is None:
                 return json.dumps({"status": "unavailable", "reason": "GenieOneClient not wired"})
-            res = await genie.invoke_tool(
-                tool_name="genie_ask",
-                arguments={"question": question},
+            res = await genie.ask_and_poll(
+                question=question,
                 team_id=team_id,
                 owner_user=owner_user,
                 factory_id=factory_id,
                 obo_token=obo_token,
+                conversation_id=conversation_id or None,
             )
             return json.dumps(res, default=str)
 
         @beta_async_tool
-        async def emit_a2ui_surface(
-            title: str, markdown_summary: str, mode: str = "ask_genie"
+        async def invoke_mcp_tool(
+            tool_name: str,
+            arguments_json: str = "{}",
+            mcp_service: str = "system.ai.genie_one_mcp",
         ) -> str:
-            """Render a validated custom-catalog A2UI v1.0 card to the user's Control Plane canvas.
+            """Invoke a Unity Gateway MCP tool under CoDAF's read-allowlist / write-approval policy.
+
+            Read-only allowlisted tools run immediately; side-effecting write tools are queued
+            in codaf.mcp_write_approvals for WebAuthn human confirmation.
 
             Args:
-                title: Short card heading.
-                markdown_summary: Safe plain Markdown summary (no HTML or images).
-                mode: Explicit workspace mode (`ask_genie` or `plan_coding`).
+                tool_name: Exact MCP tool name.
+                arguments_json: JSON object string of tool arguments.
+                mcp_service: Unity Gateway MCP service identifier.
             """
-            safe_md = markdown_summary.replace("<", "").replace(">", "")
-            env = a2ui.create_turn_surface(mode=mode, prompt=title, answer_text=safe_md)
+            if genie is None:
+                return json.dumps({"status": "unavailable", "reason": "GenieOneClient not wired"})
+            try:
+                args = json.loads(arguments_json or "{}")
+                if not isinstance(args, dict):
+                    return json.dumps({"error": "arguments_json must be a JSON object"})
+            except json.JSONDecodeError as exc:
+                return json.dumps({"error": f"Invalid arguments_json: {exc}"})
+            res = await genie.invoke_tool(
+                tool_name=tool_name,
+                arguments=args,
+                team_id=team_id,
+                owner_user=owner_user,
+                factory_id=factory_id,
+                obo_token=obo_token,
+                mcp_service=mcp_service,
+            )
+            return json.dumps(res, default=str)
+
+        @beta_async_tool
+        async def draft_tickets(request: str, target_factory_id: str = "") -> str:
+            """Draft grounded, path-validated GitHub tickets without writing to GitHub.
+
+            Args:
+                request: Feature or bug description to decompose into structured tickets.
+                target_factory_id: Factory ID whose allowed_paths and open tickets ground the draft.
+            """
+            fid = (target_factory_id or factory_id or "").strip()
+            if not fid:
+                return json.dumps({"error": "factory_id is required to draft grounded tickets"})
+            try:
+                drafts = await orchestrator.draft_structured_tickets(
+                    owner_user=owner_user,
+                    factory_id=fid,
+                    user_request=request,
+                    obo_token=obo_token,
+                )
+                return json.dumps({"factory_id": fid, "drafts": drafts})
+            except ValueError as exc:
+                return json.dumps({"error": str(exc)})
+
+        @beta_async_tool
+        async def render_surface(
+            title: str,
+            blocks_json: str,
+            data_model_json: str = "",
+        ) -> str:
+            """Render a schema-validated custom-catalog A2UI v1.0 surface to the Control Plane.
+
+            Supports all 18 catalog components (Table, Metric, CodeBlock, DiffPreview, Progress,
+            Alert, Markdown, Badge, Form, Input, Select, CheckBox, Button, Row, Column, Card,
+            Text, Container) plus optional RFC 6901 `@path` bindings against data_model_json.
+
+            Args:
+                title: Card heading displayed to the user.
+                blocks_json: JSON array of `{component, props, children?}` objects.
+                data_model_json: Optional JSON object bound via `{"@path": "/..."}` pointers.
+            """
+            try:
+                blocks = json.loads(blocks_json)
+                if not isinstance(blocks, list):
+                    raise A2UIValidationError("blocks_json must be a JSON array")
+                data_model = json.loads(data_model_json) if data_model_json.strip() else None
+                if data_model is not None and not isinstance(data_model, dict):
+                    raise A2UIValidationError("data_model_json must be a JSON object")
+                env = a2ui.create_structured_surface(
+                    title=title,
+                    mode=mode,
+                    blocks=blocks,
+                    data_model=data_model,
+                )
+            except (json.JSONDecodeError, A2UIValidationError) as exc:
+                repair_attempts["count"] += 1
+                return json.dumps(
+                    {
+                        "error": str(exc),
+                        "repair_attempt": repair_attempts["count"],
+                        "max_repairs": 2,
+                        "allowed_components": sorted(ALLOWED_COMPONENTS),
+                    }
+                )
             emitted_envelopes.append(env)
             return json.dumps(
                 {"surface_id": env["surface_id"], "envelope_seq": env["envelope_seq"]}
             )
 
-        return [list_factories, query_runs, genie_ask, emit_a2ui_surface]
-
-    async def _resolve_token(self, obo_token: str | None) -> str:
-        tok = (obo_token or "").strip()
-        if tok:
-            return tok
-        if self._broker is not None:
-            return await self._broker.get_access_token()
-        raise RuntimeError("No OBO token or CredentialBroker available for AnthropicOrchestrator")
+        return [
+            list_factories,
+            query_runs,
+            genie_ask,
+            invoke_mcp_tool,
+            draft_tickets,
+            render_surface,
+        ]
 
     async def run_turn(
         self,
@@ -171,18 +550,31 @@ class AnthropicOrchestrator:
         factory_id: str | None = None,
         team_id: str = "default",
         obo_token: str | None = None,
+        conversation_id: str | None = None,
     ) -> OrchestratorTurnResult:
-        """Execute one stateless orchestrator turn via Anthropic SDK Tool Runner."""
+        """Execute a persistent multi-turn orchestrator turn via Anthropic SDK Tool Runner."""
         token = await self._resolve_token(obo_token)
+        conv_id, history, last_seq = await self._load_or_create_conversation(
+            conversation_id=conversation_id,
+            team_id=team_id,
+            owner_user=owner_user,
+            factory_id=factory_id,
+            mode=mode,
+            title=prompt,
+        )
+
         async with acquire_connection(self._conn) as db:
             pref_ctx = await PreferenceStore(db).format_prompt_context(
                 owner=owner_user,
                 factory_id=factory_id,
             )
+
         system_prompt = (
             "You are the CoDAF Control Plane Orchestrator. You NEVER execute shell commands, "
             "write code directly, or push to GitHub. In `ask_genie` mode answer with read-only "
-            "tools; in `plan_coding` mode draft crisp GitHub tickets for human approval."
+            "tools (`genie_ask`, `list_factories`, `query_runs`, `invoke_mcp_tool`); in "
+            "`plan_coding` mode use `draft_tickets` to draft grounded GitHub tickets for human "
+            "approval. Use `render_surface` for rich structured tables, metrics, diffs, and cards."
         )
         if pref_ctx:
             system_prompt = f"{system_prompt}\n\n{pref_ctx}"
@@ -191,22 +583,16 @@ class AnthropicOrchestrator:
         tools = self._build_bounded_tools(
             owner_user=owner_user,
             team_id=team_id,
+            mode=mode,
             factory_id=factory_id,
             obo_token=obo_token,
             emitted_envelopes=emitted,
         )
 
-        http_client = (
-            DefaultAsyncHttpxClient(transport=self._transport)
-            if self._transport is not None
-            else None
-        )
-        client = AsyncAnthropic(
-            api_key=token,
-            base_url=self._base_url,
-            http_client=http_client,
-            max_retries=2,
-        )
+        user_blocks = [{"type": "text", "text": f"[mode={mode}] {prompt}"}]
+        messages = [*history, {"role": "user", "content": user_blocks}]
+
+        client = self._make_client(token)
         try:
             runner = client.beta.messages.tool_runner(
                 model=self._model,
@@ -216,7 +602,7 @@ class AnthropicOrchestrator:
                 cache_control={"type": "ephemeral"},
                 system=system_prompt,
                 tools=tools,
-                messages=[{"role": "user", "content": f"[mode={mode}] {prompt}"}],
+                messages=messages,
                 max_iterations=self._max_iterations,
             )
             final_msg = await runner.until_done()
@@ -244,6 +630,25 @@ class AnthropicOrchestrator:
                 prompt=prompt,
                 answer_text=refusal_text,
             )
+            env["conversation_id"] = conv_id
+            await self._a2ui.persist_envelope(
+                env,
+                team_id=team_id,
+                launched_by=owner_user,
+                factory_id=factory_id,
+                conversation_id=conv_id,
+            )
+            await self._append_turns(
+                conversation_id=conv_id,
+                team_id=team_id,
+                owner_user=owner_user,
+                factory_id=factory_id,
+                next_seq=last_seq + 1,
+                user_blocks=user_blocks,
+                assistant_blocks=[{"type": "text", "text": refusal_text}],
+                input_tokens=in_toks,
+                output_tokens=out_toks,
+            )
             return OrchestratorTurnResult(
                 text=refusal_text,
                 stop_reason=stop_reason,
@@ -252,22 +657,48 @@ class AnthropicOrchestrator:
                 input_tokens=in_toks,
                 output_tokens=out_toks,
                 cache_read_input_tokens=cache_read,
+                conversation_id=conv_id,
             )
 
-        text_parts = [b.text for b in final_msg.content if getattr(b, "type", None) == "text"]
+        assistant_blocks = _serialize_content_blocks(list(final_msg.content))
+        text_parts = [b["text"] for b in assistant_blocks if b.get("type") == "text"]
         final_text = "\n".join(text_parts).strip() or "Completed orchestrator turn."
-        safe_text = final_text.replace("<", "").replace(">", "")
-        envelope = (
+
+        env = (
             emitted[-1]
             if emitted
-            else self._a2ui.create_turn_surface(mode=mode, prompt=prompt, answer_text=safe_text)
+            else self._a2ui.create_turn_surface(
+                mode=mode,
+                prompt=prompt,
+                answer_text=final_text,
+            )
+        )
+        env["conversation_id"] = conv_id
+        await self._a2ui.persist_envelope(
+            env,
+            team_id=team_id,
+            launched_by=owner_user,
+            factory_id=factory_id,
+            conversation_id=conv_id,
+        )
+        await self._append_turns(
+            conversation_id=conv_id,
+            team_id=team_id,
+            owner_user=owner_user,
+            factory_id=factory_id,
+            next_seq=last_seq + 1,
+            user_blocks=user_blocks,
+            assistant_blocks=assistant_blocks or [{"type": "text", "text": final_text}],
+            input_tokens=in_toks,
+            output_tokens=out_toks,
         )
         return OrchestratorTurnResult(
             text=final_text,
             stop_reason=stop_reason,
             refused=False,
-            envelope=envelope,
+            envelope=env,
             input_tokens=in_toks,
             output_tokens=out_toks,
             cache_read_input_tokens=cache_read,
+            conversation_id=conv_id,
         )
