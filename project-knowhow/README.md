@@ -10,4 +10,5 @@ Durable, high-signal engineering learnings captured before every pull request. E
 ## Index
 - [`databricks-platform.md`](databricks-platform.md) — Verified CLI v1.31.0, `ug`, Sandbox, Genie One, FEVM IP ACL, and Marketplace findings.
 - [`frontend-a2ui.md`](frontend-a2ui.md) — A2UI v1.0 vs OpenUI decision, `@a2ui/react@0.17.0` custom catalog & mandatory security overrides.
-*(New subsystem files — e.g. `auth-and-security.md`, `postgres-testing.md`, `git-bundle-and-execution.md` — are added as each issue ships.)*
+- [`auth-and-security.md`](auth-and-security.md) — FastAPI `0.166.0` `_IncludedRouter` auditing, Starlette middleware ordering, dual-listener uvicorn `proxy_headers=False` / `0600` UDS, and WebAuthn edge cases.
+- [`local-dev-and-ci.md`](local-dev-and-ci.md) — Arca `uv run --no-sync`, public lockfile rewriting, Marketplace audit, and root DAB placement.
