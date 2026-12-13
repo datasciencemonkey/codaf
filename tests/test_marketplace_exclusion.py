@@ -1,0 +1,70 @@
+"""TDD tests for Marketplace build exclusion audit and public-registry lockfile rewriter."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+from scripts.audit_marketplace_build import audit_repo
+from scripts.rewrite_lockfiles import rewrite_lockfiles
+
+
+def _copy_minimal_repo(tmp_path: Path) -> Path:
+    root = tmp_path / "repo"
+    (root / "backend" / "codaf").mkdir(parents=True)
+    (root / "backend" / "codaf" / "__init__.py").write_text('__version__ = "0.1.0"\n')
+    (root / "frontend").mkdir(parents=True)
+    shutil.copy(Path("databricks.yml"), root / "databricks.yml")
+    shutil.copy(Path("app.yaml"), root / "app.yaml")
+    (root / "uv.lock").write_text(
+        'url = "https://files.pythonhosted.org/packages/x/foo-1.0.whl"\n'
+    )
+    (root / "frontend" / "package-lock.json").write_text(
+        '{"resolved": "https://registry.npmjs.org/react/-/react-19.0.0.tgz"}\n'
+    )
+    return root
+
+
+def test_audit_passes_on_clean_marketplace_repo(tmp_path: Path) -> None:
+    root = _copy_minimal_repo(tmp_path)
+    assert audit_repo(root) == []
+
+
+def test_audit_fails_when_night_owl_or_pat_rotator_leaks_into_core(tmp_path: Path) -> None:
+    root = _copy_minimal_repo(tmp_path)
+    (root / "backend" / "codaf" / "night_owl.py").write_text("# forbidden\n")
+    (root / "backend" / "codaf" / "leak.py").write_text("from codaf_night_owl import pat_rotator\n")
+    errors = audit_repo(root)
+    assert any("night_owl" in e for e in errors)
+    assert any("pat_rotator" in e for e in errors)
+
+
+def test_audit_fails_if_marketplace_dab_missing_extras_exclude(tmp_path: Path) -> None:
+    root = _copy_minimal_repo(tmp_path)
+    dab = root / "databricks.yml"
+    dab.write_text(dab.read_text().replace("- extras/**", "- nothing/**"))
+    errors = audit_repo(root)
+    assert any("extras/**" in e for e in errors)
+
+
+def test_audit_fails_on_internal_databricks_proxy_in_lockfiles_and_rewriter_fixes_it(
+    tmp_path: Path,
+) -> None:
+    root = _copy_minimal_repo(tmp_path)
+    (root / "uv.lock").write_text(
+        'registry = "https://pypi-proxy.cloud.databricks.com/simple"\n'
+        'url = "https://pypi-proxy.cloud.databricks.com/packages/ab/cd/pkg-1.0.whl"\n'
+    )
+    (root / "frontend" / "package-lock.json").write_text(
+        '{"resolved": "https://npm-proxy.cloud.databricks.com/react/-/react-19.0.0.tgz"}\n'
+    )
+
+    errors = audit_repo(root)
+    assert any("uv.lock" in e for e in errors)
+    assert any("package-lock.json" in e for e in errors)
+
+    changed = rewrite_lockfiles(root)
+    assert len(changed) == 2
+    assert "cloud.databricks.com" not in (root / "uv.lock").read_text()
+    assert "cloud.databricks.com" not in (root / "frontend" / "package-lock.json").read_text()
+    assert audit_repo(root) == []
