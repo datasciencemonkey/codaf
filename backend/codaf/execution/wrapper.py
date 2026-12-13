@@ -1,0 +1,140 @@
+"""Foreground harness wrapper: tees events.jsonl, writes result.bundle, writes result.json LAST."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+ASK_HUMAN_EXIT_CODE = 42
+
+
+def _git_bundle_create(work_dir: Path, base_sha: str, branch: str, out_bundle: Path) -> bool:
+    git_bin = shutil.which("git") or "/usr/bin/git"
+    env = {
+        "PATH": "/usr/bin:/bin:/usr/local/bin",
+        "HOME": str(work_dir),
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+    rev_count = subprocess.run(  # noqa: S603
+        [git_bin, "rev-list", "--count", f"{base_sha}..{branch}"],
+        cwd=work_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if rev_count.returncode != 0 or int((rev_count.stdout or "0").strip() or "0") == 0:
+        return False
+    res = subprocess.run(  # noqa: S603
+        [git_bin, "bundle", "create", str(out_bundle), f"{base_sha}..{branch}"],
+        cwd=work_dir,
+        env=env,
+        capture_output=True,
+        check=False,
+    )
+    return res.returncode == 0
+
+
+async def run_foreground_wrapper(
+    *,
+    work_dir: Path,
+    run_folder: Path,
+    base_sha: str,
+    branch: str,
+    harness_argv: list[str],
+    wall_clock_limit_seconds: int = 14400,
+    extra_env: dict[str, str] | None = None,
+) -> int:
+    """Run harness in foreground, tee events.jsonl, produce bundle, and write result.json LAST."""
+    run_folder.mkdir(parents=True, exist_ok=True)
+    events_path = run_folder / "events.jsonl"
+    result_path = run_folder / "result.json"
+    bundle_path = run_folder / "result.bundle"
+
+    proc_env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin:/usr/local/bin"),
+        "HOME": str(work_dir),
+        "CODAF_RUN_FOLDER": str(run_folder),
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "CoDAF Agent",
+        "GIT_AUTHOR_EMAIL": "agent@codaf.local",
+        "GIT_COMMITTER_NAME": "CoDAF Agent",
+        "GIT_COMMITTER_EMAIL": "agent@codaf.local",
+    }
+    if extra_env:
+        proc_env.update(extra_env)
+
+    proc = await asyncio.create_subprocess_exec(
+        *harness_argv,
+        cwd=str(work_dir),
+        env=proc_env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+
+    timed_out = False
+    with events_path.open("wb") as ev_fh:
+
+        async def _pump() -> None:
+            assert proc.stdout is not None
+            while True:
+                line = await proc.stdout.readline()
+                if not line:
+                    break
+                ev_fh.write(line)
+                ev_fh.flush()
+
+        try:
+            await asyncio.wait_for(_pump(), timeout=wall_clock_limit_seconds)
+            exit_code = await asyncio.wait_for(proc.wait(), timeout=30.0)
+        except TimeoutError:
+            timed_out = True
+            proc.kill()
+            await proc.wait()
+            exit_code = 124
+
+    result_payload: dict[str, Any] = {
+        "exit_code": exit_code,
+        "timed_out": timed_out,
+    }
+
+    if exit_code == ASK_HUMAN_EXIT_CODE:
+        req_file = run_folder / "input_request.json"
+        req_data: dict[str, Any] = {}
+        if req_file.exists():
+            try:
+                req_data = json.loads(req_file.read_text(encoding="utf-8"))
+            except Exception:  # noqa: S110
+                req_data = {}
+        _git_bundle_create(work_dir, base_sha, branch, run_folder / "wip.bundle")
+        result_payload["status"] = "awaiting_input"
+        result_payload["session_id"] = req_data.get("session_id")
+        result_payload["question"] = str(req_data.get("question") or "")
+    elif exit_code == 0:
+        has_bundle = _git_bundle_create(work_dir, base_sha, branch, bundle_path)
+        if has_bundle and bundle_path.exists():
+            raw = bundle_path.read_bytes()
+            sha = hashlib.sha256(raw).hexdigest()
+            result_payload["status"] = "ok"
+            result_payload["bundle_sha256"] = sha
+            result_payload["bundle_bytes"] = len(raw)
+            with events_path.open("a", encoding="utf-8") as ev_fh:
+                ev_fh.write(json.dumps({"type": "codaf_bundle_hash", "bundle_sha256": sha}) + "\n")
+        else:
+            result_payload["status"] = "no_commits"
+    else:
+        result_payload["status"] = "failed"
+
+    # Write result.json LAST via atomic rename as the primary completion signal
+    tmp_result = run_folder / "result.json.tmp"
+    tmp_result.write_text(json.dumps(result_payload, indent=2), encoding="utf-8")
+    tmp_result.replace(result_path)
+    return exit_code
