@@ -10,8 +10,8 @@ import uuid
 from typing import Any
 
 import httpx
-import psycopg
 
+from codaf.db.pool import DbTarget, acquire_connection
 from codaf.protocols import CredentialBroker
 
 _MCP_SERVICE_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
@@ -54,7 +54,7 @@ class GenieOneClient:
     def __init__(
         self,
         *,
-        conn: psycopg.AsyncConnection,
+        conn: DbTarget,
         workspace_host: str,
         broker: CredentialBroker | None = None,
         extra_read_only_tools: set[str] | None = None,
@@ -94,23 +94,24 @@ class GenieOneClient:
         if tool_name not in self._read_allowlist:
             approval_id = f"mcp_{uuid.uuid4().hex[:14]}"
             args_sha = canonical_tool_hash(tool_name, arguments)
-            await self._conn.execute(
-                """
-                INSERT INTO codaf.mcp_write_approvals
-                  (approval_id, team_id, launched_by, factory_id, tool_name,
-                   args_json, args_sha256, status)
-                VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, 'pending')
-                """,
-                (
-                    approval_id,
-                    team_id,
-                    owner_user,
-                    factory_id,
-                    tool_name,
-                    json.dumps(arguments, sort_keys=True),
-                    args_sha,
-                ),
-            )
+            async with acquire_connection(self._conn) as db:
+                await db.execute(
+                    """
+                    INSERT INTO codaf.mcp_write_approvals
+                      (approval_id, team_id, launched_by, factory_id, tool_name,
+                       args_json, args_sha256, status)
+                    VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, 'pending')
+                    """,
+                    (
+                        approval_id,
+                        team_id,
+                        owner_user,
+                        factory_id,
+                        tool_name,
+                        json.dumps(arguments, sort_keys=True),
+                        args_sha,
+                    ),
+                )
             return {
                 "status": "approval_required",
                 "approval_id": approval_id,
@@ -138,27 +139,29 @@ class GenieOneClient:
 
         # Atomic single-statement claim ('pending' -> 'approved') prevents concurrent
         # double-execution of side-effecting MCP tools.
-        claim_cur = await self._conn.execute(
-            """
-            UPDATE codaf.mcp_write_approvals
-            SET status = 'approved', approved_by = %s, approved_at = NOW()
-            WHERE approval_id = %s
-              AND status = 'pending'
-              AND args_sha256 = %s
-            RETURNING tool_name, args_json, args_sha256
-            """,
-            (approver, approval_id, expected_args_sha256),
-        )
-        claimed = await claim_cur.fetchone()
-        if claimed is None:
-            check_cur = await self._conn.execute(
-                "SELECT status, args_sha256 FROM codaf.mcp_write_approvals WHERE approval_id = %s",
-                (approval_id,),
+        async with acquire_connection(self._conn) as db:
+            claim_cur = await db.execute(
+                """
+                UPDATE codaf.mcp_write_approvals
+                SET status = 'approved', approved_by = %s, approved_at = NOW()
+                WHERE approval_id = %s
+                  AND status = 'pending'
+                  AND args_sha256 = %s
+                RETURNING tool_name, args_json, args_sha256
+                """,
+                (approver, approval_id, expected_args_sha256),
             )
-            existing = await check_cur.fetchone()
-            if existing is None or existing[0] != "pending":
-                raise PermissionError(f"Pending MCP write approval {approval_id!r} not found")
-            raise PermissionError("MCP write approval hash mismatch; execution refused")
+            claimed = await claim_cur.fetchone()
+            if claimed is None:
+                check_cur = await db.execute(
+                    "SELECT status, args_sha256 FROM codaf.mcp_write_approvals "
+                    "WHERE approval_id = %s",
+                    (approval_id,),
+                )
+                existing = await check_cur.fetchone()
+                if existing is None or existing[0] != "pending":
+                    raise PermissionError(f"Pending MCP write approval {approval_id!r} not found")
+                raise PermissionError("MCP write approval hash mismatch; execution refused")
 
         tool_name = str(claimed[0])
         args = dict(claimed[1] or {})
@@ -168,21 +171,24 @@ class GenieOneClient:
             hmac.compare_digest(stored_sha, expected_args_sha256)
             and hmac.compare_digest(recomputed, expected_args_sha256)
         ):
-            await self._conn.execute(
-                "UPDATE codaf.mcp_write_approvals SET status = 'rejected' WHERE approval_id = %s",
-                (approval_id,),
-            )
+            async with acquire_connection(self._conn) as db:
+                await db.execute(
+                    "UPDATE codaf.mcp_write_approvals SET status = 'rejected' "
+                    "WHERE approval_id = %s",
+                    (approval_id,),
+                )
             raise PermissionError("MCP write approval hash mismatch; execution refused")
 
         result = await self._call_mcp(service, tool_name, args, fresh_obo_token.strip())
-        await self._conn.execute(
-            """
-            UPDATE codaf.mcp_write_approvals
-            SET status = 'executed', approved_by = %s, approved_at = NOW()
-            WHERE approval_id = %s
-            """,
-            (approver, approval_id),
-        )
+        async with acquire_connection(self._conn) as db:
+            await db.execute(
+                """
+                UPDATE codaf.mcp_write_approvals
+                SET status = 'executed', approved_by = %s, approved_at = NOW()
+                WHERE approval_id = %s
+                """,
+                (approver, approval_id),
+            )
         return {"status": "executed", "approval_id": approval_id, "result": result}
 
     async def _call_mcp(

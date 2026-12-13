@@ -13,10 +13,10 @@ from typing import Any
 
 import anthropic
 import httpx2
-import psycopg
 from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient, beta_async_tool
 
 from codaf.a2ui.engine import A2UIEngine
+from codaf.db.pool import DbTarget, acquire_connection
 from codaf.db.repos import FactoryRepo
 from codaf.genie.client import GenieOneClient
 from codaf.memory.preferences import PreferenceStore
@@ -45,7 +45,7 @@ class AnthropicOrchestrator:
     def __init__(
         self,
         *,
-        conn: psycopg.AsyncConnection,
+        conn: DbTarget,
         workspace_host: str,
         a2ui_engine: A2UIEngine,
         broker: CredentialBroker | None = None,
@@ -80,7 +80,8 @@ class AnthropicOrchestrator:
         @beta_async_tool
         async def list_factories() -> str:
             """List all CoDAF factories owned by the current developer."""
-            items = await FactoryRepo(conn).list_factories(owner=owner_user)
+            async with acquire_connection(conn) as db:
+                items = await FactoryRepo(db).list_factories(owner=owner_user)
             return json.dumps(items, default=str)
 
         @beta_async_tool
@@ -91,26 +92,27 @@ class AnthropicOrchestrator:
                 limit: Maximum number of recent runs to return (1 to 25).
             """
             capped = max(1, min(int(limit), 25))
-            cur = await conn.execute(
-                """
-                SELECT run_id, factory_id, issue_number, target, state, pr_url
-                FROM codaf.runs
-                ORDER BY started_at DESC
-                LIMIT %s
-                """,
-                (capped,),
-            )
-            rows = [
-                {
-                    "run_id": r[0],
-                    "factory_id": r[1],
-                    "issue_number": int(r[2]),
-                    "target": r[3],
-                    "state": r[4],
-                    "pr_url": r[5],
-                }
-                for r in await cur.fetchall()
-            ]
+            async with acquire_connection(conn) as db:
+                cur = await db.execute(
+                    """
+                    SELECT run_id, factory_id, issue_number, target, state, pr_url
+                    FROM codaf.runs
+                    ORDER BY started_at DESC
+                    LIMIT %s
+                    """,
+                    (capped,),
+                )
+                rows = [
+                    {
+                        "run_id": r[0],
+                        "factory_id": r[1],
+                        "issue_number": int(r[2]),
+                        "target": r[3],
+                        "state": r[4],
+                        "pr_url": r[5],
+                    }
+                    for r in await cur.fetchall()
+                ]
             return json.dumps(rows)
 
         @beta_async_tool
@@ -172,10 +174,11 @@ class AnthropicOrchestrator:
     ) -> OrchestratorTurnResult:
         """Execute one stateless orchestrator turn via Anthropic SDK Tool Runner."""
         token = await self._resolve_token(obo_token)
-        pref_ctx = await PreferenceStore(self._conn).format_prompt_context(
-            owner=owner_user,
-            factory_id=factory_id,
-        )
+        async with acquire_connection(self._conn) as db:
+            pref_ctx = await PreferenceStore(db).format_prompt_context(
+                owner=owner_user,
+                factory_id=factory_id,
+            )
         system_prompt = (
             "You are the CoDAF Control Plane Orchestrator. You NEVER execute shell commands, "
             "write code directly, or push to GitHub. In `ask_genie` mode answer with read-only "

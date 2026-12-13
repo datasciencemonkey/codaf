@@ -9,6 +9,8 @@ from typing import Any
 import psycopg
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from codaf.db.pool import DbTarget, acquire_connection
+
 _NONCE_LEN = 12
 
 
@@ -26,7 +28,7 @@ class EncryptedCredentialStore:
 
     def __init__(
         self,
-        conn: psycopg.AsyncConnection,
+        conn: DbTarget,
         *,
         active_key_id: str,
         keys: dict[str, bytes],
@@ -64,36 +66,39 @@ class EncryptedCredentialStore:
         payload: dict[str, Any],
         *,
         expected_version: int | None = None,
+        conn: psycopg.AsyncConnection | None = None,
     ) -> int:
         key_id, blob = self.encrypt_payload(key_name, payload)
-        if expected_version is None:
-            cur = await self._conn.execute(
-                """
-                INSERT INTO codaf.credentials (key, key_id, ciphertext, version)
-                VALUES (%s, %s, %s, 1)
-                ON CONFLICT (key) DO UPDATE
-                SET key_id = EXCLUDED.key_id,
-                    ciphertext = EXCLUDED.ciphertext,
-                    version = codaf.credentials.version + 1,
-                    updated_at = NOW()
-                RETURNING version
-                """,
-                (key_name, key_id, blob),
-            )
-        else:
-            cur = await self._conn.execute(
-                """
-                UPDATE codaf.credentials
-                SET key_id = %s,
-                    ciphertext = %s,
-                    version = version + 1,
-                    updated_at = NOW()
-                WHERE key = %s AND version = %s
-                RETURNING version
-                """,
-                (key_id, blob, key_name, expected_version),
-            )
-        row = await cur.fetchone()
+        target: DbTarget = conn if conn is not None else self._conn
+        async with acquire_connection(target) as db:
+            if expected_version is None:
+                cur = await db.execute(
+                    """
+                    INSERT INTO codaf.credentials (key, key_id, ciphertext, version)
+                    VALUES (%s, %s, %s, 1)
+                    ON CONFLICT (key) DO UPDATE
+                    SET key_id = EXCLUDED.key_id,
+                        ciphertext = EXCLUDED.ciphertext,
+                        version = codaf.credentials.version + 1,
+                        updated_at = NOW()
+                    RETURNING version
+                    """,
+                    (key_name, key_id, blob),
+                )
+            else:
+                cur = await db.execute(
+                    """
+                    UPDATE codaf.credentials
+                    SET key_id = %s,
+                        ciphertext = %s,
+                        version = version + 1,
+                        updated_at = NOW()
+                    WHERE key = %s AND version = %s
+                    RETURNING version
+                    """,
+                    (key_id, blob, key_name, expected_version),
+                )
+            row = await cur.fetchone()
         if row is None:
             raise CredentialStoreError(
                 f"Version conflict saving credential {key_name!r} (expected={expected_version})"
@@ -105,19 +110,22 @@ class EncryptedCredentialStore:
         key_name: str,
         *,
         for_update: bool = False,
+        conn: psycopg.AsyncConnection | None = None,
     ) -> tuple[dict[str, Any] | None, int]:
-        if for_update:
-            cur = await self._conn.execute(
-                "SELECT key_id, ciphertext, version FROM codaf.credentials "
-                "WHERE key = %s FOR UPDATE",
-                (key_name,),
-            )
-        else:
-            cur = await self._conn.execute(
-                "SELECT key_id, ciphertext, version FROM codaf.credentials WHERE key = %s",
-                (key_name,),
-            )
-        row = await cur.fetchone()
+        target: DbTarget = conn if conn is not None else self._conn
+        async with acquire_connection(target) as db:
+            if for_update:
+                cur = await db.execute(
+                    "SELECT key_id, ciphertext, version FROM codaf.credentials "
+                    "WHERE key = %s FOR UPDATE",
+                    (key_name,),
+                )
+            else:
+                cur = await db.execute(
+                    "SELECT key_id, ciphertext, version FROM codaf.credentials WHERE key = %s",
+                    (key_name,),
+                )
+            row = await cur.fetchone()
         if row is None:
             return None, 0
         payload = self.decrypt_payload(key_name, str(row[0]), bytes(row[1]))

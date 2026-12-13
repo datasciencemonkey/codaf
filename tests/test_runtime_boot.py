@@ -28,10 +28,20 @@ def test_resolve_pg_dsn_supports_url_and_pg_env_vars() -> None:
         resolve_pg_dsn({"DATABASE_URL": "postgresql://u:p@h:5432/db"})
         == "postgresql://u:p@h:5432/db"
     )
-    assert (
-        resolve_pg_dsn({"PGHOST": "lakebase.local", "PGUSER": "sp", "PGDATABASE": "codaf"})
-        == "postgresql://sp@lakebase.local:5432/codaf"
+    dsn = resolve_pg_dsn(
+        {
+            "PGHOST": "lakebase.local",
+            "PGUSER": "sp",
+            "PGDATABASE": "codaf",
+            "PGPASSWORD": "p@ss:w#rd/100%",
+        }
     )
+    assert dsn is not None
+    parsed = psycopg.conninfo.conninfo_to_dict(dsn)
+    assert parsed["host"] == "lakebase.local"
+    assert parsed["user"] == "sp"
+    assert parsed["dbname"] == "codaf"
+    assert parsed["password"] == "p@ss:w#rd/100%"
     assert resolve_pg_dsn({}) is None
 
 
@@ -74,14 +84,15 @@ async def test_bootstrap_runtime_boots_full_dual_listener_and_live_path_a_postgr
         rt.attach_to(server.main_app, server.path_a_app)
 
         # Seed a real factory in Postgres
-        await FactoryRepo(rt.conn).upsert_factory(
-            factory_id="live-prod-fac",
-            team_id="t1",
-            launched_by="owner-prod-1",
-            owner="owner-prod-1",
-            name="Live Prod Factory",
-            config=FactoryConfig(intent="End-to-end boot", repo="o/r"),
-        )
+        async with rt.pool.connection() as seed_conn:
+            await FactoryRepo(seed_conn).upsert_factory(
+                factory_id="live-prod-fac",
+                team_id="t1",
+                launched_by="owner-prod-1",
+                owner="owner-prod-1",
+                name="Live Prod Factory",
+                config=FactoryConfig(intent="End-to-end boot", repo="o/r"),
+            )
 
         serve_task = asyncio.create_task(server.serve())
         try:
@@ -95,6 +106,26 @@ async def test_bootstrap_runtime_boots_full_dual_listener_and_live_path_a_postgr
                 )
                 assert r.status_code == 200
                 assert len(r.json()["factories"]) == 1
+
+                # Concurrent pool stress: 15 parallel requests + parallel worker ticks +
+                # parallel DB transactions must NEVER collide on a shared connection!
+                async def _parallel_tx(idx: int) -> None:
+                    async with rt.pool.connection() as c, c.transaction():
+                        await c.execute("SELECT %s::int", (idx,))
+
+                results = await asyncio.gather(
+                    *[
+                        tcp.get("/api/factories", headers={"X-Forwarded-User": "owner-prod-1"})
+                        for _ in range(10)
+                    ],
+                    *[
+                        tcp.get("/api/attention", headers={"X-Forwarded-User": "owner-prod-1"})
+                        for _ in range(5)
+                    ],
+                    *[_parallel_tx(i) for i in range(10)],
+                )
+                for resp in results[:15]:
+                    assert resp.status_code == 200
 
             # 2. Path A Unix-socket CLI returns the EXACT live Postgres factory!
             path_a = await run_cli(["--socket", str(sock_path), "factories", "list"])

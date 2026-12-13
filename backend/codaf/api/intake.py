@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
+from codaf.db.pool import request_db_connection
 from codaf.db.repos import IntakeRepo
 
 router = APIRouter(prefix="/api/intake", tags=["intake"])
@@ -21,15 +22,14 @@ class EnqueueIntakeRequest(BaseModel):
 
 @router.post("")
 async def enqueue_intake(payload: EnqueueIntakeRequest, request: Request) -> dict[str, Any]:
-    conn = getattr(request.app.state, "db_conn", None)
-    if conn is None:
-        raise HTTPException(status_code=503, detail="Database connection not configured")
     owner = str(request.scope["state"]["owner_user"])
-    intake_id = await IntakeRepo(conn).enqueue(
-        team_id=payload.team_id,
-        launched_by=owner,
-        factory_id=payload.factory_id,
-        source=payload.source,
-        body=payload.body,
-    )
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        intake_id = await IntakeRepo(conn).enqueue(
+            team_id=payload.team_id,
+            launched_by=owner,
+            factory_id=payload.factory_id,
+            source=payload.source,
+            body=payload.body,
+        )
     return {"intake_id": intake_id, "state": "queued"}

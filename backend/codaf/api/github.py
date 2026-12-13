@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from codaf.db.pool import request_db_connection
 from codaf.db.repos import FactoryRepo
 from codaf.github.client import GitHubClient
 from codaf.github.service import TicketService
@@ -68,43 +69,41 @@ async def github_auth_logout(request: Request) -> dict[str, Any]:
 @router.post("/api/tickets/draft")
 async def draft_tickets_preview(payload: DraftTicketsRequest, request: Request) -> dict[str, Any]:
     """Exempt preview-only drafting: NEVER writes to GitHub."""
-    conn = getattr(request.app.state, "db_conn", None)
-    if conn is None:
-        raise HTTPException(status_code=503, detail="Database connection not configured")
     owner = str(request.scope["state"]["owner_user"])
     llm = getattr(request.app.state, "llm_client", None) or MockLLMClient(responses=["[]"])
-    svc = TicketService(conn=conn, gh=None, llm=llm, prefs=PreferenceStore(conn))
-    drafts = await svc.draft_tickets(
-        owner=owner,
-        factory_id=payload.factory_id,
-        factory_intent=payload.factory_intent,
-        user_request=payload.request,
-    )
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        svc = TicketService(conn=conn, gh=None, llm=llm, prefs=PreferenceStore(conn))
+        drafts = await svc.draft_tickets(
+            owner=owner,
+            factory_id=payload.factory_id,
+            factory_intent=payload.factory_intent,
+            user_request=payload.request,
+        )
     return {"factory_id": payload.factory_id, "drafts": drafts}
 
 
 @router.post("/api/github/factories/{factory_id}/sync")
 async def sync_factory_tickets(factory_id: str, request: Request) -> dict[str, Any]:
     """WebAuthn-guarded GitHub issue mirror sync into codaf.tickets."""
-    conn = getattr(request.app.state, "db_conn", None)
-    if conn is None:
-        raise HTTPException(status_code=503, detail="Database connection not configured")
-    factory = await FactoryRepo(conn).get_factory(factory_id)
-    if factory is None:
-        raise HTTPException(status_code=404, detail="Factory not found")
     vault = _get_vault(request)
     owner = str(request.scope["state"]["owner_user"])
     llm = getattr(request.app.state, "llm_client", None) or MockLLMClient(responses=["[]"])
-    svc = TicketService(
-        conn=conn,
-        gh=GitHubClient(vault),
-        llm=llm,
-        prefs=PreferenceStore(conn),
-    )
-    items = await svc.sync_factory_tickets(
-        factory_id=factory_id,
-        repo=str(factory["config"]["repo"]),
-        team_id=str(factory["team_id"]),
-        launched_by=owner,
-    )
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        factory = await FactoryRepo(conn).get_factory(factory_id)
+        if factory is None:
+            raise HTTPException(status_code=404, detail="Factory not found")
+        svc = TicketService(
+            conn=conn,
+            gh=GitHubClient(vault),
+            llm=llm,
+            prefs=PreferenceStore(conn),
+        )
+        items = await svc.sync_factory_tickets(
+            factory_id=factory_id,
+            repo=str(factory["config"]["repo"]),
+            team_id=str(factory["team_id"]),
+            launched_by=owner,
+        )
     return {"factory_id": factory_id, "synced": len(items), "tickets": items}

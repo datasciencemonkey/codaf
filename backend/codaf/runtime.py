@@ -12,7 +12,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx2
-import psycopg
+from psycopg.conninfo import make_conninfo
+from psycopg_pool import AsyncConnectionPool
 
 from codaf.a2ui.engine import A2UIEngine
 from codaf.auth.broker import DatabricksCredentialBroker
@@ -38,12 +39,19 @@ def resolve_pg_dsn(env: Mapping[str, str] | None = None) -> str | None:
     host = (src.get("PGHOST") or "").strip()
     if not host:
         return None
-    port = (src.get("PGPORT") or "5432").strip()
-    dbname = (src.get("PGDATABASE") or "databricks_postgres").strip()
-    user = (src.get("PGUSER") or "postgres").strip()
+    params: dict[str, Any] = {
+        "host": host,
+        "port": (src.get("PGPORT") or "5432").strip(),
+        "dbname": (src.get("PGDATABASE") or "databricks_postgres").strip(),
+        "user": (src.get("PGUSER") or "postgres").strip(),
+    }
     password = (src.get("PGPASSWORD") or "").strip()
-    auth = f"{user}:{password}@" if password else f"{user}@"
-    return f"postgresql://{auth}{host}:{port}/{dbname}"
+    if password:
+        params["password"] = password
+    sslmode = (src.get("PGSSLMODE") or "").strip()
+    if sslmode:
+        params["sslmode"] = sslmode
+    return make_conninfo(**params)
 
 
 def _derive_aes_key(raw_secret: str) -> bytes:
@@ -52,10 +60,10 @@ def _derive_aes_key(raw_secret: str) -> bytes:
 
 @dataclass(slots=True)
 class BootstrappedRuntime:
-    """Container holding all wired production services backed by Lakebase Postgres."""
+    """Container holding all wired production services backed by Lakebase Postgres pool."""
 
     dsn: str
-    conn: psycopg.AsyncConnection
+    pool: AsyncConnectionPool
     webauthn_store: PostgresWebAuthnStore
     cred_store: EncryptedCredentialStore
     broker: CredentialBroker
@@ -69,7 +77,7 @@ class BootstrappedRuntime:
     def attach_to(self, main_app: Any, path_a_app: Any) -> None:
         """Attach all live services to both the main TCP app and Path A Unix-socket app."""
         for app in (main_app, path_a_app):
-            app.state.db_conn = self.conn
+            app.state.db_pool = self.pool
             app.state.broker = self.broker
             app.state.a2ui_engine = self.a2ui_engine
             app.state.orchestrator = self.orchestrator
@@ -107,7 +115,7 @@ async def bootstrap_runtime(
     broker_override: CredentialBroker | None = None,
     orchestrator_transport: httpx2.AsyncBaseTransport | None = None,
 ) -> AsyncIterator[BootstrappedRuntime]:
-    """Connect to Postgres, run migrations, and yield a fully wired BootstrappedRuntime."""
+    """Connect AsyncConnectionPool to Postgres, run migrations, and yield BootstrappedRuntime."""
     ws_host = (
         workspace_host or os.environ.get("DATABRICKS_HOST") or f"https://{settings.app_host}"
     ).rstrip("/")
@@ -121,24 +129,32 @@ async def bootstrap_runtime(
 
     gh_client_id = github_client_id or os.environ.get("CODAF_GITHUB_CLIENT_ID") or "codaf-app"
 
-    async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as conn:
-        await run_migrations(conn)
-        webauthn_store = PostgresWebAuthnStore(conn)
+    pool = AsyncConnectionPool(
+        conninfo=dsn,
+        min_size=2,
+        max_size=12,
+        open=False,
+        kwargs={"autocommit": True},
+    )
+    async with pool:
+        async with pool.connection() as mig_conn:
+            await run_migrations(mig_conn)
+        webauthn_store = PostgresWebAuthnStore(pool)
         cred_store = EncryptedCredentialStore(
-            conn,
+            pool,
             active_key_id="v1",
             keys={"v1": _derive_aes_key(raw_key)},
         )
         broker: CredentialBroker = broker_override or DatabricksCredentialBroker(
-            conn=conn,
+            conn=pool,
             cred_store=cred_store,
             token_endpoint=f"{ws_host}/oidc/v1/token",
         )
         github_vault = GitHubTokenVault(client_id=gh_client_id)
         a2ui_engine = A2UIEngine(workspace_host=settings.app_host)
-        genie = GenieOneClient(conn=conn, workspace_host=ws_host, broker=broker)
+        genie = GenieOneClient(conn=pool, workspace_host=ws_host, broker=broker)
         orchestrator = AnthropicOrchestrator(
-            conn=conn,
+            conn=pool,
             workspace_host=ws_host,
             a2ui_engine=a2ui_engine,
             broker=broker,
@@ -146,7 +162,7 @@ async def bootstrap_runtime(
             transport=orchestrator_transport,
         )
         worker = FactoryWorker(
-            conn=conn,
+            conn=pool,
             lease=PostgresLeaderLease(dsn),
             broker=broker,
         )
@@ -162,7 +178,7 @@ async def bootstrap_runtime(
         )
         yield BootstrappedRuntime(
             dsn=dsn,
-            conn=conn,
+            pool=pool,
             webauthn_store=webauthn_store,
             cred_store=cred_store,
             broker=broker,

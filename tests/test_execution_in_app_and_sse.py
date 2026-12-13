@@ -306,8 +306,24 @@ async def test_wrapper_handles_large_256kib_line_and_kills_process_group_on_time
     assert rc2 == 124
     res2 = json.loads((run_dir_2 / "result.json").read_text(encoding="utf-8"))
     assert res2["timed_out"] is True
-    await asyncio.sleep(0.1)
     assert pid_file.exists()
     grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
-    with pytest.raises(ProcessLookupError):
-        os.kill(grandchild_pid, 0)
+
+    def _is_running(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        stat_path = Path(f"/proc/{pid}/stat")
+        if stat_path.exists():
+            # Format: "<pid> (<comm>) <state> ..." — 'Z' means dead zombie awaiting init reap
+            text = stat_path.read_text(encoding="utf-8")
+            state = text.rsplit(")", 1)[-1].strip().split()[0]
+            return state != "Z"
+        return True
+
+    for _ in range(20):
+        if not _is_running(grandchild_pid):
+            break
+        await asyncio.sleep(0.05)
+    assert not _is_running(grandchild_pid)
