@@ -87,10 +87,21 @@ def create_path_a_app(
     @app.post("/path-a/tickets/draft")
     async def draft_tickets(payload: _DraftRequest, request: Request) -> dict[str, Any]:
         await _require_broker_for_write(request)
+        orch = getattr(request.app.state, "orchestrator", None)
+        drafts: list[dict[str, Any]] = []
+        if orch is not None:
+            try:
+                drafts = await orch.draft_structured_tickets(
+                    owner_user=settings.owner_user,
+                    factory_id=payload.factory_id,
+                    user_request=payload.prompt,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {
             "principal": request.scope["state"]["principal"],
             "factory_id": payload.factory_id,
-            "drafts": [],
+            "drafts": drafts,
             "status": "drafted_pending_owner_approval",
         }
 

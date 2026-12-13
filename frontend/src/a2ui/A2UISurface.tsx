@@ -12,13 +12,41 @@ export interface A2UIComponentNode {
 export interface A2UIEnvelope {
   envelope_seq: number;
   surface_id: string;
+  conversation_id?: string | null;
   message: {
     version: "1.0";
+    updateDataModel?: Record<string, unknown>;
     updateComponents?: {
       surfaceId: string;
       components: A2UIComponentNode[];
     };
   };
+}
+
+/** Resolve RFC 6901 JSON Pointer (`{"@path": "/table/rows"}`) against updateDataModel. */
+function resolvePointer(model: Record<string, unknown>, pointer: string): unknown {
+  if (!pointer.startsWith("/")) return undefined;
+  const segments = pointer
+    .slice(1)
+    .split("/")
+    .map((s) => s.replace(/~1/g, "/").replace(/~0/g, "~"));
+  let cur: unknown = model;
+  for (const seg of segments) {
+    if (cur !== null && typeof cur === "object" && seg in (cur as Record<string, unknown>)) {
+      cur = (cur as Record<string, unknown>)[seg];
+    } else {
+      return undefined;
+    }
+  }
+  return cur;
+}
+
+function resolveProp(val: unknown, model: Record<string, unknown>): unknown {
+  if (val !== null && typeof val === "object" && "@path" in (val as Record<string, unknown>)) {
+    const ptr = String((val as Record<string, unknown>)["@path"] ?? "");
+    return resolvePointer(model, ptr);
+  }
+  return val;
 }
 
 export const ALLOWED_CATALOG_COMPONENTS = new Set<string>(catalog.components);
@@ -196,6 +224,7 @@ interface Props {
 
 export function A2UISurface({ envelope, workspaceHost, onAction }: Props) {
   const components = envelope.message.updateComponents?.components ?? [];
+  const dataModel = envelope.message.updateDataModel ?? {};
   const [formValues, setFormValues] = useState<Record<string, string | boolean>>({});
 
   const setField = (name: string, val: string | boolean) => {
@@ -211,7 +240,11 @@ export function A2UISurface({ envelope, workspaceHost, onAction }: Props) {
       );
     }
 
-    const props = node.props ?? {};
+    const rawProps = node.props ?? {};
+    const props: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(rawProps)) {
+      props[k] = resolveProp(v, dataModel);
+    }
     const children = (node.children ?? []).map((c) => renderNode(c, depth + 1));
 
     switch (node.component) {

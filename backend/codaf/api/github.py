@@ -68,9 +68,28 @@ async def github_auth_logout(request: Request) -> dict[str, Any]:
 
 @router.post("/api/tickets/draft")
 async def draft_tickets_preview(payload: DraftTicketsRequest, request: Request) -> dict[str, Any]:
-    """Exempt preview-only drafting: NEVER writes to GitHub."""
+    """Exempt preview-only drafting: NEVER writes to GitHub or falls back to MockLLM in prod."""
     owner = str(request.scope["state"]["owner_user"])
-    llm = getattr(request.app.state, "llm_client", None) or MockLLMClient(responses=["[]"])
+    obo = request.headers.get("x-forwarded-access-token")
+    orchestrator = getattr(request.app.state, "orchestrator", None)
+    if orchestrator is not None:
+        try:
+            drafts = await orchestrator.draft_structured_tickets(
+                owner_user=owner,
+                factory_id=payload.factory_id,
+                user_request=payload.request,
+                obo_token=obo,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"factory_id": payload.factory_id, "drafts": drafts}
+
+    llm = getattr(request.app.state, "llm_client", None)
+    if llm is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Ticket drafting LLM/orchestrator is not configured",
+        )
     async with request_db_connection(request) as conn:
         assert conn is not None
         svc = TicketService(conn=conn, gh=None, llm=llm, prefs=PreferenceStore(conn))
@@ -79,6 +98,7 @@ async def draft_tickets_preview(payload: DraftTicketsRequest, request: Request) 
             factory_id=payload.factory_id,
             factory_intent=payload.factory_intent,
             user_request=payload.request,
+            obo_token=obo,
         )
     return {"factory_id": payload.factory_id, "drafts": drafts}
 

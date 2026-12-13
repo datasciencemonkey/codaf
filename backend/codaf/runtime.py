@@ -151,7 +151,7 @@ async def bootstrap_runtime(
             token_endpoint=f"{ws_host}/oidc/v1/token",
         )
         github_vault = GitHubTokenVault(client_id=gh_client_id)
-        a2ui_engine = A2UIEngine(workspace_host=settings.app_host)
+        a2ui_engine = A2UIEngine(workspace_host=settings.app_host, db=pool)
         genie = GenieOneClient(conn=pool, workspace_host=ws_host, broker=broker)
         orchestrator = AnthropicOrchestrator(
             conn=pool,

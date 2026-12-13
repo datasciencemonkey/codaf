@@ -183,3 +183,232 @@ async def test_anthropic_orchestrator_handles_refusal_stop_reason_safely(
     assert res.refused is True
     assert res.stop_reason == "refusal"
     assert "cyber" in res.text
+
+
+async def test_orchestrator_multi_turn_preserves_thinking_blocks_and_persists_a2ui_surfaces(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """#64 & #68: Multi-turn replays verbatim thinking blocks & surfaces survive engine restart."""
+    seen_payloads: list[dict] = []
+
+    def two_turn_handler(request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        seen_payloads.append(body)
+        if len(seen_payloads) == 1:
+            return httpx2.Response(
+                200,
+                json={
+                    "id": "msg_t1",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": DEFAULT_ORCHESTRATOR_MODEL,
+                    "content": [
+                        {
+                            "type": "thinking",
+                            "thinking": "Verify revenue > 1000 AND cost < 500.",
+                            "signature": "sig_exact_opaque_123",
+                        },
+                        {
+                            "type": "text",
+                            "text": "SQL filter verified: revenue > 1000 AND cost < 500.",
+                        },
+                    ],
+                    "stop_reason": "end_turn",
+                    "stop_sequence": None,
+                    "usage": {"input_tokens": 100, "output_tokens": 25},
+                },
+            )
+        return httpx2.Response(
+            200,
+            json={
+                "id": "msg_t2",
+                "type": "message",
+                "role": "assistant",
+                "model": DEFAULT_ORCHESTRATOR_MODEL,
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "Follow-up answered using turn 1 context.",
+                    }
+                ],
+                "stop_reason": "end_turn",
+                "stop_sequence": None,
+                "usage": {"input_tokens": 160, "output_tokens": 20},
+            },
+        )
+
+    engine_before_restart = A2UIEngine(workspace_host="ws.cloud.databricks.com", db=db_conn)
+    orch1 = AnthropicOrchestrator(
+        conn=db_conn,
+        workspace_host="https://ws.cloud.databricks.com",
+        a2ui_engine=engine_before_restart,
+        broker=FakeCredentialBroker(),
+        transport=httpx2.MockTransport(two_turn_handler),
+    )
+
+    turn1 = await orch1.run_turn(
+        owner_user="owner-42",
+        mode="ask_genie",
+        prompt="Check revenue > 1000 AND cost < 500",
+        obo_token="obo-1",
+    )
+    assert turn1.conversation_id.startswith("conv_")
+    # SQL operators `<` and `>` preserved cleanly (not stripped!)
+    md_text = turn1.envelope["message"]["updateComponents"]["components"][0]["children"][1][
+        "props"
+    ]["text"]
+    assert "revenue > 1000 AND cost < 500" in md_text
+
+    # Simulate process restart: brand new A2UIEngine + AnthropicOrchestrator instance!
+    engine_after_restart = A2UIEngine(workspace_host="ws.cloud.databricks.com", db=db_conn)
+    recovered = await engine_after_restart.get_surface_async(turn1.envelope["surface_id"])
+    assert recovered is not None
+    assert recovered.current_seq == 1
+
+    orch2 = AnthropicOrchestrator(
+        conn=db_conn,
+        workspace_host="https://ws.cloud.databricks.com",
+        a2ui_engine=engine_after_restart,
+        broker=FakeCredentialBroker(),
+        transport=httpx2.MockTransport(two_turn_handler),
+    )
+    turn2 = await orch2.run_turn(
+        owner_user="owner-42",
+        mode="ask_genie",
+        prompt="Break down by region",
+        conversation_id=turn1.conversation_id,
+        obo_token="obo-1",
+    )
+    assert turn2.conversation_id == turn1.conversation_id
+    # Turn 2 replayed Turn 1's verbatim assistant thinking + signature block byte-identically!
+    replayed_msgs = seen_payloads[1]["messages"]
+    assert len(replayed_msgs) == 3
+    assert replayed_msgs[1]["role"] == "assistant"
+    assert replayed_msgs[1]["content"][0] == {
+        "type": "thinking",
+        "thinking": "Verify revenue > 1000 AND cost < 500.",
+        "signature": "sig_exact_opaque_123",
+    }
+
+
+async def test_grounded_structured_draft_tickets_and_render_surface_repair(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """#67 & #68: Grounded draft_tickets rejects out-of-scope paths; render_surface validates."""
+    import pytest
+
+    await FactoryRepo(db_conn).upsert_factory(
+        factory_id="f-scoped",
+        team_id="t1",
+        launched_by="owner-42",
+        owner="owner-42",
+        name="Scoped Factory",
+        config=FactoryConfig(
+            intent="Only touch backend/codaf/**",
+            repo="datasciencemonkey/codaf",
+            allowed_paths=["backend/codaf/**"],
+        ),
+    )
+    await db_conn.execute(
+        """
+        INSERT INTO codaf.tickets
+          (factory_id, issue_number, team_id, launched_by, title, body_hash, paths, depends_on)
+        VALUES ('f-scoped', 10, 't1', 'owner-42', 'Existing prereq', 'h10',
+                ARRAY['backend/codaf/app.py'], '{}')
+        """
+    )
+
+    draft_responses: list[dict] = [
+        {
+            "tickets": [
+                {
+                    "title": "Add metrics endpoint",
+                    "goal": "Expose Prometheus counters",
+                    "acceptance_criteria": ["Returns 200"],
+                    "declared_paths": ["backend/codaf/api/metrics.py"],
+                    "depends_on": [10],
+                }
+            ]
+        },
+        {
+            "tickets": [
+                {
+                    "title": "Sneaky workflow edit",
+                    "goal": "Escape scope",
+                    "acceptance_criteria": ["Bad"],
+                    "declared_paths": [".github/workflows/ci.yml"],
+                    "depends_on": [],
+                }
+            ]
+        },
+    ]
+    seen_draft_reqs: list[dict] = []
+
+    def draft_handler(request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        seen_draft_reqs.append(body)
+        payload = draft_responses.pop(0)
+        return httpx2.Response(
+            200,
+            json={
+                "id": "msg_draft",
+                "type": "message",
+                "role": "assistant",
+                "model": DEFAULT_ORCHESTRATOR_MODEL,
+                "content": [{"type": "text", "text": json.dumps(payload)}],
+                "stop_reason": "end_turn",
+                "stop_sequence": None,
+                "usage": {"input_tokens": 90, "output_tokens": 50},
+            },
+        )
+
+    engine = A2UIEngine(workspace_host="ws.cloud.databricks.com", db=db_conn)
+    orch = AnthropicOrchestrator(
+        conn=db_conn,
+        workspace_host="https://ws.cloud.databricks.com",
+        a2ui_engine=engine,
+        broker=FakeCredentialBroker(),
+        transport=httpx2.MockTransport(draft_handler),
+    )
+
+    # 1. Valid grounded draft succeeds with output_config.format JSON schema & no temperature
+    drafts = await orch.draft_structured_tickets(
+        owner_user="owner-42",
+        factory_id="f-scoped",
+        user_request="Add metrics endpoint",
+        obo_token="obo-1",
+    )
+    assert len(drafts) == 1
+    assert drafts[0]["declared_paths"] == ["backend/codaf/api/metrics.py"]
+    assert drafts[0]["depends_on"] == [10]
+    assert "temperature" not in seen_draft_reqs[0]
+    assert seen_draft_reqs[0]["output_config"]["format"]["type"] == "json_schema"
+
+    # 2. Out-of-scope / denied path in drafted ticket is REJECTED before preview!
+    with pytest.raises(ValueError, match="denied path"):
+        await orch.draft_structured_tickets(
+            owner_user="owner-42",
+            factory_id="f-scoped",
+            user_request="Modify CI",
+            obo_token="obo-1",
+        )
+
+    # 3. Structured surface with updateDataModel + @path validates cleanly
+    env = engine.create_structured_surface(
+        title="Genie Revenue Table",
+        mode="ask_genie",
+        blocks=[
+            {
+                "component": "Table",
+                "props": {
+                    "columns": {"@path": "/table/columns"},
+                    "rows": {"@path": "/table/rows"},
+                },
+            }
+        ],
+        data_model={"table": {"columns": ["Region", "ARR"], "rows": [["NA", "$1.2M"]]}},
+    )
+    assert env["message"]["updateComponents"]["components"][0]["props"]["title"] == (
+        "Genie Revenue Table"
+    )
+    assert env["message"]["updateDataModel"]["table"]["rows"] == [["NA", "$1.2M"]]
