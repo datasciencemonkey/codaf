@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import uuid
 from pathlib import Path
 from typing import Any
@@ -11,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from codaf.db.pool import request_db_connection
+from codaf.execution.artifacts import safe_read_input_question
 from codaf.genie.client import GenieAuthRequiredError, GenieOneClient
 
 router = APIRouter(tags=["attention"])
@@ -75,14 +75,11 @@ async def attention_queue(request: Request) -> dict[str, Any]:
         question: str | None = None
         if state == "awaiting_input":
             if run_folder:
-                req_path = Path(run_folder) / "input_request.json"
-                if req_path.exists():
-                    try:
-                        question = str(
-                            json.loads(req_path.read_text(encoding="utf-8")).get("question") or ""
-                        )
-                    except Exception:  # noqa: S110
-                        question = None
+                allowed_root = getattr(request.app.state, "runs_root", None)
+                question = safe_read_input_question(
+                    Path(run_folder),
+                    allowed_root=allowed_root,
+                )
             if not question:
                 question = summary or ""
         items.append(

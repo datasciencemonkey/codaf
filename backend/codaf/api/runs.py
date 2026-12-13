@@ -11,6 +11,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from codaf.db.pool import request_db_connection
+from codaf.execution.artifacts import ArtifactSecurityError, safe_iter_event_lines
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
 
@@ -103,17 +104,20 @@ async def stream_run_events(run_id: str, request: Request) -> StreamingResponse:
     except ValueError:
         start_after = 0
 
+    allowed_root = getattr(request.app.state, "runs_root", None)
+
     async def _gen() -> AsyncIterator[str]:
         yield ": keepalive\n\n"
         if run_folder is not None:
-            events_file = run_folder / "events.jsonl"
-            if events_file.exists():
-                for seq, line in enumerate(
-                    events_file.read_text(encoding="utf-8").splitlines(), start=1
+            try:
+                for seq, safe_line in safe_iter_event_lines(
+                    run_folder,
+                    start_after=start_after,
+                    allowed_root=allowed_root,
                 ):
-                    if seq <= start_after:
-                        continue
-                    yield f"id: {seq}\nevent: run_event\ndata: {line}\n\n"
+                    yield f"id: {seq}\nevent: run_event\ndata: {safe_line}\n\n"
+            except ArtifactSecurityError:
+                return
 
     return StreamingResponse(
         _gen(),
