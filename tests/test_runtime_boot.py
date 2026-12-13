@@ -1,0 +1,106 @@
+"""TDD tests for production bootstrap_runtime & live DB-backed Path A Unix socket (#32)."""
+
+from __future__ import annotations
+
+import asyncio
+import socket
+from pathlib import Path
+
+import httpx
+import psycopg
+
+from codaf.cli import run_cli
+from codaf.config import load_settings
+from codaf.db.repos import FactoryConfig, FactoryRepo
+from codaf.protocols import FakeCredentialBroker
+from codaf.runtime import bootstrap_runtime, resolve_pg_dsn
+from codaf.server import DualListenerServer
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def test_resolve_pg_dsn_supports_url_and_pg_env_vars() -> None:
+    assert (
+        resolve_pg_dsn({"DATABASE_URL": "postgresql://u:p@h:5432/db"})
+        == "postgresql://u:p@h:5432/db"
+    )
+    assert (
+        resolve_pg_dsn({"PGHOST": "lakebase.local", "PGUSER": "sp", "PGDATABASE": "codaf"})
+        == "postgresql://sp@lakebase.local:5432/codaf"
+    )
+    assert resolve_pg_dsn({}) is None
+
+
+async def test_bootstrap_runtime_boots_full_dual_listener_and_live_path_a_postgres(
+    pg_dsn: str,
+    tmp_path: Path,
+) -> None:
+    # Start from a clean schema
+    async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as prep:
+        await prep.execute("DROP SCHEMA IF EXISTS codaf CASCADE")
+
+    port = _free_port()
+    sock_path = tmp_path / "run" / "path-a.sock"
+    settings = load_settings(
+        {
+            "CODAF_DEV_MODE": "false",
+            "CODAF_OWNER_USER": "owner-prod-1",
+            "CODAF_APP_HOST": "codaf.cloud.databricksapps.com",
+            "CODAF_PEER_POLICY": "off",
+            "CODAF_PORT": str(port),
+            "CODAF_PATH_A_SOCKET": str(sock_path),
+        }
+    )
+
+    broker = FakeCredentialBroker(state="RUNNING", remaining_ttl_seconds=20000)
+    async with bootstrap_runtime(
+        settings,
+        dsn=pg_dsn,
+        workspace_host="https://ws.cloud.databricks.com",
+        cred_key="prod-secret-key-for-runtime-boot-test",
+        broker_override=broker,
+    ) as rt:
+        # Prod WebAuthn store is PostgresWebAuthnStore -> passes fail-closed validation!
+        server = DualListenerServer(
+            settings=settings,
+            webauthn_store=rt.webauthn_store,
+            broker=rt.broker,
+            worker_coro=lambda stop: rt.run_worker_loop(stop, tick_interval_seconds=0.1),
+        )
+        rt.attach_to(server.main_app, server.path_a_app)
+
+        # Seed a real factory in Postgres
+        await FactoryRepo(rt.conn).upsert_factory(
+            factory_id="live-prod-fac",
+            team_id="t1",
+            launched_by="owner-prod-1",
+            owner="owner-prod-1",
+            name="Live Prod Factory",
+            config=FactoryConfig(intent="End-to-end boot", repo="o/r"),
+        )
+
+        serve_task = asyncio.create_task(server.serve())
+        try:
+            await asyncio.wait_for(server.ready.wait(), timeout=5.0)
+
+            # 1. TCP app serves live Postgres factories with zero manual test wiring
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as tcp:
+                r = await tcp.get(
+                    "/api/factories",
+                    headers={"X-Forwarded-User": "owner-prod-1"},
+                )
+                assert r.status_code == 200
+                assert len(r.json()["factories"]) == 1
+
+            # 2. Path A Unix-socket CLI returns the EXACT live Postgres factory!
+            path_a = await run_cli(["--socket", str(sock_path), "factories", "list"])
+            assert path_a["principal"] == "loopback_cli"
+            assert len(path_a["factories"]) == 1
+            assert path_a["factories"][0]["factory_id"] == "live-prod-fac"
+        finally:
+            server.request_shutdown()
+            await asyncio.wait_for(serve_task, timeout=5.0)

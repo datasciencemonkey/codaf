@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from typing import Any
+
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from codaf.config import Settings
+from codaf.db.repos import FactoryRepo
 from codaf.protocols import CredentialBroker, FakeCredentialBroker
 
 PATH_A_ROUTES: tuple[tuple[str, str], ...] = (
@@ -72,11 +76,15 @@ def create_path_a_app(
             )
 
     @app.get("/path-a/factories")
-    async def list_factories(request: Request) -> dict[str, object]:
-        return {"principal": request.scope["state"]["principal"], "factories": []}
+    async def list_factories(request: Request) -> dict[str, Any]:
+        conn = getattr(request.app.state, "db_conn", None)
+        factories: list[dict[str, Any]] = []
+        if conn is not None:
+            factories = await FactoryRepo(conn).list_factories(owner=settings.owner_user)
+        return {"principal": request.scope["state"]["principal"], "factories": factories}
 
     @app.post("/path-a/tickets/draft")
-    async def draft_tickets(payload: _DraftRequest, request: Request) -> dict[str, object]:
+    async def draft_tickets(payload: _DraftRequest, request: Request) -> dict[str, Any]:
         await _require_broker_for_write(request)
         return {
             "principal": request.scope["state"]["principal"],
@@ -86,16 +94,54 @@ def create_path_a_app(
         }
 
     @app.post("/path-a/runs/launch")
-    async def request_launch(payload: _LaunchRequest, request: Request) -> dict[str, object]:
+    async def request_launch(payload: _LaunchRequest, request: Request) -> dict[str, Any]:
         await _require_broker_for_write(request)
+        conn = getattr(request.app.state, "db_conn", None)
+        results: list[dict[str, Any]] = []
+        for issue_num in payload.issues:
+            status = "needs_approval"
+            if conn is not None:
+                cur = await conn.execute(
+                    """
+                    SELECT approved_by, body_hash, approved_body_hash
+                    FROM codaf.tickets
+                    WHERE factory_id = %s AND issue_number = %s
+                    """,
+                    (payload.factory_id, issue_num),
+                )
+                row = await cur.fetchone()
+                if row and row[0] and row[1] == row[2]:
+                    status = "queued_for_gate"
+            results.append({"issue": issue_num, "status": status})
         return {
             "principal": request.scope["state"]["principal"],
             "factory_id": payload.factory_id,
-            "results": [{"issue": n, "status": "needs_approval"} for n in payload.issues],
+            "results": results,
         }
 
     @app.get("/path-a/runs/{run_id}")
-    async def run_status(run_id: str, request: Request) -> dict[str, object]:
+    async def run_status(run_id: str, request: Request) -> dict[str, Any]:
+        conn = getattr(request.app.state, "db_conn", None)
+        if conn is not None:
+            cur = await conn.execute(
+                """
+                SELECT run_id, factory_id, issue_number, state, exit_code, pr_url
+                FROM codaf.runs
+                WHERE run_id = %s
+                """,
+                (run_id,),
+            )
+            r = await cur.fetchone()
+            if r is not None:
+                return {
+                    "principal": request.scope["state"]["principal"],
+                    "run_id": r[0],
+                    "factory_id": r[1],
+                    "issue_number": int(r[2]),
+                    "state": r[3],
+                    "exit_code": r[4],
+                    "pr_url": r[5],
+                }
         return {
             "principal": request.scope["state"]["principal"],
             "run_id": run_id,
@@ -103,16 +149,43 @@ def create_path_a_app(
         }
 
     @app.get("/path-a/runs/{run_id}/follow")
-    async def follow_run(run_id: str, request: Request) -> dict[str, object]:
+    async def follow_run(run_id: str, request: Request) -> dict[str, Any]:
+        events: list[str] = []
+        conn = getattr(request.app.state, "db_conn", None)
+        if conn is not None:
+            cur = await conn.execute(
+                "SELECT run_folder FROM codaf.runs WHERE run_id = %s",
+                (run_id,),
+            )
+            row = await cur.fetchone()
+            if row and row[0]:
+                ev_file = Path(str(row[0])) / "events.jsonl"
+                if ev_file.exists():
+                    events = ev_file.read_text(encoding="utf-8").splitlines()
         return {
             "principal": request.scope["state"]["principal"],
             "run_id": run_id,
-            "events": [],
+            "events": events,
         }
 
     @app.post("/path-a/ask")
-    async def ask_non_code(payload: _AskRequest, request: Request) -> dict[str, object]:
+    async def ask_non_code(payload: _AskRequest, request: Request) -> dict[str, Any]:
         await _require_broker_for_write(request)
+        orch = getattr(request.app.state, "orchestrator", None)
+        if orch is not None:
+            res = await orch.run_turn(
+                owner_user=settings.owner_user,
+                mode="ask_genie",
+                prompt=payload.query,
+                factory_id=payload.factory_id,
+            )
+            return {
+                "principal": request.scope["state"]["principal"],
+                "factory_id": payload.factory_id,
+                "query": payload.query,
+                "status": "answered",
+                "answer": res.text,
+            }
         return {
             "principal": request.scope["state"]["principal"],
             "factory_id": payload.factory_id,

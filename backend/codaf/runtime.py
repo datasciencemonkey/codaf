@@ -1,0 +1,175 @@
+"""Production runtime bootstrapper wiring Lakebase Postgres, worker, orchestrator & Path A."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import os
+import secrets
+from collections.abc import AsyncIterator, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+import httpx2
+import psycopg
+
+from codaf.a2ui.engine import A2UIEngine
+from codaf.auth.broker import DatabricksCredentialBroker
+from codaf.auth.cred_store import EncryptedCredentialStore
+from codaf.config import Settings
+from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
+from codaf.db.migrations import run_migrations
+from codaf.db.webauthn_store import PostgresWebAuthnStore
+from codaf.genie.client import GenieOneClient
+from codaf.github.vault import GitHubTokenVault
+from codaf.llm.orchestrator import AnthropicOrchestrator
+from codaf.omnigent.supervisor import OmnigentHostSupervisor
+from codaf.protocols import CredentialBroker
+from codaf.worker.loop import FactoryWorker
+
+
+def resolve_pg_dsn(env: Mapping[str, str] | None = None) -> str | None:
+    """Resolve Postgres DSN from CODAF_DATABASE_URL, DATABASE_URL, or standard PG* env vars."""
+    src = os.environ if env is None else env
+    direct = (src.get("CODAF_DATABASE_URL") or src.get("DATABASE_URL") or "").strip()
+    if direct:
+        return direct
+    host = (src.get("PGHOST") or "").strip()
+    if not host:
+        return None
+    port = (src.get("PGPORT") or "5432").strip()
+    dbname = (src.get("PGDATABASE") or "databricks_postgres").strip()
+    user = (src.get("PGUSER") or "postgres").strip()
+    password = (src.get("PGPASSWORD") or "").strip()
+    auth = f"{user}:{password}@" if password else f"{user}@"
+    return f"postgresql://{auth}{host}:{port}/{dbname}"
+
+
+def _derive_aes_key(raw_secret: str) -> bytes:
+    return hashlib.sha256(raw_secret.encode("utf-8")).digest()
+
+
+@dataclass(slots=True)
+class BootstrappedRuntime:
+    """Container holding all wired production services backed by Lakebase Postgres."""
+
+    dsn: str
+    conn: psycopg.AsyncConnection
+    webauthn_store: PostgresWebAuthnStore
+    cred_store: EncryptedCredentialStore
+    broker: CredentialBroker
+    github_vault: GitHubTokenVault
+    genie: GenieOneClient
+    a2ui_engine: A2UIEngine
+    orchestrator: AnthropicOrchestrator
+    worker: FactoryWorker
+    omnigent_supervisor: OmnigentHostSupervisor | None
+
+    def attach_to(self, main_app: Any, path_a_app: Any) -> None:
+        """Attach all live services to both the main TCP app and Path A Unix-socket app."""
+        for app in (main_app, path_a_app):
+            app.state.db_conn = self.conn
+            app.state.broker = self.broker
+            app.state.a2ui_engine = self.a2ui_engine
+            app.state.orchestrator = self.orchestrator
+            app.state.genie_client = self.genie
+        main_app.state.github_vault = self.github_vault
+        main_app.state.worker = self.worker
+        main_app.state.omnigent_supervisor = self.omnigent_supervisor
+
+    async def run_worker_loop(
+        self,
+        stop_event: asyncio.Event,
+        *,
+        tick_interval_seconds: float = 60.0,
+    ) -> None:
+        """Run the fenced single-writer background worker loop until stop_event is set."""
+        await self.worker.start_leader(WORKER_ADVISORY_LOCK_KEY)
+        try:
+            while not stop_event.is_set():
+                await self.worker.tick()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(stop_event.wait(), timeout=tick_interval_seconds)
+        finally:
+            await self.worker.stop()
+
+
+@contextlib.asynccontextmanager
+async def bootstrap_runtime(
+    settings: Settings,
+    *,
+    dsn: str,
+    workspace_host: str | None = None,
+    cred_key: str | None = None,
+    github_client_id: str | None = None,
+    enable_omnigent_host: bool = False,
+    broker_override: CredentialBroker | None = None,
+    orchestrator_transport: httpx2.AsyncBaseTransport | None = None,
+) -> AsyncIterator[BootstrappedRuntime]:
+    """Connect to Postgres, run migrations, and yield a fully wired BootstrappedRuntime."""
+    ws_host = (
+        workspace_host or os.environ.get("DATABRICKS_HOST") or f"https://{settings.app_host}"
+    ).rstrip("/")
+    raw_key = (
+        cred_key
+        or os.environ.get("CODAF_CRED_KEY")
+        or (secrets.token_hex(32) if settings.dev_mode else "")
+    )
+    if not raw_key:
+        raise ValueError("CODAF_CRED_KEY must be set in production for codaf.credentials")
+
+    gh_client_id = github_client_id or os.environ.get("CODAF_GITHUB_CLIENT_ID") or "codaf-app"
+
+    async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as conn:
+        await run_migrations(conn)
+        webauthn_store = PostgresWebAuthnStore(conn)
+        cred_store = EncryptedCredentialStore(
+            conn,
+            active_key_id="v1",
+            keys={"v1": _derive_aes_key(raw_key)},
+        )
+        broker: CredentialBroker = broker_override or DatabricksCredentialBroker(
+            conn=conn,
+            cred_store=cred_store,
+            token_endpoint=f"{ws_host}/oidc/v1/token",
+        )
+        github_vault = GitHubTokenVault(client_id=gh_client_id)
+        a2ui_engine = A2UIEngine(workspace_host=settings.app_host)
+        genie = GenieOneClient(conn=conn, workspace_host=ws_host, broker=broker)
+        orchestrator = AnthropicOrchestrator(
+            conn=conn,
+            workspace_host=ws_host,
+            a2ui_engine=a2ui_engine,
+            broker=broker,
+            genie=genie,
+            transport=orchestrator_transport,
+        )
+        worker = FactoryWorker(
+            conn=conn,
+            lease=PostgresLeaderLease(dsn),
+            broker=broker,
+        )
+        omni_sup = (
+            OmnigentHostSupervisor(
+                enabled=True,
+                server_url=f"{ws_host}/omnigent",
+                lease=PostgresLeaderLease(dsn),
+                broker=broker,
+            )
+            if enable_omnigent_host
+            else None
+        )
+        yield BootstrappedRuntime(
+            dsn=dsn,
+            conn=conn,
+            webauthn_store=webauthn_store,
+            cred_store=cred_store,
+            broker=broker,
+            github_vault=github_vault,
+            genie=genie,
+            a2ui_engine=a2ui_engine,
+            orchestrator=orchestrator,
+            worker=worker,
+            omnigent_supervisor=omni_sup,
+        )
