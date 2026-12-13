@@ -8,8 +8,22 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from codaf.genie.client import GenieAuthRequiredError, GenieOneClient
 
 router = APIRouter(tags=["attention"])
+
+
+class ApproveTicketRequest(BaseModel):
+    expected_body_hash: str = Field(min_length=1)
+    expected_paths: list[str] | None = None
+    expected_depends_on: list[int] | None = None
+
+
+class ApproveMcpWriteRequest(BaseModel):
+    expected_args_sha256: str = Field(min_length=1)
+    mcp_service: str = "system.ai.genie_one_mcp"
 
 
 def _get_conn(request: Request):
@@ -70,13 +84,21 @@ async def attention_queue(request: Request) -> dict[str, Any]:
 
     cur_tickets = await conn.execute(
         """
-        SELECT factory_id, issue_number, title, est_usd
+        SELECT factory_id, issue_number, title, est_usd, body_hash, paths, depends_on
         FROM codaf.tickets
         WHERE approved_by IS NULL OR approved_body_hash IS DISTINCT FROM body_hash
         ORDER BY updated_at DESC
         """
     )
-    for factory_id, issue_num, title, est_usd in await cur_tickets.fetchall():
+    for (
+        factory_id,
+        issue_num,
+        title,
+        est_usd,
+        body_hash,
+        paths,
+        depends_on,
+    ) in await cur_tickets.fetchall():
         items.append(
             {
                 "id": f"{factory_id}#{int(issue_num)}",
@@ -85,18 +107,21 @@ async def attention_queue(request: Request) -> dict[str, Any]:
                 "issue_number": int(issue_num),
                 "title": title,
                 "est_usd": float(est_usd),
+                "body_hash": body_hash,
+                "paths": list(paths or []),
+                "depends_on": [int(x) for x in (depends_on or [])],
             }
         )
 
     cur_mcp = await conn.execute(
         """
-        SELECT approval_id, factory_id, tool_name, args_sha256
+        SELECT approval_id, factory_id, tool_name, args_json, args_sha256
         FROM codaf.mcp_write_approvals
         WHERE status = 'pending'
         ORDER BY created_at DESC
         """
     )
-    for approval_id, factory_id, tool_name, args_sha256 in await cur_mcp.fetchall():
+    for approval_id, factory_id, tool_name, args_json, args_sha256 in await cur_mcp.fetchall():
         items.append(
             {
                 "id": approval_id,
@@ -104,6 +129,7 @@ async def attention_queue(request: Request) -> dict[str, Any]:
                 "approval_id": approval_id,
                 "factory_id": factory_id,
                 "tool_name": tool_name,
+                "args_json": dict(args_json or {}),
                 "args_sha256": args_sha256,
             }
         )
@@ -112,13 +138,15 @@ async def attention_queue(request: Request) -> dict[str, Any]:
     if auth_state in {"EXPIRING_SOON", "PAUSED_AUTH", "UNAUTHENTICATED"}:
         items.append({"id": f"auth:{auth_state}", "kind": "auth_warning", "auth_state": auth_state})
 
-    return {"items": items}
+    worker = getattr(request.app.state, "worker", None)
+    return {"items": items, "worker_paused": bool(getattr(worker, "paused", False))}
 
 
 @router.post("/api/tickets/{factory_id}/{issue_number}/approve")
 async def approve_ticket(
     factory_id: str,
     issue_number: int,
+    payload: ApproveTicketRequest,
     request: Request,
 ) -> dict[str, Any]:
     """WebAuthn-guarded TOCTOU-bound human ticket approval (binds body_hash, paths, depends_on)."""
@@ -134,20 +162,101 @@ async def approve_ticket(
             approved_depends_on = depends_on,
             gate_state = 'approved',
             updated_at = NOW()
-        WHERE factory_id = %s AND issue_number = %s
-        RETURNING factory_id, issue_number, approved_by, approved_body_hash
+        WHERE factory_id = %s
+          AND issue_number = %s
+          AND body_hash = %s
+          AND (%s::text[] IS NULL OR paths = %s::text[])
+          AND (%s::int[] IS NULL OR depends_on = %s::int[])
+        RETURNING factory_id, issue_number, approved_by, approved_body_hash,
+                  approved_paths, approved_depends_on
         """,
-        (owner, factory_id, issue_number),
+        (
+            owner,
+            factory_id,
+            issue_number,
+            payload.expected_body_hash,
+            payload.expected_paths,
+            payload.expected_paths,
+            payload.expected_depends_on,
+            payload.expected_depends_on,
+        ),
     )
     row = await cur.fetchone()
     if row is None:
-        raise HTTPException(status_code=404, detail="Ticket not found")
+        exists_cur = await conn.execute(
+            "SELECT body_hash FROM codaf.tickets WHERE factory_id = %s AND issue_number = %s",
+            (factory_id, issue_number),
+        )
+        if await exists_cur.fetchone() is None:
+            raise HTTPException(status_code=404, detail="Ticket not found")
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Ticket changed since review (expected_body_hash/paths/depends_on mismatch); "
+                "re-review before approving"
+            ),
+        )
     return {
         "factory_id": row[0],
         "issue_number": int(row[1]),
         "approved_by": row[2],
         "approved_body_hash": row[3],
+        "approved_paths": list(row[4] or []),
+        "approved_depends_on": [int(x) for x in (row[5] or [])],
     }
+
+
+@router.post("/api/mcp-approvals/{approval_id}/approve")
+async def approve_mcp_write(
+    approval_id: str,
+    payload: ApproveMcpWriteRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """WebAuthn-guarded hash-bound execution of a queued MCP write strictly with fresh OBO."""
+    genie: GenieOneClient | None = getattr(request.app.state, "genie_client", None)
+    if genie is None:
+        raise HTTPException(status_code=503, detail="Genie One client not configured")
+    owner = str(request.scope["state"]["owner_user"])
+    fresh_obo = (request.headers.get("X-Forwarded-Access-Token") or "").strip()
+    if not fresh_obo:
+        raise HTTPException(
+            status_code=401,
+            detail="Fresh X-Forwarded-Access-Token OBO header is required to execute MCP writes",
+        )
+    try:
+        return await genie.approve_and_execute_write(
+            approval_id=approval_id,
+            expected_args_sha256=payload.expected_args_sha256,
+            approver=owner,
+            fresh_obo_token=fresh_obo,
+            mcp_service=payload.mcp_service,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except GenieAuthRequiredError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/api/mcp-approvals/{approval_id}/reject")
+async def reject_mcp_write(approval_id: str, request: Request) -> dict[str, Any]:
+    """WebAuthn-guarded rejection/dismissal of a pending MCP write approval."""
+    conn = _get_conn(request)
+    owner = str(request.scope["state"]["owner_user"])
+    cur = await conn.execute(
+        """
+        UPDATE codaf.mcp_write_approvals
+        SET status = 'rejected', approved_by = %s, approved_at = NOW()
+        WHERE approval_id = %s AND status = 'pending'
+        RETURNING approval_id, status
+        """,
+        (owner, approval_id),
+    )
+    row = await cur.fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Pending MCP write approval not found")
+    return {"approval_id": row[0], "status": row[1]}
 
 
 @router.post("/api/runs/{run_id}/cancel")
@@ -207,6 +316,16 @@ async def retry_run(run_id: str, request: Request) -> dict[str, Any]:
         ),
     )
     return {"run_id": new_run_id, "parent_run_id": run_id, "attempt": int(old[3]) + 1}
+
+
+@router.get("/api/worker/status")
+async def worker_status(request: Request) -> dict[str, Any]:
+    worker = getattr(request.app.state, "worker", None)
+    return {
+        "paused": bool(getattr(worker, "paused", False)),
+        "is_leader": bool(getattr(worker, "is_leader", False)),
+        "epoch": getattr(worker, "epoch", None),
+    }
 
 
 @router.post("/api/worker/pause")

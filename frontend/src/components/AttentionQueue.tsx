@@ -1,7 +1,14 @@
 import { useState } from "react";
 
 export interface AttentionItem {
-  kind: "needs_human" | "awaiting_input" | "ticket_approval" | "mcp_write_approval" | "auth_warning";
+  kind:
+    | "needs_human"
+    | "awaiting_input"
+    | "in_review"
+    | "paused_auth"
+    | "ticket_approval"
+    | "mcp_write_approval"
+    | "auth_warning";
   id: string;
   run_id?: string;
   factory_id?: string;
@@ -9,7 +16,14 @@ export interface AttentionItem {
   title?: string;
   question?: string;
   summary?: string;
+  body_hash?: string;
+  paths?: string[];
+  depends_on?: number[];
+  approval_id?: string;
+  tool_name?: string;
+  args_json?: Record<string, unknown>;
   args_sha256?: string;
+  pr_url?: string;
 }
 
 interface Props {

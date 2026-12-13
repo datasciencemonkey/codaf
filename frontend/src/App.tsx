@@ -223,9 +223,15 @@ export function App({
   const handleApproveTicket = async (item: AttentionItem) => {
     if (isLiveMode && csrfToken && item.factory_id && item.issue_number !== undefined) {
       const path = `/api/tickets/${encodeURIComponent(item.factory_id)}/${item.issue_number}/approve`;
+      const rawBody = JSON.stringify({
+        expected_body_hash: item.body_hash ?? "",
+        expected_paths: item.paths ?? null,
+        expected_depends_on: item.depends_on ?? null,
+      });
       const resp = await fetch(path, {
         method: "POST",
-        headers: await mutatingHeaders("POST", path, ""),
+        headers: await mutatingHeaders("POST", path, rawBody),
+        body: rawBody,
       });
       if (resp.ok) {
         setActionBanner(`Approved ticket #${item.issue_number}`);

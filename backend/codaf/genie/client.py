@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 import uuid
 from typing import Any
 
@@ -12,6 +13,15 @@ import httpx
 import psycopg
 
 from codaf.protocols import CredentialBroker
+
+_MCP_SERVICE_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+
+def _validate_mcp_service(mcp_service: str) -> str:
+    cleaned = mcp_service.strip()
+    if not cleaned or ".." in cleaned or not _MCP_SERVICE_RE.fullmatch(cleaned):
+        raise ValueError(f"Invalid mcp_service identifier: {mcp_service!r}")
+    return cleaned
 
 DEFAULT_READ_ONLY_TOOLS: frozenset[str] = frozenset(
     {
@@ -80,6 +90,7 @@ class GenieOneClient:
         mcp_service: str = "system.ai.genie_one_mcp",
     ) -> dict[str, Any]:
         """Execute allowlisted read-only tools immediately; queue all other tools for approval."""
+        service = _validate_mcp_service(mcp_service)
         if tool_name not in self._read_allowlist:
             approval_id = f"mcp_{uuid.uuid4().hex[:14]}"
             args_sha = canonical_tool_hash(tool_name, arguments)
@@ -108,7 +119,7 @@ class GenieOneClient:
             }
 
         token = await self._resolve_token(obo_token)
-        result = await self._call_mcp(mcp_service, tool_name, arguments, token)
+        result = await self._call_mcp(service, tool_name, arguments, token)
         return {"status": "executed", "tool_name": tool_name, "result": result}
 
     async def approve_and_execute_write(
@@ -120,33 +131,50 @@ class GenieOneClient:
         fresh_obo_token: str,
         mcp_service: str = "system.ai.genie_one_mcp",
     ) -> dict[str, Any]:
-        """Verify SHA-256 binding and execute queued MCP write strictly with fresh OBO token."""
+        """Atomically claim pending approval, verify SHA-256 binding, and execute with fresh OBO."""
+        service = _validate_mcp_service(mcp_service)
         if not fresh_obo_token.strip():
             raise GenieAuthRequiredError("Fresh OBO token required to execute approved MCP write")
 
-        cur = await self._conn.execute(
+        # Atomic single-statement claim ('pending' -> 'approved') prevents concurrent
+        # double-execution of side-effecting MCP tools.
+        claim_cur = await self._conn.execute(
             """
-            SELECT tool_name, args_json, args_sha256, status
-            FROM codaf.mcp_write_approvals
+            UPDATE codaf.mcp_write_approvals
+            SET status = 'approved', approved_by = %s, approved_at = NOW()
             WHERE approval_id = %s
+              AND status = 'pending'
+              AND args_sha256 = %s
+            RETURNING tool_name, args_json, args_sha256
             """,
-            (approval_id,),
+            (approver, approval_id, expected_args_sha256),
         )
-        row = await cur.fetchone()
-        if row is None or row[3] != "pending":
-            raise PermissionError(f"Pending MCP write approval {approval_id!r} not found")
+        claimed = await claim_cur.fetchone()
+        if claimed is None:
+            check_cur = await self._conn.execute(
+                "SELECT status, args_sha256 FROM codaf.mcp_write_approvals WHERE approval_id = %s",
+                (approval_id,),
+            )
+            existing = await check_cur.fetchone()
+            if existing is None or existing[0] != "pending":
+                raise PermissionError(f"Pending MCP write approval {approval_id!r} not found")
+            raise PermissionError("MCP write approval hash mismatch; execution refused")
 
-        tool_name = str(row[0])
-        args = dict(row[1] or {})
-        stored_sha = str(row[2])
+        tool_name = str(claimed[0])
+        args = dict(claimed[1] or {})
+        stored_sha = str(claimed[2])
         recomputed = canonical_tool_hash(tool_name, args)
         if not (
             hmac.compare_digest(stored_sha, expected_args_sha256)
             and hmac.compare_digest(recomputed, expected_args_sha256)
         ):
+            await self._conn.execute(
+                "UPDATE codaf.mcp_write_approvals SET status = 'rejected' WHERE approval_id = %s",
+                (approval_id,),
+            )
             raise PermissionError("MCP write approval hash mismatch; execution refused")
 
-        result = await self._call_mcp(mcp_service, tool_name, args, fresh_obo_token.strip())
+        result = await self._call_mcp(service, tool_name, args, fresh_obo_token.strip())
         await self._conn.execute(
             """
             UPDATE codaf.mcp_write_approvals
@@ -164,7 +192,8 @@ class GenieOneClient:
         arguments: dict[str, Any],
         token: str,
     ) -> Any:
-        url = f"{self._base}/ai-gateway/mcp-services/{mcp_service}"
+        service = _validate_mcp_service(mcp_service)
+        url = f"{self._base}/ai-gateway/mcp-services/{service}"
         async with httpx.AsyncClient(transport=self._transport, timeout=30.0) as client:
             resp = await client.post(
                 url,

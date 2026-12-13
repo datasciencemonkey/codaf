@@ -196,7 +196,68 @@ async def test_fenced_worker_recovers_in_app_runs_suspends_stall_in_paused_auth_
 
             p = await c.post("/api/worker/pause", headers=headers)
             assert p.status_code == 200 and p.json()["paused"] is True
+            ws = await c.get("/api/worker/status", headers=headers)
+            assert ws.status_code == 200 and ws.json()["paused"] is True
             r = await c.post("/api/worker/resume", headers=headers)
             assert r.status_code == 200 and r.json()["paused"] is False
+
+            # TOCTOU ticket approval: empty body (422), stale body_hash/paths (409),
+            # exact reviewed hash+paths succeeds (200)
+            await db_conn.execute(
+                """
+                INSERT INTO codaf.tickets
+                  (factory_id, issue_number, team_id, launched_by, title,
+                   body_hash, paths, depends_on)
+                VALUES ('f1', 77, 't1', 'owner-42', 'Harden API',
+                        'hash-v1', ARRAY['backend/**'], ARRAY[12])
+                """
+            )
+            att2 = await c.get("/api/attention", headers=headers)
+            t_items = [i for i in att2.json()["items"] if i["kind"] == "ticket_approval"]
+            assert any(
+                i["issue_number"] == 77
+                and i["body_hash"] == "hash-v1"
+                and i["paths"] == ["backend/**"]
+                and i["depends_on"] == [12]
+                for i in t_items
+            )
+
+            no_body = await c.post("/api/tickets/f1/77/approve", headers=headers)
+            assert no_body.status_code == 422
+
+            stale = await c.post(
+                "/api/tickets/f1/77/approve",
+                json={
+                    "expected_body_hash": "hash-stale",
+                    "expected_paths": ["backend/**"],
+                    "expected_depends_on": [12],
+                },
+                headers=headers,
+            )
+            assert stale.status_code == 409
+
+            stale_paths = await c.post(
+                "/api/tickets/f1/77/approve",
+                json={
+                    "expected_body_hash": "hash-v1",
+                    "expected_paths": ["other/**"],
+                },
+                headers=headers,
+            )
+            assert stale_paths.status_code == 409
+
+            ok = await c.post(
+                "/api/tickets/f1/77/approve",
+                json={
+                    "expected_body_hash": "hash-v1",
+                    "expected_paths": ["backend/**"],
+                    "expected_depends_on": [12],
+                },
+                headers=headers,
+            )
+            assert ok.status_code == 200
+            assert ok.json()["approved_body_hash"] == "hash-v1"
+            assert ok.json()["approved_paths"] == ["backend/**"]
+            assert ok.json()["approved_depends_on"] == [12]
     finally:
         await worker.stop()
