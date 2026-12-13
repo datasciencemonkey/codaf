@@ -5,7 +5,8 @@ Verified lessons from Issue #1 on this Databricks Arca host.
 ## `uv` Offline Runs After Editing `pyproject.toml`
 - Editing `pyproject.toml` causes plain `uv run pytest` to try re-resolving build deps (`hatchling`) against public `pypi.org`, which fails DNS on this Arca.
 - Workflow:
-  - When changing dependencies: `UV_DEFAULT_INDEX="https://pypi-proxy.cloud.databricks.com/simple" uv sync --python 3.11 --dev` and `uv lock --python 3.11`.
+  - In a fresh worktree on Arca where `uv.lock` already has public `files.pythonhosted.org` URLs, `uv sync --frozen` fails because public PyPI is firewalled. Instead run `UV_DEFAULT_INDEX="https://pypi-proxy.cloud.databricks.com/simple" uv sync --python 3.11 --dev && git checkout -- uv.lock` (restoring the clean public lockfile immediately).
+  - When intentionally adding/updating dependencies: `UV_DEFAULT_INDEX="https://pypi-proxy.cloud.databricks.com/simple" uv lock --python 3.11` followed by `uv run --no-sync python scripts/rewrite_lockfiles.py`.
   - For fast local test/lint runs with unchanged deps: `uv run --no-sync pytest -v` and `uv run --no-sync ruff check backend scripts tests`.
 
 ## Clean Public Lockfiles (`scripts/rewrite_lockfiles.py`)
