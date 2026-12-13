@@ -1,4 +1,6 @@
+import { useState, type ReactNode } from "react";
 import catalog from "../../../shared/a2ui-catalog.json";
+import { AlertIcon, CheckIcon, CopyIcon } from "../components/Icons";
 
 export interface A2UIComponentNode {
   id: string;
@@ -34,19 +36,154 @@ export function isAllowedOpenUrl(rawUrl: string, workspaceHost: string): boolean
   }
 }
 
-/** Custom safe Markdown text renderer: zero raw HTML, zero remote <img> tags. */
-function SafeMarkdown({ text }: { text: string }) {
+/** Render inline markdown tokens safely (inline code, bold, italic, allowlisted https links). */
+function renderInlineMarkdown(text: string, workspaceHost: string): ReactNode[] {
+  const tokens: ReactNode[] = [];
+  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[([^\]]+)\]\(([^)]+)\))/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let keyIdx = 0;
+
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      tokens.push(text.slice(lastIndex, match.index));
+    }
+    const full = match[0];
+    if (full.startsWith("`") && full.endsWith("`")) {
+      tokens.push(<code key={keyIdx++}>{full.slice(1, -1)}</code>);
+    } else if (full.startsWith("**") && full.endsWith("**")) {
+      tokens.push(<strong key={keyIdx++}>{full.slice(2, -2)}</strong>);
+    } else if (full.startsWith("*") && full.endsWith("*")) {
+      tokens.push(<em key={keyIdx++}>{full.slice(1, -1)}</em>);
+    } else if (match[2] !== undefined && match[3] !== undefined) {
+      const label = match[2];
+      const href = match[3].trim();
+      if (isAllowedOpenUrl(href, workspaceHost)) {
+        tokens.push(
+          <a key={keyIdx++} href={href} target="_blank" rel="noopener noreferrer">
+            {label}
+          </a>
+        );
+      } else {
+        tokens.push(<span key={keyIdx++}>{label}</span>);
+      }
+    }
+    lastIndex = match.index + full.length;
+  }
+
+  if (lastIndex < text.length) {
+    tokens.push(text.slice(lastIndex));
+  }
+  return tokens;
+}
+
+/** Custom safe Markdown renderer: zero raw HTML, zero remote <img> tags, rich structure. */
+function SafeMarkdown({ text, workspaceHost }: { text: string; workspaceHost: string }) {
   const sanitized = text.replace(/!\[[^\]]*\]\([^)]*\)/g, "[image blocked]");
   const lines = sanitized.split("\n");
+  const blocks: ReactNode[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // Fenced code block
+    if (line.trimStart().startsWith("```")) {
+      const codeLines: string[] = [];
+      i++;
+      while (i < lines.length && !lines[i].trimStart().startsWith("```")) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      i++; // closing fence
+      blocks.push(
+        <pre key={`code-${i}`} className="codaf-a2ui-code">
+          <code>{codeLines.join("\n")}</code>
+        </pre>
+      );
+      continue;
+    }
+
+    // Bullet list
+    if (/^\s*[-*]\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*[-*]\s+/, ""));
+        i++;
+      }
+      blocks.push(
+        <ul key={`ul-${i}`} className="codaf-md-list">
+          {items.map((item, idx) => (
+            <li key={idx}>{renderInlineMarkdown(item, workspaceHost)}</li>
+          ))}
+        </ul>
+      );
+      continue;
+    }
+
+    // Ordered list
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*\d+\.\s+/, ""));
+        i++;
+      }
+      blocks.push(
+        <ol key={`ol-${i}`} className="codaf-md-list">
+          {items.map((item, idx) => (
+            <li key={idx}>{renderInlineMarkdown(item, workspaceHost)}</li>
+          ))}
+        </ol>
+      );
+      continue;
+    }
+
+    if (line.startsWith("### ")) {
+      blocks.push(<h4 key={`h4-${i}`}>{renderInlineMarkdown(line.slice(4), workspaceHost)}</h4>);
+    } else if (line.startsWith("## ")) {
+      blocks.push(<h3 key={`h3-${i}`}>{renderInlineMarkdown(line.slice(3), workspaceHost)}</h3>);
+    } else if (line.startsWith("# ")) {
+      blocks.push(<h3 key={`h2-${i}`}>{renderInlineMarkdown(line.slice(2), workspaceHost)}</h3>);
+    } else if (line.trim() !== "") {
+      blocks.push(<p key={`p-${i}`}>{renderInlineMarkdown(line, workspaceHost)}</p>);
+    }
+    i++;
+  }
+
   return (
-    <div data-testid="safe-markdown">
-      {lines.map((line, i) =>
-        line.startsWith("## ") ? (
-          <h3 key={i}>{line.slice(3)}</h3>
-        ) : (
-          <p key={i}>{line}</p>
-        )
-      )}
+    <div className="codaf-markdown" data-testid="safe-markdown">
+      {blocks}
+    </div>
+  );
+}
+
+function CopyableCodeBlock({ code, language }: { code: string; language?: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(code);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1800);
+      }
+    } catch {
+      // Clipboard API unavailable in restricted contexts
+    }
+  };
+
+  return (
+    <div className="codaf-codeblock" data-testid="a2ui-codeblock">
+      <div className="codaf-codeblock-bar">
+        <span>{language || "code"}</span>
+        <button type="button" className="btn-ghost btn-xs" onClick={() => void handleCopy()}>
+          {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+          <span>{copied ? "Copied" : "Copy"}</span>
+        </button>
+      </div>
+      <pre>
+        <code>{code}</code>
+      </pre>
     </div>
   );
 }
@@ -59,11 +196,16 @@ interface Props {
 
 export function A2UISurface({ envelope, workspaceHost, onAction }: Props) {
   const components = envelope.message.updateComponents?.components ?? [];
+  const [formValues, setFormValues] = useState<Record<string, string | boolean>>({});
 
-  const renderNode = (node: A2UIComponentNode, depth: number) => {
+  const setField = (name: string, val: string | boolean) => {
+    setFormValues((prev) => ({ ...prev, [name]: val }));
+  };
+
+  const renderNode = (node: A2UIComponentNode, depth: number): ReactNode => {
     if (depth > catalog.maxDepth || !ALLOWED_CATALOG_COMPONENTS.has(node.component)) {
       return (
-        <div key={node.id} data-testid="a2ui-blocked">
+        <div key={node.id} className="codaf-a2ui-blocked" data-testid="a2ui-blocked">
           Unsupported or disallowed component: {node.component}
         </div>
       );
@@ -73,44 +215,263 @@ export function A2UISurface({ envelope, workspaceHost, onAction }: Props) {
     const children = (node.children ?? []).map((c) => renderNode(c, depth + 1));
 
     switch (node.component) {
+      case "Container":
+        return (
+          <div key={node.id} className="codaf-a2ui-container" data-component="Container">
+            {children}
+          </div>
+        );
+      case "Row":
+        return (
+          <div key={node.id} className="codaf-a2ui-row" data-component="Row">
+            {children}
+          </div>
+        );
+      case "Column":
+        return (
+          <div key={node.id} className="codaf-a2ui-column" data-component="Column">
+            {children}
+          </div>
+        );
       case "Card":
         return (
-          <section key={node.id} className="codaf-card">
-            {typeof props.title === "string" && <h2>{props.title}</h2>}
-            {children}
+          <section key={node.id} className="codaf-card" data-component="Card">
+            {typeof props.title === "string" && (
+              <div className="codaf-card-head">
+                <h3>{props.title}</h3>
+                {typeof props.subtitle === "string" && (
+                  <span className="codaf-muted">{props.subtitle}</span>
+                )}
+              </div>
+            )}
+            <div className="codaf-card-body">{children}</div>
           </section>
         );
-      case "Badge":
+      case "Badge": {
+        const tone = String(props.tone ?? "neutral");
+        const toneClass =
+          tone === "success"
+            ? "is-ok"
+            : tone === "warning"
+              ? "is-warn"
+              : tone === "error"
+                ? "is-err"
+                : tone === "accent"
+                  ? "is-accent"
+                  : "";
         return (
-          <span key={node.id} className="codaf-badge">
+          <span key={node.id} className={`codaf-pill ${toneClass}`} data-component="Badge">
             {String(props.label ?? "")}
           </span>
         );
+      }
       case "Markdown":
-        return <SafeMarkdown key={node.id} text={String(props.text ?? "")} />;
+        return (
+          <SafeMarkdown
+            key={node.id}
+            text={String(props.text ?? "")}
+            workspaceHost={workspaceHost}
+          />
+        );
       case "Text":
-        return <p key={node.id}>{String(props.text ?? "")}</p>;
+        return (
+          <p key={node.id} className="codaf-a2ui-text">
+            {String(props.text ?? "")}
+          </p>
+        );
       case "Metric":
         return (
-          <div key={node.id} className="codaf-metric">
-            <span>{String(props.label ?? "")}</span>
-            <strong>{String(props.value ?? "")}</strong>
+          <div key={node.id} className="codaf-metric" data-testid="a2ui-metric">
+            <span className="codaf-metric-label">{String(props.label ?? "")}</span>
+            <strong className="codaf-metric-value">{String(props.value ?? "")}</strong>
+            {typeof props.delta === "string" && (
+              <span className="codaf-metric-delta">{props.delta}</span>
+            )}
           </div>
         );
-      case "Alert":
+      case "Table": {
+        const columns = Array.isArray(props.columns) ? props.columns.map(String) : [];
+        const rows = Array.isArray(props.rows) ? (props.rows as unknown[][]) : [];
         return (
-          <div key={node.id} role="alert">
-            {String(props.message ?? "")}
+          <div key={node.id} className="codaf-table-wrap" data-testid="a2ui-table">
+            <table className="codaf-table">
+              {columns.length > 0 && (
+                <thead>
+                  <tr>
+                    {columns.map((col, idx) => (
+                      <th key={idx}>{col}</th>
+                    ))}
+                  </tr>
+                </thead>
+              )}
+              <tbody>
+                {rows.length === 0 ? (
+                  <tr>
+                    <td colSpan={Math.max(columns.length, 1)} className="codaf-muted">
+                      No rows returned
+                    </td>
+                  </tr>
+                ) : (
+                  rows.map((row, rIdx) => (
+                    <tr key={rIdx}>
+                      {(Array.isArray(row) ? row : [row]).map((cell, cIdx) => (
+                        <td key={cIdx}>{String(cell ?? "")}</td>
+                      ))}
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
           </div>
         );
+      }
       case "CodeBlock":
         return (
-          <pre key={node.id}>
-            <code>{String(props.code ?? "")}</code>
-          </pre>
+          <CopyableCodeBlock
+            key={node.id}
+            code={String(props.code ?? "")}
+            language={typeof props.language === "string" ? props.language : undefined}
+          />
         );
+      case "DiffPreview": {
+        const diffText = String(props.diff ?? props.text ?? "");
+        const filePath = typeof props.path === "string" ? props.path : null;
+        return (
+          <div key={node.id} className="codaf-diff" data-testid="a2ui-diff">
+            {filePath && <div className="codaf-diff-head">{filePath}</div>}
+            <pre className="codaf-diff-body">
+              {diffText.split("\n").map((line, idx) => {
+                const cls = line.startsWith("+")
+                  ? "is-add"
+                  : line.startsWith("-")
+                    ? "is-del"
+                    : line.startsWith("@@")
+                      ? "is-hunk"
+                      : "";
+                return (
+                  <div key={idx} className={`codaf-diff-line ${cls}`}>
+                    {line}
+                  </div>
+                );
+              })}
+            </pre>
+          </div>
+        );
+      }
+      case "Progress": {
+        const rawVal = Number(props.value ?? 0);
+        const maxVal = Number(props.max ?? 100) || 100;
+        const pct = Math.max(0, Math.min(100, Math.round((rawVal / maxVal) * 100)));
+        return (
+          <div key={node.id} className="codaf-progress" data-testid="a2ui-progress">
+            <div className="codaf-progress-meta">
+              <span>{String(props.label ?? "Progress")}</span>
+              <span className="codaf-tabular">{pct}%</span>
+            </div>
+            <div
+              className="codaf-progress-track"
+              role="progressbar"
+              aria-valuenow={pct}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <div className="codaf-progress-fill" style={{ width: `${pct}%` }} />
+            </div>
+          </div>
+        );
+      }
+      case "Alert": {
+        const tone = String(props.tone ?? "info");
+        return (
+          <div
+            key={node.id}
+            role="alert"
+            className={`codaf-alert is-${tone}`}
+            data-testid="a2ui-alert"
+          >
+            <AlertIcon size={15} />
+            <div>
+              {typeof props.title === "string" && <strong>{props.title}: </strong>}
+              <span>{String(props.message ?? "")}</span>
+            </div>
+          </div>
+        );
+      }
+      case "Form": {
+        const submitAction = typeof props.action === "string" ? props.action : null;
+        return (
+          <form
+            key={node.id}
+            className="codaf-a2ui-form"
+            data-testid="a2ui-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (submitAction && ALLOWED_CATALOG_ACTIONS.has(submitAction)) {
+                onAction?.(submitAction, { ...formValues });
+              }
+            }}
+          >
+            {children}
+          </form>
+        );
+      }
+      case "Input": {
+        const fieldName = String(props.name ?? node.id);
+        const label = String(props.label ?? fieldName);
+        const val = String(formValues[fieldName] ?? props.defaultValue ?? "");
+        return (
+          <label key={node.id} className="codaf-field" data-testid="a2ui-input">
+            <span className="codaf-field-label">{label}</span>
+            <input
+              name={fieldName}
+              value={val}
+              placeholder={typeof props.placeholder === "string" ? props.placeholder : undefined}
+              onChange={(e) => setField(fieldName, e.target.value)}
+            />
+          </label>
+        );
+      }
+      case "Select": {
+        const fieldName = String(props.name ?? node.id);
+        const label = String(props.label ?? fieldName);
+        const options = Array.isArray(props.options) ? props.options.map(String) : [];
+        const val = String(formValues[fieldName] ?? props.defaultValue ?? options[0] ?? "");
+        return (
+          <label key={node.id} className="codaf-field" data-testid="a2ui-select">
+            <span className="codaf-field-label">{label}</span>
+            <select
+              name={fieldName}
+              value={val}
+              onChange={(e) => setField(fieldName, e.target.value)}
+            >
+              {options.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
+            </select>
+          </label>
+        );
+      }
+      case "CheckBox": {
+        const fieldName = String(props.name ?? node.id);
+        const label = String(props.label ?? fieldName);
+        const checked = Boolean(formValues[fieldName] ?? props.defaultChecked ?? false);
+        return (
+          <label key={node.id} className="codaf-checkbox" data-testid="a2ui-checkbox">
+            <input
+              type="checkbox"
+              name={fieldName}
+              checked={checked}
+              onChange={(e) => setField(fieldName, e.target.checked)}
+            />
+            <span>{label}</span>
+          </label>
+        );
+      }
       case "Button": {
         const onClickSpec = props.onClick as Record<string, unknown> | undefined;
+        const variant = String(props.variant ?? "secondary");
         const handleClick = () => {
           if (!onClickSpec) return;
           if (onClickSpec["@call"] === "openUrl") {
@@ -121,12 +482,18 @@ export function A2UISurface({ envelope, workspaceHost, onAction }: Props) {
           } else if (onClickSpec["@call"] === "invoke_codaf_action") {
             const act = String(onClickSpec.action ?? "");
             if (ALLOWED_CATALOG_ACTIONS.has(act)) {
-              onAction?.(act, (onClickSpec.payload as Record<string, unknown>) ?? {});
+              const basePayload = (onClickSpec.payload as Record<string, unknown>) ?? {};
+              onAction?.(act, { ...formValues, ...basePayload });
             }
           }
         };
         return (
-          <button key={node.id} type="button" onClick={handleClick}>
+          <button
+            key={node.id}
+            type={props.type === "submit" ? "submit" : "button"}
+            className={variant === "primary" ? "btn-primary" : ""}
+            onClick={props.type === "submit" ? undefined : handleClick}
+          >
             {String(props.label ?? "Action")}
           </button>
         );
@@ -141,7 +508,7 @@ export function A2UISurface({ envelope, workspaceHost, onAction }: Props) {
   };
 
   return (
-    <div data-testid="a2ui-surface" data-seq={envelope.envelope_seq}>
+    <div className="codaf-a2ui-surface" data-testid="a2ui-surface" data-seq={envelope.envelope_seq}>
       {components.map((c) => renderNode(c, 1))}
     </div>
   );

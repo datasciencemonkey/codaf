@@ -372,8 +372,9 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                 "?.textContent || '').includes('Worker: ACTIVE')"
             )
 
-            # 7b. Setup & Auth onboarding CUJ
+            # 7b. Setup & Auth onboarding CUJ + Dark Mode + Cmd/Ctrl+K Command Palette
             page.get_by_role("button", name="Setup & Auth").click()
+            page.wait_for_selector('[data-testid="setup-checklist"]')
             page.wait_for_selector('[data-testid="setup-databricks-card"]')
             page.wait_for_selector('[data-testid="setup-tools-card"]')
             page.get_by_role("button", name="Start Device-Code Login").click()
@@ -382,6 +383,17 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                 "?.textContent || '').includes('Device-Code')"
             )
             page.screenshot(path=str(screenshot_dir / "06-setup-and-auth.png"), full_page=True)
+
+            # Dark theme toggle + Command Palette visual check
+            page.locator('[data-testid="theme-toggle"]').click()
+            assert page.evaluate("() => document.documentElement.dataset.theme") == "dark"
+            page.keyboard.press("Control+k")
+            page.wait_for_selector('[data-testid="command-palette"]')
+            page.screenshot(
+                path=str(screenshot_dir / "07-dark-command-palette.png"), full_page=True
+            )
+            page.keyboard.press("Escape")
+            page.locator('[data-testid="theme-toggle"]').click()
 
             # Confirm ZERO console errors & ZERO page errors across entire CUJ!
             assert page_errors == [], f"Unexpected browser page errors: {page_errors}"

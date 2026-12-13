@@ -50,5 +50,20 @@ describe("CoDAF Control Plane SPA", () => {
     fireEvent.click(screen.getByRole("button", { name: "Preferences" }));
     expect(screen.getByTestId("pref-verbatim").textContent).toBe("Prefer strict pytest TDD");
     expect(screen.getByTestId("pref-raw-signal").textContent).toBe("always do red green refactor");
+
+    // Theme toggle switches data-theme between light and dark
+    const toggle = screen.getByTestId("theme-toggle");
+    expect(document.documentElement.dataset.theme).toBe("light");
+    fireEvent.click(toggle);
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    fireEvent.click(toggle);
+    expect(document.documentElement.dataset.theme).toBe("light");
+
+    // Cmd/Ctrl+K opens Command Palette and jumps to Setup & Auth
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    expect(screen.getByTestId("command-palette")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Filter commands"), { target: { value: "Setup" } });
+    fireEvent.keyDown(screen.getByLabelText("Filter commands"), { key: "Enter" });
+    expect(screen.getByTestId("setup-checklist")).toBeTruthy();
   });
 });
