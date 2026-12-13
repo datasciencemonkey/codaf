@@ -68,3 +68,22 @@ def test_audit_fails_on_internal_databricks_proxy_in_lockfiles_and_rewriter_fixe
     assert "cloud.databricks.com" not in (root / "uv.lock").read_text()
     assert "cloud.databricks.com" not in (root / "frontend" / "package-lock.json").read_text()
     assert audit_repo(root) == []
+
+
+def test_audit_verifies_marketplace_default_target_and_blocks_internal_fevm_in_staged_tree(
+    tmp_path: Path,
+) -> None:
+    root = _copy_minimal_repo(tmp_path)
+    # Staged file containing an internal FEVM hostname MUST be rejected
+    (root / "backend" / "codaf" / "leaked_host.py").write_text(
+        'HOST = "https://fevm-serverless-9cefok.cloud.databricks.com"\n'
+    )
+    errors = audit_repo(root)
+    assert any("internal_fevm_host" in e for e in errors)
+    (root / "backend" / "codaf" / "leaked_host.py").unlink()
+
+    # Removing default: true from marketplace target MUST fail
+    dab = root / "databricks.yml"
+    dab.write_text(dab.read_text().replace("default: true", "default: false"))
+    errors2 = audit_repo(root)
+    assert any("default: true" in e for e in errors2)

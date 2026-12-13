@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Audit CoDAF repo for Marketplace compliance (zero Night Owl/PAT code & public lockfiles)."""
+"""Audit CoDAF repo & staged Marketplace sync tree for Marketplace compliance (#39)."""
 
 from __future__ import annotations
 
+import fnmatch
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -15,28 +17,74 @@ FORBIDDEN_CORE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("token_create_api", re.compile(r"/api/2\.0/token/create", re.IGNORECASE)),
 )
 
+FORBIDDEN_STAGED_HOST_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("internal_proxy_host", re.compile(r"(?:pypi|npm)-proxy\.cloud\.databricks\.com", re.I)),
+    ("internal_fevm_host", re.compile(r"fevm-serverless-[a-z0-9]+\.cloud\.databricks\.com", re.I)),
+)
+
+REQUIRED_MARKETPLACE_EXCLUDES: tuple[str, ...] = (
+    "extras/**",
+    "docs/**",
+    "project-knowhow/**",
+    "tests/**",
+)
+
 FORBIDDEN_LOCKFILE_HOST = "cloud.databricks.com"
+
+
+def _matches_any(rel_posix: str, patterns: list[str]) -> bool:
+    for raw in patterns:
+        pat = raw.strip().lstrip("./")
+        if fnmatch.fnmatch(rel_posix, pat):
+            return True
+        if pat.endswith("/**"):
+            prefix = pat[:-3].rstrip("/")
+            if rel_posix == prefix or rel_posix.startswith(prefix + "/"):
+                return True
+    return False
+
+
+def stage_marketplace_files(root: Path, dab: dict[str, Any]) -> list[Path]:
+    """Compute the concrete file list that the Marketplace DAB target would sync."""
+    mp = ((dab.get("targets") or {}).get("marketplace")) or {}
+    sync_cfg = mp.get("sync") or {}
+    excludes = [str(p) for p in (sync_cfg.get("exclude") or [])]
+    # Always exclude VCS internals & python bytecode from staging scan
+    excludes.extend([".git/**", "**/__pycache__/**", "*.pyc"])
+
+    staged: list[Path] = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(root).as_posix()
+        if _matches_any(rel, excludes):
+            continue
+        staged.append(path)
+    return staged
 
 
 def audit_repo(root: Path) -> list[str]:
     """Return a list of Marketplace compliance errors (empty list == PASS)."""
     errors: list[str] = []
 
-    # 1. Verify root databricks.yml marketplace target excludes extras/**
+    # 1. Verify root databricks.yml marketplace target is default & excludes required paths
     dab_path = root / "databricks.yml"
+    dab: dict[str, Any] = {}
     if not dab_path.exists():
         errors.append("Missing root databricks.yml")
     else:
         dab = yaml.safe_load(dab_path.read_text(encoding="utf-8")) or {}
         targets = dab.get("targets") or {}
         mp = targets.get("marketplace") or {}
-        excludes = (mp.get("sync") or {}).get("exclude") or []
-        if "extras/**" not in excludes:
-            errors.append(
-                "databricks.yml targets.marketplace.sync.exclude must include 'extras/**'"
-            )
+        if not mp.get("default"):
+            errors.append("databricks.yml targets.marketplace must set default: true")
+        excludes = [str(p) for p in ((mp.get("sync") or {}).get("exclude") or [])]
+        for req_ex in REQUIRED_MARKETPLACE_EXCLUDES:
+            if req_ex not in excludes:
+                errors.append(
+                    f"databricks.yml targets.marketplace.sync.exclude must include '{req_ex}'"
+                )
 
-        # Ensure app.yaml does not declare user_api_scopes (belongs on DAB app resource)
         apps = (dab.get("resources") or {}).get("apps") or {}
         if not apps:
             errors.append("databricks.yml must declare resources.apps")
@@ -61,7 +109,22 @@ def audit_repo(root: Path) -> list[str]:
                 if pattern.search(text):
                     errors.append(f"Forbidden pattern '{label}' found in core file: {rel}")
 
-    # 3. Verify committed lockfiles contain zero internal Databricks proxy URLs
+    # 3. Audit the actual staged Marketplace sync tree for leaked extras/docs or internal hosts
+    if dab:
+        for path in stage_marketplace_files(root, dab):
+            rel = path.relative_to(root).as_posix()
+            if rel.startswith(("extras/", "docs/", "project-knowhow/", "tests/")):
+                errors.append(f"Forbidden path leaked into staged Marketplace artifact: {rel}")
+                continue
+            if path.suffix in {".py", ".yml", ".yaml", ".json", ".toml", ".md", ".lock"}:
+                text = path.read_text(encoding="utf-8", errors="replace")
+                for label, pattern in FORBIDDEN_STAGED_HOST_PATTERNS:
+                    if pattern.search(text):
+                        errors.append(
+                            f"Forbidden staged host pattern '{label}' found in {rel}"
+                        )
+
+    # 4. Verify committed lockfiles contain zero internal Databricks proxy URLs
     for rel_lock in ("uv.lock", "frontend/package-lock.json"):
         lock_path = root / rel_lock
         if lock_path.exists():

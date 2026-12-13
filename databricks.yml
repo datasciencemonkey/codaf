@@ -44,7 +44,6 @@ resources:
 
 targets:
   dev:
-    default: true
     mode: development
     sync:
       include:
@@ -59,16 +58,30 @@ targets:
         - .omc/**
 
   marketplace:
+    default: true
     mode: production
     sync:
       include:
+        - app.yaml
+        - pyproject.toml
+        - uv.lock
+        - backend/**
+        - shared/**
+        - skills/**
         - frontend/dist/**
       exclude:
         - extras/**
+        - docs/**
+        - project-knowhow/**
+        - scripts/**
         - tests/**
+        - AGENTS.md
+        - CLAUDE.md
+        - GEMINI.md
         - frontend/src/**
         - frontend/node_modules/**
         - .venv/**
         - .factory/**
         - .human_docs/**
         - .omc/**
+        - .git/**
