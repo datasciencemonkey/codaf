@@ -1,0 +1,16 @@
+command:
+  - python
+  - -m
+  - codaf.server
+
+env:
+  - name: PYTHONPATH
+    value: backend
+  - name: CODAF_BUILD_VARIANT
+    value: marketplace
+  - name: CODAF_PEER_POLICY
+    value: reject_local
+  - name: CODAF_CRED_KEY
+    valueFrom: codaf-cred-key
+  - name: PGHOST
+    valueFrom: codaf-lakebase
