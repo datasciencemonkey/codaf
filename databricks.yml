@@ -4,13 +4,13 @@ bundle:
 variables:
   app_name:
     description: "Databricks App name for this single-user CoDAF Industry instance"
-    default: codaf
+    default: codaf-${workspace.current_user.domain_friendly_name}
   owner_user:
     description: "Immutable Databricks user ID of the single app owner"
     default: ${workspace.current_user.id}
   app_host:
-    description: "Databricks App public hostname (<app>-<workspace-id>.<region>.databricksapps.com)"
-    default: ${var.app_name}-${workspace.id}.cloud.databricksapps.com
+    description: "Databricks App hostname override ('auto' resolves from DATABRICKS_APP_URL)"
+    default: auto
   jwks_audience:
     description: "Expected JWT audience for Databricks Apps proxy X-Forwarded-Access-Token"
     default: ${var.app_name}
@@ -47,7 +47,7 @@ resources:
           - name: CODAF_APP_HOST
             value: ${var.app_host}
           - name: CODAF_JWKS_URL
-            value: ${workspace.host}/oidc/v1/keys
+            value: ${workspace.host}/oidc/.well-known/oauth-authorization-server
           - name: CODAF_JWKS_ISSUER
             value: ${workspace.host}/oidc
           - name: CODAF_JWKS_AUDIENCE
@@ -90,6 +90,8 @@ targets:
   marketplace:
     default: true
     mode: production
+    variables:
+      app_name: codaf
     sync:
       include:
         - app.yaml

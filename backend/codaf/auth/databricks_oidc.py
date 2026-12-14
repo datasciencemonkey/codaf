@@ -17,7 +17,7 @@ from codaf.auth.cred_store import EncryptedCredentialStore
 from codaf.security.child_env import build_child_env, write_secret_file_0600
 
 ALLOWED_DEVICE_SCOPES: frozenset[str] = frozenset(
-    {"model-serving", "genie", "files", "offline_access"}
+    {"model-serving", "ai-gateway", "genie", "files", "sandbox", "offline_access"}
 )
 DEFAULT_DEVICE_SCOPES = "model-serving genie files offline_access"
 MAX_DEVICE_SESSION_SECONDS = 86_400  # Verified 24h non-extendable ceiling

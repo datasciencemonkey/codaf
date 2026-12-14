@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
+from urllib.parse import urlparse
 
 from codaf.protocols import InMemoryWebAuthnStore, WebAuthnCredentialStore
 
@@ -134,10 +135,19 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
             "CODAF_ALLOWED_PEER_CIDRS must be non-empty when CODAF_PEER_POLICY=allow_cidrs."
         )
 
-    app_host = (source.get("CODAF_APP_HOST") or ("localhost" if dev_mode else "")).strip()
+    raw_app_host = (source.get("CODAF_APP_HOST") or "").strip()
+    if not raw_app_host or raw_app_host.lower() == "auto":
+        raw_app_url = (source.get("DATABRICKS_APP_URL") or "").strip()
+        if raw_app_url:
+            parsed_url = urlparse(raw_app_url)
+            raw_app_host = (parsed_url.hostname or "").strip()
+        elif raw_app_host.lower() == "auto":
+            raw_app_host = ""
+    app_host = raw_app_host or ("localhost" if dev_mode else "")
     if not app_host and not dev_mode:
         raise ConfigurationError(
-            "CODAF_APP_HOST must be set in production for WebAuthn RP ID, Origin, and CSP."
+            "CODAF_APP_HOST (or DATABRICKS_APP_URL) must be set in production for "
+            "WebAuthn RP ID, Origin, and CSP."
         )
 
     allowed_origins = _parse_origins(source.get("CODAF_ALLOWED_ORIGINS"), app_host)

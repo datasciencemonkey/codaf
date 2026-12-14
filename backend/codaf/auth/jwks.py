@@ -122,10 +122,22 @@ class CachedJwksVerifier:
                 return
             async with httpx.AsyncClient(transport=self._transport, timeout=10.0) as client:
                 resp = await client.get(self.jwks_url)
-            if resp.status_code >= 400:
-                return
-            data = resp.json()
-            raw_keys = data.get("keys")
+                if resp.status_code >= 400:
+                    return
+                data = resp.json()
+                # Support OIDC discovery endpoints (.well-known/oauth-authorization-server)
+                # that resolve regional jwks_uri (verified live on Databricks workspaces).
+                if isinstance(data, dict) and "keys" not in data and isinstance(
+                    data.get("jwks_uri"), str
+                ):
+                    discovered_uri = str(data["jwks_uri"]).strip()
+                    if not discovered_uri.startswith("https://"):
+                        return
+                    resp = await client.get(discovered_uri)
+                    if resp.status_code >= 400:
+                        return
+                    data = resp.json()
+            raw_keys = data.get("keys") if isinstance(data, dict) else None
             if not isinstance(raw_keys, list):
                 return
             by_kid: dict[str, rsa.RSAPublicKey | ec.EllipticCurvePublicKey] = {}
