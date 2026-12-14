@@ -88,6 +88,7 @@ class FactoryWorker:
         self._workspace_host = workspace_host
         self.paused = False
         self._epoch = 0
+        self.degraded_reason: str | None = None
         self.wake_event = asyncio.Event()
         self._active: dict[str, _ActiveExecution] = {}
 
@@ -132,6 +133,7 @@ class FactoryWorker:
             with contextlib.suppress(Exception):
                 await active.target.cleanup(active.handle)
         self._active.clear()
+        self._epoch = 0
         await self._lease.release()
 
     async def _require_live_lease(self) -> bool:

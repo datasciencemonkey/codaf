@@ -100,6 +100,7 @@ class DualListenerServer:
                 host=self.settings.bind_host,
                 port=self.settings.bind_port,
                 proxy_headers=False,
+                timeout_graceful_shutdown=8,
                 log_level="warning",
             )
         )
@@ -107,6 +108,7 @@ class DualListenerServer:
             uvicorn.Config(
                 self.path_a_app,
                 proxy_headers=False,
+                timeout_graceful_shutdown=8,
                 log_level="warning",
             )
         )
@@ -132,13 +134,33 @@ class DualListenerServer:
         sock_path = Path(self.settings.path_a_socket)
         unix_sock = bind_path_a_socket(sock_path)
 
+        async def _supervised_worker() -> None:
+            assert self._worker_coro is not None
+            backoff = 0.1
+            while not self._stop_event.is_set():
+                try:
+                    await self._worker_coro(self._stop_event)
+                    return
+                except asyncio.CancelledError:
+                    return
+                except Exception as exc:
+                    logger.exception(
+                        "Worker task crashed; restarting after %.2fs: %s", backoff, exc
+                    )
+                    worker_obj = getattr(self.main_app.state, "worker", None)
+                    if worker_obj is not None:
+                        worker_obj.degraded_reason = f"worker_crash:{type(exc).__name__}"
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(self._stop_event.wait(), timeout=backoff)
+                    backoff = min(backoff * 2.0, 5.0)
+
         tcp_task = asyncio.create_task(self._tcp_server.serve(), name="codaf-tcp")
         uds_task = asyncio.create_task(
             self._uds_server.serve(sockets=[unix_sock]),
             name="codaf-path-a-uds",
         )
         worker_task = (
-            asyncio.create_task(self._worker_coro(self._stop_event), name="codaf-worker")
+            asyncio.create_task(_supervised_worker(), name="codaf-worker")
             if self._worker_coro is not None
             else None
         )
@@ -151,14 +173,19 @@ class DualListenerServer:
             self.ready.set()
 
         ready_task = asyncio.create_task(_wait_ready(), name="codaf-ready")
-        tasks: list[asyncio.Task[object]] = [tcp_task, uds_task]
-        if worker_task is not None:
-            tasks.append(worker_task)
+        asgi_tasks: list[asyncio.Task[object]] = [tcp_task, uds_task]
 
         try:
-            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait(asgi_tasks, return_when=asyncio.FIRST_COMPLETED)
             self.request_shutdown()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            all_tasks = list(asgi_tasks)
+            if worker_task is not None:
+                all_tasks.append(worker_task)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(
+                    asyncio.gather(*all_tasks, return_exceptions=True),
+                    timeout=10.0,
+                )
             for finished in done:
                 exc = finished.exception()
                 if exc is not None:
@@ -167,6 +194,19 @@ class DualListenerServer:
             ready_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await ready_task
+            # Cleanly terminate active PTY sessions & Omnigent child within Apps 15s SIGTERM budget
+            term_mgr = getattr(self.main_app.state, "terminal_manager", None)
+            if term_mgr is not None:
+                for sess in list(term_mgr.list_sessions()):
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(
+                            term_mgr.close_session(str(sess["session_id"])),
+                            timeout=2.0,
+                        )
+            omni_sup = getattr(self.main_app.state, "omnigent_supervisor", None)
+            if omni_sup is not None:
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(omni_sup.stop(), timeout=3.0)
             unix_sock.close()
             if sock_path.exists():
                 with contextlib.suppress(OSError):

@@ -77,6 +77,9 @@ class OmnigentHostSupervisor:
     async def start(self) -> dict[str, Any]:
         if not self.enabled:
             return self.status()
+        # Idempotent: never spawn/leak a duplicate child if already running & healthy
+        if self._running and self._proc is not None and self._proc.returncode is None:
+            return self.status()
         auth_state = await self._broker.auth_state()
         if auth_state in {"UNAUTHENTICATED", "PAUSED_AUTH", "INTERACTIVE_OBO_ONLY"}:
             self._paused_for_auth = True
@@ -108,10 +111,20 @@ class OmnigentHostSupervisor:
         return self.status()
 
     async def stop(self, *, paused_for_auth: bool = False) -> dict[str, Any]:
-        if self._proc is not None:
+        proc = self._proc
+        self._proc = None
+        if proc is not None:
             with contextlib.suppress(Exception):
-                self._proc.terminate()
-            self._proc = None
+                proc.terminate()
+            wait_fn = getattr(proc, "wait", None)
+            if callable(wait_fn):
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(wait_fn(), timeout=3.0)
+                if proc.returncode is None:
+                    kill_fn = getattr(proc, "kill", None)
+                    if callable(kill_fn):
+                        with contextlib.suppress(Exception):
+                            kill_fn()
         self._running = False
         self._paused_for_auth = paused_for_auth
         await self._lease.release()

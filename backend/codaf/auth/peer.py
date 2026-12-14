@@ -97,11 +97,11 @@ class PeerPolicyMiddleware:
             await self.app(scope, receive, send)
             return
 
-        # Allow local platform liveness probe on read-only GET /api/health
+        # Allow local platform liveness & readiness probes on read-only /api/health*
         if (
             scope_type == "http"
             and scope.get("method", "").upper() == "GET"
-            and scope.get("path") == "/api/health"
+            and scope.get("path") in {"/api/health", "/api/health/ready"}
         ):
             await self.app(scope, receive, send)
             return

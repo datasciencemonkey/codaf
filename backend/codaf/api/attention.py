@@ -70,6 +70,17 @@ async def attention_queue(request: Request) -> dict[str, Any]:
         )
         mcp_rows = await cur_mcp.fetchall()
 
+        cur_hb = await conn.execute(
+            """
+            SELECT worker_id, fencing_epoch, at, auth_state,
+                   EXTRACT(EPOCH FROM (NOW() - at)) AS age_seconds
+            FROM codaf.heartbeat
+            ORDER BY at DESC
+            LIMIT 1
+            """
+        )
+        hb_row = await cur_hb.fetchone()
+
     for (
         run_id,
         factory_id,
@@ -135,6 +146,18 @@ async def attention_queue(request: Request) -> dict[str, Any]:
                 "tool_name": tool_name,
                 "args_json": dict(args_json or {}),
                 "args_sha256": args_sha256,
+            }
+        )
+
+    if hb_row is not None and float(hb_row[4] or 0.0) > 180.0:
+        items.append(
+            {
+                "id": f"heartbeat:{hb_row[0]}",
+                "kind": "stale_heartbeat",
+                "worker_id": str(hb_row[0]),
+                "fencing_epoch": int(hb_row[1]),
+                "age_seconds": round(float(hb_row[4]), 1),
+                "last_seen": hb_row[2].isoformat() if hb_row[2] else None,
             }
         )
 
