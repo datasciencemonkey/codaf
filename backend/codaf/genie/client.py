@@ -12,11 +12,11 @@ from typing import Any
 
 import httpx
 
-from codaf.auth.cred_store import compute_row_hmac, verify_row_hmac
+from codaf.auth.cred_store import compute_row_hmac_ring, verify_row_hmac_ring
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.protocols import CredentialBroker
 
-_MCP_APPROVAL_HMAC_DOMAIN = "codaf.mcp_write_approvals.v1"
+MCP_APPROVAL_HMAC_DOMAIN = "codaf.mcp_write_approvals.v1"
 
 _MCP_SERVICE_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 MCP_PROTOCOL_VERSION = "2025-03-26"
@@ -65,13 +65,23 @@ class GenieOneClient:
         extra_read_only_tools: set[str] | None = None,
         transport: httpx.AsyncBaseTransport | httpx.BaseTransport | None = None,
         hmac_key: bytes | None = None,
+        hmac_keys: dict[str, bytes] | None = None,
+        active_hmac_key_id: str = "v1",
     ) -> None:
         self._conn = conn
         self._base = workspace_host.rstrip("/")
         self._broker = broker
         self._read_allowlist = set(DEFAULT_READ_ONLY_TOOLS) | set(extra_read_only_tools or set())
         self._transport = transport
-        self._hmac_key = hmac_key
+        if hmac_keys is not None:
+            self._hmac_keys: dict[str, bytes] | None = dict(hmac_keys)
+            self._active_hmac_key_id = active_hmac_key_id
+        elif hmac_key is not None:
+            self._hmac_keys = {active_hmac_key_id: hmac_key}
+            self._active_hmac_key_id = active_hmac_key_id
+        else:
+            self._hmac_keys = None
+            self._active_hmac_key_id = active_hmac_key_id
         self._sessions: dict[str, str] = {}
 
     async def _rpc(
@@ -269,12 +279,13 @@ class GenieOneClient:
             approval_id = f"mcp_{uuid.uuid4().hex[:14]}"
             args_sha = canonical_tool_hash(tool_name, arguments)
             row_hmac = (
-                compute_row_hmac(
-                    self._hmac_key,
-                    _MCP_APPROVAL_HMAC_DOMAIN,
+                compute_row_hmac_ring(
+                    self._active_hmac_key_id,
+                    self._hmac_keys[self._active_hmac_key_id],
+                    MCP_APPROVAL_HMAC_DOMAIN,
                     (approval_id, tool_name, args_sha, owner_user),
                 )
-                if self._hmac_key is not None
+                if self._hmac_keys is not None
                 else None
             )
             async with acquire_connection(self._conn) as db:
@@ -321,9 +332,9 @@ class GenieOneClient:
         if not fresh_obo_token.strip():
             raise GenieAuthRequiredError("Fresh OBO token required to execute approved MCP write")
 
-        # Atomic single-statement claim ('pending' -> 'approved') prevents concurrent
-        # double-execution of side-effecting MCP tools.
-        async with acquire_connection(self._conn) as db:
+        # Atomic transactional claim ('pending' -> 'approved') + row HMAC verification
+        # rolls back automatically if row HMAC fails (never leaves a tampered row approved).
+        async with acquire_connection(self._conn) as db, db.transaction():
             claim_cur = await db.execute(
                 """
                 UPDATE codaf.mcp_write_approvals
@@ -347,18 +358,18 @@ class GenieOneClient:
                     raise PermissionError(f"Pending MCP write approval {approval_id!r} not found")
                 raise PermissionError("MCP write approval hash mismatch; execution refused")
 
-        tool_name = str(claimed[0])
-        args = dict(claimed[1] or {})
-        stored_sha = str(claimed[2])
-        launched_by = str(claimed[3])
-        stored_hmac = str(claimed[4]) if claimed[4] is not None else None
-        if self._hmac_key is not None:
-            verify_row_hmac(
-                self._hmac_key,
-                _MCP_APPROVAL_HMAC_DOMAIN,
-                (approval_id, tool_name, stored_sha, launched_by),
-                stored_hmac,
-            )
+            tool_name = str(claimed[0])
+            args = dict(claimed[1] or {})
+            stored_sha = str(claimed[2])
+            launched_by = str(claimed[3])
+            stored_hmac = str(claimed[4]) if claimed[4] is not None else None
+            if self._hmac_keys is not None:
+                verify_row_hmac_ring(
+                    self._hmac_keys,
+                    MCP_APPROVAL_HMAC_DOMAIN,
+                    (approval_id, tool_name, stored_sha, launched_by),
+                    stored_hmac,
+                )
         recomputed = canonical_tool_hash(tool_name, args)
         if not (
             hmac.compare_digest(stored_sha, expected_args_sha256)

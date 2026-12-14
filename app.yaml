@@ -10,10 +10,6 @@ env:
     value: marketplace
   - name: CODAF_PEER_POLICY
     value: reject_local
-  - name: CODAF_OWNER_USER
-    value: ${CODAF_OWNER_USER}
-  - name: CODAF_APP_HOST
-    value: ${CODAF_APP_HOST}
   - name: CODAF_CRED_KEY
     valueFrom: codaf-cred-key
   - name: PGHOST

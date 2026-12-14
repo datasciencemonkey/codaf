@@ -165,6 +165,8 @@ async def test_fenced_worker_full_e2e_queued_to_in_review_with_single_pr_create(
         scratch_root=tmp_path / "scratch",
         broker=broker,
         harness_argv_factory=lambda _m: [sys.executable, str(harness_script)],
+        enabled=True,
+        require_process_hardening=False,
     )
 
     runs_root = tmp_path / "runs"

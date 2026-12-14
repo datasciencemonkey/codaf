@@ -83,6 +83,7 @@ class DatabricksCredentialBroker:
         client_id: str = "",
         max_wall_clock_seconds: int = 14400,
         obo_available: bool = True,
+        enable_offline_oauth: bool = True,
         transport: httpx.AsyncBaseTransport | httpx.BaseTransport | None = None,
         clock: Callable[[], float] | None = None,
         invalid_grant_backoff_seconds: float = 0.5,
@@ -93,6 +94,7 @@ class DatabricksCredentialBroker:
         self._client_id = client_id
         self._max_wall_clock_seconds = max_wall_clock_seconds
         self._obo_available = obo_available
+        self._enable_offline_oauth = enable_offline_oauth
         self._transport = transport
         self._clock = time.time if clock is None else clock
         self._invalid_grant_backoff = invalid_grant_backoff_seconds
@@ -102,6 +104,8 @@ class DatabricksCredentialBroker:
         self._paused_due_to_error = False
 
     async def remaining_ttl_seconds(self) -> int:
+        if not self._enable_offline_oauth:
+            return 0
         if self._paused_due_to_error:
             return 0
         raw, _ = await self._store.load(CREDENTIAL_ROW_KEY)
@@ -111,6 +115,12 @@ class DatabricksCredentialBroker:
         return max(0, int(bundle.session_expires_at - self._clock()))
 
     async def auth_state(self) -> str:
+        if not self._enable_offline_oauth:
+            return (
+                AuthState.INTERACTIVE_OBO_ONLY.value
+                if self._obo_available
+                else AuthState.UNAUTHENTICATED.value
+            )
         if self._paused_due_to_error:
             return AuthState.PAUSED_AUTH.value
         raw, _ = await self._store.load(CREDENTIAL_ROW_KEY)
@@ -125,6 +135,10 @@ class DatabricksCredentialBroker:
 
     async def get_access_token(self) -> str:
         """Return a valid short-lived access token, serializing refresh via Postgres FOR UPDATE."""
+        if not self._enable_offline_oauth:
+            raise RuntimeError(
+                "Offline OAuth broker is disabled (INTERACTIVE_OBO_ONLY); use request OBO token"
+            )
         async with self._local_lock:
             now = self._clock()
             async with acquire_connection(self._conn) as tx_conn, tx_conn.transaction():

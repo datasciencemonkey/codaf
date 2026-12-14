@@ -4,23 +4,38 @@ from __future__ import annotations
 
 import hashlib
 
-from codaf.auth.cred_store import compute_row_hmac, verify_row_hmac
+from codaf.auth.cred_store import compute_row_hmac_ring, verify_row_hmac_ring
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.protocols import WebAuthnCredential
 
-_WEBAUTHN_HMAC_DOMAIN = "codaf.webauthn_credentials.v1"
+WEBAUTHN_HMAC_DOMAIN = "codaf.webauthn_credentials.v1"
 
 
-def _cred_hmac_fields(cred_id: str, owner_user: str, public_key_pem: bytes) -> tuple[str, ...]:
+def cred_hmac_fields(cred_id: str, owner_user: str, public_key_pem: bytes) -> tuple[str, ...]:
     return (cred_id, owner_user, hashlib.sha256(public_key_pem).hexdigest())
 
 
 class PostgresWebAuthnStore:
-    """Persists owner WebAuthn credentials in codaf.webauthn_credentials with optional row HMAC."""
+    """Persists owner WebAuthn credentials in codaf.webauthn_credentials with rotating row HMAC."""
 
-    def __init__(self, conn: DbTarget, *, hmac_key: bytes | None = None) -> None:
+    def __init__(
+        self,
+        conn: DbTarget,
+        *,
+        hmac_key: bytes | None = None,
+        hmac_keys: dict[str, bytes] | None = None,
+        active_hmac_key_id: str = "v1",
+    ) -> None:
         self._conn = conn
-        self._hmac_key = hmac_key
+        if hmac_keys is not None:
+            self._hmac_keys: dict[str, bytes] | None = dict(hmac_keys)
+            self._active_hmac_key_id = active_hmac_key_id
+        elif hmac_key is not None:
+            self._hmac_keys = {active_hmac_key_id: hmac_key}
+            self._active_hmac_key_id = active_hmac_key_id
+        else:
+            self._hmac_keys = None
+            self._active_hmac_key_id = active_hmac_key_id
 
     def _verify_row(
         self,
@@ -29,11 +44,11 @@ class PostgresWebAuthnStore:
         public_key_pem: bytes,
         row_hmac: str | None,
     ) -> None:
-        if self._hmac_key is not None:
-            verify_row_hmac(
-                self._hmac_key,
-                _WEBAUTHN_HMAC_DOMAIN,
-                _cred_hmac_fields(cred_id, owner_user, public_key_pem),
+        if self._hmac_keys is not None:
+            verify_row_hmac_ring(
+                self._hmac_keys,
+                WEBAUTHN_HMAC_DOMAIN,
+                cred_hmac_fields(cred_id, owner_user, public_key_pem),
                 row_hmac,
             )
 
@@ -84,12 +99,13 @@ class PostgresWebAuthnStore:
 
     async def save_credential(self, cred: WebAuthnCredential) -> None:
         row_hmac = (
-            compute_row_hmac(
-                self._hmac_key,
-                _WEBAUTHN_HMAC_DOMAIN,
-                _cred_hmac_fields(cred.cred_id, cred.owner_user, cred.public_key_pem),
+            compute_row_hmac_ring(
+                self._active_hmac_key_id,
+                self._hmac_keys[self._active_hmac_key_id],
+                WEBAUTHN_HMAC_DOMAIN,
+                cred_hmac_fields(cred.cred_id, cred.owner_user, cred.public_key_pem),
             )
-            if self._hmac_key is not None
+            if self._hmac_keys is not None
             else None
         )
         async with acquire_connection(self._conn) as conn:

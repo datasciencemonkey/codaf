@@ -24,7 +24,7 @@ def normalize_ip(raw: str) -> IPAddress:
     return addr
 
 
-def enumerate_local_ips() -> frozenset[IPAddress]:
+def enumerate_local_ips(*, require_psutil: bool = False) -> frozenset[IPAddress]:
     """Enumerate every IP address bound to any local network interface."""
     found: set[IPAddress] = set()
     try:
@@ -37,8 +37,11 @@ def enumerate_local_ips() -> frozenset[IPAddress]:
                         found.add(normalize_ip(item.address))
                     except ValueError:
                         continue
-    except Exception:  # noqa: S110
-        pass
+    except Exception as exc:
+        if require_psutil:
+            raise ConfigurationError(
+                f"psutil local network interface enumeration failed under reject_local: {exc}"
+            ) from exc
 
     try:
         hostname = socket.gethostname()
@@ -72,7 +75,12 @@ class PeerPolicyMiddleware:
     ) -> None:
         self.app = app
         self.settings = settings
-        self.local_ips = enumerate_local_ips() if local_ips is None else local_ips
+        require_psutil = (
+            not self.settings.dev_mode and self.settings.peer_policy is PeerPolicy.REJECT_LOCAL
+        )
+        self.local_ips = (
+            enumerate_local_ips(require_psutil=require_psutil) if local_ips is None else local_ips
+        )
         if (
             not self.settings.dev_mode
             and self.settings.peer_policy is PeerPolicy.REJECT_LOCAL

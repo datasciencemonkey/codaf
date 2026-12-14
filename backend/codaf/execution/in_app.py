@@ -61,9 +61,9 @@ class InAppWorktreeTarget:
         scratch_root: Path,
         broker: CredentialBroker,
         harness_argv_factory: HarnessArgvFactory | None = None,
-        enabled: bool = True,
-        require_process_hardening: bool = False,
-        process_hardened: bool = True,
+        enabled: bool = False,
+        require_process_hardening: bool = True,
+        process_hardened: bool = False,
     ) -> None:
         self._origin = origin_repo_path
         self._scratch = scratch_root
@@ -75,6 +75,28 @@ class InAppWorktreeTarget:
         self._active: dict[str, TargetHandle] = {}
         self._exit_codes: dict[str, int] = {}
         self._run_folders: dict[str, Path] = {}
+
+    @classmethod
+    def from_settings(
+        cls,
+        settings: Any,
+        *,
+        origin_repo_path: Path,
+        scratch_root: Path,
+        broker: CredentialBroker,
+        harness_argv_factory: HarnessArgvFactory | None = None,
+        process_hardened: bool = False,
+    ) -> InAppWorktreeTarget:
+        """Construct InAppWorktreeTarget honoring Marketplace default-off & prctl isolation."""
+        return cls(
+            origin_repo_path=origin_repo_path,
+            scratch_root=scratch_root,
+            broker=broker,
+            harness_argv_factory=harness_argv_factory,
+            enabled=bool(settings.enable_in_app),
+            require_process_hardening=not bool(settings.dev_mode),
+            process_hardened=process_hardened,
+        )
 
     def api_key_helper_path(self, handle: TargetHandle) -> Path:
         assert handle.work_dir is not None

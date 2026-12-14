@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -114,6 +115,7 @@ class WebAuthnService:
         self._setup_code_failures: dict[str, int] = {}
         self._setup_locked_until: dict[str, float] = {}
         self._setup_code_consumed: bool = False
+        self._lifecycle_lock = asyncio.Lock()
 
     def issue_registration_challenge(
         self,
@@ -227,6 +229,24 @@ class WebAuthnService:
         step_up_verified: bool = False,
     ) -> WebAuthnCredential:
         """Verify a real navigator.credentials.create() ceremony and store the ES256 passkey."""
+        async with self._lifecycle_lock:
+            return await self._verify_and_register_attestation_locked(
+                owner_user=owner_user,
+                client_data_json_b64u=client_data_json_b64u,
+                attestation_object_b64u=attestation_object_b64u,
+                setup_code=setup_code,
+                step_up_verified=step_up_verified,
+            )
+
+    async def _verify_and_register_attestation_locked(
+        self,
+        *,
+        owner_user: str,
+        client_data_json_b64u: str,
+        attestation_object_b64u: str,
+        setup_code: str | None = None,
+        step_up_verified: bool = False,
+    ) -> WebAuthnCredential:
         burn_setup_code = await self._enforce_enrollment_gate(
             owner_user,
             setup_code=setup_code,
@@ -240,6 +260,8 @@ class WebAuthnService:
             client_data = json.loads(client_data_raw.decode("utf-8"))
         except Exception as exc:
             raise WebAuthnError("Malformed registration clientDataJSON") from exc
+        if not isinstance(client_data, dict):
+            raise WebAuthnError("Malformed registration clientDataJSON")
 
         if client_data.get("type") != "webauthn.create":
             raise WebAuthnError("Invalid clientDataJSON type for registration")
@@ -334,21 +356,22 @@ class WebAuthnService:
 
     async def revoke_credential(self, owner_user: str, cred_id: str) -> bool:
         """Revoke a registered credential, refusing to delete the owner's sole remaining key."""
-        creds = await self.store.list_credentials(owner_user)
-        if not any(c.cred_id == cred_id for c in creds):
-            return False
-        if len(creds) <= 1:
-            raise WebAuthnConflictError(
-                "Cannot revoke the sole remaining WebAuthn passkey; enroll a backup key first"
-            )
-        deleted = await self.store.delete_credential(owner_user, cred_id)
-        if deleted:
-            emit_security_audit(
-                "webauthn_credential_revoked",
-                actor=owner_user,
-                details={"cred_id": cred_id},
-            )
-        return deleted
+        async with self._lifecycle_lock:
+            creds = await self.store.list_credentials(owner_user)
+            if not any(c.cred_id == cred_id for c in creds):
+                return False
+            if len(creds) <= 1:
+                raise WebAuthnConflictError(
+                    "Cannot revoke the sole remaining WebAuthn passkey; enroll a backup key first"
+                )
+            deleted = await self.store.delete_credential(owner_user, cred_id)
+            if deleted:
+                emit_security_audit(
+                    "webauthn_credential_revoked",
+                    actor=owner_user,
+                    details={"cred_id": cred_id},
+                )
+            return deleted
 
     async def register_credential(
         self,

@@ -171,22 +171,25 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
     allow_unverified_proxy = _parse_bool(
         source.get("CODAF_ALLOW_UNVERIFIED_PROXY"), default=False
     )
+    if allow_unverified_proxy and build_variant == "marketplace" and not dev_mode:
+        raise ConfigurationError(
+            "CODAF_ALLOW_UNVERIFIED_PROXY=true is forbidden in Marketplace production builds."
+        )
     default_local_exec = dev_mode or build_variant != "marketplace"
     enable_terminal = _parse_bool(source.get("CODAF_ENABLE_TERMINAL"), default=default_local_exec)
     enable_in_app = _parse_bool(source.get("CODAF_ENABLE_IN_APP"), default=default_local_exec)
     enable_omnigent_host = _parse_bool(source.get("CODAF_ENABLE_OMNIGENT_HOST"), default=False)
     enable_offline_oauth = _parse_bool(source.get("CODAF_ENABLE_OFFLINE_OAUTH"), default=False)
     oauth_client_id = (source.get("CODAF_OAUTH_CLIENT_ID") or "").strip() or None
-    oauth_scopes = (
-        source.get("CODAF_OAUTH_SCOPES") or "model-serving genie files offline_access"
-    ).strip()
+    raw_oauth_scopes = (source.get("CODAF_OAUTH_SCOPES") or "").strip()
+    oauth_scopes = raw_oauth_scopes or "model-serving genie files offline_access"
+
+    from codaf.auth.databricks_oidc import (
+        DatabricksOIDCError,
+        validate_oauth_client_and_scopes,
+    )
 
     if enable_offline_oauth:
-        from codaf.auth.databricks_oidc import (
-            DatabricksOIDCError,
-            validate_oauth_client_and_scopes,
-        )
-
         if not oauth_client_id:
             raise ConfigurationError(
                 "CODAF_OAUTH_CLIENT_ID must be set to a registered custom OAuth app when "
@@ -199,11 +202,27 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
             if "client_id" in msg:
                 raise ConfigurationError(f"Invalid CODAF_OAUTH_CLIENT_ID: {msg}") from exc
             raise ConfigurationError(f"Invalid CODAF_OAUTH_SCOPES: {msg}") from exc
+    elif oauth_client_id is not None or raw_oauth_scopes:
+        try:
+            validate_oauth_client_and_scopes(
+                oauth_client_id or "codaf-scope-check",
+                oauth_scopes,
+            )
+        except DatabricksOIDCError as exc:
+            msg = str(exc)
+            if "client_id" in msg:
+                raise ConfigurationError(f"Invalid CODAF_OAUTH_CLIENT_ID: {msg}") from exc
+            raise ConfigurationError(f"Invalid CODAF_OAUTH_SCOPES: {msg}") from exc
 
     if in_databricks_apps and not dev_mode and not jwks_url and not allow_unverified_proxy:
         raise ConfigurationError(
             "CODAF_JWKS_URL must be configured in Databricks Apps production so "
             "X-Forwarded-Access-Token is cryptographically verified."
+        )
+    if jwks_url and not dev_mode and (not jwks_issuer or not jwks_audience):
+        raise ConfigurationError(
+            "CODAF_JWKS_ISSUER and CODAF_JWKS_AUDIENCE are mandatory whenever "
+            "CODAF_JWKS_URL is configured in production."
         )
 
     return Settings(

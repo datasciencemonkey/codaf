@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import contextlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 import psycopg
+
+DsnSource = str | Callable[[], Awaitable[str]]
 
 WORKER_ADVISORY_LOCK_KEY = 0x434F44410001
 OMNIGENT_ADVISORY_LOCK_KEY = 0x434F44410002
@@ -39,17 +41,21 @@ async def fenced_tx(
 class PostgresLeaderLease:
     """Dedicated non-pooled Postgres advisory-lock lease implementing LeaderLease."""
 
-    def __init__(self, dsn: str) -> None:
-        self._dsn = dsn
+    def __init__(self, dsn: DsnSource) -> None:
+        self._dsn: DsnSource = dsn
         self._conn: psycopg.AsyncConnection | None = None
         self._lock_key: int | None = None
         self._epoch: int = 0
+
+    def __repr__(self) -> str:
+        return f"PostgresLeaderLease(epoch={self._epoch}, alive={self._conn is not None})"
 
     async def acquire(self, lock_key: int, holder: str) -> int:
         if self._conn is not None and not self._conn.closed:
             await self.release()
 
-        conn = await psycopg.AsyncConnection.connect(self._dsn, autocommit=True)
+        resolved_dsn = await self._dsn() if callable(self._dsn) else self._dsn
+        conn = await psycopg.AsyncConnection.connect(resolved_dsn, autocommit=True)
         try:
             cur = await conn.execute("SELECT pg_try_advisory_lock(%s)", (lock_key,))
             row = await cur.fetchone()

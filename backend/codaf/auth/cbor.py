@@ -131,6 +131,8 @@ def _decode_at(buf: bytes, offset: int, depth: int) -> tuple[Any, int]:
             v, offset = _decode_at(buf, offset, depth + 1)
             if not isinstance(k, int | str | bytes):
                 raise CborError("Unsupported CBOR map key type")
+            if k in mapping:
+                raise CborError("Duplicate CBOR map key")
             mapping[k] = v
         return mapping, offset
     raise CborError(f"Unsupported CBOR major type: {major}")

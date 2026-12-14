@@ -271,12 +271,79 @@ SCHEMA_SQL: tuple[str, ...] = (
 )
 
 
-async def run_migrations(conn: psycopg.AsyncConnection) -> None:
-    """Apply idempotent codaf schema DDL serialized under a Postgres advisory lock."""
+async def backfill_row_hmacs(
+    conn: psycopg.AsyncConnection,
+    *,
+    active_key_id: str,
+    hmac_key: bytes,
+) -> dict[str, int]:
+    """Backfill row_hmac on pre-upgrade NULL rows under the migration advisory lock (#41)."""
+    from codaf.auth.cred_store import compute_row_hmac_ring
+    from codaf.db.webauthn_store import WEBAUTHN_HMAC_DOMAIN, cred_hmac_fields
+    from codaf.genie.client import MCP_APPROVAL_HMAC_DOMAIN
+
+    wa_cur = await conn.execute(
+        """
+        SELECT cred_id, owner_user, public_key
+        FROM codaf.webauthn_credentials
+        WHERE row_hmac IS NULL
+        """
+    )
+    wa_rows = await wa_cur.fetchall()
+    for cid, owner, pub in wa_rows:
+        mac = compute_row_hmac_ring(
+            active_key_id,
+            hmac_key,
+            WEBAUTHN_HMAC_DOMAIN,
+            cred_hmac_fields(str(cid), str(owner), bytes(pub)),
+        )
+        await conn.execute(
+            "UPDATE codaf.webauthn_credentials SET row_hmac = %s "
+            "WHERE cred_id = %s AND row_hmac IS NULL",
+            (mac, str(cid)),
+        )
+
+    mcp_cur = await conn.execute(
+        """
+        SELECT approval_id, tool_name, args_sha256, launched_by
+        FROM codaf.mcp_write_approvals
+        WHERE row_hmac IS NULL
+        """
+    )
+    mcp_rows = await mcp_cur.fetchall()
+    for aid, tool, sha, launcher in mcp_rows:
+        mac = compute_row_hmac_ring(
+            active_key_id,
+            hmac_key,
+            MCP_APPROVAL_HMAC_DOMAIN,
+            (str(aid), str(tool), str(sha), str(launcher)),
+        )
+        await conn.execute(
+            "UPDATE codaf.mcp_write_approvals SET row_hmac = %s "
+            "WHERE approval_id = %s AND row_hmac IS NULL",
+            (mac, str(aid)),
+        )
+
+    return {"webauthn_backfilled": len(wa_rows), "mcp_approvals_backfilled": len(mcp_rows)}
+
+
+async def run_migrations(
+    conn: psycopg.AsyncConnection,
+    *,
+    app_sp_role: str | None = None,
+    hmac_backfill: tuple[str, bytes] | None = None,
+) -> None:
+    """Apply idempotent codaf schema DDL, optional HMAC backfill, and grants under advisory lock."""
     await conn.execute("SELECT pg_advisory_lock(%s)", (MIGRATION_ADVISORY_LOCK_KEY,))
     try:
         for stmt in SCHEMA_SQL:
             await conn.execute(stmt)
+        if hmac_backfill is not None:
+            await backfill_row_hmacs(
+                conn, active_key_id=hmac_backfill[0], hmac_key=hmac_backfill[1]
+            )
+        if app_sp_role:
+            await apply_and_verify_grants(conn, app_sp_role)
     finally:
         await conn.execute("SELECT pg_advisory_unlock(%s)", (MIGRATION_ADVISORY_LOCK_KEY,))
 

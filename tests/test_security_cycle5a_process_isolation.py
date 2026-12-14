@@ -129,12 +129,20 @@ async def test_marketplace_defaults_disable_pty_in_app_and_omnigent_and_gate_on_
     assert mp_cfg.enable_in_app is False
     assert mp_cfg.enable_omnigent_host is False
 
-    # InAppWorktreeTarget refuses creation when disabled
-    target = InAppWorktreeTarget(
+    # InAppWorktreeTarget defaults to closed (B8) AND honors from_settings
+    default_target = InAppWorktreeTarget(
+        origin_repo_path=tmp_path,
+        scratch_root=tmp_path / "scratch-default",
+        broker=FakeCredentialBroker(),
+    )
+    with pytest.raises(InAppDisabledError, match="disabled"):
+        await default_target.create(run_id="r0", factory_id="f1", base_sha="abc")
+
+    target = InAppWorktreeTarget.from_settings(
+        mp_cfg,
         origin_repo_path=tmp_path,
         scratch_root=tmp_path / "scratch",
         broker=FakeCredentialBroker(),
-        enabled=mp_cfg.enable_in_app,
     )
     with pytest.raises(InAppDisabledError, match="disabled"):
         await target.create(run_id="r1", factory_id="f1", base_sha="abc")

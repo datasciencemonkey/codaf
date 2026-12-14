@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import json
-import time
 from pathlib import Path
 from typing import Any
 
@@ -235,24 +234,53 @@ def test_databricks_apps_prod_requires_jwks_url_and_wires_verifier() -> None:
                 "DATABRICKS_APP_NAME": "codaf",
                 "DATABRICKS_APP_PORT": "8000",
                 "CODAF_OWNER_USER": "uid-42",
-                "CODAF_APP_HOST": "codaf.cloud.databricksapps.com",
+                "CODAF_APP_HOST": "codaf-123.cloud.databricksapps.com",
             }
         )
 
-    # With CODAF_JWKS_URL set, create_main_app auto-wires CachedJwksVerifier
+    # Marketplace forbids CODAF_ALLOW_UNVERIFIED_PROXY escape hatch (B2)
+    with pytest.raises(ConfigurationError, match="CODAF_ALLOW_UNVERIFIED_PROXY"):
+        load_settings(
+            {
+                "DATABRICKS_APP_NAME": "codaf",
+                "DATABRICKS_APP_PORT": "8000",
+                "CODAF_BUILD_VARIANT": "marketplace",
+                "CODAF_OWNER_USER": "uid-42",
+                "CODAF_APP_HOST": "codaf-123.cloud.databricksapps.com",
+                "CODAF_ALLOW_UNVERIFIED_PROXY": "true",
+            }
+        )
+
+    # CODAF_JWKS_URL without ISSUER and AUDIENCE fails closed (B2)
+    with pytest.raises(ConfigurationError, match="CODAF_JWKS_ISSUER"):
+        load_settings(
+            {
+                "DATABRICKS_APP_NAME": "codaf",
+                "DATABRICKS_APP_PORT": "8000",
+                "CODAF_OWNER_USER": "uid-42",
+                "CODAF_APP_HOST": "codaf-123.cloud.databricksapps.com",
+                "CODAF_JWKS_URL": "https://ws.cloud.databricks.com/oidc/v1/keys",
+            }
+        )
+
+    # With CODAF_JWKS_URL + ISSUER + AUDIENCE set, create_main_app auto-wires CachedJwksVerifier
     cfg = load_settings(
         {
             "DATABRICKS_APP_NAME": "codaf",
             "DATABRICKS_APP_PORT": "8000",
             "CODAF_OWNER_USER": "uid-42",
-            "CODAF_APP_HOST": "codaf.cloud.databricksapps.com",
+            "CODAF_APP_HOST": "codaf-123.cloud.databricksapps.com",
             "CODAF_JWKS_URL": "https://ws.cloud.databricks.com/oidc/v1/keys",
+            "CODAF_JWKS_ISSUER": "https://ws.cloud.databricks.com/oidc",
+            "CODAF_JWKS_AUDIENCE": "codaf",
             "CODAF_ALLOW_IN_MEMORY_WEBAUTHN": "true",
         }
     )
     app = create_main_app(settings=cfg, webauthn_store=InMemoryWebAuthnStore())
     assert app.state.jwks_verifier is not None
     assert isinstance(app.state.jwks_verifier, CachedJwksVerifier)
+    assert app.state.jwks_verifier.expected_iss == "https://ws.cloud.databricks.com/oidc"
+    assert app.state.jwks_verifier.expected_aud == "codaf"
 
 
 def test_pyproject_has_psutil_runtime_dep_and_dab_plumbs_immutable_owner_and_host() -> None:
@@ -261,6 +289,7 @@ def test_pyproject_has_psutil_runtime_dep_and_dab_plumbs_immutable_owner_and_hos
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     deps = parsed["project"]["dependencies"]
     assert any(d.startswith("psutil") for d in deps)
+    assert any("psycopg-pool>=3.3" in d for d in deps)
 
     dab = yaml.safe_load((REPO_ROOT / "databricks.yml").read_text(encoding="utf-8"))
     owner_var = dab["variables"]["owner_user"]["default"]
@@ -268,8 +297,17 @@ def test_pyproject_has_psutil_runtime_dep_and_dab_plumbs_immutable_owner_and_hos
     assert "id" in str(owner_var)
     assert "app_host" in dab["variables"]
 
-    app_yaml = yaml.safe_load((REPO_ROOT / "app.yaml").read_text(encoding="utf-8"))
-    env_names = {item["name"] for item in app_yaml.get("env", [])}
-    assert "CODAF_OWNER_USER" in env_names
-    assert "CODAF_APP_HOST" in env_names
-    assert time.time() > 0
+    # Verify DAB resources.apps.codaf_app.config.env wires ${var.*} and JWKS vars (B1 + B2)
+    dab_env = {
+        item["name"]: item.get("value") or item.get("value_from")
+        for item in dab["resources"]["apps"]["codaf_app"]["config"]["env"]
+    }
+    assert dab_env["CODAF_OWNER_USER"] == "${var.owner_user}"
+    assert dab_env["CODAF_APP_HOST"] == "${var.app_host}"
+    assert dab_env["CODAF_JWKS_URL"] == "${workspace.host}/oidc/v1/keys"
+    assert dab_env["CODAF_JWKS_ISSUER"] == "${workspace.host}/oidc"
+    assert dab_env["CODAF_JWKS_AUDIENCE"] == "${var.jwks_audience}"
+
+    # Verify app.yaml contains NO unexpanded literal ${...} strings (B1)
+    app_yaml_raw = (REPO_ROOT / "app.yaml").read_text(encoding="utf-8")
+    assert "${" not in app_yaml_raw

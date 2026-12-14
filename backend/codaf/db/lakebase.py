@@ -29,18 +29,24 @@ def _is_local_pg_host(host: str | None) -> bool:
         return False
 
 
+_DISALLOWED_WEAK_SSLMODES = frozenset({"disable", "allow", "prefer"})
+
+
 def enforce_tls_conninfo(dsn: str, *, dev_mode: bool = False) -> str:
-    """Enforce sslmode=verify-full for remote Postgres hosts in production (#41)."""
+    """Enforce sslmode=verify-full + sslrootcert=system for remote prod Postgres (#41)."""
     params = conninfo_to_dict(dsn)
     host = str(params.get("host") or "").strip()
     if dev_mode or _is_local_pg_host(host):
         return dsn
     raw_ssl = str(params.get("sslmode") or "").strip().lower()
-    if raw_ssl and raw_ssl != "verify-full":
+    if raw_ssl in _DISALLOWED_WEAK_SSLMODES:
         raise ConfigurationError(
             f"Remote Lakebase Postgres requires sslmode=verify-full in production (got {raw_ssl!r})"
         )
+    # Upgrade empty / Databricks Apps injected PGSSLMODE=require / verify-ca -> verify-full
     params["sslmode"] = "verify-full"
+    if not str(params.get("sslrootcert") or "").strip():
+        params["sslrootcert"] = "system"
     return make_conninfo(**params)
 
 

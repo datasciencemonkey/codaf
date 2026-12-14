@@ -16,15 +16,19 @@ from psycopg_pool import AsyncConnectionPool
 
 from codaf.a2ui.engine import A2UIEngine
 from codaf.auth.broker import DatabricksCredentialBroker
-from codaf.auth.cred_store import EncryptedCredentialStore, derive_keyring
-from codaf.config import Settings
+from codaf.auth.cred_store import (
+    EncryptedCredentialStore,
+    derive_keyring,
+    derive_legacy_sha256_keys,
+)
+from codaf.config import ConfigurationError, Settings
 from codaf.db.lakebase import (
     LakebaseOAuthCredentialProvider,
     enforce_tls_conninfo,
     redact_dsn,
 )
 from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
-from codaf.db.migrations import apply_and_verify_grants, run_migrations
+from codaf.db.migrations import run_migrations
 from codaf.db.webauthn_store import PostgresWebAuthnStore
 from codaf.genie.client import GenieOneClient
 from codaf.github.vault import GitHubTokenVault
@@ -144,6 +148,7 @@ async def bootstrap_runtime(
 
     gh_client_id = github_client_id or os.environ.get("CODAF_GITHUB_CLIENT_ID") or "codaf-app"
     active_key_id, aead_keys, hmac_keys = derive_keyring(raw_key)
+    legacy_aead_keys = derive_legacy_sha256_keys(raw_key)
     row_hmac_key = hmac_keys[active_key_id]
     effective_dsn = enforce_tls_conninfo(dsn, dev_mode=settings.dev_mode)
 
@@ -169,24 +174,42 @@ async def bootstrap_runtime(
         params["password"] = await sp_provider.get_password()
         return make_conninfo(**params)
 
+    dsn_source: Any = _conninfo_factory if sp_provider is not None else effective_dsn
     pool = AsyncConnectionPool(
-        conninfo=_conninfo_factory if sp_provider is not None else effective_dsn,
+        conninfo=dsn_source,
         min_size=2,
         max_size=12,
         open=False,
         kwargs={"autocommit": True},
     )
-    app_sp_role = (os.environ.get("CODAF_APP_SP_ROLE") or "").strip() or None
+    in_databricks_apps = any(
+        bool(os.environ.get(k)) for k in ("DATABRICKS_APP_NAME", "DATABRICKS_APP_PORT")
+    )
+    app_sp_role = (
+        os.environ.get("CODAF_APP_SP_ROLE") or os.environ.get("DATABRICKS_CLIENT_ID") or ""
+    ).strip() or None
+    if in_databricks_apps and not settings.dev_mode and not app_sp_role:
+        raise ConfigurationError(
+            "CODAF_APP_SP_ROLE (or DATABRICKS_CLIENT_ID) is required in Databricks Apps "
+            "production to enforce Lakebase app-SP-only grants."
+        )
     async with pool:
         async with pool.connection() as mig_conn:
-            await run_migrations(mig_conn)
-            if app_sp_role:
-                await apply_and_verify_grants(mig_conn, app_sp_role)
-        webauthn_store = PostgresWebAuthnStore(pool, hmac_key=row_hmac_key)
+            await run_migrations(
+                mig_conn,
+                app_sp_role=app_sp_role if not settings.dev_mode else None,
+                hmac_backfill=(active_key_id, row_hmac_key),
+            )
+        webauthn_store = PostgresWebAuthnStore(
+            pool,
+            hmac_keys=hmac_keys,
+            active_hmac_key_id=active_key_id,
+        )
         cred_store = EncryptedCredentialStore(
             pool,
             active_key_id=active_key_id,
             keys=aead_keys,
+            legacy_keys=legacy_aead_keys,
         )
         broker: CredentialBroker = broker_override or DatabricksCredentialBroker(
             conn=pool,
@@ -194,6 +217,7 @@ async def bootstrap_runtime(
             token_endpoint=f"{ws_host}/oidc/v1/token",
             client_id=settings.oauth_client_id or "",
             obo_available=True,
+            enable_offline_oauth=settings.enable_offline_oauth,
         )
         github_vault = GitHubTokenVault(client_id=gh_client_id)
         a2ui_engine = A2UIEngine(workspace_host=settings.app_host, db=pool)
@@ -201,7 +225,8 @@ async def bootstrap_runtime(
             conn=pool,
             workspace_host=ws_host,
             broker=broker,
-            hmac_key=row_hmac_key,
+            hmac_keys=hmac_keys,
+            active_hmac_key_id=active_key_id,
         )
         orchestrator = AnthropicOrchestrator(
             conn=pool,
@@ -213,14 +238,14 @@ async def bootstrap_runtime(
         )
         worker = FactoryWorker(
             conn=pool,
-            lease=PostgresLeaderLease(effective_dsn),
+            lease=PostgresLeaderLease(dsn_source),
             broker=broker,
         )
         omni_sup = (
             OmnigentHostSupervisor(
                 enabled=True,
                 server_url=f"{ws_host}/omnigent",
-                lease=PostgresLeaderLease(effective_dsn),
+                lease=PostgresLeaderLease(dsn_source),
                 broker=broker,
             )
             if enable_omnigent_host
