@@ -64,11 +64,13 @@ async def test_vault_device_flow_in_memory_only_and_rejects_workflow_scope(
 
     started = await vault.start_device_flow()
     assert started["user_code"] == "ABCD-1234"
+    assert "device_code" not in started
+    flow_id = started["flow_id"]
 
-    pending = await vault.poll_device_flow("dev-code-1")
+    pending = await vault.poll_device_flow(flow_id)
     assert pending["status"] == "pending"
 
-    done = await vault.poll_device_flow("dev-code-1")
+    done = await vault.poll_device_flow(flow_id)
     assert done["status"] == "authenticated"
     assert done["login"] == "datasciencemonkey"
     assert "access_token" not in done
@@ -87,6 +89,16 @@ async def test_vault_device_flow_in_memory_only_and_rejects_workflow_scope(
 
 async def test_vault_rejects_server_returned_workflow_scope() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith("/login/device/code"):
+            return httpx.Response(
+                200,
+                json={
+                    "device_code": "dev-code-2",
+                    "user_code": "EFGH-5678",
+                    "verification_uri": "https://github.com/login/device",
+                    "expires_in": 900,
+                },
+            )
         if str(request.url).endswith("/login/oauth/access_token"):
             return httpx.Response(
                 200,
@@ -95,8 +107,9 @@ async def test_vault_rejects_server_returned_workflow_scope() -> None:
         return httpx.Response(404)
 
     vault = GitHubTokenVault(client_id="Iv1.test", transport=httpx.MockTransport(handler))
+    started = await vault.start_device_flow()
     with pytest.raises(GitHubAuthError, match="workflow"):
-        await vault.poll_device_flow("dev-code-2")
+        await vault.poll_device_flow(started["flow_id"])
     assert vault.status()["authenticated"] is False
 
 

@@ -65,6 +65,7 @@ def _prod_settings(**overrides: str):
         "CODAF_OWNER_USER": "owner-1",
         "CODAF_APP_HOST": "codaf.cloud.databricksapps.com",
         "CODAF_ALLOW_IN_MEMORY_WEBAUTHN": "true",
+        "CODAF_WEBAUTHN_SETUP_CODE": "test-setup-code",
     }
     env.update(overrides)
     return load_settings(env)
@@ -117,7 +118,9 @@ async def test_assertion_verifies_uv_rpid_body_hash_replay_and_sign_count() -> N
     settings = _prod_settings()
     svc = WebAuthnService(settings=settings, store=InMemoryWebAuthnStore())
     priv, pub_pem = _gen_es256_keypair()
-    await svc.register_credential(owner_user="owner-1", cred_id="k1", public_key_pem=pub_pem)
+    await svc.register_credential(
+        owner_user="owner-1", cred_id="k1", public_key_pem=pub_pem, setup_code="test-setup-code"
+    )
 
     body = b'{"approved":true}'
     body_hash = hashlib.sha256(body).hexdigest()
@@ -204,7 +207,9 @@ async def test_expired_challenge_and_single_use_ws_ticket() -> None:
         clock=lambda: now,
     )
     priv, pub_pem = _gen_es256_keypair()
-    await svc.register_credential(owner_user="owner-1", cred_id="k1", public_key_pem=pub_pem)
+    await svc.register_credential(
+        owner_user="owner-1", cred_id="k1", public_key_pem=pub_pem, setup_code="test-setup-code"
+    )
 
     ch = svc.issue_challenge("owner-1", "POST", "/api/x", "abc", ttl_seconds=60)
     now += 61.0
@@ -231,6 +236,7 @@ def test_webauthn_exempt_routes_snapshot_contains_no_privileged_endpoints() -> N
     expected = frozenset(
         {
             ("POST", "/api/auth/webauthn/challenge"),
+            ("POST", "/api/auth/webauthn/register/options"),
             ("POST", "/api/auth/webauthn/register"),
             ("POST", "/api/tickets/draft"),
             ("POST", "/api/preferences/suggest"),

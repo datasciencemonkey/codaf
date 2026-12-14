@@ -76,3 +76,16 @@ class PostgresWebAuthnStore:
                 """,
                 (new_sign_count, cred_id),
             )
+
+    async def delete_credential(self, owner_user: str, cred_id: str) -> bool:
+        async with acquire_connection(self._conn) as conn:
+            cur = await conn.execute(
+                """
+                DELETE FROM codaf.webauthn_credentials
+                WHERE cred_id = %s AND owner_user = %s
+                RETURNING cred_id
+                """,
+                (cred_id, owner_user),
+            )
+            row = await cur.fetchone()
+        return row is not None

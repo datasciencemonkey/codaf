@@ -55,6 +55,8 @@ class WebAuthnCredentialStore(Protocol):
 
     async def update_sign_count(self, cred_id: str, new_sign_count: int) -> None: ...
 
+    async def delete_credential(self, owner_user: str, cred_id: str) -> bool: ...
+
 
 @runtime_checkable
 class AuthPlugin(Protocol):
@@ -137,3 +139,10 @@ class InMemoryWebAuthnStore:
             public_key_pem=existing.public_key_pem,
             sign_count=new_sign_count,
         )
+
+    async def delete_credential(self, owner_user: str, cred_id: str) -> bool:
+        existing = self._creds.get(cred_id)
+        if existing is None or existing.owner_user != owner_user:
+            return False
+        self._creds.pop(cred_id, None)
+        return True

@@ -8,13 +8,14 @@ import json
 import struct
 
 import httpx
-from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import APIRouter, FastAPI
 from starlette.routing import BaseRoute, Route
 
 from codaf.api.path_a_app import PATH_A_ROUTES, create_path_a_app
 from codaf.app import create_main_app
+from codaf.auth.cbor import cbor_encode
 from codaf.auth.middleware import MUTATING_METHODS, issue_csrf_token
 from codaf.auth.webauthn import WEBAUTHN_EXEMPT_ROUTES
 from codaf.config import load_settings
@@ -30,6 +31,7 @@ def _prod_settings(**overrides: str):
         "CODAF_APP_HOST": "codaf.cloud.databricksapps.com",
         "CODAF_CSRF_SECRET": "secret-for-tests-only-32-bytes!!",
         "CODAF_ALLOW_IN_MEMORY_WEBAUTHN": "true",
+        "CODAF_WEBAUTHN_SETUP_CODE": "boot-setup-code",
     }
     env.update(overrides)
     return load_settings(env)
@@ -84,19 +86,46 @@ async def test_health_me_and_end_to_end_webauthn_ws_ticket_flow() -> None:
         assert me_data["build_variant"] == "marketplace"
         csrf = me_data["csrf_token"]
 
-        # 3. Register TOFU WebAuthn key (exempt route)
+        # 3. Register TOFU WebAuthn key via real attestation ceremony (exempt route)
         priv = ec.generate_private_key(ec.SECP256R1())
-        pub_pem = (
-            priv.public_key()
-            .public_bytes(
-                serialization.Encoding.PEM,
-                serialization.PublicFormat.SubjectPublicKeyInfo,
-            )
-            .decode("ascii")
+        opt = await client.post(
+            "/api/auth/webauthn/register/options",
+            headers={"X-Forwarded-User": "owner-42", "Origin": BASE_URL, "X-CoDAF-CSRF": csrf},
         )
+        assert opt.status_code == 200
+        reg_challenge = opt.json()["challenge"]
+        nums = priv.public_key().public_numbers()
+        cose_key = cbor_encode(
+            {
+                1: 2,
+                3: -7,
+                -1: 1,
+                -2: nums.x.to_bytes(32, "big"),
+                -3: nums.y.to_bytes(32, "big"),
+            }
+        )
+        cred_id_bytes = b"passkey-1"
+        rp_hash = hashlib.sha256(b"codaf.cloud.databricksapps.com").digest()
+        auth_data = (
+            rp_hash
+            + bytes([0x45])
+            + struct.pack(">I", 0)
+            + (b"\x00" * 16)
+            + struct.pack(">H", len(cred_id_bytes))
+            + cred_id_bytes
+            + cose_key
+        )
+        att_obj = cbor_encode({"fmt": "none", "attStmt": {}, "authData": auth_data})
+        cdj = json.dumps(
+            {"type": "webauthn.create", "challenge": reg_challenge, "origin": BASE_URL}
+        ).encode("utf-8")
         reg = await client.post(
             "/api/auth/webauthn/register",
-            json={"credential_id": "passkey-1", "public_key_pem": pub_pem},
+            json={
+                "client_data_json": _b64u(cdj),
+                "attestation_object": _b64u(att_obj),
+                "setup_code": "boot-setup-code",
+            },
             headers={
                 "X-Forwarded-User": "owner-42",
                 "Origin": BASE_URL,
@@ -104,6 +133,7 @@ async def test_health_me_and_end_to_end_webauthn_ws_ticket_flow() -> None:
             },
         )
         assert reg.status_code == 200
+        registered_cred_id = reg.json()["credential_id"]
 
         # 4. Calling privileged POST /api/auth/webauthn/ws-ticket WITHOUT WebAuthn fails 403
         ws_body = json.dumps({"session_id": "term-1"}).encode("utf-8")
@@ -140,7 +170,7 @@ async def test_health_me_and_end_to_end_webauthn_ws_ticket_flow() -> None:
         # 6. Call ws-ticket WITH valid WebAuthn assertion -> succeeds!
         wa_header = _sign_header(
             priv,
-            cred_id="passkey-1",
+            cred_id=registered_cred_id,
             challenge=challenge,
             rp_id="codaf.cloud.databricksapps.com",
             origin=BASE_URL,

@@ -61,7 +61,7 @@ export interface RegisterPasskeyParams {
   setupCode?: string;
 }
 
-/** Enroll a new ES256 passkey via navigator.credentials.create() and register it with CoDAF. */
+/** Enroll a new ES256 passkey via navigator.credentials.create() and register its attestation. */
 export async function registerPasskey({
   ownerUser,
   rpId,
@@ -71,8 +71,20 @@ export async function registerPasskey({
   if (typeof navigator === "undefined" || !navigator.credentials?.create) {
     throw new Error("Passkey creation is not supported in this browser");
   }
-  const challengeBytes = new Uint8Array(32);
-  crypto.getRandomValues(challengeBytes);
+  const optResp = await fetch("/api/auth/webauthn/register/options", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-CoDAF-CSRF": csrfToken,
+    },
+    body: "{}",
+  });
+  if (!optResp.ok) {
+    throw new Error(`Passkey registration options failed (${optResp.status})`);
+  }
+  const opts = (await optResp.json()) as { challenge: string; rp_id?: string };
+  const challengeBytes = fromBase64Url(opts.challenge);
+  const effectiveRpId = opts.rp_id || rpId;
   const userIdBytes = new TextEncoder().encode(ownerUser).slice(0, 64);
 
   let created: PublicKeyCredential | null;
@@ -80,7 +92,7 @@ export async function registerPasskey({
     created = (await navigator.credentials.create({
       publicKey: {
         challenge: challengeBytes.buffer as ArrayBuffer,
-        rp: { id: rpId, name: "CoDAF Control Plane" },
+        rp: { id: effectiveRpId, name: "CoDAF Control Plane" },
         user: {
           id: userIdBytes.buffer as ArrayBuffer,
           name: ownerUser,
@@ -107,11 +119,9 @@ export async function registerPasskey({
   }
 
   const attResp = created.response as AuthenticatorAttestationResponse;
-  const spki = attResp.getPublicKey?.();
-  if (!spki) {
-    throw new Error("Browser authenticator did not expose ES256 SPKI public key");
+  if (!attResp.clientDataJSON || !attResp.attestationObject) {
+    throw new Error("Browser authenticator did not return attestationObject/clientDataJSON");
   }
-  const publicKeyPem = spkiToPem(spki);
 
   const resp = await fetch("/api/auth/webauthn/register", {
     method: "POST",
@@ -120,8 +130,8 @@ export async function registerPasskey({
       "X-CoDAF-CSRF": csrfToken,
     },
     body: JSON.stringify({
-      credential_id: created.id,
-      public_key_pem: publicKeyPem,
+      client_data_json: toBase64Url(attResp.clientDataJSON),
+      attestation_object: toBase64Url(attResp.attestationObject),
       setup_code: setupCode?.trim() || null,
     }),
   });
