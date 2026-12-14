@@ -108,3 +108,43 @@ def test_databricks_app_url_fallback_and_verified_live_oauth_scopes() -> None:
         client_secret="sp-sec",
     )
     assert prov._scope == "postgres"
+
+
+async def test_lakebase_autoscaling_credential_exchange_via_postgres_credentials_api() -> None:
+    """Verified on 9cefok: Autoscaling exchanges SP token at /api/2.0/postgres/credentials."""
+    calls: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        calls.append(url)
+        if url.endswith("/oidc/v1/token"):
+            return httpx.Response(200, json={"access_token": "sp-bearer", "expires_in": 3600})
+        if url.endswith("/api/2.0/postgres/credentials"):
+            assert req.headers.get("Authorization") == "Bearer sp-bearer"
+            assert json.loads(req.content.decode()) == {
+                "endpoint": "projects/codaf-db/branches/production/endpoints/primary"
+            }
+            return httpx.Response(200, json={"token": "pg-jwt-short-lived"})
+        return httpx.Response(404)
+
+    prov = LakebaseOAuthCredentialProvider(
+        workspace_host="ws.cloud.databricks.com",  # bare hostname injected by Databricks Apps
+        client_id="sp-id",
+        client_secret="sp-sec",
+        endpoint="projects/codaf-db/branches/production/endpoints/primary",
+        transport=httpx.MockTransport(handler),
+    )
+    pw = await prov.get_password()
+    assert pw == "pg-jwt-short-lived"
+    assert calls == [
+        "https://ws.cloud.databricks.com/oidc/v1/token",
+        "https://ws.cloud.databricks.com/api/2.0/postgres/credentials",
+    ]
+
+
+def test_grant_app_sp_only_sql_accepts_digit_leading_uuid_sp_role() -> None:
+    """Verified on 9cefok: Databricks App SP Postgres roles are UUIDs (often digit-leading)."""
+    from codaf.db.migrations import grant_app_sp_only_sql
+
+    sql = grant_app_sp_only_sql("8ec8d4fe-66d5-4d91-a816-8cf36232e68a")
+    assert '"8ec8d4fe-66d5-4d91-a816-8cf36232e68a"' in sql

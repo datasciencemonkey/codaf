@@ -36,7 +36,9 @@ FORBIDDEN_LOCKFILE_HOST = "cloud.databricks.com"
 
 def _matches_any(rel_posix: str, patterns: list[str]) -> bool:
     for raw in patterns:
-        pat = raw.strip().lstrip("./")
+        pat = raw.strip()
+        while pat.startswith("./"):
+            pat = pat[2:]
         if fnmatch.fnmatch(rel_posix, pat):
             return True
         if pat.endswith("/**"):

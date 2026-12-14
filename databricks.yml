@@ -15,14 +15,23 @@ variables:
     description: "Expected JWT audience for Databricks Apps proxy X-Forwarded-Access-Token"
     default: ${var.app_name}
   cred_key_secret_scope:
-    description: "Databricks secret scope holding CODAF_CRED_KEY"
+    description: "Databricks secret scope holding CODAF_CRED_KEY and CODAF_WEBAUTHN_SETUP_CODE"
     default: codaf
   cred_key_secret_key:
     description: "Databricks secret key name for CODAF_CRED_KEY"
     default: cred_key
-  lakebase_database_name:
-    description: "Lakebase Postgres database instance name for the codaf schema"
+  webauthn_setup_code_secret_key:
+    description: "Databricks secret key name for one-time TOFU CODAF_WEBAUTHN_SETUP_CODE"
+    default: webauthn_setup_code
+  lakebase_project_id:
+    description: "Lakebase Autoscaling Postgres project ID"
     default: codaf-db
+  lakebase_branch_id:
+    description: "Lakebase Autoscaling branch ID"
+    default: production
+  lakebase_database_id:
+    description: "Lakebase Autoscaling database resource ID (hyphenated, e.g. databricks-postgres)"
+    default: databricks-postgres
 
 resources:
   apps:
@@ -54,8 +63,8 @@ resources:
             value: ${var.jwks_audience}
           - name: CODAF_CRED_KEY
             value_from: codaf-cred-key
-          - name: PGHOST
-            value_from: codaf-lakebase
+          - name: CODAF_WEBAUTHN_SETUP_CODE
+            value_from: codaf-webauthn-setup-code
       user_api_scopes:
         - model-serving
         - genie
@@ -66,10 +75,15 @@ resources:
             scope: ${var.cred_key_secret_scope}
             key: ${var.cred_key_secret_key}
             permission: READ
+        - name: codaf-webauthn-setup-code
+          secret:
+            scope: ${var.cred_key_secret_scope}
+            key: ${var.webauthn_setup_code_secret_key}
+            permission: READ
         - name: codaf-lakebase
-          database:
-            instance_name: ${var.lakebase_database_name}
-            database_name: databricks_postgres
+          postgres:
+            branch: projects/${var.lakebase_project_id}/branches/${var.lakebase_branch_id}
+            database: projects/${var.lakebase_project_id}/branches/${var.lakebase_branch_id}/databases/${var.lakebase_database_id}
             permission: CAN_CONNECT_AND_CREATE
 
 targets:
@@ -86,6 +100,7 @@ targets:
         - .factory/**
         - .human_docs/**
         - .omc/**
+        - .databricks/**
 
   marketplace:
     default: true
@@ -116,4 +131,5 @@ targets:
         - .factory/**
         - .human_docs/**
         - .omc/**
+        - .databricks/**
         - .git/**
