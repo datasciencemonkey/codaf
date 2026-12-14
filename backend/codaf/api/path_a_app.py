@@ -115,7 +115,12 @@ def create_path_a_app(
     broker: CredentialBroker | None = None,
 ) -> FastAPI:
     """Create the isolated 6-route Path A ASGI app (privileged routes do not exist here)."""
-    app = FastAPI(title="CoDAF Path A (Unix Socket)", docs_url=None, redoc_url=None)
+    app = FastAPI(
+        title="CoDAF Path A (Unix Socket)",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     app.state.settings = settings
     app.state.broker = broker or FakeCredentialBroker()
     ask_semaphore = asyncio.Semaphore(PATH_A_ASK_MAX_CONCURRENCY)
@@ -250,27 +255,53 @@ def create_path_a_app(
                         if ex_row is not None:
                             run_id = str(ex_row[0])
                         else:
-                            run_id = f"run_{uuid.uuid4().hex[:12]}"
+                            cand_id = f"run_{uuid.uuid4().hex[:12]}"
                             ins = await conn.execute(
                                 """
                                 INSERT INTO codaf.runs
                                   (run_id, team_id, launched_by, factory_id, issue_number,
-                                   target, base_sha, state)
-                                VALUES (%s, %s, %s, %s, %s, %s, 'HEAD', 'queued')
+                                   attempt, target, base_sha, state)
+                                VALUES (
+                                    %s, %s, %s, %s, %s,
+                                    (SELECT COALESCE(MAX(attempt), 0) + 1
+                                     FROM codaf.runs
+                                     WHERE factory_id = %s AND issue_number = %s),
+                                    %s, 'HEAD', 'queued'
+                                )
                                 ON CONFLICT DO NOTHING
                                 RETURNING run_id
                                 """,
                                 (
-                                    run_id,
+                                    cand_id,
                                     str(row[3]),
                                     settings.owner_user,
+                                    payload.factory_id,
+                                    issue_num,
                                     payload.factory_id,
                                     issue_num,
                                     target_kind,
                                 ),
                             )
-                            if await ins.fetchone() is not None:
+                            ins_row = await ins.fetchone()
+                            if ins_row is not None:
+                                run_id = str(ins_row[0])
                                 queued_any = True
+                            else:
+                                # Concurrent active run won; return the real active run_id (B2)
+                                retry_cur = await conn.execute(
+                                    """
+                                    SELECT run_id FROM codaf.runs
+                                    WHERE factory_id = %s AND issue_number = %s
+                                      AND state IN (
+                                          'queued', 'dispatched', 'running',
+                                          'publishing', 'awaiting_input'
+                                      )
+                                    LIMIT 1
+                                    """,
+                                    (payload.factory_id, issue_num),
+                                )
+                                r_ex = await retry_cur.fetchone()
+                                run_id = str(r_ex[0]) if r_ex is not None else None
                     entry: dict[str, Any] = {"issue": issue_num, "status": status}
                     if run_id is not None:
                         entry["run_id"] = run_id
@@ -348,6 +379,7 @@ def create_path_a_app(
         events: list[dict[str, Any]] = []
         run_state = "queued"
         run_folder: str | None = None
+        has_more = False
 
         while True:
             async with request_db_connection(request) as conn:
@@ -368,14 +400,16 @@ def create_path_a_app(
                     FROM codaf.events
                     WHERE run_id = %s AND event_id > %s
                     ORDER BY event_id ASC
-                    LIMIT 100
+                    LIMIT 101
                     """,
                     (run_id, cursor),
                 )
                 rows = await ev_cur.fetchall()
 
             if rows:
-                for eid, at, src, ev_type, data in rows:
+                has_more = len(rows) > 100
+                page = rows[:100]
+                for eid, at, src, ev_type, data in page:
                     cursor = int(eid)
                     events.append(
                         {
@@ -392,21 +426,23 @@ def create_path_a_app(
                 break
             await asyncio.sleep(min(0.1, max(0.01, deadline - time.monotonic())))
 
-        # Safe non-blocking fallback to run_folder/events.jsonl when no DB events exist yet
-        if not events and run_folder:
+        # Include local run_folder/events.jsonl transcript on initial fetch (after == 0)
+        # without ever clobbering the DB event_id cursor (B3)
+        file_events: list[dict[str, Any]] = []
+        if after == 0 and run_folder:
             allowed_root = getattr(request.app.state, "runs_root", None)
 
-            def _read_local() -> list[dict[str, Any]]:
+            def _read_local(folder: str = run_folder) -> list[dict[str, Any]]:
                 out: list[dict[str, Any]] = []
                 try:
                     for seq, safe_line in safe_iter_event_lines(
-                        Path(run_folder),
-                        start_after=cursor,
+                        Path(folder),
+                        start_after=0,
                         allowed_root=allowed_root,
                     ):
                         out.append(
                             {
-                                "event_id": seq,
+                                "line": seq,
                                 "source": "run_folder",
                                 "type": "run_event",
                                 "data": json.loads(safe_line),
@@ -416,18 +452,17 @@ def create_path_a_app(
                     return []
                 return out
 
-            local_events = await asyncio.to_thread(_read_local)
-            if local_events:
-                events = local_events
-                cursor = int(local_events[-1]["event_id"])
+            file_events = await asyncio.to_thread(_read_local)
 
         return {
             "principal": request.scope["state"]["principal"],
             "run_id": run_id,
             "state": run_state,
-            "terminal": run_state in TERMINAL_RUN_STATES,
+            "terminal": (run_state in TERMINAL_RUN_STATES) and not has_more,
+            "has_more": has_more,
             "cursor": cursor,
             "events": events,
+            "file_events": file_events,
         }
 
     @app.post("/path-a/ask")

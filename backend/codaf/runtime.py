@@ -30,6 +30,7 @@ from codaf.db.lakebase import (
 )
 from codaf.db.leader import (
     WORKER_ADVISORY_LOCK_KEY,
+    FencingLostError,
     LeaderAcquisitionError,
     PostgresLeaderLease,
 )
@@ -157,11 +158,18 @@ class BootstrappedRuntime:
                         continue
                     self.worker.degraded_reason = None
                     backoff = max(0.02, retry_backoff_seconds)
-                except Exception as exc:
-                    self.worker.degraded_reason = f"tick_error:{type(exc).__name__}"
-                    logger.exception("Supervised worker tick failed: %s", exc)
+                except FencingLostError:
+                    # Only tear down lease/active runs when fencing/advisory lease is actually lost
+                    self.worker.degraded_reason = "fencing_lost"
                     with contextlib.suppress(Exception):
                         await self.worker.stop()
+                    await _wait_or_wake(backoff)
+                    backoff = min(backoff * 2.0, max_backoff)
+                    continue
+                except Exception as exc:
+                    # B7: Transient tick error MUST NOT kill in-flight runs or drop the lease!
+                    self.worker.degraded_reason = f"tick_error:{type(exc).__name__}"
+                    logger.exception("Supervised worker tick failed (keeping lease): %s", exc)
                     await _wait_or_wake(backoff)
                     backoff = min(backoff * 2.0, max_backoff)
                     continue

@@ -104,11 +104,21 @@ async def stream_run_events(run_id: str, request: Request) -> StreamingResponse:
     if row is None:
         raise HTTPException(status_code=404, detail="Run not found")
 
-    raw_last_id = request.headers.get("last-event-id", "0").strip()
-    try:
-        cursor = int(raw_last_id)
-    except ValueError:
-        cursor = 0
+    raw_last_id = request.headers.get("last-event-id", "").strip()
+    db_cursor = 0
+    file_cursor = 0
+    replay_file_from_start = True
+    if raw_last_id.startswith("f:"):
+        try:
+            file_cursor = int(raw_last_id[2:])
+        except ValueError:
+            file_cursor = 0
+    elif raw_last_id:
+        try:
+            db_cursor = int(raw_last_id)
+            replay_file_from_start = db_cursor == 0
+        except ValueError:
+            db_cursor = 0
 
     allowed_root = getattr(request.app.state, "runs_root", None)
     poll_interval = max(0.01, float(getattr(request.app.state, "sse_poll_interval", 0.25)))
@@ -117,16 +127,18 @@ async def stream_run_events(run_id: str, request: Request) -> StreamingResponse:
     )
 
     async def _gen() -> AsyncIterator[str]:
-        nonlocal cursor
+        nonlocal db_cursor, file_cursor
         last_hb = time.monotonic()
-        file_cursor = cursor
-        file_replayed = cursor > 0
         yield ": keepalive\n\n"
 
         while True:
             if await request.is_disconnected():
                 return
 
+            run_missing = False
+            run_state = "queued"
+            run_folder: Path | None = None
+            db_rows: list[Any] = []
             async with request_db_connection(request) as db:
                 assert db is not None
                 r_cur = await db.execute(
@@ -135,26 +147,33 @@ async def stream_run_events(run_id: str, request: Request) -> StreamingResponse:
                 )
                 r_row = await r_cur.fetchone()
                 if r_row is None:
-                    missing = json.dumps({"run_id": run_id, "state": "missing"})
-                    yield f"event: end\ndata: {missing}\n\n"
-                    return
-                run_state = str(r_row[0])
-                run_folder = Path(r_row[1]) if r_row[1] else None
+                    run_missing = True
+                else:
+                    run_state = str(r_row[0])
+                    run_folder = Path(r_row[1]) if r_row[1] else None
+                    ev_cur = await db.execute(
+                        """
+                        SELECT event_id, at, source, type, data
+                        FROM codaf.events
+                        WHERE run_id = %s AND event_id > %s
+                        ORDER BY event_id ASC
+                        LIMIT 101
+                        """,
+                        (run_id, db_cursor),
+                    )
+                    db_rows = list(await ev_cur.fetchall())
 
-                ev_cur = await db.execute(
-                    """
-                    SELECT event_id, at, source, type, data
-                    FROM codaf.events
-                    WHERE run_id = %s AND event_id > %s
-                    ORDER BY event_id ASC
-                    LIMIT 100
-                    """,
-                    (run_id, cursor),
-                )
-                db_rows = await ev_cur.fetchall()
+            # DB connection is released BEFORE any yield (B8)
+            if run_missing:
+                missing = json.dumps({"run_id": run_id, "state": "missing"})
+                yield f"event: end\ndata: {missing}\n\n"
+                return
 
-            # Replay local events.jsonl lines on initial connect (or tail when DB events absent)
-            if run_folder is not None and (not file_replayed or not db_rows):
+            has_more_db = len(db_rows) > 100
+            page_rows = db_rows[:100]
+
+            # Always drain new local events.jsonl lines cleanly with distinct `f:<seq>` IDs (B8)
+            if run_folder is not None and (replay_file_from_start or raw_last_id.startswith("f:")):
 
                 def _read_file_lines(
                     folder: Path = run_folder,
@@ -172,14 +191,12 @@ async def stream_run_events(run_id: str, request: Request) -> StreamingResponse:
                         return []
 
                 file_lines = await asyncio.to_thread(_read_file_lines)
-                file_replayed = True
                 for seq, safe_line in file_lines:
                     file_cursor = seq
-                    yield f"event: run_event\ndata: {safe_line}\n\n"
+                    yield f"id: f:{seq}\nevent: run_event\ndata: {safe_line}\n\n"
 
-            # DB connection is already released back to pool before yielding / sleeping
-            for eid, at, src, ev_type, data in db_rows:
-                cursor = int(eid)
+            for eid, at, src, ev_type, data in page_rows:
+                db_cursor = int(eid)
                 payload = json.dumps(
                     {
                         "event_id": int(eid),
@@ -191,7 +208,11 @@ async def stream_run_events(run_id: str, request: Request) -> StreamingResponse:
                     separators=(",", ":"),
                     ensure_ascii=True,
                 )
-                yield f"id: {cursor}\nevent: run_event\ndata: {payload}\n\n"
+                yield f"id: {db_cursor}\nevent: run_event\ndata: {payload}\n\n"
+
+            # Drain ALL remaining pages before terminating SSE stream on terminal state (B8)
+            if has_more_db:
+                continue
 
             if run_state in TERMINAL_STREAM_STATES:
                 end_data = json.dumps({"run_id": run_id, "state": run_state}, ensure_ascii=True)

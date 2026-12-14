@@ -12,8 +12,10 @@ from pydantic import BaseModel, Field
 
 from codaf.db.idempotency import (
     extract_idempotency_key,
+    finalize_idempotency,
     lookup_idempotency,
     request_body_sha256,
+    reserve_or_replay_idempotency,
     store_idempotency,
 )
 from codaf.db.pool import request_db_connection
@@ -182,92 +184,91 @@ async def approve_ticket(
     body_sha = request_body_sha256(request)
     async with request_db_connection(request) as conn:
         assert conn is not None
-        if idem_key:
-            cached = await lookup_idempotency(
-                conn,
-                key=idem_key,
-                owner_user=owner,
-                method="POST",
-                path=request.url.path,
-                body_sha256=body_sha,
-            )
-            if cached is not None:
-                return cached
-        cur = await conn.execute(
-            """
-            UPDATE codaf.tickets
-            SET approved_by = %s,
-                approved_at = NOW(),
-                approved_body_hash = body_hash,
-                approved_paths = paths,
-                approved_depends_on = depends_on,
-                gate_state = 'approved',
-                updated_at = NOW()
-            WHERE factory_id = %s
-              AND issue_number = %s
-              AND body_hash = %s
-              AND (%s::text[] IS NULL OR paths = %s::text[])
-              AND (%s::int[] IS NULL OR depends_on = %s::int[])
-            RETURNING factory_id, issue_number, approved_by, approved_body_hash,
-                      approved_paths, approved_depends_on, team_id
-            """,
-            (
-                owner,
-                factory_id,
-                issue_number,
-                payload.expected_body_hash,
-                payload.expected_paths,
-                payload.expected_paths,
-                payload.expected_depends_on,
-                payload.expected_depends_on,
-            ),
-        )
-        row = await cur.fetchone()
-        if row is None:
-            exists_cur = await conn.execute(
-                "SELECT body_hash FROM codaf.tickets WHERE factory_id = %s AND issue_number = %s",
-                (factory_id, issue_number),
-            )
-            if await exists_cur.fetchone() is None:
-                raise HTTPException(status_code=404, detail="Ticket not found")
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "Ticket changed since review (expected_body_hash/paths/depends_on mismatch); "
-                    "re-review before approving"
+        async with conn.transaction():
+            if idem_key:
+                reserved, cached = await reserve_or_replay_idempotency(
+                    conn,
+                    key=idem_key,
+                    owner_user=owner,
+                    method="POST",
+                    path=request.url.path,
+                    body_sha256=body_sha,
+                )
+                if not reserved and cached is not None:
+                    return cached
+            cur = await conn.execute(
+                """
+                UPDATE codaf.tickets
+                SET approved_by = %s,
+                    approved_at = NOW(),
+                    approved_body_hash = body_hash,
+                    approved_paths = paths,
+                    approved_depends_on = depends_on,
+                    gate_state = 'approved',
+                    updated_at = NOW()
+                WHERE factory_id = %s
+                  AND issue_number = %s
+                  AND body_hash = %s
+                  AND (%s::text[] IS NULL OR paths = %s::text[])
+                  AND (%s::int[] IS NULL OR depends_on = %s::int[])
+                RETURNING factory_id, issue_number, approved_by, approved_body_hash,
+                          approved_paths, approved_depends_on, team_id
+                """,
+                (
+                    owner,
+                    factory_id,
+                    issue_number,
+                    payload.expected_body_hash,
+                    payload.expected_paths,
+                    payload.expected_paths,
+                    payload.expected_depends_on,
+                    payload.expected_depends_on,
                 ),
             )
-        await conn.execute(
-            """
-            INSERT INTO codaf.events (team_id, launched_by, factory_id, source, type, data)
-            VALUES (%s, %s, %s, 'human', 'ticket_approved', %s::jsonb)
-            """,
-            (
-                str(row[6]),
-                owner,
-                factory_id,
-                json.dumps({"issue_number": int(row[1]), "body_hash": row[3]}),
-            ),
-        )
-        result = {
-            "factory_id": row[0],
-            "issue_number": int(row[1]),
-            "approved_by": row[2],
-            "approved_body_hash": row[3],
-            "approved_paths": list(row[4] or []),
-            "approved_depends_on": [int(x) for x in (row[5] or [])],
-        }
-        if idem_key:
-            await store_idempotency(
-                conn,
-                key=idem_key,
-                owner_user=owner,
-                method="POST",
-                path=request.url.path,
-                body_sha256=body_sha,
-                status_code=200,
-                response_json=result,
+            row = await cur.fetchone()
+            if row is None:
+                exists_cur = await conn.execute(
+                    "SELECT body_hash FROM codaf.tickets "
+                    "WHERE factory_id = %s AND issue_number = %s",
+                    (factory_id, issue_number),
+                )
+                if await exists_cur.fetchone() is None:
+                    raise HTTPException(status_code=404, detail="Ticket not found")
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Ticket changed since review "
+                        "(expected_body_hash/paths/depends_on mismatch); "
+                        "re-review before approving"
+                    ),
+                )
+            await conn.execute(
+                """
+                INSERT INTO codaf.events (team_id, launched_by, factory_id, source, type, data)
+                VALUES (%s, %s, %s, 'human', 'ticket_approved', %s::jsonb)
+                """,
+                (
+                    str(row[6]),
+                    owner,
+                    factory_id,
+                    json.dumps({"issue_number": int(row[1]), "body_hash": row[3]}),
+                ),
             )
+            result = {
+                "factory_id": row[0],
+                "issue_number": int(row[1]),
+                "approved_by": row[2],
+                "approved_body_hash": row[3],
+                "approved_paths": list(row[4] or []),
+                "approved_depends_on": [int(x) for x in (row[5] or [])],
+            }
+            if idem_key:
+                await finalize_idempotency(
+                    conn,
+                    key=idem_key,
+                    status_code=200,
+                    response_json=result,
+                )
     worker = getattr(request.app.state, "worker", None)
     if worker is not None and hasattr(worker, "wake"):
         worker.wake()
@@ -338,22 +339,36 @@ async def approve_mcp_write(
 
 @router.post("/api/mcp-approvals/{approval_id}/reject")
 async def reject_mcp_write(approval_id: str, request: Request) -> dict[str, Any]:
-    """WebAuthn-guarded rejection/dismissal of a pending MCP write approval."""
+    """WebAuthn-guarded atomic rejection of a pending MCP write approval with audit event."""
     owner = str(request.scope["state"]["owner_user"])
     async with request_db_connection(request) as conn:
         assert conn is not None
-        cur = await conn.execute(
-            """
-            UPDATE codaf.mcp_write_approvals
-            SET status = 'rejected', approved_by = %s, approved_at = NOW()
-            WHERE approval_id = %s AND status = 'pending'
-            RETURNING approval_id, status
-            """,
-            (owner, approval_id),
-        )
-        row = await cur.fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Pending MCP write approval not found")
+        async with conn.transaction():
+            cur = await conn.execute(
+                """
+                UPDATE codaf.mcp_write_approvals
+                SET status = 'rejected', approved_by = %s, approved_at = NOW()
+                WHERE approval_id = %s AND status = 'pending'
+                RETURNING approval_id, status, team_id, factory_id, tool_name
+                """,
+                (owner, approval_id),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail="Pending MCP write approval not found")
+            await conn.execute(
+                """
+                INSERT INTO codaf.events
+                  (team_id, launched_by, factory_id, source, type, data)
+                VALUES (%s, %s, %s, 'human', 'mcp_write_rejected', %s::jsonb)
+                """,
+                (
+                    str(row[2]),
+                    owner,
+                    str(row[3] or "global"),
+                    json.dumps({"approval_id": str(row[0]), "tool_name": str(row[4])}),
+                ),
+            )
     return {"approval_id": row[0], "status": row[1]}
 
 
@@ -365,18 +380,18 @@ async def cancel_run(run_id: str, request: Request) -> dict[str, Any]:
     body_sha = request_body_sha256(request)
     async with request_db_connection(request) as conn:
         assert conn is not None
-        if idem_key:
-            cached = await lookup_idempotency(
-                conn,
-                key=idem_key,
-                owner_user=owner,
-                method="POST",
-                path=request.url.path,
-                body_sha256=body_sha,
-            )
-            if cached is not None:
-                return cached
         async with conn.transaction():
+            if idem_key:
+                reserved, cached = await reserve_or_replay_idempotency(
+                    conn,
+                    key=idem_key,
+                    owner_user=owner,
+                    method="POST",
+                    path=request.url.path,
+                    body_sha256=body_sha,
+                )
+                if not reserved and cached is not None:
+                    return cached
             cur = await conn.execute(
                 """
                 UPDATE codaf.runs
@@ -403,13 +418,9 @@ async def cancel_run(run_id: str, request: Request) -> dict[str, Any]:
             )
             result = {"run_id": row[0], "state": row[1]}
             if idem_key:
-                await store_idempotency(
+                await finalize_idempotency(
                     conn,
                     key=idem_key,
-                    owner_user=owner,
-                    method="POST",
-                    path=request.url.path,
-                    body_sha256=body_sha,
                     status_code=200,
                     response_json=result,
                 )
@@ -428,18 +439,18 @@ async def retry_run(run_id: str, request: Request) -> dict[str, Any]:
     new_run_id = f"run_{uuid.uuid4().hex[:12]}"
     async with request_db_connection(request) as conn:
         assert conn is not None
-        if idem_key:
-            cached = await lookup_idempotency(
-                conn,
-                key=idem_key,
-                owner_user=owner,
-                method="POST",
-                path=request.url.path,
-                body_sha256=body_sha,
-            )
-            if cached is not None:
-                return cached
         async with conn.transaction():
+            if idem_key:
+                reserved, cached = await reserve_or_replay_idempotency(
+                    conn,
+                    key=idem_key,
+                    owner_user=owner,
+                    method="POST",
+                    path=request.url.path,
+                    body_sha256=body_sha,
+                )
+                if not reserved and cached is not None:
+                    return cached
             cur = await conn.execute(
                 """
                 INSERT INTO codaf.runs
@@ -487,13 +498,9 @@ async def retry_run(run_id: str, request: Request) -> dict[str, Any]:
                 "attempt": int(inserted[2]),
             }
             if idem_key:
-                await store_idempotency(
+                await finalize_idempotency(
                     conn,
                     key=idem_key,
-                    owner_user=owner,
-                    method="POST",
-                    path=request.url.path,
-                    body_sha256=body_sha,
                     status_code=200,
                     response_json=result,
                 )

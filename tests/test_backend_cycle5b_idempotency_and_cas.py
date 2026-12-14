@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import httpx
 import psycopg
@@ -252,3 +253,176 @@ async def test_atomic_cancel_answer_and_idempotency_key_replay_and_422_mismatch(
         )
         assert ap2.status_code == 200
         assert ap2.json() == ap1.json()
+
+
+async def test_v2_migration_upgrades_preexisting_duplicate_rows_cleanly(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """B1 regression: pre-v2 DB with duplicate attempt=1 runs & answers upgrades cleanly."""
+    from codaf.db.migrations import SCHEMA_SQL
+
+    await db_conn.execute("DROP SCHEMA IF EXISTS codaf CASCADE")
+    for stmt in SCHEMA_SQL:
+        await db_conn.execute(stmt)
+    await db_conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS codaf.schema_migrations (
+            version INT PRIMARY KEY,
+            name TEXT NOT NULL,
+            applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+        """
+    )
+    await db_conn.execute(
+        "INSERT INTO codaf.schema_migrations (version, name) VALUES (1, 'core_codaf_schema')"
+    )
+    # Seed legacy duplicate attempt=1 runs & duplicate active runs & duplicate owner answers
+    await db_conn.execute(
+        """
+        INSERT INTO codaf.runs
+          (run_id, team_id, launched_by, factory_id, issue_number, attempt, target, state)
+        VALUES
+          ('old-1', 't1', 'owner', 'f1', 42, 1, 'sandbox', 'done'),
+          ('old-2', 't1', 'owner', 'f1', 42, 1, 'sandbox', 'running'),
+          ('old-3', 't1', 'owner', 'f1', 42, 1, 'sandbox', 'running')
+        """
+    )
+    await db_conn.execute(
+        """
+        INSERT INTO codaf.messages (team_id, launched_by, factory_id, run_id, direction, body)
+        VALUES
+          ('t1', 'owner', 'f1', 'old-1', 'owner_to_run', 'first'),
+          ('t1', 'owner', 'f1', 'old-1', 'owner_to_run', 'duplicate')
+        """
+    )
+
+    # Running versioned migrations MUST succeed without UniqueViolation
+    await run_migrations(db_conn)
+    cur = await db_conn.execute(
+        "SELECT attempt FROM codaf.runs WHERE factory_id = 'f1' AND issue_number = 42 "
+        "ORDER BY attempt"
+    )
+    assert [int(r[0]) for r in await cur.fetchall()] == [1, 2, 3]
+    m_cur = await db_conn.execute(
+        "SELECT COUNT(*) FROM codaf.messages WHERE run_id = 'old-1' AND direction = 'owner_to_run'"
+    )
+    m_row = await m_cur.fetchone()
+    assert m_row is not None and int(m_row[0]) == 1
+
+
+async def test_10_concurrent_intake_posts_with_same_idempotency_key_create_exactly_one_row(
+    pg_dsn: str,
+) -> None:
+    """B4 regression: transactional Idempotency-Key reservation prevents concurrent duplicates."""
+    from psycopg_pool import AsyncConnectionPool
+
+    pool = AsyncConnectionPool(
+        pg_dsn, min_size=4, max_size=16, open=False, kwargs={"autocommit": True}
+    )
+    async with pool:
+        async with pool.connection() as conn:
+            await conn.execute("DROP SCHEMA IF EXISTS codaf CASCADE")
+            await run_migrations(conn)
+
+        settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+        app = create_main_app(
+            settings=settings,
+            webauthn_store=PostgresWebAuthnStore(pool),
+            broker=FakeCredentialBroker(),
+        )
+        app.state.db_pool = pool
+        csrf = issue_csrf_token(settings.csrf_secret, "owner-42")
+        hdrs = {
+            "X-Forwarded-User": "owner-42",
+            "Origin": BASE_URL,
+            "X-CoDAF-CSRF": csrf,
+            "Idempotency-Key": "concurrent-intake-key-99",
+        }
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("203.0.113.5", 44444)),
+            base_url=BASE_URL,
+        ) as client:
+            resps = await asyncio.gather(
+                *[
+                    client.post(
+                        "/api/intake",
+                        json={"factory_id": "f1", "body": "Idempotent payload"},
+                        headers=hdrs,
+                    )
+                    for _ in range(10)
+                ]
+            )
+        assert all(r.status_code == 200 for r in resps)
+        ids = {r.json()["intake_id"] for r in resps}
+        assert len(ids) == 1
+
+        async with pool.connection() as conn:
+            cur = await conn.execute("SELECT COUNT(*) FROM codaf.intake WHERE factory_id = 'f1'")
+            row = await cur.fetchone()
+            assert row is not None and int(row[0]) == 1
+
+
+async def test_mcp_approval_execute_and_reject_write_codaf_events(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """B5 regression: MCP write approval execution and rejection both emit codaf.events rows."""
+    from codaf.genie.client import GenieOneClient
+
+    await run_migrations(db_conn)
+
+    def _mcp_handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode("utf-8"))
+        if body.get("method") == "initialize":
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": {}})
+        return httpx.Response(
+            200, json={"jsonrpc": "2.0", "id": body["id"], "result": {"ok": True}}
+        )
+
+    genie = GenieOneClient(
+        conn=db_conn,
+        workspace_host="https://ws.cloud.databricks.com",
+        broker=FakeCredentialBroker(),
+        transport=httpx.MockTransport(_mcp_handler),
+    )
+    q1 = await genie.invoke_tool(
+        tool_name="write_metric",
+        arguments={"name": "m1"},
+        team_id="t1",
+        owner_user="owner-42",
+        factory_id="f1",
+    )
+    await genie.approve_and_execute_write(
+        approval_id=q1["approval_id"],
+        expected_args_sha256=q1["args_sha256"],
+        approver="owner-42",
+        fresh_obo_token="fresh-obo",
+    )
+    q2 = await genie.invoke_tool(
+        tool_name="write_metric",
+        arguments={"name": "m2"},
+        team_id="t1",
+        owner_user="owner-42",
+        factory_id="f1",
+    )
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    app = create_main_app(
+        settings=settings,
+        webauthn_store=PostgresWebAuthnStore(db_conn),
+        broker=FakeCredentialBroker(),
+    )
+    app.state.db_conn = db_conn
+    csrf = issue_csrf_token(settings.csrf_secret, "owner-42")
+    hdrs = {"X-Forwarded-User": "owner-42", "Origin": BASE_URL, "X-CoDAF-CSRF": csrf}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("203.0.113.5", 44444)),
+        base_url=BASE_URL,
+    ) as client:
+        rej = await client.post(f"/api/mcp-approvals/{q2['approval_id']}/reject", headers=hdrs)
+        assert rej.status_code == 200
+
+    ev_cur = await db_conn.execute(
+        "SELECT type FROM codaf.events WHERE type IN ('mcp_write_executed', 'mcp_write_rejected')"
+    )
+    types = {str(r[0]) for r in await ev_cur.fetchall()}
+    assert types == {"mcp_write_executed", "mcp_write_rejected"}

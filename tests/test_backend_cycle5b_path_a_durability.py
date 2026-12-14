@@ -108,6 +108,36 @@ async def test_path_a_launch_persists_intake_404s_unknown_factory_and_drafts_via
         )
         assert r_big.status_code == 413
 
+        # 6. B2 regression: Path A relaunch of finished approved ticket creates attempt=2 in DB
+        await db_conn.execute(
+            """
+            INSERT INTO codaf.tickets
+              (factory_id, issue_number, team_id, launched_by, title, body_hash,
+               approved_by, approved_body_hash)
+            VALUES ('f1', 77, 't1', 'owner-42', 'Done ticket', 'h77', 'owner-42', 'h77')
+            """
+        )
+        await db_conn.execute(
+            """
+            INSERT INTO codaf.runs
+              (run_id, team_id, launched_by, factory_id, issue_number, attempt, target, state)
+            VALUES ('r-done-77', 't1', 'owner-42', 'f1', 77, 1, 'sandbox', 'done')
+            """
+        )
+        r_relaunch = await client.post(
+            "/path-a/runs/launch", json={"factory_id": "f1", "issues": [77]}
+        )
+        assert r_relaunch.status_code == 200
+        new_rid = r_relaunch.json()["results"][0]["run_id"]
+        chk = await db_conn.execute(
+            "SELECT attempt, state FROM codaf.runs WHERE run_id = %s", (new_rid,)
+        )
+        chk_row = await chk.fetchone()
+        assert chk_row is not None and int(chk_row[0]) == 2 and chk_row[1] == "queued"
+
+        # 7. Path A exposes no /openapi.json route (strictly 6 routes)
+        assert (await client.get("/openapi.json")).status_code == 404
+
 
 async def test_path_a_follow_long_polls_codaf_events_with_cursor_and_cli_handles_missing_socket(
     pg_dsn: str,

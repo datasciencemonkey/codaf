@@ -10,6 +10,7 @@ import os
 import signal
 import socket
 import sys
+import time
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 
@@ -175,17 +176,29 @@ class DualListenerServer:
         ready_task = asyncio.create_task(_wait_ready(), name="codaf-ready")
         asgi_tasks: list[asyncio.Task[object]] = [tcp_task, uds_task]
 
+        shutdown_deadline: float | None = None
         try:
             done, _ = await asyncio.wait(asgi_tasks, return_when=asyncio.FIRST_COMPLETED)
+            shutdown_deadline = time.monotonic() + 10.0
             self.request_shutdown()
             all_tasks = list(asgi_tasks)
             if worker_task is not None:
                 all_tasks.append(worker_task)
-            with contextlib.suppress(TimeoutError):
+            remaining = max(0.5, shutdown_deadline - time.monotonic())
+            try:
                 await asyncio.wait_for(
                     asyncio.gather(*all_tasks, return_exceptions=True),
-                    timeout=10.0,
+                    timeout=min(8.5, remaining),
                 )
+            except TimeoutError:
+                for t in all_tasks:
+                    if not t.done():
+                        t.cancel()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(
+                        asyncio.gather(*all_tasks, return_exceptions=True),
+                        timeout=max(0.2, shutdown_deadline - time.monotonic()),
+                    )
             for finished in done:
                 exc = finished.exception()
                 if exc is not None:
@@ -194,27 +207,31 @@ class DualListenerServer:
             ready_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await ready_task
-            # Cleanly terminate active PTY sessions & Omnigent child within Apps 15s SIGTERM budget
+            deadline = shutdown_deadline or (time.monotonic() + 10.0)
+            # Cleanly terminate active PTYs, Omnigent & A2UI tasks within single 10s budget (B6)
             term_mgr = getattr(self.main_app.state, "terminal_manager", None)
             if term_mgr is not None:
                 for sess in list(term_mgr.list_sessions()):
+                    rem = max(0.1, deadline - time.monotonic())
                     with contextlib.suppress(Exception):
                         await asyncio.wait_for(
                             term_mgr.close_session(str(sess["session_id"])),
-                            timeout=2.0,
+                            timeout=min(1.0, rem),
                         )
             omni_sup = getattr(self.main_app.state, "omnigent_supervisor", None)
             if omni_sup is not None:
+                rem = max(0.1, deadline - time.monotonic())
                 with contextlib.suppress(Exception):
-                    await asyncio.wait_for(omni_sup.stop(), timeout=3.0)
+                    await asyncio.wait_for(omni_sup.stop(), timeout=min(2.0, rem))
             a2ui_tasks = getattr(self.main_app.state, "a2ui_turn_tasks", None)
             if a2ui_tasks:
                 for t in list(a2ui_tasks):
                     t.cancel()
+                rem = max(0.1, deadline - time.monotonic())
                 with contextlib.suppress(Exception):
                     await asyncio.wait_for(
                         asyncio.gather(*list(a2ui_tasks), return_exceptions=True),
-                        timeout=2.0,
+                        timeout=min(1.0, rem),
                     )
             unix_sock.close()
             if sock_path.exists():

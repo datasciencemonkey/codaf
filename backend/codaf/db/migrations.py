@@ -330,6 +330,55 @@ async def backfill_row_hmacs(
 
 
 MIGRATION_V2_SQL: tuple[str, ...] = (
+    # B1: Upgrade-safe data normalization before adding CHECK and UNIQUE constraints
+    """
+    UPDATE codaf.runs
+    SET state = 'failed'
+    WHERE state NOT IN (
+        'queued', 'dispatched', 'running', 'publishing',
+        'awaiting_input', 'in_review', 'needs_human', 'paused_auth',
+        'done', 'failed', 'cancelled', 'closed_unmerged'
+    )
+    """,
+    """
+    WITH ranked AS (
+        SELECT run_id,
+               ROW_NUMBER() OVER (
+                   PARTITION BY factory_id, issue_number
+                   ORDER BY started_at ASC, run_id ASC
+               ) AS rn
+        FROM codaf.runs
+    )
+    UPDATE codaf.runs r
+    SET attempt = ranked.rn
+    FROM ranked
+    WHERE r.run_id = ranked.run_id AND r.attempt <> ranked.rn
+    """,
+    """
+    WITH dup_active AS (
+        SELECT run_id,
+               ROW_NUMBER() OVER (
+                   PARTITION BY factory_id, issue_number
+                   ORDER BY started_at DESC, run_id DESC
+               ) AS rn
+        FROM codaf.runs
+        WHERE state IN ('queued', 'dispatched', 'running', 'publishing', 'awaiting_input')
+    )
+    UPDATE codaf.runs r
+    SET state = 'cancelled', ended_at = COALESCE(ended_at, NOW())
+    FROM dup_active d
+    WHERE r.run_id = d.run_id AND d.rn > 1
+    """,
+    """
+    DELETE FROM codaf.messages m
+    USING (
+        SELECT msg_id,
+               ROW_NUMBER() OVER (PARTITION BY run_id ORDER BY msg_id ASC) AS rn
+        FROM codaf.messages
+        WHERE direction = 'owner_to_run'
+    ) dup
+    WHERE m.msg_id = dup.msg_id AND dup.rn > 1
+    """,
     """
     DO $$
     BEGIN

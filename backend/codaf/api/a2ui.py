@@ -205,6 +205,9 @@ async def stream_a2ui_surface(surface_id: str, request: Request) -> StreamingRes
             if await request.is_disconnected():
                 return
 
+            # Clear wakeup event and snapshot completion BEFORE draining envelopes
+            surf.updated.clear()
+            is_done = surf.completed
             for env in list(surf.envelopes):
                 seq = int(env["envelope_seq"])
                 if seq <= sent_seq:
@@ -213,12 +216,11 @@ async def stream_a2ui_surface(surface_id: str, request: Request) -> StreamingRes
                 payload = json.dumps(env, separators=(",", ":"), ensure_ascii=True)
                 yield f"id: {seq}\nevent: a2ui\ndata: {payload}\n\n"
 
-            if surf.completed:
+            if is_done:
                 end_data = json.dumps({"surface_id": surface_id}, ensure_ascii=True)
                 yield f"event: end\ndata: {end_data}\n\n"
                 return
 
-            surf.updated.clear()
             try:
                 await asyncio.wait_for(surf.updated.wait(), timeout=heartbeat_interval)
             except TimeoutError:
