@@ -30,6 +30,10 @@ def compute_usd_cost(
 ) -> float:
     """Compute estimated USD spend from token counts and per-model pricing."""
     key = model.strip().lower()
+    if key.startswith("system.ai."):
+        key = key.removeprefix("system.ai.")
+    if key.startswith("databricks-"):
+        key = key.removeprefix("databricks-")
     in_p, out_p, cr_p, cw_p = MODEL_PRICING_PER_MTOK.get(key, _FALLBACK_PRICING)
     total = (
         (max(0, input_tokens) / 1_000_000.0) * in_p

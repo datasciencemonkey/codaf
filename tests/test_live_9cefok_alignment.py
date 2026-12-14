@@ -215,3 +215,103 @@ async def test_opt_in_passkey_mode_allows_when_zero_keys_and_enforces_once_enrol
             headers=hdrs,
         )
         assert r_turn.status_code in {200, 202}
+
+
+async def test_ask_genie_calls_genie_one_directly_without_claude_orchestrator() -> None:
+    """ask_genie routes straight to GenieOneClient (response_id schema) with zero LLM detour."""
+    from codaf.app import create_main_app
+    from codaf.auth.middleware import issue_csrf_token
+    from codaf.genie.client import GenieOneClient
+    from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+
+    called_methods: list[str] = []
+
+    def mcp_handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode())
+        method = body.get("method")
+        called_methods.append(str(method))
+        if method == "initialize":
+            return httpx.Response(
+                200,
+                headers={"Mcp-Session-Id": "sess-g1"},
+                json={"jsonrpc": "2.0", "id": body["id"], "result": {}},
+            )
+        name = (body.get("params") or {}).get("name")
+        args = (body.get("params") or {}).get("arguments") or {}
+        if name == "genie_ask":
+            return httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "structuredContent": {
+                            "conversation_id": "gconv-1",
+                            "response_id": "gresp-1",
+                            "status": "IN_PROGRESS",
+                        }
+                    },
+                },
+            )
+        if name == "genie_poll_response":
+            assert args["response_id"] == "gresp-1"
+            return httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "structuredContent": {
+                            "conversation_id": "gconv-1",
+                            "response_id": "gresp-1",
+                            "status": "COMPLETED",
+                            "answer": "Anthropic integration positioning summary from Genie One.",
+                        }
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    class _FailIfCalledOrchestrator:
+        async def run_turn(self, **_kwargs):
+            raise AssertionError("ask_genie must call GenieOneClient directly, not Claude SDK!")
+
+    cfg = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    app = create_main_app(
+        settings=cfg,
+        webauthn_store=InMemoryWebAuthnStore(),
+        broker=FakeCredentialBroker(),
+    )
+    app.state.genie_client = GenieOneClient(
+        conn=None,  # type: ignore[arg-type]
+        workspace_host="https://ws.cloud.databricks.com",
+        broker=FakeCredentialBroker(),
+        transport=httpx.MockTransport(mcp_handler),
+    )
+    app.state.orchestrator = _FailIfCalledOrchestrator()
+    csrf = issue_csrf_token(cfg.csrf_secret, "owner-42")
+    hdrs = {
+        "X-Forwarded-User": "owner-42",
+        "X-Forwarded-Access-Token": "browser-obo",
+        "Origin": "http://localhost:8000",
+        "X-CoDAF-CSRF": csrf,
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("203.0.113.5", 44444)),
+        base_url="http://localhost:8000",
+    ) as client:
+        r = await client.post(
+            "/api/a2ui/turn",
+            json={"mode": "ask_genie", "prompt": "What did we discuss about Anthropic?"},
+            headers=hdrs,
+        )
+        assert r.status_code == 202
+        stream_url = r.json()["stream_url"]
+        chunks: list[str] = []
+        async with client.stream("GET", stream_url, headers=hdrs) as sresp:
+            assert sresp.status_code == 200
+            async for txt in sresp.aiter_text():
+                chunks.append(txt)
+        full = "".join(chunks)
+        assert "Anthropic integration positioning summary from Genie One." in full
+        assert "event: end" in full

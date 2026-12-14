@@ -20,6 +20,12 @@ variables:
   require_passkey:
     description: "Require Passkey (WebAuthn Touch ID) step-up on high-stakes actions ('false' = opt-in via Setup & Auth; 'true' = admin-enforced)"
     default: "false"
+  enable_terminal:
+    description: "Enable browser PTY terminal ('true' for dev; 'false' in Marketplace builds)"
+    default: "true"
+  orchestrator_model:
+    description: "Unity AI Gateway 3-part UC model service name for Plan Coding orchestrator"
+    default: system.ai.claude-opus-5-5
   cred_key_secret_scope:
     description: "Databricks secret scope holding CODAF_CRED_KEY and CODAF_WEBAUTHN_SETUP_CODE"
     default: codaf
@@ -73,6 +79,10 @@ resources:
             value: ${var.jwks_subject}
           - name: CODAF_REQUIRE_WEBAUTHN
             value: ${var.require_passkey}
+          - name: CODAF_ENABLE_TERMINAL
+            value: ${var.enable_terminal}
+          - name: CODAF_ORCHESTRATOR_MODEL
+            value: ${var.orchestrator_model}
           - name: CODAF_CRED_KEY
             value_from: codaf-cred-key
           - name: CODAF_WEBAUTHN_SETUP_CODE
@@ -121,6 +131,7 @@ targets:
     variables:
       app_name: codaf
       require_passkey: "true"
+      enable_terminal: "false"
     sync:
       include:
         - app.yaml

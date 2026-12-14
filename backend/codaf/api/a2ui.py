@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from codaf.a2ui.engine import ALLOWED_ACTIONS, A2UIEngine, A2UIValidationError
 from codaf.db.pool import request_db_connection
+from codaf.genie.client import format_genie_response_markdown
 from codaf.memory.preferences import PreferenceDistiller, PreferenceError, PreferenceStore
 
 router = APIRouter(prefix="/api/a2ui", tags=["a2ui"])
@@ -116,7 +117,34 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
 
         async def _run_background_turn() -> None:
             try:
-                if orchestrator is not None:
+                genie_client = getattr(request.app.state, "genie_client", None)
+                # Direct Genie One call in `ask_genie` mode (zero unnecessary Claude round-trip!)
+                if payload.mode == "ask_genie" and genie_client is not None:
+                    raw_conv = payload.conversation_id or ""
+                    genie_conv = (
+                        raw_conv if raw_conv and not raw_conv.startswith("conv_") else None
+                    )
+                    genie_res = await genie_client.ask_and_poll(
+                        question=payload.prompt,
+                        team_id="default",
+                        owner_user=owner,
+                        factory_id=payload.factory_id,
+                        obo_token=obo,
+                        conversation_id=genie_conv,
+                        max_polls=20,
+                        poll_interval_seconds=0.5,
+                    )
+                    answer_md = format_genie_response_markdown(genie_res)
+                    tmp = engine.create_turn_surface(
+                        mode="ask_genie",
+                        prompt=payload.prompt,
+                        answer_text=answer_md,
+                        title="Genie One",
+                    )
+                    if genie_res.get("conversation_id"):
+                        tmp["conversation_id"] = str(genie_res["conversation_id"])
+                    await _push_live(tmp)
+                elif orchestrator is not None:
                     params = inspect.signature(orchestrator.run_turn).parameters
                     kwargs: dict[str, Any] = {
                         "owner_user": owner,
