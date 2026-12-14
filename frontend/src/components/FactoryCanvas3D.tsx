@@ -5,6 +5,7 @@ import {
   FABRIC_DEFAULT_WIDTH,
   FABRIC_HEIGHT,
   FABRIC_MIN_WIDTH,
+  FABRIC_UNFOLD_MARGIN,
   branchJunctionX,
   branchPoints,
   buildTopology,
@@ -42,6 +43,12 @@ const PALETTE_TOKENS: Record<keyof FabricPalette, [token: string, fallback: stri
 };
 
 const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+
+/** A lost WebGL context is rebuilt after this pause… */
+const CONTEXT_RESTORE_DELAY_MS = 1500;
+/** …unless it keeps dying: more than this many losses inside the window leaves the SVG in place. */
+const MAX_CONTEXT_RESTORES = 2;
+const CONTEXT_LOSS_WINDOW_MS = 30_000;
 
 function readPalette(el: Element): FabricPalette {
   const styles = getComputedStyle(el);
@@ -138,24 +145,31 @@ export function FactoryCanvas3D({
   const sceneRef = useRef<FabricSceneHandle | null>(null);
   const labelRefs = useRef(new Map<string, HTMLElement>());
   const onScreenRef = useRef(true);
-  const suspendedRef = useRef(suspended);
-  suspendedRef.current = suspended;
+  const contextLoss = useRef({ count: 0, at: 0 });
   const stageId = useId();
   const [width, setWidth] = useState(0);
+  const [compact, setCompact] = useState(false);
   const [renderer, setRenderer] = useState<Renderer>("svg");
+  const [sceneEpoch, setSceneEpoch] = useState(0);
 
   // Track the strip's inner width; it drives both the layout and the WebGL drawing buffer
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root || typeof ResizeObserver === "undefined") return;
-    const measure = () => setWidth(Math.round(root.clientWidth));
+    const measure = () => {
+      const next = Math.round(root.clientWidth);
+      setWidth(next);
+      setCompact(
+        (folded) =>
+          next > 0 && next < (folded ? FABRIC_MIN_WIDTH + FABRIC_UNFOLD_MARGIN : FABRIC_MIN_WIDTH)
+      );
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(root);
     return () => observer.disconnect();
   }, []);
 
-  const compact = width > 0 && width < FABRIC_MIN_WIDTH;
   const expanded = !collapsed && !compact;
   const stageWidth = width || FABRIC_DEFAULT_WIDTH;
   const runsKey = runs.map((r) => `${r.run_id}\u0000${r.target}\u0000${r.state}`).join("\u0001");
@@ -176,8 +190,13 @@ export function FactoryCanvas3D({
     () => layoutTopology(topology, stageWidth, FABRIC_HEIGHT),
     [topology, stageWidth]
   );
+  // Latest values for callbacks that outlive a render (the async scene import, observers)
   const placedRef = useRef(placed);
-  placedRef.current = placed;
+  const suspendedRef = useRef(suspended);
+  useLayoutEffect(() => {
+    placedRef.current = placed;
+    suspendedRef.current = suspended;
+  });
 
   const handleDrift = useCallback((id: string, dx: number, dy: number) => {
     const label = labelRefs.current.get(id);
@@ -200,6 +219,7 @@ export function FactoryCanvas3D({
 
     let cancelled = false;
     let scene: FabricSceneHandle | null = null;
+    let restoreTimer = 0;
     const motionQuery = window.matchMedia(REDUCED_MOTION_QUERY);
     const labels = labelRefs.current;
 
@@ -209,11 +229,23 @@ export function FactoryCanvas3D({
       sceneRef.current = null;
       for (const label of labels.values()) label.style.transform = "";
     };
-    const onContextLost = (event: Event) => {
-      event.preventDefault();
+    // GPU reset, driver update, context eviction: drop to the SVG at once, then rebuild the scene
+    // on a fresh canvas. A context that keeps dying is left alone until the strip remounts.
+    const onContextLost = () => {
       canvas.removeEventListener("webglcontextlost", onContextLost);
       release();
+      canvas.remove();
       setRenderer("svg");
+      const loss = contextLoss.current;
+      const now = Date.now();
+      loss.count = now - loss.at < CONTEXT_LOSS_WINDOW_MS ? loss.count + 1 : 1;
+      loss.at = now;
+      if (loss.count <= MAX_CONTEXT_RESTORES) {
+        restoreTimer = window.setTimeout(
+          () => setSceneEpoch((epoch) => epoch + 1),
+          CONTEXT_RESTORE_DELAY_MS
+        );
+      }
     };
     const onMotionChange = () => scene?.setReducedMotion(motionQuery.matches);
     const themeObserver = new MutationObserver(() => scene?.setPalette(readPalette(stage)));
@@ -221,7 +253,8 @@ export function FactoryCanvas3D({
       typeof IntersectionObserver === "undefined"
         ? null
         : new IntersectionObserver((entries) => {
-            onScreenRef.current = entries.some((entry) => entry.isIntersecting);
+            // A batch can hold several transitions for the stage; only the newest is current
+            onScreenRef.current = entries[entries.length - 1].isIntersecting;
             scene?.setVisible(onScreenRef.current && !suspendedRef.current);
           });
 
@@ -258,6 +291,7 @@ export function FactoryCanvas3D({
 
     return () => {
       cancelled = true;
+      window.clearTimeout(restoreTimer);
       motionQuery.removeEventListener("change", onMotionChange);
       themeObserver.disconnect();
       visibility?.disconnect();
@@ -267,7 +301,7 @@ export function FactoryCanvas3D({
       canvas.remove();
       setRenderer("svg");
     };
-  }, [expanded, handleDrift]);
+  }, [expanded, handleDrift, sceneEpoch]);
 
   useEffect(() => {
     sceneRef.current?.setModel(placed);

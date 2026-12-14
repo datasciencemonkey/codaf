@@ -976,7 +976,8 @@ export function App({
       {
         id: "act-fabric",
         group: "Action",
-        label: fabricCollapsed ? "Show Factory Topology" : "Hide Factory Topology",
+        // No "factory" in the label: typing it must still land on the first Factory entry
+        label: fabricCollapsed ? "Show Topology Map" : "Hide Topology Map",
         run: toggleFabric,
       },
     ];

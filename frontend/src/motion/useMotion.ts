@@ -71,24 +71,29 @@ export function useNavIndicator(
       const pill = pillRef.current;
       if (!nav || !pill) return;
       const active = nav.querySelector<HTMLElement>(".codaf-nav-btn.is-active");
-      if (!active || active.offsetWidth === 0) {
+      const rect = active?.getBoundingClientRect();
+      if (!rect || rect.width === 0) {
         nav.removeAttribute("data-indicator");
         seated.current = null;
         return;
       }
+      // Client rects, not offsetTop/offsetWidth: those round to whole px and nav rows are
+      // fractional (34.25px), which left the pill up to half a pixel off its item.
+      const origin = nav.getBoundingClientRect();
       const box: IndicatorBox = {
-        x: active.offsetLeft,
-        y: active.offsetTop,
-        width: active.offsetWidth,
-        height: active.offsetHeight,
+        x: rect.left - origin.left - nav.clientLeft + nav.scrollLeft,
+        y: rect.top - origin.top - nav.clientTop + nav.scrollTop,
+        width: rect.width,
+        height: rect.height,
       };
       const prev = seated.current;
+      const same = (a: number, b: number) => Math.abs(a - b) < 0.01;
       if (
         prev &&
-        prev.x === box.x &&
-        prev.y === box.y &&
-        prev.width === box.width &&
-        prev.height === box.height
+        same(prev.x, box.x) &&
+        same(prev.y, box.y) &&
+        same(prev.width, box.width) &&
+        same(prev.height, box.height)
       ) {
         return;
       }

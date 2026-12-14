@@ -496,7 +496,9 @@ export function createFabricScene(options: FabricSceneOptions): FabricSceneHandl
         camera.updateProjectionMatrix();
         unit = (2 * tanHalfFov * CAMERA_DISTANCE) / next.height;
       }
-      flowTarget = next.paused ? 0 : 1;
+      // Nothing to animate unless the worker is live and at least one link carries work
+      const carriesWork = [...next.upstream, ...next.runs].some((node) => node.active);
+      flowTarget = !next.paused && carriesWork ? 1 : 0;
       rebuild();
       request();
     },

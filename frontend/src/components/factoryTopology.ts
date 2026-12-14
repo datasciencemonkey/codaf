@@ -197,6 +197,12 @@ export const FABRIC_HEIGHT = 128;
 export const FABRIC_DEFAULT_WIDTH = 960;
 /** Below this strip width the map folds into its one-line summary bar. */
 export const FABRIC_MIN_WIDTH = 560;
+/**
+ * A folded strip only unfolds once it is this much wider than the fold point. The map is taller
+ * than its summary bar, so without the margin a page whose scrollbar appears only for the taller
+ * strip would fold, lose the scrollbar, unfold, and repeat forever.
+ */
+export const FABRIC_UNFOLD_MARGIN = 24;
 
 /** Matches the section cards' 22px content inset so the strip lines up with the view below. */
 const LABEL_INSET = 22;

@@ -86,8 +86,17 @@ describe("CoDAF Control Plane SPA", () => {
     expect(strip.dataset.flow).toBe("paused");
     expect(screen.getByTestId("fabric-node-hub").textContent).toBe("Control PlaneWorker paused");
 
+    // Typing "factory" + Enter must keep landing on a Factory entry, so no built-in command
+    // (including the topology toggle) may match that word
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    fireEvent.change(screen.getByLabelText("Filter commands"), { target: { value: "factory" } });
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+    fireEvent.keyDown(screen.getByLabelText("Filter commands"), { key: "Escape" });
+    expect(screen.queryByTestId("command-palette")).toBeNull();
+
     // Command Palette closes in the same tick (no exit tween here) and can fold the strip away
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    expect((screen.getByLabelText("Filter commands") as HTMLInputElement).value).toBe("");
     fireEvent.change(screen.getByLabelText("Filter commands"), { target: { value: "Topology" } });
     fireEvent.keyDown(screen.getByLabelText("Filter commands"), { key: "Enter" });
     expect(screen.queryByTestId("command-palette")).toBeNull();
