@@ -44,6 +44,7 @@ WEBAUTHN_EXEMPT_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/auth/webauthn/register"),
         ("POST", "/api/tickets/draft"),
         ("POST", "/api/preferences/suggest"),
+        ("POST", "/api/a2ui/turn"),
         ("POST", "/api/a2ui/event"),
         ("POST", "/api/github/auth/poll"),
     }
@@ -355,12 +356,12 @@ class WebAuthnService:
         return cred
 
     async def revoke_credential(self, owner_user: str, cred_id: str) -> bool:
-        """Revoke a registered credential, refusing to delete the owner's sole remaining key."""
+        """Revoke a registered credential (allows disabling last key when opt-in mode)."""
         async with self._lifecycle_lock:
             creds = await self.store.list_credentials(owner_user)
             if not any(c.cred_id == cred_id for c in creds):
                 return False
-            if len(creds) <= 1:
+            if self.settings.require_webauthn and len(creds) <= 1:
                 raise WebAuthnConflictError(
                     "Cannot revoke the sole remaining WebAuthn passkey; enroll a backup key first"
                 )
@@ -609,6 +610,17 @@ class DefaultDenyWebAuthnMiddleware:
             state["webauthn_verified"] = True
             await self.app(scope, receive, send)
             return
+
+        # Opt-in passkey mode (CODAF_REQUIRE_WEBAUTHN=false): enforce Touch ID once a passkey
+        # is enrolled in Setup & Auth; allow SSO+JWKS+CSRF when 0 passkeys are enrolled.
+        if not self.settings.require_webauthn:
+            owner_check = str(state.get("owner_user", ""))
+            if owner_check:
+                enrolled = await self.webauthn.store.list_credentials(owner_check)
+                if not enrolled:
+                    state["webauthn_verified"] = False
+                    await self.app(scope, receive, send)
+                    return
 
         if scope_type == "websocket":
             # Browser WebSockets cannot send custom headers: require single-use WS ticket

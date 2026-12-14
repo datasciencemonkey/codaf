@@ -240,6 +240,7 @@ def test_webauthn_exempt_routes_snapshot_contains_no_privileged_endpoints() -> N
             ("POST", "/api/auth/webauthn/register"),
             ("POST", "/api/tickets/draft"),
             ("POST", "/api/preferences/suggest"),
+            ("POST", "/api/a2ui/turn"),
             ("POST", "/api/a2ui/event"),
             ("POST", "/api/github/auth/poll"),
         }

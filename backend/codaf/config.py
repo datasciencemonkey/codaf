@@ -77,6 +77,7 @@ class Settings:
     bind_port: int = 8000
     build_variant: str = "marketplace"
     allow_in_memory_webauthn: bool = False
+    require_webauthn: bool = True
     webauthn_setup_code: str | None = field(repr=False, default=None)
     max_body_bytes: int = 1_048_576
     jwks_url: str | None = None
@@ -178,6 +179,7 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
         source.get("CODAF_PATH_A_SOCKET") or "/tmp/codaf-run/path-a.sock"  # noqa: S108
     ).strip()
     allow_in_memory = _parse_bool(source.get("CODAF_ALLOW_IN_MEMORY_WEBAUTHN"), default=False)
+    require_webauthn = _parse_bool(source.get("CODAF_REQUIRE_WEBAUTHN"), default=True)
     setup_code = (source.get("CODAF_WEBAUTHN_SETUP_CODE") or "").strip() or None
     raw_ws_host = (source.get("DATABRICKS_HOST") or "").strip().rstrip("/")
     if raw_ws_host and not raw_ws_host.startswith(("http://", "https://")):
@@ -283,6 +285,7 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
         bind_port=bind_port,
         build_variant=build_variant,
         allow_in_memory_webauthn=allow_in_memory,
+        require_webauthn=require_webauthn,
         webauthn_setup_code=setup_code,
         jwks_url=jwks_url,
         jwks_issuer=jwks_issuer,
