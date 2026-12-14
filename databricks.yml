@@ -6,8 +6,11 @@ variables:
     description: "Databricks App name for this single-user CoDAF Industry instance"
     default: codaf
   owner_user:
-    description: "Stable Databricks user ID of the single app owner"
-    default: ${workspace.current_user.userName}
+    description: "Immutable Databricks user ID of the single app owner"
+    default: ${workspace.current_user.id}
+  app_host:
+    description: "Databricks App public hostname for WebAuthn RP ID, Origin, and CSP"
+    default: ${var.app_name}.cloud.databricksapps.com
   cred_key_secret_scope:
     description: "Databricks secret scope holding CODAF_CRED_KEY"
     default: codaf

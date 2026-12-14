@@ -76,6 +76,9 @@ class Settings:
     webauthn_setup_code: str | None = field(repr=False, default=None)
     max_body_bytes: int = 1_048_576
     jwks_url: str | None = None
+    jwks_issuer: str | None = None
+    jwks_audience: str | None = None
+    allow_unverified_proxy: bool = False
 
     def validate_webauthn_store(self, store: WebAuthnCredentialStore) -> None:
         """Refuse to run production with an ephemeral InMemoryWebAuthnStore."""
@@ -157,6 +160,16 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
     allow_in_memory = _parse_bool(source.get("CODAF_ALLOW_IN_MEMORY_WEBAUTHN"), default=False)
     setup_code = (source.get("CODAF_WEBAUTHN_SETUP_CODE") or "").strip() or None
     jwks_url = (source.get("CODAF_JWKS_URL") or "").strip() or None
+    jwks_issuer = (source.get("CODAF_JWKS_ISSUER") or "").strip() or None
+    jwks_audience = (source.get("CODAF_JWKS_AUDIENCE") or "").strip() or None
+    allow_unverified_proxy = _parse_bool(
+        source.get("CODAF_ALLOW_UNVERIFIED_PROXY"), default=False
+    )
+    if in_databricks_apps and not dev_mode and not jwks_url and not allow_unverified_proxy:
+        raise ConfigurationError(
+            "CODAF_JWKS_URL must be configured in Databricks Apps production so "
+            "X-Forwarded-Access-Token is cryptographically verified."
+        )
 
     return Settings(
         owner_user=owner_user,
@@ -172,4 +185,7 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
         allow_in_memory_webauthn=allow_in_memory,
         webauthn_setup_code=setup_code,
         jwks_url=jwks_url,
+        jwks_issuer=jwks_issuer,
+        jwks_audience=jwks_audience,
+        allow_unverified_proxy=allow_unverified_proxy,
     )

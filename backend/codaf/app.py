@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import FastAPI
 
 from codaf.api.registry import register_routers
+from codaf.auth.jwks import CachedJwksVerifier
 from codaf.auth.middleware import JwksVerifier, TrustBoundaryMiddleware
 from codaf.auth.peer import IPAddress, PeerPolicyMiddleware
 from codaf.auth.webauthn import DefaultDenyWebAuthnMiddleware, WebAuthnService
@@ -40,8 +41,18 @@ def create_main_app(
         redoc_url=None,
         openapi_url="/api/openapi.json" if cfg.dev_mode else None,
     )
+    resolved_jwks: JwksVerifier | None = jwks_verifier
+    if resolved_jwks is None and not cfg.dev_mode and cfg.jwks_url:
+        resolved_jwks = CachedJwksVerifier(
+            jwks_url=cfg.jwks_url,
+            expected_sub=cfg.owner_user,
+            expected_iss=cfg.jwks_issuer,
+            expected_aud=cfg.jwks_audience,
+        )
+
     app.state.settings = cfg
     app.state.webauthn = webauthn
+    app.state.jwks_verifier = resolved_jwks
     app.state.broker = broker or FakeCredentialBroker()
     app.state.mounted_routers = register_routers(app, build_variant=cfg.build_variant)
     register_error_handlers(app)
@@ -52,7 +63,7 @@ def create_main_app(
     # 3. TrustBoundaryMiddleware (owner, JWKS, Origin, CSRF, raw body hash <= 1MB, CSP)
     # 4. DefaultDenyWebAuthnMiddleware (innermost — verifies WebAuthn using body hash + owner)
     app.add_middleware(DefaultDenyWebAuthnMiddleware, settings=cfg, webauthn=webauthn)
-    app.add_middleware(TrustBoundaryMiddleware, settings=cfg, jwks_verifier=jwks_verifier)
+    app.add_middleware(TrustBoundaryMiddleware, settings=cfg, jwks_verifier=resolved_jwks)
     app.add_middleware(PeerPolicyMiddleware, settings=cfg, local_ips=local_ips)
     app.add_middleware(SecurityHeadersAndRequestIdMiddleware, settings=cfg)
 

@@ -51,11 +51,24 @@ def build_csp_header(app_host: str, *, dev_mode: bool = False) -> str:
     )
 
 
-def _headers_dict(scope: Scope) -> dict[str, str]:
+_SINGLETON_PROXY_HEADERS = frozenset({"x-forwarded-user", "x-forwarded-access-token"})
+
+
+def _parse_headers_checked(scope: Scope) -> tuple[dict[str, str], str | None]:
+    """Parse headers and reject duplicate or comma-stuffed X-Forwarded-* identity headers."""
     out: dict[str, str] = {}
+    counts: dict[str, int] = {}
     for raw_k, raw_v in scope.get("headers", []):
-        out[raw_k.decode("latin1").lower()] = raw_v.decode("latin1")
-    return out
+        k = raw_k.decode("latin1").lower()
+        v = raw_v.decode("latin1")
+        if k in _SINGLETON_PROXY_HEADERS:
+            counts[k] = counts.get(k, 0) + 1
+            if counts[k] > 1:
+                return {}, f"Duplicate {k} header rejected"
+            if k == "x-forwarded-user" and "," in v:
+                return {}, "Multiple values in x-forwarded-user header rejected"
+        out[k] = v
+    return out, None
 
 
 class TrustBoundaryMiddleware:
@@ -102,7 +115,10 @@ class TrustBoundaryMiddleware:
             await self.app(scope, receive, send_with_security_headers)
             return
 
-        headers = _headers_dict(scope)
+        headers, dup_err = _parse_headers_checked(scope)
+        if dup_err is not None:
+            await self._deny(scope_type, receive, send_with_security_headers, 400, dup_err)
+            return
         forwarded_user = headers.get("x-forwarded-user", "").strip()
         if not forwarded_user and self.settings.dev_mode:
             forwarded_user = self.settings.owner_user
