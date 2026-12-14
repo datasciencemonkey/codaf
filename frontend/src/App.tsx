@@ -7,10 +7,12 @@ import {
 } from "./auth/webauthn";
 import { AttentionQueue, type AttentionItem } from "./components/AttentionQueue";
 import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
+import { FactoryCanvas3D } from "./components/FactoryCanvas3D";
+import { NoticeBanner } from "./components/NoticeBanner";
+import { StatusPill } from "./components/StatusPill";
 import { StepUpSheet, type StepUpSheetState } from "./components/StepUpSheet";
 import {
   AlertIcon,
-  CloseIcon,
   InboxIcon,
   LayersIcon,
   MoonIcon,
@@ -34,6 +36,8 @@ import {
   type OmnigentStatusData,
   type SetupStatusData,
 } from "./components/SetupPanel";
+import { loadGsap } from "./motion/gsapMotion";
+import { useNavIndicator, useViewReveal } from "./motion/useMotion";
 import { TerminalView, type TerminalTab } from "./terminal/TerminalView";
 
 type TabId = "attention" | "workspace" | "factories" | "terminal" | "preferences" | "setup";
@@ -116,6 +120,15 @@ function readInitialTheme(): ThemeMode {
   return "light";
 }
 
+function readInitialFabricCollapsed(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem("codaf-fabric") === "collapsed";
+  } catch {
+    return false;
+  }
+}
+
 async function readErrorDetail(resp: Response): Promise<string> {
   try {
     const data = await resp.json();
@@ -137,6 +150,9 @@ export function App({
   const [tab, setTabState] = useState<TabId>(() => readHashTab());
   const [theme, setTheme] = useState<ThemeMode>(() => readInitialTheme());
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [fabricCollapsed, setFabricCollapsed] = useState<boolean>(() =>
+    readInitialFabricCollapsed()
+  );
 
   const [loadState, setLoadState] = useState<LoadState>(isLiveMode ? "loading" : "ready");
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -186,6 +202,17 @@ export function App({
 
   const sseRef = useRef<EventSource | null>(null);
   const bannerTimerRef = useRef<number | null>(null);
+  const navRef = useRef<HTMLElement | null>(null);
+  const navPillRef = useRef<HTMLSpanElement | null>(null);
+  const workbenchRef = useRef<HTMLElement | null>(null);
+  const topbarTitleRef = useRef<HTMLElement | null>(null);
+
+  // Motion: GSAP arrives as a lazy chunk after first paint, so the first view never animates
+  useEffect(() => {
+    void loadGsap();
+  }, []);
+  useViewReveal(workbenchRef, tab, topbarTitleRef);
+  useNavIndicator(navRef, navPillRef, tab);
 
   const showNotice = useCallback((text: string, tone: "ok" | "err" = "ok") => {
     setActionBanner({ text, tone });
@@ -214,6 +241,16 @@ export function App({
       // Ignore storage failures
     }
   }, [theme]);
+
+  const toggleFabric = useCallback(() => setFabricCollapsed((prev) => !prev), []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("codaf-fabric", fabricCollapsed ? "collapsed" : "expanded");
+    } catch {
+      // Ignore storage failures
+    }
+  }, [fabricCollapsed]);
 
   useEffect(() => {
     const onHashChange = () => setTabState(readHashTab());
@@ -937,6 +974,13 @@ export function App({
         label: "Refresh Live State",
         run: () => void refreshLiveState(),
       },
+      {
+        id: "act-fabric",
+        group: "Action",
+        // No "factory" in the label: typing it must still land on the first Factory entry
+        label: fabricCollapsed ? "Show Topology Map" : "Hide Topology Map",
+        run: toggleFabric,
+      },
     ];
     for (const f of factories) {
       cmds.push({
@@ -950,7 +994,17 @@ export function App({
       });
     }
     return cmds;
-  }, [factories, paused, theme, setTab, handleTogglePause, handleCreateTerminal, refreshLiveState]);
+  }, [
+    factories,
+    paused,
+    theme,
+    fabricCollapsed,
+    setTab,
+    handleTogglePause,
+    handleCreateTerminal,
+    refreshLiveState,
+    toggleFabric,
+  ]);
 
   return (
     <div className="codaf-shell">
@@ -966,7 +1020,8 @@ export function App({
             <p className="codaf-subtitle">Control Plane Shell</p>
           </header>
 
-          <nav className="codaf-nav" aria-label="Control Plane Views">
+          <nav className="codaf-nav" aria-label="Control Plane Views" ref={navRef}>
+            <span className="codaf-nav-indicator" aria-hidden="true" ref={navPillRef} />
             <button
               type="button"
               className={`codaf-nav-btn ${tab === "attention" ? "is-active" : ""}`}
@@ -1046,18 +1101,12 @@ export function App({
 
         <div className="codaf-rail-status" data-testid="status-bar">
           <div className="codaf-status-row">
-            <span
-              className={
-                authState === "RUNNING"
-                  ? "codaf-pill is-ok"
-                  : authState === "LOADING"
-                    ? "codaf-pill"
-                    : "codaf-pill is-warn"
-              }
+            <StatusPill
+              tone={authState === "RUNNING" ? "ok" : authState === "LOADING" ? "neutral" : "warn"}
+              value={authState}
             >
-              <span className="codaf-dot" />
               Auth: {authState}
-            </span>
+            </StatusPill>
           </div>
           <div className="codaf-status-row">
             <span className="codaf-pill" title={githubLogin ?? "Sign in required"}>
@@ -1065,10 +1114,9 @@ export function App({
             </span>
           </div>
           <div className="codaf-status-row">
-            <span className={paused ? "codaf-pill is-warn" : "codaf-pill is-ok"}>
-              <span className="codaf-dot" />
+            <StatusPill tone={paused ? "warn" : "ok"} value={paused ? "PAUSED" : "ACTIVE"}>
               Worker: {paused ? "PAUSED" : "ACTIVE"}
-            </span>
+            </StatusPill>
           </div>
           <button
             type="button"
@@ -1084,7 +1132,9 @@ export function App({
       <div className="codaf-main-col">
         <header className="codaf-topbar">
           <div className="codaf-topbar-left">
-            <strong className="codaf-topbar-title">{TAB_TITLES[tab]}</strong>
+            <strong className="codaf-topbar-title" ref={topbarTitleRef}>
+              {TAB_TITLES[tab]}
+            </strong>
             <span className="codaf-topbar-meta codaf-tabular">
               {runs.length} {runs.length === 1 ? "run" : "runs"} · {factories.length}{" "}
               {factories.length === 1 ? "factory" : "factories"}
@@ -1132,7 +1182,17 @@ export function App({
           </div>
         </header>
 
-        <main className="codaf-workbench">
+        <main className="codaf-workbench" ref={workbenchRef}>
+          <FactoryCanvas3D
+            workerPaused={paused}
+            authState={authState}
+            githubLogin={githubLogin}
+            runs={runs}
+            collapsed={fabricCollapsed}
+            onToggleCollapsed={toggleFabric}
+            suspended={paletteOpen || stepUpState !== null}
+          />
+
           {loadState === "error" && (
             <div role="alert" className="codaf-alert is-error" data-testid="load-error-banner">
               <AlertIcon size={15} />
@@ -1144,21 +1204,11 @@ export function App({
           )}
 
           {actionBanner && (
-            <div
-              role="status"
-              className={`codaf-banner is-${actionBanner.tone}`}
-              data-testid="action-banner"
-            >
-              <span>{actionBanner.text}</span>
-              <button
-                type="button"
-                className="btn-ghost btn-icon"
-                aria-label="Dismiss notification"
-                onClick={() => setActionBanner(null)}
-              >
-                <CloseIcon size={13} />
-              </button>
-            </div>
+            <NoticeBanner
+              tone={actionBanner.tone}
+              text={actionBanner.text}
+              onDismiss={() => setActionBanner(null)}
+            />
           )}
 
           {tab === "attention" && (

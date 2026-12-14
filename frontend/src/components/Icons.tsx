@@ -165,3 +165,14 @@ export function PlayIcon(props: IconProps) {
     </IconBase>
   );
 }
+
+export function ChevronIcon({
+  direction = "down",
+  ...props
+}: IconProps & { direction?: "up" | "down" }) {
+  return (
+    <IconBase {...props}>
+      <path d={direction === "up" ? "M3.75 10L8 5.75 12.25 10" : "M3.75 6L8 10.25 12.25 6"} />
+    </IconBase>
+  );
+}

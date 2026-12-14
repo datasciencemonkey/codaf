@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useOverlayPresence } from "../motion/useMotion";
 import { CloseIcon, SearchIcon } from "./Icons";
 
 export interface PaletteCommand {
@@ -18,7 +19,19 @@ interface Props {
 export function CommandPalette({ open, onClose, commands }: Props) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const [wasOpen, setWasOpen] = useState(open);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  // Start every opening from a clean list. Done while rendering (not in an effect) so the rows
+  // the reveal staggers are the ones that will actually be on screen.
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      setQuery("");
+      setActiveIndex(0);
+    }
+  }
+  const { present, backdropRef, panelRef } = useOverlayPresence(open, ".codaf-palette-item");
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -30,8 +43,6 @@ export function CommandPalette({ open, onClose, commands }: Props) {
 
   useEffect(() => {
     if (open) {
-      setQuery("");
-      setActiveIndex(0);
       setTimeout(() => inputRef.current?.focus(), 0);
     }
   }, [open]);
@@ -42,7 +53,7 @@ export function CommandPalette({ open, onClose, commands }: Props) {
     }
   }, [filtered.length, activeIndex]);
 
-  if (!open) return null;
+  if (!present) return null;
 
   const execute = (cmd: PaletteCommand | undefined) => {
     if (!cmd) return;
@@ -52,16 +63,18 @@ export function CommandPalette({ open, onClose, commands }: Props) {
 
   return (
     <div
+      ref={backdropRef}
       className="codaf-palette-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label="Command Palette"
       data-testid="command-palette"
+      inert={!open}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="codaf-palette">
+      <div ref={panelRef} className="codaf-palette">
         <div className="codaf-palette-head">
           <SearchIcon size={16} />
           <input

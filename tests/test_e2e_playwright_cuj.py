@@ -39,6 +39,39 @@ def _has_playwright_and_chrome() -> bool:
     return True
 
 
+_MOTION_SETTLED_JS = """() => {
+    const choreographed = document.querySelectorAll(
+        '.codaf-workbench > *, .codaf-workbench > .codaf-section > *, '
+        + '.codaf-palette-backdrop, .codaf-palette, .codaf-palette-item, .codaf-stepup-card'
+    );
+    for (const el of choreographed) {
+        if ((el.style.opacity !== '' && el.style.opacity !== '1') || el.style.transform !== '') {
+            return false;
+        }
+    }
+    const active = document.querySelector('.codaf-nav-btn.is-active');
+    const pill = document.querySelector('.codaf-nav[data-indicator="ready"] .codaf-nav-indicator');
+    if (!active || !pill) return true;
+    const a = active.getBoundingClientRect();
+    const p = pill.getBoundingClientRect();
+    return Math.abs(a.left - p.left) < 0.5 && Math.abs(a.top - p.top) < 0.5;
+}"""
+
+
+def _capture(page: object, path: Path) -> None:
+    """Take a full-page screenshot of a settled UI, from the top of the document.
+
+    - Every GSAP tween clears its inline `opacity`/`transform` on completion, so "no
+      choreographed element still carries either, and the nav pill sits on the active item"
+      is an exact, sleep-free signal that view/overlay/nav motion has landed.
+    - Playwright's click retries can leave the document scrolled; full-page captures of a
+      scrolled page draw the sticky rail and top bar mid-document, so reset to the top first.
+    """
+    page.wait_for_function(_MOTION_SETTLED_JS)  # type: ignore[attr-defined]
+    page.evaluate("() => window.scrollTo(0, 0)")  # type: ignore[attr-defined]
+    page.screenshot(path=str(path), full_page=True)  # type: ignore[attr-defined]
+
+
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
@@ -252,7 +285,9 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             browser = p.chromium.launch(
                 executable_path=CHROME_PATH,
                 headless=True,
-                args=["--no-sandbox"],
+                # SwiftShader keeps WebGL2 available in headless Chrome builds that no longer fall
+                # back to software GL on their own, so the topology strip's real scene is tested.
+                args=["--no-sandbox", "--enable-unsafe-swiftshader"],
             )
             context = browser.new_context(viewport={"width": 1280, "height": 840})
             page = context.new_page()
@@ -273,6 +308,18 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             )
             assert "Worker: ACTIVE" in page.locator('[data-testid="status-bar"]').inner_text()
 
+            # Factory Topology strip: the lazy Three.js chunk renders real WebGL2 under strict CSP
+            page.wait_for_function(
+                "() => document.querySelector('[data-testid=\"factory-topology\"]')"
+                "?.dataset.renderer === 'webgl'"
+            )
+            topology = page.locator('[data-testid="factory-topology"]')
+            assert topology.get_attribute("data-flow") == "live"
+            topology_text = topology.inner_text()
+            for expected_node in ("Control Plane", "Genie One", "Unity Gateway", "run-ask-cuj"):
+                assert expected_node in topology_text
+            assert page.locator('[data-testid="factory-topology"] canvas').count() == 1
+
             # Verify zero XSS & zero links inside Untrusted Agent Question banner
             assert page.evaluate("() => window.__xss === undefined") is True
             assert page.locator('[data-testid="untrusted-agent-banner"]').is_visible()
@@ -281,7 +328,7 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             assert page.locator('[data-testid="attention-awaiting_input"] a').count() == 0
 
             # Screenshot 1: Attention Queue
-            page.screenshot(path=str(screenshot_dir / "01-attention-queue.png"), full_page=True)
+            _capture(page, screenshot_dir / "01-attention-queue.png")
 
             # 2. Approve ticket & reply to agent question (real FastAPI + CSRF + Postgres 16.2)
             page.get_by_role("button", name="Approve Ticket (WebAuthn)").click()
@@ -307,7 +354,7 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             assert "via Anthropic Tool Runner" in a2ui_text
             assert "CoDAF Demo Factory (datasciencemonkey/codaf)" in a2ui_text
             assert len(server_holder["orch_turns"]) == 2  # type: ignore[arg-type]
-            page.screenshot(path=str(screenshot_dir / "02-a2ui-workspace.png"), full_page=True)
+            _capture(page, screenshot_dir / "02-a2ui-workspace.png")
 
             # 4. Factories & Live Runs CUJ: create new factory + stream real SSE run transcript!
             page.get_by_role("button", name="Factories & Runs").click()
@@ -329,7 +376,7 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                 "Analyzing Lakebase schema..."
                 in page.locator('[data-testid="run-sse-transcript"]').inner_text()
             )
-            page.screenshot(path=str(screenshot_dir / "05-factories-live-sse.png"), full_page=True)
+            _capture(page, screenshot_dir / "05-factories-live-sse.png")
 
             # 5. Preferences CUJ: quarantined verbatim + raw_signal -> Activate -> Promote Global
             page.get_by_role("button", name="Preferences").click()
@@ -338,9 +385,7 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                 page.locator('[data-testid="pref-raw-signal"]').inner_text()
                 == "no sqlite shims please"
             )
-            page.screenshot(
-                path=str(screenshot_dir / "03-preferences-quarantine.png"), full_page=True
-            )
+            _capture(page, screenshot_dir / "03-preferences-quarantine.png")
 
             page.get_by_role("button", name="Confirm & Activate (WebAuthn)").click()
             page.wait_for_selector('[data-testid="pref-active"]')
@@ -360,7 +405,7 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                 "() => (document.querySelector('[data-testid=\"terminal-output\"]')"
                 "?.textContent || '').includes('CODAF_PTY_LIVE_OK')"
             )
-            page.screenshot(path=str(screenshot_dir / "04-browser-terminal.png"), full_page=True)
+            _capture(page, screenshot_dir / "04-browser-terminal.png")
 
             # 7. Worker Pause/Resume CUJ
             page.get_by_role("button", name="Pause Worker").click()
@@ -368,11 +413,14 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                 "() => (document.querySelector('[data-testid=\"status-bar\"]')"
                 "?.textContent || '').includes('Worker: PAUSED')"
             )
+            assert topology.get_attribute("data-flow") == "paused"
+            assert "Worker paused" in topology.inner_text()
             page.get_by_role("button", name="Resume Worker").click()
             page.wait_for_function(
                 "() => (document.querySelector('[data-testid=\"status-bar\"]')"
                 "?.textContent || '').includes('Worker: ACTIVE')"
             )
+            assert topology.get_attribute("data-flow") == "live"
 
             # 7b. Setup & Auth onboarding CUJ + Dark Mode + Cmd/Ctrl+K Command Palette
             page.get_by_role("button", name="Setup & Auth").click()
@@ -384,18 +432,34 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                 "() => (document.querySelector('[data-testid=\"action-banner\"]')"
                 "?.textContent || '').includes('Device-Code')"
             )
-            page.screenshot(path=str(screenshot_dir / "06-setup-and-auth.png"), full_page=True)
+            _capture(page, screenshot_dir / "06-setup-and-auth.png")
 
             # Dark theme toggle + Command Palette visual check
             page.locator('[data-testid="theme-toggle"]').click()
             assert page.evaluate("() => document.documentElement.dataset.theme") == "dark"
             page.keyboard.press("Control+k")
             page.wait_for_selector('[data-testid="command-palette"]')
-            page.screenshot(
-                path=str(screenshot_dir / "07-dark-command-palette.png"), full_page=True
-            )
+            _capture(page, screenshot_dir / "07-dark-command-palette.png")
             page.keyboard.press("Escape")
+            page.wait_for_selector('[data-testid="command-palette"]', state="detached")
             page.locator('[data-testid="theme-toggle"]').click()
+
+            # Zero horizontal overflow at desktop and laptop widths, once the WebGL strip has
+            # re-laid itself out (its drawing buffer matches the strip's new width)
+            for viewport_width in (1440, 1024):
+                page.set_viewport_size({"width": viewport_width, "height": 840})
+                page.wait_for_function(
+                    "() => { const strip = document.querySelector("
+                    "'[data-testid=\"factory-topology\"]');"
+                    " const canvas = strip?.querySelector('canvas');"
+                    " return !!canvas && canvas.width === Math.floor("
+                    "strip.clientWidth * Math.min(window.devicePixelRatio, 2)); }"
+                )
+                assert page.evaluate(
+                    "() => document.documentElement.scrollWidth"
+                    " <= document.documentElement.clientWidth"
+                ), f"Horizontal overflow at {viewport_width}px"
+            page.set_viewport_size({"width": 1280, "height": 840})
 
             # Confirm ZERO console errors & ZERO page errors across entire CUJ!
             assert page_errors == [], f"Unexpected browser page errors: {page_errors}"
