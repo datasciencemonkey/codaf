@@ -31,6 +31,7 @@ from codaf.llm.pricing import (
     record_llm_call,
 )
 from codaf.memory.preferences import PreferenceStore
+from codaf.observability import emit_security_audit
 from codaf.protocols import CredentialBroker
 from codaf.publisher.bundle_checker import DENIED_PATH_PATTERNS, _path_matches_any
 
@@ -713,9 +714,19 @@ class AnthropicOrchestrator:
             )
 
         async with acquire_connection(self._conn) as db:
-            pref_ctx = await PreferenceStore(db).format_prompt_context(
+            pref_ctx, injected_pref_ids = await PreferenceStore(db).format_prompt_context_with_ids(
                 owner=owner_user,
                 factory_id=factory_id,
+            )
+        if injected_pref_ids:
+            emit_security_audit(
+                "orchestrator_preferences_injected",
+                actor=owner_user,
+                details={
+                    "conversation_id": conv_id,
+                    "factory_id": factory_id,
+                    "pref_ids": injected_pref_ids,
+                },
             )
 
         system_prompt = (
