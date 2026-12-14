@@ -157,6 +157,7 @@ class OrchestratorTurnResult:
     cache_write_input_tokens: int = 0
     usd_cost: float = 0.0
     outcome: str = "ok"
+    user_turn_id: int | None = None
 
 
 def _serialize_content_blocks(blocks: list[Any]) -> list[dict[str, Any]]:
@@ -199,6 +200,7 @@ class AnthropicOrchestrator:
         model: str = DEFAULT_ORCHESTRATOR_MODEL,
         max_iterations: int = 6,
         refusal_fallback_model: str | None = None,
+        auto_distill_preferences: bool = False,
         transport: httpx2.AsyncBaseTransport | None = None,
     ) -> None:
         self._conn = conn
@@ -209,6 +211,7 @@ class AnthropicOrchestrator:
         self._model = model
         self._max_iterations = max_iterations
         self._refusal_fallback_model = refusal_fallback_model
+        self.auto_distill_preferences = auto_distill_preferences
         self._transport = transport
         self._shared_http_client: DefaultAsyncHttpxClient | None = None
         self._base_client: AsyncAnthropic | None = None
@@ -295,13 +298,16 @@ class AnthropicOrchestrator:
         assistant_blocks: list[dict[str, Any]],
         input_tokens: int,
         output_tokens: int,
-    ) -> None:
+        principal: str = "owner_browser",
+    ) -> int:
         async with acquire_connection(self._conn) as db:
-            await db.execute(
+            u_cur = await db.execute(
                 """
                 INSERT INTO codaf.turns
-                  (conversation_id, team_id, launched_by, factory_id, seq, role, content_blocks)
-                VALUES (%s, %s, %s, %s, %s, 'user', %s::jsonb)
+                  (conversation_id, team_id, launched_by, factory_id, seq, role,
+                   content_blocks, principal)
+                VALUES (%s, %s, %s, %s, %s, 'user', %s::jsonb, %s)
+                RETURNING turn_id
                 """,
                 (
                     conversation_id,
@@ -310,14 +316,17 @@ class AnthropicOrchestrator:
                     factory_id,
                     next_seq,
                     json.dumps(user_blocks),
+                    principal,
                 ),
             )
+            u_row = await u_cur.fetchone()
+            user_turn_id = int(u_row[0]) if u_row is not None else 0
             await db.execute(
                 """
                 INSERT INTO codaf.turns
                   (conversation_id, team_id, launched_by, factory_id, seq, role, content_blocks,
-                   input_tokens, output_tokens)
-                VALUES (%s, %s, %s, %s, %s, 'assistant', %s::jsonb, %s, %s)
+                   input_tokens, output_tokens, principal)
+                VALUES (%s, %s, %s, %s, %s, 'assistant', %s::jsonb, %s, %s, %s)
                 """,
                 (
                     conversation_id,
@@ -328,8 +337,10 @@ class AnthropicOrchestrator:
                     json.dumps(assistant_blocks),
                     input_tokens,
                     output_tokens,
+                    principal,
                 ),
             )
+        return user_turn_id
 
     async def draft_structured_tickets(
         self,
@@ -721,14 +732,15 @@ class AnthropicOrchestrator:
         mode: str,
         title: str,
         alert_message: str,
-        severity: str = "warning",
+        tone: str = "warning",
         body_markdown: str = "",
+        retry_prompt: str | None = None,
     ) -> dict[str, Any]:
         blocks: list[dict[str, Any]] = [
             {
                 "id": "outcome-alert",
                 "component": "Alert",
-                "props": {"severity": severity, "message": alert_message},
+                "props": {"tone": tone, "title": title, "message": alert_message},
             }
         ]
         if body_markdown.strip():
@@ -737,6 +749,21 @@ class AnthropicOrchestrator:
                     "id": "partial-md",
                     "component": "Markdown",
                     "props": {"text": body_markdown.strip()},
+                }
+            )
+        if retry_prompt:
+            blocks.append(
+                {
+                    "id": "retry-btn",
+                    "component": "Button",
+                    "props": {
+                        "label": "Retry Turn",
+                        "onClick": {
+                            "@call": "invoke_codaf_action",
+                            "action": "run_genie_followup",
+                            "payload": {"prompt": retry_prompt[:500]},
+                        },
+                    },
                 }
             )
         return self._a2ui.create_structured_surface(
@@ -756,6 +783,7 @@ class AnthropicOrchestrator:
         run_id: str | None = None,
         obo_token: str | None = None,
         conversation_id: str | None = None,
+        principal: str = "owner_browser",
         on_envelope: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> OrchestratorTurnResult:
         """Execute a persistent multi-turn orchestrator turn via Anthropic SDK Tool Runner."""
@@ -775,7 +803,8 @@ class AnthropicOrchestrator:
                 mode=mode,
                 title="Authentication Required",
                 alert_message=msg_text,
-                severity="error",
+                tone="error",
+                retry_prompt=prompt,
             )
             env["conversation_id"] = conv_id
             if on_envelope is not None:
@@ -926,6 +955,7 @@ class AnthropicOrchestrator:
                 anthropic.APITimeoutError,
                 anthropic.APIConnectionError,
                 anthropic.APIStatusError,
+                anthropic.APIError,
             ) as exc:
                 return last_m, "upstream_error", f"Unity AI Gateway upstream error: {exc}"
 
@@ -950,7 +980,7 @@ class AnthropicOrchestrator:
         if err_outcome is not None or final_msg is None:
             outcome = err_outcome or "upstream_error"
             detail = err_detail or "Orchestrator turn failed to produce a response."
-            sev = "warning" if outcome == "rate_limited" else "error"
+            tone = "warning" if outcome == "rate_limited" else "error"
             title_map = {
                 "rate_limited": "Rate Limited — Retry Shortly",
                 "auth_required": "Authentication Required",
@@ -960,7 +990,8 @@ class AnthropicOrchestrator:
                 mode=mode,
                 title=title_map.get(outcome, "Orchestrator Error"),
                 alert_message=detail,
-                severity=sev,
+                tone=tone,
+                retry_prompt=prompt,
             )
             env["conversation_id"] = conv_id
             await self._a2ui.persist_envelope(
@@ -998,7 +1029,8 @@ class AnthropicOrchestrator:
                 mode=mode,
                 title="Request Declined",
                 alert_message=refusal_text,
-                severity="warning",
+                tone="warning",
+                retry_prompt=prompt,
             )
             env["conversation_id"] = conv_id
             await self._a2ui.persist_envelope(
@@ -1008,7 +1040,7 @@ class AnthropicOrchestrator:
                 factory_id=factory_id,
                 conversation_id=conv_id,
             )
-            await self._append_turns(
+            user_turn_id = await self._append_turns(
                 conversation_id=conv_id,
                 team_id=team_id,
                 owner_user=owner_user,
@@ -1018,6 +1050,7 @@ class AnthropicOrchestrator:
                 assistant_blocks=[{"type": "text", "text": refusal_text}],
                 input_tokens=in_toks,
                 output_tokens=out_toks,
+                principal=principal,
             )
             if on_envelope is not None:
                 await on_envelope(env)
@@ -1033,6 +1066,7 @@ class AnthropicOrchestrator:
                 usd_cost=total_usd,
                 outcome="refused",
                 conversation_id=conv_id,
+                user_turn_id=user_turn_id,
             )
 
         assistant_blocks = _serialize_content_blocks(list(final_msg.content))
@@ -1040,16 +1074,17 @@ class AnthropicOrchestrator:
         final_text = "\n".join(text_parts).strip() or "Completed orchestrator turn."
 
         outcome = "ok"
-        if stop_reason == "max_tokens":
+        if stop_reason in {"max_tokens", "model_context_window_exceeded"}:
             outcome = "truncated"
             env = self._build_alert_envelope(
                 mode=mode,
-                title="Response Truncated (Max Tokens)",
+                title="Response Truncated",
                 alert_message=(
-                    "Output hit max_tokens before completion; send a follow-up to continue."
+                    f"Output stopped due to {stop_reason}; retry or start a fresh conversation."
                 ),
-                severity="warning",
+                tone="warning",
                 body_markdown=final_text,
+                retry_prompt=prompt,
             )
         elif stop_reason in {"pause_turn", "tool_use"}:
             outcome = "iteration_cap"
@@ -1060,8 +1095,9 @@ class AnthropicOrchestrator:
                     f"Reached max tool iterations ({self._max_iterations}) before final answer; "
                     "retry with a narrower prompt."
                 ),
-                severity="warning",
+                tone="warning",
                 body_markdown=final_text,
+                retry_prompt=prompt,
             )
         else:
             env = (
@@ -1082,7 +1118,7 @@ class AnthropicOrchestrator:
             factory_id=factory_id,
             conversation_id=conv_id,
         )
-        await self._append_turns(
+        user_turn_id = await self._append_turns(
             conversation_id=conv_id,
             team_id=team_id,
             owner_user=owner_user,
@@ -1092,6 +1128,7 @@ class AnthropicOrchestrator:
             assistant_blocks=assistant_blocks or [{"type": "text", "text": final_text}],
             input_tokens=in_toks,
             output_tokens=out_toks,
+            principal=principal,
         )
         if on_envelope is not None and (not emitted or env is not emitted[-1]):
             await on_envelope(env)
@@ -1107,4 +1144,5 @@ class AnthropicOrchestrator:
             usd_cost=total_usd,
             outcome=outcome,
             conversation_id=conv_id,
+            user_turn_id=user_turn_id,
         )

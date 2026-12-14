@@ -481,12 +481,14 @@ def create_path_a_app(
                     mode="ask_genie",
                     prompt=payload.query,
                     factory_id=payload.factory_id,
+                    principal="loopback_cli",
                 )
                 return {
                     "principal": request.scope["state"]["principal"],
                     "factory_id": payload.factory_id,
                     "query": payload.query,
-                    "status": "answered",
+                    "status": "answered" if res.outcome == "ok" else res.outcome,
+                    "outcome": res.outcome,
                     "answer": res.text,
                 }
         return {

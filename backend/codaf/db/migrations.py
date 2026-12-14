@@ -449,7 +449,15 @@ MIGRATION_V3_SQL: tuple[str, ...] = (
         usd_cost NUMERIC(10, 6) NOT NULL DEFAULT 0.0
     )
     """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_codaf_llm_calls_factory_at
+    ON codaf.llm_calls (factory_id, at)
+    """,
     "ALTER TABLE codaf.runs ADD COLUMN IF NOT EXISTS report_json JSONB",
+    (
+        "ALTER TABLE codaf.turns ADD COLUMN IF NOT EXISTS "
+        "principal TEXT NOT NULL DEFAULT 'owner_browser'"
+    ),
 )
 
 VERSIONED_MIGRATIONS: tuple[tuple[int, str, tuple[str, ...]], ...] = (

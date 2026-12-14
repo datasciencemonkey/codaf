@@ -10,14 +10,14 @@ from typing import Any
 
 from codaf.db.pool import DbTarget, acquire_connection
 
-# Published USD per 1M tokens (input, output, cache_read, cache_write)
+# Published Claude 5 list prices (USD per 1M tokens: input, output, cache_read, cache_write)
 MODEL_PRICING_PER_MTOK: dict[str, tuple[float, float, float, float]] = {
-    "claude-fable-5-2": (20.0, 100.0, 2.0, 25.0),
-    "claude-opus-5-5": (15.0, 75.0, 1.5, 18.75),
-    "claude-sonnet-5-5": (3.0, 15.0, 0.3, 3.75),
-    "claude-haiku-5-5": (0.8, 4.0, 0.08, 1.0),
+    "claude-fable-5-2": (8.0, 40.0, 0.20, 10.0),
+    "claude-opus-5-5": (4.0, 20.0, 0.20, 5.0),
+    "claude-sonnet-5-5": (2.0, 10.0, 0.10, 2.5),
+    "claude-haiku-5-5": (0.10, 0.50, 0.01, 0.125),
 }
-_FALLBACK_PRICING: tuple[float, float, float, float] = (5.0, 25.0, 0.5, 6.25)
+_FALLBACK_PRICING: tuple[float, float, float, float] = (4.0, 20.0, 0.20, 5.0)
 
 
 def compute_usd_cost(
@@ -62,7 +62,7 @@ def build_gateway_request_tags(
 
 @contextlib.contextmanager
 def llm_trace_span(name: str, attributes: dict[str, Any] | None = None) -> Iterator[Any]:
-    """Emit an OpenTelemetry span when CODAF_ENABLE_OTEL_TRACING=true (no-op otherwise)."""
+    """Emit an OpenTelemetry span when CODAF_ENABLE_OTEL_TRACING=true (never swallows body excs)."""
     enabled = (os.environ.get("CODAF_ENABLE_OTEL_TRACING") or "").strip().lower() in {
         "1",
         "true",
@@ -71,17 +71,27 @@ def llm_trace_span(name: str, attributes: dict[str, Any] | None = None) -> Itera
     if not enabled:
         yield None
         return
+    span_cm: Any = None
     try:
         from opentelemetry import trace
 
         tracer = trace.get_tracer("codaf.llm")
-        with tracer.start_as_current_span(name) as span:
-            for k, v in (attributes or {}).items():
-                if v is not None:
-                    span.set_attribute(k, str(v) if not isinstance(v, int | float | bool) else v)
-            yield span
+        span_cm = tracer.start_as_current_span(name)
     except Exception:
+        span_cm = None
+
+    if span_cm is None:
         yield None
+        return
+
+    with span_cm as span:
+        for k, v in (attributes or {}).items():
+            if v is not None:
+                with contextlib.suppress(Exception):
+                    span.set_attribute(
+                        k, str(v) if not isinstance(v, int | float | bool) else v
+                    )
+        yield span
 
 
 async def record_llm_call(

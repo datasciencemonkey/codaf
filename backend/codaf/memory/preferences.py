@@ -68,6 +68,8 @@ def sanitize_preference_text(raw: str) -> str:
     """NFKC single-line normalization rejecting newlines, control/bidi/ZW chars & MD headings."""
     if "\n" in raw or "\r" in raw:
         raise PreferenceError("Preference text must be a single line without newlines")
+    if "<<<" in raw or ">>>" in raw:
+        raise PreferenceError("Preference text cannot contain prompt delimiter tokens")
     for ch in raw:
         if ch in _DISALLOWED_BIDI_AND_ZW:
             raise PreferenceError("Preference text contains forbidden bidi or zero-width character")
@@ -423,14 +425,17 @@ class PreferenceDistiller:
 
         cur = await self._conn.execute(
             """
-            SELECT team_id, factory_id, role, content_blocks
+            SELECT team_id, factory_id, role, content_blocks, principal
             FROM codaf.turns
-            WHERE turn_id = %s AND launched_by = %s
+            WHERE turn_id = %s
+              AND launched_by = %s
+              AND role = 'user'
+              AND principal = 'owner_browser'
             """,
             (turn_id, owner_user),
         )
         row = await cur.fetchone()
-        if row is None or str(row[2]) != "user":
+        if row is None or str(row[2]) != "user" or str(row[4]) != "owner_browser":
             return []
 
         team_id = str(row[0])
@@ -465,7 +470,10 @@ class PreferenceDistiller:
         raw_text = "\n".join(
             b.text for b in msg.content if getattr(b, "type", None) == "text"
         ).strip()
-        parsed = json.loads(raw_text or '{"suggestions": []}')
+        try:
+            parsed = json.loads(raw_text or '{"suggestions": []}')
+        except json.JSONDecodeError:
+            return []
         suggestions = parsed.get("suggestions") if isinstance(parsed, dict) else []
 
         store = PreferenceStore(self._conn)

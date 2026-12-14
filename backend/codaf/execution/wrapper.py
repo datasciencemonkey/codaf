@@ -50,6 +50,42 @@ def _git_change_summary(work_dir: Path, base_sha: str, branch: str) -> tuple[int
     return commits, files
 
 
+def _extract_event_telemetry(events_path: Path) -> tuple[str, list[str], dict[str, int]]:
+    """Extract summary text, commands run, and token counts from events.jsonl (bounded)."""
+    summary_text = ""
+    commands: list[str] = []
+    tokens = {"input_tokens": 0, "output_tokens": 0}
+    if not events_path.exists():
+        return summary_text, commands, tokens
+    try:
+        raw = events_path.read_bytes()[:524_288]
+    except OSError:
+        return summary_text, commands, tokens
+    for raw_line in raw.split(b"\n"):
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line.decode("utf-8", errors="replace"))
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        ev_type = str(obj.get("type") or "")
+        if ev_type in {"summary", "result", "assistant"}:
+            txt = str(obj.get("text") or obj.get("result") or "").strip()
+            if txt:
+                summary_text = txt[:600]
+        cmd = obj.get("command")
+        if isinstance(cmd, str) and cmd.strip() and len(commands) < 20:
+            commands.append(cmd.strip()[:200])
+        usage = obj.get("usage")
+        if isinstance(usage, dict):
+            tokens["input_tokens"] += int(usage.get("input_tokens") or 0)
+            tokens["output_tokens"] += int(usage.get("output_tokens") or 0)
+    return summary_text, commands, tokens
+
+
 def _write_bounded_report(
     run_folder: Path,
     *,
@@ -59,6 +95,8 @@ def _write_bounded_report(
     commit_count: int,
     changed_files: list[str],
     summary: str = "",
+    commands: list[str] | None = None,
+    tokens: dict[str, int] | None = None,
 ) -> None:
     """Write bounded (<= 16 KiB) untrusted report.json BEFORE result.json LAST (#71)."""
     report: dict[str, Any] = {
@@ -67,11 +105,14 @@ def _write_bounded_report(
         "timed_out": timed_out,
         "commit_count": commit_count,
         "changed_files": changed_files[:100],
+        "commands": list(commands or [])[:20],
+        "tokens": dict(tokens or {"input_tokens": 0, "output_tokens": 0}),
         "summary": summary[:1000],
     }
     encoded = json.dumps(report, indent=2, ensure_ascii=True).encode("utf-8")
     if len(encoded) > 15_000:
         report["changed_files"] = changed_files[:25]
+        report["commands"] = list(commands or [])[:10]
         report["summary"] = summary[:400]
         encoded = json.dumps(report, indent=2, ensure_ascii=True).encode("utf-8")
     tmp_report = run_folder / "report.json.tmp"
@@ -207,6 +248,7 @@ async def run_foreground_wrapper(
 
     # Write bounded untrusted report.json BEFORE result.json LAST (#71)
     commit_count, changed_files = _git_change_summary(work_dir, base_sha, branch)
+    ev_summary, ev_commands, ev_tokens = _extract_event_telemetry(events_path)
     _write_bounded_report(
         run_folder,
         status=str(result_payload.get("status") or "failed"),
@@ -214,7 +256,9 @@ async def run_foreground_wrapper(
         timed_out=timed_out,
         commit_count=commit_count,
         changed_files=changed_files,
-        summary=str(result_payload.get("question") or ""),
+        summary=str(result_payload.get("question") or ev_summary),
+        commands=ev_commands,
+        tokens=ev_tokens,
     )
 
     # Write result.json LAST via atomic rename as the primary completion signal

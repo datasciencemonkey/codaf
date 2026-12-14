@@ -201,6 +201,7 @@ class InAppWorktreeTarget:
             bundle_path=_copy("result.bundle"),
             events_path=_copy("events.jsonl"),
             input_request_path=_copy("input_request.json"),
+            report_json_path=_copy("report.json"),
         )
 
     async def cancel(self, handle: TargetHandle) -> None:

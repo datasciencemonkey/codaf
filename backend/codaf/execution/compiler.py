@@ -85,6 +85,10 @@ class RunBundleCompiler:
                 "report": previous_attempt_context.get("report"),
             }
             prev_json = json.dumps(ordered_prev, default=str)
+            # Neutralize delimiter spoofing inside untrusted run reports
+            prev_json = prev_json.replace("<<<", "\\u003c\\u003c\\u003c").replace(
+                ">>>", "\\u003e\\u003e\\u003e"
+            )
             if len(prev_json) > 1800:
                 prev_json = prev_json[:1800] + "...[TRUNCATED]"
             instructions.extend(

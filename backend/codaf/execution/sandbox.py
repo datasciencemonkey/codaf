@@ -200,11 +200,13 @@ class SandboxTarget:
         bundle = await _pull("result.bundle")
         events = await _pull("events.jsonl")
         input_req = await _pull("input_request.json")
+        report_json = await _pull("report.json")
         return RunArtifacts(
             result_json_path=result_json,
             bundle_path=bundle,
             events_path=events,
             input_request_path=input_req,
+            report_json_path=report_json,
         )
 
     async def cancel(self, handle: TargetHandle) -> None:

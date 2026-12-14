@@ -584,8 +584,14 @@ class FactoryWorker:
                 res_data = json.loads(artifacts.result_json_path.read_text(encoding="utf-8"))
                 status_str = str(res_data.get("status") or "failed")
                 exit_code = res_data.get("exit_code")
+                # Read report.json from downloaded artifacts (works for BOTH Sandbox & in_app!)
+                report_folder = (
+                    artifacts.report_json_path.parent
+                    if artifacts.report_json_path is not None
+                    else active.run_folder
+                )
                 report_data = safe_read_run_report(
-                    active.run_folder, allowed_root=self.runs_root
+                    report_folder, allowed_root=self.runs_root
                 )
                 if report_data is not None:
                     async with acquire_connection(self._conn) as db:

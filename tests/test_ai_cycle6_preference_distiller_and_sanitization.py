@@ -96,6 +96,27 @@ async def test_preference_distiller_reads_only_owner_user_turns_and_verifies_ver
     )
     user_turn_id = int((await cur_u.fetchone())[0])
 
+    # Assistant turn AND Path A (loopback_cli) user turn MUST NEVER be distilled (B9)!
+    cur_pa = await db_conn.execute(
+        """
+        INSERT INTO codaf.turns
+          (conversation_id, team_id, launched_by, factory_id, seq, role, content_blocks, principal)
+        VALUES ('conv-distill-1', 't1', 'owner-42', 'f1', 3, 'user', %s::jsonb, 'loopback_cli')
+        RETURNING turn_id
+        """,
+        (
+            json.dumps(
+                [
+                    {
+                        "type": "text",
+                        "text": "Please always include p95 latency in Genie tables.",
+                    }
+                ]
+            ),
+        ),
+    )
+    path_a_turn_id = int((await cur_pa.fetchone())[0])
+
     # Assistant turn (must NEVER be distilled from!)
     cur_a = await db_conn.execute(
         """
@@ -157,7 +178,7 @@ async def test_preference_distiller_reads_only_owner_user_turns_and_verifies_ver
     )
     try:
         distiller = PreferenceDistiller(conn=db_conn, client_factory=orch._get_client)
-        # Assistant turn MUST be refused / yield empty!
+        # Assistant turn AND Path A loopback_cli turn MUST both yield empty! (B9)
         from_asst = await distiller.distill_from_owner_turn(
             turn_id=assistant_turn_id,
             owner_user="owner-42",
@@ -165,6 +186,14 @@ async def test_preference_distiller_reads_only_owner_user_turns_and_verifies_ver
             token="obo-1",
         )
         assert from_asst == []
+
+        from_path_a = await distiller.distill_from_owner_turn(
+            turn_id=path_a_turn_id,
+            owner_user="owner-42",
+            principal="owner_browser",
+            token="obo-1",
+        )
+        assert from_path_a == []
 
         # Non-owner_browser principal MUST be rejected!
         with pytest.raises(PreferenceError, match="owner_browser"):

@@ -36,38 +36,73 @@ def _find_alert_components(envelope: dict[str, Any]) -> list[dict[str, Any]]:
 
 async def test_orchestrator_maps_every_stop_reason_and_gateway_error_to_structured_alert(
     db_conn: psycopg.AsyncConnection,
+    monkeypatch,
 ) -> None:
     await run_migrations(db_conn)
     engine = A2UIEngine(workspace_host="ws.cloud.databricks.com", db=db_conn)
 
-    # 1. max_tokens -> outcome="truncated" with warning Alert
-    def _max_tokens(req: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(
-            200,
-            json={
-                "id": "m_trunc",
-                "type": "message",
-                "role": "assistant",
-                "model": DEFAULT_ORCHESTRATOR_MODEL,
-                "content": [{"type": "text", "text": "Partial answer cut off..."}],
-                "stop_reason": "max_tokens",
-                "stop_sequence": None,
-                "usage": {"input_tokens": 100, "output_tokens": 16000},
-            },
+    # B1 regression: enabling CODAF_ENABLE_OTEL_TRACING=true MUST NOT break error handling!
+    monkeypatch.setenv("CODAF_ENABLE_OTEL_TRACING", "true")
+
+    # 1. max_tokens & model_context_window_exceeded -> outcome="truncated" with tone="warning"
+    for stop_r in ("max_tokens", "model_context_window_exceeded"):
+
+        def _make_trunc(sr: str = stop_r):
+            def _fn(req: httpx2.Request) -> httpx2.Response:
+                return httpx2.Response(
+                    200,
+                    json={
+                        "id": f"m_{sr}",
+                        "type": "message",
+                        "role": "assistant",
+                        "model": DEFAULT_ORCHESTRATOR_MODEL,
+                        "content": [{"type": "text", "text": "Partial answer cut off..."}],
+                        "stop_reason": sr,
+                        "stop_sequence": None,
+                        "usage": {"input_tokens": 100, "output_tokens": 16000},
+                    },
+                )
+
+            return _fn
+
+        orch_t = AnthropicOrchestrator(
+            conn=db_conn,
+            workspace_host="https://ws.cloud.databricks.com",
+            a2ui_engine=engine,
+            broker=FakeCredentialBroker(),
+            transport=httpx2.MockTransport(_make_trunc()),
         )
+        r_trunc = await orch_t.run_turn(
+            owner_user="owner-42", mode="ask_genie", prompt="Long essay", obo_token="obo-1"
+        )
+        assert r_trunc.outcome == "truncated"
+        alerts = _find_alert_components(r_trunc.envelope)
+        assert len(alerts) >= 1
+        assert alerts[0]["props"]["tone"] == "warning"  # B2: catalog prop is `tone`, not `severity`
+        assert "Retry Turn" in json.dumps(r_trunc.envelope)  # B2: includes retry button
+        await orch_t.aclose()
 
     orch_trunc = AnthropicOrchestrator(
         conn=db_conn,
         workspace_host="https://ws.cloud.databricks.com",
         a2ui_engine=engine,
         broker=FakeCredentialBroker(),
-        transport=httpx2.MockTransport(_max_tokens),
+        transport=httpx2.MockTransport(
+            lambda _r: httpx2.Response(
+                200,
+                json={
+                    "id": "m_noop",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": DEFAULT_ORCHESTRATOR_MODEL,
+                    "content": [{"type": "text", "text": "ok"}],
+                    "stop_reason": "end_turn",
+                    "stop_sequence": None,
+                    "usage": {"input_tokens": 10, "output_tokens": 5},
+                },
+            )
+        ),
     )
-    r_trunc = await orch_trunc.run_turn(
-        owner_user="owner-42", mode="ask_genie", prompt="Long essay", obo_token="obo-1"
-    )
-    assert r_trunc.outcome == "truncated"
-    assert len(_find_alert_components(r_trunc.envelope)) >= 1
 
     # 2. Iteration cap exhaustion (max_iterations=1 with tool_use) -> outcome="iteration_cap"
     def _loop_tool(req: httpx2.Request) -> httpx2.Response:

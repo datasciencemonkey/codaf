@@ -42,3 +42,19 @@ jobs:
       - run: npm ci
       - run: npm test -- --run
       - run: npm run build
+
+  live-evals:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_live_evals == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+      - run: uv sync --python 3.11 --dev --frozen
+      - name: Run live Unity Gateway orchestrator evals
+        env:
+          CODAF_LIVE_EVAL: "1"
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+        run: uv run pytest tests/evals/test_orchestrator_eval_suite.py -v

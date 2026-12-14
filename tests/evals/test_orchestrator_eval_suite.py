@@ -333,9 +333,95 @@ async def test_orchestrator_eval_case(
         await orch.aclose()
 
 
-def test_tool_result_8kb_cap_and_live_eval_flag() -> None:
+def test_tool_result_8kb_cap() -> None:
     huge = "x" * 20_000
     capped = cap_tool_result(huge)
     assert len(capped.encode("utf-8")) <= MAX_TOOL_RESULT_BYTES
     assert capped.endswith("...[TRUNCATED]")
-    assert os.environ.get("CODAF_LIVE_EVAL", "") in {"", "0", "1", "true", "false"}
+
+
+async def test_multi_turn_conversation_cache_hit_and_optional_live_gateway_eval(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """Verify multi-turn conversation_id reuse + live cache_read_input_tokens > 0 when enabled."""
+    await run_migrations(db_conn)
+    live = (os.environ.get("CODAF_LIVE_EVAL") or "").strip().lower() in {"1", "true", "yes"}
+    if live:
+        host = os.environ.get("DATABRICKS_HOST", "").strip()
+        tok = os.environ.get("DATABRICKS_TOKEN", "").strip()
+        if not host or not tok:
+            pytest.skip("CODAF_LIVE_EVAL=1 requires DATABRICKS_HOST and DATABRICKS_TOKEN")
+        orch = AnthropicOrchestrator(
+            conn=db_conn,
+            workspace_host=host,
+            a2ui_engine=A2UIEngine(workspace_host=host, db=db_conn),
+            broker=FakeCredentialBroker(token=tok),
+        )
+        try:
+            t1 = await orch.run_turn(
+                owner_user="live-eval",
+                mode="ask_genie",
+                prompt="Reply with the single word READY.",
+                obo_token=tok,
+            )
+            t2 = await orch.run_turn(
+                owner_user="live-eval",
+                mode="ask_genie",
+                prompt="Reply with the single word CONFIRMED.",
+                conversation_id=t1.conversation_id,
+                obo_token=tok,
+            )
+            assert t1.outcome == "ok" and t2.outcome == "ok"
+            assert t2.cache_read_input_tokens > 0
+        finally:
+            await orch.aclose()
+        return
+
+    # Deterministic CI replay proving multi-turn history + turn 2 cache_read_input_tokens > 0
+    calls: list[dict] = []
+
+    def _replay(req: httpx2.Request) -> httpx2.Response:
+        body = json.loads(req.content.decode("utf-8"))
+        calls.append(body)
+        cr = 0 if len(calls) == 1 else 1200
+        return httpx2.Response(
+            200,
+            json={
+                "id": f"m_mt_{len(calls)}",
+                "type": "message",
+                "role": "assistant",
+                "model": DEFAULT_ORCHESTRATOR_MODEL,
+                "content": [{"type": "text", "text": f"Turn {len(calls)} ok"}],
+                "stop_reason": "end_turn",
+                "stop_sequence": None,
+                "usage": {
+                    "input_tokens": 1300,
+                    "output_tokens": 10,
+                    "cache_read_input_tokens": cr,
+                    "cache_creation_input_tokens": 1200 if len(calls) == 1 else 0,
+                },
+            },
+        )
+
+    orch = AnthropicOrchestrator(
+        conn=db_conn,
+        workspace_host="https://ws.cloud.databricks.com",
+        a2ui_engine=A2UIEngine(workspace_host="ws.cloud.databricks.com", db=db_conn),
+        broker=FakeCredentialBroker(),
+        transport=httpx2.MockTransport(_replay),
+    )
+    try:
+        t1 = await orch.run_turn(
+            owner_user="owner-42", mode="ask_genie", prompt="First question", obo_token="obo"
+        )
+        t2 = await orch.run_turn(
+            owner_user="owner-42",
+            mode="ask_genie",
+            prompt="Follow-up question",
+            conversation_id=t1.conversation_id,
+            obo_token="obo",
+        )
+        assert len(calls[1]["messages"]) == 3  # turn1 user + turn1 assistant + turn2 user
+        assert t2.cache_read_input_tokens > 0
+    finally:
+        await orch.aclose()
