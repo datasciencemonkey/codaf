@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import os
 import secrets
 from collections.abc import AsyncIterator, Mapping
@@ -27,7 +28,12 @@ from codaf.db.lakebase import (
     enforce_tls_conninfo,
     redact_dsn,
 )
-from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
+from codaf.db.leader import (
+    WORKER_ADVISORY_LOCK_KEY,
+    FencingLostError,
+    LeaderAcquisitionError,
+    PostgresLeaderLease,
+)
 from codaf.db.migrations import run_migrations
 from codaf.db.webauthn_store import PostgresWebAuthnStore
 from codaf.genie.client import GenieOneClient
@@ -36,6 +42,8 @@ from codaf.llm.orchestrator import AnthropicOrchestrator
 from codaf.omnigent.supervisor import OmnigentHostSupervisor
 from codaf.protocols import CredentialBroker
 from codaf.worker.loop import FactoryWorker
+
+logger = logging.getLogger(__name__)
 
 
 def resolve_pg_dsn(env: Mapping[str, str] | None = None) -> str | None:
@@ -96,30 +104,89 @@ class BootstrappedRuntime:
         stop_event: asyncio.Event,
         *,
         tick_interval_seconds: float = 60.0,
+        retry_backoff_seconds: float = 1.0,
     ) -> None:
-        """Run the fenced single-writer background worker loop with immediate wake_event."""
-        await self.worker.start_leader(WORKER_ADVISORY_LOCK_KEY)
+        """Supervised worker + Omnigent loop with standby, backoff & automatic lease recovery."""
+        backoff = max(0.02, retry_backoff_seconds)
+        max_backoff = max(backoff, min(tick_interval_seconds, 10.0))
+
+        async def _wait_or_wake(timeout_s: float) -> None:
+            stop_wait = asyncio.create_task(stop_event.wait())
+            wake_wait = asyncio.create_task(self.worker.wake_event.wait())
+            try:
+                await asyncio.wait(
+                    [stop_wait, wake_wait],
+                    timeout=timeout_s,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+            finally:
+                stop_wait.cancel()
+                wake_wait.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await stop_wait
+                with contextlib.suppress(asyncio.CancelledError):
+                    await wake_wait
+
         try:
             while not stop_event.is_set():
                 self.worker.wake_event.clear()
-                await self.worker.tick()
-                stop_wait = asyncio.create_task(stop_event.wait())
-                wake_wait = asyncio.create_task(self.worker.wake_event.wait())
+                if not self.worker.is_leader:
+                    try:
+                        await self.worker.start_leader(WORKER_ADVISORY_LOCK_KEY)
+                        self.worker.degraded_reason = None
+                        backoff = max(0.02, retry_backoff_seconds)
+                    except LeaderAcquisitionError:
+                        # Standby mode: another instance holds the advisory lock
+                        self.worker.degraded_reason = None
+                        await _wait_or_wake(backoff)
+                        backoff = min(backoff * 2.0, max_backoff)
+                        continue
+                    except Exception as exc:
+                        self.worker.degraded_reason = f"leader_acquire_error:{type(exc).__name__}"
+                        logger.warning("Worker leader acquisition error: %s", exc)
+                        await _wait_or_wake(backoff)
+                        backoff = min(backoff * 2.0, max_backoff)
+                        continue
+
                 try:
-                    await asyncio.wait(
-                        [stop_wait, wake_wait],
-                        timeout=tick_interval_seconds,
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-                finally:
-                    stop_wait.cancel()
-                    wake_wait.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await stop_wait
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await wake_wait
+                    tick_res = await self.worker.tick()
+                    if tick_res.get("status") == "lease_lost":
+                        self.worker.degraded_reason = "lease_lost"
+                        await self.worker.stop()
+                        await _wait_or_wake(backoff)
+                        backoff = min(backoff * 2.0, max_backoff)
+                        continue
+                    self.worker.degraded_reason = None
+                    backoff = max(0.02, retry_backoff_seconds)
+                except FencingLostError:
+                    # Only tear down lease/active runs when fencing/advisory lease is actually lost
+                    self.worker.degraded_reason = "fencing_lost"
+                    with contextlib.suppress(Exception):
+                        await self.worker.stop()
+                    await _wait_or_wake(backoff)
+                    backoff = min(backoff * 2.0, max_backoff)
+                    continue
+                except Exception as exc:
+                    # B7: Transient tick error MUST NOT kill in-flight runs or drop the lease!
+                    self.worker.degraded_reason = f"tick_error:{type(exc).__name__}"
+                    logger.exception("Supervised worker tick failed (keeping lease): %s", exc)
+                    await _wait_or_wake(backoff)
+                    backoff = min(backoff * 2.0, max_backoff)
+                    continue
+
+                if self.omnigent_supervisor is not None:
+                    try:
+                        await self.omnigent_supervisor.check_and_supervise_once()
+                    except Exception as exc:
+                        logger.warning("Omnigent supervision tick error: %s", exc)
+
+                await _wait_or_wake(tick_interval_seconds)
         finally:
-            await self.worker.stop()
+            if self.omnigent_supervisor is not None:
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(self.omnigent_supervisor.stop(), timeout=5.0)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(self.worker.stop(), timeout=5.0)
 
 
 @contextlib.asynccontextmanager

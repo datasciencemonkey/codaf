@@ -125,7 +125,13 @@ def safe_iter_event_lines(
     if raw is None:
         return
 
-    for seq, raw_line in enumerate(raw.splitlines(), start=1):
+    # Split strictly on LF (\n) so U+2028/U+2029 inside UTF-8 JSON never splits SSE frames (#60)
+    raw_lines = raw.split(b"\n")
+    if raw_lines and raw_lines[-1] == b"":
+        raw_lines = raw_lines[:-1]
+
+    for seq, raw_line in enumerate(raw_lines, start=1):
+        raw_line = raw_line.rstrip(b"\r")
         if seq <= start_after:
             continue
         if len(raw_line) > max_line_bytes:
@@ -136,8 +142,16 @@ def safe_iter_event_lines(
         try:
             parsed = json.loads(decoded)
             if isinstance(parsed, dict):
-                yield seq, json.dumps(parsed, separators=(",", ":"))
+                yield seq, json.dumps(parsed, separators=(",", ":"), ensure_ascii=True)
             else:
-                yield seq, json.dumps({"type": "event", "value": parsed}, separators=(",", ":"))
+                yield seq, json.dumps(
+                    {"type": "event", "value": parsed},
+                    separators=(",", ":"),
+                    ensure_ascii=True,
+                )
         except json.JSONDecodeError:
-            yield seq, json.dumps({"type": "raw", "text": decoded}, separators=(",", ":"))
+            yield seq, json.dumps(
+                {"type": "raw", "text": decoded},
+                separators=(",", ":"),
+                ensure_ascii=True,
+            )

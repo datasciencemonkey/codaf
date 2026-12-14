@@ -15,7 +15,7 @@ DEFAULT_SOCKET_PATH = "/tmp/codaf-run/path-a.sock"  # noqa: S108
 
 
 class PathAClientError(RuntimeError):
-    """Raised when a Path A Unix-socket API call returns a non-2xx error."""
+    """Raised when a Path A Unix-socket API call fails or returns a non-2xx error."""
 
     def __init__(self, status_code: int, detail: str) -> None:
         super().__init__(f"Path A error ({status_code}): {detail}")
@@ -37,14 +37,22 @@ class PathAClient:
         path: str,
         *,
         json_body: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+        timeout: float = 35.0,
     ) -> dict[str, Any]:
         transport = httpx.AsyncHTTPTransport(uds=self._socket_path)
-        async with httpx.AsyncClient(
-            transport=transport,
-            base_url="http://path-a.local",
-            timeout=30.0,
-        ) as client:
-            resp = await client.request(method, path, json=json_body)
+        try:
+            async with httpx.AsyncClient(
+                transport=transport,
+                base_url="http://path-a.local",
+                timeout=timeout,
+            ) as client:
+                resp = await client.request(method, path, json=json_body, params=params)
+        except (httpx.HTTPError, OSError, TimeoutError) as exc:
+            raise PathAClientError(
+                0, f"Path A Unix socket error ({self._socket_path}): {exc}"
+            ) from exc
+
         if resp.status_code >= 400:
             detail = resp.text
             try:
@@ -74,8 +82,42 @@ class PathAClient:
     async def run_status(self, run_id: str) -> dict[str, Any]:
         return await self._call("GET", f"/path-a/runs/{run_id}")
 
-    async def follow_run(self, run_id: str) -> dict[str, Any]:
-        return await self._call("GET", f"/path-a/runs/{run_id}/follow")
+    async def follow_run(
+        self,
+        run_id: str,
+        *,
+        after: int = 0,
+        wait: float = 0.0,
+        stream: bool = False,
+        max_polls: int = 20,
+    ) -> dict[str, Any]:
+        if not stream:
+            return await self._call(
+                "GET",
+                f"/path-a/runs/{run_id}/follow",
+                params={"after": after, "wait": wait},
+                timeout=max(35.0, wait + 10.0),
+            )
+        cursor = after
+        all_events: list[dict[str, Any]] = []
+        last: dict[str, Any] = {}
+        for _ in range(max_polls):
+            last = await self._call(
+                "GET",
+                f"/path-a/runs/{run_id}/follow",
+                params={"after": cursor, "wait": max(wait, 1.0)},
+                timeout=max(35.0, wait + 10.0),
+            )
+            batch = list(last.get("events") or [])
+            all_events.extend(batch)
+            cursor = int(last.get("cursor", cursor))
+            if last.get("terminal"):
+                break
+        return {
+            **last,
+            "cursor": cursor,
+            "events": all_events,
+        }
 
     async def ask_non_code(self, factory_id: str, query: str) -> dict[str, Any]:
         return await self._call(
@@ -109,8 +151,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_status = p_runs_sub.add_parser("status", help="Read run status")
     p_status.add_argument("run_id")
 
-    p_follow = p_runs_sub.add_parser("follow", help="Read/stream run events")
+    p_follow = p_runs_sub.add_parser("follow", help="Read/stream run events with cursor")
     p_follow.add_argument("run_id")
+    p_follow.add_argument("--after", type=int, default=0, help="Event cursor to resume after")
+    p_follow.add_argument(
+        "--wait", type=float, default=0.0, help="Long-poll wait seconds (0-30)"
+    )
+    p_follow.add_argument(
+        "--stream", action="store_true", help="Loop cursor until run reaches terminal state"
+    )
 
     p_ask = sub.add_parser("ask", help="Ask a non-coding Genie One question")
     p_ask.add_argument("factory_id")
@@ -132,7 +181,12 @@ async def run_cli(argv: list[str]) -> dict[str, Any]:
     if args.group == "runs" and args.cmd == "status":
         return await client.run_status(args.run_id)
     if args.group == "runs" and args.cmd == "follow":
-        return await client.follow_run(args.run_id)
+        return await client.follow_run(
+            args.run_id,
+            after=args.after,
+            wait=args.wait,
+            stream=args.stream,
+        )
     if args.group == "ask":
         return await client.ask_non_code(args.factory_id, args.query)
     raise ValueError(f"Unsupported command: {argv}")
@@ -143,6 +197,9 @@ def main(argv: list[str] | None = None) -> int:
         result = asyncio.run(run_cli(sys.argv[1:] if argv is None else argv))
     except PathAClientError as exc:
         print(json.dumps({"error": exc.detail, "status_code": exc.status_code}), file=sys.stderr)
+        return 1
+    except Exception as exc:
+        print(json.dumps({"error": str(exc), "status_code": 0}), file=sys.stderr)
         return 1
     print(json.dumps(result, indent=2))
     return 0

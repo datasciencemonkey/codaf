@@ -342,7 +342,8 @@ class GenieOneClient:
                 WHERE approval_id = %s
                   AND status = 'pending'
                   AND args_sha256 = %s
-                RETURNING tool_name, args_json, args_sha256, launched_by, row_hmac
+                RETURNING tool_name, args_json, args_sha256, launched_by, row_hmac,
+                          team_id, factory_id
                 """,
                 (approver, approval_id, expected_args_sha256),
             )
@@ -363,6 +364,8 @@ class GenieOneClient:
             stored_sha = str(claimed[2])
             launched_by = str(claimed[3])
             stored_hmac = str(claimed[4]) if claimed[4] is not None else None
+            team_id = str(claimed[5])
+            factory_id = str(claimed[6] or "global")
             if self._hmac_keys is not None:
                 verify_row_hmac_ring(
                     self._hmac_keys,
@@ -384,7 +387,7 @@ class GenieOneClient:
             raise PermissionError("MCP write approval hash mismatch; execution refused")
 
         result = await self._call_mcp(service, tool_name, args, fresh_obo_token.strip())
-        async with acquire_connection(self._conn) as db:
+        async with acquire_connection(self._conn) as db, db.transaction():
             await db.execute(
                 """
                 UPDATE codaf.mcp_write_approvals
@@ -392,6 +395,19 @@ class GenieOneClient:
                 WHERE approval_id = %s
                 """,
                 (approver, approval_id),
+            )
+            await db.execute(
+                """
+                INSERT INTO codaf.events
+                  (team_id, launched_by, factory_id, source, type, data)
+                VALUES (%s, %s, %s, 'human', 'mcp_write_executed', %s::jsonb)
+                """,
+                (
+                    team_id,
+                    approver,
+                    factory_id,
+                    json.dumps({"approval_id": approval_id, "tool_name": tool_name}),
+                ),
             )
         return {"status": "executed", "approval_id": approval_id, "result": result}
 

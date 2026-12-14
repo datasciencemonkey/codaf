@@ -88,12 +88,25 @@ class FactoryWorker:
         self._workspace_host = workspace_host
         self.paused = False
         self._epoch = 0
+        self.degraded_reason: str | None = None
         self.wake_event = asyncio.Event()
         self._active: dict[str, _ActiveExecution] = {}
 
     def wake(self) -> None:
         """Immediately wake the worker loop after intake, approval, or input events."""
         self.wake_event.set()
+
+    async def cancel_active_run(self, run_id: str) -> bool:
+        """Cancel an in-flight execution target and task if active on this worker (#61)."""
+        active = self._active.pop(run_id, None)
+        if active is None:
+            return False
+        active.task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await active.task
+        with contextlib.suppress(Exception):
+            await active.target.cancel(active.handle)
+        return True
 
     @property
     def fencing_epoch(self) -> int:
@@ -120,6 +133,7 @@ class FactoryWorker:
             with contextlib.suppress(Exception):
                 await active.target.cleanup(active.handle)
         self._active.clear()
+        self._epoch = 0
         await self._lease.release()
 
     async def _require_live_lease(self) -> bool:
@@ -218,12 +232,24 @@ class FactoryWorker:
             for r in rows:
                 new_id = f"run_{uuid.uuid4().hex[:12]}"
                 async with fenced_tx(db, expected_epoch=self._epoch) as tx:
+                    upd = await tx.execute(
+                        """
+                        UPDATE codaf.runs
+                        SET state = 'done', ended_at = NOW(), last_event_at = NOW()
+                        WHERE run_id = %s AND state = 'awaiting_input'
+                        RETURNING run_id
+                        """,
+                        (r[0],),
+                    )
+                    if await upd.fetchone() is None:
+                        continue
                     await tx.execute(
                         """
                         INSERT INTO codaf.runs
                           (run_id, team_id, launched_by, factory_id, issue_number, attempt,
                            parent_run_id, target, base_sha, harness, state, fencing_epoch)
                         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'queued', %s)
+                        ON CONFLICT (factory_id, issue_number, attempt) DO NOTHING
                         """,
                         (
                             new_id,
@@ -238,14 +264,6 @@ class FactoryWorker:
                             r[8],
                             self._epoch,
                         ),
-                    )
-                    await tx.execute(
-                        """
-                        UPDATE codaf.runs
-                        SET state = 'done', ended_at = NOW(), last_event_at = NOW()
-                        WHERE run_id = %s AND state = 'awaiting_input'
-                        """,
-                        (r[0],),
                     )
                 resumed.append(new_id)
         return resumed

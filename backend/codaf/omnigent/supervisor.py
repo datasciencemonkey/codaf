@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import os
 import shutil
+import signal
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -40,6 +42,7 @@ class OmnigentHostSupervisor:
         self._paused_for_auth = False
         self._restarts = 0
         self._proc: Any = None
+        self._lock = asyncio.Lock()
 
     def install_path_a_skill(self, source: Path = DEFAULT_SKILL_SOURCE) -> Path | None:
         """Install packaged skills/codaf/SKILL.md into the Omnigent host workspace."""
@@ -72,24 +75,32 @@ class OmnigentHostSupervisor:
             if len(sig.parameters) >= 2:
                 return self._spawner(argv, clean_env)
             return self._spawner(argv)
-        return await asyncio.create_subprocess_exec(*argv, env=clean_env)
+        return await asyncio.create_subprocess_exec(
+            *argv,
+            env=clean_env,
+            start_new_session=True,
+        )
 
     async def start(self) -> dict[str, Any]:
-        if not self.enabled:
-            return self.status()
-        auth_state = await self._broker.auth_state()
-        if auth_state in {"UNAUTHENTICATED", "PAUSED_AUTH", "INTERACTIVE_OBO_ONLY"}:
-            self._paused_for_auth = True
-            self._running = False
-            return self.status()
+        async with self._lock:
+            if not self.enabled:
+                return self.status()
+            # Idempotent: never spawn/leak a duplicate child if already running & healthy
+            if self._running and self._proc is not None and self._proc.returncode is None:
+                return self.status()
+            auth_state = await self._broker.auth_state()
+            if auth_state in {"UNAUTHENTICATED", "PAUSED_AUTH", "INTERACTIVE_OBO_ONLY"}:
+                self._paused_for_auth = True
+                self._running = False
+                return self.status()
 
-        await self._lease.acquire(OMNIGENT_ADVISORY_LOCK_KEY, holder="codaf-omnigent-host")
-        self.install_path_a_skill()
-        argv = self.build_host_argv()
-        self._proc = await self._spawn_host(argv)
-        self._paused_for_auth = False
-        self._running = True
-        return self.status()
+            await self._lease.acquire(OMNIGENT_ADVISORY_LOCK_KEY, holder="codaf-omnigent-host")
+            self.install_path_a_skill()
+            argv = self.build_host_argv()
+            self._proc = await self._spawn_host(argv)
+            self._paused_for_auth = False
+            self._running = True
+            return self.status()
 
     async def check_and_supervise_once(self) -> dict[str, Any]:
         """Single health check tick: pause on PAUSED_AUTH or restart crashed process."""
@@ -108,11 +119,32 @@ class OmnigentHostSupervisor:
         return self.status()
 
     async def stop(self, *, paused_for_auth: bool = False) -> dict[str, Any]:
-        if self._proc is not None:
-            with contextlib.suppress(Exception):
-                self._proc.terminate()
+        async with self._lock:
+            proc = self._proc
             self._proc = None
-        self._running = False
-        self._paused_for_auth = paused_for_auth
-        await self._lease.release()
-        return self.status()
+            if proc is not None:
+                pid = getattr(proc, "pid", None)
+                killed_pg = False
+                if isinstance(pid, int) and pid > 0:
+                    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                        os.killpg(os.getpgid(pid), signal.SIGTERM)
+                        killed_pg = True
+                if not killed_pg:
+                    with contextlib.suppress(Exception):
+                        proc.terminate()
+                wait_fn = getattr(proc, "wait", None)
+                if callable(wait_fn):
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(wait_fn(), timeout=2.0)
+                    if proc.returncode is None:
+                        if isinstance(pid, int) and pid > 0:
+                            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                                os.killpg(os.getpgid(pid), signal.SIGKILL)
+                        kill_fn = getattr(proc, "kill", None)
+                        if callable(kill_fn):
+                            with contextlib.suppress(Exception):
+                                kill_fn()
+            self._running = False
+            self._paused_for_auth = paused_for_auth
+            await self._lease.release()
+            return self.status()

@@ -7,6 +7,12 @@ from typing import Any
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
+from codaf.db.idempotency import (
+    extract_idempotency_key,
+    finalize_idempotency,
+    request_body_sha256,
+    reserve_or_replay_idempotency,
+)
 from codaf.db.pool import request_db_connection
 from codaf.db.repos import IntakeRepo
 
@@ -23,16 +29,38 @@ class EnqueueIntakeRequest(BaseModel):
 @router.post("")
 async def enqueue_intake(payload: EnqueueIntakeRequest, request: Request) -> dict[str, Any]:
     owner = str(request.scope["state"]["owner_user"])
+    idem_key = extract_idempotency_key(request)
+    body_sha = request_body_sha256(request)
     async with request_db_connection(request) as conn:
         assert conn is not None
-        intake_id = await IntakeRepo(conn).enqueue(
-            team_id=payload.team_id,
-            launched_by=owner,
-            factory_id=payload.factory_id,
-            source=payload.source,
-            body=payload.body,
-        )
+        async with conn.transaction():
+            if idem_key:
+                reserved, cached = await reserve_or_replay_idempotency(
+                    conn,
+                    key=idem_key,
+                    owner_user=owner,
+                    method="POST",
+                    path=request.url.path,
+                    body_sha256=body_sha,
+                )
+                if not reserved and cached is not None:
+                    return cached
+            intake_id = await IntakeRepo(conn).enqueue(
+                team_id=payload.team_id,
+                launched_by=owner,
+                factory_id=payload.factory_id,
+                source=payload.source,
+                body=payload.body,
+            )
+            result = {"intake_id": intake_id, "state": "queued"}
+            if idem_key:
+                await finalize_idempotency(
+                    conn,
+                    key=idem_key,
+                    status_code=200,
+                    response_json=result,
+                )
     worker = getattr(request.app.state, "worker", None)
     if worker is not None and hasattr(worker, "wake"):
         worker.wake()
-    return {"intake_id": intake_id, "state": "queued"}
+    return result

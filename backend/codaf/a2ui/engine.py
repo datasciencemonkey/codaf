@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 from codaf.db.pool import DbTarget, acquire_connection
+
+DEFAULT_MAX_CACHED_SURFACES = 64
 
 _CATALOG_PATH = Path(__file__).resolve().parents[3] / "shared" / "a2ui-catalog.json"
 _CATALOG_DATA = json.loads(_CATALOG_PATH.read_text(encoding="utf-8"))
@@ -130,6 +134,8 @@ def validate_a2ui_message(message: dict[str, Any], *, workspace_host: str) -> No
 class A2UISurfaceState:
     surface_id: str
     envelopes: list[dict[str, Any]] = field(default_factory=list)
+    completed: bool = True
+    updated: asyncio.Event = field(default_factory=asyncio.Event)
 
     @property
     def current_seq(self) -> int:
@@ -137,16 +143,52 @@ class A2UISurfaceState:
 
 
 class A2UIEngine:
-    """Manages validated A2UI v1.0 surfaces and monotonic SSE envelopes (with optional PG store)."""
+    """Manages validated A2UI v1.0 surfaces, bounded LRU cache & live SSE streaming (#60)."""
 
-    def __init__(self, *, workspace_host: str, db: DbTarget | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        workspace_host: str,
+        db: DbTarget | None = None,
+        max_cached_surfaces: int = DEFAULT_MAX_CACHED_SURFACES,
+    ) -> None:
         self._workspace_host = workspace_host
         self._db = db
-        self._surfaces: dict[str, A2UISurfaceState] = {}
+        self._max_cached_surfaces = max(1, max_cached_surfaces)
+        self._surfaces: OrderedDict[str, A2UISurfaceState] = OrderedDict()
+
+    def _evict_if_needed(self) -> None:
+        while len(self._surfaces) > self._max_cached_surfaces:
+            # Prefer evicting completed surfaces first so active streams stay resident
+            evict_key = next(
+                (k for k, s in self._surfaces.items() if s.completed),
+                next(iter(self._surfaces)),
+            )
+            self._surfaces.pop(evict_key, None)
+
+    def begin_async_surface(self, surface_id: str | None = None) -> str:
+        """Allocate a live incomplete surface for an async 202 A2UI turn stream."""
+        sid = surface_id or f"surf_{uuid.uuid4().hex[:12]}"
+        surf = A2UISurfaceState(surface_id=sid, completed=False)
+        self._surfaces[sid] = surf
+        self._surfaces.move_to_end(sid)
+        self._evict_if_needed()
+        return sid
+
+    def complete_surface(self, surface_id: str) -> None:
+        """Mark an async surface complete and wake all live SSE subscribers."""
+        surf = self._surfaces.get(surface_id)
+        if surf is not None:
+            surf.completed = True
+            surf.updated.set()
 
     def emit(self, surface_id: str, message: dict[str, Any]) -> dict[str, Any]:
         validate_a2ui_message(message, workspace_host=self._workspace_host)
-        surf = self._surfaces.setdefault(surface_id, A2UISurfaceState(surface_id=surface_id))
+        surf = self._surfaces.get(surface_id)
+        if surf is None:
+            surf = A2UISurfaceState(surface_id=surface_id, completed=True)
+            self._surfaces[surface_id] = surf
+        self._surfaces.move_to_end(surface_id)
         seq = surf.current_seq + 1
         envelope = {
             "envelope_seq": seq,
@@ -154,7 +196,24 @@ class A2UIEngine:
             "message": message,
         }
         surf.envelopes.append(envelope)
+        surf.updated.set()
+        self._evict_if_needed()
         return envelope
+
+    def push_existing_envelope(
+        self,
+        surface_id: str,
+        envelope: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Rebind a validated envelope onto an async surface_id and notify subscribers."""
+        msg = dict(envelope["message"])
+        for key in ("updateComponents", "updateDataModel", "createSurface"):
+            if isinstance(msg.get(key), dict) and "surfaceId" in msg[key]:
+                msg[key] = {**msg[key], "surfaceId": surface_id}
+        emitted = self.emit(surface_id, msg)
+        if "conversation_id" in envelope:
+            emitted["conversation_id"] = envelope["conversation_id"]
+        return emitted
 
     async def persist_envelope(
         self,
@@ -308,6 +367,9 @@ class A2UIEngine:
         state = A2UISurfaceState(
             surface_id=surface_id,
             envelopes=[dict(r[0]) for r in rows],
+            completed=True,
         )
         self._surfaces[surface_id] = state
+        self._surfaces.move_to_end(surface_id)
+        self._evict_if_needed()
         return state

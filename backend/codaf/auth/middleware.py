@@ -109,8 +109,12 @@ class TrustBoundaryMiddleware:
         method = scope.get("method", "").upper() if scope_type == "http" else "WEBSOCKET"
         path = scope.get("path", "")
 
-        # Liveness endpoint is unauthenticated read-only
-        if scope_type == "http" and method == "GET" and path == "/api/health":
+        # Liveness and readiness probes are unauthenticated read-only
+        if (
+            scope_type == "http"
+            and method == "GET"
+            and path in {"/api/health", "/api/health/ready"}
+        ):
             state["principal"] = "anonymous_health"
             await self.app(scope, receive, send_with_security_headers)
             return
