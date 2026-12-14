@@ -130,7 +130,7 @@ async def test_anthropic_orchestrator_tool_runner_executes_bounded_tools_and_ada
     assert first["url"] == "https://ws.cloud.databricks.com/ai-gateway/anthropic/v1/messages"
     assert first["model"] == "claude-opus-5-5"
     assert first["thinking"] == {"type": "adaptive"}
-    assert first["output_config"] == {"effort": "high"}
+    assert first["output_config"] == {"effort": "medium"}
     assert first["cache_control"] == {"type": "ephemeral"}
     assert "Keep answers concise" in str(first["system"])
     # Strictly bounded tool set — ZERO Bash/Read/Write/Edit tools in the privileged app!

@@ -4,6 +4,12 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_live_evals:
+        description: "Run live Unity Gateway orchestrator evals (requires secrets)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
