@@ -18,6 +18,7 @@ from typing import Any
 from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, fenced_tx
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.db.repos import FactoryConfig, FactoryRepo, IntakeRepo
+from codaf.execution.artifacts import safe_read_run_report
 from codaf.execution.base import ExecutionTarget, TargetHandle
 from codaf.execution.compiler import RunBundleCompiler
 from codaf.gate.evaluator import GateContext, GateEvaluator, TicketGateInput
@@ -440,6 +441,32 @@ class FactoryWorker:
                 pref_ctx = await PreferenceStore(db).format_prompt_context(
                     owner=str(owner), factory_id=factory_id
                 )
+                # Load parent run failure context when dispatching a retry (#71)
+                p_cur = await db.execute(
+                    "SELECT parent_run_id FROM codaf.runs WHERE run_id = %s",
+                    (run_id,),
+                )
+                p_row = await p_cur.fetchone()
+                parent_run_id = str(p_row[0]) if p_row and p_row[0] else None
+                prev_ctx: dict[str, Any] | None = None
+                if parent_run_id:
+                    pr_cur = await db.execute(
+                        """
+                        SELECT state, exit_code, summary, bundle_check, report_json
+                        FROM codaf.runs
+                        WHERE run_id = %s
+                        """,
+                        (parent_run_id,),
+                    )
+                    pr_row = await pr_cur.fetchone()
+                    if pr_row is not None:
+                        prev_ctx = {
+                            "state": pr_row[0],
+                            "exit_code": pr_row[1],
+                            "summary": pr_row[2],
+                            "bundle_check": pr_row[3],
+                            "report": pr_row[4],
+                        }
 
             self._compiler.compile(
                 dest_dir=bundle_dir,
@@ -453,6 +480,8 @@ class FactoryWorker:
                 approved_body=str(t_row[0]),
                 preferences_prompt=pref_ctx,
                 workspace_host=self._workspace_host,
+                parent_run_id=parent_run_id,
+                previous_attempt_context=prev_ctx,
             )
 
             handle = await target.create(
@@ -555,6 +584,15 @@ class FactoryWorker:
                 res_data = json.loads(artifacts.result_json_path.read_text(encoding="utf-8"))
                 status_str = str(res_data.get("status") or "failed")
                 exit_code = res_data.get("exit_code")
+                report_data = safe_read_run_report(
+                    active.run_folder, allowed_root=self.runs_root
+                )
+                if report_data is not None:
+                    async with acquire_connection(self._conn) as db:
+                        await db.execute(
+                            "UPDATE codaf.runs SET report_json = %s::jsonb WHERE run_id = %s",
+                            (json.dumps(report_data, ensure_ascii=True), run_id),
+                        )
 
                 if status_str == "awaiting_input":
                     question = str(res_data.get("question") or "Agent requested human input")

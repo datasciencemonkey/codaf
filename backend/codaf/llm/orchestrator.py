@@ -39,6 +39,7 @@ BOUNDED_TOOL_NAMES: frozenset[str] = frozenset(
     {
         "list_factories",
         "query_runs",
+        "get_run",
         "genie_ask",
         "invoke_mcp_tool",
         "draft_tickets",
@@ -429,7 +430,7 @@ class AnthropicOrchestrator:
 
         @beta_async_tool
         async def query_runs(limit: int = 10) -> str:
-            """List recent CoDAF runs across factories (read-only).
+            """List recent CoDAF runs across factories with status, exit_code & summary.
 
             Args:
                 limit: Maximum number of recent runs to return (1 to 25).
@@ -438,7 +439,8 @@ class AnthropicOrchestrator:
             async with acquire_connection(conn) as db:
                 cur = await db.execute(
                     """
-                    SELECT run_id, factory_id, issue_number, target, state, pr_url
+                    SELECT run_id, factory_id, issue_number, target, state,
+                           exit_code, pr_url, summary
                     FROM codaf.runs
                     ORDER BY started_at DESC
                     LIMIT %s
@@ -452,11 +454,52 @@ class AnthropicOrchestrator:
                         "issue_number": int(r[2]),
                         "target": r[3],
                         "state": r[4],
-                        "pr_url": r[5],
+                        "exit_code": r[5],
+                        "pr_url": r[6],
+                        "summary": str(r[7] or "")[:300],
                     }
                     for r in await cur.fetchall()
                 ]
             return json.dumps(rows)
+
+        @beta_async_tool
+        async def get_run(run_id: str) -> str:
+            """Inspect detailed status, failure summary, bundle_check & report_json for one run.
+
+            Args:
+                run_id: Exact CoDAF run identifier (e.g. `run_...`).
+            """
+            async with acquire_connection(conn) as db:
+                cur = await db.execute(
+                    """
+                    SELECT run_id, factory_id, issue_number, attempt, parent_run_id, target,
+                           state, exit_code, pr_url, usd_spent, summary, bundle_check, report_json
+                    FROM codaf.runs
+                    WHERE run_id = %s
+                    """,
+                    (run_id.strip(),),
+                )
+                r = await cur.fetchone()
+            if r is None:
+                return json.dumps({"error": f"Run {run_id!r} not found"})
+            return json.dumps(
+                {
+                    "run_id": r[0],
+                    "factory_id": r[1],
+                    "issue_number": int(r[2]),
+                    "attempt": int(r[3]),
+                    "parent_run_id": r[4],
+                    "target": r[5],
+                    "state": r[6],
+                    "exit_code": r[7],
+                    "pr_url": r[8],
+                    "usd_spent": float(r[9] or 0.0),
+                    "summary": str(r[10] or "")[:1000],
+                    "bundle_check": r[11],
+                    "report_json": r[12],
+                },
+                default=str,
+            )
 
         @beta_async_tool
         async def genie_ask(question: str, conversation_id: str = "") -> str:
@@ -583,6 +626,7 @@ class AnthropicOrchestrator:
         return [
             list_factories,
             query_runs,
+            get_run,
             genie_ask,
             invoke_mcp_tool,
             draft_tickets,

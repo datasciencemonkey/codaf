@@ -16,6 +16,69 @@ from typing import Any
 ASK_HUMAN_EXIT_CODE = 42
 
 
+def _git_change_summary(work_dir: Path, base_sha: str, branch: str) -> tuple[int, list[str]]:
+    """Collect commit count and changed file paths (capped at 100 entries) for report.json."""
+    git_bin = shutil.which("git") or "/usr/bin/git"
+    env = {
+        "PATH": "/usr/bin:/bin:/usr/local/bin",
+        "HOME": str(work_dir),
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+    rev_count = subprocess.run(  # noqa: S603
+        [git_bin, "rev-list", "--count", f"{base_sha}..{branch}"],
+        cwd=work_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    commits = int((rev_count.stdout or "0").strip() or "0") if rev_count.returncode == 0 else 0
+    diff_res = subprocess.run(  # noqa: S603
+        [git_bin, "diff", "--name-only", f"{base_sha}..{branch}"],
+        cwd=work_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    files = (
+        [line.strip() for line in diff_res.stdout.splitlines() if line.strip()][:100]
+        if diff_res.returncode == 0
+        else []
+    )
+    return commits, files
+
+
+def _write_bounded_report(
+    run_folder: Path,
+    *,
+    status: str,
+    exit_code: int,
+    timed_out: bool,
+    commit_count: int,
+    changed_files: list[str],
+    summary: str = "",
+) -> None:
+    """Write bounded (<= 16 KiB) untrusted report.json BEFORE result.json LAST (#71)."""
+    report: dict[str, Any] = {
+        "status": status,
+        "exit_code": exit_code,
+        "timed_out": timed_out,
+        "commit_count": commit_count,
+        "changed_files": changed_files[:100],
+        "summary": summary[:1000],
+    }
+    encoded = json.dumps(report, indent=2, ensure_ascii=True).encode("utf-8")
+    if len(encoded) > 15_000:
+        report["changed_files"] = changed_files[:25]
+        report["summary"] = summary[:400]
+        encoded = json.dumps(report, indent=2, ensure_ascii=True).encode("utf-8")
+    tmp_report = run_folder / "report.json.tmp"
+    tmp_report.write_bytes(encoded)
+    tmp_report.replace(run_folder / "report.json")
+
+
 def _git_bundle_create(work_dir: Path, base_sha: str, branch: str, out_bundle: Path) -> bool:
     git_bin = shutil.which("git") or "/usr/bin/git"
     env = {
@@ -141,6 +204,18 @@ async def run_foreground_wrapper(
             result_payload["status"] = "no_commits"
     else:
         result_payload["status"] = "failed"
+
+    # Write bounded untrusted report.json BEFORE result.json LAST (#71)
+    commit_count, changed_files = _git_change_summary(work_dir, base_sha, branch)
+    _write_bounded_report(
+        run_folder,
+        status=str(result_payload.get("status") or "failed"),
+        exit_code=exit_code,
+        timed_out=timed_out,
+        commit_count=commit_count,
+        changed_files=changed_files,
+        summary=str(result_payload.get("question") or ""),
+    )
 
     # Write result.json LAST via atomic rename as the primary completion signal
     tmp_result = run_folder / "result.json.tmp"
