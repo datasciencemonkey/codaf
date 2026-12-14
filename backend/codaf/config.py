@@ -79,6 +79,9 @@ class Settings:
     jwks_issuer: str | None = None
     jwks_audience: str | None = None
     allow_unverified_proxy: bool = False
+    enable_terminal: bool = False
+    enable_in_app: bool = False
+    enable_omnigent_host: bool = False
 
     def validate_webauthn_store(self, store: WebAuthnCredentialStore) -> None:
         """Refuse to run production with an ephemeral InMemoryWebAuthnStore."""
@@ -165,6 +168,10 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
     allow_unverified_proxy = _parse_bool(
         source.get("CODAF_ALLOW_UNVERIFIED_PROXY"), default=False
     )
+    default_local_exec = dev_mode or build_variant != "marketplace"
+    enable_terminal = _parse_bool(source.get("CODAF_ENABLE_TERMINAL"), default=default_local_exec)
+    enable_in_app = _parse_bool(source.get("CODAF_ENABLE_IN_APP"), default=default_local_exec)
+    enable_omnigent_host = _parse_bool(source.get("CODAF_ENABLE_OMNIGENT_HOST"), default=False)
     if in_databricks_apps and not dev_mode and not jwks_url and not allow_unverified_proxy:
         raise ConfigurationError(
             "CODAF_JWKS_URL must be configured in Databricks Apps production so "
@@ -188,4 +195,7 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
         jwks_issuer=jwks_issuer,
         jwks_audience=jwks_audience,
         allow_unverified_proxy=allow_unverified_proxy,
+        enable_terminal=enable_terminal,
+        enable_in_app=enable_in_app,
+        enable_omnigent_host=enable_omnigent_host,
     )

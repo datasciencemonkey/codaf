@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -11,6 +12,7 @@ from typing import Any
 
 from codaf.db.leader import OMNIGENT_ADVISORY_LOCK_KEY
 from codaf.protocols import CredentialBroker, LeaderLease
+from codaf.security.child_env import build_child_env
 
 DEFAULT_SKILL_SOURCE = Path(__file__).resolve().parents[3] / "skills" / "codaf" / "SKILL.md"
 
@@ -63,6 +65,15 @@ class OmnigentHostSupervisor:
             "advisory_lock_key": hex(OMNIGENT_ADVISORY_LOCK_KEY),
         }
 
+    async def _spawn_host(self, argv: list[str]) -> Any:
+        clean_env = build_child_env()
+        if self._spawner is not None:
+            sig = inspect.signature(self._spawner)
+            if len(sig.parameters) >= 2:
+                return self._spawner(argv, clean_env)
+            return self._spawner(argv)
+        return await asyncio.create_subprocess_exec(*argv, env=clean_env)
+
     async def start(self) -> dict[str, Any]:
         if not self.enabled:
             return self.status()
@@ -75,10 +86,7 @@ class OmnigentHostSupervisor:
         await self._lease.acquire(OMNIGENT_ADVISORY_LOCK_KEY, holder="codaf-omnigent-host")
         self.install_path_a_skill()
         argv = self.build_host_argv()
-        if self._spawner is not None:
-            self._proc = self._spawner(argv)
-        else:
-            self._proc = await asyncio.create_subprocess_exec(*argv)
+        self._proc = await self._spawn_host(argv)
         self._paused_for_auth = False
         self._running = True
         return self.status()
@@ -96,11 +104,7 @@ class OmnigentHostSupervisor:
         if self._running and self._proc is not None and self._proc.returncode is not None:
             self._restarts += 1
             argv = self.build_host_argv()
-            self._proc = (
-                self._spawner(argv)
-                if self._spawner is not None
-                else await asyncio.create_subprocess_exec(*argv)
-            )
+            self._proc = await self._spawn_host(argv)
         return self.status()
 
     async def stop(self, *, paused_for_auth: bool = False) -> dict[str, Any]:

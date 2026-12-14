@@ -118,7 +118,17 @@ class DualListenerServer:
         self._stop_event.set()
 
     async def serve(self) -> None:
-        harden_process_dumpable()
+        dumpable_ok = harden_process_dumpable()
+        non_root = os.getuid() != 0
+        hardened = dumpable_ok and non_root
+        self.main_app.state.process_hardened = hardened
+        self.main_app.state.enforce_process_hardening = not self.settings.dev_mode
+        if not hardened and not self.settings.dev_mode:
+            logger.warning(
+                "Process isolation degraded (prctl_ok=%s, non_root=%s); PTY/in_app/Omnigent gated",
+                dumpable_ok,
+                non_root,
+            )
         sock_path = Path(self.settings.path_a_socket)
         unix_sock = bind_path_a_socket(sock_path)
 

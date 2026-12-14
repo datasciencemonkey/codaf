@@ -29,6 +29,25 @@ def _get_manager(app: Any) -> PtySessionManager:
     return mgr
 
 
+def _check_terminal_allowed(app: Any) -> None:
+    settings = getattr(app.state, "settings", None)
+    if settings is not None and not settings.enable_terminal:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Browser PTY terminal is disabled by default in Marketplace builds "
+                "(set CODAF_ENABLE_TERMINAL=true to opt in)"
+            ),
+        )
+    if getattr(app.state, "enforce_process_hardening", False) and not getattr(
+        app.state, "process_hardened", False
+    ):
+        raise HTTPException(
+            status_code=503,
+            detail="Process isolation (prctl PR_SET_DUMPABLE=0 & non-root UID) failed",
+        )
+
+
 @router.get("/api/terminal/sessions")
 async def list_terminal_sessions(request: Request) -> dict[str, Any]:
     mgr = _get_manager(request.app)
@@ -42,6 +61,7 @@ async def create_terminal_session(
     request: Request,
 ) -> dict[str, Any]:
     """WebAuthn-guarded (default-deny) PTY session creation."""
+    _check_terminal_allowed(request.app)
     try:
         return await _get_manager(request.app).create_session(ssh_command=payload.ssh_command)
     except CapacityExceededError as exc:
@@ -60,6 +80,11 @@ async def delete_terminal_session(session_id: str, request: Request) -> dict[str
 @router.websocket("/ws/terminal/{session_id}")
 async def terminal_websocket(websocket: WebSocket, session_id: str) -> None:
     """WebSocket PTY bridge (Origin & single-use WebAuthn WS ticket verified by middleware)."""
+    try:
+        _check_terminal_allowed(websocket.app)
+    except HTTPException as exc:
+        await websocket.close(code=4403, reason=str(exc.detail))
+        return
     mgr = _get_manager(websocket.app)
     await mgr.reap_exited_sessions()
     sess = mgr.get_session(session_id)

@@ -85,7 +85,8 @@ async def test_oidc_device_flow_persists_encrypted_and_writes_no_plaintext_cache
     assert list(tmp_path.rglob("*")) == []
 
 
-def test_build_ephemeral_cli_env_strips_secrets_and_disables_config_file() -> None:
+def test_build_ephemeral_cli_env_strips_secrets_and_disables_config_file(tmp_path: Path) -> None:
+    cfg = tmp_path / "dbx" / "databrickscfg"
     env = build_ephemeral_cli_env(
         workspace_host="https://ws.cloud.databricks.com/",
         access_token="short-lived-tok",
@@ -95,10 +96,12 @@ def test_build_ephemeral_cli_env_strips_secrets_and_disables_config_file() -> No
             "GH_TOKEN": "gho_secret",
             "CODAF_CRED_KEY": "aes-key",
         },
+        config_file=cfg,
     )
     assert env["DATABRICKS_HOST"] == "https://ws.cloud.databricks.com"
-    assert env["DATABRICKS_TOKEN"] == "short-lived-tok"
-    assert env["DATABRICKS_CONFIG_FILE"] == "/dev/null"
+    assert "DATABRICKS_TOKEN" not in env
+    assert env["DATABRICKS_CONFIG_FILE"] == str(cfg)
+    assert "short-lived-tok" in cfg.read_text(encoding="utf-8")
     assert "DATABRICKS_CLIENT_SECRET" not in env
     assert "GH_TOKEN" not in env
     assert "CODAF_CRED_KEY" not in env

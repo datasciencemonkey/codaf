@@ -22,6 +22,10 @@ class InAppConcurrencyError(RuntimeError):
     """Raised when the hard in_app concurrency cap (2) is exceeded."""
 
 
+class InAppDisabledError(RuntimeError):
+    """Raised when in_app execution is disabled (default in Marketplace) or unhardened."""
+
+
 def _default_harness_argv(manifest: dict[str, Any]) -> list[str]:
     prompt = str(manifest.get("instructions_text") or "").strip()
     if manifest.get("harness") == "codex":
@@ -57,11 +61,17 @@ class InAppWorktreeTarget:
         scratch_root: Path,
         broker: CredentialBroker,
         harness_argv_factory: HarnessArgvFactory | None = None,
+        enabled: bool = True,
+        require_process_hardening: bool = False,
+        process_hardened: bool = True,
     ) -> None:
         self._origin = origin_repo_path
         self._scratch = scratch_root
         self._broker = broker
         self._argv_factory = harness_argv_factory or _default_harness_argv
+        self._enabled = enabled
+        self._require_hardening = require_process_hardening
+        self._process_hardened = process_hardened
         self._active: dict[str, TargetHandle] = {}
         self._exit_codes: dict[str, int] = {}
         self._run_folders: dict[str, Path] = {}
@@ -71,6 +81,15 @@ class InAppWorktreeTarget:
         return handle.work_dir.parent / "api_key_helper.sh"
 
     async def create(self, *, run_id: str, factory_id: str, base_sha: str) -> TargetHandle:
+        if not self._enabled:
+            raise InAppDisabledError(
+                "in_app execution target is disabled by default in Marketplace builds "
+                "(set CODAF_ENABLE_IN_APP=true to opt in)"
+            )
+        if self._require_hardening and not self._process_hardened:
+            raise InAppDisabledError(
+                "Process isolation (prctl PR_SET_DUMPABLE=0 & non-root UID) failed for in_app"
+            )
         if len(self._active) >= IN_APP_HARD_CONCURRENCY_CAP:
             msg = f"in_app hard concurrency cap ({IN_APP_HARD_CONCURRENCY_CAP}) reached"
             raise InAppConcurrencyError(msg)
