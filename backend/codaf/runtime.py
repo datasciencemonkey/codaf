@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import os
 import secrets
 from collections.abc import AsyncIterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx2
@@ -17,8 +16,17 @@ from psycopg_pool import AsyncConnectionPool
 
 from codaf.a2ui.engine import A2UIEngine
 from codaf.auth.broker import DatabricksCredentialBroker
-from codaf.auth.cred_store import EncryptedCredentialStore
-from codaf.config import Settings
+from codaf.auth.cred_store import (
+    EncryptedCredentialStore,
+    derive_keyring,
+    derive_legacy_sha256_keys,
+)
+from codaf.config import ConfigurationError, Settings
+from codaf.db.lakebase import (
+    LakebaseOAuthCredentialProvider,
+    enforce_tls_conninfo,
+    redact_dsn,
+)
 from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
 from codaf.db.migrations import run_migrations
 from codaf.db.webauthn_store import PostgresWebAuthnStore
@@ -54,15 +62,12 @@ def resolve_pg_dsn(env: Mapping[str, str] | None = None) -> str | None:
     return make_conninfo(**params)
 
 
-def _derive_aes_key(raw_secret: str) -> bytes:
-    return hashlib.sha256(raw_secret.encode("utf-8")).digest()
-
-
 @dataclass(slots=True)
 class BootstrappedRuntime:
     """Container holding all wired production services backed by Lakebase Postgres pool."""
 
-    dsn: str
+    dsn: str = field(repr=False)
+    redacted_dsn: str
     pool: AsyncConnectionPool
     webauthn_store: PostgresWebAuthnStore
     cred_store: EncryptedCredentialStore
@@ -142,31 +147,87 @@ async def bootstrap_runtime(
         raise ValueError("CODAF_CRED_KEY must be set in production for codaf.credentials")
 
     gh_client_id = github_client_id or os.environ.get("CODAF_GITHUB_CLIENT_ID") or "codaf-app"
+    active_key_id, aead_keys, hmac_keys = derive_keyring(raw_key)
+    legacy_aead_keys = derive_legacy_sha256_keys(raw_key)
+    row_hmac_key = hmac_keys[active_key_id]
+    effective_dsn = enforce_tls_conninfo(dsn, dev_mode=settings.dev_mode)
 
+    # Optional short-lived App SP OAuth credential refresh for Lakebase Postgres
+    sp_client_id = (os.environ.get("DATABRICKS_CLIENT_ID") or "").strip()
+    sp_client_secret = (os.environ.get("DATABRICKS_CLIENT_SECRET") or "").strip()
+    sp_provider = (
+        LakebaseOAuthCredentialProvider(
+            workspace_host=ws_host,
+            client_id=sp_client_id,
+            client_secret=sp_client_secret,
+        )
+        if sp_client_id and sp_client_secret and not settings.dev_mode
+        else None
+    )
+
+    async def _conninfo_factory() -> str:
+        if sp_provider is None:
+            return effective_dsn
+        from psycopg.conninfo import conninfo_to_dict
+
+        params = conninfo_to_dict(effective_dsn)
+        params["password"] = await sp_provider.get_password()
+        return make_conninfo(**params)
+
+    dsn_source: Any = _conninfo_factory if sp_provider is not None else effective_dsn
     pool = AsyncConnectionPool(
-        conninfo=dsn,
+        conninfo=dsn_source,
         min_size=2,
         max_size=12,
         open=False,
         kwargs={"autocommit": True},
     )
+    in_databricks_apps = any(
+        bool(os.environ.get(k)) for k in ("DATABRICKS_APP_NAME", "DATABRICKS_APP_PORT")
+    )
+    app_sp_role = (
+        os.environ.get("CODAF_APP_SP_ROLE") or os.environ.get("DATABRICKS_CLIENT_ID") or ""
+    ).strip() or None
+    if in_databricks_apps and not settings.dev_mode and not app_sp_role:
+        raise ConfigurationError(
+            "CODAF_APP_SP_ROLE (or DATABRICKS_CLIENT_ID) is required in Databricks Apps "
+            "production to enforce Lakebase app-SP-only grants."
+        )
     async with pool:
         async with pool.connection() as mig_conn:
-            await run_migrations(mig_conn)
-        webauthn_store = PostgresWebAuthnStore(pool)
+            await run_migrations(
+                mig_conn,
+                app_sp_role=app_sp_role if not settings.dev_mode else None,
+                hmac_backfill=(active_key_id, row_hmac_key),
+            )
+        webauthn_store = PostgresWebAuthnStore(
+            pool,
+            hmac_keys=hmac_keys,
+            active_hmac_key_id=active_key_id,
+        )
         cred_store = EncryptedCredentialStore(
             pool,
-            active_key_id="v1",
-            keys={"v1": _derive_aes_key(raw_key)},
+            active_key_id=active_key_id,
+            keys=aead_keys,
+            legacy_keys=legacy_aead_keys,
         )
         broker: CredentialBroker = broker_override or DatabricksCredentialBroker(
             conn=pool,
             cred_store=cred_store,
             token_endpoint=f"{ws_host}/oidc/v1/token",
+            client_id=settings.oauth_client_id or "",
+            obo_available=True,
+            enable_offline_oauth=settings.enable_offline_oauth,
         )
         github_vault = GitHubTokenVault(client_id=gh_client_id)
         a2ui_engine = A2UIEngine(workspace_host=settings.app_host, db=pool)
-        genie = GenieOneClient(conn=pool, workspace_host=ws_host, broker=broker)
+        genie = GenieOneClient(
+            conn=pool,
+            workspace_host=ws_host,
+            broker=broker,
+            hmac_keys=hmac_keys,
+            active_hmac_key_id=active_key_id,
+        )
         orchestrator = AnthropicOrchestrator(
             conn=pool,
             workspace_host=ws_host,
@@ -177,21 +238,22 @@ async def bootstrap_runtime(
         )
         worker = FactoryWorker(
             conn=pool,
-            lease=PostgresLeaderLease(dsn),
+            lease=PostgresLeaderLease(dsn_source),
             broker=broker,
         )
         omni_sup = (
             OmnigentHostSupervisor(
                 enabled=True,
                 server_url=f"{ws_host}/omnigent",
-                lease=PostgresLeaderLease(dsn),
+                lease=PostgresLeaderLease(dsn_source),
                 broker=broker,
             )
             if enable_omnigent_host
             else None
         )
         yield BootstrappedRuntime(
-            dsn=dsn,
+            dsn=effective_dsn,
+            redacted_dsn=redact_dsn(effective_dsn),
             pool=pool,
             webauthn_store=webauthn_store,
             cred_store=cred_store,

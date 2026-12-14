@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from codaf.db.pool import request_db_connection
 from codaf.db.repos import FactoryRepo
@@ -19,7 +19,9 @@ router = APIRouter(tags=["github"])
 
 
 class DevicePollRequest(BaseModel):
-    device_code: str = Field(min_length=1, max_length=256)
+    model_config = ConfigDict(extra="forbid")
+
+    flow_id: str = Field(min_length=1, max_length=256)
 
 
 class DraftTicketsRequest(BaseModel):
@@ -52,9 +54,9 @@ async def github_auth_start(request: Request) -> dict[str, Any]:
 
 @router.post("/api/github/auth/poll")
 async def github_auth_poll(payload: DevicePollRequest, request: Request) -> dict[str, Any]:
-    """Exempt non-privileged poll of an already-initiated device flow."""
+    """Exempt non-privileged poll of a server-initiated device flow by opaque flow_id."""
     try:
-        return await _get_vault(request).poll_device_flow(payload.device_code)
+        return await _get_vault(request).poll_device_flow(payload.flow_id)
     except GitHubAuthError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

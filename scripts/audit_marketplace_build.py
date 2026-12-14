@@ -15,6 +15,8 @@ FORBIDDEN_CORE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("night_owl", re.compile(r"\bnight_owl\b|\bcodaf_night_owl\b", re.IGNORECASE)),
     ("pat_rotator", re.compile(r"\bpat_rotator\b|\brotate_pat\b", re.IGNORECASE)),
     ("token_create_api", re.compile(r"/api/2\.0/token/create", re.IGNORECASE)),
+    ("forbidden_all_apis_scope", re.compile(r"\ball-apis\b", re.IGNORECASE)),
+    ("forbidden_databricks_cli_client", re.compile(r"\bdatabricks-cli\b", re.IGNORECASE)),
 )
 
 FORBIDDEN_STAGED_HOST_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (

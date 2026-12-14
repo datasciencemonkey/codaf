@@ -39,15 +39,21 @@ describe("Browser WebAuthn Client", () => {
     vi.unstubAllGlobals();
   });
 
-  it("enrolls an ES256 passkey via navigator.credentials.create and posts PEM to /register", async () => {
+  it("enrolls an ES256 passkey via /register/options and attestation ceremony to /register", async () => {
     const pem = spkiToPem(new Uint8Array([48, 89, 48, 19]).buffer);
     expect(pem).toContain("-----BEGIN PUBLIC KEY-----");
     expect(pem).toContain("-----END PUBLIC KEY-----");
 
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ credential_id: "pk-new-1", registered: true }),
-    });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ challenge: "YWJjMTIz", rp_id: "codaf.cloud.databricksapps.com" }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ credential_id: "pk-new-1", registered: true }),
+      });
     vi.stubGlobal("fetch", fetchMock);
 
     Object.defineProperty(navigator, "credentials", {
@@ -56,7 +62,8 @@ describe("Browser WebAuthn Client", () => {
         create: vi.fn().mockResolvedValue({
           id: "pk-new-1",
           response: {
-            getPublicKey: () => new Uint8Array([48, 89, 48, 19]).buffer,
+            clientDataJSON: new TextEncoder().encode('{"type":"webauthn.create"}').buffer,
+            attestationObject: new Uint8Array([0xa1, 0x63, 0x66, 0x6d, 0x74]).buffer,
           },
         }),
       },
@@ -69,6 +76,10 @@ describe("Browser WebAuthn Client", () => {
       setupCode: "setup-999",
     });
     expect(res.registered).toBe(true);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/auth/webauthn/register/options",
+      expect.objectContaining({ method: "POST" })
+    );
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/auth/webauthn/register",
       expect.objectContaining({ method: "POST" })

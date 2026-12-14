@@ -144,6 +144,8 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                     "CODAF_ALLOWED_ORIGINS": f"http://127.0.0.1:{port}",
                     "CODAF_PORT": str(port),
                     "CODAF_PATH_A_SOCKET": str(sock_path),
+                    "CODAF_ENABLE_OFFLINE_OAUTH": "true",
+                    "CODAF_OAUTH_CLIENT_ID": "codaf-cuj-oauth",
                 }
             )
             vault = GitHubTokenVault(client_id="Iv1.cuj")

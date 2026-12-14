@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -19,6 +20,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from codaf.auth.cbor import CborError, cbor_decode, cbor_decode_prefix
 from codaf.auth.middleware import MUTATING_METHODS
 from codaf.config import Settings
 from codaf.observability import emit_security_audit
@@ -31,12 +33,14 @@ MAX_CONSECUTIVE_STEPUP_FAILURES = 5
 STEPUP_LOCKOUT_SECONDS = 60.0
 FLAG_UP = 0x01
 FLAG_UV = 0x04
+FLAG_AT = 0x40
 
 # Explicit, tested allowlist of non-privileged mutating routes exempt from WebAuthn step-up.
 # Every other POST/PUT/PATCH/DELETE and every WS upgrade on the main TCP app is default-deny.
 WEBAUTHN_EXEMPT_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
         ("POST", "/api/auth/webauthn/challenge"),
+        ("POST", "/api/auth/webauthn/register/options"),
         ("POST", "/api/auth/webauthn/register"),
         ("POST", "/api/tickets/draft"),
         ("POST", "/api/preferences/suggest"),
@@ -50,6 +54,10 @@ class WebAuthnError(PermissionError):
     """Raised when WebAuthn registration or step-up assertion verification fails."""
 
 
+class WebAuthnConflictError(RuntimeError):
+    """Raised when a WebAuthn lifecycle mutation would violate safety invariants."""
+
+
 @dataclass(frozen=True, slots=True)
 class IssuedChallenge:
     challenge: str
@@ -57,6 +65,13 @@ class IssuedChallenge:
     method: str
     path_with_query: str
     body_sha256: str
+    expires_at: float
+
+
+@dataclass(frozen=True, slots=True)
+class IssuedRegistrationChallenge:
+    challenge: str
+    owner_user: str
     expires_at: float
 
 
@@ -93,9 +108,35 @@ class WebAuthnService:
         self.store = store
         self._clock = time.time if clock is None else clock
         self._challenges: dict[str, IssuedChallenge] = {}
+        self._reg_challenges: dict[str, IssuedRegistrationChallenge] = {}
         self._ws_tickets: dict[str, _WsTicket] = {}
         self._failure_counts: dict[str, int] = {}
         self._locked_until: dict[str, float] = {}
+        self._setup_code_failures: dict[str, int] = {}
+        self._setup_locked_until: dict[str, float] = {}
+        self._setup_code_consumed: bool = False
+        self._lifecycle_lock = asyncio.Lock()
+
+    def issue_registration_challenge(
+        self,
+        owner_user: str,
+        ttl_seconds: int = MAX_CHALLENGE_TTL_SECONDS,
+    ) -> IssuedRegistrationChallenge:
+        if ttl_seconds <= 0 or ttl_seconds > MAX_CHALLENGE_TTL_SECONDS:
+            msg = f"Challenge TTL must be between 1 and {MAX_CHALLENGE_TTL_SECONDS} seconds"
+            raise ValueError(msg)
+        self._prune_expired()
+        while len(self._reg_challenges) >= MAX_LIVE_CHALLENGES:
+            oldest_key = next(iter(self._reg_challenges))
+            self._reg_challenges.pop(oldest_key, None)
+        token = _b64u_encode(secrets.token_bytes(32))
+        issued = IssuedRegistrationChallenge(
+            challenge=token,
+            owner_user=owner_user,
+            expires_at=self._clock() + ttl_seconds,
+        )
+        self._reg_challenges[token] = issued
+        return issued
 
     def issue_challenge(
         self,
@@ -125,6 +166,213 @@ class WebAuthnService:
         self._challenges[token] = issued
         return issued
 
+    async def _enforce_enrollment_gate(
+        self,
+        owner_user: str,
+        *,
+        setup_code: str | None,
+        step_up_verified: bool,
+    ) -> bool:
+        """Enforce mandatory single-use setup code (prod TOFU) or existing-key step-up.
+
+        Returns True if TOFU setup code should be burned upon successful enrollment.
+        """
+        existing = await self.store.list_credentials(owner_user)
+        if existing:
+            if not step_up_verified:
+                raise WebAuthnError(
+                    "Adding a credential when credentials already exist requires an existing "
+                    "credential step-up assertion"
+                )
+            return False
+
+        now = self._clock()
+        if now < self._setup_locked_until.get(owner_user, 0.0):
+            emit_security_audit("webauthn_setup_lockout_denied", actor=owner_user)
+            raise WebAuthnError(
+                "Too many failed setup code attempts; WebAuthn enrollment temporarily locked"
+            )
+
+        expected_code = self.settings.webauthn_setup_code
+        if not self.settings.dev_mode:
+            if not expected_code:
+                raise WebAuthnError(
+                    "Startup setup code (CODAF_WEBAUTHN_SETUP_CODE) is mandatory in production"
+                )
+            if self._setup_code_consumed:
+                raise WebAuthnError("Startup setup code has already been used")
+
+        if expected_code:
+            if not setup_code or not hmac.compare_digest(expected_code, setup_code):
+                fails = self._setup_code_failures.get(owner_user, 0) + 1
+                self._setup_code_failures[owner_user] = fails
+                if fails >= MAX_CONSECUTIVE_STEPUP_FAILURES:
+                    self._setup_locked_until[owner_user] = now + STEPUP_LOCKOUT_SECONDS
+                    self._setup_code_failures[owner_user] = 0
+                    emit_security_audit(
+                        "webauthn_setup_lockout_triggered",
+                        actor=owner_user,
+                        details={"lockout_seconds": STEPUP_LOCKOUT_SECONDS},
+                    )
+                raise WebAuthnError("Invalid startup setup code for TOFU WebAuthn registration")
+            self._setup_code_failures[owner_user] = 0
+            return True
+        return False
+
+    async def verify_and_register_attestation(
+        self,
+        *,
+        owner_user: str,
+        client_data_json_b64u: str,
+        attestation_object_b64u: str,
+        setup_code: str | None = None,
+        step_up_verified: bool = False,
+    ) -> WebAuthnCredential:
+        """Verify a real navigator.credentials.create() ceremony and store the ES256 passkey."""
+        async with self._lifecycle_lock:
+            return await self._verify_and_register_attestation_locked(
+                owner_user=owner_user,
+                client_data_json_b64u=client_data_json_b64u,
+                attestation_object_b64u=attestation_object_b64u,
+                setup_code=setup_code,
+                step_up_verified=step_up_verified,
+            )
+
+    async def _verify_and_register_attestation_locked(
+        self,
+        *,
+        owner_user: str,
+        client_data_json_b64u: str,
+        attestation_object_b64u: str,
+        setup_code: str | None = None,
+        step_up_verified: bool = False,
+    ) -> WebAuthnCredential:
+        burn_setup_code = await self._enforce_enrollment_gate(
+            owner_user,
+            setup_code=setup_code,
+            step_up_verified=step_up_verified,
+        )
+
+        client_data_raw = _b64u_decode(client_data_json_b64u)
+        att_raw = _b64u_decode(attestation_object_b64u)
+
+        try:
+            client_data = json.loads(client_data_raw.decode("utf-8"))
+        except Exception as exc:
+            raise WebAuthnError("Malformed registration clientDataJSON") from exc
+        if not isinstance(client_data, dict):
+            raise WebAuthnError("Malformed registration clientDataJSON")
+
+        if client_data.get("type") != "webauthn.create":
+            raise WebAuthnError("Invalid clientDataJSON type for registration")
+
+        origin = str(client_data.get("origin", "")).rstrip("/")
+        if origin not in self.settings.allowed_origins:
+            raise WebAuthnError("WebAuthn registration origin not allowed")
+
+        challenge_str = str(client_data.get("challenge", ""))
+        issued = self._reg_challenges.pop(challenge_str, None)
+        if issued is None:
+            raise WebAuthnError("Unknown or already-consumed WebAuthn registration challenge")
+        if self._clock() > issued.expires_at:
+            raise WebAuthnError("WebAuthn registration challenge expired")
+        if not hmac.compare_digest(issued.owner_user, owner_user):
+            raise WebAuthnError("WebAuthn registration challenge owner mismatch")
+
+        try:
+            att_obj = cbor_decode(att_raw)
+        except CborError as exc:
+            raise WebAuthnError(f"Malformed CBOR attestationObject: {exc}") from exc
+
+        if not isinstance(att_obj, dict) or not isinstance(att_obj.get("authData"), bytes):
+            raise WebAuthnError("attestationObject missing authData bytes")
+
+        auth_data: bytes = att_obj["authData"]
+        if len(auth_data) < 55:
+            raise WebAuthnError("Registration authenticatorData too short")
+
+        expected_rp_hash = hashlib.sha256(self.settings.app_host.encode("utf-8")).digest()
+        if not hmac.compare_digest(auth_data[:32], expected_rp_hash):
+            raise WebAuthnError("WebAuthn registration RP ID hash mismatch")
+
+        flags = auth_data[32]
+        if not (flags & FLAG_UP) or not (flags & FLAG_UV):
+            raise WebAuthnError("WebAuthn registration requires user presence (UP) and UV")
+        if not (flags & FLAG_AT):
+            raise WebAuthnError("WebAuthn registration missing attested credential data (AT)")
+
+        sign_count = struct.unpack(">I", auth_data[33:37])[0]
+        cred_id_len = struct.unpack(">H", auth_data[53:55])[0]
+        if cred_id_len < 1 or cred_id_len > 1023 or 55 + cred_id_len >= len(auth_data):
+            raise WebAuthnError("Invalid attested credential ID length")
+
+        cred_id_bytes = auth_data[55 : 55 + cred_id_len]
+        cred_id = _b64u_encode(cred_id_bytes)
+        cose_offset = 55 + cred_id_len
+        try:
+            cose_key, _next_off = cbor_decode_prefix(auth_data, cose_offset)
+        except CborError as exc:
+            raise WebAuthnError(f"Malformed COSE public key in attestationObject: {exc}") from exc
+
+        if not isinstance(cose_key, dict):
+            raise WebAuthnError("COSE public key must be a CBOR map")
+        if cose_key.get(1) != 2 or cose_key.get(3) != -7 or cose_key.get(-1) != 1:
+            raise WebAuthnError("Only COSE EC2 ES256 (P-256) passkeys are supported")
+        x_bytes = cose_key.get(-2)
+        y_bytes = cose_key.get(-3)
+        if not isinstance(x_bytes, bytes) or not isinstance(y_bytes, bytes):
+            raise WebAuthnError("COSE ES256 key missing x/y coordinates")
+        if len(x_bytes) != 32 or len(y_bytes) != 32:
+            raise WebAuthnError("COSE ES256 coordinates must be 32 bytes each")
+
+        try:
+            pub_key = ec.EllipticCurvePublicNumbers(
+                x=int.from_bytes(x_bytes, "big"),
+                y=int.from_bytes(y_bytes, "big"),
+                curve=ec.SECP256R1(),
+            ).public_key()
+            public_key_pem = pub_key.public_bytes(
+                serialization.Encoding.PEM,
+                serialization.PublicFormat.SubjectPublicKeyInfo,
+            )
+        except Exception as exc:
+            raise WebAuthnError("Invalid ES256 P-256 public key point") from exc
+
+        cred = WebAuthnCredential(
+            cred_id=cred_id,
+            owner_user=owner_user,
+            public_key_pem=public_key_pem,
+            sign_count=sign_count,
+        )
+        await self.store.save_credential(cred)
+        if burn_setup_code:
+            self._setup_code_consumed = True
+        emit_security_audit(
+            "webauthn_credential_registered",
+            actor=owner_user,
+            details={"cred_id": cred_id},
+        )
+        return cred
+
+    async def revoke_credential(self, owner_user: str, cred_id: str) -> bool:
+        """Revoke a registered credential, refusing to delete the owner's sole remaining key."""
+        async with self._lifecycle_lock:
+            creds = await self.store.list_credentials(owner_user)
+            if not any(c.cred_id == cred_id for c in creds):
+                return False
+            if len(creds) <= 1:
+                raise WebAuthnConflictError(
+                    "Cannot revoke the sole remaining WebAuthn passkey; enroll a backup key first"
+                )
+            deleted = await self.store.delete_credential(owner_user, cred_id)
+            if deleted:
+                emit_security_audit(
+                    "webauthn_credential_revoked",
+                    actor=owner_user,
+                    details={"cred_id": cred_id},
+                )
+            return deleted
+
     async def register_credential(
         self,
         owner_user: str,
@@ -134,6 +382,7 @@ class WebAuthnService:
         setup_code: str | None = None,
         step_up_verified: bool = False,
     ) -> WebAuthnCredential:
+        """Internal/unit-test helper for enrolling a credential directly."""
         if not cred_id.strip():
             raise WebAuthnError("credential_id must be non-empty")
         try:
@@ -143,18 +392,11 @@ class WebAuthnService:
         if not isinstance(loaded_key, ec.EllipticCurvePublicKey):
             raise WebAuthnError("Only EC (ES256/P-256) public keys are supported")
 
-        existing = await self.store.list_credentials(owner_user)
-        if not existing:
-            expected_code = self.settings.webauthn_setup_code
-            if expected_code and (
-                not setup_code or not hmac.compare_digest(expected_code, setup_code)
-            ):
-                raise WebAuthnError("Invalid startup setup code for TOFU WebAuthn registration")
-        elif not step_up_verified:
-            raise WebAuthnError(
-                "Adding a credential when credentials already exist requires an existing "
-                "credential step-up assertion"
-            )
+        burn_setup_code = await self._enforce_enrollment_gate(
+            owner_user,
+            setup_code=setup_code,
+            step_up_verified=step_up_verified,
+        )
 
         cred = WebAuthnCredential(
             cred_id=cred_id,
@@ -163,6 +405,8 @@ class WebAuthnService:
             sign_count=0,
         )
         await self.store.save_credential(cred)
+        if burn_setup_code:
+            self._setup_code_consumed = True
         return cred
 
     async def verify_assertion(
@@ -333,6 +577,9 @@ class WebAuthnService:
     def _prune_expired(self) -> None:
         now = self._clock()
         self._challenges = {k: v for k, v in self._challenges.items() if v.expires_at > now}
+        self._reg_challenges = {
+            k: v for k, v in self._reg_challenges.items() if v.expires_at > now
+        }
         self._ws_tickets = {k: v for k, v in self._ws_tickets.items() if v.expires_at > now}
 
 

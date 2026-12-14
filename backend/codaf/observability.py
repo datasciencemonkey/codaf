@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from codaf.config import Settings
+from codaf.execution.in_app import InAppDisabledError
 
 logger = logging.getLogger("codaf.audit")
 
@@ -111,6 +112,19 @@ def register_error_handlers(app: FastAPI) -> None:
         body = build_error_envelope(
             status_code=503,
             message="Database temporarily unavailable",
+            request_id=req_id or None,
+            code="SERVICE_UNAVAILABLE",
+        )
+        return JSONResponse(status_code=503, content=body, headers={"Retry-After": "5"})
+
+    @app.exception_handler(InAppDisabledError)
+    async def _in_app_disabled_handler(
+        request: Request, exc: InAppDisabledError
+    ) -> JSONResponse:
+        req_id = str(request.scope.get("state", {}).get("request_id") or "")
+        body = build_error_envelope(
+            status_code=503,
+            message=str(exc),
             request_id=req_id or None,
             code="SERVICE_UNAVAILABLE",
         )

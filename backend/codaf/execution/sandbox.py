@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-from codaf.auth.databricks_oidc import build_ephemeral_cli_env
+from codaf.auth.databricks_oidc import ephemeral_cli_env
 from codaf.execution.base import RunArtifacts, TargetHandle, TargetStatus
 from codaf.execution.wrapper import ASK_HUMAN_EXIT_CODE
 from codaf.protocols import CredentialBroker
@@ -46,14 +46,14 @@ class SandboxCLIAdapter:
     async def _run(self, *args: str) -> dict[str, Any] | list[Any] | str:
         dbx = shutil.which("databricks") or "/usr/local/bin/databricks"
         token = await self._broker.get_access_token()
-        env = build_ephemeral_cli_env(workspace_host=self._host, access_token=token)
-        proc = subprocess.run(  # noqa: S603
-            [dbx, "sandbox", *args, "-o", "json"],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        with ephemeral_cli_env(workspace_host=self._host, access_token=token) as env:
+            proc = subprocess.run(  # noqa: S603
+                [dbx, "sandbox", *args, "-o", "json"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
         if proc.returncode != 0:
             raise SandboxError(f"databricks sandbox {' '.join(args)} failed: {proc.stderr.strip()}")
         out = proc.stdout.strip()

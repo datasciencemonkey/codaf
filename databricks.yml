@@ -6,8 +6,14 @@ variables:
     description: "Databricks App name for this single-user CoDAF Industry instance"
     default: codaf
   owner_user:
-    description: "Stable Databricks user ID of the single app owner"
-    default: ${workspace.current_user.userName}
+    description: "Immutable Databricks user ID of the single app owner"
+    default: ${workspace.current_user.id}
+  app_host:
+    description: "Databricks App public hostname (<app>-<workspace-id>.<region>.databricksapps.com)"
+    default: ${var.app_name}-${workspace.id}.cloud.databricksapps.com
+  jwks_audience:
+    description: "Expected JWT audience for Databricks Apps proxy X-Forwarded-Access-Token"
+    default: ${var.app_name}
   cred_key_secret_scope:
     description: "Databricks secret scope holding CODAF_CRED_KEY"
     default: codaf
@@ -24,12 +30,36 @@ resources:
       name: ${var.app_name}
       description: "CoDAF (CoDA Factory) — Personal AI workstation & software delivery factory"
       source_code_path: .
+      config:
+        command:
+          - python
+          - -m
+          - codaf.server
+        env:
+          - name: PYTHONPATH
+            value: backend
+          - name: CODAF_BUILD_VARIANT
+            value: marketplace
+          - name: CODAF_PEER_POLICY
+            value: reject_local
+          - name: CODAF_OWNER_USER
+            value: ${var.owner_user}
+          - name: CODAF_APP_HOST
+            value: ${var.app_host}
+          - name: CODAF_JWKS_URL
+            value: ${workspace.host}/oidc/v1/keys
+          - name: CODAF_JWKS_ISSUER
+            value: ${workspace.host}/oidc
+          - name: CODAF_JWKS_AUDIENCE
+            value: ${var.jwks_audience}
+          - name: CODAF_CRED_KEY
+            value_from: codaf-cred-key
+          - name: PGHOST
+            value_from: codaf-lakebase
       user_api_scopes:
         - model-serving
-        - sql
         - genie
         - files
-        - vector-search
       resources:
         - name: codaf-cred-key
           secret:

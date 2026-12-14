@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import secrets
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -10,6 +13,13 @@ import httpx
 DEFAULT_GITHUB_HOST = "github.com"
 DEFAULT_DEVICE_SCOPES: tuple[str, ...] = ("repo", "read:org")
 FORBIDDEN_SCOPES = frozenset({"workflow"})
+MAX_PENDING_DEVICE_FLOWS = 8
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingDeviceFlow:
+    device_code: str
+    expires_at: float
 
 
 class GitHubAuthError(PermissionError):
@@ -51,13 +61,16 @@ class GitHubTokenVault:
         client_id: str,
         host: str = DEFAULT_GITHUB_HOST,
         transport: httpx.AsyncBaseTransport | httpx.BaseTransport | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self._client_id = client_id
         self._host = host
         self._transport = transport
+        self._clock = time.time if clock is None else clock
         self._token: str | None = None
         self._scopes: tuple[str, ...] = ()
         self._identity: GitHubIdentity | None = None
+        self._pending_flows: dict[str, _PendingDeviceFlow] = {}
 
     @property
     def host(self) -> str:
@@ -86,6 +99,13 @@ class GitHubTokenVault:
         self._token = None
         self._scopes = ()
         self._identity = None
+        self._pending_flows.clear()
+
+    def _prune_flows(self) -> None:
+        now = self._clock()
+        self._pending_flows = {
+            fid: fl for fid, fl in self._pending_flows.items() if fl.expires_at > now
+        }
 
     def set_token_for_testing(
         self,
@@ -129,15 +149,36 @@ class GitHubTokenVault:
         if resp.status_code >= 400:
             raise GitHubAuthError(f"GitHub device flow start failed ({resp.status_code})")
         data = resp.json()
+        device_code = str(data["device_code"])
+        expires_in = int(data.get("expires_in", 900))
+        self._prune_flows()
+        while len(self._pending_flows) >= MAX_PENDING_DEVICE_FLOWS:
+            oldest = next(iter(self._pending_flows))
+            self._pending_flows.pop(oldest, None)
+        flow_id = secrets.token_urlsafe(24)
+        self._pending_flows[flow_id] = _PendingDeviceFlow(
+            device_code=device_code,
+            expires_at=self._clock() + max(1, expires_in),
+        )
         return {
-            "device_code": str(data["device_code"]),
+            "flow_id": flow_id,
             "user_code": str(data["user_code"]),
             "verification_uri": str(data["verification_uri"]),
-            "expires_in": int(data.get("expires_in", 900)),
+            "expires_in": expires_in,
             "interval": int(data.get("interval", 5)),
         }
 
-    async def poll_device_flow(self, device_code: str) -> dict[str, Any]:
+    async def poll_device_flow(self, flow_id: str) -> dict[str, Any]:
+        """Poll a server-initiated GitHub device flow by opaque flow_id (no session swap)."""
+        if self._token is not None:
+            raise GitHubAuthError(
+                "GitHub session is already authenticated; logout with WebAuthn step-up first"
+            )
+        self._prune_flows()
+        pending = self._pending_flows.get(flow_id)
+        if pending is None:
+            raise GitHubAuthError("Unknown or expired GitHub device flow_id")
+
         url = f"{web_base_url(self._host)}/login/oauth/access_token"
         async with httpx.AsyncClient(transport=self._transport, timeout=30.0) as client:
             resp = await client.post(
@@ -145,7 +186,7 @@ class GitHubTokenVault:
                 headers={"Accept": "application/json"},
                 data={
                     "client_id": self._client_id,
-                    "device_code": device_code,
+                    "device_code": pending.device_code,
                     "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
                 },
             )
@@ -156,17 +197,23 @@ class GitHubTokenVault:
             if err in {"authorization_pending", "slow_down"}:
                 return {"status": "pending", "error": err}
             if err:
+                self._pending_flows.pop(flow_id, None)
                 raise GitHubAuthError(f"GitHub device flow error: {err}")
 
             token = str(data.get("access_token") or "").strip()
             if not token:
+                self._pending_flows.pop(flow_id, None)
                 raise GitHubAuthError("GitHub device flow returned empty access_token")
 
             raw_scope = str(data.get("scope") or "")
             parsed_scopes = tuple(
                 s.strip() for s in raw_scope.replace(",", " ").split() if s.strip()
             )
-            self._validate_scopes(parsed_scopes)
+            try:
+                self._validate_scopes(parsed_scopes)
+            except GitHubAuthError:
+                self._pending_flows.pop(flow_id, None)
+                raise
 
             user_resp = await client.get(
                 f"{api_base_url(self._host)}/user",
@@ -176,12 +223,14 @@ class GitHubTokenVault:
                 },
             )
             if user_resp.status_code >= 400:
+                self._pending_flows.pop(flow_id, None)
                 raise GitHubAuthError(f"GitHub /user lookup failed ({user_resp.status_code})")
             u = user_resp.json()
             login = str(u.get("login") or "owner")
             name = str(u.get("name") or login)
             email = str(u.get("email") or f"{login}@users.noreply.{self._host}")
 
+            self._pending_flows.pop(flow_id, None)
             self._token = token
             self._scopes = parsed_scopes
             self._identity = GitHubIdentity(login=login, name=name, email=email)

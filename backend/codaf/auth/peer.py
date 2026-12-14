@@ -10,7 +10,7 @@ from typing import Any
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from codaf.config import PeerPolicy, Settings
+from codaf.config import ConfigurationError, PeerPolicy, Settings
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 
@@ -24,7 +24,7 @@ def normalize_ip(raw: str) -> IPAddress:
     return addr
 
 
-def enumerate_local_ips() -> frozenset[IPAddress]:
+def enumerate_local_ips(*, require_psutil: bool = False) -> frozenset[IPAddress]:
     """Enumerate every IP address bound to any local network interface."""
     found: set[IPAddress] = set()
     try:
@@ -37,8 +37,11 @@ def enumerate_local_ips() -> frozenset[IPAddress]:
                         found.add(normalize_ip(item.address))
                     except ValueError:
                         continue
-    except Exception:  # noqa: S110
-        pass
+    except Exception as exc:
+        if require_psutil:
+            raise ConfigurationError(
+                f"psutil local network interface enumeration failed under reject_local: {exc}"
+            ) from exc
 
     try:
         hostname = socket.gethostname()
@@ -72,7 +75,21 @@ class PeerPolicyMiddleware:
     ) -> None:
         self.app = app
         self.settings = settings
-        self.local_ips = enumerate_local_ips() if local_ips is None else local_ips
+        require_psutil = (
+            not self.settings.dev_mode and self.settings.peer_policy is PeerPolicy.REJECT_LOCAL
+        )
+        self.local_ips = (
+            enumerate_local_ips(require_psutil=require_psutil) if local_ips is None else local_ips
+        )
+        if (
+            not self.settings.dev_mode
+            and self.settings.peer_policy is PeerPolicy.REJECT_LOCAL
+            and not self.local_ips
+        ):
+            raise ConfigurationError(
+                "PeerPolicyMiddleware failed closed: local interface IP enumeration returned "
+                "empty under CODAF_PEER_POLICY=reject_local (ensure psutil is installed)."
+            )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         scope_type = scope["type"]

@@ -105,6 +105,8 @@ async def test_in_app_end_to_end_compiler_wrapper_bundle_checker_and_cap_of_2(
         scratch_root=tmp_path / "scratch",
         broker=broker,
         harness_argv_factory=lambda _manifest: [sys.executable, str(mock_harness)],
+        enabled=True,
+        require_process_hardening=False,
     )
 
     # Hard cap 2 concurrent runs enforced
@@ -190,6 +192,8 @@ async def test_ask_human_sentinel_42_writes_snapshot_and_sse_stream_replays_with
         scratch_root=tmp_path / "scratch_ask",
         broker=FakeCredentialBroker(),
         harness_argv_factory=lambda _m: [sys.executable, str(ask_harness)],
+        enabled=True,
+        require_process_hardening=False,
     )
     h = await target.create(run_id="run-ask-1", factory_id="f1", base_sha=base_sha)
     run_folder = tmp_path / "runs" / "run-ask-1"

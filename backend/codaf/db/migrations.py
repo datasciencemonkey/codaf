@@ -204,9 +204,11 @@ SCHEMA_SQL: tuple[str, ...] = (
         owner_user TEXT NOT NULL,
         public_key BYTEA NOT NULL,
         sign_count BIGINT NOT NULL DEFAULT 0,
+        row_hmac TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
     """,
+    "ALTER TABLE codaf.webauthn_credentials ADD COLUMN IF NOT EXISTS row_hmac TEXT",
     """
     CREATE TABLE IF NOT EXISTS codaf.mcp_write_approvals (
         approval_id TEXT PRIMARY KEY,
@@ -219,9 +221,11 @@ SCHEMA_SQL: tuple[str, ...] = (
         status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'executed')),
         approved_by TEXT,
         approved_at TIMESTAMPTZ,
+        row_hmac TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
     """,
+    "ALTER TABLE codaf.mcp_write_approvals ADD COLUMN IF NOT EXISTS row_hmac TEXT",
     """
     CREATE TABLE IF NOT EXISTS codaf.conversations (
         conversation_id TEXT PRIMARY KEY,
@@ -267,12 +271,79 @@ SCHEMA_SQL: tuple[str, ...] = (
 )
 
 
-async def run_migrations(conn: psycopg.AsyncConnection) -> None:
-    """Apply idempotent codaf schema DDL serialized under a Postgres advisory lock."""
+async def backfill_row_hmacs(
+    conn: psycopg.AsyncConnection,
+    *,
+    active_key_id: str,
+    hmac_key: bytes,
+) -> dict[str, int]:
+    """Backfill row_hmac on pre-upgrade NULL rows under the migration advisory lock (#41)."""
+    from codaf.auth.cred_store import compute_row_hmac_ring
+    from codaf.db.webauthn_store import WEBAUTHN_HMAC_DOMAIN, cred_hmac_fields
+    from codaf.genie.client import MCP_APPROVAL_HMAC_DOMAIN
+
+    wa_cur = await conn.execute(
+        """
+        SELECT cred_id, owner_user, public_key
+        FROM codaf.webauthn_credentials
+        WHERE row_hmac IS NULL
+        """
+    )
+    wa_rows = await wa_cur.fetchall()
+    for cid, owner, pub in wa_rows:
+        mac = compute_row_hmac_ring(
+            active_key_id,
+            hmac_key,
+            WEBAUTHN_HMAC_DOMAIN,
+            cred_hmac_fields(str(cid), str(owner), bytes(pub)),
+        )
+        await conn.execute(
+            "UPDATE codaf.webauthn_credentials SET row_hmac = %s "
+            "WHERE cred_id = %s AND row_hmac IS NULL",
+            (mac, str(cid)),
+        )
+
+    mcp_cur = await conn.execute(
+        """
+        SELECT approval_id, tool_name, args_sha256, launched_by
+        FROM codaf.mcp_write_approvals
+        WHERE row_hmac IS NULL
+        """
+    )
+    mcp_rows = await mcp_cur.fetchall()
+    for aid, tool, sha, launcher in mcp_rows:
+        mac = compute_row_hmac_ring(
+            active_key_id,
+            hmac_key,
+            MCP_APPROVAL_HMAC_DOMAIN,
+            (str(aid), str(tool), str(sha), str(launcher)),
+        )
+        await conn.execute(
+            "UPDATE codaf.mcp_write_approvals SET row_hmac = %s "
+            "WHERE approval_id = %s AND row_hmac IS NULL",
+            (mac, str(aid)),
+        )
+
+    return {"webauthn_backfilled": len(wa_rows), "mcp_approvals_backfilled": len(mcp_rows)}
+
+
+async def run_migrations(
+    conn: psycopg.AsyncConnection,
+    *,
+    app_sp_role: str | None = None,
+    hmac_backfill: tuple[str, bytes] | None = None,
+) -> None:
+    """Apply idempotent codaf schema DDL, optional HMAC backfill, and grants under advisory lock."""
     await conn.execute("SELECT pg_advisory_lock(%s)", (MIGRATION_ADVISORY_LOCK_KEY,))
     try:
         for stmt in SCHEMA_SQL:
             await conn.execute(stmt)
+        if hmac_backfill is not None:
+            await backfill_row_hmacs(
+                conn, active_key_id=hmac_backfill[0], hmac_key=hmac_backfill[1]
+            )
+        if app_sp_role:
+            await apply_and_verify_grants(conn, app_sp_role)
     finally:
         await conn.execute("SELECT pg_advisory_unlock(%s)", (MIGRATION_ADVISORY_LOCK_KEY,))
 
@@ -293,3 +364,51 @@ def grant_app_sp_only_sql(app_sp_role: str) -> str:
             f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA codaf TO {quoted};",
         ]
     )
+
+
+async def apply_and_verify_grants(
+    conn: psycopg.AsyncConnection,
+    app_sp_role: str,
+) -> dict[str, object]:
+    """Execute app-SP-only grants and verify via information_schema.role_table_grants (#41)."""
+    for stmt in grant_app_sp_only_sql(app_sp_role).splitlines():
+        cleaned = stmt.strip()
+        if cleaned:
+            await conn.execute(cleaned)
+
+    pub_cur = await conn.execute(
+        """
+        SELECT COUNT(*)
+        FROM information_schema.role_table_grants
+        WHERE table_schema = 'codaf' AND grantee = 'PUBLIC'
+        """
+    )
+    pub_row = await pub_cur.fetchone()
+    public_grants = int(pub_row[0]) if pub_row else 0
+    if public_grants != 0:
+        raise RuntimeError(
+            f"Lakebase grant self-check failed: PUBLIC still holds {public_grants} grants on codaf"
+        )
+
+    sp_cur = await conn.execute(
+        """
+        SELECT COUNT(DISTINCT table_name)
+        FROM information_schema.role_table_grants
+        WHERE table_schema = 'codaf'
+          AND grantee = %s
+          AND privilege_type IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE')
+        """,
+        (app_sp_role,),
+    )
+    sp_row = await sp_cur.fetchone()
+    sp_tables = int(sp_row[0]) if sp_row else 0
+    if sp_tables < len(EXPECTED_TABLES):
+        raise RuntimeError(
+            f"Lakebase grant self-check failed: role {app_sp_role!r} only granted on "
+            f"{sp_tables}/{len(EXPECTED_TABLES)} codaf tables"
+        )
+    return {
+        "app_sp_role": app_sp_role,
+        "public_table_grants": public_grants,
+        "sp_tables_verified": sp_tables,
+    }

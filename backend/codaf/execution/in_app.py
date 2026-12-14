@@ -22,6 +22,10 @@ class InAppConcurrencyError(RuntimeError):
     """Raised when the hard in_app concurrency cap (2) is exceeded."""
 
 
+class InAppDisabledError(RuntimeError):
+    """Raised when in_app execution is disabled (default in Marketplace) or unhardened."""
+
+
 def _default_harness_argv(manifest: dict[str, Any]) -> list[str]:
     prompt = str(manifest.get("instructions_text") or "").strip()
     if manifest.get("harness") == "codex":
@@ -57,20 +61,57 @@ class InAppWorktreeTarget:
         scratch_root: Path,
         broker: CredentialBroker,
         harness_argv_factory: HarnessArgvFactory | None = None,
+        enabled: bool = False,
+        require_process_hardening: bool = True,
+        process_hardened: bool = False,
     ) -> None:
         self._origin = origin_repo_path
         self._scratch = scratch_root
         self._broker = broker
         self._argv_factory = harness_argv_factory or _default_harness_argv
+        self._enabled = enabled
+        self._require_hardening = require_process_hardening
+        self._process_hardened = process_hardened
         self._active: dict[str, TargetHandle] = {}
         self._exit_codes: dict[str, int] = {}
         self._run_folders: dict[str, Path] = {}
+
+    @classmethod
+    def from_settings(
+        cls,
+        settings: Any,
+        *,
+        origin_repo_path: Path,
+        scratch_root: Path,
+        broker: CredentialBroker,
+        harness_argv_factory: HarnessArgvFactory | None = None,
+        process_hardened: bool = False,
+    ) -> InAppWorktreeTarget:
+        """Construct InAppWorktreeTarget honoring Marketplace default-off & prctl isolation."""
+        return cls(
+            origin_repo_path=origin_repo_path,
+            scratch_root=scratch_root,
+            broker=broker,
+            harness_argv_factory=harness_argv_factory,
+            enabled=bool(settings.enable_in_app),
+            require_process_hardening=not bool(settings.dev_mode),
+            process_hardened=process_hardened,
+        )
 
     def api_key_helper_path(self, handle: TargetHandle) -> Path:
         assert handle.work_dir is not None
         return handle.work_dir.parent / "api_key_helper.sh"
 
     async def create(self, *, run_id: str, factory_id: str, base_sha: str) -> TargetHandle:
+        if not self._enabled:
+            raise InAppDisabledError(
+                "in_app execution target is disabled by default in Marketplace builds "
+                "(set CODAF_ENABLE_IN_APP=true to opt in)"
+            )
+        if self._require_hardening and not self._process_hardened:
+            raise InAppDisabledError(
+                "Process isolation (prctl PR_SET_DUMPABLE=0 & non-root UID) failed for in_app"
+            )
         if len(self._active) >= IN_APP_HARD_CONCURRENCY_CAP:
             msg = f"in_app hard concurrency cap ({IN_APP_HARD_CONCURRENCY_CAP}) reached"
             raise InAppConcurrencyError(msg)
@@ -81,8 +122,11 @@ class InAppWorktreeTarget:
         _git_exec(run_root, "clone", str(self._origin), str(work_dir))
         _git_exec(work_dir, "checkout", base_sha)
 
-        # Write 0700 ephemeral apiKeyHelper backed by current short-lived broker token
-        token = await self._broker.get_access_token()
+        # Write 0700 ephemeral apiKeyHelper backed by short-lived model-serving-scoped token
+        scoped_fn = getattr(self._broker, "get_model_serving_token", None)
+        token = (
+            await scoped_fn() if callable(scoped_fn) else await self._broker.get_access_token()
+        )
         token_file = run_root / ".oauth_access_token"
         token_file.write_text(token, encoding="utf-8")
         os.chmod(token_file, 0o600)
