@@ -131,7 +131,7 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                         factory_id=payload.factory_id,
                         obo_token=obo,
                         conversation_id=genie_conv,
-                        max_polls=20,
+                        max_polls=35,
                         poll_interval_seconds=0.5,
                     )
                     answer_md = format_genie_response_markdown(genie_res)

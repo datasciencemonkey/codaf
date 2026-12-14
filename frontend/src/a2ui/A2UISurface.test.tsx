@@ -201,4 +201,37 @@ describe("Custom-Catalog A2UI v1.0 Renderer", () => {
     expect(screen.getByTestId("a2ui-table").textContent).toContain("EMEA");
     expect(screen.getByTestId("a2ui-table").textContent).toContain("$840k");
   });
+
+  it("renders clickable HTTPS attribution links in Markdown while stripping javascript:/mailto: links", () => {
+    const env: A2UIEnvelope = {
+      envelope_seq: 4,
+      surface_id: "s-links",
+      message: {
+        version: "1.0",
+        updateComponents: {
+          surfaceId: "s-links",
+          components: [
+            {
+              id: "md-links",
+              component: "Markdown",
+              props: {
+                text: "See [Databricks Docs](https://docs.databricks.com/en/index.html) and https://docs.google.com/document/d/abc123. Ignore [bad](javascript:alert(1)) and [mail](mailto:a@b.com).",
+              },
+            },
+          ],
+        },
+      },
+    };
+
+    const { container } = render(
+      <A2UISurface envelope={env} workspaceHost="ws.cloud.databricks.com" />
+    );
+    const anchors = Array.from(container.querySelectorAll("a"));
+    expect(anchors).toHaveLength(2);
+    expect(anchors[0].getAttribute("href")).toBe("https://docs.databricks.com/en/index.html");
+    expect(anchors[0].getAttribute("rel")).toBe("noopener noreferrer");
+    expect(anchors[1].getAttribute("href")).toBe("https://docs.google.com/document/d/abc123");
+    expect(screen.getByTestId("safe-markdown").textContent).toContain("bad");
+    expect(screen.getByTestId("safe-markdown").textContent).not.toContain("javascript:");
+  });
 });
