@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 import time
+import uuid
 from collections.abc import AsyncIterator
 from typing import Any, Literal
 
@@ -15,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from codaf.a2ui.engine import ALLOWED_ACTIONS, A2UIEngine, A2UIValidationError
 from codaf.db.pool import request_db_connection
-from codaf.memory.preferences import PreferenceError, PreferenceStore
+from codaf.memory.preferences import PreferenceDistiller, PreferenceError, PreferenceStore
 
 router = APIRouter(prefix="/api/a2ui", tags=["a2ui"])
 
@@ -101,25 +103,60 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
         owner = str(request.scope["state"]["owner_user"])
         obo = request.headers.get("x-forwarded-access-token")
         surface_id = engine.begin_async_surface()
+        conv_id = (payload.conversation_id or "").strip() or f"conv_{uuid.uuid4().hex[:12]}"
+
+        async def _push_live(env: dict[str, Any]) -> None:
+            emitted = engine.push_existing_envelope(surface_id, env)
+            await engine.persist_envelope(
+                emitted,
+                launched_by=owner,
+                factory_id=payload.factory_id,
+                conversation_id=conv_id,
+            )
 
         async def _run_background_turn() -> None:
             try:
                 if orchestrator is not None:
-                    result = await orchestrator.run_turn(
-                        owner_user=owner,
-                        mode=payload.mode,
-                        prompt=payload.prompt,
-                        factory_id=payload.factory_id,
-                        obo_token=obo,
-                        conversation_id=payload.conversation_id,
-                    )
-                    emitted = engine.push_existing_envelope(surface_id, result.envelope)
-                    await engine.persist_envelope(
-                        emitted,
-                        launched_by=owner,
-                        factory_id=payload.factory_id,
-                        conversation_id=result.conversation_id,
-                    )
+                    params = inspect.signature(orchestrator.run_turn).parameters
+                    kwargs: dict[str, Any] = {
+                        "owner_user": owner,
+                        "mode": payload.mode,
+                        "prompt": payload.prompt,
+                        "factory_id": payload.factory_id,
+                        "obo_token": obo,
+                        "conversation_id": conv_id,
+                    }
+                    if "principal" in params:
+                        kwargs["principal"] = str(
+                            request.scope["state"].get("principal") or "owner_browser"
+                        )
+                    if "on_envelope" in params:
+                        kwargs["on_envelope"] = _push_live
+                        result = await orchestrator.run_turn(**kwargs)
+                    else:
+                        result = await orchestrator.run_turn(**kwargs)
+                        await _push_live(result.envelope)
+
+                    # Auto-distill quarantined preferences ONLY from owner_browser turns (#72)
+                    if (
+                        getattr(orchestrator, "auto_distill_preferences", False)
+                        and getattr(result, "user_turn_id", None)
+                        and payload.factory_id
+                        and request.scope["state"].get("principal") == "owner_browser"
+                    ):
+                        with contextlib.suppress(Exception):
+                            tok = await orchestrator._resolve_token(obo)
+                            async with request_db_connection(request) as d_conn:
+                                if d_conn is not None:
+                                    await PreferenceDistiller(
+                                        conn=d_conn,
+                                        client_factory=orchestrator._get_client,
+                                    ).distill_from_owner_turn(
+                                        turn_id=int(result.user_turn_id),
+                                        owner_user=owner,
+                                        principal="owner_browser",
+                                        token=tok,
+                                    )
                 else:
                     answer_text = (
                         f"Mode `{payload.mode}` received request: {payload.prompt}"
@@ -131,21 +168,40 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                         prompt=payload.prompt,
                         answer_text=answer_text,
                     )
-                    emitted = engine.push_existing_envelope(surface_id, tmp)
-                    await engine.persist_envelope(
-                        emitted,
-                        launched_by=owner,
-                        factory_id=payload.factory_id,
-                    )
-            except Exception as exc:
-                err_tmp = engine.create_turn_surface(
+                    await _push_live(tmp)
+            except Exception:
+                # Map ALL unexpected errors to a persisted structured Alert (never raw 500) (#69)
+                err_tmp = engine.create_structured_surface(
+                    title="Upstream Gateway Error",
                     mode=payload.mode,
-                    prompt=payload.prompt,
-                    answer_text=f"Turn failed: {exc}",
-                    title="Turn Error",
+                    blocks=[
+                        {
+                            "id": "err-alert",
+                            "component": "Alert",
+                            "props": {
+                                "tone": "error",
+                                "title": "Turn Failed",
+                                "message": (
+                                    "An unexpected error occurred while processing this turn."
+                                ),
+                            },
+                        },
+                        {
+                            "id": "err-retry",
+                            "component": "Button",
+                            "props": {
+                                "label": "Retry Turn",
+                                "onClick": {
+                                    "@call": "invoke_codaf_action",
+                                    "action": "run_genie_followup",
+                                    "payload": {"prompt": payload.prompt[:500]},
+                                },
+                            },
+                        },
+                    ],
                 )
                 with contextlib.suppress(Exception):
-                    engine.push_existing_envelope(surface_id, err_tmp)
+                    await _push_live(err_tmp)
             finally:
                 engine.complete_surface(surface_id)
 
@@ -157,6 +213,7 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
             status_code=202,
             content={
                 "status": "accepted",
+                "conversation_id": conv_id,
                 "surface_id": surface_id,
                 "stream_url": f"/api/a2ui/stream/{surface_id}",
             },

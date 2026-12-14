@@ -31,6 +31,7 @@ class RunArtifacts:
     bundle_path: Path | None
     events_path: Path | None
     input_request_path: Path | None = None
+    report_json_path: Path | None = None
 
 
 @runtime_checkable

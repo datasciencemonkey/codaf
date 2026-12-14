@@ -80,6 +80,7 @@ interface RunSummary {
   target: string;
   state: string;
   pr_url?: string | null;
+  report_json?: Record<string, unknown> | null;
   ssh_command?: string | null;
 }
 
@@ -1391,7 +1392,9 @@ export function App({
                     <button type="button" onClick={() => void handleStreamRun(r.run_id)}>
                       Stream SSE Transcript
                     </button>
-                    {!["done", "closed_unmerged", "cancelled"].includes(r.state) && (
+                    {["queued", "dispatched", "running", "publishing", "awaiting_input", "paused_auth"].includes(
+                      r.state
+                    ) && (
                       <button type="button" onClick={() => void handleCancelRun(r.run_id)}>
                         Cancel Run
                       </button>
@@ -1418,6 +1421,14 @@ export function App({
                     )}
                     {r.ssh_command && <code>{r.ssh_command}</code>}
                   </div>
+                  {r.report_json && (
+                    <pre
+                      className="codaf-code-pre"
+                      data-testid={`run-report-${r.run_id}`}
+                    >
+                      {`Untrusted Run Report (plain text):\n${JSON.stringify(r.report_json, null, 2)}`}
+                    </pre>
+                  )}
                 </article>
               ))}
 

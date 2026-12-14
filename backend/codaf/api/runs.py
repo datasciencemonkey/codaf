@@ -33,7 +33,8 @@ async def list_runs(request: Request) -> dict[str, Any]:
         assert conn is not None
         cur = await conn.execute(
             """
-            SELECT run_id, factory_id, issue_number, attempt, target, sandbox_name, state, pr_url
+            SELECT run_id, factory_id, issue_number, attempt, target, sandbox_name,
+                   state, pr_url, report_json
             FROM codaf.runs
             ORDER BY started_at DESC
             LIMIT 50
@@ -51,6 +52,7 @@ async def list_runs(request: Request) -> dict[str, Any]:
                 "sandbox_name": r[5],
                 "state": r[6],
                 "pr_url": r[7],
+                "report_json": r[8],
                 "ssh_command": f"databricks sandbox ssh {r[5]}" if r[5] else None,
             }
             for r in rows
@@ -65,7 +67,8 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
         cur = await conn.execute(
             """
             SELECT run_id, factory_id, issue_number, attempt, target, sandbox_id,
-                   sandbox_name, state, exit_code, pr_url, usd_spent, summary, run_folder
+                   sandbox_name, state, exit_code, pr_url, usd_spent, summary, run_folder,
+                   report_json
             FROM codaf.runs
             WHERE run_id = %s
             """,
@@ -87,6 +90,7 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
         "pr_url": r[9],
         "usd_spent": float(r[10] or 0.0),
         "summary": r[11],
+        "report_json": r[13],
         "ssh_command": f"databricks sandbox ssh {r[6]}" if r[6] else None,
     }
 

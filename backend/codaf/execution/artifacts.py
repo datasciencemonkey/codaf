@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 MAX_INPUT_REQUEST_BYTES = 65_536  # 64 KiB
+MAX_REPORT_JSON_BYTES = 16_384  # 16 KiB bounded untrusted report.json (#71)
 MAX_EVENT_LINE_BYTES = 65_536  # 64 KiB
 MAX_EVENTS_TOTAL_BYTES = 2_097_152  # 2 MiB
 
@@ -105,6 +106,30 @@ def safe_read_input_question(
         return None
     q = data.get("question")
     return str(q) if q else None
+
+
+def safe_read_run_report(
+    run_folder: Path,
+    *,
+    allowed_root: Path | None = None,
+) -> dict[str, object] | None:
+    """Safely read bounded untrusted report.json (<= 16 KiB, O_NOFOLLOW, regular file) (#71)."""
+    try:
+        raw = safe_read_artifact_bytes(
+            run_folder,
+            "report.json",
+            max_bytes=MAX_REPORT_JSON_BYTES,
+            allowed_root=allowed_root,
+        )
+    except ArtifactSecurityError:
+        return None
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def safe_iter_event_lines(

@@ -130,7 +130,7 @@ async def test_anthropic_orchestrator_tool_runner_executes_bounded_tools_and_ada
     assert first["url"] == "https://ws.cloud.databricks.com/ai-gateway/anthropic/v1/messages"
     assert first["model"] == "claude-opus-5-5"
     assert first["thinking"] == {"type": "adaptive"}
-    assert first["output_config"] == {"effort": "high"}
+    assert first["output_config"] == {"effort": "medium"}
     assert first["cache_control"] == {"type": "ephemeral"}
     assert "Keep answers concise" in str(first["system"])
     # Strictly bounded tool set — ZERO Bash/Read/Write/Edit tools in the privileged app!
@@ -145,7 +145,7 @@ async def test_anthropic_orchestrator_tool_runner_executes_bounded_tools_and_ada
     assert res.refused is False
     assert "CoDAF Live" in res.text
     assert res.envelope["envelope_seq"] == 1
-    assert res.cache_read_input_tokens == 120
+    assert res.cache_read_input_tokens == 200  # 80 (iter 1) + 120 (iter 2)
 
 
 async def test_anthropic_orchestrator_handles_refusal_stop_reason_safely(
