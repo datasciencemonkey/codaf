@@ -153,6 +153,24 @@ export function App({
   const [fabricCollapsed, setFabricCollapsed] = useState<boolean>(() =>
     readInitialFabricCollapsed()
   );
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("codaf-sidebar-collapsed") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const toggleSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("codaf-sidebar-collapsed", String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
 
   const [loadState, setLoadState] = useState<LoadState>(isLiveMode ? "loading" : "ready");
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -160,6 +178,8 @@ export function App({
 
   const [mode, setMode] = useState<PromptMode>("ask_genie");
   const [prompt, setPrompt] = useState("");
+  const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
+  const [turnElapsedSec, setTurnElapsedSec] = useState(0);
   const [selectedFactoryId, setSelectedFactoryId] = useState<string>("");
   const [submittingTurn, setSubmittingTurn] = useState(false);
   const [turnError, setTurnError] = useState<string | null>(null);
@@ -214,6 +234,25 @@ export function App({
   useEffect(() => {
     void loadGsap();
   }, []);
+  useEffect(() => {
+    if (!submittingTurn) {
+      setTurnElapsedSec(0);
+      return;
+    }
+    setTurnElapsedSec(1);
+    const id = window.setInterval(() => setTurnElapsedSec((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [submittingTurn]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        toggleSidebar();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [toggleSidebar]);
   useViewReveal(workbenchRef, tab, topbarTitleRef);
   useNavIndicator(navRef, navPillRef, tab);
 
@@ -833,8 +872,9 @@ export function App({
     }
   };
 
-  const handleSubmitPrompt = async (overridePrompt?: string) => {
+  const handleSubmitPrompt = async (overridePrompt?: string, overrideMode?: PromptMode) => {
     const cleanPrompt = (overridePrompt ?? prompt).trim();
+    const activeMode = overrideMode ?? mode;
     if (!cleanPrompt) return;
     setTurnError(null);
 
@@ -844,9 +884,11 @@ export function App({
         return;
       }
       setSubmittingTurn(true);
+      setPendingPrompt(cleanPrompt);
+      setPrompt("");
       try {
         const rawBody = JSON.stringify({
-          mode,
+          mode: activeMode,
           prompt: cleanPrompt,
           factory_id: selectedFactoryId || factories[0]?.factory_id || null,
           conversation_id: conversationId,
@@ -862,7 +904,11 @@ export function App({
         }
         const data = (await resp.json()) as
           | A2UIEnvelope
-          | { status: string; surface_id: string; stream_url: string };
+          | { status: string; conversation_id?: string; surface_id: string; stream_url: string };
+
+        if ("conversation_id" in data && typeof data.conversation_id === "string" && data.conversation_id) {
+          setConversationId(data.conversation_id);
+        }
 
         const appendEnvelope = (env: A2UIEnvelope) => {
           if (env.conversation_id) {
@@ -871,7 +917,7 @@ export function App({
           setTurns((prev) => {
             const turnId = `${env.surface_id}-${env.envelope_seq}`;
             if (prev.some((t) => t.id === turnId)) return prev;
-            return [...prev, { id: turnId, mode, prompt: cleanPrompt, envelope: env }];
+            return [...prev, { id: turnId, mode: activeMode, prompt: cleanPrompt, envelope: env }];
           });
         };
 
@@ -906,6 +952,7 @@ export function App({
         setTurnError(err instanceof Error ? err.message : "Network error submitting turn");
       } finally {
         setSubmittingTurn(false);
+        setPendingPrompt(null);
       }
       return;
     }
@@ -946,8 +993,10 @@ export function App({
     payload: Record<string, unknown>
   ) => {
     if (action === "run_genie_followup" && typeof payload.prompt === "string") {
-      setMode("ask_genie");
-      await handleSubmitPrompt(payload.prompt);
+      const targetMode: PromptMode =
+        payload.mode === "plan_coding" || payload.mode === "ask_genie" ? payload.mode : mode;
+      setMode(targetMode);
+      await handleSubmitPrompt(payload.prompt, targetMode);
       return;
     }
     if (!isLiveMode || !csrfToken) return;
@@ -1015,6 +1064,12 @@ export function App({
         label: fabricCollapsed ? "Show Topology Map" : "Hide Topology Map",
         run: toggleFabric,
       },
+      {
+        id: "act-sidebar",
+        group: "Action",
+        label: sidebarCollapsed ? "Expand Sidebar (⌘B)" : "Collapse Sidebar (⌘B)",
+        run: toggleSidebar,
+      },
     ];
     for (const f of factories) {
       cmds.push({
@@ -1033,16 +1088,18 @@ export function App({
     paused,
     theme,
     fabricCollapsed,
+    sidebarCollapsed,
     setTab,
     handleTogglePause,
     handleCreateTerminal,
     refreshLiveState,
     toggleFabric,
+    toggleSidebar,
   ]);
 
   return (
-    <div className="codaf-shell">
-      <aside className="codaf-rail">
+    <div className={`codaf-shell ${sidebarCollapsed ? "is-rail-collapsed" : ""}`}>
+      <aside className="codaf-rail" aria-hidden={sidebarCollapsed}>
         <div className="codaf-rail-top">
           <header className="codaf-brand">
             <div className="codaf-brand-row">
@@ -1166,6 +1223,29 @@ export function App({
       <div className="codaf-main-col">
         <header className="codaf-topbar">
           <div className="codaf-topbar-left">
+            <button
+              type="button"
+              className="btn-icon"
+              aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              title={sidebarCollapsed ? "Expand sidebar (⌘B)" : "Collapse sidebar (⌘B)"}
+              data-testid="sidebar-toggle"
+              onClick={toggleSidebar}
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2" />
+                <line x1="6" y1="2.25" x2="6" y2="13.75" />
+              </svg>
+            </button>
             <strong className="codaf-topbar-title" ref={topbarTitleRef}>
               {TAB_TITLES[tab]}
             </strong>
@@ -1286,11 +1366,79 @@ export function App({
                   >
                     Plan Coding Task
                   </button>
+                  {turns.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTurns([]);
+                        setConversationId(null);
+                        setTurnError(null);
+                      }}
+                    >
+                      New Thread
+                    </button>
+                  )}
                 </div>
               </div>
 
+              {turnError && (
+                <div role="alert" className="codaf-alert is-error" data-testid="turn-error-banner">
+                  <AlertIcon size={15} />
+                  <span>{turnError}</span>
+                </div>
+              )}
+
+              {turns.length === 0 && !submittingTurn ? (
+                <div className="codaf-empty">
+                  <strong>Conversational Workspace ready</strong>
+                  <p>
+                    Chat back-and-forth in <strong>Ask Genie (Non-Code)</strong> (direct Genie One
+                    MCP with clickable citations) or <strong>Plan Coding Task</strong>{" "}
+                    (collaborative multi-turn ticket planning on Claude Opus 5.5).
+                  </p>
+                </div>
+              ) : (
+                <div className="codaf-thread">
+                  {turns.map((t) => (
+                    <div key={t.id} className="codaf-turn">
+                      <div className="codaf-turn-prompt">
+                        <span className="codaf-pill">{t.mode}</span>
+                        <span>{t.prompt}</span>
+                      </div>
+                      <A2UISurface
+                        envelope={t.envelope}
+                        workspaceHost={workspaceHost}
+                        onAction={(act, pay) => void handleA2UIAction(t.envelope, act, pay)}
+                      />
+                    </div>
+                  ))}
+                  {submittingTurn && (
+                    <div className="codaf-turn">
+                      {pendingPrompt && (
+                        <div className="codaf-turn-prompt">
+                          <span className="codaf-pill">{mode}</span>
+                          <span>{pendingPrompt}</span>
+                        </div>
+                      )}
+                      <div
+                        className="codaf-turn-status"
+                        aria-busy="true"
+                        aria-label="Running orchestrator"
+                      >
+                        <span className="codaf-turn-dot" aria-hidden="true" />
+                        <span>
+                          {mode === "ask_genie"
+                            ? `Genie One is searching workspace docs & data… (${turnElapsedSec}s)`
+                            : `Claude Opus 5.5 is planning & checking context… (${turnElapsedSec}s)`}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <form
-                className="codaf-input-row"
+                className="codaf-input-row codaf-chat-composer"
                 onSubmit={(e) => {
                   e.preventDefault();
                   void handleSubmitPrompt();
@@ -1316,55 +1464,17 @@ export function App({
                   disabled={submittingTurn}
                   onChange={(e) => setPrompt(e.target.value)}
                   placeholder={
-                    mode === "ask_genie"
-                      ? "Ask Genie One a read-only data or workspace question..."
-                      : "Describe the feature or bug to draft structured coding tickets..."
+                    turns.length > 0
+                      ? "Reply to refine or ask a follow-up..."
+                      : mode === "ask_genie"
+                        ? "Ask Genie One a read-only data or workspace question..."
+                        : "Describe the feature or bug to plan & iterate on coding tickets..."
                   }
                 />
                 <button type="submit" className="btn-primary" disabled={submittingTurn}>
-                  {submittingTurn ? "Running…" : "Submit"}
+                  {submittingTurn ? "Working…" : "Submit"}
                 </button>
               </form>
-
-              {turnError && (
-                <div role="alert" className="codaf-alert is-error" data-testid="turn-error-banner">
-                  <AlertIcon size={15} />
-                  <span>{turnError}</span>
-                </div>
-              )}
-
-              {submittingTurn && (
-                <div className="codaf-skeleton-stack" aria-busy="true" aria-label="Running orchestrator">
-                  <div className="codaf-skeleton-row" />
-                </div>
-              )}
-
-              {turns.length === 0 && !submittingTurn ? (
-                <div className="codaf-empty">
-                  <strong>Explicit-mode orchestrator ready</strong>
-                  <p>
-                    Switch cleanly between <strong>Ask Genie (Non-Code)</strong> and{" "}
-                    <strong>Plan Coding Task</strong>. Responses render strictly inside CoDAF’s
-                    18-component custom A2UI catalog.
-                  </p>
-                </div>
-              ) : (
-                <div className="codaf-thread">
-                  {turns.map((t) => (
-                    <div key={t.id} className="codaf-turn">
-                      <div className="codaf-turn-prompt">
-                        <span className="codaf-pill">{t.mode}</span>
-                        <span>{t.prompt}</span>
-                      </div>
-                      <A2UISurface
-                        envelope={t.envelope}
-                        workspaceHost={workspaceHost}
-                        onAction={(act, pay) => void handleA2UIAction(t.envelope, act, pay)}
-                      />
-                    </div>
-                  ))}
-                </div>
-              )}
             </section>
           )}
 

@@ -106,5 +106,15 @@ describe("CoDAF Control Plane SPA", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show factory topology" }));
     expect(screen.getByTestId("fabric-node-hub")).toBeTruthy();
     expect(window.localStorage.getItem("codaf-fabric")).toBe("expanded");
+
+    // Sidebar collapses via topbar button and expands via Ctrl+B
+    const shell = container.querySelector(".codaf-shell")!;
+    expect(shell.classList.contains("is-rail-collapsed")).toBe(false);
+    fireEvent.click(screen.getByTestId("sidebar-toggle"));
+    expect(shell.classList.contains("is-rail-collapsed")).toBe(true);
+    expect(window.localStorage.getItem("codaf-sidebar-collapsed")).toBe("true");
+    fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+    expect(shell.classList.contains("is-rail-collapsed")).toBe(false);
+    expect(window.localStorage.getItem("codaf-sidebar-collapsed")).toBe("false");
   });
 });
