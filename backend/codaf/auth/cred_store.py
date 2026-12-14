@@ -2,20 +2,89 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 from typing import Any
 
 import psycopg
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from codaf.db.pool import DbTarget, acquire_connection
 
 _NONCE_LEN = 12
+_HKDF_SALT = b"codaf-lakebase-keyring-salt-v1"
+_AEAD_INFO = b"codaf-cred-aead-v1"
+_HMAC_INFO = b"codaf-row-hmac-v1"
 
 
 class CredentialStoreError(ValueError):
     """Raised on forbidden keys, missing decryption keys, or version mismatch."""
+
+
+class RowIntegrityError(PermissionError):
+    """Raised when a security-critical Postgres row fails HMAC tamper verification (#41)."""
+
+
+def _hkdf_32(secret: str, *, info: bytes) -> bytes:
+    hkdf = HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=_HKDF_SALT,
+        info=info,
+    )
+    return hkdf.derive(secret.encode("utf-8"))
+
+
+def derive_keyring(raw_key_spec: str) -> tuple[str, dict[str, bytes], dict[str, bytes]]:
+    """Derive HKDF-SHA256 AEAD & row-HMAC key rings from single or comma-separated `id:secret`."""
+    cleaned = raw_key_spec.strip()
+    if not cleaned:
+        raise CredentialStoreError("CODAF_CRED_KEY must be non-empty")
+
+    entries: list[tuple[str, str]] = []
+    for raw_part in cleaned.split(","):
+        part = raw_part.strip()
+        if not part:
+            continue
+        if ":" in part:
+            kid, secret = part.split(":", 1)
+            kid = kid.strip()
+            secret = secret.strip()
+            if not kid or not secret:
+                raise CredentialStoreError("Invalid key ring entry; expected '<key_id>:<secret>'")
+            entries.append((kid, secret))
+        else:
+            entries.append(("v1", part))
+
+    if not entries:
+        raise CredentialStoreError("CODAF_CRED_KEY produced an empty key ring")
+
+    active_key_id = entries[0][0]
+    aead_keys = {kid: _hkdf_32(sec, info=_AEAD_INFO) for kid, sec in entries}
+    hmac_keys = {kid: _hkdf_32(sec, info=_HMAC_INFO) for kid, sec in entries}
+    return active_key_id, aead_keys, hmac_keys
+
+
+def compute_row_hmac(key: bytes, domain: str, fields: tuple[str, ...]) -> str:
+    """Compute canonical HMAC-SHA256 over a security-critical Postgres row tuple."""
+    payload = "\x1f".join((domain, *fields)).encode("utf-8")
+    return hmac.new(key, payload, hashlib.sha256).hexdigest()
+
+
+def verify_row_hmac(
+    key: bytes,
+    domain: str,
+    fields: tuple[str, ...],
+    stored_hmac: str | None,
+) -> None:
+    """Verify row HMAC in constant time; raise RowIntegrityError on missing or mismatched MAC."""
+    expected = compute_row_hmac(key, domain, fields)
+    if not stored_hmac or not hmac.compare_digest(expected, stored_hmac):
+        raise RowIntegrityError(f"Row HMAC integrity check failed for {domain}")
 
 
 def _is_forbidden_github_key(key_name: str) -> bool:

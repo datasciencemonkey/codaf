@@ -2,21 +2,46 @@
 
 from __future__ import annotations
 
+import hashlib
+
+from codaf.auth.cred_store import compute_row_hmac, verify_row_hmac
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.protocols import WebAuthnCredential
 
+_WEBAUTHN_HMAC_DOMAIN = "codaf.webauthn_credentials.v1"
+
+
+def _cred_hmac_fields(cred_id: str, owner_user: str, public_key_pem: bytes) -> tuple[str, ...]:
+    return (cred_id, owner_user, hashlib.sha256(public_key_pem).hexdigest())
+
 
 class PostgresWebAuthnStore:
-    """Persists owner WebAuthn credentials in codaf.webauthn_credentials."""
+    """Persists owner WebAuthn credentials in codaf.webauthn_credentials with optional row HMAC."""
 
-    def __init__(self, conn: DbTarget) -> None:
+    def __init__(self, conn: DbTarget, *, hmac_key: bytes | None = None) -> None:
         self._conn = conn
+        self._hmac_key = hmac_key
+
+    def _verify_row(
+        self,
+        cred_id: str,
+        owner_user: str,
+        public_key_pem: bytes,
+        row_hmac: str | None,
+    ) -> None:
+        if self._hmac_key is not None:
+            verify_row_hmac(
+                self._hmac_key,
+                _WEBAUTHN_HMAC_DOMAIN,
+                _cred_hmac_fields(cred_id, owner_user, public_key_pem),
+                row_hmac,
+            )
 
     async def list_credentials(self, owner_user: str) -> list[WebAuthnCredential]:
         async with acquire_connection(self._conn) as conn:
             cur = await conn.execute(
                 """
-                SELECT cred_id, owner_user, public_key, sign_count
+                SELECT cred_id, owner_user, public_key, sign_count, row_hmac
                 FROM codaf.webauthn_credentials
                 WHERE owner_user = %s
                 ORDER BY created_at ASC
@@ -24,21 +49,22 @@ class PostgresWebAuthnStore:
                 (owner_user,),
             )
             rows = await cur.fetchall()
-        return [
-            WebAuthnCredential(
-                cred_id=str(r[0]),
-                owner_user=str(r[1]),
-                public_key_pem=bytes(r[2]),
-                sign_count=int(r[3]),
+        creds: list[WebAuthnCredential] = []
+        for r in rows:
+            cid, owner, pub, sc, rh = str(r[0]), str(r[1]), bytes(r[2]), int(r[3]), r[4]
+            self._verify_row(cid, owner, pub, str(rh) if rh is not None else None)
+            creds.append(
+                WebAuthnCredential(
+                    cred_id=cid, owner_user=owner, public_key_pem=pub, sign_count=sc
+                )
             )
-            for r in rows
-        ]
+        return creds
 
     async def get_credential(self, cred_id: str) -> WebAuthnCredential | None:
         async with acquire_connection(self._conn) as conn:
             cur = await conn.execute(
                 """
-                SELECT cred_id, owner_user, public_key, sign_count
+                SELECT cred_id, owner_user, public_key, sign_count, row_hmac
                 FROM codaf.webauthn_credentials
                 WHERE cred_id = %s
                 """,
@@ -47,23 +73,37 @@ class PostgresWebAuthnStore:
             row = await cur.fetchone()
         if row is None:
             return None
+        cid, owner, pub, sc, rh = str(row[0]), str(row[1]), bytes(row[2]), int(row[3]), row[4]
+        self._verify_row(cid, owner, pub, str(rh) if rh is not None else None)
         return WebAuthnCredential(
-            cred_id=str(row[0]),
-            owner_user=str(row[1]),
-            public_key_pem=bytes(row[2]),
-            sign_count=int(row[3]),
+            cred_id=cid,
+            owner_user=owner,
+            public_key_pem=pub,
+            sign_count=sc,
         )
 
     async def save_credential(self, cred: WebAuthnCredential) -> None:
+        row_hmac = (
+            compute_row_hmac(
+                self._hmac_key,
+                _WEBAUTHN_HMAC_DOMAIN,
+                _cred_hmac_fields(cred.cred_id, cred.owner_user, cred.public_key_pem),
+            )
+            if self._hmac_key is not None
+            else None
+        )
         async with acquire_connection(self._conn) as conn:
             await conn.execute(
                 """
-                INSERT INTO codaf.webauthn_credentials (cred_id, owner_user, public_key, sign_count)
-                VALUES (%s, %s, %s, %s)
+                INSERT INTO codaf.webauthn_credentials
+                  (cred_id, owner_user, public_key, sign_count, row_hmac)
+                VALUES (%s, %s, %s, %s, %s)
                 ON CONFLICT (cred_id) DO UPDATE
-                SET public_key = EXCLUDED.public_key, sign_count = EXCLUDED.sign_count
+                SET public_key = EXCLUDED.public_key,
+                    sign_count = EXCLUDED.sign_count,
+                    row_hmac = EXCLUDED.row_hmac
                 """,
-                (cred.cred_id, cred.owner_user, cred.public_key_pem, cred.sign_count),
+                (cred.cred_id, cred.owner_user, cred.public_key_pem, cred.sign_count, row_hmac),
             )
 
     async def update_sign_count(self, cred_id: str, new_sign_count: int) -> None:

@@ -204,9 +204,11 @@ SCHEMA_SQL: tuple[str, ...] = (
         owner_user TEXT NOT NULL,
         public_key BYTEA NOT NULL,
         sign_count BIGINT NOT NULL DEFAULT 0,
+        row_hmac TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
     """,
+    "ALTER TABLE codaf.webauthn_credentials ADD COLUMN IF NOT EXISTS row_hmac TEXT",
     """
     CREATE TABLE IF NOT EXISTS codaf.mcp_write_approvals (
         approval_id TEXT PRIMARY KEY,
@@ -219,9 +221,11 @@ SCHEMA_SQL: tuple[str, ...] = (
         status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'executed')),
         approved_by TEXT,
         approved_at TIMESTAMPTZ,
+        row_hmac TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
     """,
+    "ALTER TABLE codaf.mcp_write_approvals ADD COLUMN IF NOT EXISTS row_hmac TEXT",
     """
     CREATE TABLE IF NOT EXISTS codaf.conversations (
         conversation_id TEXT PRIMARY KEY,
@@ -293,3 +297,51 @@ def grant_app_sp_only_sql(app_sp_role: str) -> str:
             f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA codaf TO {quoted};",
         ]
     )
+
+
+async def apply_and_verify_grants(
+    conn: psycopg.AsyncConnection,
+    app_sp_role: str,
+) -> dict[str, object]:
+    """Execute app-SP-only grants and verify via information_schema.role_table_grants (#41)."""
+    for stmt in grant_app_sp_only_sql(app_sp_role).splitlines():
+        cleaned = stmt.strip()
+        if cleaned:
+            await conn.execute(cleaned)
+
+    pub_cur = await conn.execute(
+        """
+        SELECT COUNT(*)
+        FROM information_schema.role_table_grants
+        WHERE table_schema = 'codaf' AND grantee = 'PUBLIC'
+        """
+    )
+    pub_row = await pub_cur.fetchone()
+    public_grants = int(pub_row[0]) if pub_row else 0
+    if public_grants != 0:
+        raise RuntimeError(
+            f"Lakebase grant self-check failed: PUBLIC still holds {public_grants} grants on codaf"
+        )
+
+    sp_cur = await conn.execute(
+        """
+        SELECT COUNT(DISTINCT table_name)
+        FROM information_schema.role_table_grants
+        WHERE table_schema = 'codaf'
+          AND grantee = %s
+          AND privilege_type IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE')
+        """,
+        (app_sp_role,),
+    )
+    sp_row = await sp_cur.fetchone()
+    sp_tables = int(sp_row[0]) if sp_row else 0
+    if sp_tables < len(EXPECTED_TABLES):
+        raise RuntimeError(
+            f"Lakebase grant self-check failed: role {app_sp_role!r} only granted on "
+            f"{sp_tables}/{len(EXPECTED_TABLES)} codaf tables"
+        )
+    return {
+        "app_sp_role": app_sp_role,
+        "public_table_grants": public_grants,
+        "sp_tables_verified": sp_tables,
+    }

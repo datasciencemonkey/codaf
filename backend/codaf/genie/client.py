@@ -12,8 +12,11 @@ from typing import Any
 
 import httpx
 
+from codaf.auth.cred_store import compute_row_hmac, verify_row_hmac
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.protocols import CredentialBroker
+
+_MCP_APPROVAL_HMAC_DOMAIN = "codaf.mcp_write_approvals.v1"
 
 _MCP_SERVICE_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 MCP_PROTOCOL_VERSION = "2025-03-26"
@@ -61,12 +64,14 @@ class GenieOneClient:
         broker: CredentialBroker | None = None,
         extra_read_only_tools: set[str] | None = None,
         transport: httpx.AsyncBaseTransport | httpx.BaseTransport | None = None,
+        hmac_key: bytes | None = None,
     ) -> None:
         self._conn = conn
         self._base = workspace_host.rstrip("/")
         self._broker = broker
         self._read_allowlist = set(DEFAULT_READ_ONLY_TOOLS) | set(extra_read_only_tools or set())
         self._transport = transport
+        self._hmac_key = hmac_key
         self._sessions: dict[str, str] = {}
 
     async def _rpc(
@@ -263,13 +268,22 @@ class GenieOneClient:
         if tool_name not in self._read_allowlist:
             approval_id = f"mcp_{uuid.uuid4().hex[:14]}"
             args_sha = canonical_tool_hash(tool_name, arguments)
+            row_hmac = (
+                compute_row_hmac(
+                    self._hmac_key,
+                    _MCP_APPROVAL_HMAC_DOMAIN,
+                    (approval_id, tool_name, args_sha, owner_user),
+                )
+                if self._hmac_key is not None
+                else None
+            )
             async with acquire_connection(self._conn) as db:
                 await db.execute(
                     """
                     INSERT INTO codaf.mcp_write_approvals
                       (approval_id, team_id, launched_by, factory_id, tool_name,
-                       args_json, args_sha256, status)
-                    VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, 'pending')
+                       args_json, args_sha256, status, row_hmac)
+                    VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, 'pending', %s)
                     """,
                     (
                         approval_id,
@@ -279,6 +293,7 @@ class GenieOneClient:
                         tool_name,
                         json.dumps(arguments, sort_keys=True),
                         args_sha,
+                        row_hmac,
                     ),
                 )
             return {
@@ -316,7 +331,7 @@ class GenieOneClient:
                 WHERE approval_id = %s
                   AND status = 'pending'
                   AND args_sha256 = %s
-                RETURNING tool_name, args_json, args_sha256
+                RETURNING tool_name, args_json, args_sha256, launched_by, row_hmac
                 """,
                 (approver, approval_id, expected_args_sha256),
             )
@@ -335,6 +350,15 @@ class GenieOneClient:
         tool_name = str(claimed[0])
         args = dict(claimed[1] or {})
         stored_sha = str(claimed[2])
+        launched_by = str(claimed[3])
+        stored_hmac = str(claimed[4]) if claimed[4] is not None else None
+        if self._hmac_key is not None:
+            verify_row_hmac(
+                self._hmac_key,
+                _MCP_APPROVAL_HMAC_DOMAIN,
+                (approval_id, tool_name, stored_sha, launched_by),
+                stored_hmac,
+            )
         recomputed = canonical_tool_hash(tool_name, args)
         if not (
             hmac.compare_digest(stored_sha, expected_args_sha256)
