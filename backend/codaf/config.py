@@ -179,8 +179,24 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
     ).strip()
     allow_in_memory = _parse_bool(source.get("CODAF_ALLOW_IN_MEMORY_WEBAUTHN"), default=False)
     setup_code = (source.get("CODAF_WEBAUTHN_SETUP_CODE") or "").strip() or None
-    jwks_url = (source.get("CODAF_JWKS_URL") or "").strip() or None
-    jwks_issuer = (source.get("CODAF_JWKS_ISSUER") or "").strip() or None
+    raw_ws_host = (source.get("DATABRICKS_HOST") or "").strip().rstrip("/")
+    if raw_ws_host and not raw_ws_host.startswith(("http://", "https://")):
+        raw_ws_host = f"https://{raw_ws_host}"
+
+    raw_jwks_url = (source.get("CODAF_JWKS_URL") or "").strip()
+    if raw_jwks_url.lower() == "auto":
+        jwks_url = (
+            f"{raw_ws_host}/oidc/.well-known/oauth-authorization-server" if raw_ws_host else None
+        )
+    else:
+        jwks_url = raw_jwks_url or None
+
+    raw_jwks_iss = (source.get("CODAF_JWKS_ISSUER") or "").strip()
+    if raw_jwks_iss.lower() == "auto":
+        jwks_issuer = f"{raw_ws_host}/oidc" if raw_ws_host else None
+    else:
+        jwks_issuer = raw_jwks_iss or None
+
     jwks_subject = (source.get("CODAF_JWKS_SUBJECT") or "").strip() or None
 
     ws_id = (source.get("DATABRICKS_WORKSPACE_ID") or "").strip()

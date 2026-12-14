@@ -83,19 +83,22 @@ async def test_cached_jwks_verifier_resolves_oidc_discovery_regional_jwks_uri() 
 def test_databricks_app_url_fallback_and_verified_live_oauth_scopes() -> None:
     cfg = load_settings(
         {
+            "DATABRICKS_HOST": "ws.cloud.databricks.com",
             "DATABRICKS_APP_NAME": "codaf",
             "DATABRICKS_APP_PORT": "8000",
             "DATABRICKS_APP_URL": "https://codaf-7474645105283837.aws.databricksapps.com",
             "CODAF_APP_HOST": "auto",
             "CODAF_OWNER_USER": "5584783103064141",
-            "CODAF_JWKS_URL": "https://ws.cloud.databricks.com/oidc/.well-known/oauth-authorization-server",
-            "CODAF_JWKS_ISSUER": "https://ws.cloud.databricks.com/oidc",
+            "CODAF_JWKS_URL": "auto",
+            "CODAF_JWKS_ISSUER": "auto",
             "CODAF_JWKS_AUDIENCE": "auto",
             "CODAF_JWKS_SUBJECT": "owner@databricks.com",
         }
     )
     assert cfg.owner_user == "5584783103064141@7474645105283837"
     assert cfg.app_host == "codaf-7474645105283837.aws.databricksapps.com"
+    assert cfg.jwks_url == "https://ws.cloud.databricks.com/oidc/.well-known/oauth-authorization-server"
+    assert cfg.jwks_issuer == "https://ws.cloud.databricks.com/oidc"
     assert cfg.jwks_audience == "7474645105283837"
     assert cfg.jwks_subject == "owner@databricks.com"
     assert cfg.allowed_origins == ("https://codaf-7474645105283837.aws.databricksapps.com",)

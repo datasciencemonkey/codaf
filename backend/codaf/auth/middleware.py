@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -11,6 +12,8 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from codaf.config import Settings
+
+logger = logging.getLogger(__name__)
 
 MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 JwksVerifier = Callable[[str], Awaitable[bool]]
@@ -135,7 +138,17 @@ class TrustBoundaryMiddleware:
 
         if self.jwks_verifier is not None:
             access_token = headers.get("x-forwarded-access-token", "").strip()
-            if not access_token or not await self.jwks_verifier(access_token):
+            if not access_token:
+                logger.warning("JWKS reject: missing x-forwarded-access-token header")
+                await self._deny(
+                    scope_type,
+                    receive,
+                    send_with_security_headers,
+                    403,
+                    "Access token JWKS verification failed",
+                )
+                return
+            if not await self.jwks_verifier(access_token):
                 await self._deny(
                     scope_type,
                     receive,

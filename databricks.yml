@@ -61,9 +61,9 @@ resources:
           - name: CODAF_APP_HOST
             value: ${var.app_host}
           - name: CODAF_JWKS_URL
-            value: ${workspace.host}/oidc/.well-known/oauth-authorization-server
+            value: auto
           - name: CODAF_JWKS_ISSUER
-            value: ${workspace.host}/oidc
+            value: auto
           - name: CODAF_JWKS_AUDIENCE
             value: ${var.jwks_audience}
           - name: CODAF_JWKS_SUBJECT

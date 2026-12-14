@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hmac
 import json
+import logging
 import time
 from collections.abc import Callable
 from typing import Any
@@ -15,6 +16,8 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_JWKS_TTL_SECONDS = 300.0
 MIN_REFRESH_INTERVAL_SECONDS = 5.0
@@ -175,25 +178,34 @@ class CachedJwksVerifier:
 
         alg = str(header.get("alg") or "")
         if alg not in {"RS256", "ES256"}:
+            logger.warning("JWKS reject: unsupported alg=%r", alg)
             return False
 
         # Validate standard claims BEFORE/ALONGSIDE cryptographic verification
         now = self._clock()
         exp = claims.get("exp")
         if not isinstance(exp, int | float) or now > float(exp) + self._skew:
+            logger.warning("JWKS reject: token expired")
             return False
 
         nbf = claims.get("nbf")
         if isinstance(nbf, int | float) and now + self._skew < float(nbf):
+            logger.warning("JWKS reject: token not yet valid")
             return False
 
         sub = claims.get("sub")
         if not isinstance(sub, str) or not hmac.compare_digest(sub, self.expected_sub):
+            logger.warning("JWKS reject: sub mismatch (got_type=%s)", type(sub).__name__)
             return False
 
         if self.expected_iss is not None:
             iss = claims.get("iss")
-            if not isinstance(iss, str) or not hmac.compare_digest(iss, self.expected_iss):
+            if not isinstance(iss, str) or not hmac.compare_digest(
+                iss.rstrip("/"), self.expected_iss.rstrip("/")
+            ):
+                logger.warning(
+                    "JWKS reject: iss mismatch (got=%r expected=%r)", iss, self.expected_iss
+                )
                 return False
 
         if self.expected_aud is not None:
@@ -207,12 +219,16 @@ class CachedJwksVerifier:
             else:
                 aud_ok = False
             if not aud_ok:
+                logger.warning(
+                    "JWKS reject: aud mismatch (got=%r expected=%r)", aud, self.expected_aud
+                )
                 return False
 
         kid = header.get("kid")
         try:
             await self._ensure_keys(force_refresh=False)
-        except Exception:
+        except Exception as exc:
+            logger.warning("JWKS reject: fetch failed (%s)", type(exc).__name__)
             return False
 
         candidates: list[rsa.RSAPublicKey | ec.EllipticCurvePublicKey] = []
@@ -221,7 +237,8 @@ class CachedJwksVerifier:
             if key is None:
                 try:
                     await self._ensure_keys(force_refresh=True)
-                except Exception:
+                except Exception as exc:
+                    logger.warning("JWKS reject: refresh failed (%s)", type(exc).__name__)
                     return False
                 key = self._keys_by_kid.get(kid.strip())
             if key is not None:
@@ -229,8 +246,16 @@ class CachedJwksVerifier:
         else:
             candidates.extend(self._all_keys)
 
+        if not candidates:
+            logger.warning(
+                "JWKS reject: no matching key for kid=%r (loaded=%s)",
+                kid,
+                sorted(self._keys_by_kid.keys()),
+            )
+            return False
+
         signing_input = f"{hdr_b64}.{pld_b64}".encode("ascii")
-        return any(
+        verified = any(
             _verify_signature(
                 alg=alg,
                 key=cand,
@@ -239,3 +264,6 @@ class CachedJwksVerifier:
             )
             for cand in candidates
         )
+        if not verified:
+            logger.warning("JWKS reject: invalid signature for kid=%r", kid)
+        return verified
