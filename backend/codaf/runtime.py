@@ -318,17 +318,20 @@ async def bootstrap_runtime(
             if enable_omnigent_host
             else None
         )
-        yield BootstrappedRuntime(
-            dsn=effective_dsn,
-            redacted_dsn=redact_dsn(effective_dsn),
-            pool=pool,
-            webauthn_store=webauthn_store,
-            cred_store=cred_store,
-            broker=broker,
-            github_vault=github_vault,
-            genie=genie,
-            a2ui_engine=a2ui_engine,
-            orchestrator=orchestrator,
-            worker=worker,
-            omnigent_supervisor=omni_sup,
-        )
+        try:
+            yield BootstrappedRuntime(
+                dsn=effective_dsn,
+                redacted_dsn=redact_dsn(effective_dsn),
+                pool=pool,
+                webauthn_store=webauthn_store,
+                cred_store=cred_store,
+                broker=broker,
+                github_vault=github_vault,
+                genie=genie,
+                a2ui_engine=a2ui_engine,
+                orchestrator=orchestrator,
+                worker=worker,
+                omnigent_supervisor=omni_sup,
+            )
+        finally:
+            await orchestrator.aclose()

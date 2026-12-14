@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -129,6 +130,7 @@ class AnthropicOrchestrator:
         genie: GenieOneClient | None = None,
         model: str = DEFAULT_ORCHESTRATOR_MODEL,
         max_iterations: int = 6,
+        refusal_fallback_model: str | None = None,
         transport: httpx2.AsyncBaseTransport | None = None,
     ) -> None:
         self._conn = conn
@@ -138,6 +140,7 @@ class AnthropicOrchestrator:
         self._genie = genie
         self._model = model
         self._max_iterations = max_iterations
+        self._refusal_fallback_model = refusal_fallback_model
         self._transport = transport
         self._shared_http_client: DefaultAsyncHttpxClient | None = None
         self._base_client: AsyncAnthropic | None = None
@@ -586,6 +589,36 @@ class AnthropicOrchestrator:
             render_surface,
         ]
 
+    def _build_alert_envelope(
+        self,
+        *,
+        mode: str,
+        title: str,
+        alert_message: str,
+        severity: str = "warning",
+        body_markdown: str = "",
+    ) -> dict[str, Any]:
+        blocks: list[dict[str, Any]] = [
+            {
+                "id": "outcome-alert",
+                "component": "Alert",
+                "props": {"severity": severity, "message": alert_message},
+            }
+        ]
+        if body_markdown.strip():
+            blocks.append(
+                {
+                    "id": "partial-md",
+                    "component": "Markdown",
+                    "props": {"text": body_markdown.strip()},
+                }
+            )
+        return self._a2ui.create_structured_surface(
+            title=title,
+            mode=mode,
+            blocks=blocks,
+        )
+
     async def run_turn(
         self,
         *,
@@ -597,9 +630,9 @@ class AnthropicOrchestrator:
         run_id: str | None = None,
         obo_token: str | None = None,
         conversation_id: str | None = None,
+        on_envelope: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> OrchestratorTurnResult:
         """Execute a persistent multi-turn orchestrator turn via Anthropic SDK Tool Runner."""
-        token = await self._resolve_token(obo_token)
         conv_id, history, last_seq = await self._load_or_create_conversation(
             conversation_id=conversation_id,
             team_id=team_id,
@@ -608,6 +641,32 @@ class AnthropicOrchestrator:
             mode=mode,
             title=prompt,
         )
+        try:
+            token = await self._resolve_token(obo_token)
+        except Exception as exc:
+            msg_text = f"Authentication required to reach Unity AI Gateway: {exc}"
+            env = self._build_alert_envelope(
+                mode=mode,
+                title="Authentication Required",
+                alert_message=msg_text,
+                severity="error",
+            )
+            env["conversation_id"] = conv_id
+            if on_envelope is not None:
+                await on_envelope(env)
+            return OrchestratorTurnResult(
+                text=msg_text,
+                stop_reason="auth_required",
+                refused=False,
+                envelope=env,
+                input_tokens=0,
+                output_tokens=0,
+                cache_read_input_tokens=0,
+                cache_write_input_tokens=0,
+                usd_cost=0.0,
+                outcome="auth_required",
+                conversation_id=conv_id,
+            )
 
         async with acquire_connection(self._conn) as db:
             pref_ctx = await PreferenceStore(db).format_prompt_context(
@@ -649,75 +708,146 @@ class AnthropicOrchestrator:
         total_usd = 0.0
         final_msg: Any = None
         iteration = 0
-        try:
-            with llm_trace_span(
-                "codaf.orchestrator.turn",
-                {
-                    "factory_id": factory_id,
-                    "mode": mode,
-                    "run_id": run_id,
-                    "conversation_id": conv_id,
-                },
-            ):
-                runner = client.beta.messages.tool_runner(
-                    model=self._model,
-                    max_tokens=16000,
-                    thinking={"type": "adaptive"},
-                    output_config={"effort": "high"},
-                    cache_control={"type": "ephemeral"},
-                    system=system_prompt,
-                    tools=tools,
-                    messages=messages,
-                    max_iterations=self._max_iterations,
-                    extra_headers={"Databricks-Ai-Gateway-Request-Tags": tags_hdr},
-                )
-                iter_t0 = time.monotonic()
-                async for msg in runner:
-                    iteration += 1
-                    iter_ms = int((time.monotonic() - iter_t0) * 1000)
-                    iter_t0 = time.monotonic()
-                    final_msg = msg
-                    u = msg.usage
-                    m_in = int(getattr(u, "input_tokens", 0) or 0)
-                    m_out = int(getattr(u, "output_tokens", 0) or 0)
-                    m_cr = int(getattr(u, "cache_read_input_tokens", 0) or 0)
-                    m_cw = int(getattr(u, "cache_creation_input_tokens", 0) or 0)
-                    n_tools = sum(
-                        1 for b in (msg.content or []) if getattr(b, "type", None) == "tool_use"
-                    )
-                    total_in += m_in
-                    total_out += m_out
-                    total_cache_read += m_cr
-                    total_cache_write += m_cw
-                    iter_usd = await record_llm_call(
-                        self._conn,
-                        team_id=team_id,
-                        launched_by=owner_user,
-                        factory_id=factory_id,
-                        run_id=run_id,
-                        conversation_id=conv_id,
-                        mode=mode,
-                        model=self._model,
-                        iteration=iteration,
-                        request_id=getattr(msg, "_request_id", None),
-                        latency_ms=iter_ms,
-                        input_tokens=m_in,
-                        output_tokens=m_out,
-                        cache_read_tokens=m_cr,
-                        cache_write_tokens=m_cw,
-                        tool_calls=n_tools,
-                        stop_reason=str(getattr(msg, "stop_reason", "") or ""),
-                    )
-                    total_usd = round(total_usd + iter_usd, 6)
-        except anthropic.RateLimitError as exc:
-            raise RuntimeError(f"Unity Gateway rate limited orchestrator turn: {exc}") from exc
-        except anthropic.APIStatusError as exc:
-            raise RuntimeError(f"Unity Gateway orchestrator API error ({exc.status_code})") from exc
 
-        assert final_msg is not None
+        async def _execute_with_model(active_model: str) -> tuple[Any, str | None, str]:
+            nonlocal total_in, total_out, total_cache_read, total_cache_write, total_usd, iteration
+            last_m: Any = None
+            streamed_count = 0
+            try:
+                with llm_trace_span(
+                    "codaf.orchestrator.turn",
+                    {
+                        "factory_id": factory_id,
+                        "mode": mode,
+                        "run_id": run_id,
+                        "conversation_id": conv_id,
+                        "model": active_model,
+                    },
+                ):
+                    runner = client.beta.messages.tool_runner(
+                        model=active_model,
+                        max_tokens=16000,
+                        thinking={"type": "adaptive"},
+                        output_config={"effort": "high"},
+                        cache_control={"type": "ephemeral"},
+                        system=system_prompt,
+                        tools=tools,
+                        messages=messages,
+                        max_iterations=self._max_iterations,
+                        extra_headers={"Databricks-Ai-Gateway-Request-Tags": tags_hdr},
+                    )
+                    iter_t0 = time.monotonic()
+                    async for msg in runner:
+                        iteration += 1
+                        iter_ms = int((time.monotonic() - iter_t0) * 1000)
+                        iter_t0 = time.monotonic()
+                        last_m = msg
+                        u = msg.usage
+                        m_in = int(getattr(u, "input_tokens", 0) or 0)
+                        m_out = int(getattr(u, "output_tokens", 0) or 0)
+                        m_cr = int(getattr(u, "cache_read_input_tokens", 0) or 0)
+                        m_cw = int(getattr(u, "cache_creation_input_tokens", 0) or 0)
+                        n_tools = sum(
+                            1 for b in (msg.content or []) if getattr(b, "type", None) == "tool_use"
+                        )
+                        total_in += m_in
+                        total_out += m_out
+                        total_cache_read += m_cr
+                        total_cache_write += m_cw
+                        iter_usd = await record_llm_call(
+                            self._conn,
+                            team_id=team_id,
+                            launched_by=owner_user,
+                            factory_id=factory_id,
+                            run_id=run_id,
+                            conversation_id=conv_id,
+                            mode=mode,
+                            model=active_model,
+                            iteration=iteration,
+                            request_id=getattr(msg, "_request_id", None),
+                            latency_ms=iter_ms,
+                            input_tokens=m_in,
+                            output_tokens=m_out,
+                            cache_read_tokens=m_cr,
+                            cache_write_tokens=m_cw,
+                            tool_calls=n_tools,
+                            stop_reason=str(getattr(msg, "stop_reason", "") or ""),
+                        )
+                        total_usd = round(total_usd + iter_usd, 6)
+                        if on_envelope is not None and len(emitted) > streamed_count:
+                            for new_env in emitted[streamed_count:]:
+                                new_env["conversation_id"] = conv_id
+                                await on_envelope(new_env)
+                            streamed_count = len(emitted)
+                return last_m, None, ""
+            except anthropic.RateLimitError as exc:
+                return last_m, "rate_limited", f"Unity AI Gateway rate limit exceeded: {exc}"
+            except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as exc:
+                return last_m, "auth_required", f"Unity AI Gateway authentication error: {exc}"
+            except (
+                anthropic.APITimeoutError,
+                anthropic.APIConnectionError,
+                anthropic.APIStatusError,
+            ) as exc:
+                return last_m, "upstream_error", f"Unity AI Gateway upstream error: {exc}"
+
+        final_msg, err_outcome, err_detail = await _execute_with_model(self._model)
+
+        # Optional refusal fallback model retry (#69)
+        if (
+            err_outcome is None
+            and final_msg is not None
+            and str(final_msg.stop_reason or "") == "refusal"
+            and self._refusal_fallback_model
+            and self._refusal_fallback_model != self._model
+        ):
+            final_msg, err_outcome, err_detail = await _execute_with_model(
+                self._refusal_fallback_model
+            )
+
         in_toks = total_in
         out_toks = total_out
         cache_read = total_cache_read
+
+        if err_outcome is not None or final_msg is None:
+            outcome = err_outcome or "upstream_error"
+            detail = err_detail or "Orchestrator turn failed to produce a response."
+            sev = "warning" if outcome == "rate_limited" else "error"
+            title_map = {
+                "rate_limited": "Rate Limited — Retry Shortly",
+                "auth_required": "Authentication Required",
+                "upstream_error": "Upstream Gateway Error — Retry Available",
+            }
+            env = self._build_alert_envelope(
+                mode=mode,
+                title=title_map.get(outcome, "Orchestrator Error"),
+                alert_message=detail,
+                severity=sev,
+            )
+            env["conversation_id"] = conv_id
+            await self._a2ui.persist_envelope(
+                env,
+                team_id=team_id,
+                launched_by=owner_user,
+                factory_id=factory_id,
+                conversation_id=conv_id,
+            )
+            if on_envelope is not None:
+                await on_envelope(env)
+            return OrchestratorTurnResult(
+                text=detail,
+                stop_reason=outcome,
+                refused=False,
+                envelope=env,
+                input_tokens=in_toks,
+                output_tokens=out_toks,
+                cache_read_input_tokens=cache_read,
+                cache_write_input_tokens=total_cache_write,
+                usd_cost=total_usd,
+                outcome=outcome,
+                conversation_id=conv_id,
+            )
+
         stop_reason = str(final_msg.stop_reason or "end_turn")
 
         if stop_reason == "refusal":
@@ -726,10 +856,11 @@ class AnthropicOrchestrator:
                 cat = getattr(final_msg.stop_details, "category", None)
                 if cat:
                     refusal_text = f"Request declined by model safety classifier ({cat})."
-            env = self._a2ui.create_turn_surface(
+            env = self._build_alert_envelope(
                 mode=mode,
-                prompt=prompt,
-                answer_text=refusal_text,
+                title="Request Declined",
+                alert_message=refusal_text,
+                severity="warning",
             )
             env["conversation_id"] = conv_id
             await self._a2ui.persist_envelope(
@@ -750,6 +881,8 @@ class AnthropicOrchestrator:
                 input_tokens=in_toks,
                 output_tokens=out_toks,
             )
+            if on_envelope is not None:
+                await on_envelope(env)
             return OrchestratorTurnResult(
                 text=refusal_text,
                 stop_reason=stop_reason,
@@ -768,15 +901,41 @@ class AnthropicOrchestrator:
         text_parts = [b["text"] for b in assistant_blocks if b.get("type") == "text"]
         final_text = "\n".join(text_parts).strip() or "Completed orchestrator turn."
 
-        env = (
-            emitted[-1]
-            if emitted
-            else self._a2ui.create_turn_surface(
+        outcome = "ok"
+        if stop_reason == "max_tokens":
+            outcome = "truncated"
+            env = self._build_alert_envelope(
                 mode=mode,
-                prompt=prompt,
-                answer_text=final_text,
+                title="Response Truncated (Max Tokens)",
+                alert_message=(
+                    "Output hit max_tokens before completion; send a follow-up to continue."
+                ),
+                severity="warning",
+                body_markdown=final_text,
             )
-        )
+        elif stop_reason in {"pause_turn", "tool_use"}:
+            outcome = "iteration_cap"
+            env = self._build_alert_envelope(
+                mode=mode,
+                title="Tool Iteration Limit Reached",
+                alert_message=(
+                    f"Reached max tool iterations ({self._max_iterations}) before final answer; "
+                    "retry with a narrower prompt."
+                ),
+                severity="warning",
+                body_markdown=final_text,
+            )
+        else:
+            env = (
+                emitted[-1]
+                if emitted
+                else self._a2ui.create_turn_surface(
+                    mode=mode,
+                    prompt=prompt,
+                    answer_text=final_text,
+                )
+            )
+
         env["conversation_id"] = conv_id
         await self._a2ui.persist_envelope(
             env,
@@ -796,6 +955,8 @@ class AnthropicOrchestrator:
             input_tokens=in_toks,
             output_tokens=out_toks,
         )
+        if on_envelope is not None and (not emitted or env is not emitted[-1]):
+            await on_envelope(env)
         return OrchestratorTurnResult(
             text=final_text,
             stop_reason=stop_reason,
@@ -806,6 +967,6 @@ class AnthropicOrchestrator:
             cache_read_input_tokens=cache_read,
             cache_write_input_tokens=total_cache_write,
             usd_cost=total_usd,
-            outcome="ok",
+            outcome=outcome,
             conversation_id=conv_id,
         )

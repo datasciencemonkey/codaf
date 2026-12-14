@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 import time
+import uuid
 from collections.abc import AsyncIterator
 from typing import Any, Literal
 
@@ -101,25 +103,34 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
         owner = str(request.scope["state"]["owner_user"])
         obo = request.headers.get("x-forwarded-access-token")
         surface_id = engine.begin_async_surface()
+        conv_id = (payload.conversation_id or "").strip() or f"conv_{uuid.uuid4().hex[:12]}"
+
+        async def _push_live(env: dict[str, Any]) -> None:
+            emitted = engine.push_existing_envelope(surface_id, env)
+            await engine.persist_envelope(
+                emitted,
+                launched_by=owner,
+                factory_id=payload.factory_id,
+                conversation_id=conv_id,
+            )
 
         async def _run_background_turn() -> None:
             try:
                 if orchestrator is not None:
-                    result = await orchestrator.run_turn(
-                        owner_user=owner,
-                        mode=payload.mode,
-                        prompt=payload.prompt,
-                        factory_id=payload.factory_id,
-                        obo_token=obo,
-                        conversation_id=payload.conversation_id,
-                    )
-                    emitted = engine.push_existing_envelope(surface_id, result.envelope)
-                    await engine.persist_envelope(
-                        emitted,
-                        launched_by=owner,
-                        factory_id=payload.factory_id,
-                        conversation_id=result.conversation_id,
-                    )
+                    kwargs: dict[str, Any] = {
+                        "owner_user": owner,
+                        "mode": payload.mode,
+                        "prompt": payload.prompt,
+                        "factory_id": payload.factory_id,
+                        "obo_token": obo,
+                        "conversation_id": conv_id,
+                    }
+                    if "on_envelope" in inspect.signature(orchestrator.run_turn).parameters:
+                        kwargs["on_envelope"] = _push_live
+                        await orchestrator.run_turn(**kwargs)
+                    else:
+                        result = await orchestrator.run_turn(**kwargs)
+                        await _push_live(result.envelope)
                 else:
                     answer_text = (
                         f"Mode `{payload.mode}` received request: {payload.prompt}"
@@ -131,12 +142,7 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                         prompt=payload.prompt,
                         answer_text=answer_text,
                     )
-                    emitted = engine.push_existing_envelope(surface_id, tmp)
-                    await engine.persist_envelope(
-                        emitted,
-                        launched_by=owner,
-                        factory_id=payload.factory_id,
-                    )
+                    await _push_live(tmp)
             except Exception as exc:
                 err_tmp = engine.create_turn_surface(
                     mode=payload.mode,
@@ -157,6 +163,7 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
             status_code=202,
             content={
                 "status": "accepted",
+                "conversation_id": conv_id,
                 "surface_id": surface_id,
                 "stream_url": f"/api/a2ui/stream/{surface_id}",
             },
