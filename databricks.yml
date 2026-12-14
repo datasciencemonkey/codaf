@@ -74,6 +74,7 @@ resources:
             value_from: codaf-webauthn-setup-code
       user_api_scopes:
         - model-serving
+        - ai-gateway
         - genie
         - files
       resources:

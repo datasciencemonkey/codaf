@@ -220,7 +220,7 @@ def test_databricks_yml_scopes_trimmed_and_marketplace_audit_blocks_all_apis_and
 ) -> None:
     dab = yaml.safe_load((REPO_ROOT / "databricks.yml").read_text(encoding="utf-8"))
     scopes = dab["resources"]["apps"]["codaf_app"]["user_api_scopes"]
-    assert set(scopes) == {"model-serving", "genie", "files"}
+    assert set(scopes) == {"model-serving", "ai-gateway", "genie", "files"}
     assert "vector-search" not in scopes
 
     # Real repo passes Marketplace audit
