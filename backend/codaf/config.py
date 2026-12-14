@@ -82,6 +82,7 @@ class Settings:
     jwks_url: str | None = None
     jwks_issuer: str | None = None
     jwks_audience: str | None = None
+    jwks_subject: str | None = None
     allow_unverified_proxy: bool = False
     enable_terminal: bool = False
     enable_in_app: bool = False
@@ -180,13 +181,20 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
     setup_code = (source.get("CODAF_WEBAUTHN_SETUP_CODE") or "").strip() or None
     jwks_url = (source.get("CODAF_JWKS_URL") or "").strip() or None
     jwks_issuer = (source.get("CODAF_JWKS_ISSUER") or "").strip() or None
+    jwks_subject = (source.get("CODAF_JWKS_SUBJECT") or "").strip() or None
+
+    ws_id = (source.get("DATABRICKS_WORKSPACE_ID") or "").strip()
+    if not ws_id and app_host:
+        m_ws = _APP_HOST_WS_ID_RE.search(app_host)
+        if m_ws:
+            ws_id = m_ws.group(1)
+
+    # Databricks Apps proxy sends `<scim_user_id>@<workspace_id>` in X-Forwarded-User.
+    if in_databricks_apps and owner_user.isdigit() and ws_id:
+        owner_user = f"{owner_user}@{ws_id}"
+
     raw_jwks_aud = (source.get("CODAF_JWKS_AUDIENCE") or "").strip()
     if raw_jwks_aud.lower() == "auto":
-        ws_id = (source.get("DATABRICKS_WORKSPACE_ID") or "").strip()
-        if not ws_id and app_host:
-            m_ws = _APP_HOST_WS_ID_RE.search(app_host)
-            if m_ws:
-                ws_id = m_ws.group(1)
         jwks_audience = ws_id or None
     else:
         jwks_audience = raw_jwks_aud or None
@@ -263,6 +271,7 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
         jwks_url=jwks_url,
         jwks_issuer=jwks_issuer,
         jwks_audience=jwks_audience,
+        jwks_subject=jwks_subject,
         allow_unverified_proxy=allow_unverified_proxy,
         enable_terminal=enable_terminal,
         enable_in_app=enable_in_app,

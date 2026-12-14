@@ -45,7 +45,7 @@ def create_main_app(
     if resolved_jwks is None and not cfg.dev_mode and cfg.jwks_url:
         resolved_jwks = CachedJwksVerifier(
             jwks_url=cfg.jwks_url,
-            expected_sub=cfg.owner_user,
+            expected_sub=cfg.jwks_subject or cfg.owner_user,
             expected_iss=cfg.jwks_issuer,
             expected_aud=cfg.jwks_audience,
         )

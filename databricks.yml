@@ -14,6 +14,9 @@ variables:
   jwks_audience:
     description: "Expected JWT audience ('auto' resolves workspace ID from DATABRICKS_APP_URL)"
     default: auto
+  jwks_subject:
+    description: "Expected Databricks OIDC JWT sub claim for the single app owner"
+    default: ${workspace.current_user.userName}
   cred_key_secret_scope:
     description: "Databricks secret scope holding CODAF_CRED_KEY and CODAF_WEBAUTHN_SETUP_CODE"
     default: codaf
@@ -63,6 +66,8 @@ resources:
             value: ${workspace.host}/oidc
           - name: CODAF_JWKS_AUDIENCE
             value: ${var.jwks_audience}
+          - name: CODAF_JWKS_SUBJECT
+            value: ${var.jwks_subject}
           - name: CODAF_CRED_KEY
             value_from: codaf-cred-key
           - name: CODAF_WEBAUTHN_SETUP_CODE
