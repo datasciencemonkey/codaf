@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { useOverlayPresence } from "../motion/useMotion";
 import { AlertIcon, CloseIcon, ShieldIcon } from "./Icons";
 
 export interface StepUpSheetState {
@@ -11,18 +13,26 @@ interface Props {
   onDismiss: () => void;
 }
 
-export function StepUpSheet({ state, onDismiss }: Props) {
-  if (!state) return null;
+export function StepUpSheet({ state: liveState, onDismiss }: Props) {
+  // Keep the last prompt on screen while the sheet plays its exit
+  const [shown, setShown] = useState(liveState);
+  if (liveState && liveState !== shown) setShown(liveState);
+  const { present, backdropRef, panelRef } = useOverlayPresence(liveState !== null);
+  const state = liveState ?? shown;
+
+  if (!present || !state) return null;
 
   return (
     <div
+      ref={backdropRef}
       className="codaf-palette-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label="Passkey Verification"
       data-testid="stepup-sheet"
+      inert={liveState === null}
     >
-      <div className="codaf-stepup-card">
+      <div ref={panelRef} className="codaf-stepup-card">
         <div className="codaf-item-row">
           <div className="codaf-item-title-group">
             {state.status === "waiting" ? <ShieldIcon size={17} /> : <AlertIcon size={17} />}
