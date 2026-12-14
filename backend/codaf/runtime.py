@@ -299,12 +299,16 @@ async def bootstrap_runtime(
             hmac_keys=hmac_keys,
             active_hmac_key_id=active_key_id,
         )
+        orchestrator_model = (
+            os.environ.get("CODAF_ORCHESTRATOR_MODEL") or "system.ai.claude-opus-5-5"
+        ).strip()
         orchestrator = AnthropicOrchestrator(
             conn=pool,
             workspace_host=ws_host,
             a2ui_engine=a2ui_engine,
             broker=broker,
             genie=genie,
+            model=orchestrator_model,
             transport=orchestrator_transport,
         )
         worker = FactoryWorker(

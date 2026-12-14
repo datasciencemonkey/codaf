@@ -53,6 +53,43 @@ def canonical_tool_hash(tool_name: str, arguments: dict[str, Any]) -> str:
     return hashlib.sha256(canonical).hexdigest()
 
 
+def format_genie_response_markdown(res: dict[str, Any]) -> str:
+    """Format a Genie One MCP ask_and_poll response into clean readable Markdown."""
+    resp = res.get("response")
+    parts: list[str] = []
+    if isinstance(resp, dict):
+        for key in ("final_answer", "answer", "text", "summary", "content", "message", "error"):
+            val = resp.get(key)
+            if isinstance(val, str) and val.strip():
+                parts.append(val.strip())
+        items = resp.get("items") or resp.get("attachments")
+        if isinstance(items, list):
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                for sub_k in ("text", "content", "description", "answer"):
+                    sv = item.get(sub_k)
+                    if isinstance(sv, str) and sv.strip() and sv.strip() not in parts:
+                        parts.append(sv.strip())
+                sql_txt = item.get("sql") or item.get("query")
+                if isinstance(sql_txt, str) and sql_txt.strip():
+                    parts.append(f"```sql\n{sql_txt.strip()}\n```")
+    elif isinstance(res.get("result"), str) and str(res["result"]).strip():
+        parts.append(str(res["result"]).strip())
+
+    qr = res.get("query_result")
+    if isinstance(qr, dict) and qr:
+        parts.append(f"```json\n{json.dumps(qr, indent=2, default=str)[:3000]}\n```")
+    elif isinstance(qr, str) and qr.strip():
+        parts.append(qr.strip())
+
+    if not parts:
+        raw_dump = json.dumps(resp or res, indent=2, default=str)[:3000]
+        st = res.get("status", "unknown")
+        return f"Genie One returned status `{st}`:\n\n```json\n{raw_dump}\n```"
+    return "\n\n".join(parts)
+
+
 class GenieOneClient:
     """Calls Databricks Unity Gateway MCP services under strict read-only allowlist control."""
 
@@ -181,10 +218,10 @@ class GenieOneClient:
         obo_token: str | None = None,
         conversation_id: str | None = None,
         mcp_service: str = "system.ai.genie_one_mcp",
-        max_polls: int = 6,
+        max_polls: int = 12,
         poll_interval_seconds: float = 0.05,
     ) -> dict[str, Any]:
-        """Run Genie One workflow: genie_ask -> bounded poll -> genie_get_query_result."""
+        """Run Genie One workflow directly: genie_ask -> bounded poll -> genie_get_query_result."""
         ask_args: dict[str, Any] = {"question": question}
         if conversation_id:
             ask_args["conversation_id"] = conversation_id
@@ -202,17 +239,21 @@ class GenieOneClient:
             return {"status": "completed", "conversation_id": conversation_id, "result": payload}
 
         conv_id = str(payload.get("conversation_id") or conversation_id or "")
+        # Live Genie One MCP uses `response_id` (legacy tests may return `message_id`)
+        resp_id = payload.get("response_id")
         msg_id = payload.get("message_id")
+        poll_id = resp_id or msg_id
         status = str(payload.get("status") or "COMPLETED").upper()
 
         poll_payload = payload
-        if msg_id and status not in {"COMPLETED", "FAILED", "CANCELLED"}:
+        if poll_id and status not in {"COMPLETED", "FAILED", "CANCELLED"}:
+            poll_key = "response_id" if resp_id is not None else "message_id"
             for attempt in range(max_polls):
                 if attempt > 0 and poll_interval_seconds > 0:
-                    await asyncio.sleep(poll_interval_seconds * min(2**attempt, 8))
+                    await asyncio.sleep(min(poll_interval_seconds * min(2**attempt, 8), 3.0))
                 polled = await self.invoke_tool(
                     tool_name="genie_poll_response",
-                    arguments={"conversation_id": conv_id, "message_id": str(msg_id)},
+                    arguments={"conversation_id": conv_id, poll_key: str(poll_id)},
                     team_id=team_id,
                     owner_user=owner_user,
                     factory_id=factory_id,
@@ -226,14 +267,19 @@ class GenieOneClient:
                         break
 
         query_result: Any = None
-        if status == "COMPLETED" and msg_id and poll_payload.get("attachment_id"):
+        item_id = poll_payload.get("item_id")
+        att_id = poll_payload.get("attachment_id")
+        if status == "COMPLETED" and poll_id and (item_id or att_id):
+            qr_args: dict[str, Any] = {"conversation_id": conv_id}
+            if resp_id is not None or item_id is not None:
+                qr_args["response_id"] = str(poll_id)
+                qr_args["item_id"] = str(item_id or att_id)
+            else:
+                qr_args["message_id"] = str(poll_id)
+                qr_args["attachment_id"] = str(att_id)
             qr = await self.invoke_tool(
                 tool_name="genie_get_query_result",
-                arguments={
-                    "conversation_id": conv_id,
-                    "message_id": str(msg_id),
-                    "attachment_id": str(poll_payload["attachment_id"]),
-                },
+                arguments=qr_args,
                 team_id=team_id,
                 owner_user=owner_user,
                 factory_id=factory_id,
@@ -245,7 +291,8 @@ class GenieOneClient:
         return {
             "status": status.lower(),
             "conversation_id": conv_id or None,
-            "message_id": msg_id,
+            "response_id": resp_id,
+            "message_id": msg_id or resp_id,
             "response": poll_payload,
             "query_result": query_result,
         }

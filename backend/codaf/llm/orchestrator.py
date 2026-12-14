@@ -880,6 +880,9 @@ class AnthropicOrchestrator:
             nonlocal total_in, total_out, total_cache_read, total_cache_write, total_usd, iteration
             last_m: Any = None
             streamed_count = 0
+            tool_map = {t.name: t for t in tools}
+            tool_defs = [t.to_dict() for t in tools]
+            loop_messages: list[dict[str, Any]] = list(messages)
             try:
                 with llm_trace_span(
                     "codaf.orchestrator.turn",
@@ -891,32 +894,32 @@ class AnthropicOrchestrator:
                         "model": active_model,
                     },
                 ):
-                    runner = client.beta.messages.tool_runner(
-                        model=active_model,
-                        max_tokens=16000,
-                        thinking={"type": "adaptive"},
-                        output_config={"effort": mode_effort},
-                        cache_control={"type": "ephemeral"},
-                        system=system_blocks,
-                        tools=tools,
-                        messages=messages,
-                        max_iterations=self._max_iterations,
-                        extra_headers={"Databricks-Ai-Gateway-Request-Tags": tags_hdr},
-                    )
-                    iter_t0 = time.monotonic()
-                    async for msg in runner:
+                    for _ in range(self._max_iterations):
+                        iter_t0 = time.monotonic()
+                        # Use stable client.messages.create() so Unity AI Gateway never sees
+                        # unsupported beta fields (e.g. `thread`) injected by beta.tool_runner.
+                        msg = await client.messages.create(
+                            model=active_model,
+                            max_tokens=16000,
+                            thinking={"type": "adaptive"},
+                            output_config={"effort": mode_effort},
+                            cache_control={"type": "ephemeral"},
+                            system=system_blocks,
+                            tools=tool_defs,
+                            messages=loop_messages,
+                            extra_headers={"Databricks-Ai-Gateway-Request-Tags": tags_hdr},
+                        )
                         iteration += 1
                         iter_ms = int((time.monotonic() - iter_t0) * 1000)
-                        iter_t0 = time.monotonic()
                         last_m = msg
                         u = msg.usage
                         m_in = int(getattr(u, "input_tokens", 0) or 0)
                         m_out = int(getattr(u, "output_tokens", 0) or 0)
                         m_cr = int(getattr(u, "cache_read_input_tokens", 0) or 0)
                         m_cw = int(getattr(u, "cache_creation_input_tokens", 0) or 0)
-                        n_tools = sum(
-                            1 for b in (msg.content or []) if getattr(b, "type", None) == "tool_use"
-                        )
+                        tool_blocks = [
+                            b for b in (msg.content or []) if getattr(b, "type", None) == "tool_use"
+                        ]
                         total_in += m_in
                         total_out += m_out
                         total_cache_read += m_cr
@@ -937,10 +940,60 @@ class AnthropicOrchestrator:
                             output_tokens=m_out,
                             cache_read_tokens=m_cr,
                             cache_write_tokens=m_cw,
-                            tool_calls=n_tools,
+                            tool_calls=len(tool_blocks),
                             stop_reason=str(getattr(msg, "stop_reason", "") or ""),
                         )
                         total_usd = round(total_usd + iter_usd, 6)
+
+                        if str(msg.stop_reason or "") != "tool_use" or not tool_blocks:
+                            if on_envelope is not None and len(emitted) > streamed_count:
+                                for new_env in emitted[streamed_count:]:
+                                    new_env["conversation_id"] = conv_id
+                                    await on_envelope(new_env)
+                                streamed_count = len(emitted)
+                            break
+
+                        # Preserve verbatim assistant blocks (including thinking + tool_use)
+                        asst_content = _serialize_content_blocks(list(msg.content or []))
+                        for tb in tool_blocks:
+                            asst_content.append(
+                                {
+                                    "type": "tool_use",
+                                    "id": str(tb.id),
+                                    "name": str(tb.name),
+                                    "input": dict(tb.input or {}),
+                                }
+                            )
+                        loop_messages.append({"role": "assistant", "content": asst_content})
+
+                        tool_results: list[dict[str, Any]] = []
+                        for tb in tool_blocks:
+                            t_impl = tool_map.get(str(tb.name))
+                            if t_impl is None:
+                                res_str = json.dumps({"error": f"Unknown tool: {tb.name}"})
+                                is_err = True
+                            else:
+                                try:
+                                    res_val = await t_impl.call(dict(tb.input or {}))
+                                    res_str = (
+                                        res_val
+                                        if isinstance(res_val, str)
+                                        else json.dumps(res_val, default=str)
+                                    )
+                                    is_err = False
+                                except Exception as exc:
+                                    res_str = json.dumps({"error": str(exc)})
+                                    is_err = True
+                            tool_results.append(
+                                {
+                                    "type": "tool_result",
+                                    "tool_use_id": str(tb.id),
+                                    "content": res_str,
+                                    "is_error": is_err,
+                                }
+                            )
+                        loop_messages.append({"role": "user", "content": tool_results})
+
                         if on_envelope is not None and len(emitted) > streamed_count:
                             for new_env in emitted[streamed_count:]:
                                 new_env["conversation_id"] = conv_id

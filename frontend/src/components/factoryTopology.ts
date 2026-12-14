@@ -72,17 +72,25 @@ function runTone(state: string): FabricTone {
 
 function databricksService(id: string, label: string, authState: string, paused: boolean): FabricNode {
   const running = authState === "RUNNING";
+  const obo = authState === "INTERACTIVE_OBO_ONLY";
+  const connected = running || obo;
   const loading = authState === "LOADING";
   return {
     id,
     kind: "service",
     row: "upstream",
     label,
-    detail: running ? "Connected" : loading ? "Checking session" : "Needs Databricks sign-in",
-    tone: running ? "ok" : loading ? "idle" : "warn",
-    linked: running,
-    active: running,
-    flowing: running && !paused,
+    detail: running
+      ? "Connected"
+      : obo
+        ? "Connected (SSO OBO)"
+        : loading
+          ? "Checking session"
+          : "Needs Databricks sign-in",
+    tone: connected ? "ok" : loading ? "idle" : "warn",
+    linked: connected,
+    active: connected,
+    flowing: connected && !paused,
   };
 }
 
