@@ -39,18 +39,31 @@ def _has_playwright_and_chrome() -> bool:
     return True
 
 
-_MOTION_SETTLED_JS = """() => !Array.from(document.querySelectorAll(
-    '.codaf-workbench > *, .codaf-workbench > .codaf-section > *, '
-    + '.codaf-palette-backdrop, .codaf-palette, .codaf-palette-item, .codaf-stepup-card'
-)).some((el) => el.style.opacity !== '' && el.style.opacity !== '1')"""
+_MOTION_SETTLED_JS = """() => {
+    const choreographed = document.querySelectorAll(
+        '.codaf-workbench > *, .codaf-workbench > .codaf-section > *, '
+        + '.codaf-palette-backdrop, .codaf-palette, .codaf-palette-item, .codaf-stepup-card'
+    );
+    for (const el of choreographed) {
+        if ((el.style.opacity !== '' && el.style.opacity !== '1') || el.style.transform !== '') {
+            return false;
+        }
+    }
+    const active = document.querySelector('.codaf-nav-btn.is-active');
+    const pill = document.querySelector('.codaf-nav[data-indicator="ready"] .codaf-nav-indicator');
+    if (!active || !pill) return true;
+    const a = active.getBoundingClientRect();
+    const p = pill.getBoundingClientRect();
+    return Math.abs(a.left - p.left) < 0.5 && Math.abs(a.top - p.top) < 0.5;
+}"""
 
 
 def _capture(page: object, path: Path) -> None:
     """Take a full-page screenshot of a settled UI, from the top of the document.
 
     - Every GSAP tween clears its inline `opacity`/`transform` on completion, so "no
-      choreographed element still carries an inline opacity" is an exact, sleep-free signal
-      that view/overlay motion has landed.
+      choreographed element still carries either, and the nav pill sits on the active item"
+      is an exact, sleep-free signal that view/overlay/nav motion has landed.
     - Playwright's click retries can leave the document scrolled; full-page captures of a
       scrolled page draw the sticky rail and top bar mid-document, so reset to the top first.
     """
@@ -272,7 +285,9 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             browser = p.chromium.launch(
                 executable_path=CHROME_PATH,
                 headless=True,
-                args=["--no-sandbox"],
+                # SwiftShader keeps WebGL2 available in headless Chrome builds that no longer fall
+                # back to software GL on their own, so the topology strip's real scene is tested.
+                args=["--no-sandbox", "--enable-unsafe-swiftshader"],
             )
             context = browser.new_context(viewport={"width": 1280, "height": 840})
             page = context.new_page()
@@ -429,12 +444,16 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             page.wait_for_selector('[data-testid="command-palette"]', state="detached")
             page.locator('[data-testid="theme-toggle"]').click()
 
-            # Zero horizontal overflow at desktop and laptop widths, with the WebGL strip resized
+            # Zero horizontal overflow at desktop and laptop widths, once the WebGL strip has
+            # re-laid itself out (its drawing buffer matches the strip's new width)
             for viewport_width in (1440, 1024):
                 page.set_viewport_size({"width": viewport_width, "height": 840})
                 page.wait_for_function(
-                    "() => document.querySelector('[data-testid=\"factory-topology\"] canvas')"
-                    "?.clientWidth > 0"
+                    "() => { const strip = document.querySelector("
+                    "'[data-testid=\"factory-topology\"]');"
+                    " const canvas = strip?.querySelector('canvas');"
+                    " return !!canvas && canvas.width === Math.floor("
+                    "strip.clientWidth * Math.min(window.devicePixelRatio, 2)); }"
                 )
                 assert page.evaluate(
                     "() => document.documentElement.scrollWidth"
