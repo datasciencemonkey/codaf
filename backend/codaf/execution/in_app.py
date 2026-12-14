@@ -100,8 +100,11 @@ class InAppWorktreeTarget:
         _git_exec(run_root, "clone", str(self._origin), str(work_dir))
         _git_exec(work_dir, "checkout", base_sha)
 
-        # Write 0700 ephemeral apiKeyHelper backed by current short-lived broker token
-        token = await self._broker.get_access_token()
+        # Write 0700 ephemeral apiKeyHelper backed by short-lived model-serving-scoped token
+        scoped_fn = getattr(self._broker, "get_model_serving_token", None)
+        token = (
+            await scoped_fn() if callable(scoped_fn) else await self._broker.get_access_token()
+        )
         token_file = run_root / ".oauth_access_token"
         token_file.write_text(token, encoding="utf-8")
         os.chmod(token_file, 0o600)

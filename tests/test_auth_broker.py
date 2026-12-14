@@ -126,7 +126,7 @@ async def test_broker_serializes_concurrent_refreshes_and_handles_invalid_grant_
                 conn=c,
                 cred_store=s,
                 token_endpoint="https://ws.cloud.databricks.com/oidc/v1/token",
-                client_id="databricks-cli",
+                client_id="codaf-custom-oauth-app",
                 transport=httpx.MockTransport(idp_handler),
                 clock=lambda: now,
             )
@@ -145,7 +145,7 @@ async def test_broker_serializes_concurrent_refreshes_and_handles_invalid_grant_
         conn=db_conn,
         cred_store=store,
         token_endpoint="https://ws.cloud.databricks.com/oidc/v1/token",
-        client_id="databricks-cli",
+        client_id="codaf-custom-oauth-app",
         transport=httpx.MockTransport(invalid_grant_handler),
         clock=lambda: now,
         invalid_grant_backoff_seconds=0.01,
@@ -196,7 +196,7 @@ async def test_broker_retains_rotated_token_in_memory_when_db_write_fails(
         conn=db_conn,
         cred_store=store,
         token_endpoint="https://ws.cloud.databricks.com/oidc/v1/token",
-        client_id="databricks-cli",
+        client_id="codaf-custom-oauth-app",
         transport=httpx.MockTransport(idp_ok),
         clock=lambda: now,
     )

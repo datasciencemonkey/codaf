@@ -64,7 +64,7 @@ class LakebaseOAuthCredentialProvider:
         workspace_host: str,
         client_id: str,
         client_secret: str,
-        scope: str = "all-apis",
+        scope: str = "sql",
         transport: httpx.AsyncBaseTransport | httpx.BaseTransport | None = None,
         clock: Callable[[], float] | None = None,
     ) -> None:

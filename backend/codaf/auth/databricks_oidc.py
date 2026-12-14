@@ -16,12 +16,39 @@ from codaf.auth.broker import CREDENTIAL_ROW_KEY, OAuthTokenBundle
 from codaf.auth.cred_store import EncryptedCredentialStore
 from codaf.security.child_env import build_child_env, write_secret_file_0600
 
-DEFAULT_DEVICE_SCOPES = "all-apis offline_access"
+ALLOWED_DEVICE_SCOPES: frozenset[str] = frozenset(
+    {"model-serving", "genie", "files", "offline_access"}
+)
+DEFAULT_DEVICE_SCOPES = "model-serving genie files offline_access"
 MAX_DEVICE_SESSION_SECONDS = 86_400  # Verified 24h non-extendable ceiling
+_DISALLOWED_PUBLIC_CLI_CLIENT = "databricks" + "-cli"
 
 
 class DatabricksOIDCError(RuntimeError):
     """Raised on Databricks OIDC discovery or device-code login failures."""
+
+
+def validate_oauth_client_and_scopes(
+    client_id: str,
+    scopes: str = DEFAULT_DEVICE_SCOPES,
+) -> tuple[str, tuple[str, ...]]:
+    """Enforce registered custom OAuth client_id and minimal consented scope allowlist (#35)."""
+    cid = (client_id or "").strip()
+    if not cid or cid.lower() == _DISALLOWED_PUBLIC_CLI_CLIENT:
+        raise DatabricksOIDCError(
+            "Invalid OAuth client_id: configure a registered custom CODAF_OAUTH_CLIENT_ID "
+            "(public CLI client impersonation is forbidden)"
+        )
+    parsed = tuple(s.strip() for s in (scopes or "").replace(",", " ").split() if s.strip())
+    if not parsed:
+        raise DatabricksOIDCError("OAuth scopes must be non-empty")
+    disallowed = [s for s in parsed if s not in ALLOWED_DEVICE_SCOPES]
+    if disallowed:
+        raise DatabricksOIDCError(
+            f"Disallowed OAuth scope(s) {disallowed}; allowed minimal scopes: "
+            f"{sorted(ALLOWED_DEVICE_SCOPES)}"
+        )
+    return cid, parsed
 
 
 @contextlib.contextmanager
@@ -79,13 +106,14 @@ class DatabricksDeviceCodeClient:
         *,
         workspace_host: str,
         cred_store: EncryptedCredentialStore,
-        client_id: str = "databricks-cli",
+        client_id: str,
         transport: httpx.AsyncBaseTransport | httpx.BaseTransport | None = None,
         clock: Callable[[], float] | None = None,
     ) -> None:
+        validated_cid, _ = validate_oauth_client_and_scopes(client_id, DEFAULT_DEVICE_SCOPES)
         self._base = workspace_host.rstrip("/")
         self._store = cred_store
-        self._client_id = client_id
+        self._client_id = validated_cid
         self._transport = transport
         self._clock = time.time if clock is None else clock
 
@@ -103,11 +131,12 @@ class DatabricksDeviceCodeClient:
         return {"device_authorization_endpoint": device_ep, "token_endpoint": token_ep}
 
     async def start_device_login(self, scopes: str = DEFAULT_DEVICE_SCOPES) -> dict[str, Any]:
+        _, validated_scopes = validate_oauth_client_and_scopes(self._client_id, scopes)
         eps = await self.discover_endpoints()
         async with httpx.AsyncClient(transport=self._transport, timeout=20.0) as client:
             resp = await client.post(
                 eps["device_authorization_endpoint"],
-                data={"client_id": self._client_id, "scope": scopes},
+                data={"client_id": self._client_id, "scope": " ".join(validated_scopes)},
             )
         if resp.status_code >= 400:
             raise DatabricksOIDCError(

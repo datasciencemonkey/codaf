@@ -82,6 +82,9 @@ class Settings:
     enable_terminal: bool = False
     enable_in_app: bool = False
     enable_omnigent_host: bool = False
+    enable_offline_oauth: bool = False
+    oauth_client_id: str | None = None
+    oauth_scopes: str = "model-serving genie files offline_access"
 
     def validate_webauthn_store(self, store: WebAuthnCredentialStore) -> None:
         """Refuse to run production with an ephemeral InMemoryWebAuthnStore."""
@@ -172,6 +175,31 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
     enable_terminal = _parse_bool(source.get("CODAF_ENABLE_TERMINAL"), default=default_local_exec)
     enable_in_app = _parse_bool(source.get("CODAF_ENABLE_IN_APP"), default=default_local_exec)
     enable_omnigent_host = _parse_bool(source.get("CODAF_ENABLE_OMNIGENT_HOST"), default=False)
+    enable_offline_oauth = _parse_bool(source.get("CODAF_ENABLE_OFFLINE_OAUTH"), default=False)
+    oauth_client_id = (source.get("CODAF_OAUTH_CLIENT_ID") or "").strip() or None
+    oauth_scopes = (
+        source.get("CODAF_OAUTH_SCOPES") or "model-serving genie files offline_access"
+    ).strip()
+
+    if enable_offline_oauth:
+        from codaf.auth.databricks_oidc import (
+            DatabricksOIDCError,
+            validate_oauth_client_and_scopes,
+        )
+
+        if not oauth_client_id:
+            raise ConfigurationError(
+                "CODAF_OAUTH_CLIENT_ID must be set to a registered custom OAuth app when "
+                "CODAF_ENABLE_OFFLINE_OAUTH=true."
+            )
+        try:
+            validate_oauth_client_and_scopes(oauth_client_id, oauth_scopes)
+        except DatabricksOIDCError as exc:
+            msg = str(exc)
+            if "client_id" in msg:
+                raise ConfigurationError(f"Invalid CODAF_OAUTH_CLIENT_ID: {msg}") from exc
+            raise ConfigurationError(f"Invalid CODAF_OAUTH_SCOPES: {msg}") from exc
+
     if in_databricks_apps and not dev_mode and not jwks_url and not allow_unverified_proxy:
         raise ConfigurationError(
             "CODAF_JWKS_URL must be configured in Databricks Apps production so "
@@ -198,4 +226,7 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
         enable_terminal=enable_terminal,
         enable_in_app=enable_in_app,
         enable_omnigent_host=enable_omnigent_host,
+        enable_offline_oauth=enable_offline_oauth,
+        oauth_client_id=oauth_client_id,
+        oauth_scopes=oauth_scopes,
     )

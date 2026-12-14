@@ -192,6 +192,8 @@ async def bootstrap_runtime(
             conn=pool,
             cred_store=cred_store,
             token_endpoint=f"{ws_host}/oidc/v1/token",
+            client_id=settings.oauth_client_id or "",
+            obo_available=True,
         )
         github_vault = GitHubTokenVault(client_id=gh_client_id)
         a2ui_engine = A2UIEngine(workspace_host=settings.app_host, db=pool)

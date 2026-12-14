@@ -29,10 +29,8 @@ resources:
       source_code_path: .
       user_api_scopes:
         - model-serving
-        - sql
         - genie
         - files
-        - vector-search
       resources:
         - name: codaf-cred-key
           secret:

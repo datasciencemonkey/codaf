@@ -80,7 +80,7 @@ class DatabricksCredentialBroker:
         conn: DbTarget,
         cred_store: EncryptedCredentialStore,
         token_endpoint: str,
-        client_id: str = "databricks-cli",
+        client_id: str = "",
         max_wall_clock_seconds: int = 14400,
         obo_available: bool = True,
         transport: httpx.AsyncBaseTransport | httpx.BaseTransport | None = None,
@@ -98,6 +98,7 @@ class DatabricksCredentialBroker:
         self._invalid_grant_backoff = invalid_grant_backoff_seconds
         self._local_lock = asyncio.Lock()
         self._in_memory_bundle: OAuthTokenBundle | None = None
+        self._model_serving_token: tuple[str, float] | None = None
         self._paused_due_to_error = False
 
     async def remaining_ttl_seconds(self) -> int:
@@ -176,16 +177,65 @@ class DatabricksCredentialBroker:
             self._paused_due_to_error = True
             raise RuntimeError("Databricks refresh rejected with invalid_grant (PAUSED_AUTH)")
 
-    async def _refresh_with_idp(self, bundle: OAuthTokenBundle) -> OAuthTokenBundle | None:
+    async def get_model_serving_token(self, *, max_ttl_seconds: int = 3600) -> str:
+        """Issue a short-lived (<= 1h) model-serving-scoped token for apiKeyHelper (#35)."""
+        capped_ttl = max(60, min(max_ttl_seconds, 3600))
+        async with self._local_lock:
+            now = self._clock()
+            if (
+                self._model_serving_token is not None
+                and self._model_serving_token[1] > now + ACCESS_REFRESH_SKEW_SECONDS
+            ):
+                return self._model_serving_token[0]
+
+            async with acquire_connection(self._conn) as tx_conn, tx_conn.transaction():
+                load_kwargs: dict[str, Any] = {"for_update": True}
+                if tx_conn is not self._conn:
+                    load_kwargs["conn"] = tx_conn
+                raw, version = await self._store.load(CREDENTIAL_ROW_KEY, **load_kwargs)
+                if raw is None and self._in_memory_bundle is None:
+                    raise RuntimeError("No Databricks OAuth session configured (UNAUTHENTICATED)")
+                bundle = (
+                    OAuthTokenBundle.from_dict(raw) if raw is not None else self._in_memory_bundle
+                )
+                assert bundle is not None
+                if bundle.session_expires_at <= now:
+                    self._paused_due_to_error = True
+                    raise RuntimeError("Databricks OAuth session expired (PAUSED_AUTH)")
+
+                scoped = await self._refresh_with_idp(bundle, scope="model-serving")
+                if scoped is None:
+                    self._paused_due_to_error = True
+                    raise RuntimeError("Scoped model-serving token refresh rejected")
+
+                # Persist rotated refresh token while keeping main access_token intact
+                rotated = OAuthTokenBundle(
+                    access_token=bundle.access_token,
+                    refresh_token=scoped.refresh_token,
+                    access_expires_at=bundle.access_expires_at,
+                    session_expires_at=bundle.session_expires_at,
+                )
+                self._in_memory_bundle = rotated
+                await self._persist_with_retry(rotated, expected_version=version, conn=tx_conn)
+                expires_at = min(scoped.access_expires_at, now + capped_ttl)
+                self._model_serving_token = (scoped.access_token, expires_at)
+                return scoped.access_token
+
+    async def _refresh_with_idp(
+        self,
+        bundle: OAuthTokenBundle,
+        *,
+        scope: str | None = None,
+    ) -> OAuthTokenBundle | None:
+        form: dict[str, str] = {
+            "grant_type": "refresh_token",
+            "client_id": self._client_id,
+            "refresh_token": bundle.refresh_token,
+        }
+        if scope:
+            form["scope"] = scope
         async with httpx.AsyncClient(transport=self._transport, timeout=30.0) as client:
-            resp = await client.post(
-                self._token_endpoint,
-                data={
-                    "grant_type": "refresh_token",
-                    "client_id": self._client_id,
-                    "refresh_token": bundle.refresh_token,
-                },
-            )
+            resp = await client.post(self._token_endpoint, data=form)
         if resp.status_code == 400:
             try:
                 if resp.json().get("error") == "invalid_grant":

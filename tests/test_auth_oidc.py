@@ -60,6 +60,7 @@ async def test_oidc_device_flow_persists_encrypted_and_writes_no_plaintext_cache
     client = DatabricksDeviceCodeClient(
         workspace_host="https://ws.cloud.databricks.com",
         cred_store=store,
+        client_id="codaf-custom-oauth-app",
         transport=httpx.MockTransport(handler),
         clock=lambda: 1_000_000.0,
     )
