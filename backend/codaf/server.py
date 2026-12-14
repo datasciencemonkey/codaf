@@ -207,6 +207,15 @@ class DualListenerServer:
             if omni_sup is not None:
                 with contextlib.suppress(Exception):
                     await asyncio.wait_for(omni_sup.stop(), timeout=3.0)
+            a2ui_tasks = getattr(self.main_app.state, "a2ui_turn_tasks", None)
+            if a2ui_tasks:
+                for t in list(a2ui_tasks):
+                    t.cancel()
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(
+                        asyncio.gather(*list(a2ui_tasks), return_exceptions=True),
+                        timeout=2.0,
+                    )
             unix_sock.close()
             if sock_path.exists():
                 with contextlib.suppress(OSError):

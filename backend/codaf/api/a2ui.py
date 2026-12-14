@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
+import time
 from collections.abc import AsyncIterator
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from codaf.a2ui.engine import ALLOWED_ACTIONS, A2UIEngine, A2UIValidationError
@@ -22,6 +25,7 @@ class TurnRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=8000)
     factory_id: str | None = None
     conversation_id: str | None = None
+    async_mode: bool | None = None
 
 
 class A2UIEventRequest(BaseModel):
@@ -73,24 +77,91 @@ async def list_conversations(request: Request) -> dict[str, Any]:
     }
 
 
+def _tracked_tasks(request: Request) -> set[asyncio.Task[Any]]:
+    tasks: set[asyncio.Task[Any]] | None = getattr(request.app.state, "a2ui_turn_tasks", None)
+    if tasks is None:
+        tasks = set()
+        request.app.state.a2ui_turn_tasks = tasks
+    return tasks
+
+
 @router.post("/turn")
-async def create_a2ui_turn(payload: TurnRequest, request: Request) -> dict[str, Any]:
-    """Explicit-mode turn (Ask Genie vs Plan Coding); never silently switches modes."""
+async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
+    """Explicit-mode turn returning 202 {surface_id, stream_url} for live async streaming (#60)."""
+    engine = _get_engine(request)
     orchestrator = getattr(request.app.state, "orchestrator", None)
-    if orchestrator is not None:
+    prefer_async = "respond-async" in (request.headers.get("prefer") or "").lower()
+    use_async = (
+        payload.async_mode
+        if payload.async_mode is not None
+        else (orchestrator is not None or prefer_async)
+    )
+
+    if use_async:
         owner = str(request.scope["state"]["owner_user"])
         obo = request.headers.get("x-forwarded-access-token")
-        result = await orchestrator.run_turn(
-            owner_user=owner,
-            mode=payload.mode,
-            prompt=payload.prompt,
-            factory_id=payload.factory_id,
-            obo_token=obo,
-            conversation_id=payload.conversation_id,
-        )
-        return result.envelope
+        surface_id = engine.begin_async_surface()
 
-    engine = _get_engine(request)
+        async def _run_background_turn() -> None:
+            try:
+                if orchestrator is not None:
+                    result = await orchestrator.run_turn(
+                        owner_user=owner,
+                        mode=payload.mode,
+                        prompt=payload.prompt,
+                        factory_id=payload.factory_id,
+                        obo_token=obo,
+                        conversation_id=payload.conversation_id,
+                    )
+                    emitted = engine.push_existing_envelope(surface_id, result.envelope)
+                    await engine.persist_envelope(
+                        emitted,
+                        launched_by=owner,
+                        factory_id=payload.factory_id,
+                        conversation_id=result.conversation_id,
+                    )
+                else:
+                    answer_text = (
+                        f"Mode `{payload.mode}` received request: {payload.prompt}"
+                        if payload.mode == "ask_genie"
+                        else f"Drafting coding tickets for: {payload.prompt}"
+                    )
+                    tmp = engine.create_turn_surface(
+                        mode=payload.mode,
+                        prompt=payload.prompt,
+                        answer_text=answer_text,
+                    )
+                    emitted = engine.push_existing_envelope(surface_id, tmp)
+                    await engine.persist_envelope(
+                        emitted,
+                        launched_by=owner,
+                        factory_id=payload.factory_id,
+                    )
+            except Exception as exc:
+                err_tmp = engine.create_turn_surface(
+                    mode=payload.mode,
+                    prompt=payload.prompt,
+                    answer_text=f"Turn failed: {exc}",
+                    title="Turn Error",
+                )
+                with contextlib.suppress(Exception):
+                    engine.push_existing_envelope(surface_id, err_tmp)
+            finally:
+                engine.complete_surface(surface_id)
+
+        tasks = _tracked_tasks(request)
+        task = asyncio.create_task(_run_background_turn(), name=f"codaf-a2ui-{surface_id}")
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+        return JSONResponse(
+            status_code=202,
+            content={
+                "status": "accepted",
+                "surface_id": surface_id,
+                "stream_url": f"/api/a2ui/stream/{surface_id}",
+            },
+        )
+
     answer_text = (
         f"Mode `{payload.mode}` received request: {payload.prompt}"
         if payload.mode == "ask_genie"
@@ -109,7 +180,7 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> dict[str, 
 
 @router.get("/stream/{surface_id}")
 async def stream_a2ui_surface(surface_id: str, request: Request) -> StreamingResponse:
-    """SSE-only A2UI v1.0 stream with Last-Event-ID resume and Postgres fallback."""
+    """Live SSE-only A2UI v1.0 stream with Last-Event-ID resume, <= 15s keepalives & end."""
     engine = _get_engine(request)
     surf = await engine.get_surface_async(surface_id)
     if surf is None:
@@ -121,13 +192,42 @@ async def stream_a2ui_surface(surface_id: str, request: Request) -> StreamingRes
     except ValueError:
         start_after = 0
 
+    heartbeat_interval = min(
+        15.0, max(0.02, float(getattr(request.app.state, "sse_heartbeat_interval", 15.0)))
+    )
+
     async def _gen() -> AsyncIterator[str]:
+        sent_seq = start_after
+        last_hb = time.monotonic()
         yield ": keepalive\n\n"
-        for env in surf.envelopes:
-            seq = int(env["envelope_seq"])
-            if seq <= start_after:
-                continue
-            yield f"id: {seq}\nevent: a2ui\ndata: {json.dumps(env)}\n\n"
+
+        while True:
+            if await request.is_disconnected():
+                return
+
+            for env in list(surf.envelopes):
+                seq = int(env["envelope_seq"])
+                if seq <= sent_seq:
+                    continue
+                sent_seq = seq
+                payload = json.dumps(env, separators=(",", ":"), ensure_ascii=True)
+                yield f"id: {seq}\nevent: a2ui\ndata: {payload}\n\n"
+
+            if surf.completed:
+                end_data = json.dumps({"surface_id": surface_id}, ensure_ascii=True)
+                yield f"event: end\ndata: {end_data}\n\n"
+                return
+
+            surf.updated.clear()
+            try:
+                await asyncio.wait_for(surf.updated.wait(), timeout=heartbeat_interval)
+            except TimeoutError:
+                pass
+
+            now = time.monotonic()
+            if now - last_hb >= heartbeat_interval:
+                last_hb = now
+                yield ": keepalive\n\n"
 
     return StreamingResponse(
         _gen(),

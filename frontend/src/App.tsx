@@ -788,14 +788,47 @@ export function App({
           setTurnError(await readErrorDetail(resp));
           return;
         }
-        const env = (await resp.json()) as A2UIEnvelope;
-        if (env.conversation_id) {
-          setConversationId(env.conversation_id);
+        const data = (await resp.json()) as
+          | A2UIEnvelope
+          | { status: string; surface_id: string; stream_url: string };
+
+        const appendEnvelope = (env: A2UIEnvelope) => {
+          if (env.conversation_id) {
+            setConversationId(env.conversation_id);
+          }
+          setTurns((prev) => {
+            const turnId = `${env.surface_id}-${env.envelope_seq}`;
+            if (prev.some((t) => t.id === turnId)) return prev;
+            return [...prev, { id: turnId, mode, prompt: cleanPrompt, envelope: env }];
+          });
+        };
+
+        if (resp.status === 202 && "stream_url" in data && data.stream_url) {
+          await new Promise<void>((resolve, reject) => {
+            if (typeof EventSource === "undefined") {
+              resolve();
+              return;
+            }
+            const es = new EventSource(data.stream_url);
+            es.addEventListener("a2ui", (ev: MessageEvent) => {
+              try {
+                appendEnvelope(JSON.parse(String(ev.data)) as A2UIEnvelope);
+              } catch {
+                // ignore malformed frame
+              }
+            });
+            es.addEventListener("end", () => {
+              es.close();
+              resolve();
+            });
+            es.onerror = () => {
+              es.close();
+              reject(new Error("A2UI live stream disconnected"));
+            };
+          });
+        } else {
+          appendEnvelope(data as A2UIEnvelope);
         }
-        setTurns((prev) => [
-          ...prev,
-          { id: `${env.surface_id}-${env.envelope_seq}`, mode, prompt: cleanPrompt, envelope: env },
-        ]);
         setPrompt("");
       } catch (err) {
         setTurnError(err instanceof Error ? err.message : "Network error submitting turn");
