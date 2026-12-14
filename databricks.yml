@@ -12,8 +12,14 @@ variables:
     description: "Databricks App hostname override ('auto' resolves from DATABRICKS_APP_URL)"
     default: auto
   jwks_audience:
-    description: "Expected JWT audience for Databricks Apps proxy X-Forwarded-Access-Token"
-    default: ${var.app_name}
+    description: "Expected JWT audience ('auto' resolves workspace ID from DATABRICKS_APP_URL)"
+    default: auto
+  jwks_subject:
+    description: "Expected Databricks OIDC JWT sub claim for the single app owner"
+    default: ${workspace.current_user.userName}
+  require_passkey:
+    description: "Require Passkey (WebAuthn Touch ID) step-up on high-stakes actions ('false' = opt-in via Setup & Auth; 'true' = admin-enforced)"
+    default: "false"
   cred_key_secret_scope:
     description: "Databricks secret scope holding CODAF_CRED_KEY and CODAF_WEBAUTHN_SETUP_CODE"
     default: codaf
@@ -50,23 +56,30 @@ resources:
           - name: CODAF_BUILD_VARIANT
             value: marketplace
           - name: CODAF_PEER_POLICY
-            value: reject_local
+            value: allow_cidrs
+          - name: CODAF_ALLOWED_PEER_CIDRS
+            value: 127.0.0.1/32,::1/128
           - name: CODAF_OWNER_USER
             value: ${var.owner_user}
           - name: CODAF_APP_HOST
             value: ${var.app_host}
           - name: CODAF_JWKS_URL
-            value: ${workspace.host}/oidc/.well-known/oauth-authorization-server
+            value: auto
           - name: CODAF_JWKS_ISSUER
-            value: ${workspace.host}/oidc
+            value: auto
           - name: CODAF_JWKS_AUDIENCE
             value: ${var.jwks_audience}
+          - name: CODAF_JWKS_SUBJECT
+            value: ${var.jwks_subject}
+          - name: CODAF_REQUIRE_WEBAUTHN
+            value: ${var.require_passkey}
           - name: CODAF_CRED_KEY
             value_from: codaf-cred-key
           - name: CODAF_WEBAUTHN_SETUP_CODE
             value_from: codaf-webauthn-setup-code
       user_api_scopes:
         - model-serving
+        - ai-gateway
         - genie
         - files
       resources:
@@ -107,6 +120,7 @@ targets:
     mode: production
     variables:
       app_name: codaf
+      require_passkey: "true"
     sync:
       include:
         - app.yaml

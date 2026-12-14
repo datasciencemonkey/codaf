@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -12,6 +13,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 from codaf.protocols import InMemoryWebAuthnStore, WebAuthnCredentialStore
+
+_APP_HOST_WS_ID_RE = re.compile(r"-(\d+)\.[a-z0-9-]+\.databricksapps\.com$", re.IGNORECASE)
 
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
@@ -74,11 +77,13 @@ class Settings:
     bind_port: int = 8000
     build_variant: str = "marketplace"
     allow_in_memory_webauthn: bool = False
+    require_webauthn: bool = True
     webauthn_setup_code: str | None = field(repr=False, default=None)
     max_body_bytes: int = 1_048_576
     jwks_url: str | None = None
     jwks_issuer: str | None = None
     jwks_audience: str | None = None
+    jwks_subject: str | None = None
     allow_unverified_proxy: bool = False
     enable_terminal: bool = False
     enable_in_app: bool = False
@@ -174,10 +179,43 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
         source.get("CODAF_PATH_A_SOCKET") or "/tmp/codaf-run/path-a.sock"  # noqa: S108
     ).strip()
     allow_in_memory = _parse_bool(source.get("CODAF_ALLOW_IN_MEMORY_WEBAUTHN"), default=False)
+    require_webauthn = _parse_bool(source.get("CODAF_REQUIRE_WEBAUTHN"), default=True)
     setup_code = (source.get("CODAF_WEBAUTHN_SETUP_CODE") or "").strip() or None
-    jwks_url = (source.get("CODAF_JWKS_URL") or "").strip() or None
-    jwks_issuer = (source.get("CODAF_JWKS_ISSUER") or "").strip() or None
-    jwks_audience = (source.get("CODAF_JWKS_AUDIENCE") or "").strip() or None
+    raw_ws_host = (source.get("DATABRICKS_HOST") or "").strip().rstrip("/")
+    if raw_ws_host and not raw_ws_host.startswith(("http://", "https://")):
+        raw_ws_host = f"https://{raw_ws_host}"
+
+    raw_jwks_url = (source.get("CODAF_JWKS_URL") or "").strip()
+    if raw_jwks_url.lower() == "auto":
+        jwks_url = (
+            f"{raw_ws_host}/oidc/.well-known/oauth-authorization-server" if raw_ws_host else None
+        )
+    else:
+        jwks_url = raw_jwks_url or None
+
+    raw_jwks_iss = (source.get("CODAF_JWKS_ISSUER") or "").strip()
+    if raw_jwks_iss.lower() == "auto":
+        jwks_issuer = f"{raw_ws_host}/oidc" if raw_ws_host else None
+    else:
+        jwks_issuer = raw_jwks_iss or None
+
+    jwks_subject = (source.get("CODAF_JWKS_SUBJECT") or "").strip() or None
+
+    ws_id = (source.get("DATABRICKS_WORKSPACE_ID") or "").strip()
+    if not ws_id and app_host:
+        m_ws = _APP_HOST_WS_ID_RE.search(app_host)
+        if m_ws:
+            ws_id = m_ws.group(1)
+
+    # Databricks Apps proxy sends `<scim_user_id>@<workspace_id>` in X-Forwarded-User.
+    if in_databricks_apps and owner_user.isdigit() and ws_id:
+        owner_user = f"{owner_user}@{ws_id}"
+
+    raw_jwks_aud = (source.get("CODAF_JWKS_AUDIENCE") or "").strip()
+    if raw_jwks_aud.lower() == "auto":
+        jwks_audience = ws_id or None
+    else:
+        jwks_audience = raw_jwks_aud or None
     allow_unverified_proxy = _parse_bool(
         source.get("CODAF_ALLOW_UNVERIFIED_PROXY"), default=False
     )
@@ -247,10 +285,12 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
         bind_port=bind_port,
         build_variant=build_variant,
         allow_in_memory_webauthn=allow_in_memory,
+        require_webauthn=require_webauthn,
         webauthn_setup_code=setup_code,
         jwks_url=jwks_url,
         jwks_issuer=jwks_issuer,
         jwks_audience=jwks_audience,
+        jwks_subject=jwks_subject,
         allow_unverified_proxy=allow_unverified_proxy,
         enable_terminal=enable_terminal,
         enable_in_app=enable_in_app,

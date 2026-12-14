@@ -168,8 +168,11 @@ export function App({
 
   const [paused, setPaused] = useState(false);
   const [devMode, setDevMode] = useState(true);
+  const [requireWebAuthn, setRequireWebAuthn] = useState(false);
+  const [webauthnActive, setWebauthnActive] = useState(false);
   const [ownerUser, setOwnerUser] = useState("owner");
   const [passkeyCount, setPasskeyCount] = useState(0);
+  const [passkeyIds, setPasskeyIds] = useState<string[]>([]);
   const [stepUpState, setStepUpState] = useState<StepUpSheetState | null>(null);
   const [csrfToken, setCsrfToken] = useState<string>("");
   const [authState, setAuthState] = useState<string>(
@@ -280,7 +283,15 @@ export function App({
         "Content-Type": "application/json",
         ...(csrfToken ? { "X-CoDAF-CSRF": csrfToken } : {}),
       };
-      if (!devMode && pathWithQuery && csrfToken) {
+      const exemptPaths = new Set([
+        "/api/a2ui/turn",
+        "/api/a2ui/event",
+        "/api/preferences/suggest",
+        "/api/tickets/draft",
+        "/api/github/auth/poll",
+      ]);
+      const cleanPath = pathWithQuery.split("?")[0];
+      if (!devMode && webauthnActive && pathWithQuery && csrfToken && !exemptPaths.has(cleanPath)) {
         setStepUpState({ status: "waiting", actionLabel });
         try {
           base["X-CoDAF-WebAuthn"] = await buildWebAuthnHeader({
@@ -309,7 +320,7 @@ export function App({
       }
       return base;
     },
-    [csrfToken, devMode]
+    [csrfToken, devMode, webauthnActive]
   );
 
   const runGuarded = useCallback(async (fn: () => Promise<void>) => {
@@ -347,11 +358,19 @@ export function App({
       const me = await meR.json();
       setCsrfToken(String(me.csrf_token ?? ""));
       setDevMode(Boolean(me.dev_mode));
+      setRequireWebAuthn(Boolean(me.require_webauthn ?? false));
+      setWebauthnActive(Boolean(me.webauthn_active ?? !me.dev_mode));
       if (me.owner_user) setOwnerUser(String(me.owner_user));
       if (me.app_host) setWorkspaceHost(String(me.app_host));
       if (credR.ok) {
         const cr = await credR.json();
-        setPasskeyCount(Number(cr.count ?? 0));
+        const credsList = Array.isArray(cr.credentials) ? cr.credentials : [];
+        setPasskeyCount(Number(cr.count ?? credsList.length));
+        setPasskeyIds(
+          credsList
+            .map((c: { credential_id?: string }) => String(c.credential_id ?? ""))
+            .filter(Boolean)
+        );
       }
 
       if (authR.ok) {
@@ -770,6 +789,21 @@ export function App({
       } else {
         showNotice(await readErrorDetail(resp), "err");
       }
+    }
+  };
+
+  const handleRevokePasskey = async (credId: string) => {
+    if (!isLiveMode || !csrfToken) return;
+    const path = `/api/auth/webauthn/credentials/${encodeURIComponent(credId)}`;
+    const resp = await fetch(path, {
+      method: "DELETE",
+      headers: await mutatingHeaders("DELETE", path, "", "Disable passkey"),
+    });
+    if (resp.ok) {
+      showNotice("Passkey removed");
+      await refreshLiveState();
+    } else {
+      showNotice(await readErrorDetail(resp), "err");
     }
   };
 
@@ -1533,12 +1567,16 @@ export function App({
               setup={setupStatus}
               omnigent={omnigentStatus}
               devMode={devMode}
+              requireWebAuthn={requireWebAuthn}
+              webauthnActive={webauthnActive}
               factoryCount={factories.length}
               passkeyCount={passkeyCount}
+              passkeyIds={passkeyIds}
               onStartDeviceCode={() => void runGuarded(() => handleStartDeviceCode())}
               onStartGitHubLogin={() => void runGuarded(() => handleStartGitHubLogin())}
               onLogoutGitHub={() => void runGuarded(() => handleLogoutGitHub())}
               onEnrollPasskey={(code) => void handleEnrollPasskey(code)}
+              onRevokePasskey={(id) => void runGuarded(() => handleRevokePasskey(id))}
             />
           )}
         </main>

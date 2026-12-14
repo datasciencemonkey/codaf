@@ -23,24 +23,32 @@ interface Props {
   setup: SetupStatusData | null;
   omnigent: OmnigentStatusData | null;
   devMode: boolean;
+  requireWebAuthn?: boolean;
+  webauthnActive?: boolean;
   factoryCount?: number;
   passkeyCount?: number;
+  passkeyIds?: string[];
   onStartDeviceCode?: () => void;
   onStartGitHubLogin?: () => void;
   onLogoutGitHub?: () => void;
   onEnrollPasskey?: (setupCode?: string) => void;
+  onRevokePasskey?: (credId: string) => void;
 }
 
 export function SetupPanel({
   setup,
   omnigent,
   devMode,
+  requireWebAuthn = false,
+  webauthnActive = false,
   factoryCount = 0,
   passkeyCount = 0,
+  passkeyIds = [],
   onStartDeviceCode,
   onStartGitHubLogin,
   onLogoutGitHub,
   onEnrollPasskey,
+  onRevokePasskey,
 }: Props) {
   const [setupCode, setSetupCode] = useState("");
   const toolEntries = Object.entries(setup?.tools ?? {});
@@ -65,7 +73,15 @@ export function SetupPanel({
         <h2>Setup &amp; Auth</h2>
         <span className={devMode ? "codaf-pill is-warn" : "codaf-pill is-ok"}>
           <ShieldIcon size={13} />
-          <span>{devMode ? "Dev mode (WebAuthn bypass)" : "Production (WebAuthn enforced)"}</span>
+          <span>
+            {devMode
+              ? "Dev mode (WebAuthn bypass)"
+              : requireWebAuthn
+                ? "Production (Passkey enforced by admin)"
+                : webauthnActive
+                  ? "Production (Passkey active — opt-in)"
+                  : "Production (SSO + OIDC active; Passkey off)"}
+          </span>
         </span>
       </div>
 
@@ -91,17 +107,23 @@ export function SetupPanel({
       <article className="codaf-item" data-testid="setup-passkey-card">
         <div className="codaf-item-row">
           <div>
-            <strong>Passkey Enrollment (WebAuthn Human-Presence Step-Up)</strong>
+            <strong>Passkey Protection (Optional Touch ID Step-Up)</strong>
             <div className="codaf-muted">
               {passkeyCount > 0
-                ? `${passkeyCount} passkey${passkeyCount === 1 ? "" : "s"} registered for hardware-verified mutations`
-                : devMode
-                  ? "No passkey enrolled yet — dev mode bypasses step-up locally, required in production"
-                  : "Enroll your first passkey (TOFU) to authorize ticket approvals, runs, and terminal sessions"}
+                ? `${passkeyCount} passkey${passkeyCount === 1 ? "" : "s"} active — Touch ID is required for high-stakes actions (ticket approvals, MCP writes, factory creation, preference promotion, run cancel/retry, GitHub auth, and terminal sessions). Ask Genie & Plan Coding chat never require Touch ID.`
+                : requireWebAuthn
+                  ? "Admin-enforced: enroll your first passkey below to authorize high-stakes actions. Ask Genie & Plan Coding chat work without Touch ID."
+                  : "Off by default — your Databricks SSO + signed OIDC token already protect every request. Enroll a passkey below anytime to add Touch ID confirmation on high-stakes actions (ticket approvals, MCP writes, factory creation, preference promotion, run cancel/retry, GitHub auth, and terminal sessions)."}
             </div>
           </div>
-          <span className={passkeyCount > 0 ? "codaf-pill is-ok" : "codaf-pill is-warn"}>
-            {passkeyCount > 0 ? `${passkeyCount} enrolled` : "Not enrolled"}
+          <span className={webauthnActive ? "codaf-pill is-ok" : "codaf-pill"}>
+            {requireWebAuthn
+              ? passkeyCount > 0
+                ? `Enforced (${passkeyCount})`
+                : "Enforced — enroll"
+              : passkeyCount > 0
+                ? `On (${passkeyCount})`
+                : "Off (Opt-In)"}
           </span>
         </div>
         {onEnrollPasskey && (
@@ -115,15 +137,30 @@ export function SetupPanel({
           >
             <input
               aria-label="Startup Setup Code"
-              placeholder="Optional startup setup code (if configured)"
+              placeholder="Startup setup code (required for first passkey)"
               value={setupCode}
               onChange={(e) => setSetupCode(e.target.value)}
             />
             <button type="submit" className="btn-primary">
               <ShieldIcon size={14} />
-              <span>Enroll Passkey</span>
+              <span>{passkeyCount > 0 ? "Add Backup Passkey" : "Turn On Passkey"}</span>
             </button>
           </form>
+        )}
+        {onRevokePasskey && passkeyIds.length > 0 && (!requireWebAuthn || passkeyIds.length > 1) && (
+          <div className="codaf-input-row">
+            {passkeyIds.map((cid) => (
+              <button
+                key={cid}
+                type="button"
+                onClick={() => onRevokePasskey(cid)}
+              >
+                {passkeyIds.length === 1 && !requireWebAuthn
+                  ? "Turn Off Passkey Protection (Touch ID)"
+                  : `Remove Passkey (${cid.slice(0, 8)}…)`}
+              </button>
+            ))}
+          </div>
         )}
       </article>
 
