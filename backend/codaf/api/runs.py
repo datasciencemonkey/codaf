@@ -135,30 +135,47 @@ async def answer_run_input(
     payload: RunInputRequest,
     request: Request,
 ) -> dict[str, Any]:
-    """WebAuthn-guarded owner_browser-only answer to an awaiting_input run (NOT on Path A)."""
+    """WebAuthn-guarded owner_browser-only atomic answer to awaiting_input (no duplicates)."""
     owner = str(request.scope["state"]["owner_user"])
     async with request_db_connection(request) as conn:
         assert conn is not None
-        cur = await conn.execute(
-            """
-            SELECT team_id, factory_id, state
-            FROM codaf.runs
-            WHERE run_id = %s AND state = 'awaiting_input'
-            """,
-            (run_id,),
-        )
-        row = await cur.fetchone()
-        if row is None:
-            raise HTTPException(status_code=404, detail="Run not awaiting input")
+        async with conn.transaction():
+            cur = await conn.execute(
+                """
+                SELECT team_id, factory_id
+                FROM codaf.runs
+                WHERE run_id = %s AND state = 'awaiting_input'
+                FOR UPDATE
+                """,
+                (run_id,),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail="Run not awaiting input")
 
-        await conn.execute(
-            """
-            INSERT INTO codaf.messages
-              (team_id, launched_by, factory_id, run_id, direction, body, answered_at)
-            VALUES (%s, %s, %s, %s, 'owner_to_run', %s, NOW())
-            """,
-            (row[0], owner, row[1], run_id, payload.answer),
-        )
+            msg_cur = await conn.execute(
+                """
+                INSERT INTO codaf.messages
+                  (team_id, launched_by, factory_id, run_id, direction, body, answered_at)
+                VALUES (%s, %s, %s, %s, 'owner_to_run', %s, NOW())
+                ON CONFLICT DO NOTHING
+                RETURNING msg_id
+                """,
+                (row[0], owner, row[1], run_id, payload.answer),
+            )
+            if await msg_cur.fetchone() is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Run input has already been answered",
+                )
+            await conn.execute(
+                """
+                INSERT INTO codaf.events
+                  (team_id, launched_by, factory_id, run_id, source, type, data)
+                VALUES (%s, %s, %s, %s, 'human', 'owner_input_answered', '{}'::jsonb)
+                """,
+                (row[0], owner, row[1], run_id),
+            )
     worker = getattr(request.app.state, "worker", None)
     if worker is not None and hasattr(worker, "wake"):
         worker.wake()

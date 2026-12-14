@@ -10,6 +10,8 @@ MIGRATION_ADVISORY_LOCK_KEY = 0x434F44410099
 
 EXPECTED_TABLES: frozenset[str] = frozenset(
     {
+        "schema_migrations",
+        "idempotency_keys",
         "leader",
         "factories",
         "intake",
@@ -327,17 +329,96 @@ async def backfill_row_hmacs(
     return {"webauthn_backfilled": len(wa_rows), "mcp_approvals_backfilled": len(mcp_rows)}
 
 
+MIGRATION_V2_SQL: tuple[str, ...] = (
+    """
+    DO $$
+    BEGIN
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint WHERE conname = 'codaf_runs_state_check'
+        ) THEN
+            ALTER TABLE codaf.runs
+            ADD CONSTRAINT codaf_runs_state_check CHECK (
+                state IN (
+                    'queued', 'dispatched', 'running', 'publishing',
+                    'awaiting_input', 'in_review', 'needs_human', 'paused_auth',
+                    'done', 'failed', 'cancelled', 'closed_unmerged'
+                )
+            );
+        END IF;
+    END $$;
+    """,
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_codaf_runs_ticket_attempt
+    ON codaf.runs (factory_id, issue_number, attempt)
+    """,
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_codaf_runs_one_active_per_ticket
+    ON codaf.runs (factory_id, issue_number)
+    WHERE state IN ('queued', 'dispatched', 'running', 'publishing', 'awaiting_input')
+    """,
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_codaf_messages_one_owner_answer
+    ON codaf.messages (run_id)
+    WHERE direction = 'owner_to_run'
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS codaf.idempotency_keys (
+        idempotency_key TEXT PRIMARY KEY,
+        owner_user TEXT NOT NULL,
+        method TEXT NOT NULL,
+        path TEXT NOT NULL,
+        body_sha256 TEXT NOT NULL,
+        status_code INT NOT NULL,
+        response_json JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+)
+
+VERSIONED_MIGRATIONS: tuple[tuple[int, str, tuple[str, ...]], ...] = (
+    (1, "core_codaf_schema", SCHEMA_SQL),
+    (2, "runs_constraints_and_idempotency", MIGRATION_V2_SQL),
+)
+
+
 async def run_migrations(
     conn: psycopg.AsyncConnection,
     *,
     app_sp_role: str | None = None,
     hmac_backfill: tuple[str, bytes] | None = None,
 ) -> None:
-    """Apply idempotent codaf schema DDL, optional HMAC backfill, and grants under advisory lock."""
+    """Apply versioned schema migrations (per-version tx + lock_timeout) under advisory lock."""
     await conn.execute("SELECT pg_advisory_lock(%s)", (MIGRATION_ADVISORY_LOCK_KEY,))
     try:
-        for stmt in SCHEMA_SQL:
-            await conn.execute(stmt)
+        await conn.execute("CREATE SCHEMA IF NOT EXISTS codaf")
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS codaf.schema_migrations (
+                version INT PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
+        cur = await conn.execute("SELECT version FROM codaf.schema_migrations")
+        applied = {int(r[0]) for r in await cur.fetchall()}
+
+        for version, name, statements in VERSIONED_MIGRATIONS:
+            if version in applied:
+                continue
+            async with conn.transaction():
+                await conn.execute("SET LOCAL lock_timeout = '5s'")
+                for stmt in statements:
+                    await conn.execute(stmt)
+                await conn.execute(
+                    """
+                    INSERT INTO codaf.schema_migrations (version, name)
+                    VALUES (%s, %s)
+                    ON CONFLICT (version) DO NOTHING
+                    """,
+                    (version, name),
+                )
+
         if hmac_backfill is not None:
             await backfill_row_hmacs(
                 conn, active_key_id=hmac_backfill[0], hmac_key=hmac_backfill[1]
