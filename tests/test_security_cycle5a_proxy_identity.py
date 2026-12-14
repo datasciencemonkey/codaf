@@ -304,7 +304,9 @@ def test_pyproject_has_psutil_runtime_dep_and_dab_plumbs_immutable_owner_and_hos
     }
     assert dab_env["CODAF_OWNER_USER"] == "${var.owner_user}"
     assert dab_env["CODAF_APP_HOST"] == "${var.app_host}"
-    assert dab_env["CODAF_JWKS_URL"] == "${workspace.host}/oidc/v1/keys"
+    assert dab_env["CODAF_JWKS_URL"] == (
+        "${workspace.host}/oidc/.well-known/oauth-authorization-server"
+    )
     assert dab_env["CODAF_JWKS_ISSUER"] == "${workspace.host}/oidc"
     assert dab_env["CODAF_JWKS_AUDIENCE"] == "${var.jwks_audience}"
 

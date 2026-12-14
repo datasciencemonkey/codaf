@@ -70,7 +70,7 @@ class LakebaseOAuthCredentialProvider:
         workspace_host: str,
         client_id: str,
         client_secret: str,
-        scope: str = "sql",
+        scope: str = "postgres",
         transport: httpx.AsyncBaseTransport | httpx.BaseTransport | None = None,
         clock: Callable[[], float] | None = None,
     ) -> None:
