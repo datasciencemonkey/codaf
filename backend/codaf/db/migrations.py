@@ -31,7 +31,7 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
     }
 )
 
-_ROLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,127}$")
+_ROLE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 
 SCHEMA_SQL: tuple[str, ...] = (
     "CREATE SCHEMA IF NOT EXISTS codaf",

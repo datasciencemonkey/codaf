@@ -12,5 +12,5 @@ env:
     value: reject_local
   - name: CODAF_CRED_KEY
     valueFrom: codaf-cred-key
-  - name: PGHOST
-    valueFrom: codaf-lakebase
+  - name: CODAF_WEBAUTHN_SETUP_CODE
+    valueFrom: codaf-webauthn-setup-code

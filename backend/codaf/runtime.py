@@ -204,7 +204,9 @@ async def bootstrap_runtime(
     """Connect AsyncConnectionPool to Postgres, run migrations, and yield BootstrappedRuntime."""
     ws_host = (
         workspace_host or os.environ.get("DATABRICKS_HOST") or f"https://{settings.app_host}"
-    ).rstrip("/")
+    ).strip().rstrip("/")
+    if ws_host and not ws_host.startswith(("http://", "https://")):
+        ws_host = f"https://{ws_host}"
     raw_key = (
         cred_key
         or os.environ.get("CODAF_CRED_KEY")
@@ -219,14 +221,16 @@ async def bootstrap_runtime(
     row_hmac_key = hmac_keys[active_key_id]
     effective_dsn = enforce_tls_conninfo(dsn, dev_mode=settings.dev_mode)
 
-    # Optional short-lived App SP OAuth credential refresh for Lakebase Postgres
+    # Optional short-lived App SP OAuth credential refresh for Lakebase Autoscaling Postgres
     sp_client_id = (os.environ.get("DATABRICKS_CLIENT_ID") or "").strip()
     sp_client_secret = (os.environ.get("DATABRICKS_CLIENT_SECRET") or "").strip()
+    lakebase_endpoint = (os.environ.get("LAKEBASE_ENDPOINT") or "").strip() or None
     sp_provider = (
         LakebaseOAuthCredentialProvider(
             workspace_host=ws_host,
             client_id=sp_client_id,
             client_secret=sp_client_secret,
+            endpoint=lakebase_endpoint,
         )
         if sp_client_id and sp_client_secret and not settings.dev_mode
         else None

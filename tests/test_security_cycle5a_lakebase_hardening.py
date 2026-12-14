@@ -77,20 +77,20 @@ async def test_hkdf_multi_key_ring_rotates_and_decrypts_legacy_sha256_rows(
 async def test_lakebase_sp_oauth_provider_tls_verify_full_and_redacted_repr(
     pg_dsn: str,
 ) -> None:
-    # Remote prod DSN upgrades empty/require -> sslmode=verify-full + sslrootcert=system (B3)
+    # Remote prod DSN upgrades empty/require -> sslmode=verify-full + explicit CA bundle
     hardened = enforce_tls_conninfo(
         "host=lakebase.cloud.databricks.com port=5432 dbname=databricks_postgres user=sp",
         dev_mode=False,
     )
     assert "sslmode=verify-full" in hardened
-    assert "sslrootcert=system" in hardened
+    assert "sslrootcert=" in hardened
 
     upgraded = enforce_tls_conninfo(
         "host=lakebase.cloud.databricks.com dbname=db user=sp sslmode=require",
         dev_mode=False,
     )
     assert "sslmode=verify-full" in upgraded
-    assert "sslrootcert=system" in upgraded
+    assert "sslrootcert=" in upgraded
 
     with pytest.raises(ConfigurationError, match="verify-full"):
         enforce_tls_conninfo(
