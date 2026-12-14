@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -12,6 +13,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 from codaf.protocols import InMemoryWebAuthnStore, WebAuthnCredentialStore
+
+_APP_HOST_WS_ID_RE = re.compile(r"-(\d+)\.[a-z0-9-]+\.databricksapps\.com$", re.IGNORECASE)
 
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
@@ -177,7 +180,16 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
     setup_code = (source.get("CODAF_WEBAUTHN_SETUP_CODE") or "").strip() or None
     jwks_url = (source.get("CODAF_JWKS_URL") or "").strip() or None
     jwks_issuer = (source.get("CODAF_JWKS_ISSUER") or "").strip() or None
-    jwks_audience = (source.get("CODAF_JWKS_AUDIENCE") or "").strip() or None
+    raw_jwks_aud = (source.get("CODAF_JWKS_AUDIENCE") or "").strip()
+    if raw_jwks_aud.lower() == "auto":
+        ws_id = (source.get("DATABRICKS_WORKSPACE_ID") or "").strip()
+        if not ws_id and app_host:
+            m_ws = _APP_HOST_WS_ID_RE.search(app_host)
+            if m_ws:
+                ws_id = m_ws.group(1)
+        jwks_audience = ws_id or None
+    else:
+        jwks_audience = raw_jwks_aud or None
     allow_unverified_proxy = _parse_bool(
         source.get("CODAF_ALLOW_UNVERIFIED_PROXY"), default=False
     )

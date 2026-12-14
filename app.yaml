@@ -9,7 +9,9 @@ env:
   - name: CODAF_BUILD_VARIANT
     value: marketplace
   - name: CODAF_PEER_POLICY
-    value: reject_local
+    value: allow_cidrs
+  - name: CODAF_ALLOWED_PEER_CIDRS
+    value: 127.0.0.1/32,::1/128
   - name: CODAF_CRED_KEY
     valueFrom: codaf-cred-key
   - name: CODAF_WEBAUTHN_SETUP_CODE

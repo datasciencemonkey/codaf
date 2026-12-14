@@ -90,10 +90,11 @@ def test_databricks_app_url_fallback_and_verified_live_oauth_scopes() -> None:
             "CODAF_OWNER_USER": "5584783103064141",
             "CODAF_JWKS_URL": "https://ws.cloud.databricks.com/oidc/.well-known/oauth-authorization-server",
             "CODAF_JWKS_ISSUER": "https://ws.cloud.databricks.com/oidc",
-            "CODAF_JWKS_AUDIENCE": "codaf",
+            "CODAF_JWKS_AUDIENCE": "auto",
         }
     )
     assert cfg.app_host == "codaf-7474645105283837.aws.databricksapps.com"
+    assert cfg.jwks_audience == "7474645105283837"
     assert cfg.allowed_origins == ("https://codaf-7474645105283837.aws.databricksapps.com",)
 
     cid, scopes = validate_oauth_client_and_scopes(
