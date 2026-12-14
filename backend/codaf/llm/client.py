@@ -7,6 +7,7 @@ from typing import Any, Protocol, runtime_checkable
 
 import httpx
 
+from codaf.llm.pricing import build_gateway_request_tags, compute_usd_cost
 from codaf.protocols import CredentialBroker
 
 # Conservative default pricing estimate (USD per 1M tokens) for soft accounting
@@ -80,6 +81,9 @@ class UnityGatewayLLMClient:
         model: str | None = None,
         obo_token: str | None = None,
         temperature: float = 0.0,
+        factory_id: str | None = None,
+        mode: str = "completion",
+        run_id: str | None = None,
     ) -> LLMResponse:
         token = (obo_token or "").strip()
         if not token:
@@ -94,16 +98,18 @@ class UnityGatewayLLMClient:
             "messages": [{"role": m.role, "content": m.content} for m in messages],
             "temperature": temperature,
         }
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Databricks-Ai-Gateway-Request-Tags": build_gateway_request_tags(
+                factory_id=factory_id, mode=mode, run_id=run_id
+            ),
+        }
 
         async with httpx.AsyncClient(
             transport=self._transport,
             timeout=self._timeout,
         ) as client:
-            resp = await client.post(
-                url,
-                json=payload,
-                headers={"Authorization": f"Bearer {token}"},
-            )
+            resp = await client.post(url, json=payload, headers=headers)
 
         if resp.status_code >= 400:
             raise LLMClientError(f"Unity Gateway LLM call failed ({resp.status_code}): {resp.text}")
@@ -121,7 +127,11 @@ class UnityGatewayLLMClient:
             model=target_model,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
-            estimated_usd=_estimate_usd(prompt_tokens, completion_tokens),
+            estimated_usd=compute_usd_cost(
+                model=target_model,
+                input_tokens=prompt_tokens,
+                output_tokens=completion_tokens,
+            ),
         )
 
 

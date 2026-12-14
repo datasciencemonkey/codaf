@@ -27,6 +27,7 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
         "conversations",
         "turns",
         "a2ui_surfaces",
+        "llm_calls",
     }
 )
 
@@ -424,9 +425,37 @@ MIGRATION_V2_SQL: tuple[str, ...] = (
     """,
 )
 
+MIGRATION_V3_SQL: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS codaf.llm_calls (
+        call_id BIGSERIAL PRIMARY KEY,
+        at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        factory_id TEXT,
+        run_id TEXT,
+        conversation_id TEXT,
+        mode TEXT NOT NULL,
+        model TEXT NOT NULL,
+        iteration INT NOT NULL DEFAULT 1,
+        request_id TEXT,
+        latency_ms INT NOT NULL DEFAULT 0,
+        input_tokens INT NOT NULL DEFAULT 0,
+        output_tokens INT NOT NULL DEFAULT 0,
+        cache_read_tokens INT NOT NULL DEFAULT 0,
+        cache_write_tokens INT NOT NULL DEFAULT 0,
+        tool_calls INT NOT NULL DEFAULT 0,
+        stop_reason TEXT,
+        usd_cost NUMERIC(10, 6) NOT NULL DEFAULT 0.0
+    )
+    """,
+    "ALTER TABLE codaf.runs ADD COLUMN IF NOT EXISTS report_json JSONB",
+)
+
 VERSIONED_MIGRATIONS: tuple[tuple[int, str, tuple[str, ...]], ...] = (
     (1, "core_codaf_schema", SCHEMA_SQL),
     (2, "runs_constraints_and_idempotency", MIGRATION_V2_SQL),
+    (3, "llm_calls_and_run_report", MIGRATION_V3_SQL),
 )
 
 

@@ -364,6 +364,20 @@ class FactoryWorker:
                 )
                 s_row = await s_cur.fetchone()
                 assert s_row is not None
+                # Also include non-run orchestrator LLM calls today in Gate #5 daily spend
+                llm_cur = await db.execute(
+                    """
+                    SELECT
+                      COALESCE(SUM(usd_cost) FILTER (WHERE factory_id = %s), 0),
+                      COALESCE(SUM(usd_cost), 0)
+                    FROM codaf.llm_calls
+                    WHERE run_id IS NULL AND at >= date_trunc('day', NOW())
+                    """,
+                    (factory_id,),
+                )
+                llm_row = await llm_cur.fetchone()
+                fac_llm_usd = float(llm_row[0] or 0.0) if llm_row else 0.0
+                ind_llm_usd = float(llm_row[1] or 0.0) if llm_row else 0.0
 
                 d_cur = await db.execute(
                     """
@@ -383,8 +397,8 @@ class FactoryWorker:
                     active_industry_runs=int(c_row[1]),
                     active_in_app_runs=int(c_row[2]),
                     active_ticket_paths=active_paths,
-                    factory_today_spend_usd=float(s_row[0]),
-                    industry_today_spend_usd=float(s_row[1]),
+                    factory_today_spend_usd=float(s_row[0]) + fac_llm_usd,
+                    industry_today_spend_usd=float(s_row[1]) + ind_llm_usd,
                     factory_daily_cap_usd=cfg.daily_spend_cap_usd,
                     wall_clock_limit_seconds=cfg.wall_clock_limit_minutes * 60,
                     remaining_auth_ttl_seconds=ttl,

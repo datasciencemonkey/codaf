@@ -10,6 +10,7 @@ schema-typed `render_surface`, grounded structured `draft_tickets`, and strictly
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -23,6 +24,11 @@ from codaf.db.pool import DbTarget, acquire_connection
 from codaf.db.repos import FactoryRepo
 from codaf.genie.client import GenieOneClient
 from codaf.github.parser import TicketDraft, compute_ticket_hash, render_ticket_body
+from codaf.llm.pricing import (
+    build_gateway_request_tags,
+    llm_trace_span,
+    record_llm_call,
+)
 from codaf.memory.preferences import PreferenceStore
 from codaf.protocols import CredentialBroker
 from codaf.publisher.bundle_checker import DENIED_PATH_PATTERNS, _path_matches_any
@@ -79,6 +85,9 @@ class OrchestratorTurnResult:
     output_tokens: int
     cache_read_input_tokens: int
     conversation_id: str
+    cache_write_input_tokens: int = 0
+    usd_cost: float = 0.0
+    outcome: str = "ok"
 
 
 def _serialize_content_blocks(blocks: list[Any]) -> list[dict[str, Any]]:
@@ -130,6 +139,31 @@ class AnthropicOrchestrator:
         self._model = model
         self._max_iterations = max_iterations
         self._transport = transport
+        self._shared_http_client: DefaultAsyncHttpxClient | None = None
+        self._base_client: AsyncAnthropic | None = None
+
+    def _get_client(self, token: str) -> AsyncAnthropic:
+        """Share one underlying httpx2 connection pool per process; override per-turn api_key."""
+        if self._base_client is None:
+            self._shared_http_client = (
+                DefaultAsyncHttpxClient(transport=self._transport)
+                if self._transport is not None
+                else DefaultAsyncHttpxClient()
+            )
+            self._base_client = AsyncAnthropic(
+                api_key=token,
+                base_url=self._base_url,
+                http_client=self._shared_http_client,
+                max_retries=2,
+            )
+        return self._base_client.with_options(api_key=token)
+
+    async def aclose(self) -> None:
+        """Close the shared HTTP connection pool cleanly on runtime shutdown."""
+        if self._base_client is not None:
+            await self._base_client.close()
+            self._base_client = None
+            self._shared_http_client = None
 
     async def _resolve_token(self, obo_token: str | None) -> str:
         tok = (obo_token or "").strip()
@@ -138,19 +172,6 @@ class AnthropicOrchestrator:
         if self._broker is not None:
             return await self._broker.get_access_token()
         raise RuntimeError("No OBO token or CredentialBroker available for AnthropicOrchestrator")
-
-    def _make_client(self, token: str) -> AsyncAnthropic:
-        http_client = (
-            DefaultAsyncHttpxClient(transport=self._transport)
-            if self._transport is not None
-            else None
-        )
-        return AsyncAnthropic(
-            api_key=token,
-            base_url=self._base_url,
-            http_client=http_client,
-            max_retries=2,
-        )
 
     async def _load_or_create_conversation(
         self,
@@ -289,8 +310,12 @@ class AnthropicOrchestrator:
         if pref_ctx:
             system_lines.extend(["", pref_ctx])
 
-        client = self._make_client(token)
-        try:
+        client = self._get_client(token)
+        tags_hdr = build_gateway_request_tags(factory_id=factory_id, mode="draft_tickets")
+        t0 = time.monotonic()
+        with llm_trace_span(
+            "codaf.draft_tickets", {"factory_id": factory_id, "model": self._model}
+        ):
             msg = await client.messages.create(
                 model=self._model,
                 max_tokens=4096,
@@ -306,9 +331,29 @@ class AnthropicOrchestrator:
                         "content": f"Factory intent: {factory_intent}\nRequest: {user_request}",
                     }
                 ],
+                extra_headers={"Databricks-Ai-Gateway-Request-Tags": tags_hdr},
             )
-        finally:
-            await client.close()
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        usage = msg.usage
+        await record_llm_call(
+            self._conn,
+            team_id=str(factory["team_id"]) if factory else "default",
+            launched_by=owner_user,
+            factory_id=factory_id,
+            run_id=None,
+            conversation_id=None,
+            mode="draft_tickets",
+            model=self._model,
+            iteration=1,
+            request_id=getattr(msg, "_request_id", None),
+            latency_ms=elapsed_ms,
+            input_tokens=int(getattr(usage, "input_tokens", 0) or 0),
+            output_tokens=int(getattr(usage, "output_tokens", 0) or 0),
+            cache_read_tokens=int(getattr(usage, "cache_read_input_tokens", 0) or 0),
+            cache_write_tokens=int(getattr(usage, "cache_creation_input_tokens", 0) or 0),
+            tool_calls=0,
+            stop_reason=str(getattr(msg, "stop_reason", "") or ""),
+        )
 
         raw_text = "\n".join(
             b.text for b in msg.content if getattr(b, "type", None) == "text"
@@ -549,6 +594,7 @@ class AnthropicOrchestrator:
         prompt: str,
         factory_id: str | None = None,
         team_id: str = "default",
+        run_id: str | None = None,
         obo_token: str | None = None,
         conversation_id: str | None = None,
     ) -> OrchestratorTurnResult:
@@ -591,32 +637,87 @@ class AnthropicOrchestrator:
 
         user_blocks = [{"type": "text", "text": f"[mode={mode}] {prompt}"}]
         messages = [*history, {"role": "user", "content": user_blocks}]
+        tags_hdr = build_gateway_request_tags(
+            factory_id=factory_id, mode=mode, run_id=run_id, team_id=team_id
+        )
 
-        client = self._make_client(token)
+        client = self._get_client(token)
+        total_in = 0
+        total_out = 0
+        total_cache_read = 0
+        total_cache_write = 0
+        total_usd = 0.0
+        final_msg: Any = None
+        iteration = 0
         try:
-            runner = client.beta.messages.tool_runner(
-                model=self._model,
-                max_tokens=16000,
-                thinking={"type": "adaptive"},
-                output_config={"effort": "high"},
-                cache_control={"type": "ephemeral"},
-                system=system_prompt,
-                tools=tools,
-                messages=messages,
-                max_iterations=self._max_iterations,
-            )
-            final_msg = await runner.until_done()
+            with llm_trace_span(
+                "codaf.orchestrator.turn",
+                {
+                    "factory_id": factory_id,
+                    "mode": mode,
+                    "run_id": run_id,
+                    "conversation_id": conv_id,
+                },
+            ):
+                runner = client.beta.messages.tool_runner(
+                    model=self._model,
+                    max_tokens=16000,
+                    thinking={"type": "adaptive"},
+                    output_config={"effort": "high"},
+                    cache_control={"type": "ephemeral"},
+                    system=system_prompt,
+                    tools=tools,
+                    messages=messages,
+                    max_iterations=self._max_iterations,
+                    extra_headers={"Databricks-Ai-Gateway-Request-Tags": tags_hdr},
+                )
+                iter_t0 = time.monotonic()
+                async for msg in runner:
+                    iteration += 1
+                    iter_ms = int((time.monotonic() - iter_t0) * 1000)
+                    iter_t0 = time.monotonic()
+                    final_msg = msg
+                    u = msg.usage
+                    m_in = int(getattr(u, "input_tokens", 0) or 0)
+                    m_out = int(getattr(u, "output_tokens", 0) or 0)
+                    m_cr = int(getattr(u, "cache_read_input_tokens", 0) or 0)
+                    m_cw = int(getattr(u, "cache_creation_input_tokens", 0) or 0)
+                    n_tools = sum(
+                        1 for b in (msg.content or []) if getattr(b, "type", None) == "tool_use"
+                    )
+                    total_in += m_in
+                    total_out += m_out
+                    total_cache_read += m_cr
+                    total_cache_write += m_cw
+                    iter_usd = await record_llm_call(
+                        self._conn,
+                        team_id=team_id,
+                        launched_by=owner_user,
+                        factory_id=factory_id,
+                        run_id=run_id,
+                        conversation_id=conv_id,
+                        mode=mode,
+                        model=self._model,
+                        iteration=iteration,
+                        request_id=getattr(msg, "_request_id", None),
+                        latency_ms=iter_ms,
+                        input_tokens=m_in,
+                        output_tokens=m_out,
+                        cache_read_tokens=m_cr,
+                        cache_write_tokens=m_cw,
+                        tool_calls=n_tools,
+                        stop_reason=str(getattr(msg, "stop_reason", "") or ""),
+                    )
+                    total_usd = round(total_usd + iter_usd, 6)
         except anthropic.RateLimitError as exc:
             raise RuntimeError(f"Unity Gateway rate limited orchestrator turn: {exc}") from exc
         except anthropic.APIStatusError as exc:
             raise RuntimeError(f"Unity Gateway orchestrator API error ({exc.status_code})") from exc
-        finally:
-            await client.close()
 
-        usage = final_msg.usage
-        in_toks = int(getattr(usage, "input_tokens", 0) or 0)
-        out_toks = int(getattr(usage, "output_tokens", 0) or 0)
-        cache_read = int(getattr(usage, "cache_read_input_tokens", 0) or 0)
+        assert final_msg is not None
+        in_toks = total_in
+        out_toks = total_out
+        cache_read = total_cache_read
         stop_reason = str(final_msg.stop_reason or "end_turn")
 
         if stop_reason == "refusal":
@@ -657,6 +758,9 @@ class AnthropicOrchestrator:
                 input_tokens=in_toks,
                 output_tokens=out_toks,
                 cache_read_input_tokens=cache_read,
+                cache_write_input_tokens=total_cache_write,
+                usd_cost=total_usd,
+                outcome="refused",
                 conversation_id=conv_id,
             )
 
@@ -700,5 +804,8 @@ class AnthropicOrchestrator:
             input_tokens=in_toks,
             output_tokens=out_toks,
             cache_read_input_tokens=cache_read,
+            cache_write_input_tokens=total_cache_write,
+            usd_cost=total_usd,
+            outcome="ok",
             conversation_id=conv_id,
         )
