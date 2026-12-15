@@ -779,6 +779,31 @@ h4 {
   flex-shrink: 0;
 }
 
+/* Background live refresh (#96) hit a blip. The page keeps its last good data, so this is a
+   quiet neutral chip with a slow amber pulse, never an error tone. */
+.codaf-reconnecting-pill {
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+
+.codaf-reconnecting-pill > .codaf-dot {
+  width: 6px;
+  height: 6px;
+  background: var(--warn-border);
+  animation: codaf-reconnecting-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes codaf-reconnecting-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .codaf-reconnecting-pill > .codaf-dot {
+    animation: none;
+  }
+}
+
 /* Notification & Alert Banners */
 .codaf-banner {
   display: flex;
