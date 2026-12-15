@@ -72,6 +72,39 @@ def _capture(page: object, path: Path) -> None:
     page.screenshot(path=str(path), full_page=True)  # type: ignore[attr-defined]
 
 
+# Every descendant of a card-like box must stay inside it horizontally (the PR #93 History rail
+# shipped with titles spilling out of BOTH sides of their card), and the page must never scroll
+# sideways. Returns human-readable violations; [] means the layout is contained.
+_LAYOUT_VIOLATIONS_JS = """() => {
+    const out = [];
+    const boxes = document.querySelectorAll(
+        '.codaf-history-item, .codaf-history-rail, .codaf-nav-btn, .codaf-item, .codaf-card, '
+        + '.codaf-section, .codaf-untrusted, .codaf-check-step, .codaf-metric, .codaf-topbar');
+    for (const box of boxes) {
+        const b = box.getBoundingClientRect();
+        if (b.width === 0) continue;
+        for (const el of box.querySelectorAll('*')) {
+            const r = el.getBoundingClientRect();
+            if (r.width === 0 || el.closest('.codaf-table-wrap, pre, .codaf-xterm-host')) continue;
+            if (r.left < b.left - 1 || r.right > b.right + 1) {
+                out.push(`${el.className || el.tagName} spills out of ${box.className}: `
+                    + `${(el.textContent || '').trim().slice(0, 50)}`);
+            }
+        }
+    }
+    const doc = document.documentElement;
+    if (doc.scrollWidth > doc.clientWidth) {
+        out.push(`page scrolls sideways: ${doc.scrollWidth} > ${doc.clientWidth}`);
+    }
+    return out;
+}"""
+
+
+def _assert_contained(page: object, where: str) -> None:
+    violations = page.evaluate(_LAYOUT_VIOLATIONS_JS)  # type: ignore[attr-defined]
+    assert violations == [], f"Layout overflow in {where}: {violations[:5]}"
+
+
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
@@ -153,9 +186,18 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                 base_sha="abc123",
             )
             await conn.execute(
-                "UPDATE codaf.runs SET state = 'awaiting_input', run_folder = %s "
-                "WHERE run_id = 'run-ask-cuj'",
-                (str(run_folder),),
+                "UPDATE codaf.runs SET state = 'awaiting_input', run_folder = %s, "
+                "report_json = %s::jsonb WHERE run_id = 'run-ask-cuj'",
+                (
+                    str(run_folder),
+                    json.dumps(
+                        {
+                            "bundle_sha256": "9f2c4e1ab37d0c55e8a1f0b2c3d4e5f6" * 4,
+                            "notes": "high-entropy-token-at:tests/fixtures/lakebase_fixture.txt"
+                            "#L3/instance-7b.database.cloud.databricks.com/databricks_postgres",
+                        }
+                    ),
+                ),
             )
             # Seed quarantined preference
             await PreferenceStore(conn).suggest_quarantined(
@@ -328,6 +370,7 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             assert page.locator('[data-testid="attention-awaiting_input"] a').count() == 0
 
             # Screenshot 1: Attention Queue
+            _assert_contained(page, "Attention Queue")
             _capture(page, screenshot_dir / "01-attention-queue.png")
 
             # 2. Approve ticket & reply to agent question (real FastAPI + CSRF + Postgres 16.2)
@@ -344,17 +387,41 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                 "?.textContent || '').includes('run-ask-cuj')"
             )
 
-            # 3. A2UI Workspace CUJ -> live POST /api/a2ui/turn -> Anthropic SDK Tool Runner!
-            page.get_by_role("button", name="A2UI Workspace").click()
+            # 3. Chat CUJ -> live POST /api/a2ui/turn -> Anthropic SDK Tool Runner!
+            long_prompt = (
+                "Summarize active Databricks factories and every Lakebase autoscaling signal "
+                "you can find for the Marketplace listing review"
+            )
+            page.get_by_role("button", name="Chat", exact=True).click()
             page.get_by_role("button", name="Ask Genie (Non-Code)").click()
-            page.get_by_label("Unified CoDAF Prompt").fill("Summarize active Databricks factories")
+            page.get_by_label("Unified CoDAF Prompt").fill(long_prompt)
             page.get_by_role("button", name="Submit").click()
             page.wait_for_selector('[data-testid="a2ui-surface"]')
             a2ui_text = page.locator('[data-testid="a2ui-surface"]').inner_text()
             assert "via Anthropic Tool Runner" in a2ui_text
             assert "CoDAF Demo Factory (datasciencemonkey/codaf)" in a2ui_text
             assert len(server_holder["orch_turns"]) == 2  # type: ignore[arg-type]
-            _capture(page, screenshot_dir / "02-a2ui-workspace.png")
+
+            # Lakebase History rail: a long title is ellipsized INSIDE its card (regression for
+            # the global `button { align-items: center }` rule blowing titles out both sides)
+            page.wait_for_selector(".codaf-history-item.is-active")
+            history_item = page.locator(".codaf-history-item.is-active")
+            full_title = history_item.get_attribute("title") or ""
+            assert len(full_title) > 60 and long_prompt.startswith(full_title), full_title
+            fit = page.evaluate(
+                """() => {
+                    const item = document.querySelector('.codaf-history-item.is-active');
+                    const title = item.querySelector('.codaf-history-title');
+                    const a = item.getBoundingClientRect();
+                    const t = title.getBoundingClientRect();
+                    return {inside: t.left >= a.left && t.right <= a.right,
+                            truncated: title.scrollWidth > title.clientWidth,
+                            align: getComputedStyle(item).alignItems};
+                }"""
+            )
+            assert fit == {"inside": True, "truncated": True, "align": "stretch"}, fit
+            _assert_contained(page, "Chat")
+            _capture(page, screenshot_dir / "02-chat-history.png")
 
             # 4. Factories & Live Runs CUJ: create new factory + stream real SSE run transcript!
             page.get_by_role("button", name="Factories & Runs").click()
@@ -367,7 +434,7 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             page.get_by_label("Factory Name").fill("Analytics Factory")
             page.get_by_label("Factory Repo").fill("datasciencemonkey/analytics")
             page.get_by_label("Factory Intent").fill("Automate DBSQL metric views")
-            page.get_by_role("button", name="Create Factory (WebAuthn)").click()
+            page.get_by_role("button", name="Create Factory").click()
             page.wait_for_selector('[data-testid="factory-analytics-factory"]')
 
             page.get_by_role("button", name="Stream SSE Transcript").click()
@@ -376,15 +443,20 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                 "Analyzing Lakebase schema..."
                 in page.locator('[data-testid="run-sse-transcript"]').inner_text()
             )
+            # The untrusted run report (long unbroken tokens) wraps inside its run card
+            page.wait_for_selector('[data-testid="run-report-run-ask-cuj"]')
+            _assert_contained(page, "Factories & Runs")
             _capture(page, screenshot_dir / "05-factories-live-sse.png")
 
             # 5. Preferences CUJ: quarantined verbatim + raw_signal -> Activate -> Promote Global
-            page.get_by_role("button", name="Preferences").click()
+            page.get_by_role("button", name="Settings", exact=True).click()
+            page.get_by_role("tab", name="Learned Preferences").click()
             page.wait_for_selector('[data-testid="pref-quarantined"]')
             assert (
                 page.locator('[data-testid="pref-raw-signal"]').inner_text()
                 == "no sqlite shims please"
             )
+            _assert_contained(page, "Settings: Learned Preferences")
             _capture(page, screenshot_dir / "03-preferences-quarantine.png")
 
             page.get_by_role("button", name="Confirm & Activate (WebAuthn)").click()
@@ -423,7 +495,8 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             assert topology.get_attribute("data-flow") == "live"
 
             # 7b. Setup & Auth onboarding CUJ + Dark Mode + Cmd/Ctrl+K Command Palette
-            page.get_by_role("button", name="Setup & Auth").click()
+            page.get_by_role("button", name="Settings", exact=True).click()
+            page.get_by_role("tab", name="Connections & Auth").click()
             page.wait_for_selector('[data-testid="setup-checklist"]')
             page.wait_for_selector('[data-testid="setup-databricks-card"]')
             page.wait_for_selector('[data-testid="setup-tools-card"]')
@@ -432,6 +505,7 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                 "() => (document.querySelector('[data-testid=\"action-banner\"]')"
                 "?.textContent || '').includes('Device-Code')"
             )
+            _assert_contained(page, "Settings: Connections & Auth")
             _capture(page, screenshot_dir / "06-setup-and-auth.png")
 
             # Dark theme toggle + Command Palette visual check
@@ -442,6 +516,21 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             _capture(page, screenshot_dir / "07-dark-command-palette.png")
             page.keyboard.press("Escape")
             page.wait_for_selector('[data-testid="command-palette"]', state="detached")
+
+            # Collapsed icon rail in dark mode: Chat + History still contained
+            page.locator('[data-testid="sidebar-toggle"]').click()
+            page.wait_for_selector(".codaf-shell.is-rail-collapsed")
+            page.get_by_role("button", name="Chat", exact=True).click()
+            page.wait_for_selector(".codaf-history-item.is-active")
+            # The rail's grid column eases to 60px; capture once the transition has landed
+            page.wait_for_function(
+                "() => document.querySelector('.codaf-rail').getBoundingClientRect().width === 60"
+            )
+            _assert_contained(page, "Chat (dark, collapsed rail)")
+            _capture(page, screenshot_dir / "08-dark-collapsed-chat.png")
+            page.locator('[data-testid="sidebar-toggle"]').click()
+            page.wait_for_selector(".codaf-shell:not(.is-rail-collapsed)")
+            page.get_by_role("button", name="Settings", exact=True).click()
             page.locator('[data-testid="theme-toggle"]').click()
 
             # Zero horizontal overflow at desktop and laptop widths, once the WebGL strip has
