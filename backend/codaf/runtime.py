@@ -9,6 +9,7 @@ import os
 import secrets
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import httpx2
@@ -338,14 +339,26 @@ async def bootstrap_runtime(
                 owner_workspace_user=owner_ws_user,
             ),
         )
+        omni_enabled = bool(enable_omnigent_host or settings.enable_omnigent_host)
+        omni_server_url = (
+            os.environ.get("OMNIGENT_SERVER_URL")
+            or os.environ.get("CODAF_OMNIGENT_SERVER_URL")
+            or f"{ws_host}/omnigent"
+        ).strip()
+        omni_skill_dir = Path(
+            os.environ.get("CODAF_OMNIGENT_SKILL_DIR")
+            or str(Path.home() / ".claude" / "skills")
+        )
         omni_sup = (
             OmnigentHostSupervisor(
                 enabled=True,
-                server_url=f"{ws_host}/omnigent",
+                server_url=omni_server_url,
                 lease=PostgresLeaderLease(dsn_source),
                 broker=broker,
+                skill_install_dir=omni_skill_dir,
+                path_a_socket=settings.path_a_socket,
             )
-            if enable_omnigent_host
+            if omni_enabled
             else None
         )
         try:
