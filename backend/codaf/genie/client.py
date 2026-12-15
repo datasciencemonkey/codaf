@@ -74,6 +74,9 @@ def format_genie_response_markdown(res: dict[str, Any]) -> str:
                 sql_txt = item.get("sql") or item.get("query")
                 if isinstance(sql_txt, str) and sql_txt.strip():
                     parts.append(f"```sql\n{sql_txt.strip()}\n```")
+        deep_link = resp.get("deep_link")
+        if isinstance(deep_link, str) and deep_link.startswith("https://"):
+            parts.append(f"[Open full thread in Genie One]({deep_link})")
     elif isinstance(res.get("result"), str) and str(res["result"]).strip():
         parts.append(str(res["result"]).strip())
 

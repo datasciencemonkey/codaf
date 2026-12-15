@@ -64,10 +64,21 @@ export function isAllowedOpenUrl(rawUrl: string, workspaceHost: string): boolean
   }
 }
 
-/** Render inline markdown tokens safely (inline code, bold, italic, allowlisted https links). */
-function renderInlineMarkdown(text: string, workspaceHost: string): ReactNode[] {
+/** Safe HTTPS link check for Markdown attribution links (rejects javascript:, data:, mailto:). */
+export function isSafeHttpsLink(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+/** Render inline markdown tokens safely (inline code, bold, italic, clickable HTTPS citations). */
+function renderInlineMarkdown(text: string, _workspaceHost: string): ReactNode[] {
   const tokens: ReactNode[] = [];
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[([^\]]+)\]\(([^)]+)\))/g;
+  const pattern =
+    /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[([^\]]+)\]\(([^)]+)\)|(https:\/\/[^\s<>()]+))/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let keyIdx = 0;
@@ -86,14 +97,39 @@ function renderInlineMarkdown(text: string, workspaceHost: string): ReactNode[] 
     } else if (match[2] !== undefined && match[3] !== undefined) {
       const label = match[2];
       const href = match[3].trim();
-      if (isAllowedOpenUrl(href, workspaceHost)) {
+      if (isSafeHttpsLink(href)) {
         tokens.push(
-          <a key={keyIdx++} href={href} target="_blank" rel="noopener noreferrer">
-            {label}
+          <a
+            key={keyIdx++}
+            className="codaf-md-link"
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {label} ↗
           </a>
         );
       } else {
         tokens.push(<span key={keyIdx++}>{label}</span>);
+      }
+    } else if (match[4] !== undefined) {
+      const rawHref = match[4].replace(/[.,;:!?]+$/, "");
+      const trailing = match[4].slice(rawHref.length);
+      if (isSafeHttpsLink(rawHref)) {
+        tokens.push(
+          <a
+            key={keyIdx++}
+            className="codaf-md-link"
+            href={rawHref}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {rawHref}
+          </a>
+        );
+        if (trailing) tokens.push(trailing);
+      } else {
+        tokens.push(match[4]);
       }
     }
     lastIndex = match.index + full.length;
