@@ -26,6 +26,9 @@ variables:
   orchestrator_model:
     description: "Unity AI Gateway 3-part UC model service name for Plan Coding orchestrator"
     default: system.ai.claude-opus-5-5
+  github_client_id:
+    description: "Optional GitHub OAuth App Client ID (with Device Flow enabled) for in-memory PR publishing"
+    default: ""
   cred_key_secret_scope:
     description: "Databricks secret scope holding CODAF_CRED_KEY and CODAF_WEBAUTHN_SETUP_CODE"
     default: codaf
@@ -83,6 +86,8 @@ resources:
             value: ${var.enable_terminal}
           - name: CODAF_ORCHESTRATOR_MODEL
             value: ${var.orchestrator_model}
+          - name: CODAF_GITHUB_CLIENT_ID
+            value: ${var.github_client_id}
           - name: CODAF_CRED_KEY
             value_from: codaf-cred-key
           - name: CODAF_WEBAUTHN_SETUP_CODE

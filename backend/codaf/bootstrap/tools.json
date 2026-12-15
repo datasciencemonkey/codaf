@@ -8,10 +8,10 @@
       "notes": "Required for Sandbox CLI & device-code OAuth; also available as PyPI wheel."
     },
     "tmux": {
-      "required": true,
+      "required": false,
       "min_version": "3.0",
       "binary": "tmux",
-      "notes": "Required by foreground wrapper and browser terminal attach."
+      "notes": "Optional multiplexer (browser terminal uses pty.fork directly)."
     },
     "ug": {
       "required": false,

@@ -53,6 +53,7 @@
   "allowedActions": [
     "draft_ticket_preview",
     "run_genie_followup",
-    "save_preference_suggestion"
+    "save_preference_suggestion",
+    "open_factory_form"
   ]
 }

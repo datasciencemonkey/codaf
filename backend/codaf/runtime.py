@@ -220,7 +220,7 @@ async def bootstrap_runtime(
     if not raw_key:
         raise ValueError("CODAF_CRED_KEY must be set in production for codaf.credentials")
 
-    gh_client_id = github_client_id or os.environ.get("CODAF_GITHUB_CLIENT_ID") or "codaf-app"
+    gh_client_id = (github_client_id or os.environ.get("CODAF_GITHUB_CLIENT_ID") or "").strip()
     active_key_id, aead_keys, hmac_keys = derive_keyring(raw_key)
     legacy_aead_keys = derive_legacy_sha256_keys(raw_key)
     row_hmac_key = hmac_keys[active_key_id]

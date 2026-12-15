@@ -86,6 +86,7 @@ async def me(request: Request) -> dict[str, object]:
         "dev_mode": settings.dev_mode,
         "require_webauthn": settings.require_webauthn,
         "webauthn_active": webauthn_active,
+        "ws_ticket_required": webauthn_active,
         "passkey_count": len(creds),
         "app_host": settings.app_host,
     }

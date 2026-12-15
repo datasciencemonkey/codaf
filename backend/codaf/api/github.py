@@ -11,7 +11,7 @@ from codaf.db.pool import request_db_connection
 from codaf.db.repos import FactoryRepo
 from codaf.github.client import GitHubClient
 from codaf.github.service import TicketService
-from codaf.github.vault import GitHubAuthError, GitHubTokenVault
+from codaf.github.vault import GitHubAuthError, GitHubTokenVault, GitHubUnconfiguredError
 from codaf.llm.client import MockLLMClient
 from codaf.memory.preferences import PreferenceStore
 
@@ -48,6 +48,8 @@ async def github_auth_start(request: Request) -> dict[str, Any]:
     """WebAuthn-guarded (default-deny) initiation of in-memory GitHub device flow."""
     try:
         return await _get_vault(request).start_device_flow()
+    except GitHubUnconfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except GitHubAuthError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

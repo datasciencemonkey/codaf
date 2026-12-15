@@ -223,6 +223,8 @@ class A2UIEngine:
         launched_by: str = "owner",
         factory_id: str | None = None,
         conversation_id: str | None = None,
+        mode: str | None = None,
+        prompt: str | None = None,
     ) -> None:
         """Persist a validated envelope to codaf.a2ui_surfaces when Postgres is wired."""
         if self._db is None:
@@ -232,9 +234,11 @@ class A2UIEngine:
                 """
                 INSERT INTO codaf.a2ui_surfaces
                   (surface_id, envelope_seq, conversation_id, team_id, launched_by,
-                   factory_id, envelope_json)
-                VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb)
-                ON CONFLICT (surface_id, envelope_seq) DO NOTHING
+                   factory_id, mode, prompt, envelope_json)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
+                ON CONFLICT (surface_id, envelope_seq) DO UPDATE
+                SET mode = COALESCE(EXCLUDED.mode, codaf.a2ui_surfaces.mode),
+                    prompt = COALESCE(EXCLUDED.prompt, codaf.a2ui_surfaces.prompt)
                 """,
                 (
                     str(envelope["surface_id"]),
@@ -243,6 +247,8 @@ class A2UIEngine:
                     team_id,
                     launched_by,
                     factory_id,
+                    mode,
+                    prompt,
                     json.dumps(envelope),
                 ),
             )

@@ -241,45 +241,70 @@ def build_genie_a2ui_blocks(res: dict[str, Any]) -> list[dict[str, Any]]:
             {"id": "genie-fallback", "component": "Markdown", "props": {"text": fallback_md}}
         )
 
-    # Conversational follow-up quick-reply chips (stay in ask_genie mode)
-    blocks.append(
-        {
-            "id": "genie-followups",
-            "component": "Row",
-            "children": [
+    # Contextual follow-up chips (D8): prefer Genie's own suggested questions; only add
+    # SQL/driver chips when tabular query results or SQL queries are actually present.
+    followup_buttons: list[dict[str, Any]] = []
+    suggested: list[str] = []
+    if isinstance(resp, dict):
+        raw_sug = resp.get("suggested_questions") or resp.get("follow_up_questions")
+        if isinstance(raw_sug, list):
+            for item in raw_sug[:3]:
+                q = str(item.get("question") if isinstance(item, dict) else item or "").strip()
+                if q:
+                    suggested.append(q)
+
+    if suggested:
+        for i, q in enumerate(suggested):
+            followup_buttons.append(
                 {
-                    "id": "genie-fu-1",
+                    "id": f"genie-fu-{i + 1}",
                     "component": "Button",
                     "props": {
-                        "label": "Break down key drivers",
+                        "label": q[:80],
                         "onClick": {
                             "@call": "invoke_codaf_action",
                             "action": "run_genie_followup",
-                            "payload": {
-                                "prompt": "Break down the main drivers behind those results.",
-                                "mode": "ask_genie",
-                            },
+                            "payload": {"prompt": q, "mode": "ask_genie"},
+                        },
+                    },
+                }
+            )
+    elif tabular is not None or bool(sql_queries):
+        followup_buttons = [
+            {
+                "id": "genie-fu-1",
+                "component": "Button",
+                "props": {
+                    "label": "Break down key drivers",
+                    "onClick": {
+                        "@call": "invoke_codaf_action",
+                        "action": "run_genie_followup",
+                        "payload": {
+                            "prompt": "Break down the main drivers behind those results.",
+                            "mode": "ask_genie",
                         },
                     },
                 },
-                {
-                    "id": "genie-fu-2",
-                    "component": "Button",
-                    "props": {
-                        "label": "Show sources & SQL",
-                        "onClick": {
-                            "@call": "invoke_codaf_action",
-                            "action": "run_genie_followup",
-                            "payload": {
-                                "prompt": "Show the underlying sources, tables, or SQL used.",
-                                "mode": "ask_genie",
-                            },
+            },
+            {
+                "id": "genie-fu-2",
+                "component": "Button",
+                "props": {
+                    "label": "Show sources & SQL",
+                    "onClick": {
+                        "@call": "invoke_codaf_action",
+                        "action": "run_genie_followup",
+                        "payload": {
+                            "prompt": "Show the underlying sources, tables, or SQL used.",
+                            "mode": "ask_genie",
                         },
                     },
                 },
-            ],
-        }
-    )
+            },
+        ]
+
+    if followup_buttons:
+        blocks.append({"id": "genie-followups", "component": "Row", "children": followup_buttons})
     return blocks
 
 
@@ -448,10 +473,7 @@ class GenieOneClient:
                 if attempt > 0 and poll_interval_seconds > 0:
                     await asyncio.sleep(min(poll_interval_seconds * min(2**attempt, 8), 3.0))
                 if on_progress is not None:
-                    await on_progress(
-                        f"Genie One is analyzing workspace docs & data… "
-                        f"(check {attempt + 1}/{max_polls})"
-                    )
+                    await on_progress("Genie One is analyzing workspace docs & data…")
                 polled = await self.invoke_tool(
                     tool_name="genie_poll_response",
                     arguments={"conversation_id": conv_id, poll_key: str(poll_id)},

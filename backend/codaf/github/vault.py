@@ -26,6 +26,13 @@ class GitHubAuthError(PermissionError):
     """Raised on missing, invalid, or overly-broad (e.g. workflow-scoped) GitHub auth."""
 
 
+class GitHubUnconfiguredError(GitHubAuthError):
+    """Raised when CODAF_GITHUB_CLIENT_ID is not configured on the runtime."""
+
+
+_PLACEHOLDER_GITHUB_CLIENT_IDS = frozenset({"", "codaf-app", "codaf-unconfigured"})
+
+
 @dataclass(frozen=True, slots=True)
 class GitHubIdentity:
     login: str
@@ -80,9 +87,14 @@ class GitHubTokenVault:
     def identity(self) -> GitHubIdentity | None:
         return self._identity
 
+    @property
+    def configured(self) -> bool:
+        return self._client_id.strip().lower() not in _PLACEHOLDER_GITHUB_CLIENT_IDS
+
     def status(self) -> dict[str, Any]:
         """Return safe, token-free status metadata for UI/API display."""
         return {
+            "configured": self.configured,
             "authenticated": self._token is not None,
             "host": self._host,
             "login": self._identity.login if self._identity else None,
@@ -138,6 +150,11 @@ class GitHubTokenVault:
         self,
         scopes: tuple[str, ...] = DEFAULT_DEVICE_SCOPES,
     ) -> dict[str, Any]:
+        if not self.configured:
+            raise GitHubUnconfiguredError(
+                "GitHub OAuth App is not configured. Set CODAF_GITHUB_CLIENT_ID "
+                "(a GitHub OAuth App client ID with Device Flow enabled) and redeploy."
+            )
         self._validate_scopes(scopes)
         url = f"{web_base_url(self._host)}/login/device/code"
         async with httpx.AsyncClient(transport=self._transport, timeout=30.0) as client:

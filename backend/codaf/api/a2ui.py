@@ -80,6 +80,62 @@ async def list_conversations(request: Request) -> dict[str, Any]:
     }
 
 
+@router.get("/conversations/{conversation_id}")
+async def get_conversation_detail(conversation_id: str, request: Request) -> dict[str, Any]:
+    """Return one persisted conversation with ordered turns & latest envelope per surface."""
+    owner = str(request.scope["state"]["owner_user"])
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        cur = await conn.execute(
+            """
+            SELECT conversation_id, factory_id, mode, title, genie_conversation_id, updated_at
+            FROM codaf.conversations
+            WHERE conversation_id = %s AND launched_by = %s
+            """,
+            (conversation_id, owner),
+        )
+        conv_row = await cur.fetchone()
+        if conv_row is None:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+
+        surf_cur = await conn.execute(
+            """
+            SELECT surface_id, mode, prompt, envelope_json, created_at
+            FROM (
+                SELECT DISTINCT ON (surface_id)
+                  surface_id, mode, prompt, envelope_json, created_at
+                FROM codaf.a2ui_surfaces
+                WHERE conversation_id = %s AND launched_by = %s
+                ORDER BY surface_id, envelope_seq DESC
+            ) latest
+            ORDER BY created_at ASC
+            """,
+            (conversation_id, owner),
+        )
+        surf_rows = await surf_cur.fetchall()
+    turns: list[dict[str, Any]] = []
+    for s_id, s_mode, s_prompt, s_env, s_ts in surf_rows:
+        env = s_env if isinstance(s_env, dict) else json.loads(s_env)
+        turns.append(
+            {
+                "surface_id": s_id,
+                "mode": s_mode or conv_row[2],
+                "prompt": s_prompt or "",
+                "envelope": env,
+                "created_at": s_ts.isoformat() if s_ts else None,
+            }
+        )
+    return {
+        "conversation_id": conv_row[0],
+        "factory_id": conv_row[1],
+        "mode": conv_row[2],
+        "title": conv_row[3],
+        "genie_conversation_id": conv_row[4],
+        "updated_at": conv_row[5].isoformat() if conv_row[5] else None,
+        "turns": turns,
+    }
+
+
 def _tracked_tasks(request: Request) -> set[asyncio.Task[Any]]:
     tasks: set[asyncio.Task[Any]] | None = getattr(request.app.state, "a2ui_turn_tasks", None)
     if tasks is None:
@@ -111,22 +167,72 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
 
         async def _push_live(env: dict[str, Any]) -> None:
             emitted = engine.push_existing_envelope(surface_id, env)
+            emitted["conversation_id"] = conv_id
             await engine.persist_envelope(
                 emitted,
                 launched_by=owner,
                 factory_id=payload.factory_id,
                 conversation_id=conv_id,
+                mode=payload.mode,
+                prompt=payload.prompt,
             )
+
+        async def _upsert_conversation(
+            *,
+            genie_conv_id: str | None = None,
+        ) -> None:
+            async with request_db_connection(request, required=False) as c_conn:
+                if c_conn is None:
+                    return
+                await c_conn.execute(
+                    """
+                    INSERT INTO codaf.conversations
+                      (conversation_id, team_id, launched_by, factory_id, mode, title,
+                       genie_conversation_id)
+                    VALUES (%s, 'default', %s, %s, %s, %s, %s)
+                    ON CONFLICT (conversation_id) DO UPDATE
+                    SET mode = EXCLUDED.mode,
+                        genie_conversation_id = COALESCE(
+                            EXCLUDED.genie_conversation_id,
+                            codaf.conversations.genie_conversation_id
+                        ),
+                        updated_at = NOW()
+                    """,
+                    (
+                        conv_id,
+                        owner,
+                        payload.factory_id,
+                        payload.mode,
+                        payload.prompt[:120],
+                        genie_conv_id,
+                    ),
+                )
+
+        async def _lookup_genie_conv_id() -> str | None:
+            raw_conv = (payload.conversation_id or "").strip()
+            if raw_conv and not raw_conv.startswith("conv_"):
+                return raw_conv
+            async with request_db_connection(request, required=False) as c_conn:
+                if c_conn is None:
+                    return None
+                cur = await c_conn.execute(
+                    """
+                    SELECT genie_conversation_id
+                    FROM codaf.conversations
+                    WHERE conversation_id = %s AND launched_by = %s
+                    """,
+                    (conv_id, owner),
+                )
+                row = await cur.fetchone()
+                return str(row[0]) if row and row[0] else None
 
         async def _run_background_turn() -> None:
             try:
                 genie_client = getattr(request.app.state, "genie_client", None)
                 # Direct Genie One call in `ask_genie` mode (zero unnecessary Claude round-trip!)
                 if payload.mode == "ask_genie" and genie_client is not None:
-                    raw_conv = payload.conversation_id or ""
-                    genie_conv = (
-                        raw_conv if raw_conv and not raw_conv.startswith("conv_") else None
-                    )
+                    genie_conv = await _lookup_genie_conv_id()
+                    await _upsert_conversation(genie_conv_id=genie_conv)
 
                     async def _genie_progress(status_text: str) -> None:
                         prog_env = engine.create_structured_surface(
@@ -136,10 +242,11 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                                 {
                                     "id": "genie-prog-badge",
                                     "component": "Badge",
-                                    "props": {"label": status_text, "tone": "accent"},
+                                    "props": {"label": status_text, "tone": "info"},
                                 }
                             ],
                         )
+                        prog_env["conversation_id"] = conv_id
                         await _push_ephemeral(prog_env)
 
                     genie_res = await genie_client.ask_and_poll(
@@ -153,13 +260,15 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                         poll_interval_seconds=0.5,
                         on_progress=_genie_progress,
                     )
+                    new_genie_conv = str(genie_res.get("conversation_id") or "").strip() or None
+                    if new_genie_conv:
+                        await _upsert_conversation(genie_conv_id=new_genie_conv)
                     tmp = engine.create_structured_surface(
                         title="Genie One",
                         mode="ask_genie",
                         blocks=build_genie_a2ui_blocks(genie_res),
                     )
-                    if genie_res.get("conversation_id"):
-                        tmp["conversation_id"] = str(genie_res["conversation_id"])
+                    tmp["conversation_id"] = conv_id
                     await _push_live(tmp)
                 elif orchestrator is not None:
                     params = inspect.signature(orchestrator.run_turn).parameters

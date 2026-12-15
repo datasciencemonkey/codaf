@@ -237,10 +237,12 @@ SCHEMA_SQL: tuple[str, ...] = (
         factory_id TEXT,
         mode TEXT NOT NULL,
         title TEXT NOT NULL DEFAULT '',
+        genie_conversation_id TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
     """,
+    "ALTER TABLE codaf.conversations ADD COLUMN IF NOT EXISTS genie_conversation_id TEXT",
     """
     CREATE TABLE IF NOT EXISTS codaf.turns (
         turn_id BIGSERIAL PRIMARY KEY,
@@ -266,11 +268,15 @@ SCHEMA_SQL: tuple[str, ...] = (
         team_id TEXT NOT NULL,
         launched_by TEXT NOT NULL,
         factory_id TEXT,
+        mode TEXT,
+        prompt TEXT,
         envelope_json JSONB NOT NULL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         PRIMARY KEY (surface_id, envelope_seq)
     )
     """,
+    "ALTER TABLE codaf.a2ui_surfaces ADD COLUMN IF NOT EXISTS mode TEXT",
+    "ALTER TABLE codaf.a2ui_surfaces ADD COLUMN IF NOT EXISTS prompt TEXT",
 )
 
 
