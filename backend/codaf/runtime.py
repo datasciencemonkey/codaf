@@ -36,6 +36,7 @@ from codaf.db.leader import (
 )
 from codaf.db.migrations import run_migrations
 from codaf.db.webauthn_store import PostgresWebAuthnStore
+from codaf.execution.sandbox import build_default_target_resolver
 from codaf.genie.client import GenieOneClient
 from codaf.github.vault import GitHubTokenVault
 from codaf.llm.orchestrator import AnthropicOrchestrator
@@ -311,10 +312,19 @@ async def bootstrap_runtime(
             model=orchestrator_model,
             transport=orchestrator_transport,
         )
+        owner_ws_user = (
+            (settings.jwks_subject or settings.owner_user or "owner").strip()
+        )
         worker = FactoryWorker(
             conn=pool,
             lease=PostgresLeaderLease(dsn_source),
             broker=broker,
+            workspace_host=ws_host,
+            target_resolver=build_default_target_resolver(
+                workspace_host=ws_host,
+                broker=broker,
+                owner_workspace_user=owner_ws_user,
+            ),
         )
         omni_sup = (
             OmnigentHostSupervisor(
