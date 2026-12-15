@@ -21,6 +21,9 @@ from codaf.db.idempotency import (
 from codaf.db.pool import request_db_connection
 from codaf.execution.artifacts import safe_read_input_question
 from codaf.genie.client import GenieAuthRequiredError, GenieOneClient
+from codaf.github.links import trusted_issue_url
+from codaf.github.vault import DEFAULT_GITHUB_HOST
+from codaf.worker.launch import enqueue_approved_ticket_run, wake_worker
 
 router = APIRouter(tags=["attention"])
 
@@ -54,10 +57,12 @@ async def attention_queue(request: Request) -> dict[str, Any]:
 
         cur_tickets = await conn.execute(
             """
-            SELECT factory_id, issue_number, title, est_usd, body_hash, paths, depends_on
-            FROM codaf.tickets
-            WHERE approved_by IS NULL OR approved_body_hash IS DISTINCT FROM body_hash
-            ORDER BY updated_at DESC
+            SELECT t.factory_id, t.issue_number, t.title, t.est_usd, t.body_hash, t.paths,
+                   t.depends_on, f.config->>'repo'
+            FROM codaf.tickets t
+            LEFT JOIN codaf.factories f ON f.factory_id = t.factory_id
+            WHERE t.approved_by IS NULL OR t.approved_body_hash IS DISTINCT FROM t.body_hash
+            ORDER BY t.updated_at DESC
             """
         )
         ticket_rows = await cur_tickets.fetchall()
@@ -115,6 +120,8 @@ async def attention_queue(request: Request) -> dict[str, Any]:
             }
         )
 
+    vault = getattr(request.app.state, "github_vault", None)
+    github_host = str(getattr(vault, "host", None) or DEFAULT_GITHUB_HOST)
     for (
         factory_id,
         issue_num,
@@ -123,6 +130,7 @@ async def attention_queue(request: Request) -> dict[str, Any]:
         body_hash,
         paths,
         depends_on,
+        factory_repo,
     ) in ticket_rows:
         items.append(
             {
@@ -135,6 +143,8 @@ async def attention_queue(request: Request) -> dict[str, Any]:
                 "body_hash": body_hash,
                 "paths": list(paths or []),
                 "depends_on": [int(x) for x in (depends_on or [])],
+                # Built only from the owner-registered factory repo, never from ticket text
+                "issue_url": trusted_issue_url(factory_repo, int(issue_num), host=github_host),
             }
         )
 
@@ -254,6 +264,29 @@ async def approve_ticket(
                     json.dumps({"issue_number": int(row[1]), "body_hash": row[3]}),
                 ),
             )
+            # Approve & Launch: enqueue (or return the active) run in the SAME transaction, so a
+            # failed launch rolls the approval back and a 409 above launches nothing.
+            launch = await enqueue_approved_ticket_run(
+                conn,
+                factory_id=factory_id,
+                issue_number=issue_number,
+                launched_by=owner,
+            )
+            if launch.queued:
+                await conn.execute(
+                    """
+                    INSERT INTO codaf.events
+                      (team_id, launched_by, factory_id, run_id, source, type, data)
+                    VALUES (%s, %s, %s, %s, 'human', 'run_launched', %s::jsonb)
+                    """,
+                    (
+                        str(row[6]),
+                        owner,
+                        factory_id,
+                        launch.run_id,
+                        json.dumps({"issue_number": int(row[1]), "body_hash": row[3]}),
+                    ),
+                )
             result = {
                 "factory_id": row[0],
                 "issue_number": int(row[1]),
@@ -261,6 +294,10 @@ async def approve_ticket(
                 "approved_body_hash": row[3],
                 "approved_paths": list(row[4] or []),
                 "approved_depends_on": [int(x) for x in (row[5] or [])],
+                "launch_status": launch.status,
+                "run_id": launch.run_id,
+                "run_state": launch.run_state,
+                "already_active": launch.already_active,
             }
             if idem_key:
                 await finalize_idempotency(
@@ -269,9 +306,7 @@ async def approve_ticket(
                     status_code=200,
                     response_json=result,
                 )
-    worker = getattr(request.app.state, "worker", None)
-    if worker is not None and hasattr(worker, "wake"):
-        worker.wake()
+    wake_worker(getattr(request.app.state, "worker", None))
     return result
 
 

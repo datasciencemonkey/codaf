@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from codaf.db.pool import request_db_connection
 from codaf.db.repos import FactoryRepo
-from codaf.github.client import GitHubClient
+from codaf.github.client import GitHubAPIError, GitHubClient
 from codaf.github.service import TicketService
 from codaf.github.vault import GitHubAuthError, GitHubTokenVault, GitHubUnconfiguredError
 from codaf.llm.client import MockLLMClient
@@ -113,21 +113,38 @@ async def sync_factory_tickets(factory_id: str, request: Request) -> dict[str, A
     vault = _get_vault(request)
     owner = str(request.scope["state"]["owner_user"])
     llm = getattr(request.app.state, "llm_client", None) or MockLLMClient(responses=["[]"])
+    # Tests and local visual QA inject a mock transport; production uses the real network
+    transport = getattr(request.app.state, "github_transport", None)
     async with request_db_connection(request) as conn:
         assert conn is not None
         factory = await FactoryRepo(conn).get_factory(factory_id)
         if factory is None:
             raise HTTPException(status_code=404, detail="Factory not found")
+        repo = str(factory["config"]["repo"])
         svc = TicketService(
             conn=conn,
-            gh=GitHubClient(vault),
+            gh=GitHubClient(vault, transport=transport),
             llm=llm,
             prefs=PreferenceStore(conn),
         )
-        items = await svc.sync_factory_tickets(
-            factory_id=factory_id,
-            repo=str(factory["config"]["repo"]),
-            team_id=str(factory["team_id"]),
-            launched_by=owner,
-        )
-    return {"factory_id": factory_id, "synced": len(items), "tickets": items}
+        try:
+            items = await svc.sync_factory_tickets(
+                factory_id=factory_id,
+                repo=repo,
+                team_id=str(factory["team_id"]),
+                launched_by=owner,
+            )
+        except GitHubAuthError as exc:
+            raise HTTPException(
+                status_code=401,
+                detail="GitHub is not signed in. Connect GitHub in Settings to sync issues.",
+            ) from exc
+        except GitHubAPIError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {
+        "factory_id": factory_id,
+        "repo": repo,
+        "synced": len(items),
+        "needs_approval": sum(1 for t in items if t["needs_approval"]),
+        "tickets": items,
+    }

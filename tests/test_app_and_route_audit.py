@@ -258,6 +258,38 @@ async def test_behavioural_route_audit_enforces_default_deny_webauthn() -> None:
         assert ("POST", "/api/auth/webauthn/ws-ticket") in checked_paths
         assert ("POST", "/api/test-unguarded-mutation") in checked_paths
         assert ("DELETE", "/api/sub/item") in checked_paths
+        # Browser delivery loop (#95): Approve & Launch and Sync GitHub Issues both enqueue or
+        # mutate factory state, so they must stay behind default-deny step-up
+        for delivery_route in (
+            ("POST", "/api/tickets/{factory_id}/{issue_number}/approve"),
+            ("POST", "/api/github/factories/{factory_id}/sync"),
+        ):
+            assert delivery_route in checked_paths
+            assert delivery_route not in WEBAUTHN_EXEMPT_ROUTES
+
+
+async def test_approve_and_launch_rejects_without_step_up_and_launches_nothing() -> None:
+    """A concrete approve request with a valid CSRF token but no assertion is refused (403)."""
+    settings = _prod_settings()
+    app = create_main_app(
+        settings=settings,
+        webauthn_store=InMemoryWebAuthnStore(),
+        broker=FakeCredentialBroker(),
+    )
+    csrf = issue_csrf_token(settings.csrf_secret, settings.owner_user)
+    transport = httpx.ASGITransport(app=app, client=("203.0.113.5", 44444))
+    async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+        resp = await client.post(
+            "/api/tickets/f1/95/approve",
+            json={"expected_body_hash": "h"},
+            headers={"X-Forwarded-User": "owner-42", "Origin": BASE_URL, "X-CoDAF-CSRF": csrf},
+        )
+        sync = await client.post(
+            "/api/github/factories/f1/sync",
+            headers={"X-Forwarded-User": "owner-42", "Origin": BASE_URL, "X-CoDAF-CSRF": csrf},
+        )
+    assert resp.status_code == 403
+    assert sync.status_code == 403
 
 
 async def test_path_a_app_exposes_only_6_routes_and_ignores_forwarded_headers() -> None:

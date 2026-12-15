@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import socket
 import threading
 from pathlib import Path
 
+import httpx
 import httpx2
 import psycopg
 import pytest
@@ -103,6 +105,19 @@ _LAYOUT_VIOLATIONS_JS = """() => {
 def _assert_contained(page: object, where: str) -> None:
     violations = page.evaluate(_LAYOUT_VIOLATIONS_JS)  # type: ignore[attr-defined]
     assert violations == [], f"Layout overflow in {where}: {violations[:5]}"
+
+
+def _github_issues_mock(request: httpx.Request) -> httpx.Response:
+    """In-process GitHub REST stand-in for the browser "Sync GitHub Issues" CUJ."""
+    if request.url.path == "/repos/datasciencemonkey/codaf/issues":
+        return httpx.Response(
+            200,
+            json=[
+                {"number": 11, "title": "Show Lakebase CU ceiling", "body": "## Goal\nShow it\n"},
+                {"number": 12, "title": "Add autoscale alert", "body": "## Goal\nAlert\n"},
+            ],
+        )
+    return httpx.Response(404, json={"message": "Not Found"})
 
 
 def _free_port() -> int:
@@ -296,6 +311,7 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             srv.main_app.state.db_conn = conn
             srv.path_a_app.state.db_conn = conn
             srv.main_app.state.github_vault = vault
+            srv.main_app.state.github_transport = httpx.MockTransport(_github_issues_mock)
             srv.main_app.state.frontend_dist_dir = FRONTEND_DIST
             srv.main_app.state.a2ui_engine = a2ui_engine
             srv.main_app.state.orchestrator = AnthropicOrchestrator(
@@ -373,15 +389,26 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             _assert_contained(page, "Attention Queue")
             _capture(page, screenshot_dir / "01-attention-queue.png")
 
-            # 2. Approve ticket & reply to agent question (real FastAPI + CSRF + Postgres 16.2)
-            page.get_by_role("button", name="Approve Ticket (WebAuthn)").click()
-            page.wait_for_selector('[data-testid="action-banner"]')
+            # 2. Approve & Launch a ticket, then answer the agent (real FastAPI + CSRF + PG 16.2).
+            # The card links the GitHub issue being signed, built from the trusted factory repo.
+            issue_link = page.get_by_role("link", name="View issue #1 on GitHub ↗")
             assert (
-                "Approved ticket #1" in page.locator('[data-testid="action-banner"]').inner_text()
+                issue_link.get_attribute("href")
+                == "https://github.com/datasciencemonkey/codaf/issues/1"
             )
+            assert issue_link.get_attribute("rel") == "noopener noreferrer"
+            page.get_by_role("button", name="Approve & Launch").click()
+            page.wait_for_function(
+                "() => (document.querySelector('[data-testid=\"action-banner\"]')"
+                "?.textContent || '').includes('queued for the 6-check Gate')"
+            )
+            launch_banner = page.locator('[data-testid="action-banner"]').inner_text()
+            launched = re.search(r"Approved #1 — run (run_[0-9a-f]{12}) queued", launch_banner)
+            assert launched, launch_banner
+            launched_run_id = launched.group(1)
 
             page.get_by_label("Answer for run-ask-cuj").fill("Use Option A with pgserver")
-            page.get_by_role("button", name="Send Answer (WebAuthn)").click()
+            page.get_by_role("button", name="Send Answer").click()
             page.wait_for_function(
                 "() => (document.querySelector('[data-testid=\"action-banner\"]')"
                 "?.textContent || '').includes('run-ask-cuj')"
@@ -437,7 +464,27 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             page.get_by_role("button", name="Create Factory").click()
             page.wait_for_selector('[data-testid="factory-analytics-factory"]')
 
-            page.get_by_role("button", name="Stream SSE Transcript").click()
+            # Approve & Launch put a queued run on the board for the 6-check Gate
+            launched_card = page.locator(f'[data-testid="run-{launched_run_id}"]')
+            launched_card.wait_for()
+            assert "queued" in launched_card.inner_text()
+
+            # Sync GitHub Issues pulls open issues (mock GitHub API) into the Attention Queue
+            page.locator('[data-testid="factory-codaf-demo"]').get_by_role(
+                "button", name="Sync GitHub Issues"
+            ).click()
+            page.wait_for_function(
+                "() => (document.querySelector('[data-testid=\"action-banner\"]')"
+                "?.textContent || '').includes('Synced 2 open issues')"
+            )
+            assert (
+                page.locator('[data-testid="action-banner"]').inner_text()
+                == "Synced 2 open issues from datasciencemonkey/codaf — 2 need approval"
+            )
+
+            page.locator('[data-testid="run-run-ask-cuj"]').get_by_role(
+                "button", name="Stream SSE Transcript"
+            ).click()
             page.wait_for_selector('[data-testid="run-sse-transcript"]')
             assert (
                 "Analyzing Lakebase schema..."
@@ -459,9 +506,9 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             _assert_contained(page, "Settings: Learned Preferences")
             _capture(page, screenshot_dir / "03-preferences-quarantine.png")
 
-            page.get_by_role("button", name="Confirm & Activate (WebAuthn)").click()
+            page.get_by_role("button", name="Confirm & Activate").click()
             page.wait_for_selector('[data-testid="pref-active"]')
-            page.get_by_role("button", name="Promote to Global (WebAuthn)").click()
+            page.get_by_role("button", name="Promote to Global").click()
             page.wait_for_function(
                 "() => (document.querySelector('[data-testid=\"pref-active\"]')"
                 "?.textContent || '').includes('[global')"

@@ -54,11 +54,16 @@ export function StepUpSheet({ state: liveState, onDismiss }: Props) {
           </button>
         </div>
 
-        <p className="codaf-muted">
-          {state.status === "waiting"
-            ? `Touch your hardware key or biometric authenticator to authorize: ${state.actionLabel}`
-            : state.message || `Action "${state.actionLabel}" was not completed.`}
-        </p>
+        <div className="codaf-stepup-body">
+          <p className="codaf-muted">
+            {state.status === "waiting"
+              ? "Touch your hardware key or biometric authenticator to authorize:"
+              : state.message || "This action was not completed:"}
+          </p>
+          <p className="codaf-stepup-action" data-testid="stepup-action-label">
+            {state.actionLabel}
+          </p>
+        </div>
 
         {state.status !== "waiting" && (
           <div className="codaf-input-row">

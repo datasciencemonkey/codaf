@@ -49,6 +49,20 @@ describe("SetupPanel truthful readiness & auth UX (C3/C4/C5)", () => {
     expect(screen.getByTestId("setup-omnigent-card").textContent).not.toContain("Standby");
   });
 
+  it("drops 'Optional' from the passkey heading when an admin enforces step-up (#97)", () => {
+    const { rerender } = render(
+      <SetupPanel devMode={false} requireWebAuthn passkeyCount={1} setup={null} omnigent={null} />
+    );
+    const card = () => screen.getByTestId("setup-passkey-card");
+    expect(card().textContent).toContain("Passkey Protection (Touch ID Step-Up)");
+    expect(card().textContent).not.toContain("Optional");
+
+    rerender(
+      <SetupPanel devMode={false} requireWebAuthn={false} setup={null} omnigent={null} />
+    );
+    expect(card().textContent).toContain("Passkey Protection (Optional Touch ID Step-Up)");
+  });
+
   it("renders persistent GitHub Device Flow box with user code when flow is active (C4)", () => {
     render(
       <SetupPanel

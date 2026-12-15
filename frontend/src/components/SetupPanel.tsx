@@ -127,7 +127,11 @@ export function SetupPanel({
       <article className="codaf-item" data-testid="setup-passkey-card">
         <div className="codaf-item-row">
           <div className="codaf-item-copy">
-            <strong>Passkey Protection (Optional Touch ID Step-Up)</strong>
+            <strong>
+              {requireWebAuthn
+                ? "Passkey Protection (Touch ID Step-Up)"
+                : "Passkey Protection (Optional Touch ID Step-Up)"}
+            </strong>
             <div className="codaf-muted">
               {passkeyCount > 0
                 ? `${passkeyCount} passkey${passkeyCount === 1 ? "" : "s"} active — Touch ID is required for high-stakes actions (ticket approvals, MCP writes, factory creation, preference promotion, run cancel/retry, GitHub auth, and terminal sessions). Ask Genie & Plan Coding chat never require Touch ID.`

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-import uuid
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +20,7 @@ from codaf.execution.artifacts import ArtifactSecurityError, safe_iter_event_lin
 from codaf.github.service import TicketService
 from codaf.memory.preferences import PreferenceStore
 from codaf.protocols import CredentialBroker, FakeCredentialBroker
+from codaf.worker.launch import enqueue_approved_ticket_run, wake_worker
 
 PATH_A_MAX_BODY_BYTES = 65_536  # 64 KiB cap on Path A local requests
 PATH_A_ASK_MAX_CONCURRENCY = 4
@@ -225,95 +225,29 @@ def create_path_a_app(
                         body=launch_body,
                     )
 
-                target_kind = str(fac["config"].get("execution_target") or "sandbox")
                 for issue_num in payload.issues:
-                    status = "needs_approval"
-                    run_id: str | None = None
-                    cur = await conn.execute(
-                        """
-                        SELECT approved_by, body_hash, approved_body_hash, team_id
-                        FROM codaf.tickets
-                        WHERE factory_id = %s AND issue_number = %s
-                        """,
-                        (payload.factory_id, issue_num),
+                    launch = await enqueue_approved_ticket_run(
+                        conn,
+                        factory_id=payload.factory_id,
+                        issue_number=issue_num,
+                        launched_by=settings.owner_user,
                     )
-                    row = await cur.fetchone()
-                    if row and row[0] and row[1] == row[2]:
-                        status = "queued_for_gate"
-                        existing = await conn.execute(
-                            """
-                            SELECT run_id FROM codaf.runs
-                            WHERE factory_id = %s AND issue_number = %s
-                              AND state IN (
-                                  'queued', 'dispatched', 'running', 'publishing', 'awaiting_input'
-                              )
-                            LIMIT 1
-                            """,
-                            (payload.factory_id, issue_num),
-                        )
-                        ex_row = await existing.fetchone()
-                        if ex_row is not None:
-                            run_id = str(ex_row[0])
-                        else:
-                            cand_id = f"run_{uuid.uuid4().hex[:12]}"
-                            ins = await conn.execute(
-                                """
-                                INSERT INTO codaf.runs
-                                  (run_id, team_id, launched_by, factory_id, issue_number,
-                                   attempt, target, base_sha, state)
-                                VALUES (
-                                    %s, %s, %s, %s, %s,
-                                    (SELECT COALESCE(MAX(attempt), 0) + 1
-                                     FROM codaf.runs
-                                     WHERE factory_id = %s AND issue_number = %s),
-                                    %s, 'HEAD', 'queued'
-                                )
-                                ON CONFLICT DO NOTHING
-                                RETURNING run_id
-                                """,
-                                (
-                                    cand_id,
-                                    str(row[3]),
-                                    settings.owner_user,
-                                    payload.factory_id,
-                                    issue_num,
-                                    payload.factory_id,
-                                    issue_num,
-                                    target_kind,
-                                ),
-                            )
-                            ins_row = await ins.fetchone()
-                            if ins_row is not None:
-                                run_id = str(ins_row[0])
-                                queued_any = True
-                            else:
-                                # Concurrent active run won; return the real active run_id (B2)
-                                retry_cur = await conn.execute(
-                                    """
-                                    SELECT run_id FROM codaf.runs
-                                    WHERE factory_id = %s AND issue_number = %s
-                                      AND state IN (
-                                          'queued', 'dispatched', 'running',
-                                          'publishing', 'awaiting_input'
-                                      )
-                                    LIMIT 1
-                                    """,
-                                    (payload.factory_id, issue_num),
-                                )
-                                r_ex = await retry_cur.fetchone()
-                                run_id = str(r_ex[0]) if r_ex is not None else None
-                    entry: dict[str, Any] = {"issue": issue_num, "status": status}
-                    if run_id is not None:
-                        entry["run_id"] = run_id
+                    queued_any = queued_any or launch.queued
+                    # Path A reports unknown tickets as needing approval, as it always has
+                    queued = launch.status == "queued_for_gate"
+                    entry: dict[str, Any] = {
+                        "issue": issue_num,
+                        "status": "queued_for_gate" if queued else "needs_approval",
+                    }
+                    if launch.run_id is not None:
+                        entry["run_id"] = launch.run_id
                     results.append(entry)
             else:
                 for issue_num in payload.issues:
                     results.append({"issue": issue_num, "status": "needs_approval"})
 
         if queued_any or intake_id is not None:
-            worker = getattr(request.app.state, "worker", None)
-            if worker is not None and hasattr(worker, "wake"):
-                worker.wake()
+            wake_worker(getattr(request.app.state, "worker", None))
         resp: dict[str, Any] = {
             "principal": request.scope["state"]["principal"],
             "factory_id": payload.factory_id,
