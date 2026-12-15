@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { App } from "./App";
+import { App, upsertStreamedTurn } from "./App";
+import type { A2UIEnvelope } from "./a2ui/A2UISurface";
 
 describe("CoDAF Control Plane SPA", () => {
   afterEach(() => {
@@ -116,5 +117,27 @@ describe("CoDAF Control Plane SPA", () => {
     fireEvent.keyDown(window, { key: "b", ctrlKey: true });
     expect(shell.classList.contains("is-rail-collapsed")).toBe(false);
     expect(window.localStorage.getItem("codaf-sidebar-collapsed")).toBe("false");
+  });
+
+  it("morphs streamed A2UI envelopes with the same surface_id in place instead of duplicating bubbles", () => {
+    const mkEnv = (seq: number, text: string): A2UIEnvelope => ({
+      envelope_seq: seq,
+      surface_id: "surf_live_1",
+      message: {
+        version: "1.0",
+        updateComponents: {
+          surfaceId: "surf_live_1",
+          components: [{ id: "m", component: "Markdown", props: { text } }],
+        },
+      },
+    });
+    let turns = upsertStreamedTurn([], mkEnv(1, "Step 1…"), "plan_coding", "Add alerts");
+    turns = upsertStreamedTurn(turns, mkEnv(2, "Step 2…"), "plan_coding", "Add alerts");
+    turns = upsertStreamedTurn(turns, mkEnv(3, "Final plan"), "plan_coding", "Add alerts");
+    // Out-of-order older frame is ignored
+    turns = upsertStreamedTurn(turns, mkEnv(2, "Stale"), "plan_coding", "Add alerts");
+
+    expect(turns).toHaveLength(1);
+    expect(turns[0].envelope.envelope_seq).toBe(3);
   });
 });

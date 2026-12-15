@@ -95,6 +95,23 @@ interface WorkspaceTurn {
   envelope: A2UIEnvelope;
 }
 
+/** Upsert a streamed A2UI envelope by surface_id so live SSE frames morph one turn in place. */
+export function upsertStreamedTurn(
+  prev: WorkspaceTurn[],
+  env: A2UIEnvelope,
+  mode: PromptMode,
+  prompt: string
+): WorkspaceTurn[] {
+  const idx = prev.findIndex((t) => t.id === env.surface_id);
+  if (idx >= 0) {
+    if (env.envelope_seq < prev[idx].envelope.envelope_seq) return prev;
+    const next = [...prev];
+    next[idx] = { ...next[idx], envelope: env };
+    return next;
+  }
+  return [...prev, { id: env.surface_id, mode, prompt, envelope: env }];
+}
+
 export interface AppProps {
   initialAttention?: AttentionItem[];
   initialPreferences?: PreferenceItem[];
@@ -179,6 +196,7 @@ export function App({
   const [mode, setMode] = useState<PromptMode>("ask_genie");
   const [prompt, setPrompt] = useState("");
   const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
+  const [activeSurfaceId, setActiveSurfaceId] = useState<string | null>(null);
   const [turnElapsedSec, setTurnElapsedSec] = useState(0);
   const [selectedFactoryId, setSelectedFactoryId] = useState<string>("");
   const [submittingTurn, setSubmittingTurn] = useState(false);
@@ -909,16 +927,15 @@ export function App({
         if ("conversation_id" in data && typeof data.conversation_id === "string" && data.conversation_id) {
           setConversationId(data.conversation_id);
         }
+        if ("surface_id" in data && typeof data.surface_id === "string" && data.surface_id) {
+          setActiveSurfaceId(data.surface_id);
+        }
 
         const appendEnvelope = (env: A2UIEnvelope) => {
           if (env.conversation_id) {
             setConversationId(env.conversation_id);
           }
-          setTurns((prev) => {
-            const turnId = `${env.surface_id}-${env.envelope_seq}`;
-            if (prev.some((t) => t.id === turnId)) return prev;
-            return [...prev, { id: turnId, mode: activeMode, prompt: cleanPrompt, envelope: env }];
-          });
+          setTurns((prev) => upsertStreamedTurn(prev, env, activeMode, cleanPrompt));
         };
 
         if (resp.status === 202 && "stream_url" in data && data.stream_url) {
@@ -953,6 +970,7 @@ export function App({
       } finally {
         setSubmittingTurn(false);
         setPendingPrompt(null);
+        setActiveSurfaceId(null);
       }
       return;
     }
@@ -998,6 +1016,17 @@ export function App({
       setMode(targetMode);
       await handleSubmitPrompt(payload.prompt, targetMode);
       return;
+    }
+    if (action === "draft_ticket_preview" && Object.keys(payload).length > 0) {
+      const summary = Object.entries(payload)
+        .filter(([, v]) => v !== "" && v !== undefined && v !== null)
+        .map(([k, v]) => `${k}: ${String(v)}`)
+        .join(", ");
+      if (summary) {
+        setMode("plan_coding");
+        await handleSubmitPrompt(`Proceed with these scoping choices: ${summary}`, "plan_coding");
+        return;
+      }
     }
     if (!isLiveMode || !csrfToken) return;
     const path = "/api/a2ui/event";
@@ -1414,12 +1443,13 @@ export function App({
                   ))}
                   {submittingTurn && (
                     <div className="codaf-turn">
-                      {pendingPrompt && (
-                        <div className="codaf-turn-prompt">
-                          <span className="codaf-pill">{mode}</span>
-                          <span>{pendingPrompt}</span>
-                        </div>
-                      )}
+                      {pendingPrompt &&
+                        !(activeSurfaceId && turns.some((t) => t.id === activeSurfaceId)) && (
+                          <div className="codaf-turn-prompt">
+                            <span className="codaf-pill">{mode}</span>
+                            <span>{pendingPrompt}</span>
+                          </div>
+                        )}
                       <div
                         className="codaf-turn-status"
                         aria-busy="true"
@@ -1429,7 +1459,7 @@ export function App({
                         <span>
                           {mode === "ask_genie"
                             ? `Genie One is searching workspace docs & data… (${turnElapsedSec}s)`
-                            : `Claude Opus 5.5 is planning & checking context… (${turnElapsedSec}s)`}
+                            : `Claude Opus 5.5 is streaming & planning… (${turnElapsedSec}s)`}
                         </span>
                       </div>
                     </div>

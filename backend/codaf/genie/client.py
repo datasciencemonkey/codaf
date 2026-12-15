@@ -8,10 +8,12 @@ import hmac
 import json
 import re
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
 
+from codaf.a2ui.engine import escape_markdown_html
 from codaf.auth.cred_store import compute_row_hmac_ring, verify_row_hmac_ring
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.protocols import CredentialBroker
@@ -91,6 +93,194 @@ def format_genie_response_markdown(res: dict[str, Any]) -> str:
         st = res.get("status", "unknown")
         return f"Genie One returned status `{st}`:\n\n```json\n{raw_dump}\n```"
     return "\n\n".join(parts)
+
+
+def _extract_tabular_query_result(qr: Any) -> tuple[list[str], list[list[str]]] | None:
+    """Extract (columns, rows) from Databricks SQL Statement / Genie query_result shapes."""
+    if not qr:
+        return None
+    if isinstance(qr, list) and qr and all(isinstance(r, dict) for r in qr):
+        cols = [str(k) for k in qr[0]]
+        rows = [[str(r.get(c, "")) for c in cols] for r in qr[:100]]
+        return cols, rows
+    if not isinstance(qr, dict):
+        return None
+
+    # Unwrap optional nested statement_response envelope
+    target = qr.get("statement_response") if isinstance(qr.get("statement_response"), dict) else qr
+    manifest = target.get("manifest") if isinstance(target.get("manifest"), dict) else None
+    result_obj = target.get("result") if isinstance(target.get("result"), dict) else None
+    if manifest and result_obj:
+        schema_cols = (manifest.get("schema") or {}).get("columns") or []
+        cols = [
+            str(c.get("name") if isinstance(c, dict) else c)
+            for c in schema_cols
+            if (isinstance(c, dict) and c.get("name")) or isinstance(c, str)
+        ]
+        raw_rows = result_obj.get("data_array") or result_obj.get("rows") or []
+        if cols and isinstance(raw_rows, list):
+            rows = [
+                ["" if cell is None else str(cell) for cell in (r if isinstance(r, list) else [r])]
+                for r in raw_rows[:100]
+            ]
+            return cols, rows
+
+    raw_cols = target.get("columns")
+    raw_rows = target.get("rows") if target.get("rows") is not None else target.get("data_array")
+    if isinstance(raw_cols, list) and raw_cols and isinstance(raw_rows, list):
+        cols = [
+            str(c.get("name") if isinstance(c, dict) else c)
+            for c in raw_cols
+        ]
+        rows = [
+            ["" if cell is None else str(cell) for cell in (r if isinstance(r, list) else [r])]
+            for r in raw_rows[:100]
+        ]
+        return cols, rows
+    return None
+
+
+def build_genie_a2ui_blocks(res: dict[str, Any]) -> list[dict[str, Any]]:
+    """Convert a Genie One MCP ask_and_poll payload into rich custom-catalog A2UI blocks."""
+    resp = res.get("response")
+    narrative_parts: list[str] = []
+    sql_queries: list[str] = []
+
+    if isinstance(resp, dict):
+        for key in ("final_answer", "answer", "text", "summary", "content", "message", "error"):
+            val = resp.get(key)
+            if isinstance(val, str) and val.strip() and val.strip() not in narrative_parts:
+                narrative_parts.append(val.strip())
+        top_sql = resp.get("sql") or resp.get("query")
+        if isinstance(top_sql, str) and top_sql.strip():
+            sql_queries.append(top_sql.strip())
+
+        items = resp.get("items") or resp.get("attachments")
+        if isinstance(items, list):
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                for sub_k in ("text", "content", "description", "answer"):
+                    sv = item.get(sub_k)
+                    if isinstance(sv, str) and sv.strip() and sv.strip() not in narrative_parts:
+                        narrative_parts.append(sv.strip())
+                sql_txt = item.get("sql") or item.get("query")
+                if (
+                    isinstance(sql_txt, str)
+                    and sql_txt.strip()
+                    and sql_txt.strip() not in sql_queries
+                ):
+                    sql_queries.append(sql_txt.strip())
+
+        deep_link = resp.get("deep_link")
+        if isinstance(deep_link, str) and deep_link.startswith("https://"):
+            narrative_parts.append(f"[Open full thread in Genie One]({deep_link})")
+    elif isinstance(res.get("result"), str) and str(res["result"]).strip():
+        narrative_parts.append(str(res["result"]).strip())
+
+    blocks: list[dict[str, Any]] = []
+    if narrative_parts:
+        md_text = escape_markdown_html("\n\n".join(narrative_parts))
+        blocks.append({"id": "genie-md", "component": "Markdown", "props": {"text": md_text}})
+
+    tabular = _extract_tabular_query_result(res.get("query_result"))
+    if tabular is not None:
+        cols, rows = tabular
+        if len(rows) == 1 and 1 <= len(cols) <= 4:
+            blocks.append(
+                {
+                    "id": "genie-kpi-row",
+                    "component": "Row",
+                    "children": [
+                        {
+                            "id": f"genie-kpi-{idx}",
+                            "component": "Metric",
+                            "props": {
+                                "label": cols[idx],
+                                "value": rows[0][idx] if idx < len(rows[0]) else "",
+                            },
+                        }
+                        for idx in range(len(cols))
+                    ],
+                }
+            )
+        blocks.append(
+            {
+                "id": "genie-table",
+                "component": "Table",
+                "props": {"columns": cols, "rows": rows},
+            }
+        )
+    elif res.get("query_result"):
+        qr = res["query_result"]
+        qr_text = (
+            json.dumps(qr, indent=2, default=str)[:3000]
+            if isinstance(qr, (dict, list))
+            else str(qr)[:3000]
+        )
+        blocks.append(
+            {
+                "id": "genie-qr-code",
+                "component": "CodeBlock",
+                "props": {"language": "json", "code": qr_text},
+            }
+        )
+
+    for idx, sql_txt in enumerate(sql_queries[:3]):
+        blocks.append(
+            {
+                "id": f"genie-sql-{idx}",
+                "component": "CodeBlock",
+                "props": {"language": "sql", "code": sql_txt[:6000]},
+            }
+        )
+
+    if not blocks:
+        fallback_md = escape_markdown_html(format_genie_response_markdown(res))
+        blocks.append(
+            {"id": "genie-fallback", "component": "Markdown", "props": {"text": fallback_md}}
+        )
+
+    # Conversational follow-up quick-reply chips (stay in ask_genie mode)
+    blocks.append(
+        {
+            "id": "genie-followups",
+            "component": "Row",
+            "children": [
+                {
+                    "id": "genie-fu-1",
+                    "component": "Button",
+                    "props": {
+                        "label": "Break down key drivers",
+                        "onClick": {
+                            "@call": "invoke_codaf_action",
+                            "action": "run_genie_followup",
+                            "payload": {
+                                "prompt": "Break down the main drivers behind those results.",
+                                "mode": "ask_genie",
+                            },
+                        },
+                    },
+                },
+                {
+                    "id": "genie-fu-2",
+                    "component": "Button",
+                    "props": {
+                        "label": "Show sources & SQL",
+                        "onClick": {
+                            "@call": "invoke_codaf_action",
+                            "action": "run_genie_followup",
+                            "payload": {
+                                "prompt": "Show the underlying sources, tables, or SQL used.",
+                                "mode": "ask_genie",
+                            },
+                        },
+                    },
+                },
+            ],
+        }
+    )
+    return blocks
 
 
 class GenieOneClient:
@@ -223,8 +413,11 @@ class GenieOneClient:
         mcp_service: str = "system.ai.genie_one_mcp",
         max_polls: int = 12,
         poll_interval_seconds: float = 0.05,
+        on_progress: Callable[[str], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """Run Genie One workflow directly: genie_ask -> bounded poll -> genie_get_query_result."""
+        if on_progress is not None:
+            await on_progress("Submitting question to Genie One…")
         ask_args: dict[str, Any] = {"question": question}
         if conversation_id:
             ask_args["conversation_id"] = conversation_id
@@ -254,6 +447,11 @@ class GenieOneClient:
             for attempt in range(max_polls):
                 if attempt > 0 and poll_interval_seconds > 0:
                     await asyncio.sleep(min(poll_interval_seconds * min(2**attempt, 8), 3.0))
+                if on_progress is not None:
+                    await on_progress(
+                        f"Genie One is analyzing workspace docs & data… "
+                        f"(check {attempt + 1}/{max_polls})"
+                    )
                 polled = await self.invoke_tool(
                     tool_name="genie_poll_response",
                     arguments={"conversation_id": conv_id, poll_key: str(poll_id)},
@@ -273,6 +471,8 @@ class GenieOneClient:
         item_id = poll_payload.get("item_id")
         att_id = poll_payload.get("attachment_id")
         if status == "COMPLETED" and poll_id and (item_id or att_id):
+            if on_progress is not None:
+                await on_progress("Fetching structured query results from Genie One…")
             qr_args: dict[str, Any] = {"conversation_id": conv_id}
             if resp_id is not None or item_id is not None:
                 qr_args["response_id"] = str(poll_id)
