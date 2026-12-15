@@ -10,30 +10,36 @@ export interface TerminalTab {
   ssh_command?: string | null;
 }
 
-type WsState = "idle" | "connecting" | "connected" | "disconnected" | "conflict";
+type WsState = "idle" | "connecting" | "connected" | "disconnected" | "closed" | "conflict";
 
 interface Props {
   initialTabs?: TerminalTab[];
+  maxSessions?: number;
   liveWebSocket?: boolean;
   csrfToken?: string;
   devMode?: boolean;
-  onCreateSession?: (sshCommand?: string) => void;
-  onCloseSession?: (sessionId: string) => void;
+  wsTicketRequired?: boolean;
+  onCreateSession?: (sshCommand?: string) => Promise<TerminalTab | void> | TerminalTab | void;
+  onCloseSession?: (sessionId: string) => Promise<void> | void;
 }
 
 export function TerminalView({
   initialTabs = [],
+  maxSessions = 2,
   liveWebSocket = false,
   csrfToken = "",
   devMode = true,
+  wsTicketRequired,
   onCreateSession,
   onCloseSession,
 }: Props) {
+  const requiresWsTicket = wsTicketRequired ?? !devMode;
   const [tabs, setTabs] = useState<TerminalTab[]>(initialTabs);
   const [activeId, setActiveId] = useState<string | null>(initialTabs[0]?.session_id ?? null);
   const [output, setOutput] = useState<Record<string, string>>({});
   const [cmdInput, setCmdInput] = useState("");
   const [wsState, setWsState] = useState<WsState>("idle");
+  const [creating, setCreating] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const xtermHostRef = useRef<HTMLDivElement | null>(null);
   const xtermRef = useRef<Terminal | null>(null);
@@ -136,14 +142,17 @@ export function TerminalView({
       return;
     }
     let cancelled = false;
+    const ac = new AbortController();
     let ws: WebSocket | null = null;
     setWsState("connecting");
 
     void (async () => {
       try {
         const ticket =
-          !devMode && csrfToken ? await mintTerminalWsTicket(activeId, csrfToken, false) : null;
-        if (cancelled) return;
+          requiresWsTicket && csrfToken
+            ? await mintTerminalWsTicket(activeId, csrfToken, false, ac.signal)
+            : null;
+        if (cancelled || ac.signal.aborted) return;
         const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
         const qs = ticket ? `?ws_ticket=${encodeURIComponent(ticket)}` : "";
         ws = new WebSocket(
@@ -173,7 +182,13 @@ export function TerminalView({
         };
 
         ws.onclose = (ev) => {
-          setWsState(ev.code === 4409 ? "conflict" : "disconnected");
+          if (ev.code === 4409) {
+            setWsState("conflict");
+          } else if (ev.code === 4410) {
+            setWsState("closed");
+          } else {
+            setWsState("disconnected");
+          }
         };
 
         ws.onerror = () => {
@@ -186,33 +201,48 @@ export function TerminalView({
 
     return () => {
       cancelled = true;
+      ac.abort();
       ws?.close();
       wsRef.current = null;
     };
-  }, [liveWebSocket, activeId, csrfToken, devMode]);
+  }, [liveWebSocket, activeId, csrfToken, requiresWsTicket]);
 
-  const handleNew = () => {
+  const atCapacity = tabs.length >= maxSessions;
+
+  const handleNew = async () => {
+    if (atCapacity || creating) return;
     if (liveWebSocket && onCreateSession) {
-      onCreateSession();
+      setCreating(true);
+      try {
+        const created = await onCreateSession();
+        if (created && typeof created === "object" && "session_id" in created) {
+          setTabs((prev) =>
+            prev.some((t) => t.session_id === created.session_id) ? prev : [...prev, created]
+          );
+          setActiveId(created.session_id);
+        }
+      } finally {
+        setCreating(false);
+      }
       return;
     }
     const id = `term_${tabs.length + 1}`;
     setTabs([...tabs, { session_id: id }]);
     setActiveId(id);
-    onCreateSession?.();
+    void onCreateSession?.();
   };
 
   const handleClose = (sid: string) => {
-    if (liveWebSocket && onCloseSession) {
-      onCloseSession(sid);
-      return;
-    }
+    // Optimistically remove chip and switch active tab cleanly (A2)
     const remaining = tabs.filter((t) => t.session_id !== sid);
     setTabs(remaining);
     if (activeId === sid) {
+      wsRef.current?.close();
+      wsRef.current = null;
+      setWsState(remaining.length > 0 ? "connecting" : "idle");
       setActiveId(remaining[0]?.session_id ?? null);
     }
-    onCloseSession?.(sid);
+    void onCloseSession?.(sid);
   };
 
   const handleSend = () => {
@@ -238,49 +268,67 @@ export function TerminalView({
         ? "Connecting"
         : wsState === "conflict"
           ? "Attached elsewhere"
-          : wsState === "disconnected"
-            ? "Disconnected"
-            : "Local preview";
+          : wsState === "closed"
+            ? "Closed"
+            : wsState === "disconnected"
+              ? "Disconnected"
+              : "Local preview";
 
   return (
     <section className="codaf-section" aria-label="Browser Terminal">
       <div className="codaf-section-head">
         <h2>Browser Terminal</h2>
         <div className="codaf-input-row">
+          <span className="codaf-pill codaf-tabular" data-testid="terminal-capacity-pill">
+            {tabs.length} / {maxSessions} terminals
+          </span>
           {liveWebSocket && active && (
             <button type="button" className="btn-xs" onClick={handleSendCtrlC}>
               Send Ctrl-C
             </button>
           )}
-          <button type="button" className="btn-primary" onClick={handleNew}>
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={atCapacity || creating}
+            title={atCapacity ? `Max ${maxSessions} terminals reached` : "Start a new scrubbed PTY tab"}
+            onClick={() => void handleNew()}
+          >
             <TerminalIcon size={14} />
-            <span>New Terminal Tab</span>
+            <span>{atCapacity ? `Max ${maxSessions} terminals` : "New Terminal Tab"}</span>
           </button>
         </div>
       </div>
 
       {tabs.length > 0 && (
         <div role="tablist" className="codaf-tablist" aria-label="Terminal Sessions">
-          {tabs.map((t) => (
-            <div key={t.session_id} className="codaf-tab-chip">
-              <button
-                role="tab"
-                type="button"
-                aria-selected={t.session_id === activeId}
-                onClick={() => setActiveId(t.session_id)}
-              >
-                {t.session_id}
-              </button>
-              <button
-                type="button"
-                className="codaf-tab-close"
-                aria-label={`Close ${t.session_id}`}
-                onClick={() => handleClose(t.session_id)}
-              >
-                <CloseIcon size={12} />
-              </button>
-            </div>
-          ))}
+          {tabs.map((t, idx) => {
+            const label =
+              t.session_id.startsWith("term_") && t.session_id.length > 8
+                ? `Terminal ${idx + 1}`
+                : t.session_id;
+            return (
+              <div key={t.session_id} className="codaf-tab-chip">
+                <button
+                  role="tab"
+                  type="button"
+                  title={t.session_id}
+                  aria-selected={t.session_id === activeId}
+                  onClick={() => setActiveId(t.session_id)}
+                >
+                  {label}
+                </button>
+                <button
+                  type="button"
+                  className="codaf-tab-close"
+                  aria-label={`Close ${t.session_id}`}
+                  onClick={() => handleClose(t.session_id)}
+                >
+                  <CloseIcon size={12} />
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
 
