@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -21,11 +22,82 @@ ALLOWED_DEVICE_SCOPES: frozenset[str] = frozenset(
 )
 DEFAULT_DEVICE_SCOPES = "model-serving genie files offline_access"
 MAX_DEVICE_SESSION_SECONDS = 86_400  # Verified 24h non-extendable ceiling
+DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
 _DISALLOWED_PUBLIC_CLI_CLIENT = "databricks" + "-cli"
 
 
 class DatabricksOIDCError(RuntimeError):
     """Raised on Databricks OIDC discovery or device-code login failures."""
+
+
+class DeviceCodeUnsupportedError(DatabricksOIDCError):
+    """Raised when workspace OIDC discovery lacks device-code authorization (OBO fallback)."""
+
+
+@dataclass(frozen=True, slots=True)
+class OIDCCapabilities:
+    """Parsed `/oidc/.well-known/oauth-authorization-server` capabilities for a Databricks host."""
+
+    workspace_host: str
+    issuer: str | None
+    token_endpoint: str
+    authorization_endpoint: str | None
+    device_authorization_endpoint: str | None
+    jwks_uri: str | None
+    grant_types_supported: tuple[str, ...]
+    scopes_supported: tuple[str, ...]
+    device_code_supported: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "workspace_host": self.workspace_host,
+            "issuer": self.issuer,
+            "token_endpoint": self.token_endpoint,
+            "authorization_endpoint": self.authorization_endpoint,
+            "device_authorization_endpoint": self.device_authorization_endpoint,
+            "jwks_uri": self.jwks_uri,
+            "grant_types_supported": list(self.grant_types_supported),
+            "scopes_supported": list(self.scopes_supported),
+            "device_code_supported": self.device_code_supported,
+            "fallback_mode": None if self.device_code_supported else "INTERACTIVE_OBO_ONLY",
+        }
+
+
+async def discover_oidc_capabilities(
+    workspace_host: str,
+    *,
+    transport: httpx.AsyncBaseTransport | httpx.BaseTransport | None = None,
+) -> OIDCCapabilities:
+    """Fetch and parse live Databricks workspace OIDC discovery metadata (Spike S1)."""
+    base = workspace_host.strip().rstrip("/")
+    if not base.startswith(("http://", "https://")):
+        base = f"https://{base}"
+    url = f"{base}/oidc/.well-known/oauth-authorization-server"
+    async with httpx.AsyncClient(transport=transport, timeout=20.0) as client:
+        resp = await client.get(url)
+    if resp.status_code >= 400:
+        raise DatabricksOIDCError(f"OIDC discovery failed ({resp.status_code}): {resp.text}")
+    data = resp.json()
+    raw_device_ep = str(data.get("device_authorization_endpoint") or "").strip() or None
+    grants = tuple(str(g) for g in (data.get("grant_types_supported") or []) if g)
+    scopes = tuple(str(s) for s in (data.get("scopes_supported") or []) if s)
+    device_supported = bool(raw_device_ep or (DEVICE_CODE_GRANT_TYPE in grants))
+    token_ep = str(data.get("token_endpoint") or f"{base}/oidc/v1/token").strip()
+    return OIDCCapabilities(
+        workspace_host=base,
+        issuer=str(data.get("issuer") or "").strip() or None,
+        token_endpoint=token_ep,
+        authorization_endpoint=str(data.get("authorization_endpoint") or "").strip() or None,
+        device_authorization_endpoint=(
+            raw_device_ep
+            if raw_device_ep is not None
+            else (f"{base}/oidc/v1/device/code" if device_supported else None)
+        ),
+        jwks_uri=str(data.get("jwks_uri") or "").strip() or None,
+        grant_types_supported=grants,
+        scopes_supported=scopes,
+        device_code_supported=device_supported,
+    )
 
 
 def validate_oauth_client_and_scopes(
@@ -58,7 +130,7 @@ def ephemeral_cli_env(
     access_token: str,
     base_env: dict[str, str] | None = None,
 ) -> Iterator[dict[str, str]]:
-    """Provide a scrubbed CLI env passing the short-lived token via a 0600 file (zero env token)."""
+    """Provide scrubbed CLI env with isolated HOME & 0600 config (never writes ~/.databricks)."""
     cleaned_token = access_token.strip()
     if not cleaned_token:
         raise DatabricksOIDCError("Empty access_token for ephemeral CLI handoff")
@@ -68,6 +140,9 @@ def ephemeral_cli_env(
         cfg_body = f"[DEFAULT]\nhost = {host}\ntoken = {cleaned_token}\n"
         cfg_file = write_secret_file_0600(tmp_dir, "databrickscfg", cfg_body)
         env = build_child_env(base_env)
+        env["HOME"] = str(tmp_dir)
+        env["XDG_CONFIG_HOME"] = str(tmp_dir / "xdg-config")
+        env["XDG_CACHE_HOME"] = str(tmp_dir / "xdg-cache")
         env["DATABRICKS_HOST"] = host
         env["DATABRICKS_CONFIG_FILE"] = str(cfg_file)
         yield env
@@ -117,25 +192,27 @@ class DatabricksDeviceCodeClient:
         self._transport = transport
         self._clock = time.time if clock is None else clock
 
+    async def discover_capabilities(self) -> OIDCCapabilities:
+        return await discover_oidc_capabilities(self._base, transport=self._transport)
+
     async def discover_endpoints(self) -> dict[str, str]:
-        url = f"{self._base}/oidc/.well-known/oauth-authorization-server"
-        async with httpx.AsyncClient(transport=self._transport, timeout=20.0) as client:
-            resp = await client.get(url)
-        if resp.status_code >= 400:
-            raise DatabricksOIDCError(f"OIDC discovery failed ({resp.status_code}): {resp.text}")
-        data = resp.json()
-        device_ep = str(
-            data.get("device_authorization_endpoint") or f"{self._base}/oidc/v1/device/code"
-        )
-        token_ep = str(data.get("token_endpoint") or f"{self._base}/oidc/v1/token")
-        return {"device_authorization_endpoint": device_ep, "token_endpoint": token_ep}
+        caps = await self.discover_capabilities()
+        return {
+            "device_authorization_endpoint": caps.device_authorization_endpoint or "",
+            "token_endpoint": caps.token_endpoint,
+        }
 
     async def start_device_login(self, scopes: str = DEFAULT_DEVICE_SCOPES) -> dict[str, Any]:
         _, validated_scopes = validate_oauth_client_and_scopes(self._client_id, scopes)
-        eps = await self.discover_endpoints()
+        caps = await self.discover_capabilities()
+        if not caps.device_code_supported or not caps.device_authorization_endpoint:
+            raise DeviceCodeUnsupportedError(
+                f"Workspace {self._base} OIDC discovery does not advertise device-code "
+                "authorization; falling back to INTERACTIVE_OBO_ONLY mode"
+            )
         async with httpx.AsyncClient(transport=self._transport, timeout=20.0) as client:
             resp = await client.post(
-                eps["device_authorization_endpoint"],
+                caps.device_authorization_endpoint,
                 data={"client_id": self._client_id, "scope": " ".join(validated_scopes)},
             )
         if resp.status_code >= 400:
@@ -152,7 +229,7 @@ class DatabricksDeviceCodeClient:
             ),
             "expires_in": int(data.get("expires_in", 600)),
             "interval": int(data.get("interval", 5)),
-            "token_endpoint": eps["token_endpoint"],
+            "token_endpoint": caps.token_endpoint,
         }
 
     async def poll_device_login(
