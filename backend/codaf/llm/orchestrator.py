@@ -907,7 +907,7 @@ class AnthropicOrchestrator:
                 {
                     "id": "stream-status",
                     "component": "Badge",
-                    "props": {"label": status_label, "tone": "accent"},
+                    "props": {"label": status_label, "tone": "info"},
                 }
             ]
             if partial_md.strip():
@@ -1235,15 +1235,52 @@ class AnthropicOrchestrator:
                 retry_prompt=prompt,
             )
         else:
-            env = (
-                emitted[-1]
-                if emitted
-                else self._a2ui.create_turn_surface(
+            if emitted:
+                last_card = emitted[-1]
+                root_comps = (
+                    (last_card.get("message") or {})
+                    .get("updateComponents", {})
+                    .get("components", [])
+                )
+                card_title = (
+                    str((root_comps[0].get("props") or {}).get("title") or "").strip()
+                    if root_comps
+                    else ""
+                ) or ("CoDAF Planner" if mode == "plan_coding" else "CoDAF Assistant")
+                card_children = (
+                    list(root_comps[0].get("children") or []) if root_comps else []
+                )
+                existing_md = "\n".join(
+                    str((c.get("props") or {}).get("text") or "")
+                    for c in card_children
+                    if isinstance(c, dict) and c.get("component") == "Markdown"
+                )
+                merged_blocks: list[dict[str, Any]] = []
+                if (
+                    final_text
+                    and final_text != "Completed orchestrator turn."
+                    and final_text not in existing_md
+                ):
+                    merged_blocks.append(
+                        {
+                            "id": "final-narration-md",
+                            "component": "Markdown",
+                            "props": {"text": escape_markdown_html(final_text)},
+                        }
+                    )
+                merged_blocks.extend(card_children)
+                env = self._a2ui.create_structured_surface(
+                    title=card_title,
+                    mode=mode,
+                    blocks=merged_blocks,
+                    data_model=(last_card.get("message") or {}).get("updateDataModel"),
+                )
+            else:
+                env = self._a2ui.create_turn_surface(
                     mode=mode,
                     prompt=prompt,
                     answer_text=final_text,
                 )
-            )
 
         env["conversation_id"] = conv_id
         await self._a2ui.persist_envelope(
@@ -1265,7 +1302,9 @@ class AnthropicOrchestrator:
             output_tokens=out_toks,
             principal=principal,
         )
-        if on_envelope is not None and (not emitted or env is not emitted[-1]):
+        # ALWAYS emit the final validated composite envelope last so streamed narration
+        # can never clobber a structured render_surface card (B1).
+        if on_envelope is not None:
             await on_envelope(env)
         return OrchestratorTurnResult(
             text=final_text,

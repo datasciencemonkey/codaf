@@ -256,7 +256,11 @@ class A2UIEngine:
         title: str | None = None,
     ) -> dict[str, Any]:
         surface_id = f"surf_{uuid.uuid4().hex[:12]}"
-        heading = (title or "").strip() or f"CoDAF ({mode})"
+        default_title = {
+            "ask_genie": "Genie One",
+            "plan_coding": "CoDAF Planner",
+        }.get(mode, "CoDAF Assistant")
+        heading = (title or "").strip() or default_title
         msg = {
             "version": "1.0",
             "updateComponents": {
@@ -267,11 +271,6 @@ class A2UIEngine:
                         "component": "Card",
                         "props": {"title": heading},
                         "children": [
-                            {
-                                "id": "badge-mode",
-                                "component": "Badge",
-                                "props": {"label": mode},
-                            },
                             {
                                 "id": "answer-md",
                                 "component": "Markdown",
@@ -294,9 +293,7 @@ class A2UIEngine:
     ) -> dict[str, Any]:
         """Build and validate a structured custom-catalog surface (+ optional updateDataModel)."""
         surface_id = f"surf_{uuid.uuid4().hex[:12]}"
-        children: list[dict[str, Any]] = [
-            {"id": "badge-mode", "component": "Badge", "props": {"label": mode}}
-        ]
+        children: list[dict[str, Any]] = []
         for idx, raw_block in enumerate(blocks):
             if not isinstance(raw_block, dict):
                 raise A2UIValidationError(f"Block #{idx} must be a JSON object")

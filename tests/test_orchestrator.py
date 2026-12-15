@@ -254,9 +254,8 @@ async def test_orchestrator_multi_turn_preserves_thinking_blocks_and_persists_a2
     )
     assert turn1.conversation_id.startswith("conv_")
     # SQL operators `<` and `>` preserved cleanly (not stripped!)
-    md_text = turn1.envelope["message"]["updateComponents"]["components"][0]["children"][1][
-        "props"
-    ]["text"]
+    children = turn1.envelope["message"]["updateComponents"]["components"][0]["children"]
+    md_text = next(c for c in children if c["component"] == "Markdown")["props"]["text"]
     assert "revenue > 1000 AND cost < 500" in md_text
 
     # Simulate process restart: brand new A2UIEngine + AnthropicOrchestrator instance!
