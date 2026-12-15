@@ -11,5 +11,7 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     globals: true,
+    // Vitest blanks stylesheets by default; styles.test.ts reads the real source via ?raw
+    css: { include: [/styles\.css/] },
   },
 });

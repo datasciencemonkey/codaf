@@ -41,6 +41,7 @@
   --topbar-glass: rgba(255, 255, 255, 0.86);
   --fabric-wire: #a3b1c4;
   --fabric-grid: rgba(15, 23, 42, 0.08);
+  --scroll-shadow: rgba(15, 23, 42, 0.16);
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --dur-fast: 140ms;
   --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -85,6 +86,7 @@
   --topbar-glass: rgba(20, 27, 41, 0.84);
   --fabric-wire: #44567a;
   --fabric-grid: rgba(148, 163, 184, 0.11);
+  --scroll-shadow: rgba(0, 0, 0, 0.55);
 }
 
 * {
@@ -141,28 +143,37 @@ h4 {
   transition: grid-template-columns 180ms var(--ease-out);
 }
 
-/* Collapsed icon rail keeps sidebar toggle & navigation reachable on the sidebar itself (D6) */
+/* Collapsed icon rail keeps sidebar toggle & navigation reachable on the sidebar itself (D6).
+   Rail sections stay full-width so the brand and status separators span the whole rail. */
 .codaf-shell.is-rail-collapsed {
   grid-template-columns: 60px minmax(0, 1fr);
 }
 
 .codaf-shell.is-rail-collapsed .codaf-rail {
   padding: 14px 8px;
-  align-items: center;
 }
 
 .codaf-shell.is-rail-collapsed .codaf-rail-label {
   display: none;
 }
 
+.codaf-shell.is-rail-collapsed .codaf-brand {
+  padding: 2px 0 12px;
+  align-items: center;
+}
+
 .codaf-shell.is-rail-collapsed .codaf-brand-row {
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .codaf-shell.is-rail-collapsed .codaf-nav-btn {
   justify-content: center;
-  padding: 9px;
+  padding: 9px 0;
+}
+
+.codaf-shell.is-rail-collapsed .codaf-rail-status {
+  align-items: center;
 }
 
 .codaf-shell.is-rail-collapsed .codaf-rail-footer-actions {
@@ -170,9 +181,11 @@ h4 {
   align-items: center;
 }
 
-.codaf-shell.is-rail-collapsed .codaf-worker-toggle {
+.codaf-shell.is-rail-collapsed .codaf-rail-footer-actions > button {
+  flex: 0 0 auto;
   width: 36px;
-  padding: 8px;
+  height: 36px;
+  padding: 0;
   justify-content: center;
 }
 
@@ -190,6 +203,15 @@ h4 {
   min-width: 0;
 }
 
+.codaf-brand-row .codaf-rail-collapse-btn {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  justify-content: center;
+  color: var(--ink-secondary);
+}
+
 .codaf-rail-footer-actions {
   display: flex;
   align-items: center;
@@ -198,6 +220,18 @@ h4 {
 
 .codaf-rail-footer-actions .codaf-worker-toggle {
   flex: 1;
+  min-width: 0;
+}
+
+.codaf-rail-top {
+  min-width: 0;
+}
+
+/* The status pills were direct flex children of .codaf-rail-status; keep their rhythm */
+.codaf-rail-status-details {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -241,10 +275,34 @@ h4 {
 .codaf-chat-composer {
   position: sticky;
   bottom: 0;
+  z-index: 1;
   background: var(--surface);
   border-top: 1px solid var(--rule);
-  padding-top: 12px;
-  margin-top: 4px;
+  /* Absorbs the section's 20px bottom padding: same spacing at rest, and the stuck composer
+     keeps that breathing room above the window edge instead of hugging it. */
+  padding: 12px 0 20px;
+  margin: 4px 0 -20px;
+}
+
+.codaf-chat-composer.codaf-input-row {
+  flex-wrap: nowrap;
+}
+
+/* A <select> is as wide as its longest option; long factory names squeezed the prompt */
+.codaf-chat-composer .codaf-select-inline {
+  flex: 0 1 200px;
+  min-width: 120px;
+  max-width: 200px;
+  text-overflow: ellipsis;
+}
+
+.codaf-chat-composer input {
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+.codaf-chat-composer > button {
+  flex-shrink: 0;
 }
 
 /* Sticky Precision Rail */
@@ -270,13 +328,8 @@ h4 {
   border-bottom: 1px solid var(--rule);
 }
 
-.codaf-brand-row {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-}
-
 .codaf-mark {
+  flex-shrink: 0;
   width: 22px;
   height: 22px;
   border-radius: 5px;
@@ -470,9 +523,10 @@ h4 {
 
 .codaf-cmd-trigger {
   gap: 8px;
+  height: 32px;
   color: var(--ink-secondary);
   background: var(--surface-subtle);
-  padding: 6px 10px;
+  padding: 0 10px;
 }
 
 .codaf-kbd {
@@ -494,7 +548,8 @@ h4 {
   gap: 16px;
 }
 
-/* Two-column Chat + Lakebase Session History rail (B2/D3) */
+/* Two-column Chat + Lakebase Session History rail (B2/D3). Two columns need ~880px of
+   workbench, so collapsing the sidebar at laptop widths keeps History beside Chat. */
 .codaf-workspace-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 268px;
@@ -502,7 +557,13 @@ h4 {
   align-items: start;
 }
 
-@media (max-width: 1120px) {
+@media (max-width: 1179px) {
+  .codaf-shell:not(.is-rail-collapsed) .codaf-workspace-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 995px) {
   .codaf-workspace-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -516,16 +577,19 @@ h4 {
 }
 
 .codaf-history-rail {
+  min-width: 0;
   border: 1px solid var(--rule);
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--surface);
-  padding: 14px;
+  box-shadow: var(--shadow-sm), var(--edge-light);
+  padding: 14px 12px;
   display: flex;
   flex-direction: column;
   gap: 10px;
   position: sticky;
   top: 72px;
   max-height: calc(100vh - 104px);
+  overflow-x: hidden;
   overflow-y: auto;
 }
 
@@ -533,6 +597,7 @@ h4 {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  padding: 0 4px;
   font-size: 0.84rem;
 }
 
@@ -542,43 +607,88 @@ h4 {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
+  min-width: 0;
 }
 
+.codaf-history-list > li {
+  min-width: 0;
+}
+
+/* History entries are <button>s: the global `button` rule centres flex children
+   (`align-items: center`), which let a nowrap title grow to its full text width and spill
+   out of BOTH sides of the card. Stretch the children and clip them to the card instead. */
 .codaf-history-item {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
   text-align: left;
   display: flex;
   flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
   gap: 2px;
   padding: 8px 10px;
   border-radius: 8px;
   border: 1px solid transparent;
-  background: var(--surface-subtle);
+  background: transparent;
   color: var(--ink);
+  font-weight: 500;
   cursor: pointer;
 }
 
-.codaf-history-item:hover {
-  border-color: var(--rule-strong);
+/* `:not(:disabled)` matches the specificity of the global `button:hover:not(:disabled)` */
+.codaf-history-item:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  border-color: var(--rule);
 }
 
-.codaf-history-item.is-active {
-  border-color: var(--accent);
-  background: var(--surface);
+.codaf-history-item.is-active,
+.codaf-history-item.is-active:hover:not(:disabled) {
+  background: var(--accent-tint);
+  border-color: var(--accent-border);
 }
 
-.codaf-history-title {
-  font-size: 0.8125rem;
-  font-weight: 600;
+.codaf-history-title,
+.codaf-history-meta {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.codaf-history-title {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
 .codaf-history-meta {
   font-size: 0.72rem;
+  font-weight: 500;
   color: var(--ink-muted);
+}
+
+.codaf-history-item.is-active .codaf-history-meta {
+  color: var(--accent-ink);
+}
+
+/* Stacked below Chat, History no longer needs to stick or scroll on its own */
+@media (max-width: 1179px) {
+  .codaf-shell:not(.is-rail-collapsed) .codaf-history-rail {
+    position: static;
+    max-height: none;
+  }
+}
+
+@media (max-width: 995px) {
+  .codaf-shell .codaf-history-rail {
+    position: static;
+    max-height: none;
+  }
 }
 
 .codaf-device-flow {
@@ -631,7 +741,6 @@ h4 {
 .codaf-item-row > .codaf-pill,
 .codaf-item-title-group > .codaf-pill,
 .codaf-section-head > .codaf-pill,
-.codaf-turn-prompt > .codaf-pill,
 .codaf-meta-strip > .codaf-pill,
 .codaf-untrusted-head > .codaf-pill,
 .codaf-status-row > .codaf-pill {
@@ -751,6 +860,26 @@ h4 {
   color: var(--ink);
 }
 
+/* Settings hosts SetupPanel / PreferencesPanel, which are full sections when standalone.
+   Nested, they flatten into the parent card instead of drawing a card inside a card. */
+.codaf-section .codaf-section {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.codaf-section .codaf-section > .codaf-section-head {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.codaf-section .codaf-section h2 {
+  font-size: 0.9375rem;
+  color: var(--ink-secondary);
+}
+
 .codaf-group {
   display: flex;
   flex-direction: column;
@@ -788,6 +917,20 @@ h4 {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+/* The descriptive side of an item row takes the free space and wraps its own text, so the
+   row's pill or action stays on the right instead of dropping under a long title or blurb. */
+.codaf-item-row > .codaf-item-title-group,
+.codaf-item-row > .codaf-item-copy,
+.codaf-item-row > strong {
+  flex: 1 1 320px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.codaf-item-row > .codaf-item-copy .codaf-muted {
+  margin-top: 2px;
 }
 
 .codaf-item-summary {
@@ -836,7 +979,15 @@ h4 {
   gap: 6px;
 }
 
-.codaf-filter-chip.is-active {
+.codaf-filter-chip:hover:not(:disabled) {
+  background: var(--surface);
+  border-color: var(--rule-strong);
+  color: var(--ink);
+}
+
+/* Must out-rank `button:hover:not(:disabled)`, or hovering the active chip drops its tint */
+.codaf-filter-chip.is-active,
+.codaf-filter-chip.is-active:hover:not(:disabled) {
   background: var(--accent-tint);
   border-color: var(--accent-border);
   color: var(--accent-ink);
@@ -862,8 +1013,11 @@ h4 {
   font-size: 0.8125rem;
 }
 
-.codaf-plain-pre {
+.codaf-plain-pre,
+.codaf-code-pre {
   margin: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   background: var(--surface);
   border: 1px solid var(--rule);
   border-radius: 6px;
@@ -959,8 +1113,19 @@ button[aria-pressed="true"]:hover:not(:disabled) {
   border-color: var(--err);
 }
 
+/* Square, and as tall as a default button, so icon buttons line up beside text buttons */
 .btn-icon {
-  padding: 6px;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  justify-content: center;
+}
+
+/* Borderless icon buttons sit inside banners, sheets and strips: keep them compact */
+.btn-ghost.btn-icon {
+  width: 28px;
+  height: 28px;
 }
 
 .btn-xs {
@@ -1023,11 +1188,12 @@ input::placeholder {
   gap: 3px;
 }
 
+/* 4px inner padding keeps the whole control as tall as a default button beside it */
 .codaf-segmented button {
   border: none;
   background: transparent;
   color: var(--ink-secondary);
-  padding: 6px 12px;
+  padding: 4px 12px;
   border-radius: 6px;
 }
 
@@ -1056,12 +1222,23 @@ input::placeholder {
   gap: 8px;
 }
 
+/* Baseline, so the mode pill lines up with the first line of a prompt that wraps */
 .codaf-turn-prompt {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 8px;
   font-size: 0.8125rem;
   color: var(--ink-secondary);
+}
+
+.codaf-turn-prompt > .codaf-pill {
+  align-self: baseline;
+  flex-shrink: 0;
+}
+
+.codaf-turn-prompt > span:last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .codaf-a2ui-surface,
@@ -1116,11 +1293,20 @@ input::placeholder {
   max-width: 72ch;
 }
 
+/* Prose keeps a 72ch measure; GFM tables and code blocks may use the card's full width
+   (a 72ch cap on the whole block clipped wide tables even when the card had room). */
 .codaf-markdown {
-  max-width: 72ch;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.codaf-markdown > p,
+.codaf-markdown > h3,
+.codaf-markdown > h4,
+.codaf-markdown > .codaf-md-list {
+  max-width: 72ch;
 }
 
 .codaf-markdown h3,
@@ -1152,7 +1338,8 @@ input::placeholder {
 }
 
 .codaf-metric {
-  flex: 1 1 140px;
+  flex: 0 0 auto;
+  min-width: 0;
   border: 1px solid var(--rule);
   border-radius: 8px;
   padding: 10px 12px;
@@ -1178,11 +1365,22 @@ input::placeholder {
   color: var(--ok);
 }
 
+/* A wide table scrolls inside its frame. Edge shadows (scroll-attached) appear only on the
+   side that has more columns, so a clipped column reads as "scroll", not as a rendering bug;
+   the surface-coloured covers (local-attached) hide each shadow once that edge is reached. */
 .codaf-table-wrap {
   width: 100%;
   overflow-x: auto;
   border: 1px solid var(--rule);
   border-radius: 7px;
+  background:
+    linear-gradient(90deg, var(--surface) 30%, transparent) left center / 32px 100% no-repeat local,
+    linear-gradient(270deg, var(--surface) 30%, transparent) right center / 32px 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, var(--scroll-shadow), transparent) left center / 12px 100%
+      no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, var(--scroll-shadow), transparent) right center / 12px
+      100% no-repeat scroll,
+    var(--surface);
 }
 
 .codaf-table {
@@ -1198,10 +1396,23 @@ input::placeholder {
   border-bottom: 1px solid var(--rule);
 }
 
+/* Translucent so the wrapper's scroll shadows also show through the header row */
 .codaf-table th {
-  background: var(--surface-subtle);
+  background: color-mix(in srgb, var(--ink) 3.5%, transparent);
   font-weight: 600;
   color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+/* Baseline keeps first lines (and pill labels) level when one cell wraps */
+.codaf-table td {
+  vertical-align: baseline;
+}
+
+/* Identifiers in cells stay whole; the wrapper scrolls sideways if a table is too wide */
+.codaf-table code,
+.codaf-table .codaf-cell-token {
+  white-space: nowrap;
 }
 
 .codaf-table tr:last-child td {
@@ -1283,10 +1494,20 @@ code {
 }
 
 .codaf-progress {
-  flex: 1 1 200px;
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+/* Metrics and progress bars share a Row's width. In a column (a Card body, Column or
+   Container) the same flex-basis would become a 140-200px *height* and leave a blank gap. */
+.codaf-a2ui-row > .codaf-metric {
+  flex: 1 1 140px;
+}
+
+.codaf-a2ui-row > .codaf-progress {
+  flex: 1 1 200px;
 }
 
 .codaf-progress-meta {
@@ -1361,6 +1582,9 @@ code {
   border: 1px solid var(--rule);
   border-radius: 5px;
   padding: 2px 6px;
+  /* An inline chip that wraps keeps its border and padding on every line fragment */
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 .codaf-details summary {
@@ -1476,15 +1700,14 @@ code {
   background: var(--surface);
 }
 
+.codaf-tab-chip > button {
+  background: transparent;
+}
+
 .codaf-tab-chip button[role="tab"] {
   border: none;
   border-radius: 0;
   padding: 6px 10px;
-}
-
-.codaf-tab-chip button[aria-selected="true"] {
-  background: var(--console-bg);
-  color: var(--console-ink);
 }
 
 .codaf-tab-close {
@@ -1493,6 +1716,23 @@ code {
   border-radius: 0;
   padding: 6px 7px;
   color: var(--ink-muted);
+}
+
+/* Selected tab uses the shared accent-tint selection language. The old console-black fill
+   was indistinguishable from an unselected tab in dark mode (#0b0f17 vs #1a2334). */
+.codaf-tab-chip.is-selected {
+  border-color: var(--accent-border);
+  background: var(--accent-tint);
+}
+
+.codaf-tab-chip.is-selected > button,
+.codaf-tab-chip.is-selected > button:hover:not(:disabled) {
+  background: transparent;
+  color: var(--accent-ink);
+}
+
+.codaf-tab-chip.is-selected > .codaf-tab-close {
+  border-left-color: var(--accent-border);
 }
 
 /* Preferences & Checklist */
@@ -1522,6 +1762,19 @@ code {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
+}
+
+/* Four tiles need ~824px; below that a 2x2 grid beats labels breaking at "In-|Memory" */
+@media (max-width: 1199px) {
+  .codaf-shell:not(.is-rail-collapsed) .codaf-checklist {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 1015px) {
+  .codaf-shell .codaf-checklist {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .codaf-check-step {
@@ -1660,7 +1913,11 @@ code {
   gap: 8px;
 }
 
+/* Fixed width so every label starts in the same column ("View" and "Action" differ) */
 .codaf-palette-group {
+  flex-shrink: 0;
+  min-width: 50px;
+  text-align: center;
   font-size: 0.72rem;
   font-weight: 600;
   padding: 1px 6px;

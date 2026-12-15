@@ -4,6 +4,7 @@ import {
   ALLOWED_CATALOG_COMPONENTS,
   A2UISurface,
   isAllowedOpenUrl,
+  tableCellClass,
   type A2UIEnvelope,
 } from "./A2UISurface";
 
@@ -276,5 +277,42 @@ describe("Custom-Catalog A2UI v1.0 Renderer", () => {
     const codes = Array.from(container.querySelectorAll("code")).map((el) => el.textContent);
     expect(codes).toContain("hello.py");
     expect(codes).toContain("core");
+  });
+
+  it("marks single-token table cells no-wrap so ids and regions never split at hyphens", () => {
+    expect(tableCellClass("ap-southeast-2")).toBe("codaf-cell-token");
+    expect(tableCellClass("`analytics-prod-serverless`")).toBe("codaf-cell-token");
+    expect(tableCellClass("1840")).toBe("codaf-cell-token");
+    expect(tableCellClass("Raise max_cu to 48")).toBeUndefined();
+    expect(tableCellClass("   ")).toBeUndefined();
+    expect(tableCellClass("x".repeat(41))).toBeUndefined();
+
+    const env: A2UIEnvelope = {
+      envelope_seq: 1,
+      surface_id: "s-cells",
+      message: {
+        version: "1.0",
+        updateComponents: {
+          surfaceId: "s-cells",
+          components: [
+            {
+              id: "md",
+              component: "Markdown",
+              props: { text: "| Region | Advice |\n|---|---|\n| ap-southeast-2 | Split the workload |" },
+            },
+            {
+              id: "tbl",
+              component: "Table",
+              props: { columns: ["region", "note"], rows: [["eu-west-1", "keep headroom"]] },
+            },
+          ],
+        },
+      },
+    };
+    const { container } = render(<A2UISurface envelope={env} workspaceHost="ws" />);
+    const tokens = Array.from(container.querySelectorAll("td.codaf-cell-token")).map(
+      (td) => td.textContent
+    );
+    expect(tokens).toEqual(["ap-southeast-2", "eu-west-1"]);
   });
 });

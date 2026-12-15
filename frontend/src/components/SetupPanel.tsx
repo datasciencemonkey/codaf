@@ -126,7 +126,7 @@ export function SetupPanel({
 
       <article className="codaf-item" data-testid="setup-passkey-card">
         <div className="codaf-item-row">
-          <div>
+          <div className="codaf-item-copy">
             <strong>Passkey Protection (Optional Touch ID Step-Up)</strong>
             <div className="codaf-muted">
               {passkeyCount > 0
@@ -186,7 +186,7 @@ export function SetupPanel({
 
       <article className="codaf-item" data-testid="setup-databricks-card">
         <div className="codaf-item-row">
-          <div>
+          <div className="codaf-item-copy">
             <strong>Databricks Workspace Session</strong>
             <div className="codaf-muted">
               {offlineOAuthEnabled ? (
@@ -214,7 +214,7 @@ export function SetupPanel({
 
       <article className="codaf-item" data-testid="setup-github-card">
         <div className="codaf-item-row">
-          <div>
+          <div className="codaf-item-copy">
             <strong>GitHub In-Memory Session (zero disk, zero workflow scope)</strong>
             <div className="codaf-muted">
               {setup?.github_authenticated
@@ -248,7 +248,7 @@ export function SetupPanel({
         {githubDeviceFlow && (
           <div className="codaf-device-flow" data-testid="github-device-flow-box">
             <div className="codaf-item-row">
-              <div>
+              <div className="codaf-item-copy">
                 <strong>Enter code on GitHub:</strong>{" "}
                 <code className="codaf-device-code" data-testid="github-user-code">
                   {githubDeviceFlow.user_code}
@@ -292,7 +292,7 @@ export function SetupPanel({
 
       <article className="codaf-item" data-testid="setup-omnigent-card">
         <div className="codaf-item-row">
-          <div>
+          <div className="codaf-item-copy">
             <strong>Omnigent Local Agent Bridge (Optional)</strong>
             <div className="codaf-muted">
               {omnigent?.enabled

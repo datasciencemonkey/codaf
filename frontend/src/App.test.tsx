@@ -1,5 +1,5 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, upsertStreamedTurn } from "./App";
 import type { A2UIEnvelope } from "./a2ui/A2UISurface";
 
@@ -133,6 +133,119 @@ describe("CoDAF Control Plane SPA", () => {
     fireEvent.keyDown(window, { key: "b", ctrlKey: true });
     expect(shell.classList.contains("is-rail-collapsed")).toBe(false);
     expect(window.localStorage.getItem("codaf-sidebar-collapsed")).toBe("false");
+  });
+
+  it("keeps the first live turn of a fresh session when its conversation_id arrives", async () => {
+    // Real-Chrome visual QA caught this: the 202 response sets conversation_id while turns are
+    // still empty, which re-armed the one-time reload restore. Its GET of the not-yet-persisted
+    // conversation resolved after the streamed frame and replaced the thread with [].
+    const requested: string[] = [];
+    const longTitle =
+      "what should i know about writing a basic hello world databricks app with fastapi and lakebase";
+    let resolveDetail: ((r: Response) => void) | null = null;
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "Content-Type": "application/json" },
+      });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        requested.push(url);
+        if (url === "/api/me") return Promise.resolve(json({ csrf_token: "csrf", dev_mode: true }));
+        if (url === "/api/auth/status") return Promise.resolve(json({ auth_state: "RUNNING" }));
+        if (url === "/api/a2ui/turn") {
+          return Promise.resolve(
+            json(
+              {
+                status: "accepted",
+                conversation_id: "conv_fresh",
+                surface_id: "surf_fresh",
+                stream_url: "/api/a2ui/stream/surf_fresh",
+              },
+              202
+            )
+          );
+        }
+        if (url === "/api/a2ui/conversations") {
+          return Promise.resolve(
+            json({
+              conversations: [
+                { conversation_id: "conv_fresh", factory_id: null, mode: "ask_genie", title: longTitle },
+              ],
+            })
+          );
+        }
+        if (url === "/api/a2ui/conversations/conv_fresh") {
+          return new Promise<Response>((resolve) => {
+            resolveDetail = resolve;
+          });
+        }
+        return Promise.resolve(json({}));
+      })
+    );
+    class FakeEventSource {
+      static last: FakeEventSource | null = null;
+      listeners: Record<string, ((ev: MessageEvent) => void)[]> = {};
+      onerror: (() => void) | null = null;
+      constructor(public url: string) {
+        FakeEventSource.last = this;
+      }
+      addEventListener(type: string, fn: (ev: MessageEvent) => void) {
+        (this.listeners[type] ??= []).push(fn);
+      }
+      emit(type: string, data = "") {
+        for (const fn of this.listeners[type] ?? []) fn({ data } as MessageEvent);
+      }
+      close() {}
+    }
+    vi.stubGlobal("EventSource", FakeEventSource);
+
+    try {
+      render(<App />);
+      // Live state (and its CSRF token) has loaded once the auth pill reports RUNNING
+      await waitFor(() =>
+        expect(screen.getByTestId("status-bar").textContent).toContain("RUNNING")
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Chat" }));
+      fireEvent.change(screen.getByLabelText("Unified CoDAF Prompt"), {
+        target: { value: "Summarize active factories" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+      await waitFor(() => expect(FakeEventSource.last).not.toBeNull());
+
+      const frame: A2UIEnvelope = {
+        envelope_seq: 1,
+        surface_id: "surf_fresh",
+        conversation_id: "conv_fresh",
+        message: {
+          version: "1.0",
+          updateComponents: {
+            surfaceId: "surf_fresh",
+            components: [{ id: "m", component: "Text", props: { text: "Two factories are live" } }],
+          },
+        },
+      };
+      await act(async () => {
+        FakeEventSource.last!.emit("a2ui", JSON.stringify(frame));
+        FakeEventSource.last!.emit("end");
+      });
+      // A stale restore, had one been issued, lands after the frame with zero persisted turns
+      await act(async () => {
+        resolveDetail?.(json({ conversation_id: "conv_fresh", mode: "ask_genie", turns: [] }));
+      });
+
+      expect(requested).not.toContain("/api/a2ui/conversations/conv_fresh");
+      expect(screen.getByTestId("a2ui-surface").textContent).toContain("Two factories are live");
+
+      // The truncated History title keeps its full text as a tooltip and marks the open thread
+      const item = screen.getByTestId("history-rail").querySelector(".codaf-history-item")!;
+      expect(item.getAttribute("title")).toBe(longTitle);
+      expect(item.getAttribute("aria-current")).toBe("true");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("morphs streamed A2UI envelopes with the same surface_id in place instead of duplicating bubbles", () => {
