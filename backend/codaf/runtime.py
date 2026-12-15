@@ -22,6 +22,7 @@ from codaf.auth.cred_store import (
     derive_keyring,
     derive_legacy_sha256_keys,
 )
+from codaf.auth.databricks_oidc import DatabricksDeviceCodeClient
 from codaf.config import ConfigurationError, Settings
 from codaf.db.lakebase import (
     LakebaseOAuthCredentialProvider,
@@ -87,6 +88,7 @@ class BootstrappedRuntime:
     orchestrator: AnthropicOrchestrator
     worker: FactoryWorker
     omnigent_supervisor: OmnigentHostSupervisor | None
+    oidc_client: DatabricksDeviceCodeClient | None = None
 
     def attach_to(self, main_app: Any, path_a_app: Any) -> None:
         """Attach all live services to both the main TCP app and Path A Unix-socket app."""
@@ -99,6 +101,7 @@ class BootstrappedRuntime:
         main_app.state.github_vault = self.github_vault
         main_app.state.worker = self.worker
         main_app.state.omnigent_supervisor = self.omnigent_supervisor
+        main_app.state.oidc_client = self.oidc_client
 
     async def run_worker_loop(
         self,
@@ -291,6 +294,15 @@ async def bootstrap_runtime(
             obo_available=True,
             enable_offline_oauth=settings.enable_offline_oauth,
         )
+        oidc_client = (
+            DatabricksDeviceCodeClient(
+                workspace_host=ws_host,
+                cred_store=cred_store,
+                client_id=settings.oauth_client_id,
+            )
+            if settings.enable_offline_oauth and settings.oauth_client_id
+            else None
+        )
         github_vault = GitHubTokenVault(client_id=gh_client_id)
         a2ui_engine = A2UIEngine(workspace_host=settings.app_host, db=pool)
         genie = GenieOneClient(
@@ -350,6 +362,7 @@ async def bootstrap_runtime(
                 orchestrator=orchestrator,
                 worker=worker,
                 omnigent_supervisor=omni_sup,
+                oidc_client=oidc_client,
             )
         finally:
             await orchestrator.aclose()
