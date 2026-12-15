@@ -21,6 +21,7 @@ from codaf.db.idempotency import (
 from codaf.db.pool import request_db_connection
 from codaf.execution.artifacts import safe_read_input_question
 from codaf.genie.client import GenieAuthRequiredError, GenieOneClient
+from codaf.worker.launch import enqueue_approved_ticket_run, wake_worker
 
 router = APIRouter(tags=["attention"])
 
@@ -254,6 +255,29 @@ async def approve_ticket(
                     json.dumps({"issue_number": int(row[1]), "body_hash": row[3]}),
                 ),
             )
+            # Approve & Launch: enqueue (or return the active) run in the SAME transaction, so a
+            # failed launch rolls the approval back and a 409 above launches nothing.
+            launch = await enqueue_approved_ticket_run(
+                conn,
+                factory_id=factory_id,
+                issue_number=issue_number,
+                launched_by=owner,
+            )
+            if launch.queued:
+                await conn.execute(
+                    """
+                    INSERT INTO codaf.events
+                      (team_id, launched_by, factory_id, run_id, source, type, data)
+                    VALUES (%s, %s, %s, %s, 'human', 'run_launched', %s::jsonb)
+                    """,
+                    (
+                        str(row[6]),
+                        owner,
+                        factory_id,
+                        launch.run_id,
+                        json.dumps({"issue_number": int(row[1]), "body_hash": row[3]}),
+                    ),
+                )
             result = {
                 "factory_id": row[0],
                 "issue_number": int(row[1]),
@@ -261,6 +285,10 @@ async def approve_ticket(
                 "approved_body_hash": row[3],
                 "approved_paths": list(row[4] or []),
                 "approved_depends_on": [int(x) for x in (row[5] or [])],
+                "launch_status": launch.status,
+                "run_id": launch.run_id,
+                "run_state": launch.run_state,
+                "already_active": launch.already_active,
             }
             if idem_key:
                 await finalize_idempotency(
@@ -269,9 +297,7 @@ async def approve_ticket(
                     status_code=200,
                     response_json=result,
                 )
-    worker = getattr(request.app.state, "worker", None)
-    if worker is not None and hasattr(worker, "wake"):
-        worker.wake()
+    wake_worker(getattr(request.app.state, "worker", None))
     return result
 
 
