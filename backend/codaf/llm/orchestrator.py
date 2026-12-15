@@ -20,7 +20,12 @@ import anthropic
 import httpx2
 from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient, beta_async_tool
 
-from codaf.a2ui.engine import ALLOWED_COMPONENTS, A2UIEngine, A2UIValidationError
+from codaf.a2ui.engine import (
+    ALLOWED_COMPONENTS,
+    A2UIEngine,
+    A2UIValidationError,
+    escape_markdown_html,
+)
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.db.repos import FactoryRepo
 from codaf.genie.client import GenieOneClient
@@ -66,15 +71,19 @@ STATIC_ORCHESTRATOR_SYSTEM_PROMPT = (
     "`plan_coding` mode. When inspecting failed or `needs_human` runs, call `get_run(run_id)` "
     "to surface exact `exit_code`, `summary`, `bundle_check`, and `report_json` facts.\n"
     "- `plan_coding` mode: Work collaboratively back-and-forth with the user! When requirements "
-    "are broad or ambiguous, ask 2–3 concise clarifying questions first and render interactive "
-    "options or quick-reply buttons via `render_surface`. Once aligned, decompose into narrow, "
-    "testable, linear-history GitHub tickets via `draft_tickets(request, target_factory_id)` "
-    "and display the plan in a rich `render_surface` (`Table` of tickets, `Metric` summary, "
-    "and `Button` follow-up actions). Verify every `declared_paths` entry stays inside "
-    "`allowed_paths` and avoids forbidden paths (`.github/**`, `CODEOWNERS`, "
-    "`docs/CODEOWNERS`, `.gitmodules`, `.gitattributes`, `.pre-commit-config.yaml`, "
-    "`.devcontainer/**`, `.vscode/**`, `.husky/**`). Cite only existing open issue numbers in "
-    "`depends_on`.\n\n"
+    "are broad or ambiguous, ask 2–3 concise clarifying questions first and call `render_surface` "
+    "with a `Markdown` summary plus a `Row` of clickable quick-reply `Button` chips using "
+    "`{\"@call\": \"invoke_codaf_action\", \"action\": \"run_genie_followup\", "
+    "\"payload\": {\"prompt\": \"<answer text>\", \"mode\": \"plan_coding\"}}` (or a compact "
+    "`Form` with `Select`/`CheckBox`/`Input` and `action: \"draft_ticket_preview\"`). Once "
+    "aligned, decompose into narrow, testable, linear-history GitHub tickets via "
+    "`draft_tickets(request, target_factory_id)` and ALWAYS call `render_surface` to display "
+    "the plan as a `Row` of `Metric` cards + a `Table` of tickets (`Title`, `Paths`, "
+    "`Depends On`) + quick-reply `Button` actions (`Refine scope`, `Split smaller`). Verify "
+    "every `declared_paths` entry stays inside `allowed_paths` and avoids forbidden paths "
+    "(`.github/**`, `CODEOWNERS`, `docs/CODEOWNERS`, `.gitmodules`, `.gitattributes`, "
+    "`.pre-commit-config.yaml`, `.devcontainer/**`, `.vscode/**`, `.husky/**`). Cite only "
+    "existing open issue numbers in `depends_on`.\n\n"
     "## Custom-Catalog A2UI v1.0 Visual Rendering (`render_surface`)\n"
     "- Use `render_surface(title, blocks_json, data_model_json)` whenever structured data "
     "improves clarity: SQL tables (`Table`), KPI figures (`Metric`), run diffs (`DiffPreview`), "
@@ -789,6 +798,7 @@ class AnthropicOrchestrator:
         conversation_id: str | None = None,
         principal: str = "owner_browser",
         on_envelope: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+        on_stream_envelope: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> OrchestratorTurnResult:
         """Execute a persistent multi-turn orchestrator turn via Anthropic SDK Tool Runner."""
         conv_id, history, last_seq = await self._load_or_create_conversation(
@@ -880,6 +890,42 @@ class AnthropicOrchestrator:
         final_msg: Any = None
         iteration = 0
 
+        _TOOL_STATUS_LABELS: dict[str, str] = {
+            "list_factories": "Inspecting factories…",
+            "query_runs": "Checking recent runs…",
+            "get_run": "Reading run report…",
+            "genie_ask": "Querying Genie One…",
+            "invoke_mcp_tool": "Calling workspace MCP tool…",
+            "draft_tickets": "Drafting grounded coding tickets…",
+            "render_surface": "Building interactive workspace view…",
+        }
+
+        async def _emit_stream_progress(status_label: str, partial_md: str = "") -> None:
+            if on_stream_envelope is None:
+                return
+            blocks: list[dict[str, Any]] = [
+                {
+                    "id": "stream-status",
+                    "component": "Badge",
+                    "props": {"label": status_label, "tone": "accent"},
+                }
+            ]
+            if partial_md.strip():
+                blocks.append(
+                    {
+                        "id": "stream-md",
+                        "component": "Markdown",
+                        "props": {"text": escape_markdown_html(partial_md.strip())},
+                    }
+                )
+            env = self._a2ui.create_structured_surface(
+                title="CoDAF Planner" if mode == "plan_coding" else "CoDAF Assistant",
+                mode=mode,
+                blocks=blocks,
+            )
+            env["conversation_id"] = conv_id
+            await on_stream_envelope(env)
+
         async def _execute_with_model(active_model: str) -> tuple[Any, str | None, str]:
             nonlocal total_in, total_out, total_cache_read, total_cache_write, total_usd, iteration
             last_m: Any = None
@@ -900,19 +946,47 @@ class AnthropicOrchestrator:
                 ):
                     for _ in range(self._max_iterations):
                         iter_t0 = time.monotonic()
-                        # Use stable client.messages.create() so Unity AI Gateway never sees
-                        # unsupported beta fields (e.g. `thread`) injected by beta.tool_runner.
-                        msg = await client.messages.create(
-                            model=active_model,
-                            max_tokens=16000,
-                            thinking={"type": "adaptive"},
-                            output_config={"effort": mode_effort},
-                            cache_control={"type": "ephemeral"},
-                            system=system_blocks,
-                            tools=tool_defs,
-                            messages=loop_messages,
-                            extra_headers={"Databricks-Ai-Gateway-Request-Tags": tags_hdr},
-                        )
+                        req_kwargs: dict[str, Any] = {
+                            "model": active_model,
+                            "max_tokens": 16000,
+                            "thinking": {"type": "adaptive"},
+                            "output_config": {"effort": mode_effort},
+                            "cache_control": {"type": "ephemeral"},
+                            "system": system_blocks,
+                            "tools": tool_defs,
+                            "messages": loop_messages,
+                            "extra_headers": {"Databricks-Ai-Gateway-Request-Tags": tags_hdr},
+                        }
+                        # Stream live text deltas when on_stream_envelope + client.messages.stream
+                        # are available (skip SSE stream on JSON MockTransport test harnesses).
+                        if (
+                            on_stream_envelope is not None
+                            and self._transport is None
+                            and callable(getattr(client.messages, "stream", None))
+                        ):
+                            streamed_chunks: list[str] = []
+                            last_push = 0.0
+                            chars_since_push = 0
+                            async with client.messages.stream(**req_kwargs) as stream:
+                                async for delta in stream.text_stream:
+                                    streamed_chunks.append(delta)
+                                    chars_since_push += len(delta)
+                                    now = time.monotonic()
+                                    if (now - last_push) >= 0.12 or chars_since_push >= 80:
+                                        await _emit_stream_progress(
+                                            "Streaming response…",
+                                            "".join(streamed_chunks),
+                                        )
+                                        last_push = now
+                                        chars_since_push = 0
+                                if streamed_chunks and chars_since_push > 0:
+                                    await _emit_stream_progress(
+                                        "Streaming response…",
+                                        "".join(streamed_chunks),
+                                    )
+                                msg = await stream.get_final_message()
+                        else:
+                            msg = await client.messages.create(**req_kwargs)
                         iteration += 1
                         iter_ms = int((time.monotonic() - iter_t0) * 1000)
                         last_m = msg
@@ -972,7 +1046,11 @@ class AnthropicOrchestrator:
 
                         tool_results: list[dict[str, Any]] = []
                         for tb in tool_blocks:
-                            t_impl = tool_map.get(str(tb.name))
+                            tname = str(tb.name)
+                            await _emit_stream_progress(
+                                _TOOL_STATUS_LABELS.get(tname, f"Running {tname}…")
+                            )
+                            t_impl = tool_map.get(tname)
                             if t_impl is None:
                                 res_str = json.dumps({"error": f"Unknown tool: {tb.name}"})
                                 is_err = True

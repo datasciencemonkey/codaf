@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from codaf.a2ui.engine import ALLOWED_ACTIONS, A2UIEngine, A2UIValidationError
 from codaf.db.pool import request_db_connection
-from codaf.genie.client import format_genie_response_markdown
+from codaf.genie.client import build_genie_a2ui_blocks
 from codaf.memory.preferences import PreferenceDistiller, PreferenceError, PreferenceStore
 
 router = APIRouter(prefix="/api/a2ui", tags=["a2ui"])
@@ -106,6 +106,9 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
         surface_id = engine.begin_async_surface()
         conv_id = (payload.conversation_id or "").strip() or f"conv_{uuid.uuid4().hex[:12]}"
 
+        async def _push_ephemeral(env: dict[str, Any]) -> None:
+            engine.push_existing_envelope(surface_id, env)
+
         async def _push_live(env: dict[str, Any]) -> None:
             emitted = engine.push_existing_envelope(surface_id, env)
             await engine.persist_envelope(
@@ -124,6 +127,21 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                     genie_conv = (
                         raw_conv if raw_conv and not raw_conv.startswith("conv_") else None
                     )
+
+                    async def _genie_progress(status_text: str) -> None:
+                        prog_env = engine.create_structured_surface(
+                            title="Genie One",
+                            mode="ask_genie",
+                            blocks=[
+                                {
+                                    "id": "genie-prog-badge",
+                                    "component": "Badge",
+                                    "props": {"label": status_text, "tone": "accent"},
+                                }
+                            ],
+                        )
+                        await _push_ephemeral(prog_env)
+
                     genie_res = await genie_client.ask_and_poll(
                         question=payload.prompt,
                         team_id="default",
@@ -133,13 +151,12 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                         conversation_id=genie_conv,
                         max_polls=35,
                         poll_interval_seconds=0.5,
+                        on_progress=_genie_progress,
                     )
-                    answer_md = format_genie_response_markdown(genie_res)
-                    tmp = engine.create_turn_surface(
-                        mode="ask_genie",
-                        prompt=payload.prompt,
-                        answer_text=answer_md,
+                    tmp = engine.create_structured_surface(
                         title="Genie One",
+                        mode="ask_genie",
+                        blocks=build_genie_a2ui_blocks(genie_res),
                     )
                     if genie_res.get("conversation_id"):
                         tmp["conversation_id"] = str(genie_res["conversation_id"])
@@ -158,6 +175,8 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                         kwargs["principal"] = str(
                             request.scope["state"].get("principal") or "owner_browser"
                         )
+                    if "on_stream_envelope" in params:
+                        kwargs["on_stream_envelope"] = _push_ephemeral
                     if "on_envelope" in params:
                         kwargs["on_envelope"] = _push_live
                         result = await orchestrator.run_turn(**kwargs)
@@ -350,9 +369,14 @@ async def handle_a2ui_event(payload: A2UIEventRequest, request: Request) -> dict
             obo = request.headers.get("x-forwarded-access-token")
             last_env = surf.envelopes[-1] if surf.envelopes else {}
             conv_id = payload.payload.get("conversation_id") or last_env.get("conversation_id")
+            followup_mode = (
+                str(payload.payload.get("mode"))
+                if payload.payload.get("mode") in {"ask_genie", "plan_coding"}
+                else "ask_genie"
+            )
             res = await orchestrator.run_turn(
                 owner_user=owner,
-                mode="ask_genie",
+                mode=followup_mode,
                 prompt=followup_prompt,
                 factory_id=payload.payload.get("factory_id"),
                 obo_token=obo,
