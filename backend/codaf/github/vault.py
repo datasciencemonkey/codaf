@@ -30,7 +30,9 @@ class GitHubUnconfiguredError(GitHubAuthError):
     """Raised when CODAF_GITHUB_CLIENT_ID is not configured on the runtime."""
 
 
-_PLACEHOLDER_GITHUB_CLIENT_IDS = frozenset({"", "codaf-app", "codaf-unconfigured"})
+_PLACEHOLDER_GITHUB_CLIENT_IDS = frozenset(
+    {"", "unconfigured", "codaf-app", "codaf-unconfigured"}
+)
 
 
 @dataclass(frozen=True, slots=True)
