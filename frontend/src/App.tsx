@@ -185,6 +185,37 @@ async function readErrorDetail(resp: Response): Promise<string> {
   return `Request failed (HTTP ${resp.status})`;
 }
 
+const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
+
+/** Passkey sheet label for Approve & Launch: the ticket plus its estimated spend and path scope. */
+function approveTicketLabel(item: AttentionItem): string {
+  const paths = item.paths ?? [];
+  const details = [
+    ...(typeof item.est_usd === "number" ? [`$${item.est_usd.toFixed(2)}`] : []),
+    `${paths.length} ${plural(paths.length, "path", "paths")}`,
+  ];
+  return `Approve & launch ticket ${item.factory_id} #${item.issue_number} (${details.join(", ")})`;
+}
+
+function approvedTicketNotice(
+  issueNumber: number,
+  launch: { run_id?: string | null; run_state?: string | null; already_active?: boolean }
+): string {
+  if (!launch.run_id) return `Approved #${issueNumber}`;
+  if (launch.already_active) {
+    const state = (launch.run_state ?? "active").replace(/_/g, " ");
+    return `Approved #${issueNumber} — run ${launch.run_id} is already ${state} (no duplicate launched)`;
+  }
+  return `Approved #${issueNumber} — run ${launch.run_id} queued for the 6-check Gate`;
+}
+
+function syncedIssuesNotice(synced: number, needsApproval: number, repo: string): string {
+  return (
+    `Synced ${synced} open ${plural(synced, "issue", "issues")} from ${repo} — ` +
+    `${needsApproval} ${plural(needsApproval, "needs", "need")} approval`
+  );
+}
+
 export function App({
   initialAttention,
   initialPreferences,
@@ -287,6 +318,7 @@ export function App({
   const [newFacRepo, setNewFacRepo] = useState("");
   const [newFacIntent, setNewFacIntent] = useState("");
   const [newFacTarget, setNewFacTarget] = useState<"sandbox" | "in_app">("sandbox");
+  const [syncingFactoryId, setSyncingFactoryId] = useState<string | null>(null);
 
   const sseRef = useRef<EventSource | null>(null);
   const activeTurnEsRef = useRef<EventSource | null>(null);
@@ -414,10 +446,11 @@ export function App({
 
   const mutatingHeaders = useCallback(
     async (
-      method = "POST",
-      pathWithQuery = "",
-      rawBody = "",
-      actionLabel = "privileged action"
+      method: string,
+      pathWithQuery: string,
+      rawBody: string,
+      /** What the passkey sheet says is being authorized: action + target (+ cost/paths) */
+      actionLabel: string
     ): Promise<Record<string, string>> => {
       const base: Record<string, string> = {
         "Content-Type": "application/json",
@@ -703,7 +736,12 @@ export function App({
       const endpoint = nextPaused ? "/api/worker/pause" : "/api/worker/resume";
       const resp = await fetch(endpoint, {
         method: "POST",
-        headers: await mutatingHeaders("POST", endpoint, ""),
+        headers: await mutatingHeaders(
+          "POST",
+          endpoint,
+          "",
+          nextPaused ? "Pause the factory worker" : "Resume the factory worker"
+        ),
       });
       if (resp.ok) {
         const data = await resp.json();
@@ -737,7 +775,12 @@ export function App({
       });
       const resp = await fetch("/api/factories", {
         method: "POST",
-        headers: await mutatingHeaders("POST", "/api/factories", rawBody),
+        headers: await mutatingHeaders(
+          "POST",
+          "/api/factories",
+          rawBody,
+          `Create factory ${newFacId.trim()} (${newFacRepo.trim()})`
+        ),
         body: rawBody,
       });
       if (resp.ok) {
@@ -793,7 +836,7 @@ export function App({
     const path = `/api/runs/${encodeURIComponent(runId)}/cancel`;
     const resp = await fetch(path, {
       method: "POST",
-      headers: await mutatingHeaders("POST", path, ""),
+      headers: await mutatingHeaders("POST", path, "", `Cancel run ${runId}`),
     });
     if (resp.ok) {
       showNotice(`Cancelled run ${runId}`);
@@ -808,7 +851,7 @@ export function App({
     const path = `/api/runs/${encodeURIComponent(runId)}/retry`;
     const resp = await fetch(path, {
       method: "POST",
-      headers: await mutatingHeaders("POST", path, ""),
+      headers: await mutatingHeaders("POST", path, "", `Retry run ${runId}`),
     });
     if (resp.ok) {
       const data = await resp.json();
@@ -829,15 +872,59 @@ export function App({
       });
       const resp = await fetch(path, {
         method: "POST",
-        headers: await mutatingHeaders("POST", path, rawBody),
+        headers: await mutatingHeaders("POST", path, rawBody, approveTicketLabel(item)),
         body: rawBody,
       });
       if (resp.ok) {
-        showNotice(`Approved ticket #${item.issue_number}`);
-        await refreshLiveState();
+        const data = (await resp.json()) as {
+          run_id?: string | null;
+          run_state?: string | null;
+          already_active?: boolean;
+        };
+        showNotice(approvedTicketNotice(item.issue_number, data));
+      } else if (resp.status === 409) {
+        showNotice("Ticket changed since review — refresh and re-inspect before approving", "err");
       } else {
         showNotice(await readErrorDetail(resp), "err");
       }
+      // A 409 means GitHub moved under the reviewer: reload so the card shows the new hash/paths
+      await refreshLiveState();
+    }
+  };
+
+  const handleSyncFactory = async (factory: FactorySummary) => {
+    if (!isLiveMode || !csrfToken) return;
+    const path = `/api/github/factories/${encodeURIComponent(factory.factory_id)}/sync`;
+    setSyncingFactoryId(factory.factory_id);
+    try {
+      const resp = await fetch(path, {
+        method: "POST",
+        headers: await mutatingHeaders(
+          "POST",
+          path,
+          "",
+          `Sync GitHub issues for ${factory.factory_id} (${factory.config.repo})`
+        ),
+      });
+      if (!resp.ok) {
+        showNotice(await readErrorDetail(resp), "err");
+        return;
+      }
+      const data = (await resp.json()) as {
+        repo?: string;
+        synced?: number;
+        needs_approval?: number;
+      };
+      showNotice(
+        syncedIssuesNotice(
+          Number(data.synced ?? 0),
+          Number(data.needs_approval ?? 0),
+          data.repo ?? factory.config.repo
+        )
+      );
+      await refreshLiveState();
+    } finally {
+      setSyncingFactoryId(null);
     }
   };
 
@@ -849,7 +936,7 @@ export function App({
       const rawBody = JSON.stringify({ answer });
       const resp = await fetch(path, {
         method: "POST",
-        headers: await mutatingHeaders("POST", path, rawBody),
+        headers: await mutatingHeaders("POST", path, rawBody, `Answer agent question on ${runId}`),
         body: rawBody,
       });
       if (resp.ok) {
@@ -868,7 +955,12 @@ export function App({
     const rawBody = JSON.stringify({ expected_args_sha256: item.args_sha256 });
     const resp = await fetch(path, {
       method: "POST",
-      headers: await mutatingHeaders("POST", path, rawBody),
+      headers: await mutatingHeaders(
+        "POST",
+        path,
+        rawBody,
+        `Execute MCP tool ${item.tool_name ?? approvalId}`
+      ),
       body: rawBody,
     });
     if (resp.ok) {
@@ -885,7 +977,12 @@ export function App({
     const path = `/api/mcp-approvals/${encodeURIComponent(approvalId)}/reject`;
     const resp = await fetch(path, {
       method: "POST",
-      headers: await mutatingHeaders("POST", path, ""),
+      headers: await mutatingHeaders(
+        "POST",
+        path,
+        "",
+        `Reject MCP write ${item.tool_name ?? approvalId}`
+      ),
     });
     if (resp.ok) {
       showNotice(`Rejected MCP write ${approvalId}`);
@@ -900,7 +997,7 @@ export function App({
       const path = `/api/preferences/${encodeURIComponent(prefId)}/activate`;
       const resp = await fetch(path, {
         method: "POST",
-        headers: await mutatingHeaders("POST", path, ""),
+        headers: await mutatingHeaders("POST", path, "", `Activate preference ${prefId}`),
       });
       if (resp.ok) {
         showNotice(`Activated preference ${prefId}`);
@@ -916,7 +1013,12 @@ export function App({
       const path = `/api/preferences/${encodeURIComponent(prefId)}/promote`;
       const resp = await fetch(path, {
         method: "POST",
-        headers: await mutatingHeaders("POST", path, ""),
+        headers: await mutatingHeaders(
+          "POST",
+          path,
+          "",
+          `Promote preference ${prefId} to every factory (global)`
+        ),
       });
       if (resp.ok) {
         showNotice(`Promoted preference ${prefId} to global`);
@@ -932,7 +1034,7 @@ export function App({
       const path = `/api/preferences/${encodeURIComponent(prefId)}`;
       const resp = await fetch(path, {
         method: "DELETE",
-        headers: await mutatingHeaders("DELETE", path, ""),
+        headers: await mutatingHeaders("DELETE", path, "", `Remove preference ${prefId}`),
       });
       if (resp.ok) {
         showNotice(`Removed preference ${prefId}`);
@@ -956,7 +1058,12 @@ export function App({
       });
       const resp = await fetch(path, {
         method: "POST",
-        headers: await mutatingHeaders("POST", path, rawBody),
+        headers: await mutatingHeaders(
+          "POST",
+          path,
+          rawBody,
+          `Suggest preference "${input.pref_key}" for ${input.factory_id}`
+        ),
         body: rawBody,
       });
       if (resp.ok) {
@@ -974,7 +1081,14 @@ export function App({
         const rawBody = JSON.stringify({ ssh_command: sshCommand ?? null });
         const resp = await fetch("/api/terminal/sessions", {
           method: "POST",
-          headers: await mutatingHeaders("POST", "/api/terminal/sessions", rawBody),
+          headers: await mutatingHeaders(
+            "POST",
+            "/api/terminal/sessions",
+            rawBody,
+            sshCommand
+              ? `Open browser terminal session for ${sshCommand}`
+              : "Open browser terminal session"
+          ),
           body: rawBody,
         });
         if (resp.ok) {
@@ -999,7 +1113,7 @@ export function App({
     const path = `/api/terminal/sessions/${encodeURIComponent(sessionId)}`;
     const resp = await fetch(path, {
       method: "DELETE",
-      headers: await mutatingHeaders("DELETE", path, ""),
+      headers: await mutatingHeaders("DELETE", path, "", `Close browser terminal ${sessionId}`),
     });
     if (resp.ok) {
       showNotice(`Closed terminal ${sessionId}`);
@@ -1022,7 +1136,7 @@ export function App({
       const path = "/api/auth/device-code/start";
       const resp = await fetch(path, {
         method: "POST",
-        headers: await mutatingHeaders("POST", path, ""),
+        headers: await mutatingHeaders("POST", path, "", "Start Databricks Device-Code login"),
       });
       if (resp.ok) {
         showNotice("Databricks Device-Code login ready");
@@ -1039,7 +1153,7 @@ export function App({
     const path = "/api/github/auth/start";
     const resp = await fetch(path, {
       method: "POST",
-      headers: await mutatingHeaders("POST", path, ""),
+      headers: await mutatingHeaders("POST", path, "", "Start GitHub sign-in (device flow)"),
     });
     if (!resp.ok) {
       showNotice(await readErrorDetail(resp), "err");
@@ -1066,7 +1180,12 @@ export function App({
         const pollBody = JSON.stringify({ flow_id: data.flow_id });
         const pr = await fetch("/api/github/auth/poll", {
           method: "POST",
-          headers: await mutatingHeaders("POST", "/api/github/auth/poll", pollBody),
+          headers: await mutatingHeaders(
+            "POST",
+            "/api/github/auth/poll",
+            pollBody,
+            "Check GitHub sign-in status"
+          ),
           body: pollBody,
         });
         if (!pr.ok) {
@@ -1134,7 +1253,7 @@ export function App({
     const path = `/api/auth/webauthn/credentials/${encodeURIComponent(credId)}`;
     const resp = await fetch(path, {
       method: "DELETE",
-      headers: await mutatingHeaders("DELETE", path, "", "Disable passkey"),
+      headers: await mutatingHeaders("DELETE", path, "", `Remove passkey ${credId.slice(0, 8)}…`),
     });
     if (resp.ok) {
       showNotice("Passkey removed");
@@ -1209,7 +1328,12 @@ export function App({
         });
         const resp = await fetch("/api/a2ui/turn", {
           method: "POST",
-          headers: await mutatingHeaders("POST", "/api/a2ui/turn", rawBody),
+          headers: await mutatingHeaders(
+            "POST",
+            "/api/a2ui/turn",
+            rawBody,
+            `Send ${MODE_LABELS[activeMode]} message`
+          ),
           body: rawBody,
         });
         if (!resp.ok) {
@@ -1341,7 +1465,7 @@ export function App({
     });
     const resp = await fetch(path, {
       method: "POST",
-      headers: await mutatingHeaders("POST", path, rawBody),
+      headers: await mutatingHeaders("POST", path, rawBody, `Run workspace action ${action}`),
       body: rawBody,
     });
     if (resp.ok) {
@@ -1382,7 +1506,7 @@ export function App({
         id: "act-worker",
         group: "Action",
         label: paused ? "Resume Worker" : "Pause Worker",
-        run: () => void handleTogglePause(),
+        run: () => void runGuarded(handleTogglePause),
       },
       {
         id: "act-term",
@@ -1390,7 +1514,9 @@ export function App({
         label: "Open New Terminal Tab",
         run: () => {
           setTab("terminal");
-          void handleCreateTerminal();
+          void runGuarded(async () => {
+            await handleCreateTerminal();
+          });
         },
       },
       {
@@ -1436,6 +1562,7 @@ export function App({
     handleTogglePause,
     handleCreateTerminal,
     refreshLiveState,
+    runGuarded,
     toggleFabric,
     toggleSidebar,
   ]);
@@ -1451,6 +1578,14 @@ export function App({
   const activeSurfaceStreaming = Boolean(
     activeSurfaceId && turns.some((t) => t.id === activeSurfaceId)
   );
+  // Badge buttons with "(Touch ID)" only when mutatingHeaders will really ask for a passkey
+  const stepUpEnforced = webauthnActive && !devMode;
+  const touchIdSuffix = stepUpEnforced ? " (Touch ID)" : "";
+  const syncBlockedReason = !githubConfigured
+    ? "GitHub sign-in is not configured yet — see Settings to set it up"
+    : !githubLogin
+      ? "Connect GitHub in Settings to sync issues"
+      : null;
 
   return (
     <div className={`codaf-shell ${sidebarCollapsed ? "is-rail-collapsed" : ""}`}>
@@ -1593,7 +1728,7 @@ export function App({
               type="button"
               className="codaf-worker-toggle"
               title={paused ? "Resume Worker" : "Pause Worker"}
-              onClick={() => void handleTogglePause()}
+              onClick={() => void runGuarded(handleTogglePause)}
             >
               {paused ? <PlayIcon size={13} /> : <PauseIcon size={13} />}
               <span className="codaf-rail-label">{paused ? "Resume Worker" : "Pause Worker"}</span>
@@ -1690,15 +1825,16 @@ export function App({
               items={attention}
               workspaceHost={workspaceHost}
               loading={loadState === "loading"}
-              onApproveTicket={(item) => void handleApproveTicket(item)}
-              onReplyInput={(item, answer) => void handleReplyInput(item, answer)}
-              onApproveMcp={(item) => void handleApproveMcp(item)}
-              onRejectMcp={(item) => void handleRejectMcp(item)}
-              onRetryRun={(runId) => void handleRetryRun(runId)}
+              showTouchIdBadge={stepUpEnforced}
+              onApproveTicket={(item) => void runGuarded(() => handleApproveTicket(item))}
+              onReplyInput={(item, answer) => void runGuarded(() => handleReplyInput(item, answer))}
+              onApproveMcp={(item) => void runGuarded(() => handleApproveMcp(item))}
+              onRejectMcp={(item) => void runGuarded(() => handleRejectMcp(item))}
+              onRetryRun={(runId) => void runGuarded(() => handleRetryRun(runId))}
               onOpenSetup={() => openSettings("connections")}
               onInspectRun={(runId) => {
                 setTab("factories");
-                void handleStreamRun(runId);
+                void runGuarded(() => handleStreamRun(runId));
               }}
             />
           )}
@@ -1769,7 +1905,9 @@ export function App({
                         <A2UISurface
                           envelope={t.envelope}
                           workspaceHost={workspaceHost}
-                          onAction={(act, pay) => void handleA2UIAction(t.envelope, act, pay)}
+                          onAction={(act, pay) =>
+                            void runGuarded(() => handleA2UIAction(t.envelope, act, pay))
+                          }
                         />
                       </div>
                     ))}
@@ -1893,7 +2031,7 @@ export function App({
               <form
                 className="codaf-item codaf-form-grid"
                 data-testid="create-factory-form"
-                onSubmit={(e) => void handleCreateFactory(e)}
+                onSubmit={(e) => void runGuarded(() => handleCreateFactory(e))}
               >
                 <strong>Register a factory</strong>
                 <div className="codaf-input-row">
@@ -1937,7 +2075,7 @@ export function App({
                     <option value="in_app">in_app</option>
                   </select>
                   <button type="submit" className="btn-primary">
-                    {webauthnActive ? "Create Factory (Touch ID)" : "Create Factory"}
+                    Create Factory{touchIdSuffix}
                   </button>
                 </div>
               </form>
@@ -1961,6 +2099,36 @@ export function App({
                     Repository: <code>{f.config.repo}</code>
                   </div>
                   <div>{f.config.intent}</div>
+                  <div className="codaf-input-row">
+                    <button
+                      type="button"
+                      disabled={syncBlockedReason !== null || syncingFactoryId === f.factory_id}
+                      title={
+                        syncBlockedReason ??
+                        `Pull open issues from ${f.config.repo} into the Attention Queue`
+                      }
+                      onClick={() => void runGuarded(() => handleSyncFactory(f))}
+                    >
+                      <RefreshIcon size={14} />
+                      <span>
+                        {syncingFactoryId === f.factory_id
+                          ? "Syncing…"
+                          : `Sync GitHub Issues${touchIdSuffix}`}
+                      </span>
+                    </button>
+                    {syncBlockedReason && (
+                      <>
+                        <span className="codaf-muted">{syncBlockedReason}</span>
+                        <button
+                          type="button"
+                          className="btn-xs"
+                          onClick={() => openSettings("connections")}
+                        >
+                          Open Settings
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </article>
               ))}
 
@@ -1987,23 +2155,29 @@ export function App({
                     </span>
                   </div>
                   <div className="codaf-input-row">
-                    <button type="button" onClick={() => void handleStreamRun(r.run_id)}>
+                    <button
+                      type="button"
+                      onClick={() => void runGuarded(() => handleStreamRun(r.run_id))}
+                    >
                       Stream SSE Transcript
                     </button>
                     {["queued", "dispatched", "running", "publishing", "awaiting_input", "paused_auth"].includes(
                       r.state
                     ) && (
-                      <button type="button" onClick={() => void handleCancelRun(r.run_id)}>
-                        Cancel Run
+                      <button
+                        type="button"
+                        onClick={() => void runGuarded(() => handleCancelRun(r.run_id))}
+                      >
+                        Cancel Run{touchIdSuffix}
                       </button>
                     )}
                     {["needs_human", "failed"].includes(r.state) && (
                       <button
                         type="button"
                         className="btn-primary"
-                        onClick={() => void handleRetryRun(r.run_id)}
+                        onClick={() => void runGuarded(() => handleRetryRun(r.run_id))}
                       >
-                        Retry Run
+                        Retry Run{touchIdSuffix}
                       </button>
                     )}
                     {r.ssh_command && (
@@ -2011,7 +2185,9 @@ export function App({
                         type="button"
                         onClick={() => {
                           setTab("terminal");
-                          void handleCreateTerminal(r.ssh_command ?? undefined);
+                          void runGuarded(async () => {
+                            await handleCreateTerminal(r.ssh_command ?? undefined);
+                          });
                         }}
                       >
                         Open Sandbox SSH
@@ -2126,6 +2302,7 @@ export function App({
               ) : (
                 <PreferencesPanel
                   preferences={preferences}
+                  showTouchIdBadge={stepUpEnforced}
                   factoryIds={factories.map((f) => f.factory_id)}
                   onConfirm={(id) => void runGuarded(() => handleConfirmPreference(id))}
                   onPromoteGlobal={(id) => void runGuarded(() => handlePromotePreference(id))}
