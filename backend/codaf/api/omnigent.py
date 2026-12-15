@@ -6,6 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
+from codaf.db.leader import OMNIGENT_ADVISORY_LOCK_KEY
 from codaf.omnigent.supervisor import OmnigentHostSupervisor
 
 router = APIRouter(prefix="/api/omnigent", tags=["omnigent"])
@@ -19,7 +20,14 @@ def _get_supervisor(request: Request) -> OmnigentHostSupervisor | None:
 async def omnigent_status(request: Request) -> dict[str, Any]:
     sup = _get_supervisor(request)
     if sup is None:
-        return {"enabled": False, "running": False, "paused_for_auth": False, "server_url": None}
+        return {
+            "enabled": False,
+            "running": False,
+            "standby": False,
+            "paused_for_auth": False,
+            "server_url": None,
+            "advisory_lock_key": hex(OMNIGENT_ADVISORY_LOCK_KEY),
+        }
     return sup.status()
 
 
@@ -46,7 +54,16 @@ async def start_omnigent(request: Request) -> dict[str, Any]:
             detail="Omnigent host is disabled (set CODAF_ENABLE_OMNIGENT_HOST=true to opt in)",
         )
     sup.enabled = True
-    return await sup.start()
+    st = await sup.start()
+    if st.get("standby"):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Another CoDAF instance holds the Omnigent host advisory lock "
+                f"({hex(OMNIGENT_ADVISORY_LOCK_KEY)})"
+            ),
+        )
+    return st
 
 
 @router.post("/stop")
