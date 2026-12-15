@@ -21,6 +21,8 @@ from codaf.db.idempotency import (
 from codaf.db.pool import request_db_connection
 from codaf.execution.artifacts import safe_read_input_question
 from codaf.genie.client import GenieAuthRequiredError, GenieOneClient
+from codaf.github.links import trusted_issue_url
+from codaf.github.vault import DEFAULT_GITHUB_HOST
 from codaf.worker.launch import enqueue_approved_ticket_run, wake_worker
 
 router = APIRouter(tags=["attention"])
@@ -55,10 +57,12 @@ async def attention_queue(request: Request) -> dict[str, Any]:
 
         cur_tickets = await conn.execute(
             """
-            SELECT factory_id, issue_number, title, est_usd, body_hash, paths, depends_on
-            FROM codaf.tickets
-            WHERE approved_by IS NULL OR approved_body_hash IS DISTINCT FROM body_hash
-            ORDER BY updated_at DESC
+            SELECT t.factory_id, t.issue_number, t.title, t.est_usd, t.body_hash, t.paths,
+                   t.depends_on, f.config->>'repo'
+            FROM codaf.tickets t
+            LEFT JOIN codaf.factories f ON f.factory_id = t.factory_id
+            WHERE t.approved_by IS NULL OR t.approved_body_hash IS DISTINCT FROM t.body_hash
+            ORDER BY t.updated_at DESC
             """
         )
         ticket_rows = await cur_tickets.fetchall()
@@ -116,6 +120,8 @@ async def attention_queue(request: Request) -> dict[str, Any]:
             }
         )
 
+    vault = getattr(request.app.state, "github_vault", None)
+    github_host = str(getattr(vault, "host", None) or DEFAULT_GITHUB_HOST)
     for (
         factory_id,
         issue_num,
@@ -124,6 +130,7 @@ async def attention_queue(request: Request) -> dict[str, Any]:
         body_hash,
         paths,
         depends_on,
+        factory_repo,
     ) in ticket_rows:
         items.append(
             {
@@ -136,6 +143,8 @@ async def attention_queue(request: Request) -> dict[str, Any]:
                 "body_hash": body_hash,
                 "paths": list(paths or []),
                 "depends_on": [int(x) for x in (depends_on or [])],
+                # Built only from the owner-registered factory repo, never from ticket text
+                "issue_url": trusted_issue_url(factory_repo, int(issue_num), host=github_host),
             }
         )
 
