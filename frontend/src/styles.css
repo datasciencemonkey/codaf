@@ -1945,6 +1945,24 @@ code {
   transform-origin: 50% 0;
 }
 
+.codaf-stepup-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.codaf-stepup-body p {
+  margin: 0;
+}
+
+/* The exact action being authorized; long factory and run ids wrap inside the sheet */
+.codaf-stepup-action {
+  color: var(--ink);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
 /* Factory Topology strip (components/FactoryCanvas3D.tsx) */
 .codaf-fabric {
   position: relative;

@@ -28,6 +28,8 @@ export interface AttentionItem {
   args_sha256?: string;
   auth_state?: string;
   pr_url?: string | null;
+  /** Built server-side from the owner-registered factory repo, never from ticket text */
+  issue_url?: string | null;
 }
 
 type FilterKey = "all" | "questions" | "tickets" | "mcp" | "runs";
@@ -43,6 +45,8 @@ interface Props {
   onRetryRun?: (runId: string) => void;
   onOpenSetup?: () => void;
   onInspectRun?: (runId: string) => void;
+  /** True only when a real passkey step-up will run (webauthnActive && !devMode) */
+  showTouchIdBadge?: boolean;
 }
 
 export function AttentionQueue({
@@ -56,7 +60,9 @@ export function AttentionQueue({
   onRetryRun,
   onOpenSetup,
   onInspectRun,
+  showTouchIdBadge = false,
 }: Props) {
+  const stepUp = showTouchIdBadge ? " (Touch ID)" : "";
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [filter, setFilter] = useState<FilterKey>("all");
 
@@ -169,7 +175,7 @@ export function AttentionQueue({
                     }
                   />
                   <button type="submit" className="btn-primary">
-                    Send Answer (WebAuthn)
+                    Send Answer{stepUp}
                   </button>
                 </form>
               </>
@@ -190,10 +196,21 @@ export function AttentionQueue({
                     onClick={() => onApproveTicket?.(item)}
                   >
                     <CheckIcon size={14} />
-                    <span>Approve Ticket (WebAuthn)</span>
+                    <span>Approve &amp; Launch{stepUp}</span>
                   </button>
                 </div>
                 <div className="codaf-meta-strip">
+                  {item.issue_url && isAllowedOpenUrl(item.issue_url, workspaceHost) && (
+                    <a
+                      className="codaf-md-link"
+                      data-testid="ticket-issue-link"
+                      href={item.issue_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      View issue #{item.issue_number} on GitHub ↗
+                    </a>
+                  )}
                   {item.est_usd !== undefined && (
                     <span className="codaf-pill codaf-tabular">
                       Est. ${item.est_usd.toFixed(2)}
@@ -233,7 +250,7 @@ export function AttentionQueue({
                       className="btn-primary"
                       onClick={() => onApproveMcp?.(item)}
                     >
-                      Approve &amp; Execute (WebAuthn)
+                      Approve &amp; Execute{stepUp}
                     </button>
                     <button type="button" onClick={() => onRejectMcp?.(item)}>
                       <CloseIcon size={14} />
@@ -302,7 +319,7 @@ export function AttentionQueue({
                         className="btn-primary"
                         onClick={() => onRetryRun?.(item.run_id!)}
                       >
-                        Retry Run (WebAuthn)
+                        Retry Run{stepUp}
                       </button>
                     )}
                   </div>

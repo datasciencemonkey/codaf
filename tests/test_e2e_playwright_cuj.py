@@ -374,14 +374,14 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             _capture(page, screenshot_dir / "01-attention-queue.png")
 
             # 2. Approve ticket & reply to agent question (real FastAPI + CSRF + Postgres 16.2)
-            page.get_by_role("button", name="Approve Ticket (WebAuthn)").click()
+            page.get_by_role("button", name="Approve & Launch").click()
             page.wait_for_selector('[data-testid="action-banner"]')
             assert (
                 "Approved ticket #1" in page.locator('[data-testid="action-banner"]').inner_text()
             )
 
             page.get_by_label("Answer for run-ask-cuj").fill("Use Option A with pgserver")
-            page.get_by_role("button", name="Send Answer (WebAuthn)").click()
+            page.get_by_role("button", name="Send Answer").click()
             page.wait_for_function(
                 "() => (document.querySelector('[data-testid=\"action-banner\"]')"
                 "?.textContent || '').includes('run-ask-cuj')"
@@ -459,9 +459,9 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             _assert_contained(page, "Settings: Learned Preferences")
             _capture(page, screenshot_dir / "03-preferences-quarantine.png")
 
-            page.get_by_role("button", name="Confirm & Activate (WebAuthn)").click()
+            page.get_by_role("button", name="Confirm & Activate").click()
             page.wait_for_selector('[data-testid="pref-active"]')
-            page.get_by_role("button", name="Promote to Global (WebAuthn)").click()
+            page.get_by_role("button", name="Promote to Global").click()
             page.wait_for_function(
                 "() => (document.querySelector('[data-testid=\"pref-active\"]')"
                 "?.textContent || '').includes('[global')"

@@ -26,6 +26,8 @@ interface Props {
   onPromoteGlobal?: (prefId: string) => void;
   onDelete?: (prefId: string) => void;
   onSuggest?: (input: NewPreferenceInput) => void;
+  /** True only when a real passkey step-up will run (webauthnActive && !devMode) */
+  showTouchIdBadge?: boolean;
 }
 
 export function PreferencesPanel({
@@ -35,7 +37,9 @@ export function PreferencesPanel({
   onPromoteGlobal,
   onDelete,
   onSuggest,
+  showTouchIdBadge = false,
 }: Props) {
+  const stepUp = showTouchIdBadge ? " (Touch ID)" : "";
   const [showForm, setShowForm] = useState(false);
   const [factoryId, setFactoryId] = useState(factoryIds[0] ?? "");
   const [prefKey, setPrefKey] = useState("");
@@ -73,12 +77,12 @@ export function PreferencesPanel({
               onClick={() => onConfirm?.(pref.pref_id)}
             >
               <CheckIcon size={14} />
-              <span>Confirm &amp; Activate (WebAuthn)</span>
+              <span>Confirm &amp; Activate{stepUp}</span>
             </button>
           )}
           {pref.status === "active" && pref.scope === "factory" && (
             <button type="button" onClick={() => onPromoteGlobal?.(pref.pref_id)}>
-              Promote to Global (WebAuthn)
+              Promote to Global{stepUp}
             </button>
           )}
           {onDelete && (
