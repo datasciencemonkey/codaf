@@ -37,6 +37,8 @@ import {
   type OmnigentStatusData,
   type SetupStatusData,
 } from "./components/SetupPanel";
+import { useAttentionTitle } from "./hooks/useAttentionTitle";
+import { useLiveRefresh } from "./hooks/useLiveRefresh";
 import { loadGsap } from "./motion/gsapMotion";
 import { useNavIndicator, useViewReveal } from "./motion/useMotion";
 import { TerminalView, type TerminalTab } from "./terminal/TerminalView";
@@ -540,7 +542,11 @@ export function App({
     [showNotice]
   );
 
+  // Bumped by every full refresh so a slower background poll never overwrites newer state
+  const liveStateGenRef = useRef(0);
+
   const refreshLiveState = useCallback(async () => {
+    liveStateGenRef.current += 1;
     setRefreshing(true);
     try {
       const settled = await Promise.allSettled([
@@ -682,6 +688,34 @@ export function App({
       void refreshLiveState();
     }
   }, [isLiveMode, refreshLiveState]);
+
+  // Pinned-tab poll (#96): only the cheap, fast-moving slices. It never touches loadState,
+  // loadError or any draft/chat/form state, and it rejects on a network or 5xx blip so
+  // useLiveRefresh shows "Reconnecting…" and backs off instead of an error page.
+  const refreshBackgroundState = useCallback(async (signal: AbortSignal) => {
+    const gen = liveStateGenRef.current;
+    const responses = await Promise.all([
+      fetchWithTimeout("/api/attention"),
+      fetchWithTimeout("/api/runs"),
+      fetchWithTimeout("/api/worker/status"),
+    ]);
+    const failed = responses.find((r) => r.status >= 500);
+    if (failed) throw new Error(`Background refresh failed (HTTP ${failed.status})`);
+    const [att, rr, ws] = await Promise.all(responses.map((r) => (r.ok ? r.json() : null)));
+    if (signal.aborted || gen !== liveStateGenRef.current) return;
+    if (att) {
+      setAttention(Array.isArray(att.items) ? att.items : []);
+      if (typeof att.worker_paused === "boolean") setPaused(att.worker_paused);
+    }
+    if (rr) setRuns(Array.isArray(rr.runs) ? rr.runs : []);
+    if (ws && typeof ws.paused === "boolean") setPaused(ws.paused);
+  }, []);
+
+  const { reconnecting } = useLiveRefresh(refreshBackgroundState, {
+    intervalMs: 15_000,
+    enabled: isLiveMode && loadState === "ready",
+  });
+  useAttentionTitle(attention.length);
 
   // Restore last active Lakebase conversation once after live state loads (B3)
   useEffect(() => {
@@ -1642,6 +1676,17 @@ export function App({
               <span>Command Palette</span>
               <kbd className="codaf-kbd">⌘K</kbd>
             </button>
+            {isLiveMode && reconnecting && (
+              <span
+                className="codaf-pill codaf-reconnecting-pill"
+                role="status"
+                data-testid="reconnecting-chip"
+                title="Live updates hit a network blip; retrying in the background"
+              >
+                <span className="codaf-dot" aria-hidden="true" />
+                Reconnecting…
+              </span>
+            )}
             {isLiveMode && (
               <button
                 type="button"
