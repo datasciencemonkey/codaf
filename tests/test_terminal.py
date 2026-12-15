@@ -146,3 +146,97 @@ async def test_pty_manager_reaps_exited_shell_releases_capacity_and_enforces_sin
     created2 = await mgr.create_session()
     assert created2["session_id"] != sid
     await mgr.close_session(created2["session_id"])
+
+
+def test_close_session_detaches_ws_with_4410_and_never_touches_reused_fd() -> None:
+    """P0 security regression (A1): closing a PTY detaches WS (4410) BEFORE closing master_fd."""
+    import socket
+
+    from starlette.testclient import TestClient
+    from starlette.websockets import WebSocketDisconnect
+
+    mgr = PtySessionManager(capacity=CapacityGuard(max_sessions=2, memory_reader=lambda: None))
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    app = create_main_app(
+        settings=settings,
+        webauthn_store=InMemoryWebAuthnStore(),
+        broker=FakeCredentialBroker(),
+    )
+    app.state.terminal_manager = mgr
+    csrf = issue_csrf_token(settings.csrf_secret, settings.owner_user)
+    hdrs = {
+        "X-Forwarded-User": "owner-42",
+        "Origin": "http://localhost:8000",
+        "X-CoDAF-CSRF": csrf,
+    }
+
+    with TestClient(app, base_url="http://localhost:8000") as client:
+        ls = client.get("/api/terminal/sessions", headers=hdrs)
+        assert ls.status_code == 200
+        assert ls.json()["max_sessions"] == 2
+
+        created = client.post("/api/terminal/sessions", json={}, headers=hdrs)
+        assert created.status_code == 200
+        sid = created.json()["session_id"]
+        sess = mgr.get_session(sid)
+        assert sess is not None
+        original_fd = sess.master_fd
+
+        with client.websocket_connect(
+            f"/ws/terminal/{sid}",
+            headers={"X-Forwarded-User": "owner-42", "Origin": "http://localhost:8000"},
+        ) as ws:
+            # Close the session while WS is still open & attached
+            del_r = client.delete(f"/api/terminal/sessions/{sid}", headers=hdrs)
+            assert del_r.status_code == 200
+
+            # Allocate a new socketpair so the kernel can reuse original_fd
+            s1, s2 = socket.socketpair()
+            try:
+                secret = b"GET /api/runs HTTP/1.1\r\nX-Forwarded-Access-Token: secret-jwt\r\n\r\n"
+                s2.sendall(secret)
+
+                # WS MUST close with code 4410 and NEVER receive the secret bytes
+                received = ""
+                close_code: int | None = None
+                try:
+                    for _ in range(10):
+                        received += ws.receive_text()
+                except WebSocketDisconnect as exc:
+                    close_code = exc.code
+                assert "X-Forwarded-Access-Token" not in received
+                assert "secret-jwt" not in received
+                assert close_code == 4410
+
+                # Peer socket MUST NOT have had anything drained or injected
+                s1.setblocking(False)
+                intact = s1.recv(4096)
+                assert intact == secret
+                assert original_fd >= 0
+            finally:
+                s1.close()
+                s2.close()
+
+
+async def test_close_session_escalates_to_sigkill_and_reaps_term_trapping_child() -> None:
+    """P1 lifecycle regression (A4): TERM-trapping PTY child is SIGKILLed and reaped (no zombie)."""
+    import asyncio
+    import os
+
+    mgr = PtySessionManager(capacity=CapacityGuard(max_sessions=2, memory_reader=lambda: None))
+    created = await mgr.create_session()
+    sid = created["session_id"]
+    sess = mgr.get_session(sid)
+    assert sess is not None
+    pid = sess.pid
+
+    # Make the shell ignore SIGTERM
+    os.write(sess.master_fd, b"trap '' TERM; sleep 30\n")
+    await asyncio.sleep(0.15)
+
+    assert await mgr.close_session(sid) is True
+
+    # Process must be completely gone & reaped (not even a zombie!)
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+

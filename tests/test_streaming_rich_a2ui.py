@@ -279,3 +279,139 @@ async def test_orchestrator_streams_text_deltas_and_tool_steps_ephemerally(db_co
     raw_streamed = json.dumps(streamed)
     assert "list_factories" in raw_streamed or "factories" in raw_streamed.lower()
     assert "clarify scope" in raw_streamed
+
+
+@pytest.mark.asyncio
+async def test_render_surface_card_is_final_live_frame_after_streamed_narration(
+    db_conn: Any,
+) -> None:
+    """P0 regression (B1): streamed closing narration MUST NOT clobber render_surface card."""
+    render_msg = SimpleNamespace(
+        id="msg_card_1",
+        content=[
+            SimpleNamespace(
+                type="tool_use",
+                id="tu_render",
+                name="render_surface",
+                input={
+                    "title": "Planning: hello.py",
+                    "blocks_json": json.dumps(
+                        [
+                            {
+                                "id": "b-alert",
+                                "component": "Alert",
+                                "props": {"message": "Ready to plan hello.py", "tone": "info"},
+                            },
+                            {
+                                "id": "b-row",
+                                "component": "Row",
+                                "props": {},
+                                "children": [
+                                    {
+                                        "id": "btn-1",
+                                        "component": "Button",
+                                        "props": {
+                                            "label": "1. Basic CLI script",
+                                            "action": "run_genie_followup",
+                                            "payload": {"query": "Basic CLI script"},
+                                        },
+                                    }
+                                ],
+                            },
+                        ]
+                    ),
+                },
+            )
+        ],
+        stop_reason="tool_use",
+        usage=SimpleNamespace(
+            input_tokens=100,
+            output_tokens=40,
+            cache_read_input_tokens=0,
+            cache_creation_input_tokens=0,
+        ),
+        _request_id="req_c1",
+    )
+    narration_msg = SimpleNamespace(
+        id="msg_card_2",
+        content=[
+            SimpleNamespace(
+                type="text",
+                text="Pick an option below to get started with hello.py.",
+            )
+        ],
+        stop_reason="end_turn",
+        usage=SimpleNamespace(
+            input_tokens=150,
+            output_tokens=20,
+            cache_read_input_tokens=0,
+            cache_creation_input_tokens=0,
+        ),
+        _request_id="req_c2",
+    )
+    streams = [
+        _FakeAsyncStream([], render_msg),
+        _FakeAsyncStream(["Pick an option below ", "to get started with hello.py."], narration_msg),
+    ]
+    idx = {"i": 0}
+
+    class _FakeMessages:
+        def stream(self, **kwargs: Any) -> _FakeAsyncStream:
+            s = streams[idx["i"]]
+            idx["i"] += 1
+            return s
+
+    a2ui = A2UIEngine(workspace_host="ws.cloud.databricks.com", db=db_conn)
+    orch = AnthropicOrchestrator(
+        conn=db_conn,
+        a2ui_engine=a2ui,
+        workspace_host="https://ws.cloud.databricks.com",
+    )
+    orch._get_client = lambda _tok: SimpleNamespace(messages=_FakeMessages())  # type: ignore[method-assign]
+
+    all_live_frames: list[dict[str, Any]] = []
+
+    async def on_any_frame(env: dict[str, Any]) -> None:
+        all_live_frames.append(env)
+
+    res = await orch.run_turn(
+        owner_user="owner@example.com",
+        mode="plan_coding",
+        prompt="Create hello.py",
+        obo_token="tok_obo",
+        on_envelope=on_any_frame,
+        on_stream_envelope=on_any_frame,
+    )
+    assert res.outcome == "ok"
+    assert all_live_frames
+
+    # Every progress badge uses calm 'info' tone (never red 'accent' error look)
+    progress_frames = [
+        f for f in all_live_frames if "Streaming response" in json.dumps(f)
+    ]
+    assert progress_frames
+    assert all('"tone": "info"' in json.dumps(f) for f in progress_frames)
+
+    # Final live frame MUST retain the structured card title + quick-reply button + narration
+    # and MUST NOT carry a stale "Streaming response" badge!
+    last_frame = all_live_frames[-1]
+    last_json = json.dumps(last_frame)
+    root = last_frame["message"]["updateComponents"]["components"][0]
+    assert root["props"]["title"] == "Planning: hello.py"
+    assert "1. Basic CLI script" in last_json
+    assert "Pick an option below to get started with hello.py." in last_json
+    assert "Streaming response" not in last_json
+
+
+def test_no_tool_final_title_uses_human_planner_name_without_raw_mode_badge() -> None:
+    """D5 regression: turn surface uses 'CoDAF Planner' (not 'CoDAF (plan_coding)') & no raw tag."""
+    engine = A2UIEngine(workspace_host="ws.cloud.databricks.com")
+    env = engine.create_turn_surface(
+        mode="plan_coding",
+        prompt="Plan feature",
+        answer_text="Here is the plan.",
+    )
+    root = env["message"]["updateComponents"]["components"][0]
+    assert root["props"]["title"] == "CoDAF Planner"
+    assert "plan_coding" not in json.dumps(root)
+

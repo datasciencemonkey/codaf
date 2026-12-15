@@ -33,6 +33,7 @@ import {
 } from "./components/PreferencesPanel";
 import {
   SetupPanel,
+  type GitHubDeviceFlowState,
   type OmnigentStatusData,
   type SetupStatusData,
 } from "./components/SetupPanel";
@@ -40,7 +41,8 @@ import { loadGsap } from "./motion/gsapMotion";
 import { useNavIndicator, useViewReveal } from "./motion/useMotion";
 import { TerminalView, type TerminalTab } from "./terminal/TerminalView";
 
-type TabId = "attention" | "workspace" | "factories" | "terminal" | "preferences" | "setup";
+type TabId = "attention" | "workspace" | "factories" | "terminal" | "settings";
+type SettingsSection = "connections" | "preferences";
 type PromptMode = "ask_genie" | "plan_coding";
 type LoadState = "loading" | "ready" | "error";
 type ThemeMode = "light" | "dark";
@@ -50,18 +52,36 @@ const VALID_TABS: readonly TabId[] = [
   "workspace",
   "factories",
   "terminal",
-  "preferences",
-  "setup",
+  "settings",
 ];
 
 const TAB_TITLES: Record<TabId, string> = {
   attention: "Attention Queue",
-  workspace: "A2UI Workspace",
+  workspace: "Chat",
   factories: "Factories & Runs",
   terminal: "Browser Terminal",
-  preferences: "Learned Preferences",
-  setup: "Setup & Auth",
+  settings: "Settings",
 };
+
+const MODE_LABELS: Record<PromptMode, string> = {
+  ask_genie: "Ask Genie",
+  plan_coding: "Plan Coding",
+};
+
+interface ConversationSummary {
+  conversation_id: string;
+  factory_id: string | null;
+  mode: string;
+  title: string;
+  updated_at: string | null;
+}
+
+function fetchWithTimeout(url: string, timeoutMs = 10_000): Promise<Response> {
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+    return fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  }
+  return fetch(url);
+}
 
 interface FactorySummary {
   factory_id: string;
@@ -120,10 +140,19 @@ export interface AppProps {
   workspaceHost?: string;
 }
 
-function readHashTab(): TabId {
-  if (typeof window === "undefined") return "attention";
-  const raw = window.location.hash.replace(/^#\/?/, "") as TabId;
-  return VALID_TABS.includes(raw) ? raw : "attention";
+function readHashRoute(): { tab: TabId; settingsSection: SettingsSection } {
+  if (typeof window === "undefined") return { tab: "attention", settingsSection: "connections" };
+  const raw = window.location.hash.replace(/^#\/?/, "");
+  if (raw === "preferences" || raw === "settings/preferences") {
+    return { tab: "settings", settingsSection: "preferences" };
+  }
+  if (raw === "setup" || raw === "settings/connections") {
+    return { tab: "settings", settingsSection: "connections" };
+  }
+  if (VALID_TABS.includes(raw as TabId)) {
+    return { tab: raw as TabId, settingsSection: "connections" };
+  }
+  return { tab: "attention", settingsSection: "connections" };
 }
 
 function readInitialTheme(): ThemeMode {
@@ -164,7 +193,11 @@ export function App({
   workspaceHost: initialWorkspaceHost = "localhost",
 }: AppProps) {
   const isLiveMode = initialAttention === undefined && initialPreferences === undefined;
-  const [tab, setTabState] = useState<TabId>(() => readHashTab());
+  const initialRoute = useMemo(() => readHashRoute(), []);
+  const [tab, setTabState] = useState<TabId>(initialRoute.tab);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>(
+    initialRoute.settingsSection
+  );
   const [theme, setTheme] = useState<ThemeMode>(() => readInitialTheme());
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [fabricCollapsed, setFabricCollapsed] = useState<boolean>(() =>
@@ -194,6 +227,7 @@ export function App({
   const [refreshing, setRefreshing] = useState(false);
 
   const [mode, setMode] = useState<PromptMode>("ask_genie");
+  const [pendingMode, setPendingMode] = useState<PromptMode>("ask_genie");
   const [prompt, setPrompt] = useState("");
   const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
   const [activeSurfaceId, setActiveSurfaceId] = useState<string | null>(null);
@@ -201,13 +235,25 @@ export function App({
   const [selectedFactoryId, setSelectedFactoryId] = useState<string>("");
   const [submittingTurn, setSubmittingTurn] = useState(false);
   const [turnError, setTurnError] = useState<string | null>(null);
-  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [conversationId, setConversationId] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    try {
+      return window.localStorage.getItem("codaf-active-conversation");
+    } catch {
+      return null;
+    }
+  });
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [turns, setTurns] = useState<WorkspaceTurn[]>([]);
 
   const [paused, setPaused] = useState(false);
   const [devMode, setDevMode] = useState(true);
   const [requireWebAuthn, setRequireWebAuthn] = useState(false);
   const [webauthnActive, setWebauthnActive] = useState(false);
+  const [wsTicketRequired, setWsTicketRequired] = useState(false);
+  const [offlineOAuthEnabled, setOfflineOAuthEnabled] = useState(false);
+  const [githubConfigured, setGithubConfigured] = useState(true);
+  const [githubDeviceFlow, setGithubDeviceFlow] = useState<GitHubDeviceFlowState | null>(null);
   const [ownerUser, setOwnerUser] = useState("owner");
   const [passkeyCount, setPasskeyCount] = useState(0);
   const [passkeyIds, setPasskeyIds] = useState<string[]>([]);
@@ -228,6 +274,7 @@ export function App({
     live: boolean;
   } | null>(null);
   const [terminalTabs, setTerminalTabs] = useState<TerminalTab[]>([]);
+  const [terminalMaxSessions, setTerminalMaxSessions] = useState<number>(2);
   const [setupStatus, setSetupStatus] = useState<SetupStatusData | null>(null);
   const [omnigentStatus, setOmnigentStatus] = useState<OmnigentStatusData | null>(null);
   const [actionBanner, setActionBanner] = useState<{
@@ -242,6 +289,9 @@ export function App({
   const [newFacTarget, setNewFacTarget] = useState<"sandbox" | "in_app">("sandbox");
 
   const sseRef = useRef<EventSource | null>(null);
+  const activeTurnEsRef = useRef<EventSource | null>(null);
+  const ghPollTimerRef = useRef<number | null>(null);
+  const restoredConvRef = useRef(false);
   const bannerTimerRef = useRef<number | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
   const navPillRef = useRef<HTMLSpanElement | null>(null);
@@ -293,6 +343,29 @@ export function App({
     }
   }, []);
 
+  const openSettings = useCallback((section: SettingsSection) => {
+    setSettingsSection(section);
+    setTabState("settings");
+    if (typeof window !== "undefined") {
+      const target = section === "preferences" ? "#settings/preferences" : "#settings";
+      if (window.location.hash !== target) {
+        window.history.replaceState(null, "", target);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      if (conversationId) {
+        window.localStorage.setItem("codaf-active-conversation", conversationId);
+      } else {
+        window.localStorage.removeItem("codaf-active-conversation");
+      }
+    } catch {
+      // Ignore storage failures
+    }
+  }, [conversationId]);
+
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     try {
@@ -313,7 +386,13 @@ export function App({
   }, [fabricCollapsed]);
 
   useEffect(() => {
-    const onHashChange = () => setTabState(readHashTab());
+    const onHashChange = () => {
+      const route = readHashRoute();
+      setTabState(route.tab);
+      if (route.tab === "settings") {
+        setSettingsSection(route.settingsSection);
+      }
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -326,6 +405,10 @@ export function App({
       window.removeEventListener("hashchange", onHashChange);
       window.removeEventListener("keydown", onKeyDown);
       sseRef.current?.close();
+      activeTurnEsRef.current?.close();
+      if (ghPollTimerRef.current !== null) {
+        window.clearTimeout(ghPollTimerRef.current);
+      }
     };
   }, []);
 
@@ -389,37 +472,120 @@ export function App({
     }
   }, [showNotice]);
 
+  const refreshTerminalSessions = useCallback(async () => {
+    try {
+      const termR = await fetchWithTimeout("/api/terminal/sessions");
+      if (termR.ok) {
+        const t = await termR.json();
+        setTerminalTabs(Array.isArray(t.sessions) ? t.sessions : []);
+        if (typeof t.max_sessions === "number" && t.max_sessions > 0) {
+          setTerminalMaxSessions(t.max_sessions);
+        }
+      }
+    } catch {
+      // Ignore transient terminal refresh errors
+    }
+  }, []);
+
+  const refreshConversations = useCallback(async () => {
+    try {
+      const r = await fetchWithTimeout("/api/a2ui/conversations");
+      if (r.ok) {
+        const data = await r.json();
+        setConversations(Array.isArray(data.conversations) ? data.conversations : []);
+      }
+    } catch {
+      // Ignore transient conversation list errors
+    }
+  }, []);
+
+  const loadConversationDetail = useCallback(
+    async (convId: string) => {
+      try {
+        const r = await fetchWithTimeout(
+          `/api/a2ui/conversations/${encodeURIComponent(convId)}`
+        );
+        if (!r.ok) {
+          if (r.status === 404) {
+            setConversationId(null);
+          }
+          return;
+        }
+        const data = (await r.json()) as {
+          conversation_id: string;
+          mode?: string;
+          turns?: Array<{
+            surface_id: string;
+            mode?: string;
+            prompt?: string;
+            envelope: A2UIEnvelope;
+          }>;
+        };
+        const restored: WorkspaceTurn[] = (data.turns ?? []).map((t) => ({
+          id: t.surface_id,
+          mode: t.mode === "plan_coding" ? "plan_coding" : "ask_genie",
+          prompt: t.prompt ?? "",
+          envelope: t.envelope,
+        }));
+        setConversationId(data.conversation_id);
+        setTurns(restored);
+        if (data.mode === "plan_coding" || data.mode === "ask_genie") {
+          setMode(data.mode);
+        }
+        setTurnError(null);
+      } catch {
+        showNotice("Could not load conversation history", "err");
+      }
+    },
+    [showNotice]
+  );
+
   const refreshLiveState = useCallback(async () => {
     setRefreshing(true);
     try {
-      const [meR, authR, ghR, attR, facR, runR, prefR, termR, setupR, omniR, workerR, credR] =
-        await Promise.all([
-          fetch("/api/me"),
-          fetch("/api/auth/status"),
-          fetch("/api/github/auth/status"),
-          fetch("/api/attention"),
-          fetch("/api/factories"),
-          fetch("/api/runs"),
-          fetch("/api/preferences"),
-          fetch("/api/terminal/sessions"),
-          fetch("/api/setup/status"),
-          fetch("/api/omnigent/status"),
-          fetch("/api/worker/status"),
-          fetch("/api/auth/webauthn/credentials"),
-        ]);
+      const settled = await Promise.allSettled([
+        fetchWithTimeout("/api/me"),
+        fetchWithTimeout("/api/auth/status"),
+        fetchWithTimeout("/api/github/auth/status"),
+        fetchWithTimeout("/api/attention"),
+        fetchWithTimeout("/api/factories"),
+        fetchWithTimeout("/api/runs"),
+        fetchWithTimeout("/api/preferences"),
+        fetchWithTimeout("/api/terminal/sessions"),
+        fetchWithTimeout("/api/setup/status"),
+        fetchWithTimeout("/api/omnigent/status"),
+        fetchWithTimeout("/api/worker/status"),
+        fetchWithTimeout("/api/auth/webauthn/credentials"),
+        fetchWithTimeout("/api/a2ui/conversations"),
+      ]);
 
-      if (!meR.ok) {
-        throw new Error(await readErrorDetail(meR));
+      const okResp = (idx: number): Response | null => {
+        const item = settled[idx];
+        return item && item.status === "fulfilled" && item.value.ok ? item.value : null;
+      };
+
+      const meOutcome = settled[0];
+      if (meOutcome.status !== "fulfilled") {
+        throw meOutcome.reason instanceof Error
+          ? meOutcome.reason
+          : new Error("Unable to reach /api/me");
+      }
+      if (!meOutcome.value.ok) {
+        throw new Error(await readErrorDetail(meOutcome.value));
       }
 
-      const me = await meR.json();
+      const me = await meOutcome.value.json();
       setCsrfToken(String(me.csrf_token ?? ""));
       setDevMode(Boolean(me.dev_mode));
       setRequireWebAuthn(Boolean(me.require_webauthn ?? false));
-      setWebauthnActive(Boolean(me.webauthn_active ?? !me.dev_mode));
+      const waActive = Boolean(me.webauthn_active ?? !me.dev_mode);
+      setWebauthnActive(waActive);
+      setWsTicketRequired(Boolean(me.ws_ticket_required ?? waActive));
       if (me.owner_user) setOwnerUser(String(me.owner_user));
       if (me.app_host) setWorkspaceHost(String(me.app_host));
-      if (credR.ok) {
+
+      const credR = okResp(11);
+      if (credR) {
         const cr = await credR.json();
         const credsList = Array.isArray(cr.credentials) ? cr.credentials : [];
         setPasskeyCount(Number(cr.count ?? credsList.length));
@@ -430,28 +596,39 @@ export function App({
         );
       }
 
-      if (authR.ok) {
+      const authR = okResp(1);
+      if (authR) {
         const a = await authR.json();
         if (a.auth_state) setAuthState(String(a.auth_state));
+        if (typeof a.offline_oauth_enabled === "boolean") {
+          setOfflineOAuthEnabled(a.offline_oauth_enabled);
+        }
       }
-      if (ghR.ok) {
+      const ghR = okResp(2);
+      if (ghR) {
         const g = await ghR.json();
         setGithubLogin(g.authenticated ? String(g.login ?? "authenticated") : null);
+        if (typeof g.configured === "boolean") {
+          setGithubConfigured(g.configured);
+        }
       }
-      if (attR.ok) {
+      const attR = okResp(3);
+      if (attR) {
         const att = await attR.json();
         setAttention(Array.isArray(att.items) ? att.items : []);
         if (typeof att.worker_paused === "boolean") {
           setPaused(att.worker_paused);
         }
       }
-      if (workerR.ok) {
+      const workerR = okResp(10);
+      if (workerR) {
         const ws = await workerR.json();
         if (typeof ws.paused === "boolean") {
           setPaused(ws.paused);
         }
       }
-      if (facR.ok) {
+      const facR = okResp(4);
+      if (facR) {
         const f = await facR.json();
         const list = Array.isArray(f.factories) ? (f.factories as FactorySummary[]) : [];
         setFactories(list);
@@ -459,23 +636,36 @@ export function App({
           setSelectedFactoryId((cur) => cur || list[0].factory_id);
         }
       }
-      if (runR.ok) {
+      const runR = okResp(5);
+      if (runR) {
         const rr = await runR.json();
         setRuns(Array.isArray(rr.runs) ? rr.runs : []);
       }
-      if (prefR.ok) {
+      const prefR = okResp(6);
+      if (prefR) {
         const p = await prefR.json();
         setPreferences(Array.isArray(p.preferences) ? p.preferences : []);
       }
-      if (termR.ok) {
+      const termR = okResp(7);
+      if (termR) {
         const t = await termR.json();
         setTerminalTabs(Array.isArray(t.sessions) ? t.sessions : []);
+        if (typeof t.max_sessions === "number" && t.max_sessions > 0) {
+          setTerminalMaxSessions(t.max_sessions);
+        }
       }
-      if (setupR.ok) {
+      const setupR = okResp(8);
+      if (setupR) {
         setSetupStatus((await setupR.json()) as SetupStatusData);
       }
-      if (omniR.ok) {
+      const omniR = okResp(9);
+      if (omniR) {
         setOmnigentStatus((await omniR.json()) as OmnigentStatusData);
+      }
+      const convR = okResp(12);
+      if (convR) {
+        const cv = await convR.json();
+        setConversations(Array.isArray(cv.conversations) ? cv.conversations : []);
       }
       setLoadError(null);
       setLoadState("ready");
@@ -492,6 +682,20 @@ export function App({
       void refreshLiveState();
     }
   }, [isLiveMode, refreshLiveState]);
+
+  // Restore last active Lakebase conversation once after live state loads (B3)
+  useEffect(() => {
+    if (
+      isLiveMode &&
+      loadState === "ready" &&
+      !restoredConvRef.current &&
+      conversationId &&
+      turns.length === 0
+    ) {
+      restoredConvRef.current = true;
+      void loadConversationDetail(conversationId);
+    }
+  }, [isLiveMode, loadState, conversationId, turns.length, loadConversationDetail]);
 
   const handleTogglePause = useCallback(async () => {
     const nextPaused = !paused;
@@ -765,7 +969,7 @@ export function App({
   };
 
   const handleCreateTerminal = useCallback(
-    async (sshCommand?: string) => {
+    async (sshCommand?: string): Promise<TerminalTab | void> => {
       if (isLiveMode && csrfToken) {
         const rawBody = JSON.stringify({ ssh_command: sshCommand ?? null });
         const resp = await fetch("/api/terminal/sessions", {
@@ -774,18 +978,24 @@ export function App({
           body: rawBody,
         });
         if (resp.ok) {
+          const created = (await resp.json()) as TerminalTab;
           showNotice("Started PTY session");
-          await refreshLiveState();
+          setTerminalTabs((prev) =>
+            prev.some((t) => t.session_id === created.session_id) ? prev : [...prev, created]
+          );
+          void refreshTerminalSessions();
+          return created;
         } else {
           showNotice(await readErrorDetail(resp), "err");
         }
       }
     },
-    [isLiveMode, csrfToken, mutatingHeaders, refreshLiveState, showNotice]
+    [isLiveMode, csrfToken, mutatingHeaders, refreshTerminalSessions, showNotice]
   );
 
   const handleCloseTerminal = async (sessionId: string) => {
     if (!isLiveMode || !csrfToken) return;
+    setTerminalTabs((prev) => prev.filter((t) => t.session_id !== sessionId));
     const path = `/api/terminal/sessions/${encodeURIComponent(sessionId)}`;
     const resp = await fetch(path, {
       method: "DELETE",
@@ -793,11 +1003,19 @@ export function App({
     });
     if (resp.ok) {
       showNotice(`Closed terminal ${sessionId}`);
-      await refreshLiveState();
-    } else {
+    } else if (resp.status !== 404) {
       showNotice(await readErrorDetail(resp), "err");
     }
+    await refreshTerminalSessions();
   };
+
+  const handleCancelGitHubFlow = useCallback(() => {
+    if (ghPollTimerRef.current !== null) {
+      window.clearTimeout(ghPollTimerRef.current);
+      ghPollTimerRef.current = null;
+    }
+    setGithubDeviceFlow(null);
+  }, []);
 
   const handleStartDeviceCode = async () => {
     if (isLiveMode && csrfToken) {
@@ -817,20 +1035,82 @@ export function App({
 
   const handleStartGitHubLogin = async () => {
     if (!isLiveMode || !csrfToken) return;
+    handleCancelGitHubFlow();
     const path = "/api/github/auth/start";
     const resp = await fetch(path, {
       method: "POST",
       headers: await mutatingHeaders("POST", path, ""),
     });
-    if (resp.ok) {
-      const data = await resp.json();
-      showNotice(
-        `GitHub code ${data.user_code ?? "issued"} — authorize at ${data.verification_uri ?? "github.com/login/device"}`
-      );
-      await refreshLiveState();
-    } else {
+    if (!resp.ok) {
       showNotice(await readErrorDetail(resp), "err");
+      return;
     }
+    const data = (await resp.json()) as {
+      flow_id: string;
+      user_code: string;
+      verification_uri: string;
+      interval?: number;
+    };
+    const baseInterval = Math.max(2, Number(data.interval ?? 5));
+    setGithubDeviceFlow({
+      flow_id: data.flow_id,
+      user_code: data.user_code,
+      verification_uri: data.verification_uri || "https://github.com/login/device",
+      interval: baseInterval,
+      polling: true,
+      error: null,
+    });
+
+    const pollOnce = async (delaySec: number) => {
+      try {
+        const pollBody = JSON.stringify({ flow_id: data.flow_id });
+        const pr = await fetch("/api/github/auth/poll", {
+          method: "POST",
+          headers: await mutatingHeaders("POST", "/api/github/auth/poll", pollBody),
+          body: pollBody,
+        });
+        if (!pr.ok) {
+          const detail = await readErrorDetail(pr);
+          setGithubDeviceFlow((prev) =>
+            prev && prev.flow_id === data.flow_id ? { ...prev, polling: false, error: detail } : prev
+          );
+          return;
+        }
+        const pData = (await pr.json()) as { status?: string; error?: string; login?: string };
+        if (pData.status === "authenticated") {
+          setGithubDeviceFlow(null);
+          showNotice(`Signed in to GitHub${pData.login ? ` as ${pData.login}` : ""}`);
+          await refreshLiveState();
+          return;
+        }
+        if (pData.status === "pending") {
+          const nextDelay = pData.error === "slow_down" ? delaySec + 5 : delaySec;
+          ghPollTimerRef.current = window.setTimeout(() => {
+            void pollOnce(nextDelay);
+          }, nextDelay * 1000);
+          return;
+        }
+        setGithubDeviceFlow((prev) =>
+          prev && prev.flow_id === data.flow_id
+            ? { ...prev, polling: false, error: pData.error ?? "GitHub authorization did not complete." }
+            : prev
+        );
+      } catch (err) {
+        setGithubDeviceFlow((prev) =>
+          prev && prev.flow_id === data.flow_id
+            ? {
+                ...prev,
+                polling: false,
+                error: err instanceof Error ? err.message : "Polling failed",
+              }
+            : prev
+        );
+      }
+    };
+
+    ghPollTimerRef.current = window.setTimeout(() => {
+      void pollOnce(baseInterval);
+    }, baseInterval * 1000);
   };
 
   const handleLogoutGitHub = async () => {
@@ -890,6 +1170,17 @@ export function App({
     }
   };
 
+  const handleNewThread = useCallback(() => {
+    activeTurnEsRef.current?.close();
+    activeTurnEsRef.current = null;
+    setSubmittingTurn(false);
+    setPendingPrompt(null);
+    setActiveSurfaceId(null);
+    setTurns([]);
+    setConversationId(null);
+    setTurnError(null);
+  }, []);
+
   const handleSubmitPrompt = async (overridePrompt?: string, overrideMode?: PromptMode) => {
     const cleanPrompt = (overridePrompt ?? prompt).trim();
     const activeMode = overrideMode ?? mode;
@@ -902,6 +1193,7 @@ export function App({
         return;
       }
       setSubmittingTurn(true);
+      setPendingMode(activeMode);
       setPendingPrompt(cleanPrompt);
       setPrompt("");
       try {
@@ -944,7 +1236,9 @@ export function App({
               resolve();
               return;
             }
+            activeTurnEsRef.current?.close();
             const es = new EventSource(data.stream_url);
+            activeTurnEsRef.current = es;
             es.addEventListener("a2ui", (ev: MessageEvent) => {
               try {
                 appendEnvelope(JSON.parse(String(ev.data)) as A2UIEnvelope);
@@ -954,10 +1248,12 @@ export function App({
             });
             es.addEventListener("end", () => {
               es.close();
+              if (activeTurnEsRef.current === es) activeTurnEsRef.current = null;
               resolve();
             });
             es.onerror = () => {
               es.close();
+              if (activeTurnEsRef.current === es) activeTurnEsRef.current = null;
               reject(new Error("A2UI live stream disconnected"));
             };
           });
@@ -965,6 +1261,7 @@ export function App({
           appendEnvelope(data as A2UIEnvelope);
         }
         setPrompt("");
+        void refreshConversations();
       } catch (err) {
         setTurnError(err instanceof Error ? err.message : "Network error submitting turn");
       } finally {
@@ -988,11 +1285,8 @@ export function App({
             {
               id: "root",
               component: "Card",
-              props: { title: mode === "ask_genie" ? "Genie One Answer" : "Coding Ticket Draft" },
-              children: [
-                { id: "m1", component: "Badge", props: { label: mode } },
-                { id: "t1", component: "Text", props: { text: cleanPrompt } },
-              ],
+              props: { title: activeMode === "ask_genie" ? "Genie One" : "CoDAF Planner" },
+              children: [{ id: "t1", component: "Text", props: { text: cleanPrompt } }],
             },
           ],
         },
@@ -1000,7 +1294,7 @@ export function App({
     };
     setTurns((prev) => [
       ...prev,
-      { id: `${env.surface_id}-${nextSeq}`, mode, prompt: cleanPrompt, envelope: env },
+      { id: `${env.surface_id}-${nextSeq}`, mode: activeMode, prompt: cleanPrompt, envelope: env },
     ]);
     setPrompt("");
   };
@@ -1010,6 +1304,11 @@ export function App({
     action: string,
     payload: Record<string, unknown>
   ) => {
+    if (action === "open_factory_form") {
+      setTab("factories");
+      showNotice("Register a repository factory below to dispatch Databricks Sandboxes.");
+      return;
+    }
     if (action === "run_genie_followup" && typeof payload.prompt === "string") {
       const targetMode: PromptMode =
         payload.mode === "plan_coding" || payload.mode === "ask_genie" ? payload.mode : mode;
@@ -1054,11 +1353,21 @@ export function App({
   const paletteCommands = useMemo<PaletteCommand[]>(() => {
     const cmds: PaletteCommand[] = [
       { id: "nav-attention", group: "View", label: "Attention Queue", run: () => setTab("attention") },
-      { id: "nav-workspace", group: "View", label: "A2UI Workspace", run: () => setTab("workspace") },
+      { id: "nav-workspace", group: "View", label: "Chat", run: () => setTab("workspace") },
       { id: "nav-factories", group: "View", label: "Factories & Runs", run: () => setTab("factories") },
       { id: "nav-terminal", group: "View", label: "Browser Terminal", run: () => setTab("terminal") },
-      { id: "nav-preferences", group: "View", label: "Preferences", run: () => setTab("preferences") },
-      { id: "nav-setup", group: "View", label: "Setup & Auth", run: () => setTab("setup") },
+      {
+        id: "nav-preferences",
+        group: "View",
+        label: "Settings: Learned Preferences",
+        run: () => openSettings("preferences"),
+      },
+      {
+        id: "nav-setup",
+        group: "View",
+        label: "Settings: Setup & Auth",
+        run: () => openSettings("connections"),
+      },
       {
         id: "act-theme",
         group: "Action",
@@ -1119,6 +1428,7 @@ export function App({
     fabricCollapsed,
     sidebarCollapsed,
     setTab,
+    openSettings,
     handleTogglePause,
     handleCreateTerminal,
     refreshLiveState,
@@ -1126,155 +1436,181 @@ export function App({
     toggleSidebar,
   ]);
 
+  const authPillTone: "ok" | "neutral" | "warn" =
+    authState === "RUNNING" || authState === "INTERACTIVE_OBO_ONLY"
+      ? "ok"
+      : authState === "LOADING"
+        ? "neutral"
+        : "warn";
+  const authPillLabel =
+    authState === "INTERACTIVE_OBO_ONLY" ? "Databricks: SSO" : `Auth: ${authState}`;
+  const activeSurfaceStreaming = Boolean(
+    activeSurfaceId && turns.some((t) => t.id === activeSurfaceId)
+  );
+
   return (
     <div className={`codaf-shell ${sidebarCollapsed ? "is-rail-collapsed" : ""}`}>
-      <aside className="codaf-rail" aria-hidden={sidebarCollapsed}>
+      <aside className="codaf-rail">
         <div className="codaf-rail-top">
           <header className="codaf-brand">
             <div className="codaf-brand-row">
-              <span className="codaf-mark" aria-hidden="true">
-                CF
-              </span>
-              <h1>CoDAF</h1>
+              <div className="codaf-brand-ident">
+                <span className="codaf-mark" aria-hidden="true">
+                  CF
+                </span>
+                <h1 className="codaf-rail-label">CoDAF</h1>
+              </div>
+              <button
+                type="button"
+                className="btn-icon codaf-rail-collapse-btn"
+                aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+                title={sidebarCollapsed ? "Expand sidebar (⌘B)" : "Collapse sidebar (⌘B)"}
+                data-testid="sidebar-toggle"
+                onClick={toggleSidebar}
+              >
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2" />
+                  <line x1="6" y1="2.25" x2="6" y2="13.75" />
+                </svg>
+              </button>
             </div>
-            <p className="codaf-subtitle">Control Plane Shell</p>
+            <p className="codaf-subtitle codaf-rail-label">Control Plane Shell</p>
           </header>
 
           <nav className="codaf-nav" aria-label="Control Plane Views" ref={navRef}>
             <span className="codaf-nav-indicator" aria-hidden="true" ref={navPillRef} />
             <button
               type="button"
+              title="Attention Queue"
               className={`codaf-nav-btn ${tab === "attention" ? "is-active" : ""}`}
               onClick={() => setTab("attention")}
             >
               <span className="codaf-nav-left">
                 <InboxIcon size={15} />
-                <span>Attention Queue</span>
+                <span className="codaf-rail-label">Attention Queue</span>
               </span>
-              <span className="codaf-nav-count" aria-hidden="true">
+              <span className="codaf-nav-count codaf-rail-label" aria-hidden="true">
                 {attention.length}
               </span>
             </button>
             <button
               type="button"
+              title="Chat"
               className={`codaf-nav-btn ${tab === "workspace" ? "is-active" : ""}`}
               onClick={() => setTab("workspace")}
             >
               <span className="codaf-nav-left">
                 <SparkIcon size={15} />
-                <span>A2UI Workspace</span>
+                <span className="codaf-rail-label">Chat</span>
               </span>
             </button>
             <button
               type="button"
+              title="Factories & Runs"
               className={`codaf-nav-btn ${tab === "factories" ? "is-active" : ""}`}
               onClick={() => setTab("factories")}
             >
               <span className="codaf-nav-left">
                 <LayersIcon size={15} />
-                <span>Factories &amp; Runs</span>
+                <span className="codaf-rail-label">Factories &amp; Runs</span>
               </span>
-              <span className="codaf-nav-count" aria-hidden="true">
+              <span className="codaf-nav-count codaf-rail-label" aria-hidden="true">
                 {factories.length}
               </span>
             </button>
             <button
               type="button"
+              title="Browser Terminal"
               className={`codaf-nav-btn ${tab === "terminal" ? "is-active" : ""}`}
               onClick={() => setTab("terminal")}
             >
               <span className="codaf-nav-left">
                 <TerminalIcon size={15} />
-                <span>Browser Terminal</span>
+                <span className="codaf-rail-label">Browser Terminal</span>
               </span>
               {terminalTabs.length > 0 && (
-                <span className="codaf-nav-count" aria-hidden="true">
+                <span className="codaf-nav-count codaf-rail-label" aria-hidden="true">
                   {terminalTabs.length}
                 </span>
               )}
             </button>
             <button
               type="button"
-              className={`codaf-nav-btn ${tab === "preferences" ? "is-active" : ""}`}
-              onClick={() => setTab("preferences")}
+              title="Settings"
+              className={`codaf-nav-btn ${tab === "settings" ? "is-active" : ""}`}
+              onClick={() => openSettings(settingsSection)}
             >
               <span className="codaf-nav-left">
                 <SlidersIcon size={15} />
-                <span>Preferences</span>
+                <span className="codaf-rail-label">Settings</span>
               </span>
-              <span className="codaf-nav-count" aria-hidden="true">
-                {preferences.length}
-              </span>
-            </button>
-            <button
-              type="button"
-              className={`codaf-nav-btn ${tab === "setup" ? "is-active" : ""}`}
-              onClick={() => setTab("setup")}
-            >
-              <span className="codaf-nav-left">
-                <ShieldIcon size={15} />
-                <span>Setup &amp; Auth</span>
-              </span>
+              {preferences.length > 0 && (
+                <span className="codaf-nav-count codaf-rail-label" aria-hidden="true">
+                  {preferences.length}
+                </span>
+              )}
             </button>
           </nav>
         </div>
 
         <div className="codaf-rail-status" data-testid="status-bar">
-          <div className="codaf-status-row">
-            <StatusPill
-              tone={authState === "RUNNING" ? "ok" : authState === "LOADING" ? "neutral" : "warn"}
-              value={authState}
+          <div className="codaf-rail-status-details codaf-rail-label">
+            <div className="codaf-status-row">
+              <StatusPill tone={authPillTone} value={authState}>
+                {authPillLabel}
+              </StatusPill>
+            </div>
+            <div className="codaf-status-row">
+              <span
+                className="codaf-pill"
+                title={githubLogin ?? (githubConfigured ? "Sign in required" : "Not configured")}
+              >
+                GitHub: {githubLogin ?? (githubConfigured ? "Sign in required" : "Not configured")}
+              </span>
+            </div>
+            <div className="codaf-status-row">
+              <StatusPill tone={paused ? "warn" : "ok"} value={paused ? "PAUSED" : "ACTIVE"}>
+                Worker: {paused ? "PAUSED" : "ACTIVE"}
+              </StatusPill>
+            </div>
+          </div>
+          <div className="codaf-rail-footer-actions">
+            <button
+              type="button"
+              className="codaf-worker-toggle"
+              title={paused ? "Resume Worker" : "Pause Worker"}
+              onClick={() => void handleTogglePause()}
             >
-              Auth: {authState}
-            </StatusPill>
+              {paused ? <PlayIcon size={13} /> : <PauseIcon size={13} />}
+              <span className="codaf-rail-label">{paused ? "Resume Worker" : "Pause Worker"}</span>
+            </button>
+            <button
+              type="button"
+              className="btn-icon"
+              aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`}
+              title={`Switch to ${theme === "light" ? "dark" : "light"} theme`}
+              data-testid="theme-toggle"
+              onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+            >
+              {theme === "light" ? <MoonIcon size={15} /> : <SunIcon size={15} />}
+            </button>
           </div>
-          <div className="codaf-status-row">
-            <span className="codaf-pill" title={githubLogin ?? "Sign in required"}>
-              GitHub: {githubLogin ?? "Sign in required"}
-            </span>
-          </div>
-          <div className="codaf-status-row">
-            <StatusPill tone={paused ? "warn" : "ok"} value={paused ? "PAUSED" : "ACTIVE"}>
-              Worker: {paused ? "PAUSED" : "ACTIVE"}
-            </StatusPill>
-          </div>
-          <button
-            type="button"
-            className="codaf-worker-toggle"
-            onClick={() => void handleTogglePause()}
-          >
-            {paused ? <PlayIcon size={13} /> : <PauseIcon size={13} />}
-            <span>{paused ? "Resume Worker" : "Pause Worker"}</span>
-          </button>
         </div>
       </aside>
 
       <div className="codaf-main-col">
         <header className="codaf-topbar">
           <div className="codaf-topbar-left">
-            <button
-              type="button"
-              className="btn-icon"
-              aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-              title={sidebarCollapsed ? "Expand sidebar (⌘B)" : "Collapse sidebar (⌘B)"}
-              data-testid="sidebar-toggle"
-              onClick={toggleSidebar}
-            >
-              <svg
-                width="15"
-                height="15"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2" />
-                <line x1="6" y1="2.25" x2="6" y2="13.75" />
-              </svg>
-            </button>
             <strong className="codaf-topbar-title" ref={topbarTitleRef}>
               {TAB_TITLES[tab]}
             </strong>
@@ -1313,15 +1649,6 @@ export function App({
                 <RefreshIcon size={15} />
               </button>
             )}
-            <button
-              type="button"
-              className="btn-icon"
-              aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`}
-              data-testid="theme-toggle"
-              onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
-            >
-              {theme === "light" ? <MoonIcon size={15} /> : <SunIcon size={15} />}
-            </button>
           </div>
         </header>
 
@@ -1364,7 +1691,7 @@ export function App({
               onApproveMcp={(item) => void handleApproveMcp(item)}
               onRejectMcp={(item) => void handleRejectMcp(item)}
               onRetryRun={(runId) => void handleRetryRun(runId)}
-              onOpenSetup={() => setTab("setup")}
+              onOpenSetup={() => openSettings("connections")}
               onInspectRun={(runId) => {
                 setTab("factories");
                 void handleStreamRun(runId);
@@ -1373,139 +1700,181 @@ export function App({
           )}
 
           {tab === "workspace" && (
-            <section className="codaf-section" aria-label="A2UI Dynamic Workspace">
-              <div className="codaf-section-head">
-                <h2>A2UI Dynamic Workspace</h2>
-                <div
-                  role="radiogroup"
-                  className="codaf-segmented"
-                  aria-label="Explicit Mode Switch"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={mode === "ask_genie"}
-                    onClick={() => setMode("ask_genie")}
-                  >
-                    Ask Genie (Non-Code)
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={mode === "plan_coding"}
-                    onClick={() => setMode("plan_coding")}
-                  >
-                    Plan Coding Task
-                  </button>
-                  {turns.length > 0 && (
+            <div className="codaf-workspace-grid">
+              <section className="codaf-section" aria-label="Chat">
+                <div className="codaf-section-head">
+                  <h2>Chat</h2>
+                  <div className="codaf-workspace-controls">
+                    <div
+                      role="radiogroup"
+                      className="codaf-segmented"
+                      aria-label="Explicit Mode Switch"
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={mode === "ask_genie"}
+                        onClick={() => setMode("ask_genie")}
+                      >
+                        Ask Genie (Non-Code)
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={mode === "plan_coding"}
+                        onClick={() => setMode("plan_coding")}
+                      >
+                        Plan Coding Task
+                      </button>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => {
-                        setTurns([]);
-                        setConversationId(null);
-                        setTurnError(null);
-                      }}
+                      className="btn-xs"
+                      data-testid="new-thread-btn"
+                      disabled={submittingTurn || turns.length === 0}
+                      title="Start a fresh thread (past threads stay saved in History)"
+                      onClick={handleNewThread}
                     >
                       New Thread
                     </button>
-                  )}
+                  </div>
                 </div>
-              </div>
 
-              {turnError && (
-                <div role="alert" className="codaf-alert is-error" data-testid="turn-error-banner">
-                  <AlertIcon size={15} />
-                  <span>{turnError}</span>
-                </div>
-              )}
+                {turnError && (
+                  <div role="alert" className="codaf-alert is-error" data-testid="turn-error-banner">
+                    <AlertIcon size={15} />
+                    <span>{turnError}</span>
+                  </div>
+                )}
 
-              {turns.length === 0 && !submittingTurn ? (
-                <div className="codaf-empty">
-                  <strong>Conversational Workspace ready</strong>
-                  <p>
-                    Chat back-and-forth in <strong>Ask Genie (Non-Code)</strong> (direct Genie One
-                    MCP with clickable citations) or <strong>Plan Coding Task</strong>{" "}
-                    (collaborative multi-turn ticket planning on Claude Opus 5.5).
-                  </p>
-                </div>
-              ) : (
-                <div className="codaf-thread">
-                  {turns.map((t) => (
-                    <div key={t.id} className="codaf-turn">
-                      <div className="codaf-turn-prompt">
-                        <span className="codaf-pill">{t.mode}</span>
-                        <span>{t.prompt}</span>
+                {turns.length === 0 && !submittingTurn ? (
+                  <div className="codaf-empty">
+                    <strong>Start a conversation</strong>
+                    <p>
+                      Chat back-and-forth in <strong>Ask Genie (Non-Code)</strong> (direct Genie One
+                      MCP with tables &amp; citations) or <strong>Plan Coding Task</strong>{" "}
+                      (collaborative ticket planning on Claude Opus 5.5, executed in Databricks
+                      Sandboxes).
+                    </p>
+                  </div>
+                ) : (
+                  <div className="codaf-thread">
+                    {turns.map((t) => (
+                      <div key={t.id} className="codaf-turn">
+                        <div className="codaf-turn-prompt">
+                          <span className="codaf-pill">{MODE_LABELS[t.mode]}</span>
+                          <span>{t.prompt}</span>
+                        </div>
+                        <A2UISurface
+                          envelope={t.envelope}
+                          workspaceHost={workspaceHost}
+                          onAction={(act, pay) => void handleA2UIAction(t.envelope, act, pay)}
+                        />
                       </div>
-                      <A2UISurface
-                        envelope={t.envelope}
-                        workspaceHost={workspaceHost}
-                        onAction={(act, pay) => void handleA2UIAction(t.envelope, act, pay)}
-                      />
-                    </div>
-                  ))}
-                  {submittingTurn && (
-                    <div className="codaf-turn">
-                      {pendingPrompt &&
-                        !(activeSurfaceId && turns.some((t) => t.id === activeSurfaceId)) && (
+                    ))}
+                    {submittingTurn && (
+                      <div className="codaf-turn">
+                        {pendingPrompt && !activeSurfaceStreaming && (
                           <div className="codaf-turn-prompt">
-                            <span className="codaf-pill">{mode}</span>
+                            <span className="codaf-pill">{MODE_LABELS[pendingMode]}</span>
                             <span>{pendingPrompt}</span>
                           </div>
                         )}
-                      <div
-                        className="codaf-turn-status"
-                        aria-busy="true"
-                        aria-label="Running orchestrator"
-                      >
-                        <span className="codaf-turn-dot" aria-hidden="true" />
-                        <span>
-                          {mode === "ask_genie"
-                            ? `Genie One is searching workspace docs & data… (${turnElapsedSec}s)`
-                            : `Claude Opus 5.5 is streaming & planning… (${turnElapsedSec}s)`}
-                        </span>
+                        {!activeSurfaceStreaming && (
+                          <div
+                            className="codaf-turn-status"
+                            aria-busy="true"
+                            aria-label="Running orchestrator"
+                          >
+                            <span className="codaf-turn-dot" aria-hidden="true" />
+                            <span>
+                              {pendingMode === "ask_genie"
+                                ? `Genie One is searching workspace docs & data… (${turnElapsedSec}s)`
+                                : `Claude Opus 5.5 is streaming & planning… (${turnElapsedSec}s)`}
+                            </span>
+                          </div>
+                        )}
                       </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <form
-                className="codaf-input-row codaf-chat-composer"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void handleSubmitPrompt();
-                }}
-              >
-                {factories.length > 0 && (
-                  <select
-                    aria-label="Target Factory"
-                    className="codaf-select-inline"
-                    value={selectedFactoryId || factories[0].factory_id}
-                    onChange={(e) => setSelectedFactoryId(e.target.value)}
-                  >
-                    {factories.map((f) => (
-                      <option key={f.factory_id} value={f.factory_id}>
-                        {f.name}
-                      </option>
-                    ))}
-                  </select>
+                    )}
+                  </div>
                 )}
-                <input
-                  aria-label="Unified CoDAF Prompt"
-                  value={prompt}
-                  disabled={submittingTurn}
-                  onChange={(e) => setPrompt(e.target.value)}
-                  placeholder={
-                    turns.length > 0
-                      ? "Reply to refine or ask a follow-up..."
-                      : mode === "ask_genie"
-                        ? "Ask Genie One a read-only data or workspace question..."
-                        : "Describe the feature or bug to plan & iterate on coding tickets..."
-                  }
-                />
-                <button type="submit" className="btn-primary" disabled={submittingTurn}>
-                  {submittingTurn ? "Working…" : "Submit"}
-                </button>
-              </form>
-            </section>
+
+                <form
+                  className="codaf-input-row codaf-chat-composer"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleSubmitPrompt();
+                  }}
+                >
+                  {factories.length > 0 && (
+                    <select
+                      aria-label="Target Factory"
+                      className="codaf-select-inline"
+                      value={selectedFactoryId || factories[0].factory_id}
+                      onChange={(e) => setSelectedFactoryId(e.target.value)}
+                    >
+                      {factories.map((f) => (
+                        <option key={f.factory_id} value={f.factory_id}>
+                          {f.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <input
+                    aria-label="Unified CoDAF Prompt"
+                    value={prompt}
+                    disabled={submittingTurn}
+                    onChange={(e) => setPrompt(e.target.value)}
+                    placeholder={
+                      turns.length > 0
+                        ? "Reply to refine or ask a follow-up..."
+                        : mode === "ask_genie"
+                          ? "Ask Genie One a read-only data or workspace question..."
+                          : "Describe the feature or bug to plan & iterate on coding tickets..."
+                    }
+                  />
+                  <button type="submit" className="btn-primary" disabled={submittingTurn}>
+                    {submittingTurn ? "Working…" : "Submit"}
+                  </button>
+                </form>
+              </section>
+
+              <aside
+                className="codaf-history-rail"
+                aria-label="Session History"
+                data-testid="history-rail"
+              >
+                <div className="codaf-history-head">
+                  <strong>History</strong>
+                  <span className="codaf-muted codaf-tabular">{conversations.length}</span>
+                </div>
+                {conversations.length === 0 ? (
+                  <p className="codaf-muted">
+                    Saved threads appear here automatically in Lakebase so you never lose context.
+                  </p>
+                ) : (
+                  <ul className="codaf-history-list">
+                    {conversations.map((c) => {
+                      const active = c.conversation_id === conversationId;
+                      const mLabel =
+                        c.mode === "plan_coding" ? MODE_LABELS.plan_coding : MODE_LABELS.ask_genie;
+                      return (
+                        <li key={c.conversation_id}>
+                          <button
+                            type="button"
+                            className={`codaf-history-item ${active ? "is-active" : ""}`}
+                            onClick={() => void loadConversationDetail(c.conversation_id)}
+                          >
+                            <span className="codaf-history-title">
+                              {c.title || "Untitled session"}
+                            </span>
+                            <span className="codaf-history-meta">{mLabel}</span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </aside>
+            </div>
           )}
 
           {tab === "factories" && (
@@ -1563,7 +1932,7 @@ export function App({
                     <option value="in_app">in_app</option>
                   </select>
                   <button type="submit" className="btn-primary">
-                    Create Factory (WebAuthn)
+                    {webauthnActive ? "Create Factory (Touch ID)" : "Create Factory"}
                   </button>
                 </div>
               </form>
@@ -1679,45 +2048,95 @@ export function App({
           {tab === "terminal" && (
             <TerminalView
               initialTabs={terminalTabs}
+              maxSessions={terminalMaxSessions}
               liveWebSocket={isLiveMode}
               csrfToken={csrfToken}
               devMode={devMode}
-              onCreateSession={(cmd) => void runGuarded(() => handleCreateTerminal(cmd))}
+              wsTicketRequired={wsTicketRequired}
+              onCreateSession={async (cmd) => {
+                try {
+                  return await handleCreateTerminal(cmd);
+                } catch (err) {
+                  if (err instanceof WebAuthnCancelledError) return undefined;
+                  showNotice(err instanceof Error ? err.message : "Action failed", "err");
+                  return undefined;
+                }
+              }}
               onCloseSession={(sid) => void runGuarded(() => handleCloseTerminal(sid))}
             />
           )}
 
-          {tab === "preferences" && (
-            <PreferencesPanel
-              preferences={preferences}
-              factoryIds={factories.map((f) => f.factory_id)}
-              onConfirm={(id) => void runGuarded(() => handleConfirmPreference(id))}
-              onPromoteGlobal={(id) => void runGuarded(() => handlePromotePreference(id))}
-              onDelete={
-                isLiveMode ? (id) => void runGuarded(() => handleDeletePreference(id)) : undefined
-              }
-              onSuggest={
-                isLiveMode ? (inp) => void runGuarded(() => handleSuggestPreference(inp)) : undefined
-              }
-            />
-          )}
+          {tab === "settings" && (
+            <section className="codaf-section" aria-label="Settings">
+              <div className="codaf-section-head">
+                <h2>Settings</h2>
+                <div
+                  role="tablist"
+                  className="codaf-segmented"
+                  aria-label="Settings Sections"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={settingsSection === "connections"}
+                    aria-pressed={settingsSection === "connections"}
+                    onClick={() => openSettings("connections")}
+                  >
+                    <ShieldIcon size={14} />
+                    <span>Connections &amp; Auth</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={settingsSection === "preferences"}
+                    aria-pressed={settingsSection === "preferences"}
+                    onClick={() => openSettings("preferences")}
+                  >
+                    <SlidersIcon size={14} />
+                    <span>Learned Preferences ({preferences.length})</span>
+                  </button>
+                </div>
+              </div>
 
-          {tab === "setup" && (
-            <SetupPanel
-              setup={setupStatus}
-              omnigent={omnigentStatus}
-              devMode={devMode}
-              requireWebAuthn={requireWebAuthn}
-              webauthnActive={webauthnActive}
-              factoryCount={factories.length}
-              passkeyCount={passkeyCount}
-              passkeyIds={passkeyIds}
-              onStartDeviceCode={() => void runGuarded(() => handleStartDeviceCode())}
-              onStartGitHubLogin={() => void runGuarded(() => handleStartGitHubLogin())}
-              onLogoutGitHub={() => void runGuarded(() => handleLogoutGitHub())}
-              onEnrollPasskey={(code) => void handleEnrollPasskey(code)}
-              onRevokePasskey={(id) => void runGuarded(() => handleRevokePasskey(id))}
-            />
+              {settingsSection === "connections" ? (
+                <SetupPanel
+                  setup={setupStatus}
+                  omnigent={omnigentStatus}
+                  devMode={devMode}
+                  offlineOAuthEnabled={offlineOAuthEnabled}
+                  githubConfigured={githubConfigured}
+                  githubDeviceFlow={githubDeviceFlow}
+                  requireWebAuthn={requireWebAuthn}
+                  webauthnActive={webauthnActive}
+                  factoryCount={factories.length}
+                  passkeyCount={passkeyCount}
+                  passkeyIds={passkeyIds}
+                  onStartDeviceCode={() => void runGuarded(() => handleStartDeviceCode())}
+                  onStartGitHubLogin={() => void runGuarded(() => handleStartGitHubLogin())}
+                  onCancelGitHubFlow={handleCancelGitHubFlow}
+                  onLogoutGitHub={() => void runGuarded(() => handleLogoutGitHub())}
+                  onEnrollPasskey={(code) => void handleEnrollPasskey(code)}
+                  onRevokePasskey={(id) => void runGuarded(() => handleRevokePasskey(id))}
+                />
+              ) : (
+                <PreferencesPanel
+                  preferences={preferences}
+                  factoryIds={factories.map((f) => f.factory_id)}
+                  onConfirm={(id) => void runGuarded(() => handleConfirmPreference(id))}
+                  onPromoteGlobal={(id) => void runGuarded(() => handlePromotePreference(id))}
+                  onDelete={
+                    isLiveMode
+                      ? (id) => void runGuarded(() => handleDeletePreference(id))
+                      : undefined
+                  }
+                  onSuggest={
+                    isLiveMode
+                      ? (inp) => void runGuarded(() => handleSuggestPreference(inp))
+                      : undefined
+                  }
+                />
+              )}
+            </section>
           )}
         </main>
       </div>

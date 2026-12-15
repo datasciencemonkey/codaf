@@ -52,7 +52,7 @@ def _check_terminal_allowed(app: Any) -> None:
 async def list_terminal_sessions(request: Request) -> dict[str, Any]:
     mgr = _get_manager(request.app)
     await mgr.reap_exited_sessions()
-    return {"sessions": mgr.list_sessions()}
+    return {"sessions": mgr.list_sessions(), "max_sessions": mgr.max_sessions}
 
 
 @router.post("/api/terminal/sessions")
@@ -101,37 +101,70 @@ async def terminal_websocket(websocket: WebSocket, session_id: str) -> None:
     stop = asyncio.Event()
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     fd = sess.master_fd
+    reader_removed = False
+    ws_closed_by_server = False
 
-    with contextlib.suppress(NotImplementedError, ValueError, OSError):
-        loop.add_reader(fd, readable.set)
+    def _remove_fd_reader() -> None:
+        nonlocal reader_removed
+        if not reader_removed:
+            reader_removed = True
+            with contextlib.suppress(NotImplementedError, ValueError, OSError):
+                loop.remove_reader(fd)
+
+    if not sess.closed.is_set() and not sess.fd_closed:
+        with contextlib.suppress(NotImplementedError, ValueError, OSError):
+            loop.add_reader(fd, readable.set)
+    else:
+        reader_removed = True
 
     async def _read_pty() -> None:
         try:
-            while not stop.is_set():
+            while not stop.is_set() and not sess.closed.is_set() and not sess.fd_closed:
                 try:
                     data = os.read(fd, 4096)
                     if not data:
                         break
                     text = decoder.decode(data, final=False)
-                    if text:
+                    if text and not stop.is_set() and not sess.closed.is_set():
                         await websocket.send_text(text)
                 except BlockingIOError:
                     readable.clear()
+                    if stop.is_set() or sess.closed.is_set() or sess.fd_closed:
+                        break
                     with contextlib.suppress(TimeoutError):
-                        await asyncio.wait_for(readable.wait(), timeout=0.5)
+                        await asyncio.wait_for(readable.wait(), timeout=0.25)
                 except OSError:
                     break
-            tail = decoder.decode(b"", final=True)
-            if tail:
-                with contextlib.suppress(Exception):
-                    await websocket.send_text(tail)
+            if not stop.is_set() and not sess.closed.is_set():
+                tail = decoder.decode(b"", final=True)
+                if tail:
+                    with contextlib.suppress(Exception):
+                        await websocket.send_text(tail)
         finally:
-            await mgr.reap_exited_sessions()
+            _remove_fd_reader()
 
     reader = asyncio.create_task(_read_pty())
+
+    async def _detach_from_manager() -> None:
+        nonlocal ws_closed_by_server
+        stop.set()
+        readable.set()
+        _remove_fd_reader()
+        reader.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await reader
+        if not ws_closed_by_server:
+            ws_closed_by_server = True
+            with contextlib.suppress(Exception):
+                await websocket.close(code=4410, reason="Terminal session closed")
+
+    mgr.register_ws_detach(session_id, _detach_from_manager)
+
     try:
-        while True:
+        while not stop.is_set() and not sess.closed.is_set() and not sess.fd_closed:
             msg = await websocket.receive_text()
+            if stop.is_set() or sess.closed.is_set() or sess.fd_closed:
+                break
             if msg.startswith("\x1b]resize:"):
                 parts = msg.removeprefix("\x1b]resize:").split(",")
                 if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
@@ -141,6 +174,8 @@ async def terminal_websocket(websocket: WebSocket, session_id: str) -> None:
                 view = memoryview(raw)
                 written = 0
                 while written < len(view):
+                    if stop.is_set() or sess.closed.is_set() or sess.fd_closed:
+                        break
                     try:
                         n = os.write(fd, view[written:])
                         if n <= 0:
@@ -150,15 +185,14 @@ async def terminal_websocket(websocket: WebSocket, session_id: str) -> None:
                         await asyncio.sleep(0.005)
                     except OSError:
                         break
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
         stop.set()
         readable.set()
-        with contextlib.suppress(NotImplementedError, ValueError, OSError):
-            loop.remove_reader(fd)
+        _remove_fd_reader()
         reader.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
+        with contextlib.suppress(asyncio.CancelledError, Exception):
             await reader
         mgr.detach_ws(session_id)
         await mgr.reap_exited_sessions()

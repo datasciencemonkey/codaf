@@ -74,8 +74,39 @@ export function isSafeHttpsLink(rawUrl: string): boolean {
   }
 }
 
-/** Render inline markdown tokens safely (inline code, bold, italic, clickable HTTPS citations). */
-function renderInlineMarkdown(text: string, _workspaceHost: string): ReactNode[] {
+/** Split a GFM pipe-table row respecting escaped `\|` characters (D1). */
+function splitGfmTableRow(line: string): string[] {
+  let trimmed = line.trim();
+  if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith("|") && !trimmed.endsWith("\\|")) trimmed = trimmed.slice(0, -1);
+  const cells: string[] = [];
+  let cur = "";
+  for (let idx = 0; idx < trimmed.length; idx++) {
+    const ch = trimmed[idx];
+    if (ch === "\\" && idx + 1 < trimmed.length && trimmed[idx + 1] === "|") {
+      cur += "|";
+      idx++;
+    } else if (ch === "|") {
+      cells.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function isGfmSeparatorLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes("|") || !trimmed.includes("-")) return false;
+  const cells = splitGfmTableRow(trimmed);
+  return cells.length > 0 && cells.every((c) => /^:?-{3,}:?$/.test(c));
+}
+
+/** Render inline markdown tokens safely with recursive nesting inside bold/italic (D2). */
+function renderInlineMarkdown(text: string, workspaceHost: string, depth = 0): ReactNode[] {
+  const unescaped = text.replace(/\\\|/g, "|");
   const tokens: ReactNode[] = [];
   const pattern =
     /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[([^\]]+)\]\(([^)]+)\)|(https:\/\/[^\s<>()]+))/g;
@@ -83,17 +114,27 @@ function renderInlineMarkdown(text: string, _workspaceHost: string): ReactNode[]
   let match: RegExpExecArray | null;
   let keyIdx = 0;
 
-  while ((match = pattern.exec(text)) !== null) {
+  while ((match = pattern.exec(unescaped)) !== null) {
     if (match.index > lastIndex) {
-      tokens.push(text.slice(lastIndex, match.index));
+      tokens.push(unescaped.slice(lastIndex, match.index));
     }
     const full = match[0];
     if (full.startsWith("`") && full.endsWith("`")) {
       tokens.push(<code key={keyIdx++}>{full.slice(1, -1)}</code>);
     } else if (full.startsWith("**") && full.endsWith("**")) {
-      tokens.push(<strong key={keyIdx++}>{full.slice(2, -2)}</strong>);
+      const inner = full.slice(2, -2);
+      tokens.push(
+        <strong key={keyIdx++}>
+          {depth < 3 ? renderInlineMarkdown(inner, workspaceHost, depth + 1) : inner}
+        </strong>
+      );
     } else if (full.startsWith("*") && full.endsWith("*")) {
-      tokens.push(<em key={keyIdx++}>{full.slice(1, -1)}</em>);
+      const inner = full.slice(1, -1);
+      tokens.push(
+        <em key={keyIdx++}>
+          {depth < 3 ? renderInlineMarkdown(inner, workspaceHost, depth + 1) : inner}
+        </em>
+      );
     } else if (match[2] !== undefined && match[3] !== undefined) {
       const label = match[2];
       const href = match[3].trim();
@@ -135,13 +176,13 @@ function renderInlineMarkdown(text: string, _workspaceHost: string): ReactNode[]
     lastIndex = match.index + full.length;
   }
 
-  if (lastIndex < text.length) {
-    tokens.push(text.slice(lastIndex));
+  if (lastIndex < unescaped.length) {
+    tokens.push(unescaped.slice(lastIndex));
   }
   return tokens;
 }
 
-/** Custom safe Markdown renderer: zero raw HTML, zero remote <img> tags, rich structure. */
+/** Custom safe Markdown renderer: zero raw HTML, zero remote <img> tags, GFM tables + nesting. */
 function SafeMarkdown({ text, workspaceHost }: { text: string; workspaceHost: string }) {
   const sanitized = text.replace(/!\[[^\]]*\]\([^)]*\)/g, "[image blocked]");
   const lines = sanitized.split("\n");
@@ -164,6 +205,49 @@ function SafeMarkdown({ text, workspaceHost }: { text: string; workspaceHost: st
         <pre key={`code-${i}`} className="codaf-a2ui-code">
           <code>{codeLines.join("\n")}</code>
         </pre>
+      );
+      continue;
+    }
+
+    // GFM pipe table (D1)
+    if (
+      line.includes("|") &&
+      i + 1 < lines.length &&
+      isGfmSeparatorLine(lines[i + 1])
+    ) {
+      const headers = splitGfmTableRow(line);
+      i += 2;
+      const bodyRows: string[][] = [];
+      while (
+        i < lines.length &&
+        lines[i].trim() !== "" &&
+        lines[i].includes("|") &&
+        !lines[i].trimStart().startsWith("```")
+      ) {
+        bodyRows.push(splitGfmTableRow(lines[i]));
+        i++;
+      }
+      blocks.push(
+        <div key={`tbl-${i}`} className="codaf-table-wrap">
+          <table className="codaf-table">
+            <thead>
+              <tr>
+                {headers.map((h, hIdx) => (
+                  <th key={hIdx}>{renderInlineMarkdown(h, workspaceHost)}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {bodyRows.map((row, rIdx) => (
+                <tr key={rIdx}>
+                  {headers.map((_, cIdx) => (
+                    <td key={cIdx}>{renderInlineMarkdown(row[cIdx] ?? "", workspaceHost)}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       );
       continue;
     }

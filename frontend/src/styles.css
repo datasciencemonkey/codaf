@@ -141,15 +141,64 @@ h4 {
   transition: grid-template-columns 180ms var(--ease-out);
 }
 
+/* Collapsed icon rail keeps sidebar toggle & navigation reachable on the sidebar itself (D6) */
 .codaf-shell.is-rail-collapsed {
-  grid-template-columns: 0px minmax(0, 1fr);
+  grid-template-columns: 60px minmax(0, 1fr);
 }
 
 .codaf-shell.is-rail-collapsed .codaf-rail {
-  padding: 0;
-  border-right: none;
-  overflow: hidden;
-  visibility: hidden;
+  padding: 14px 8px;
+  align-items: center;
+}
+
+.codaf-shell.is-rail-collapsed .codaf-rail-label {
+  display: none;
+}
+
+.codaf-shell.is-rail-collapsed .codaf-brand-row {
+  flex-direction: column;
+  gap: 8px;
+}
+
+.codaf-shell.is-rail-collapsed .codaf-nav-btn {
+  justify-content: center;
+  padding: 9px;
+}
+
+.codaf-shell.is-rail-collapsed .codaf-rail-footer-actions {
+  flex-direction: column;
+  align-items: center;
+}
+
+.codaf-shell.is-rail-collapsed .codaf-worker-toggle {
+  width: 36px;
+  padding: 8px;
+  justify-content: center;
+}
+
+.codaf-brand-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.codaf-brand-ident {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.codaf-rail-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.codaf-rail-footer-actions .codaf-worker-toggle {
+  flex: 1;
+  min-width: 0;
 }
 
 .codaf-md-link {
@@ -438,11 +487,119 @@ h4 {
 
 .codaf-workbench {
   padding: 24px 28px 40px;
-  max-width: 1080px;
+  max-width: 1380px;
   width: 100%;
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+/* Two-column Chat + Lakebase Session History rail (B2/D3) */
+.codaf-workspace-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 268px;
+  gap: 18px;
+  align-items: start;
+}
+
+@media (max-width: 1120px) {
+  .codaf-workspace-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.codaf-workspace-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.codaf-history-rail {
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  position: sticky;
+  top: 72px;
+  max-height: calc(100vh - 104px);
+  overflow-y: auto;
+}
+
+.codaf-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.84rem;
+}
+
+.codaf-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.codaf-history-item {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: var(--surface-subtle);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.codaf-history-item:hover {
+  border-color: var(--rule-strong);
+}
+
+.codaf-history-item.is-active {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+.codaf-history-title {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.codaf-history-meta {
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+}
+
+.codaf-device-flow {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--rule-strong);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.codaf-device-code {
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--rule-strong);
 }
 
 /* Status Pills */
@@ -1079,11 +1236,18 @@ input::placeholder {
   margin: 0;
   padding: 12px;
   font-family: var(--font-mono);
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
   font-size: 0.78125rem;
   overflow-x: auto;
   background: var(--console-bg);
   color: var(--console-ink);
   border-radius: 6px;
+}
+
+code {
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
 }
 
 /* The code surfaces stay dark in both themes, so nothing inside may inherit page tokens */

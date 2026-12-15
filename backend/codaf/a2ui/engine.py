@@ -223,6 +223,8 @@ class A2UIEngine:
         launched_by: str = "owner",
         factory_id: str | None = None,
         conversation_id: str | None = None,
+        mode: str | None = None,
+        prompt: str | None = None,
     ) -> None:
         """Persist a validated envelope to codaf.a2ui_surfaces when Postgres is wired."""
         if self._db is None:
@@ -232,9 +234,11 @@ class A2UIEngine:
                 """
                 INSERT INTO codaf.a2ui_surfaces
                   (surface_id, envelope_seq, conversation_id, team_id, launched_by,
-                   factory_id, envelope_json)
-                VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb)
-                ON CONFLICT (surface_id, envelope_seq) DO NOTHING
+                   factory_id, mode, prompt, envelope_json)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
+                ON CONFLICT (surface_id, envelope_seq) DO UPDATE
+                SET mode = COALESCE(EXCLUDED.mode, codaf.a2ui_surfaces.mode),
+                    prompt = COALESCE(EXCLUDED.prompt, codaf.a2ui_surfaces.prompt)
                 """,
                 (
                     str(envelope["surface_id"]),
@@ -243,6 +247,8 @@ class A2UIEngine:
                     team_id,
                     launched_by,
                     factory_id,
+                    mode,
+                    prompt,
                     json.dumps(envelope),
                 ),
             )
@@ -256,7 +262,11 @@ class A2UIEngine:
         title: str | None = None,
     ) -> dict[str, Any]:
         surface_id = f"surf_{uuid.uuid4().hex[:12]}"
-        heading = (title or "").strip() or f"CoDAF ({mode})"
+        default_title = {
+            "ask_genie": "Genie One",
+            "plan_coding": "CoDAF Planner",
+        }.get(mode, "CoDAF Assistant")
+        heading = (title or "").strip() or default_title
         msg = {
             "version": "1.0",
             "updateComponents": {
@@ -267,11 +277,6 @@ class A2UIEngine:
                         "component": "Card",
                         "props": {"title": heading},
                         "children": [
-                            {
-                                "id": "badge-mode",
-                                "component": "Badge",
-                                "props": {"label": mode},
-                            },
                             {
                                 "id": "answer-md",
                                 "component": "Markdown",
@@ -294,9 +299,7 @@ class A2UIEngine:
     ) -> dict[str, Any]:
         """Build and validate a structured custom-catalog surface (+ optional updateDataModel)."""
         surface_id = f"surf_{uuid.uuid4().hex[:12]}"
-        children: list[dict[str, Any]] = [
-            {"id": "badge-mode", "component": "Badge", "props": {"label": mode}}
-        ]
+        children: list[dict[str, Any]] = []
         for idx, raw_block in enumerate(blocks):
             if not isinstance(raw_block, dict):
                 raise A2UIValidationError(f"Block #{idx} must be a JSON object")

@@ -42,29 +42,45 @@ describe("CoDAF Control Plane SPA", () => {
     expect(container.querySelector("script")).toBeNull();
     expect(container.querySelector("a")).toBeNull();
 
-    // Explicit mode toggle in A2UI Workspace
-    fireEvent.click(screen.getByRole("button", { name: "A2UI Workspace" }));
+    // Explicit mode toggle in Chat (renamed from A2UI Workspace) + History rail + safe New Thread
+    fireEvent.click(screen.getByRole("button", { name: "Chat" }));
+    expect(screen.getByTestId("history-rail")).toBeTruthy();
+    const newThreadBtn = screen.getByTestId("new-thread-btn") as HTMLButtonElement;
+    expect(newThreadBtn.closest('[role="radiogroup"]')).toBeNull();
+    expect(newThreadBtn.disabled).toBe(true);
+
     fireEvent.click(screen.getByRole("button", { name: /Plan Coding Task/i }));
     fireEvent.change(screen.getByLabelText("Unified CoDAF Prompt"), {
       target: { value: "Build Gate Check #6" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Submit" }));
     expect(screen.getByTestId("a2ui-surface")).toBeTruthy();
+    expect(newThreadBtn.disabled).toBe(false);
 
-    // Preferences panel shows verbatim injected text + raw human signal before confirmation
-    fireEvent.click(screen.getByRole("button", { name: "Preferences" }));
+    // Factories button has no hardcoded "(WebAuthn)" when passkey is off (C2)
+    fireEvent.click(screen.getByRole("button", { name: /Factories & Runs/i }));
+    expect(screen.getByRole("button", { name: "Create Factory" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Create Factory \(WebAuthn\)/i })).toBeNull();
+
+    // Merged Settings tab hosts both Connections & Auth and Learned Preferences (D4)
+    fireEvent.click(screen.getByRole("button", { name: /Settings/i }));
+    expect(screen.getByTestId("setup-checklist")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: /Learned Preferences/i }));
     expect(screen.getByTestId("pref-verbatim").textContent).toBe("Prefer strict pytest TDD");
     expect(screen.getByTestId("pref-raw-signal").textContent).toBe("always do red green refactor");
 
-    // Theme toggle switches data-theme between light and dark
+    // Sidebar collapse & theme toggle live inside the sidebar rail itself (D6)
+    const rail = container.querySelector(".codaf-rail")!;
     const toggle = screen.getByTestId("theme-toggle");
+    expect(rail.contains(toggle)).toBe(true);
+    expect(rail.contains(screen.getByTestId("sidebar-toggle"))).toBe(true);
     expect(document.documentElement.dataset.theme).toBe("light");
     fireEvent.click(toggle);
     expect(document.documentElement.dataset.theme).toBe("dark");
     fireEvent.click(toggle);
     expect(document.documentElement.dataset.theme).toBe("light");
 
-    // Cmd/Ctrl+K opens Command Palette and jumps to Setup & Auth
+    // Cmd/Ctrl+K opens Command Palette and jumps to Setup & Auth inside Settings
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     expect(screen.getByTestId("command-palette")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Filter commands"), { target: { value: "Setup" } });

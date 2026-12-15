@@ -52,6 +52,7 @@ export interface StepUpParams {
   pathWithQuery: string;
   rawBody: string;
   csrfToken: string;
+  signal?: AbortSignal;
 }
 
 export interface RegisterPasskeyParams {
@@ -154,6 +155,7 @@ export async function buildWebAuthnHeader({
   pathWithQuery,
   rawBody,
   csrfToken,
+  signal,
 }: StepUpParams): Promise<string> {
   if (typeof navigator === "undefined" || !navigator.credentials?.get) {
     throw new Error("WebAuthn is not supported in this browser");
@@ -170,6 +172,7 @@ export async function buildWebAuthnHeader({
       path_with_query: pathWithQuery,
       body_sha256: bodySha256,
     }),
+    signal,
   });
   if (!chResp.ok) {
     throw new Error(`WebAuthn challenge failed (${chResp.status})`);
@@ -180,6 +183,7 @@ export async function buildWebAuthnHeader({
   let cred: PublicKeyCredential | null;
   try {
     cred = (await navigator.credentials.get({
+      signal,
       publicKey: {
         challenge: challengeBytes.buffer as ArrayBuffer,
         rpId: rp_id,
@@ -188,7 +192,10 @@ export async function buildWebAuthnHeader({
       },
     })) as PublicKeyCredential | null;
   } catch (err) {
-    if (err instanceof DOMException && err.name === "NotAllowedError") {
+    if (
+      err instanceof DOMException &&
+      (err.name === "NotAllowedError" || err.name === "AbortError")
+    ) {
       throw new WebAuthnCancelledError("Passkey verification was cancelled");
     }
     throw err;
@@ -207,11 +214,12 @@ export async function buildWebAuthnHeader({
   return toBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
 }
 
-/** Mint a single-use WS ticket bound to sessionId (used in production mode for /ws/terminal). */
+/** Mint a single-use WS ticket bound to sessionId (used when WebAuthn step-up is active). */
 export async function mintTerminalWsTicket(
   sessionId: string,
   csrfToken: string,
-  devMode: boolean
+  devMode: boolean,
+  signal?: AbortSignal
 ): Promise<string | null> {
   if (devMode) return null;
   const path = "/api/auth/webauthn/ws-ticket";
@@ -221,6 +229,7 @@ export async function mintTerminalWsTicket(
     pathWithQuery: path,
     rawBody,
     csrfToken,
+    signal,
   });
   const resp = await fetch(path, {
     method: "POST",
@@ -230,6 +239,7 @@ export async function mintTerminalWsTicket(
       "X-CoDAF-WebAuthn": waHeader,
     },
     body: rawBody,
+    signal,
   });
   if (!resp.ok) {
     throw new Error(`WS ticket mint failed (${resp.status})`);

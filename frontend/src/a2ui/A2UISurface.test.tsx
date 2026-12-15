@@ -234,4 +234,47 @@ describe("Custom-Catalog A2UI v1.0 Renderer", () => {
     expect(screen.getByTestId("safe-markdown").textContent).toContain("bad");
     expect(screen.getByTestId("safe-markdown").textContent).not.toContain("javascript:");
   });
+
+  it("renders GFM pipe tables as real HTML tables, unescapes \\|, and nests inline code in bold/headings (D1/D2)", () => {
+    const env: A2UIEnvelope = {
+      envelope_seq: 5,
+      surface_id: "s-gfm",
+      message: {
+        version: "1.0",
+        updateComponents: {
+          surfaceId: "s-gfm",
+          components: [
+            {
+              id: "md-gfm",
+              component: "Markdown",
+              props: {
+                text: [
+                  "### **What makes a good `hello.py`**",
+                  "",
+                  "| Time (ET) | Meeting | Owner |",
+                  "|---|---|---|",
+                  "| 10:00 AM | AI Agents & Tools \\| Partnerships Weekly Team Meeting | **Platform `core`** |",
+                  "| 2:00 PM | CoDAF Review | Team |",
+                ].join("\n"),
+              },
+            },
+          ],
+        },
+      },
+    };
+
+    const { container } = render(
+      <A2UISurface envelope={env} workspaceHost="ws.cloud.databricks.com" />
+    );
+    const tbl = screen.getByRole("table");
+    expect(tbl).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "Time (ET)" })).toBeTruthy();
+    expect(tbl.textContent).toContain("AI Agents & Tools | Partnerships Weekly Team Meeting");
+    expect(container.textContent).not.toContain("|---|");
+    expect(container.textContent).not.toContain("`hello.py`");
+    expect(container.textContent).not.toContain("`core`");
+    const codes = Array.from(container.querySelectorAll("code")).map((el) => el.textContent);
+    expect(codes).toContain("hello.py");
+    expect(codes).toContain("core");
+  });
 });

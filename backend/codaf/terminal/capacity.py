@@ -62,6 +62,10 @@ class CapacityGuard:
         self._in_flight_reservations = 0
 
     @property
+    def max_sessions(self) -> int:
+        return self._max_sessions
+
+    @property
     def active_count(self) -> int:
         return len(self._active_sessions)
 
