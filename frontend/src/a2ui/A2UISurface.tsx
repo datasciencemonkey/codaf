@@ -97,6 +97,18 @@ function splitGfmTableRow(line: string): string[] {
   return cells;
 }
 
+/**
+ * Single-token cells (ids, regions, numbers, durations) must not wrap: when a table is wider
+ * than its card every column shrinks to its min-content width, and "ap-southeast-2" broke
+ * into three lines at its hyphens. Prose cells still wrap; the wrapper scrolls sideways.
+ */
+export function tableCellClass(text: string): string | undefined {
+  const trimmed = text.trim();
+  return trimmed.length > 0 && trimmed.length <= 40 && !/\s/.test(trimmed)
+    ? "codaf-cell-token"
+    : undefined;
+}
+
 function isGfmSeparatorLine(line: string): boolean {
   const trimmed = line.trim();
   if (!trimmed.includes("|") || !trimmed.includes("-")) return false;
@@ -241,7 +253,9 @@ function SafeMarkdown({ text, workspaceHost }: { text: string; workspaceHost: st
               {bodyRows.map((row, rIdx) => (
                 <tr key={rIdx}>
                   {headers.map((_, cIdx) => (
-                    <td key={cIdx}>{renderInlineMarkdown(row[cIdx] ?? "", workspaceHost)}</td>
+                    <td key={cIdx} className={tableCellClass(row[cIdx] ?? "")}>
+                      {renderInlineMarkdown(row[cIdx] ?? "", workspaceHost)}
+                    </td>
                   ))}
                 </tr>
               ))}
@@ -467,9 +481,14 @@ export function A2UISurface({ envelope, workspaceHost, onAction }: Props) {
                 ) : (
                   rows.map((row, rIdx) => (
                     <tr key={rIdx}>
-                      {(Array.isArray(row) ? row : [row]).map((cell, cIdx) => (
-                        <td key={cIdx}>{String(cell ?? "")}</td>
-                      ))}
+                      {(Array.isArray(row) ? row : [row]).map((cell, cIdx) => {
+                        const text = String(cell ?? "");
+                        return (
+                          <td key={cIdx} className={tableCellClass(text)}>
+                            {text}
+                          </td>
+                        );
+                      })}
                     </tr>
                   ))
                 )}

@@ -1192,6 +1192,10 @@ export function App({
         setTurnError("Session not ready yet. Retry loading CoDAF before submitting a turn.");
         return;
       }
+      // A live turn supersedes the one-time reload restore. Otherwise the first turn of a
+      // fresh session (conversation_id arrives while turns are still empty) triggers the
+      // restore effect, whose late GET of the not-yet-persisted conversation wipes the turn.
+      restoredConvRef.current = true;
       setSubmittingTurn(true);
       setPendingMode(activeMode);
       setPendingPrompt(cleanPrompt);
@@ -1727,7 +1731,6 @@ export function App({
                     </div>
                     <button
                       type="button"
-                      className="btn-xs"
                       data-testid="new-thread-btn"
                       disabled={submittingTurn || turns.length === 0}
                       title="Start a fresh thread (past threads stay saved in History)"
@@ -1861,6 +1864,8 @@ export function App({
                           <button
                             type="button"
                             className={`codaf-history-item ${active ? "is-active" : ""}`}
+                            title={c.title || "Untitled session"}
+                            aria-current={active ? "true" : undefined}
                             onClick={() => void loadConversationDetail(c.conversation_id)}
                           >
                             <span className="codaf-history-title">

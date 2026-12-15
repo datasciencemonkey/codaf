@@ -25,6 +25,14 @@ describe("TerminalView", () => {
     const capBtn = screen.getByRole("button", { name: /Max 2 terminals/i }) as HTMLButtonElement;
     expect(capBtn.disabled).toBe(true);
 
+    // The selected tab's chip carries is-selected (the accent-tint look that reads in dark mode)
+    const chipOf = (name: string) => screen.getByRole("tab", { name }).closest(".codaf-tab-chip")!;
+    expect(chipOf("term_2").classList.contains("is-selected")).toBe(true);
+    expect(chipOf("term_1").classList.contains("is-selected")).toBe(false);
+    fireEvent.click(screen.getByRole("tab", { name: "term_1" }));
+    expect(chipOf("term_1").classList.contains("is-selected")).toBe(true);
+    expect(chipOf("term_2").classList.contains("is-selected")).toBe(false);
+
     // Closing removes tab chip immediately
     fireEvent.click(screen.getByRole("button", { name: "Close term_2" }));
     expect(screen.queryByRole("tab", { name: "term_2" })).toBeNull();

@@ -11,6 +11,7 @@ Durable, high-signal engineering learnings captured before every pull request. E
 - [`databricks-platform.md`](databricks-platform.md) — Verified CLI v1.31.0, `ug`, Sandbox, Genie One, FEVM IP ACL, and Marketplace findings.
 - [`frontend-a2ui.md`](frontend-a2ui.md) — A2UI v1.0 vs OpenUI decision, `@a2ui/react@0.17.0` custom catalog & mandatory security overrides.
 - [`frontend-motion-3d.md`](frontend-motion-3d.md) — Lazy GSAP + Three.js chunks, WebGL2 under strict CSP in headless Chrome, long-lens/fat-line/shader-warm-up pitfalls, `gsap.context()` scopes, settled-motion CUJ captures, and the dark-theme accent/`--control` token split.
+- [`frontend-css-layout.md`](frontend-css-layout.md) — Global `button` rule pitfalls (centred flex children overflow cards, `:hover:not(:disabled)` specificity), column flex-basis gaps, wide-table handling, sidebar-aware breakpoints, and the real-Chrome visual QA harness.
 - [`auth-and-security.md`](auth-and-security.md) — FastAPI `0.166.0` `_IncludedRouter` auditing, Starlette middleware ordering, dual-listener uvicorn `proxy_headers=False` / `0600` UDS, and WebAuthn edge cases.
 - [`local-dev-and-ci.md`](local-dev-and-ci.md) — Arca `uv run --no-sync`, public lockfile rewriting, Marketplace audit, and root DAB placement.
 - [`postgres-testing.md`](postgres-testing.md) — Real `pgserver==0.1.4` (PG 16.2) fixture patterns, `codaf.leader` epoch fencing, partial-unique `NULLS NOT DISTINCT` preferences, and worktree `uv sync --frozen`.

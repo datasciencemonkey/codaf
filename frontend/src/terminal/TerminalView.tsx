@@ -283,7 +283,7 @@ export function TerminalView({
             {tabs.length} / {maxSessions} terminals
           </span>
           {liveWebSocket && active && (
-            <button type="button" className="btn-xs" onClick={handleSendCtrlC}>
+            <button type="button" onClick={handleSendCtrlC}>
               Send Ctrl-C
             </button>
           )}
@@ -308,7 +308,10 @@ export function TerminalView({
                 ? `Terminal ${idx + 1}`
                 : t.session_id;
             return (
-              <div key={t.session_id} className="codaf-tab-chip">
+              <div
+                key={t.session_id}
+                className={`codaf-tab-chip ${t.session_id === activeId ? "is-selected" : ""}`}
+              >
                 <button
                   role="tab"
                   type="button"
