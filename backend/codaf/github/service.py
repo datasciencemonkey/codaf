@@ -69,7 +69,7 @@ class TicketService:
                     paths = EXCLUDED.paths,
                     updated_at = NOW()
                 RETURNING factory_id, issue_number, title, body_hash,
-                          depends_on, paths, gate_state, approved_by
+                          depends_on, paths, gate_state, approved_by, approved_body_hash
                 """,
                 (factory_id, num, team_id, launched_by, title, body_hash, depends_on, paths),
             )
@@ -85,6 +85,8 @@ class TicketService:
                     "paths": list(r[5] or []),
                     "gate_state": r[6],
                     "approved_by": r[7],
+                    # Same rule as the Attention Queue: unapproved, or edited since approval
+                    "needs_approval": r[7] is None or r[8] != r[3],
                 }
             )
         return synced
