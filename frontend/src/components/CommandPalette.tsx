@@ -92,7 +92,12 @@ export function CommandPalette({ open, onClose, commands }: Props) {
             aria-label="Filter commands"
             placeholder="Jump to a view, factory or thread, or run an action..."
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              // Enter runs the best (first) match: a row hovered before typing never keeps the
+              // selection (Chrome fires mouseenter on rows that open under a resting pointer)
+              setQuery(e.target.value);
+              setActiveIndex(0);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Escape") {
                 e.preventDefault();
