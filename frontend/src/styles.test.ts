@@ -72,6 +72,12 @@ describe("styles.css", () => {
     expect(declarations(".codaf-a2ui-row > .codaf-progress")).toMatch(/flex:\s*1 1 200px/);
   });
 
+  it("wraps unbroken tokens in Attention summaries instead of scrolling the page sideways", () => {
+    // A failed run's summary carried a 100-char pytest node id and pushed the 1024px page 46px wide
+    expect(declarations(".codaf-item-summary")).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(declarations(".codaf-item-summary")).toMatch(/min-width:\s*0/);
+  });
+
   it("caps the chat composer's factory picker so long factory names cannot squeeze the prompt", () => {
     expect(declarations(".codaf-chat-composer .codaf-select-inline")).toMatch(/max-width:\s*200px/);
     expect(declarations(".codaf-chat-composer.codaf-input-row")).toMatch(/flex-wrap:\s*nowrap/);

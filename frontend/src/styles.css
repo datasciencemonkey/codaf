@@ -961,7 +961,10 @@ h4 {
 .codaf-item-summary {
   margin: 0;
   max-width: 72ch;
+  min-width: 0;
   color: var(--ink-secondary);
+  /* Run summaries carry paths and pytest node ids with no break opportunity */
+  overflow-wrap: anywhere;
 }
 
 /* First-run Attention card (#102): numbered next steps that are plain hash routes */
