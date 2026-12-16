@@ -54,6 +54,8 @@ type SettingsSection = "connections" | "preferences";
 type PromptMode = "ask_genie" | "plan_coding";
 type LoadState = "loading" | "ready" | "error";
 type ThemeMode = "light" | "dark";
+/** Fields an action can place the caret in after it switches views. */
+type FocusTarget = "composer" | "factory-form";
 
 const VALID_TABS: readonly TabId[] = [
   "attention",
@@ -406,11 +408,10 @@ export function App({
   const [factoryFormOpen, setFactoryFormOpen] = useState(false);
   const factoryIdInputRef = useRef<HTMLInputElement | null>(null);
   // Actions that switch views place the caret once the target field has mounted
-  const [focusRequest, setFocusRequest] = useState<{
-    target: "composer" | "factory-form";
-    seq: number;
-  } | null>(null);
-  const requestFocus = useCallback((target: "composer" | "factory-form") => {
+  const [focusRequest, setFocusRequest] = useState<{ target: FocusTarget; seq: number } | null>(
+    null
+  );
+  const requestFocus = useCallback((target: FocusTarget) => {
     setFocusRequest((prev) => ({ target, seq: (prev?.seq ?? 0) + 1 }));
   }, []);
   useEffect(() => {
@@ -1796,20 +1797,20 @@ export function App({
         },
       });
     }
-    // After the Factory jumps, so typing a factory's name still lands on its jump first
+    // After the Factory jumps, so typing a factory's name still lands on its jump first. A
+    // blocked sync says what is missing in its row; run, it opens Settings with the card's reason.
+    const blockedHint = !githubConfigured
+      ? "GitHub not set up"
+      : !githubLogin
+        ? "Connect GitHub"
+        : undefined;
     for (const f of factories) {
       const syncing = syncingFactoryId === f.factory_id;
       cmds.push({
         id: `sync-${f.factory_id}`,
         group: "Action",
         label: `Sync GitHub Issues: ${f.name || f.factory_id}`,
-        hint: syncing
-          ? "Syncing…"
-          : syncBlockedReason
-            ? githubConfigured
-              ? "Connect GitHub"
-              : "GitHub not set up"
-            : undefined,
+        hint: syncing ? "Syncing…" : blockedHint,
         run: () => {
           if (syncing) return;
           if (syncBlockedReason) {
@@ -1846,6 +1847,7 @@ export function App({
     syncingFactoryId,
     syncBlockedReason,
     githubConfigured,
+    githubLogin,
     setTab,
     openSettings,
     showNotice,
