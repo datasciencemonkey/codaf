@@ -421,6 +421,9 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             )
             page.get_by_role("button", name="Chat", exact=True).click()
             page.get_by_role("button", name="Ask Genie (Non-Code)").click()
+            # #114: the empty Chat offers one-tap Ask Genie starters that stay inside the card
+            page.wait_for_selector('[data-testid="chat-starters"][data-mode="ask_genie"]')
+            _assert_contained(page, "Chat starters")
             page.get_by_label("Unified CoDAF Prompt").fill(long_prompt)
             page.get_by_role("button", name="Submit").click()
             page.wait_for_selector('[data-testid="a2ui-surface"]')
