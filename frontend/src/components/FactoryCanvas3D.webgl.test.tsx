@@ -185,6 +185,22 @@ describe("FactoryCanvas3D WebGL lifecycle", () => {
     expect(scene.dispose).not.toHaveBeenCalled();
   });
 
+  it("hands an offline worker to the live scene so it eases the flow to rest (#107)", async () => {
+    const { rerender } = render(<FactoryCanvas3D {...healthy} />);
+    await sceneLoaded();
+    const [scene] = sceneModule.scenes;
+    expect(lastModel(scene)).toMatchObject({ paused: false, offline: false });
+
+    rerender(<FactoryCanvas3D {...healthy} workerOnline={false} />);
+    expect(lastModel(scene)).toMatchObject({ paused: false, offline: true });
+    expect(lastModel(scene).hub.detail).toBe("Worker offline");
+    expect(lastModel(scene).runs[0]).toMatchObject({ active: true, flowing: false });
+
+    rerender(<FactoryCanvas3D {...healthy} workerOnline />);
+    expect(lastModel(scene)).toMatchObject({ offline: false });
+    expect(lastModel(scene).runs[0]).toMatchObject({ active: true, flowing: true });
+  });
+
   it("drops to the SVG when the context is lost, then rebuilds on a fresh canvas", async () => {
     render(<FactoryCanvas3D {...healthy} />);
     await sceneLoaded();

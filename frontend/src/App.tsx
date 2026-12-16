@@ -254,16 +254,100 @@ function approveTicketLabel(item: AttentionItem): string {
   return `Approve & launch ticket ${item.factory_id} #${item.issue_number} (${details.join(", ")})`;
 }
 
+type NoticeTone = "ok" | "warn" | "err";
+
+interface Notice {
+  text: string;
+  tone: NoticeTone;
+}
+
+/** The worker as `/api/worker/status` reports it; `online` is null until a heartbeat exists. */
+interface WorkerTruth {
+  paused: boolean;
+  online: boolean | null;
+  heartbeatAgeSeconds: number | null;
+}
+
+/** Same buckets as the backend's stale_heartbeat summary, so every surface quotes one age. */
+function humanizeAge(seconds: number): string {
+  if (seconds < 2 * 3600) return `${Math.floor(seconds / 60)} min`;
+  if (seconds < 2 * 86400) return `${Math.floor(seconds / 3600)} h`;
+  return `${Math.floor(seconds / 86400)} days`;
+}
+
+function heartbeatAge(worker: WorkerTruth): string {
+  return worker.heartbeatAgeSeconds === null
+    ? "stale"
+    : `${humanizeAge(worker.heartbeatAgeSeconds)} old`;
+}
+
+/** Why a queued run will not start yet; null while the worker should pick it up. */
+function workerHold(worker: WorkerTruth): { state: string; until: string } | null {
+  if (worker.paused) {
+    return { state: "the worker is paused", until: "it starts when you resume the worker" };
+  }
+  if (worker.online === false) {
+    return {
+      state: `the factory worker is offline (heartbeat ${heartbeatAge(worker)})`,
+      until: "it starts when the worker is back",
+    };
+  }
+  return null;
+}
+
+/** Sidebar Worker pill: a pause outranks a stale heartbeat; unknown liveness stays ACTIVE. */
+function workerPill(worker: WorkerTruth): {
+  value: "PAUSED" | "OFFLINE" | "ACTIVE";
+  tone: "ok" | "warn";
+  title: string;
+} {
+  if (worker.paused) {
+    return {
+      value: "PAUSED",
+      tone: "warn",
+      title: "Worker paused — queued runs wait until you resume it",
+    };
+  }
+  if (worker.online === false) {
+    return {
+      value: "OFFLINE",
+      tone: "warn",
+      title: `Factory worker heartbeat is ${heartbeatAge(worker)} — queued runs will not start`,
+    };
+  }
+  return {
+    value: "ACTIVE",
+    tone: "ok",
+    title:
+      worker.online === true
+        ? "Factory worker heartbeat is fresh"
+        : "Factory worker has not reported a heartbeat yet",
+  };
+}
+
+function queuedRunNotice(queued: string, worker: WorkerTruth): Notice {
+  const hold = workerHold(worker);
+  return hold
+    ? { text: `${queued}, but ${hold.state}; ${hold.until}.`, tone: "warn" }
+    : { text: queued, tone: "ok" };
+}
+
 function approvedTicketNotice(
   issueNumber: number,
-  launch: { run_id?: string | null; run_state?: string | null; already_active?: boolean }
-): string {
-  if (!launch.run_id) return `Approved #${issueNumber}`;
+  launch: { run_id?: string | null; run_state?: string | null; already_active?: boolean },
+  worker: WorkerTruth
+): Notice {
+  if (!launch.run_id) return { text: `Approved #${issueNumber}`, tone: "ok" };
+  const run = `Approved #${issueNumber} — run ${launch.run_id}`;
+  const hold = workerHold(worker);
   if (launch.already_active) {
     const state = (launch.run_state ?? "active").replace(/_/g, " ");
-    return `Approved #${issueNumber} — run ${launch.run_id} is already ${state} (no duplicate launched)`;
+    const text = `${run} is already ${state} (no duplicate launched)`;
+    return hold ? { text: `${text}, but ${hold.state}.`, tone: "warn" } : { text, tone: "ok" };
   }
-  return `Approved #${issueNumber} — run ${launch.run_id} queued for the 6-check Gate`;
+  return hold
+    ? queuedRunNotice(`${run} queued`, worker)
+    : { text: `${run} queued for the 6-check Gate`, tone: "ok" };
 }
 
 function syncedIssuesNotice(synced: number, needsApproval: number, repo: string): string {
@@ -360,6 +444,14 @@ export function App({
   useEffect(() => fitComposer(composerRef.current), [prompt, tab]);
 
   const [paused, setPaused] = useState(false);
+  const [workerOnline, setWorkerOnline] = useState<boolean | null>(null);
+  const [workerHeartbeatAgeSeconds, setWorkerHeartbeatAgeSeconds] = useState<number | null>(null);
+  const workerTruth: WorkerTruth = {
+    paused,
+    online: workerOnline,
+    heartbeatAgeSeconds: workerHeartbeatAgeSeconds,
+  };
+  const workerPillState = workerPill(workerTruth);
   const [devMode, setDevMode] = useState(true);
   const [requireWebAuthn, setRequireWebAuthn] = useState(false);
   const [webauthnActive, setWebauthnActive] = useState(false);
@@ -391,10 +483,7 @@ export function App({
   const [terminalMaxSessions, setTerminalMaxSessions] = useState<number>(2);
   const [setupStatus, setSetupStatus] = useState<SetupStatusData | null>(null);
   const [omnigentStatus, setOmnigentStatus] = useState<OmnigentStatusData | null>(null);
-  const [actionBanner, setActionBanner] = useState<{
-    tone: "ok" | "err";
-    text: string;
-  } | null>(null);
+  const [actionBanner, setActionBanner] = useState<Notice | null>(null);
 
   const [newFacId, setNewFacId] = useState("");
   const [newFacName, setNewFacName] = useState("");
@@ -439,7 +528,7 @@ export function App({
   useViewReveal(workbenchRef, tab, topbarTitleRef);
   useNavIndicator(navRef, navPillRef, tab);
 
-  const showNotice = useCallback((text: string, tone: "ok" | "err" = "ok") => {
+  const showNotice = useCallback((text: string, tone: NoticeTone = "ok") => {
     setActionBanner({ text, tone });
     if (typeof window !== "undefined") {
       if (bannerTimerRef.current !== null) {
@@ -674,6 +763,18 @@ export function App({
   // Bumped by every full refresh so a slower background poll never overwrites newer state
   const liveStateGenRef = useRef(0);
 
+  // One reading of /api/worker/status for the pill, the topology hub and launch notices (#107)
+  const applyWorkerStatus = useCallback(
+    (ws: { paused?: unknown; online?: unknown; heartbeat_age_seconds?: unknown }) => {
+      if (typeof ws.paused === "boolean") setPaused(ws.paused);
+      setWorkerOnline(typeof ws.online === "boolean" ? ws.online : null);
+      setWorkerHeartbeatAgeSeconds(
+        typeof ws.heartbeat_age_seconds === "number" ? ws.heartbeat_age_seconds : null
+      );
+    },
+    []
+  );
+
   const refreshLiveState = useCallback(async () => {
     liveStateGenRef.current += 1;
     setRefreshing(true);
@@ -757,10 +858,7 @@ export function App({
       }
       const workerR = okResp(10);
       if (workerR) {
-        const ws = await workerR.json();
-        if (typeof ws.paused === "boolean") {
-          setPaused(ws.paused);
-        }
+        applyWorkerStatus(await workerR.json());
       }
       const facR = okResp(4);
       if (facR) {
@@ -810,7 +908,7 @@ export function App({
     } finally {
       setRefreshing(false);
     }
-  }, []);
+  }, [applyWorkerStatus]);
 
   useEffect(() => {
     if (isLiveMode && typeof fetch === "function") {
@@ -837,8 +935,8 @@ export function App({
       if (typeof att.worker_paused === "boolean") setPaused(att.worker_paused);
     }
     if (rr) setRuns(Array.isArray(rr.runs) ? rr.runs : []);
-    if (ws && typeof ws.paused === "boolean") setPaused(ws.paused);
-  }, []);
+    if (ws) applyWorkerStatus(ws);
+  }, [applyWorkerStatus]);
 
   const { reconnecting } = useLiveRefresh(refreshBackgroundState, {
     intervalMs: 15_000,
@@ -1012,7 +1110,11 @@ export function App({
     });
     if (resp.ok) {
       const data = await resp.json();
-      showNotice(`Queued retry ${data.run_id} (attempt ${data.attempt})`);
+      const notice = queuedRunNotice(
+        `Queued retry ${data.run_id} (attempt ${data.attempt})`,
+        workerTruth
+      );
+      showNotice(notice.text, notice.tone);
       await refreshLiveState();
     } else {
       showNotice(await readErrorDetail(resp), "err");
@@ -1038,7 +1140,8 @@ export function App({
           run_state?: string | null;
           already_active?: boolean;
         };
-        showNotice(approvedTicketNotice(item.issue_number, data));
+        const notice = approvedTicketNotice(item.issue_number, data, workerTruth);
+        showNotice(notice.text, notice.tone);
       } else if (resp.status === 409) {
         showNotice("Ticket changed since review — refresh and re-inspect before approving", "err");
       } else {
@@ -1937,8 +2040,12 @@ export function App({
               </span>
             </div>
             <div className="codaf-status-row">
-              <StatusPill tone={paused ? "warn" : "ok"} value={paused ? "PAUSED" : "ACTIVE"}>
-                Worker: {paused ? "PAUSED" : "ACTIVE"}
+              <StatusPill
+                tone={workerPillState.tone}
+                value={workerPillState.value}
+                title={workerPillState.title}
+              >
+                Worker: {workerPillState.value}
               </StatusPill>
             </div>
           </div>
@@ -2024,6 +2131,7 @@ export function App({
         <main className="codaf-workbench" ref={workbenchRef}>
           <FactoryCanvas3D
             workerPaused={paused}
+            workerOnline={workerOnline}
             authState={authState}
             githubLogin={githubLogin}
             runs={runs}

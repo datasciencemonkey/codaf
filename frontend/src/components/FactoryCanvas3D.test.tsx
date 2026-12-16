@@ -59,6 +59,20 @@ describe("FactoryCanvas3D", () => {
     expect(container.querySelectorAll("svg .codaf-fabric-wire.is-pending")).toHaveLength(4);
   });
 
+  it("shows an offline worker on the hub and holds the flow at rest (#107)", () => {
+    const { rerender } = render(<FactoryCanvas3D {...healthy} workerOnline={false} />);
+
+    const hub = screen.getByTestId("fabric-node-hub");
+    expect(hub.textContent).toBe("Control PlaneWorker offline");
+    expect(hub.className).toContain("is-warn");
+    // Work is not moving, so the strip rests (and warns its ring) just as it does for a pause
+    expect(screen.getByTestId("factory-topology").dataset.flow).toBe("paused");
+
+    rerender(<FactoryCanvas3D {...healthy} workerOnline={null} />);
+    expect(screen.getByTestId("fabric-node-hub").textContent).toBe("Control PlaneWorker active");
+    expect(screen.getByTestId("factory-topology").dataset.flow).toBe("live");
+  });
+
   it("collapses to a one-line summary and hands the toggle back to its owner", () => {
     const onToggle = vi.fn();
     const { rerender, container } = render(

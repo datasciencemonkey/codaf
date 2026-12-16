@@ -47,6 +47,42 @@ describe("buildTopology", () => {
     expect(topo.summary.startsWith("Worker paused · 1 run in flight")).toBe(true);
   });
 
+  it("reports an offline worker on the hub and stops the flow it cannot be moving (#107)", () => {
+    const topo = buildTopology({
+      ...healthy,
+      workerOnline: false,
+      runs: [{ run_id: "run-1", target: "sandbox", state: "queued" }],
+    });
+
+    expect(topo.offline).toBe(true);
+    expect(topo.paused).toBe(false);
+    expect(topo.hub).toMatchObject({ detail: "Worker offline", tone: "warn", flowing: false });
+    expect(topo.upstream.every((n) => n.linked && !n.flowing)).toBe(true);
+    expect(topo.runs[0]).toMatchObject({ linked: true, flowing: false });
+    // Links keep `active`, so the scene eases its packets to rest exactly as it does for a pause
+    expect([...topo.upstream, ...topo.runs].every((n) => n.active)).toBe(true);
+    expect(topo.summary.startsWith("Worker offline · 1 run in flight")).toBe(true);
+  });
+
+  it("lets an owner pause outrank an offline heartbeat (#107)", () => {
+    const topo = buildTopology({ ...healthy, workerPaused: true, workerOnline: false });
+
+    expect(topo.paused).toBe(true);
+    expect(topo.offline).toBe(false);
+    expect(topo.hub).toMatchObject({ detail: "Worker paused", tone: "warn", flowing: false });
+  });
+
+  it.each([null, undefined, true])(
+    "keeps the live map while worker liveness is %s (#107)",
+    (workerOnline) => {
+      const topo = buildTopology({ ...healthy, workerOnline });
+
+      expect(topo.offline).toBe(false);
+      expect(topo.hub).toMatchObject({ detail: "Worker active", tone: "ok", flowing: true });
+      expect(topo.upstream.every((n) => n.flowing)).toBe(true);
+    }
+  );
+
   it("marks Databricks-backed services as unlinked until the session is RUNNING", () => {
     const expired = buildTopology({ ...healthy, authState: "EXPIRED", githubLogin: null });
     expect(expired.upstream.map((n) => [n.tone, n.linked, n.detail])).toEqual([
@@ -146,6 +182,16 @@ describe("layoutTopology", () => {
     expect(placed.upstream.every((n) => n.y < placed.trunkY && n.depth < 0)).toBe(true);
     expect(placed.runs.every((n) => n.y > placed.trunkY && n.depth > 0)).toBe(true);
     expect(placed.hub).toMatchObject({ y: placed.trunkY, depth: 0, labelSide: "below" });
+  });
+
+  it("carries the worker's paused and offline state to the placed model the scene reads", () => {
+    expect(layoutTopology(buildTopology(healthy), 1024)).toMatchObject({
+      paused: false,
+      offline: false,
+    });
+    expect(
+      layoutTopology(buildTopology({ ...healthy, workerOnline: false }), 1024)
+    ).toMatchObject({ paused: false, offline: true });
   });
 
   it("fits fewer run slots on narrower strips", () => {

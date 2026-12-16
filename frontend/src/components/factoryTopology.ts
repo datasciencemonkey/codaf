@@ -18,6 +18,11 @@ export interface TopologyRun {
 
 export interface TopologyInput {
   workerPaused: boolean;
+  /**
+   * Heartbeat liveness from `/api/worker/status`: `false` once the heartbeat is stale, `null` or
+   * absent while it is unknown (no heartbeat yet), which keeps the live map.
+   */
+  workerOnline?: boolean | null;
   authState: string;
   githubLogin: string | null;
   runs: readonly TopologyRun[];
@@ -36,7 +41,7 @@ export interface FabricNode {
   linked: boolean;
   /** This link carries work whenever the worker is live (it keeps its packets while paused). */
   active: boolean;
-  /** Work is moving along this link right now: `active` and the worker is not paused. */
+  /** Work is moving along this link right now: `active` and the worker not paused or offline. */
   flowing: boolean;
 }
 
@@ -45,6 +50,8 @@ export interface FactoryTopology {
   upstream: FabricNode[];
   runs: FabricNode[];
   paused: boolean;
+  /** The worker's heartbeat is stale while it is not paused: nothing can be moving. */
+  offline: boolean;
   /** One-line plain-text reading of the whole map (collapsed bar + assistive tech). */
   summary: string;
 }
@@ -78,7 +85,7 @@ function runTone(state: string): FabricTone {
   return "idle";
 }
 
-function databricksService(id: string, label: string, authState: string, paused: boolean): FabricNode {
+function databricksService(id: string, label: string, authState: string, halted: boolean): FabricNode {
   const running = authState === "RUNNING";
   const obo = authState === "INTERACTIVE_OBO_ONLY";
   const connected = running || obo;
@@ -98,7 +105,7 @@ function databricksService(id: string, label: string, authState: string, paused:
     tone: connected ? "ok" : loading ? "idle" : "warn",
     linked: connected,
     active: connected,
-    flowing: connected && !paused,
+    flowing: connected && !halted,
   };
 }
 
@@ -109,6 +116,9 @@ function joinNames(names: string[]): string {
 
 export function buildTopology(input: TopologyInput): FactoryTopology {
   const paused = input.workerPaused;
+  // An owner pause is the deliberate state, so it outranks a stale heartbeat
+  const offline = !paused && input.workerOnline === false;
+  const halted = paused || offline;
   const maxRuns = Math.max(1, input.maxRuns ?? DEFAULT_MAX_RUNS);
 
   const hub: FabricNode = {
@@ -116,16 +126,16 @@ export function buildTopology(input: TopologyInput): FactoryTopology {
     kind: "hub",
     row: "hub",
     label: "Control Plane",
-    detail: paused ? "Worker paused" : "Worker active",
-    tone: paused ? "warn" : "ok",
+    detail: paused ? "Worker paused" : offline ? "Worker offline" : "Worker active",
+    tone: halted ? "warn" : "ok",
     linked: true,
     active: true,
-    flowing: !paused,
+    flowing: !halted,
   };
 
   const upstream: FabricNode[] = [
-    databricksService("genie", "Genie One", input.authState, paused),
-    databricksService("gateway", "Unity Gateway", input.authState, paused),
+    databricksService("genie", "Genie One", input.authState, halted),
+    databricksService("gateway", "Unity Gateway", input.authState, halted),
     {
       id: "github",
       kind: "service",
@@ -135,7 +145,7 @@ export function buildTopology(input: TopologyInput): FactoryTopology {
       tone: input.githubLogin ? "ok" : "warn",
       linked: Boolean(input.githubLogin),
       active: Boolean(input.githubLogin),
-      flowing: Boolean(input.githubLogin) && !paused,
+      flowing: Boolean(input.githubLogin) && !halted,
     },
   ];
 
@@ -167,7 +177,7 @@ export function buildTopology(input: TopologyInput): FactoryTopology {
         tone: runTone(r.state),
         linked: true,
         active: executing,
-        flowing: executing && !paused,
+        flowing: executing && !halted,
       });
     }
     if (overflow) {
@@ -201,6 +211,7 @@ export function buildTopology(input: TopologyInput): FactoryTopology {
     upstream,
     runs,
     paused,
+    offline,
     summary: `${hub.detail} · ${runPart} · ${servicePart}`,
   };
 }
@@ -251,6 +262,7 @@ export interface PlacedTopology {
   upstream: PlacedNode[];
   runs: PlacedNode[];
   paused: boolean;
+  offline: boolean;
 }
 
 /** How many run nodes fit across a strip of this width without labels colliding. */
@@ -315,6 +327,7 @@ export function layoutTopology(
     upstream: placeRow(topology.upstream, BRANCH_START, endX, topY, -1, 3),
     runs: placeRow(topology.runs, BRANCH_START + RUN_ROW_SHIFT, endX, bottomY, 1, 3),
     paused: topology.paused,
+    offline: topology.offline,
   };
 }
 

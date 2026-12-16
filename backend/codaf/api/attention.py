@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import psycopg
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
@@ -27,7 +30,9 @@ from codaf.worker.launch import enqueue_approved_ticket_run, wake_worker
 
 router = APIRouter(tags=["attention"])
 
-STALE_HEARTBEAT_SECONDS = 180.0
+# The one "worker offline" threshold: /api/attention's stale_heartbeat item and
+# /api/worker/status's `online` both read it through `latest_worker_heartbeat()`
+STALE_HEARTBEAT_SECONDS = 180
 # Failed runs older than this, or past the cap, are history (Factories & Runs), not attention
 FAILED_RUN_WINDOW = "7 days"
 FAILED_RUN_LIMIT = 50
@@ -43,6 +48,43 @@ def _humanize_age(seconds: int) -> str:
     if seconds < 2 * 86400:
         return f"{seconds // 3600} h"
     return f"{seconds // 86400} days"
+
+
+@dataclass(frozen=True)
+class WorkerHeartbeat:
+    """The newest worker heartbeat, aged in whole seconds by the database clock."""
+
+    worker_id: str
+    fencing_epoch: int
+    last_seen: datetime
+    age_seconds: int
+
+    @property
+    def online(self) -> bool:
+        return self.age_seconds <= STALE_HEARTBEAT_SECONDS
+
+
+async def latest_worker_heartbeat(conn: psycopg.AsyncConnection) -> WorkerHeartbeat | None:
+    """Newest `codaf.heartbeat` row, or None while no worker has ever written one."""
+    cur = await conn.execute(
+        """
+        SELECT worker_id, fencing_epoch, at,
+               EXTRACT(EPOCH FROM (NOW() - at)) AS age_seconds
+        FROM codaf.heartbeat
+        ORDER BY at DESC
+        LIMIT 1
+        """
+    )
+    row = await cur.fetchone()
+    if row is None:
+        return None
+    return WorkerHeartbeat(
+        worker_id=str(row[0]),
+        fencing_epoch=int(row[1]),
+        last_seen=row[2],
+        # A row stamped ahead of the database clock reads as just seen, never a negative age
+        age_seconds=max(0, int(float(row[3]))),
+    )
 
 
 def _github_signed_in(vault: Any) -> bool:
@@ -105,16 +147,7 @@ async def attention_queue(request: Request) -> dict[str, Any]:
         )
         mcp_rows = await cur_mcp.fetchall()
 
-        cur_hb = await conn.execute(
-            """
-            SELECT worker_id, fencing_epoch, at, auth_state,
-                   EXTRACT(EPOCH FROM (NOW() - at)) AS age_seconds
-            FROM codaf.heartbeat
-            ORDER BY at DESC
-            LIMIT 1
-            """
-        )
-        hb_row = await cur_hb.fetchone()
+        heartbeat = await latest_worker_heartbeat(conn)
 
         # The latest attempt per ticket only: a newer attempt in any state supersedes a failure
         cur_failed = await conn.execute(
@@ -226,21 +259,20 @@ async def attention_queue(request: Request) -> dict[str, Any]:
             }
         )
 
-    if hb_row is not None and float(hb_row[4] or 0.0) > STALE_HEARTBEAT_SECONDS:
-        age_seconds = int(float(hb_row[4]))
+    if heartbeat is not None and not heartbeat.online:
         # An offline worker blocks every queued run, so it leads the queue instead of
         # sitting below the fold under the items it is silently stalling
         items.insert(
             0,
             {
-                "id": f"heartbeat:{hb_row[0]}",
+                "id": f"heartbeat:{heartbeat.worker_id}",
                 "kind": "stale_heartbeat",
-                "worker_id": str(hb_row[0]),
-                "fencing_epoch": int(hb_row[1]),
-                "age_seconds": age_seconds,
-                "last_seen": hb_row[2].isoformat() if hb_row[2] else None,
+                "worker_id": heartbeat.worker_id,
+                "fencing_epoch": heartbeat.fencing_epoch,
+                "age_seconds": heartbeat.age_seconds,
+                "last_seen": heartbeat.last_seen.isoformat(),
                 "summary": (
-                    f"Factory worker heartbeat is {_humanize_age(age_seconds)} old"
+                    f"Factory worker heartbeat is {_humanize_age(heartbeat.age_seconds)} old"
                     " — queued runs will not start"
                 ),
             },
@@ -630,11 +662,22 @@ async def retry_run(run_id: str, request: Request) -> dict[str, Any]:
 
 @router.get("/api/worker/status")
 async def worker_status(request: Request) -> dict[str, Any]:
+    """Pause state plus heartbeat liveness, judged exactly like the stale_heartbeat item.
+
+    `online` is None (unknown, not offline) while no worker has ever written a heartbeat, so a
+    fresh install never raises a false "offline" alarm.
+    """
     worker = getattr(request.app.state, "worker", None)
+    heartbeat: WorkerHeartbeat | None = None
+    async with request_db_connection(request, required=False) as conn:
+        if conn is not None:
+            heartbeat = await latest_worker_heartbeat(conn)
     return {
         "paused": bool(getattr(worker, "paused", False)),
         "is_leader": bool(getattr(worker, "is_leader", False)),
         "epoch": getattr(worker, "epoch", None),
+        "heartbeat_age_seconds": heartbeat.age_seconds if heartbeat else None,
+        "online": heartbeat.online if heartbeat else None,
     }
 
 

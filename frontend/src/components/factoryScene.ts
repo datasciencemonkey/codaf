@@ -7,8 +7,8 @@
  * The scene is deliberately GPU-light: a few dozen fat-line segments and low-poly solids, no
  * textures, no lights, no post-processing. It renders on demand and only keeps a
  * `requestAnimationFrame` loop alive while something is actually moving — work flowing along a
- * link, or the camera easing after the pointer. A paused worker, reduced motion, or an
- * off-screen strip all bring the loop to a full stop.
+ * link, or the camera easing after the pointer. A paused or offline worker, reduced motion, or
+ * an off-screen strip all bring the loop to a full stop.
  *
  * Geometry is placed so that, with the camera at rest, every node projects onto the exact CSS
  * pixel `layoutTopology()` gave it. Depth therefore shows up as parallax and foreshortening,
@@ -138,6 +138,11 @@ function mix(a: string, b: string, amount: number): Color {
 function smooth(t: number): number {
   const c = Math.min(1, Math.max(0, t));
   return c * c * (3 - 2 * c);
+}
+
+/** No work moves while the worker is paused or offline: the scene rests and warns its ring. */
+function atRest(model: PlacedTopology | null): boolean {
+  return Boolean(model && (model.paused || model.offline));
 }
 
 function damp(current: number, target: number, rate: number, dt: number): number {
@@ -411,12 +416,12 @@ export function createFabricScene(options: FabricSceneOptions): FabricSceneHandl
   function update(dt: number): void {
     if (reduced) {
       flow = 0;
-      pausedMix = model?.paused ? 1 : 0;
+      pausedMix = atRest(model) ? 1 : 0;
       look.x = 0;
       look.y = 0;
     } else {
       flow = damp(flow, flowTarget, 4.5, dt);
-      pausedMix = damp(pausedMix, model?.paused ? 1 : 0, 6, dt);
+      pausedMix = damp(pausedMix, atRest(model) ? 1 : 0, 6, dt);
       look.x = damp(look.x, pointer.x, 5, dt);
       look.y = damp(look.y, pointer.y, 5, dt);
     }
@@ -462,7 +467,7 @@ export function createFabricScene(options: FabricSceneOptions): FabricSceneHandl
       flow !== flowTarget ||
       look.x !== pointer.x ||
       look.y !== pointer.y ||
-      pausedMix !== (model.paused ? 1 : 0)
+      pausedMix !== (atRest(model) ? 1 : 0)
     );
   }
 
@@ -498,7 +503,7 @@ export function createFabricScene(options: FabricSceneOptions): FabricSceneHandl
       }
       // Nothing to animate unless the worker is live and at least one link carries work
       const carriesWork = [...next.upstream, ...next.runs].some((node) => node.active);
-      flowTarget = !next.paused && carriesWork ? 1 : 0;
+      flowTarget = !atRest(next) && carriesWork ? 1 : 0;
       rebuild();
       request();
     },
