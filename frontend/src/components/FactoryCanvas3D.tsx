@@ -19,6 +19,8 @@ import { ChevronIcon } from "./Icons";
 
 export interface FactoryCanvas3DProps {
   workerPaused: boolean;
+  /** `false` when `/api/worker/status` reports a stale heartbeat; `null`/absent while unknown. */
+  workerOnline?: boolean | null;
   authState: string;
   githubLogin: string | null;
   runs: readonly TopologyRun[];
@@ -127,11 +129,12 @@ function FabricSvg({ placed }: { placed: PlacedTopology }) {
  *
  * Labels are real HTML (crisp, selectable, read by assistive tech). Underneath them sits an SVG
  * drawing of the map; where WebGL2 is available a lazy-loaded Three.js scene takes over that
- * layer and adds depth, parallax and live flow. The scene freezes when the worker is paused,
- * under `prefers-reduced-motion`, and whenever the strip is off screen.
+ * layer and adds depth, parallax and live flow. The scene freezes when the worker is paused or
+ * offline, under `prefers-reduced-motion`, and whenever the strip is off screen.
  */
 export function FactoryCanvas3D({
   workerPaused,
+  workerOnline = null,
   authState,
   githubLogin,
   runs,
@@ -178,13 +181,14 @@ export function FactoryCanvas3D({
     () =>
       buildTopology({
         workerPaused,
+        workerOnline,
         authState,
         githubLogin,
         runs,
         maxRuns: runCapacity(stageWidth),
       }),
     // `runsKey` stands in for `runs`, whose array identity changes on every live refresh
-    [workerPaused, authState, githubLogin, runsKey, stageWidth]
+    [workerPaused, workerOnline, authState, githubLogin, runsKey, stageWidth]
   );
   const placed = useMemo(
     () => layoutTopology(topology, stageWidth, FABRIC_HEIGHT),
@@ -329,7 +333,8 @@ export function FactoryCanvas3D({
       aria-label="Factory topology"
       data-testid="factory-topology"
       data-renderer={expanded ? renderer : "none"}
-      data-flow={topology.paused ? "paused" : "live"}
+      // Whether work is moving: an offline worker rests the strip (and warns its ring) like a pause
+      data-flow={topology.paused || topology.offline ? "paused" : "live"}
     >
       {expanded ? (
         <div
