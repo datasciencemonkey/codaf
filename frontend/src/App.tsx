@@ -19,6 +19,8 @@ import { StatusPill } from "./components/StatusPill";
 import { StepUpSheet, type StepUpSheetState } from "./components/StepUpSheet";
 import {
   AlertIcon,
+  BellIcon,
+  BellOffIcon,
   InboxIcon,
   LayersIcon,
   MoonIcon,
@@ -43,7 +45,12 @@ import {
   type OmnigentStatusData,
   type SetupStatusData,
 } from "./components/SetupPanel";
-import { useAttentionTitle } from "./hooks/useAttentionTitle";
+import {
+  notificationToggleNotice,
+  useAttentionNotifications,
+  useNotificationPreference,
+} from "./hooks/useAttentionNotifications";
+import { countUrgentAttention, useAttentionTitle } from "./hooks/useAttentionTitle";
 import { useLiveRefresh } from "./hooks/useLiveRefresh";
 import { loadGsap } from "./motion/gsapMotion";
 import { useNavIndicator, useViewReveal } from "./motion/useMotion";
@@ -958,11 +965,27 @@ export function App({
     if (ws) applyWorkerStatus(ws);
   }, [applyWorkerStatus]);
 
+  const { enabled: notificationsEnabled, toggle: toggleNotifications } =
+    useNotificationPreference();
   const { reconnecting } = useLiveRefresh(refreshBackgroundState, {
     intervalMs: 15_000,
     enabled: isLiveMode && loadState === "ready",
+    // Opted-in pings need fresh attention while the owner is in another tab
+    pollWhileHidden: notificationsEnabled,
   });
-  useAttentionTitle(attention.length);
+  const urgentAttentionCount = useMemo(() => countUrgentAttention(attention), [attention]);
+  useAttentionTitle(urgentAttentionCount);
+  const focusAttention = useCallback(() => setTab("attention"), [setTab]);
+  useAttentionNotifications({
+    items: attention,
+    enabled: notificationsEnabled,
+    onFocusAttention: focusAttention,
+    ready: loadState === "ready",
+  });
+  const handleToggleNotifications = useCallback(async () => {
+    const notice = notificationToggleNotice(await toggleNotifications());
+    showNotice(notice.text, notice.tone);
+  }, [toggleNotifications, showNotice]);
 
   // Restore last active Lakebase conversation once after live state loads (B3)
   useEffect(() => {
@@ -2065,7 +2088,7 @@ export function App({
                 <span className="codaf-rail-label">Attention Queue</span>
               </span>
               <span className="codaf-nav-count codaf-rail-label" aria-hidden="true">
-                {attention.length}
+                {urgentAttentionCount}
               </span>
             </button>
             <button
@@ -2252,6 +2275,21 @@ export function App({
                 <RefreshIcon size={15} />
               </button>
             )}
+            <button
+              type="button"
+              className="btn-icon"
+              aria-label="Desktop notifications"
+              aria-pressed={notificationsEnabled}
+              title={
+                notificationsEnabled
+                  ? "Desktop notifications on: click to mute"
+                  : "Get a desktop notification when a run needs you or the worker goes offline"
+              }
+              data-testid="notifications-toggle"
+              onClick={() => void handleToggleNotifications()}
+            >
+              {notificationsEnabled ? <BellIcon size={15} /> : <BellOffIcon size={15} />}
+            </button>
           </div>
         </header>
 

@@ -238,6 +238,26 @@ describe("useLiveRefresh", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("keeps polling a hidden tab when pollWhileHidden is on, and goes quiet again when it is off", async () => {
+    // Opt-in desktop notifications (#113) need fresh attention while the owner is elsewhere
+    const refresh = vi.fn<LiveRefreshFn>().mockResolvedValue(undefined);
+    const { rerender } = renderHook(
+      ({ pollWhileHidden }) => useLiveRefresh(refresh, { intervalMs: 15_000, pollWhileHidden }),
+      { initialProps: { pollWhileHidden: true } }
+    );
+
+    act(() => setVisibility("hidden"));
+    await advance(15_000);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await advance(30_000);
+    expect(refresh).toHaveBeenCalledTimes(3);
+
+    rerender({ pollWhileHidden: false });
+    await advance(5 * 60_000);
+    expect(refresh).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("does nothing while disabled and starts polling once enabled", async () => {
     const refresh = vi.fn<LiveRefreshFn>().mockResolvedValue(undefined);
     const { rerender } = renderHook(
