@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { A2UIComponentNode, A2UIEnvelope } from "./a2ui/A2UISurface";
+import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
 
 // Issue #108: runs above the fold, a collapsible "Register a factory" form, and a ⌘K palette
 // that does daily-driver work (new threads, GitHub sync, reopening History threads).
@@ -408,5 +409,35 @@ describe("⌘K palette runs daily-driver actions (#108)", () => {
     expect(
       screen.getByRole("button", { name: "Ask Genie (Non-Code)" }).getAttribute("aria-pressed")
     ).toBe("true");
+  });
+});
+
+describe("CommandPalette keeps the selected row in view (#108)", () => {
+  const commands = (n: number): PaletteCommand[] =>
+    Array.from({ length: n }, (_, i) => ({
+      id: `c${i}`,
+      group: "Thread",
+      label: `Open thread: Thread ${i}`,
+      run: () => {},
+    }));
+
+  afterEach(() => {
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  });
+
+  it("scrolls on keyboard moves but not when a live refresh hands it new commands", () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    const { rerender } = render(<CommandPalette open onClose={() => {}} commands={commands(30)} />);
+    const filter = screen.getByLabelText("Filter commands");
+
+    fireEvent.keyDown(filter, { key: "ArrowUp" });
+    expect(scrollIntoView.mock.contexts.at(-1)).toBe(screen.getAllByRole("option")[29]);
+    expect(scrollIntoView).toHaveBeenLastCalledWith({ block: "nearest" });
+
+    // The app rebuilds its command list on every poll; that must not yank a hand-scrolled list
+    scrollIntoView.mockClear();
+    rerender(<CommandPalette open onClose={() => {}} commands={commands(30)} />);
+    expect(scrollIntoView).not.toHaveBeenCalled();
   });
 });
