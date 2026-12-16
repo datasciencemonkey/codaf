@@ -114,6 +114,26 @@ export function RefreshIcon(props: IconProps) {
   );
 }
 
+export function BellIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M4.25 6.75a3.75 3.75 0 0 1 7.5 0c0 2.9 1.1 4.1 1.75 4.75h-11c.65-.65 1.75-1.85 1.75-4.75z" />
+      <path d="M6.6 13.6a1.6 1.6 0 0 0 2.8 0" />
+    </IconBase>
+  );
+}
+
+/** The Bell with a slash: desktop notifications are muted. */
+export function BellOffIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M4.25 6.75a3.75 3.75 0 0 1 7.5 0c0 2.9 1.1 4.1 1.75 4.75h-11c.65-.65 1.75-1.85 1.75-4.75z" />
+      <path d="M6.6 13.6a1.6 1.6 0 0 0 2.8 0" />
+      <path d="M2.25 1.75l11.5 12.5" />
+    </IconBase>
+  );
+}
+
 export function AlertIcon(props: IconProps) {
   return (
     <IconBase {...props}>
