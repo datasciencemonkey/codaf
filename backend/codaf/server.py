@@ -241,6 +241,10 @@ class DualListenerServer:
 
 def main() -> None:
     """Entrypoint for `python -m codaf.server` with automatic Postgres runtime bootstrap."""
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+    )
     from codaf.runtime import bootstrap_runtime, resolve_pg_dsn
 
     settings = load_settings()

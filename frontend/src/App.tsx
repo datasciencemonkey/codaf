@@ -495,6 +495,7 @@ export function App({
   const [syncingFactoryId, setSyncingFactoryId] = useState<string | null>(null);
   // Register a factory sits behind a disclosure once one exists, so runs stay above the fold
   const [factoryFormOpen, setFactoryFormOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const factoryIdInputRef = useRef<HTMLInputElement | null>(null);
   // Actions that switch views place the caret once the target field has mounted
   const [focusRequest, setFocusRequest] = useState<{ target: FocusTarget; seq: number } | null>(
@@ -536,6 +537,8 @@ export function App({
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
         e.preventDefault();
         toggleSidebar();
+      } else if (e.key === "Escape") {
+        setMobileNavOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -558,6 +561,7 @@ export function App({
 
   const setTab = useCallback((next: TabId) => {
     setTabState(next);
+    setMobileNavOpen(false);
     if (typeof window !== "undefined" && window.location.hash !== `#${next}`) {
       window.history.replaceState(null, "", `#${next}`);
     }
@@ -2004,7 +2008,14 @@ export function App({
 
   return (
     <div className={`codaf-shell ${sidebarCollapsed ? "is-rail-collapsed" : ""}`}>
-      <aside className="codaf-rail">
+      {mobileNavOpen && (
+        <div
+          className="codaf-mobile-scrim"
+          aria-hidden="true"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
+      <aside className={`codaf-rail ${mobileNavOpen ? "is-mobile-open" : ""}`}>
         <div className="codaf-rail-top">
           <header className="codaf-brand">
             <div className="codaf-brand-row">
@@ -2169,6 +2180,29 @@ export function App({
       <div className="codaf-main-col">
         <header className="codaf-topbar">
           <div className="codaf-topbar-left">
+            <button
+              type="button"
+              className="btn-icon codaf-mobile-nav-btn"
+              aria-label={mobileNavOpen ? "Close navigation menu" : "Open navigation menu"}
+              aria-expanded={mobileNavOpen}
+              data-testid="mobile-nav-toggle"
+              onClick={() => setMobileNavOpen((open) => !open)}
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <line x1="2.5" y1="4" x2="13.5" y2="4" />
+                <line x1="2.5" y1="8" x2="13.5" y2="8" />
+                <line x1="2.5" y1="12" x2="13.5" y2="12" />
+              </svg>
+            </button>
             <strong className="codaf-topbar-title" ref={topbarTitleRef}>
               {TAB_TITLES[tab]}
             </strong>
