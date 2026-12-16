@@ -87,6 +87,8 @@ async def github_auth_start(request: Request) -> dict[str, Any]:
         return await _get_vault(request).start_device_flow()
     except GitHubUnconfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except (GitHubTransportError, GitHubRateLimitError) as exc:
+        raise _upstream_http_exception(exc, action="starting sign-in") from exc
     except GitHubAuthError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -96,6 +98,8 @@ async def github_auth_poll(payload: DevicePollRequest, request: Request) -> dict
     """Exempt non-privileged poll of a server-initiated device flow by opaque flow_id."""
     try:
         return await _get_vault(request).poll_device_flow(payload.flow_id)
+    except (GitHubTransportError, GitHubRateLimitError) as exc:
+        raise _upstream_http_exception(exc, action="checking sign-in") from exc
     except GitHubAuthError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
