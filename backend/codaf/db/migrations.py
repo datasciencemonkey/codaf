@@ -466,10 +466,20 @@ MIGRATION_V3_SQL: tuple[str, ...] = (
     ),
 )
 
+MIGRATION_V4_SQL: tuple[str, ...] = (
+    # Upgrade databases created before PR #93 (which already recorded schema_migrations 1..3)
+    "ALTER TABLE codaf.webauthn_credentials ADD COLUMN IF NOT EXISTS row_hmac TEXT",
+    "ALTER TABLE codaf.mcp_write_approvals ADD COLUMN IF NOT EXISTS row_hmac TEXT",
+    "ALTER TABLE codaf.conversations ADD COLUMN IF NOT EXISTS genie_conversation_id TEXT",
+    "ALTER TABLE codaf.a2ui_surfaces ADD COLUMN IF NOT EXISTS mode TEXT",
+    "ALTER TABLE codaf.a2ui_surfaces ADD COLUMN IF NOT EXISTS prompt TEXT",
+)
+
 VERSIONED_MIGRATIONS: tuple[tuple[int, str, tuple[str, ...]], ...] = (
     (1, "core_codaf_schema", SCHEMA_SQL),
     (2, "runs_constraints_and_idempotency", MIGRATION_V2_SQL),
     (3, "llm_calls_and_run_report", MIGRATION_V3_SQL),
+    (4, "conversation_genie_id_and_surface_metadata", MIGRATION_V4_SQL),
 )
 
 
