@@ -1095,6 +1095,72 @@ h4 {
   color: var(--ink-muted);
 }
 
+/* Chat starters (#114): one-tap first prompts inside the empty Chat. Chips are <button>s, so
+   they inherit the global inline-flex rule; they wrap their own text and the row wraps, so a
+   long starter never pushes a 390px phone sideways. */
+.codaf-starter {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  min-width: 0;
+}
+
+.codaf-starter-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.codaf-starter-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.codaf-starter-list > li {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.codaf-starter-chip {
+  min-height: 38px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border-color: var(--rule);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font-weight: 500;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  box-shadow: var(--shadow-sm);
+}
+
+.codaf-starter-chip:hover:not(:disabled) {
+  background: var(--accent-tint);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
+
+/* Phones stack the starters as full-width rows with 44px touch targets */
+@media (max-width: 640px) {
+  .codaf-starter-list > li {
+    flex: 1 1 100%;
+  }
+  .codaf-starter-chip {
+    width: 100%;
+    min-height: 44px;
+  }
+}
+
 /* Filter Chips */
 .codaf-filter-bar {
   display: flex;
