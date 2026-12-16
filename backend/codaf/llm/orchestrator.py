@@ -287,7 +287,8 @@ class AnthropicOrchestrator:
                   (conversation_id, team_id, launched_by, factory_id, mode, title)
                 VALUES (%s, %s, %s, %s, %s, %s)
                 ON CONFLICT (conversation_id) DO UPDATE
-                SET updated_at = NOW()
+                SET mode = EXCLUDED.mode,
+                    updated_at = NOW()
                 """,
                 (conv_id, team_id, owner_user, factory_id, mode, title[:160]),
             )
