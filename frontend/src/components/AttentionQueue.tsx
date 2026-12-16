@@ -2,15 +2,34 @@ import { useMemo, useState } from "react";
 import { isAllowedOpenUrl } from "../a2ui/A2UISurface";
 import { AlertIcon, CheckIcon, CloseIcon, ShieldIcon } from "./Icons";
 
+export type KnownAttentionKind =
+  | "needs_human"
+  | "awaiting_input"
+  | "in_review"
+  | "paused_auth"
+  | "failed"
+  | "ticket_approval"
+  | "mcp_write_approval"
+  | "auth_warning"
+  | "stale_heartbeat"
+  | "getting_started";
+
+const KNOWN_KINDS: ReadonlySet<string> = new Set<KnownAttentionKind>([
+  "needs_human",
+  "awaiting_input",
+  "in_review",
+  "paused_auth",
+  "failed",
+  "ticket_approval",
+  "mcp_write_approval",
+  "auth_warning",
+  "stale_heartbeat",
+  "getting_started",
+]);
+
 export interface AttentionItem {
-  kind:
-    | "needs_human"
-    | "awaiting_input"
-    | "in_review"
-    | "paused_auth"
-    | "ticket_approval"
-    | "mcp_write_approval"
-    | "auth_warning";
+  /** Open union: a newer backend may send a kind this build does not know (generic card). */
+  kind: KnownAttentionKind | (string & {});
   id: string;
   run_id?: string;
   factory_id?: string;
@@ -30,9 +49,51 @@ export interface AttentionItem {
   pr_url?: string | null;
   /** Built server-side from the owner-registered factory repo, never from ticket text */
   issue_url?: string | null;
+  attempt?: number;
+  worker_id?: string;
+  fencing_epoch?: number;
+  age_seconds?: number;
+  last_seen?: string | null;
+  github_signed_in?: boolean;
 }
 
 type FilterKey = "all" | "questions" | "tickets" | "mcp" | "runs";
+type BucketKey = Exclude<FilterKey, "all">;
+
+/** Every item lands in exactly one bucket, so the filter counts always add up to All. */
+function bucketOf(kind: string): BucketKey {
+  if (kind === "awaiting_input") return "questions";
+  if (kind === "ticket_approval") return "tickets";
+  if (kind === "mcp_write_approval") return "mcp";
+  // Runs, worker and auth health, first-run guidance, and any kind this build does not know
+  return "runs";
+}
+
+/** Mirrors `_humanize_age` in backend/codaf/api/attention.py. */
+function formatAge(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  if (s < 2 * 3600) return `${Math.floor(s / 60)} min`;
+  if (s < 2 * 86400) return `${Math.floor(s / 3600)} h`;
+  return `${Math.floor(s / 86400)} days`;
+}
+
+function heartbeatSummary(item: AttentionItem): string {
+  if (item.summary) return item.summary;
+  const age = typeof item.age_seconds === "number" ? `${formatAge(item.age_seconds)} old` : "stale";
+  return `Factory worker heartbeat is ${age} — queued runs will not start`;
+}
+
+function formatLastSeen(iso: string): string {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return iso;
+  return at.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+function failedSummary(item: AttentionItem): string {
+  if (item.summary) return item.summary;
+  const which = typeof item.attempt === "number" ? `Attempt ${item.attempt}` : "This run";
+  return `${which} failed without a summary. Inspect the stream to see why.`;
+}
 
 interface Props {
   items: AttentionItem[];
@@ -66,28 +127,22 @@ export function AttentionQueue({
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [filter, setFilter] = useState<FilterKey>("all");
 
-  const counts = useMemo(
-    () => ({
+  const counts = useMemo(() => {
+    const tally: Record<FilterKey, number> = {
       all: items.length,
-      questions: items.filter((i) => i.kind === "awaiting_input").length,
-      tickets: items.filter((i) => i.kind === "ticket_approval").length,
-      mcp: items.filter((i) => i.kind === "mcp_write_approval").length,
-      runs: items.filter((i) =>
-        ["needs_human", "in_review", "paused_auth", "auth_warning"].includes(i.kind)
-      ).length,
-    }),
-    [items]
-  );
+      questions: 0,
+      tickets: 0,
+      mcp: 0,
+      runs: 0,
+    };
+    for (const item of items) tally[bucketOf(item.kind)] += 1;
+    return tally;
+  }, [items]);
 
-  const visibleItems = useMemo(() => {
-    if (filter === "all") return items;
-    if (filter === "questions") return items.filter((i) => i.kind === "awaiting_input");
-    if (filter === "tickets") return items.filter((i) => i.kind === "ticket_approval");
-    if (filter === "mcp") return items.filter((i) => i.kind === "mcp_write_approval");
-    return items.filter((i) =>
-      ["needs_human", "in_review", "paused_auth", "auth_warning"].includes(i.kind)
-    );
-  }, [items, filter]);
+  const visibleItems = useMemo(
+    () => (filter === "all" ? items : items.filter((i) => bucketOf(i.kind) === filter)),
+    [items, filter]
+  );
 
   return (
     <section className="codaf-section" aria-label="Attention Queue">
@@ -278,7 +333,8 @@ export function AttentionQueue({
 
             {(item.kind === "needs_human" ||
               item.kind === "in_review" ||
-              item.kind === "paused_auth") && (
+              item.kind === "paused_auth" ||
+              item.kind === "failed") && (
               <>
                 <div className="codaf-item-row">
                   <div className="codaf-item-title-group">
@@ -296,6 +352,9 @@ export function AttentionQueue({
                     <strong>
                       {item.factory_id} #{item.issue_number} ({item.run_id ?? item.id})
                     </strong>
+                    {item.kind === "failed" && typeof item.attempt === "number" && (
+                      <span className="codaf-pill codaf-tabular">attempt {item.attempt}</span>
+                    )}
                   </div>
                   <div className="codaf-input-row">
                     {item.pr_url && isAllowedOpenUrl(item.pr_url, workspaceHost) && (
@@ -313,7 +372,7 @@ export function AttentionQueue({
                         Inspect Stream
                       </button>
                     )}
-                    {item.kind === "needs_human" && item.run_id && (
+                    {(item.kind === "needs_human" || item.kind === "failed") && item.run_id && (
                       <button
                         type="button"
                         className="btn-primary"
@@ -324,7 +383,83 @@ export function AttentionQueue({
                     )}
                   </div>
                 </div>
+                {item.kind === "failed" ? (
+                  <p className="codaf-item-summary">{failedSummary(item)}</p>
+                ) : (
+                  item.summary && <p className="codaf-item-summary">{item.summary}</p>
+                )}
+              </>
+            )}
+
+            {item.kind === "stale_heartbeat" && (
+              <>
+                <div className="codaf-item-row">
+                  <div className="codaf-item-title-group">
+                    <span className="codaf-pill is-warn">
+                      <AlertIcon size={13} />
+                      <span>Worker offline</span>
+                    </span>
+                    <strong>{heartbeatSummary(item)}</strong>
+                  </div>
+                  <button type="button" className="btn-primary" onClick={() => onOpenSetup?.()}>
+                    Open Settings
+                  </button>
+                </div>
+                <div className="codaf-meta-strip">
+                  {item.worker_id && (
+                    <span className="codaf-pill codaf-mono" title="Worker id">
+                      {item.worker_id}
+                    </span>
+                  )}
+                  {typeof item.fencing_epoch === "number" && (
+                    <span className="codaf-pill codaf-tabular">epoch {item.fencing_epoch}</span>
+                  )}
+                  {item.last_seen && (
+                    <span className="codaf-muted">
+                      Last heartbeat {formatLastSeen(item.last_seen)}
+                    </span>
+                  )}
+                </div>
+              </>
+            )}
+
+            {item.kind === "getting_started" && (
+              <>
+                <div className="codaf-item-row">
+                  <div className="codaf-item-title-group">
+                    <span className="codaf-pill is-accent">Get started</span>
+                    <strong>Welcome to CoDAF</strong>
+                  </div>
+                </div>
                 {item.summary && <p className="codaf-item-summary">{item.summary}</p>}
+                <ol className="codaf-start-steps">
+                  <li className="codaf-start-step">
+                    <a className="codaf-btn-link btn-primary" href="#workspace">
+                      Ask Genie
+                    </a>
+                    <span className="codaf-muted">
+                      Question your Databricks data, or plan a coding task, in Chat.
+                    </span>
+                  </li>
+                  <li className="codaf-start-step">
+                    <a className="codaf-btn-link" href="#factories">
+                      Register a factory
+                    </a>
+                    <span className="codaf-muted">
+                      Point CoDAF at a GitHub repo and an intent so it can ship PRs.
+                    </span>
+                  </li>
+                  {!item.github_signed_in && (
+                    <li className="codaf-start-step">
+                      <a className="codaf-btn-link" href="#settings">
+                        Connect GitHub
+                      </a>
+                      <span className="codaf-muted">
+                        Sign in so factories can sync issues and open pull requests.
+                      </span>
+                    </li>
+                  )}
+                </ol>
               </>
             )}
 
@@ -343,6 +478,15 @@ export function AttentionQueue({
                 <button type="button" className="btn-primary" onClick={() => onOpenSetup?.()}>
                   Open Setup &amp; Auth
                 </button>
+              </div>
+            )}
+
+            {!KNOWN_KINDS.has(item.kind) && (
+              <div className="codaf-item-row">
+                <div className="codaf-item-title-group">
+                  <span className="codaf-pill">{item.kind.replace(/_/g, " ") || "attention"}</span>
+                  <span>{item.summary || item.title || item.id}</span>
+                </div>
               </div>
             )}
           </article>
