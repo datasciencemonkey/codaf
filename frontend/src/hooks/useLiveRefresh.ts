@@ -13,6 +13,11 @@ export interface LiveRefreshOptions {
   maxBackoffMs?: number;
   coalesceMs?: number;
   enabled?: boolean;
+  /**
+   * Keep polling while the tab is hidden. Off by default (a hidden tab makes zero requests);
+   * opt-in desktop notifications turn it on so a backgrounded tab still learns about new work.
+   */
+  pollWhileHidden?: boolean;
 }
 
 export interface LiveRefreshState {
@@ -36,8 +41,9 @@ function isVisible(): boolean {
 
 /**
  * Keeps a pinned tab fresh: polls `refresh` every `intervalMs` while the tab is visible, makes
- * zero requests while it is hidden, refetches as soon as the tab is shown or focused, and never
- * runs two refreshes at once. A failed refresh flips `reconnecting` and backs off exponentially
+ * zero requests while it is hidden (unless `pollWhileHidden`), refetches as soon as the tab is
+ * shown or focused, and never runs two refreshes at once. A failed refresh flips `reconnecting`
+ * and backs off exponentially
  * (15s -> 30s -> 60s) instead of surfacing an error; the next success restores the cadence.
  */
 export function useLiveRefresh(
@@ -49,6 +55,7 @@ export function useLiveRefresh(
     maxBackoffMs = LIVE_REFRESH_MAX_BACKOFF_MS,
     coalesceMs = LIVE_REFRESH_COALESCE_MS,
     enabled = true,
+    pollWhileHidden = false,
   } = options;
   const [reconnecting, setReconnecting] = useState(false);
   const refreshRef = useRef(refresh);
@@ -67,6 +74,7 @@ export function useLiveRefresh(
     let inFlight: AbortController | null = null;
     let failures = 0;
     let lastStartedAt = Number.NEGATIVE_INFINITY;
+    const active = () => pollWhileHidden || isVisible();
 
     const clearTimer = () => {
       if (timer !== null) {
@@ -77,7 +85,7 @@ export function useLiveRefresh(
 
     const schedule = () => {
       clearTimer();
-      if (disposed || !isVisible()) return;
+      if (disposed || !active()) return;
       timer = setTimeout(onTick, liveRefreshDelay(failures, intervalMs, maxBackoffMs));
     };
 
@@ -102,7 +110,7 @@ export function useLiveRefresh(
 
     function onTick() {
       timer = null;
-      if (!isVisible()) return;
+      if (!active()) return;
       if (inFlight) {
         schedule();
         return;
@@ -112,7 +120,7 @@ export function useLiveRefresh(
 
     const onWake = () => {
       if (!isVisible()) {
-        clearTimer();
+        if (!pollWhileHidden) clearTimer();
         return;
       }
       if (inFlight || Date.now() - lastStartedAt < coalesceMs) {
@@ -134,7 +142,7 @@ export function useLiveRefresh(
       document.removeEventListener("visibilitychange", onWake);
       window.removeEventListener("focus", onWake);
     };
-  }, [enabled, intervalMs, maxBackoffMs, coalesceMs]);
+  }, [enabled, intervalMs, maxBackoffMs, coalesceMs, pollWhileHidden]);
 
   return { reconnecting };
 }
