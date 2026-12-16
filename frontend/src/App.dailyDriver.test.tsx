@@ -390,4 +390,23 @@ describe("⌘K palette runs daily-driver actions (#108)", () => {
     expect(screen.getByRole("heading", { level: 2, name: /^Factories \(2\) & Live Runs/ })).toBeTruthy();
     expect(calls.some((c) => c.method === "POST")).toBe(false);
   });
+
+  it("re-selects the first match on every keystroke, wherever the pointer rests", async () => {
+    // Real Chrome (the CUJ) re-fires mouseenter on whichever row opens under a resting pointer.
+    // That row's index used to survive typing, so Enter ran a later match, or nothing at all.
+    stubBackend();
+    await renderLive();
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    fireEvent.mouseEnter(screen.getAllByRole("option")[1]);
+
+    const filter = screen.getByLabelText("Filter commands");
+    fireEvent.change(filter, { target: { value: "thread" } });
+    expect(optionLabels()).toEqual(["New Ask Genie thread", "New Plan Coding thread"]);
+    expect(screen.getAllByRole("option")[0].getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(filter, { key: "Enter" });
+
+    expect(
+      screen.getByRole("button", { name: "Ask Genie (Non-Code)" }).getAttribute("aria-pressed")
+    ).toBe("true");
+  });
 });

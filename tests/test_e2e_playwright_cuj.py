@@ -457,12 +457,26 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                 "datasciencemonkey/codaf"
                 in page.locator('[data-testid="factory-codaf-demo"]').inner_text()
             )
+            # #108: runs come first, above the fold, and once a factory exists the register
+            # form waits behind its header disclosure
+            page.wait_for_selector(".codaf-run-card")
+            first_run_top = page.evaluate(
+                "() => document.querySelector('.codaf-run-card').getBoundingClientRect().top"
+            )
+            assert first_run_top < page.evaluate("() => window.innerHeight"), first_run_top
+            assert page.locator('[data-testid="create-factory-form"]').count() == 0
+            register = page.get_by_role("button", name="+ Register a factory")
+            assert register.get_attribute("aria-expanded") == "false"
+            register.click()
+            assert register.get_attribute("aria-expanded") == "true"
             page.get_by_label("Factory ID").fill("analytics-factory")
             page.get_by_label("Factory Name").fill("Analytics Factory")
             page.get_by_label("Factory Repo").fill("datasciencemonkey/analytics")
             page.get_by_label("Factory Intent").fill("Automate DBSQL metric views")
             page.get_by_role("button", name="Create Factory").click()
             page.wait_for_selector('[data-testid="factory-analytics-factory"]')
+            # The new factory card replaces the form
+            page.wait_for_selector('[data-testid="create-factory-form"]', state="detached")
 
             # Approve & Launch put a queued run on the board for the 6-check Gate
             launched_card = page.locator(f'[data-testid="run-{launched_run_id}"]')
@@ -501,6 +515,40 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             report.wait_for()
             _assert_contained(page, "Factories & Runs")
             _capture(page, screenshot_dir / "05-factories-live-sse.png")
+
+            # #108: the Command Palette does daily-driver work. "Sync" lists one GitHub sync per
+            # factory; "genie" + Enter starts a fresh Ask Genie thread with the caret in the
+            # composer; "Open thread" + Enter reopens the newest History thread.
+            palette_filter = page.get_by_label("Filter commands")
+            page.keyboard.press("Control+k")
+            palette_filter.fill("Sync")
+            assert sorted(
+                page.locator(".codaf-palette-item .codaf-palette-text").all_inner_texts()
+            ) == [
+                "Sync GitHub Issues: Analytics Factory",
+                "Sync GitHub Issues: CoDAF Demo Factory",
+            ]
+            _assert_contained(page, "Command Palette: Sync")
+            palette_filter.fill("genie")
+            page.keyboard.press("Enter")
+            page.wait_for_selector('[data-testid="command-palette"]', state="detached")
+            assert (
+                page.get_by_role("button", name="Ask Genie (Non-Code)").get_attribute("aria-pressed")
+                == "true"
+            )
+            assert page.locator(".codaf-history-item.is-active").count() == 0
+            page.wait_for_function(
+                "() => document.activeElement?.getAttribute('aria-label')"
+                " === 'Unified CoDAF Prompt'"
+            )
+            page.keyboard.press("Control+k")
+            palette_filter.fill("Open thread")
+            page.keyboard.press("Enter")
+            page.wait_for_selector(".codaf-history-item.is-active")
+            assert long_prompt.startswith(
+                page.locator(".codaf-history-item.is-active").get_attribute("title") or "-"
+            )
+            page.wait_for_selector('[data-testid="a2ui-surface"]')
 
             # 5. Preferences CUJ: quarantined verbatim + raw_signal -> Activate -> Promote Global
             page.get_by_role("button", name="Settings", exact=True).click()
