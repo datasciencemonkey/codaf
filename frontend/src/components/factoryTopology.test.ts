@@ -81,6 +81,26 @@ describe("buildTopology", () => {
     expect(topo.summary).toContain("3 runs in flight");
   });
 
+  it("never counts a failed run as in flight (#101)", () => {
+    const topo = buildTopology({
+      ...healthy,
+      runs: [
+        { run_id: "r-failed", target: "in_app", state: "failed" },
+        { run_id: "r-run", target: "sandbox", state: "running" },
+      ],
+    });
+
+    expect(topo.runs.map((n) => n.label)).toEqual(["r-run"]);
+    expect(topo.summary).toContain("1 run in flight");
+
+    const onlyFailed = buildTopology({
+      ...healthy,
+      runs: [{ run_id: "r-failed", target: "in_app", state: "failed" }],
+    });
+    expect(onlyFailed.runs[0]).toMatchObject({ kind: "slot", label: "No runs in flight" });
+    expect(onlyFailed.summary).toContain("no runs in flight");
+  });
+
   it("folds runs beyond capacity into a single overflow node", () => {
     const runs = Array.from({ length: 6 }, (_, i) => ({
       run_id: `run-${i}`,

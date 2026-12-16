@@ -49,8 +49,16 @@ export interface FactoryTopology {
   summary: string;
 }
 
-/** Runs in these states are finished and leave the map. */
-const SETTLED_STATES: ReadonlySet<string> = new Set(["done", "closed_unmerged", "cancelled"]);
+/**
+ * Runs in these states are finished and leave the map. A `failed` run has stopped for good (a
+ * retry is a new run), so it is settled, not "in flight"; `needs_human` stays as a blocked node.
+ */
+const SETTLED_STATES: ReadonlySet<string> = new Set([
+  "done",
+  "closed_unmerged",
+  "cancelled",
+  "failed",
+]);
 /** Runs in these states are being worked on by the worker right now. */
 const EXECUTING_STATES: ReadonlySet<string> = new Set([
   "queued",
@@ -58,7 +66,7 @@ const EXECUTING_STATES: ReadonlySet<string> = new Set([
   "running",
   "publishing",
 ]);
-const BLOCKED_STATES: ReadonlySet<string> = new Set(["needs_human", "failed"]);
+const BLOCKED_STATES: ReadonlySet<string> = new Set(["needs_human"]);
 const WAITING_STATES: ReadonlySet<string> = new Set(["awaiting_input", "paused_auth"]);
 
 export const DEFAULT_MAX_RUNS = 4;
