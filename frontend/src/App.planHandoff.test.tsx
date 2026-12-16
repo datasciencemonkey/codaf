@@ -275,7 +275,7 @@ describe("Plan Coding hand-off (#106)", () => {
         within(queue).getByRole("tab", { name: /Tickets/ }).textContent?.replace("Tickets", "")
       ).toBe("1")
     );
-    expect(within(queue).getByText(TITLE)).toBeTruthy();
+    expect(queue.textContent).toContain(`f-other #11: ${TITLE}`);
   });
 
   it("falls back to the selected factory when the plan's factory is gone", async () => {
