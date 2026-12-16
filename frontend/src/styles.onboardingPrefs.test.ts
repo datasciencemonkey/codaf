@@ -66,3 +66,36 @@ describe("chat starter chips (#114)", () => {
     expect(phone).toMatch(/width:\s*100%/);
   });
 });
+
+describe("learned preference cards (#114)", () => {
+  it("lets the value columns shrink below an unbroken token's width", () => {
+    // `1fr` keeps a min-content floor, so a long unbroken value widened the whole card
+    expect(declarations(".codaf-pref-grid")).toMatch(
+      /grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/
+    );
+    expect(declarations(".codaf-pref-box")).toMatch(/min-width:\s*0/);
+  });
+
+  it("wraps long keys, values and raw signals anywhere instead of overflowing", () => {
+    for (const selector of [".codaf-pref-key", ".codaf-pref-value", ".codaf-pref-signal"]) {
+      const rule = declarations(selector);
+      expect(rule, selector).toMatch(/overflow-wrap:\s*anywhere/);
+      expect(rule, selector).toMatch(/min-width:\s*0/);
+    }
+    // The verbatim value keeps the owner's line breaks
+    expect(declarations(".codaf-pref-value")).toMatch(/white-space:\s*pre-wrap/);
+  });
+
+  it("wraps the badge row and lets a long factory scope ellipsize inside the card", () => {
+    expect(declarations(".codaf-pref-badges")).toMatch(/flex-wrap:\s*wrap/);
+    const pill = declarations(".codaf-pref-badges > .codaf-pill");
+    expect(pill).toMatch(/min-width:\s*0/);
+    expect(pill).toMatch(/max-width:\s*100%/);
+  });
+
+  it("stacks the key above its badges so action buttons keep their row", () => {
+    const head = declarations(".codaf-pref-head");
+    expect(head).toMatch(/flex-direction:\s*column/);
+    expect(head).toMatch(/align-items:\s*flex-start/);
+  });
+});
