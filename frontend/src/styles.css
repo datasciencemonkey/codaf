@@ -1710,6 +1710,166 @@ code {
   border-color: var(--console-muted);
 }
 
+/* Factories & Runs: self-explaining run cards with an inline transcript (#101) */
+.codaf-runs-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.codaf-run-card {
+  /* Inspect Stream scrolls the card in below the sticky top bar instead of under it */
+  scroll-margin-top: 72px;
+  scroll-margin-bottom: 16px;
+  transition:
+    border-color var(--dur-fast) ease,
+    box-shadow var(--dur-fast) ease;
+}
+
+.codaf-run-card.is-active {
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 3px var(--accent-tint);
+}
+
+.codaf-run-title {
+  flex: 1 1 320px;
+  min-width: 0;
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 650;
+  line-height: 1.4;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.codaf-run-title:focus-visible {
+  outline: 2px solid var(--accent-border);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+.codaf-run-meta {
+  min-width: 0;
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.codaf-run-meta .codaf-mono {
+  font-size: 0.75rem;
+}
+
+.codaf-run-reason {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--err-border);
+  background: var(--err-tint);
+}
+
+.codaf-run-reason-label {
+  font-size: 0.6875rem;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--err);
+}
+
+/* Untrusted plain text: keep the agent's line breaks, never let a token widen the card */
+.codaf-run-reason-text {
+  margin: 0;
+  max-width: 80ch;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.codaf-run-report > summary {
+  font-size: 0.75rem;
+}
+
+.codaf-run-report[open] > summary {
+  margin-bottom: 8px;
+}
+
+.codaf-run-transcript-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--console-ink);
+  font-weight: 600;
+}
+
+.codaf-run-transcript .codaf-console-status {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.codaf-console-status.is-ended {
+  color: var(--console-muted);
+}
+
+.codaf-run-transcript .codaf-console-status.is-connected > .codaf-dot {
+  animation: codaf-reconnecting-pulse 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .codaf-run-transcript .codaf-console-status.is-connected > .codaf-dot {
+    animation: none;
+  }
+}
+
+.codaf-run-transcript-empty {
+  margin: 0;
+  padding: 14px;
+  font-family: var(--font-mono);
+  font-size: 0.78125rem;
+  color: var(--console-muted);
+}
+
+/* A fixed-height recess: streamed lines never shift the page under the reader */
+.codaf-run-transcript-log {
+  margin: 0;
+  padding: 10px 14px;
+  list-style: none;
+  height: clamp(180px, 36vh, 360px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-family: var(--font-mono);
+  font-size: 0.78125rem;
+  line-height: 1.55;
+  color: var(--console-muted);
+}
+
+.codaf-run-transcript-log:focus-visible {
+  outline: 2px solid var(--console-muted);
+  outline-offset: -2px;
+}
+
+.codaf-run-transcript-row {
+  padding: 1px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.codaf-run-transcript-time {
+  font-variant-numeric: tabular-nums;
+}
+
+.codaf-run-transcript-type {
+  color: #79c0ff;
+}
+
+.codaf-run-transcript-text {
+  color: var(--console-ink);
+}
+
 .codaf-tablist {
   display: flex;
   flex-wrap: wrap;
