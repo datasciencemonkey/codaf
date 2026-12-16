@@ -56,6 +56,15 @@ def _validate_url(url: str, *, workspace_host: str) -> None:
         )
 
 
+def is_allowed_open_url(url: str, *, workspace_host: str) -> bool:
+    """True when `url` passes the same `openUrl` allowlist the validator enforces."""
+    try:
+        _validate_url(url, workspace_host=workspace_host)
+    except A2UIValidationError:
+        return False
+    return True
+
+
 def _validate_value(val: Any, *, workspace_host: str) -> None:
     if isinstance(val, dict):
         if "@path" in val:
@@ -156,6 +165,11 @@ class A2UIEngine:
         self._db = db
         self._max_cached_surfaces = max(1, max_cached_surfaces)
         self._surfaces: OrderedDict[str, A2UISurfaceState] = OrderedDict()
+
+    @property
+    def workspace_host(self) -> str:
+        """Host the `openUrl` allowlist accepts besides github.com."""
+        return self._workspace_host
 
     def _evict_if_needed(self) -> None:
         while len(self._surfaces) > self._max_cached_surfaces:
