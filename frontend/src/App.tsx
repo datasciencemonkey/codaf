@@ -327,6 +327,8 @@ export function App({
   // Stream handlers outlive renders, so they read the shown thread and the live turn from refs
   const shownRef = useRef(shown);
   const liveTurnRef = useRef<LiveTurn | null>(null);
+  // The last finished turn: a thread reopened as it finished may load a copy saved just before it
+  const recentTurnRef = useRef<LiveTurn | null>(null);
   const turnTokenRef = useRef(0);
   // Last History click wins: an earlier, slower load never replaces a newer thread
   const detailReqRef = useRef(0);
@@ -637,8 +639,9 @@ export function App({
           prompt: t.prompt ?? "",
           envelope: t.envelope,
         }));
-        // A turn still running in this thread is saved only when it ends: keep its live card
-        const live = liveTurnRef.current;
+        // A running turn is saved only when it ends, and one that just ended may be missing from
+        // this response too: keep its live card (same surface_id, so a saved copy is not doubled)
+        const live = liveTurnRef.current ?? recentTurnRef.current;
         if (live?.lastEnvelope && live.conversationId === data.conversation_id) {
           restored = upsertStreamedTurn(restored, live.lastEnvelope, live.mode, live.prompt);
         }
@@ -1432,9 +1435,8 @@ export function App({
       // A live turn supersedes the one-time reload restore. Otherwise the first turn of a
       // fresh session (conversation_id arrives while turns are still empty) triggers the
       // restore effect, whose late GET of the not-yet-persisted conversation wipes the turn.
-      // Any History load still in flight loses to it the same way.
+      // A restore already in flight still lands: it merges this turn's live card.
       restoredConvRef.current = true;
-      detailReqRef.current += 1;
       const sentFrom = shownRef.current;
       const token = ++turnTokenRef.current;
       setLiveTurn({
@@ -1502,12 +1504,19 @@ export function App({
         }
 
         // Frames for a thread the user left only refresh the live copy, never the screen
+        let listed = false;
         const appendEnvelope = (env: A2UIEnvelope) => {
           if (env.conversation_id) bindConversation(env.conversation_id);
           const visible = onScreen();
           patchTurn({ lastEnvelope: env });
           if (visible) {
             setTurns((prev) => upsertStreamedTurn(prev, env, activeMode, cleanPrompt));
+          }
+          // The conversation row exists by the first frame: list a new thread so the user can
+          // switch away and back while it runs
+          if (!listed) {
+            listed = true;
+            void refreshConversations();
           }
         };
 
@@ -1546,7 +1555,11 @@ export function App({
       } catch (err) {
         reportError(err instanceof Error ? err.message : "Network error submitting turn");
       } finally {
-        if (current()) setLiveTurn(null);
+        const finished = current();
+        if (finished) {
+          recentTurnRef.current = finished;
+          setLiveTurn(null);
+        }
       }
       return;
     }
