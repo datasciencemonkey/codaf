@@ -1,12 +1,37 @@
 import { renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { APP_TITLE, attentionTitle, useAttentionTitle } from "./useAttentionTitle";
+import {
+  APP_TITLE,
+  attentionTitle,
+  countUrgentAttention,
+  useAttentionTitle,
+} from "./useAttentionTitle";
 
 describe("attentionTitle", () => {
   it("prefixes the pending count only when something needs attention", () => {
     expect(APP_TITLE).toBe("CoDAF — CoDA Factory");
     expect(attentionTitle(0)).toBe("CoDAF — CoDA Factory");
     expect(attentionTitle(6)).toBe("(6) CoDAF — CoDA Factory");
+  });
+});
+
+describe("countUrgentAttention (#113)", () => {
+  it("counts everything waiting on the owner but not the informational Get started card", () => {
+    expect(countUrgentAttention([])).toBe(0);
+    expect(countUrgentAttention([{ kind: "getting_started" }])).toBe(0);
+    expect(
+      countUrgentAttention([
+        { kind: "stale_heartbeat" },
+        { kind: "awaiting_input" },
+        { kind: "getting_started" },
+        { kind: "ticket_approval" },
+        { kind: "a_kind_from_a_newer_backend" },
+      ])
+    ).toBe(4);
+  });
+
+  it("keeps a brand-new workstation's tab title free of a false (1) alarm", () => {
+    expect(attentionTitle(countUrgentAttention([{ kind: "getting_started" }]))).toBe(APP_TITLE);
   });
 });
 

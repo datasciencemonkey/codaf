@@ -43,7 +43,7 @@ import {
   type OmnigentStatusData,
   type SetupStatusData,
 } from "./components/SetupPanel";
-import { useAttentionTitle } from "./hooks/useAttentionTitle";
+import { countUrgentAttention, useAttentionTitle } from "./hooks/useAttentionTitle";
 import { useLiveRefresh } from "./hooks/useLiveRefresh";
 import { loadGsap } from "./motion/gsapMotion";
 import { useNavIndicator, useViewReveal } from "./motion/useMotion";
@@ -962,7 +962,8 @@ export function App({
     intervalMs: 15_000,
     enabled: isLiveMode && loadState === "ready",
   });
-  useAttentionTitle(attention.length);
+  const urgentAttentionCount = useMemo(() => countUrgentAttention(attention), [attention]);
+  useAttentionTitle(urgentAttentionCount);
 
   // Restore last active Lakebase conversation once after live state loads (B3)
   useEffect(() => {
@@ -2065,7 +2066,7 @@ export function App({
                 <span className="codaf-rail-label">Attention Queue</span>
               </span>
               <span className="codaf-nav-count codaf-rail-label" aria-hidden="true">
-                {attention.length}
+                {urgentAttentionCount}
               </span>
             </button>
             <button
