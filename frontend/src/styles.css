@@ -964,6 +964,56 @@ h4 {
   color: var(--ink-secondary);
 }
 
+/* First-run Attention card (#102): numbered next steps that are plain hash routes */
+.codaf-start-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  counter-reset: codaf-start;
+}
+
+.codaf-start-step {
+  counter-increment: codaf-start;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 10px;
+  row-gap: 8px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.codaf-start-step::before {
+  content: counter(codaf-start);
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  font-size: 0.75rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.codaf-start-step > .codaf-btn-link {
+  justify-self: start;
+}
+
+.codaf-start-step > .codaf-muted {
+  grid-column: 1 / -1;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .codaf-meta-strip {
   display: flex;
   align-items: center;
