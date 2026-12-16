@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -9,7 +10,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from codaf.db.pool import request_db_connection
 from codaf.db.repos import FactoryRepo
-from codaf.github.client import GitHubAPIError, GitHubClient
+from codaf.github.client import GitHubClient
+from codaf.github.errors import (
+    GitHubAPIError,
+    GitHubRateLimitError,
+    GitHubTimeoutError,
+    GitHubTransportError,
+)
 from codaf.github.service import TicketService
 from codaf.github.vault import GitHubAuthError, GitHubTokenVault, GitHubUnconfiguredError
 from codaf.llm.client import MockLLMClient
@@ -28,6 +35,38 @@ class DraftTicketsRequest(BaseModel):
     factory_id: str = Field(min_length=1, max_length=128)
     factory_intent: str = Field(default="", max_length=4000)
     request: str = Field(min_length=1, max_length=8000)
+
+
+NETWORK_ERROR_DETAIL = "Could not reach GitHub (network error). Check connectivity and try again."
+# Upstream failures that warrant a precise 429 / 502 / 504 instead of an opaque 500
+_RETRYABLE_GITHUB_ERRORS = (GitHubTransportError, GitHubRateLimitError)
+
+
+def _rate_limit_detail(retry_after_seconds: int | None) -> str:
+    if retry_after_seconds is None:
+        return "GitHub API rate limit reached — try again shortly."
+    if retry_after_seconds < 60:
+        return f"GitHub API rate limit reached — try again in ~{retry_after_seconds} s."
+    return f"GitHub API rate limit reached — resets in ~{math.ceil(retry_after_seconds / 60)} min."
+
+
+def _upstream_http_exception(
+    exc: GitHubTransportError | GitHubRateLimitError, *, action: str
+) -> HTTPException:
+    """Map typed upstream GitHub failures to 504 / 502 / 429 with fixed, token-free details."""
+    if isinstance(exc, GitHubRateLimitError):
+        retry = exc.retry_after_seconds
+        return HTTPException(
+            status_code=429,
+            detail=_rate_limit_detail(retry),
+            headers={"Retry-After": str(retry)} if retry is not None else None,
+        )
+    if isinstance(exc, GitHubTimeoutError):
+        return HTTPException(
+            status_code=504,
+            detail=f"GitHub timed out while {action}. Try again in a moment.",
+        )
+    return HTTPException(status_code=502, detail=NETWORK_ERROR_DETAIL)
 
 
 def _get_vault(request: Request) -> GitHubTokenVault:
@@ -50,6 +89,8 @@ async def github_auth_start(request: Request) -> dict[str, Any]:
         return await _get_vault(request).start_device_flow()
     except GitHubUnconfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except _RETRYABLE_GITHUB_ERRORS as exc:
+        raise _upstream_http_exception(exc, action="starting sign-in") from exc
     except GitHubAuthError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -59,6 +100,8 @@ async def github_auth_poll(payload: DevicePollRequest, request: Request) -> dict
     """Exempt non-privileged poll of a server-initiated device flow by opaque flow_id."""
     try:
         return await _get_vault(request).poll_device_flow(payload.flow_id)
+    except _RETRYABLE_GITHUB_ERRORS as exc:
+        raise _upstream_http_exception(exc, action="checking sign-in") from exc
     except GitHubAuthError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -139,6 +182,8 @@ async def sync_factory_tickets(factory_id: str, request: Request) -> dict[str, A
                 status_code=401,
                 detail="GitHub is not signed in. Connect GitHub in Settings to sync issues.",
             ) from exc
+        except _RETRYABLE_GITHUB_ERRORS as exc:
+            raise _upstream_http_exception(exc, action="syncing issues") from exc
         except GitHubAPIError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {

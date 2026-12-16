@@ -10,6 +10,13 @@ from typing import Any
 
 import httpx
 
+from codaf.github.errors import (
+    GitHubRateLimitError,
+    is_rate_limited,
+    parse_retry_after_seconds,
+    translate_transport_errors,
+)
+
 DEFAULT_GITHUB_HOST = "github.com"
 DEFAULT_DEVICE_SCOPES: tuple[str, ...] = ("repo", "read:org")
 FORBIDDEN_SCOPES = frozenset({"workflow"})
@@ -148,6 +155,14 @@ class GitHubTokenVault:
             )
             raise GitHubAuthError(msg)
 
+    @staticmethod
+    def _raise_if_rate_limited(resp: httpx.Response) -> None:
+        if is_rate_limited(resp):
+            raise GitHubRateLimitError(
+                resp.status_code,
+                retry_after_seconds=parse_retry_after_seconds(resp.headers),
+            )
+
     async def start_device_flow(
         self,
         scopes: tuple[str, ...] = DEFAULT_DEVICE_SCOPES,
@@ -159,12 +174,14 @@ class GitHubTokenVault:
             )
         self._validate_scopes(scopes)
         url = f"{web_base_url(self._host)}/login/device/code"
-        async with httpx.AsyncClient(transport=self._transport, timeout=30.0) as client:
-            resp = await client.post(
-                url,
-                headers={"Accept": "application/json"},
-                data={"client_id": self._client_id, "scope": " ".join(scopes)},
-            )
+        with translate_transport_errors("device flow start"):
+            async with httpx.AsyncClient(transport=self._transport, timeout=30.0) as client:
+                resp = await client.post(
+                    url,
+                    headers={"Accept": "application/json"},
+                    data={"client_id": self._client_id, "scope": " ".join(scopes)},
+                )
+        self._raise_if_rate_limited(resp)
         if resp.status_code >= 400:
             raise GitHubAuthError(f"GitHub device flow start failed ({resp.status_code})")
         data = resp.json()
@@ -199,16 +216,20 @@ class GitHubTokenVault:
             raise GitHubAuthError("Unknown or expired GitHub device flow_id")
 
         url = f"{web_base_url(self._host)}/login/oauth/access_token"
+        # Transient transport/rate-limit failures keep the pending flow so the next poll can
+        # still complete sign-in; only definitive GitHub answers below discard it.
         async with httpx.AsyncClient(transport=self._transport, timeout=30.0) as client:
-            resp = await client.post(
-                url,
-                headers={"Accept": "application/json"},
-                data={
-                    "client_id": self._client_id,
-                    "device_code": pending.device_code,
-                    "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
-                },
-            )
+            with translate_transport_errors("device flow poll"):
+                resp = await client.post(
+                    url,
+                    headers={"Accept": "application/json"},
+                    data={
+                        "client_id": self._client_id,
+                        "device_code": pending.device_code,
+                        "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                    },
+                )
+            self._raise_if_rate_limited(resp)
             if resp.status_code >= 400:
                 raise GitHubAuthError(f"GitHub device poll failed ({resp.status_code})")
             data = resp.json()
@@ -234,13 +255,14 @@ class GitHubTokenVault:
                 self._pending_flows.pop(flow_id, None)
                 raise
 
-            user_resp = await client.get(
-                f"{api_base_url(self._host)}/user",
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Accept": "application/vnd.github+json",
-                },
-            )
+            with translate_transport_errors("device flow /user lookup"):
+                user_resp = await client.get(
+                    f"{api_base_url(self._host)}/user",
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Accept": "application/vnd.github+json",
+                    },
+                )
             if user_resp.status_code >= 400:
                 self._pending_flows.pop(flow_id, None)
                 raise GitHubAuthError(f"GitHub /user lookup failed ({user_resp.status_code})")

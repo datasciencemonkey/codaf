@@ -9,16 +9,17 @@ from typing import Any
 
 import httpx
 
+# GitHubAPIError lives in codaf.github.errors; importing it here keeps the historical
+# ``from codaf.github.client import GitHubAPIError`` path working for existing callers.
+from codaf.github.errors import (
+    GitHubAPIError,
+    GitHubRateLimitError,
+    is_rate_limited,
+    parse_retry_after_seconds,
+    safe_upstream_message,
+    translate_transport_errors,
+)
 from codaf.github.vault import GitHubTokenVault, api_base_url
-
-
-class GitHubAPIError(RuntimeError):
-    """Raised on non-2xx GitHub REST API responses."""
-
-    def __init__(self, status_code: int, message: str) -> None:
-        super().__init__(f"GitHub API error ({status_code}): {message}")
-        self.status_code = status_code
-        self.message = message
 
 
 class SignedCommitRequiredError(GitHubAPIError):
@@ -49,9 +50,10 @@ class GitHubClient:
         self._transport = transport
         self._timeout = timeout_seconds
 
-    def _headers(self) -> dict[str, str]:
+    @staticmethod
+    def _headers(token: str) -> dict[str, str]:
         return {
-            "Authorization": f"Bearer {self._vault.get_token()}",
+            "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
         }
@@ -64,21 +66,28 @@ class GitHubClient:
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
     ) -> Any:
+        """Send one request; raises GitHubAuthError / GitHubRateLimitError / GitHubAPIError /
+        GitHubTimeoutError / GitHubNetworkError — all with token-free messages."""
         url = f"{self._base}{path}"
-        async with httpx.AsyncClient(transport=self._transport, timeout=self._timeout) as client:
-            resp = await client.request(
-                method,
-                url,
-                headers=self._headers(),
-                params=params,
-                json=json_body,
-            )
+        token = self._vault.get_token()
+        with translate_transport_errors(f"{method} {path}"):
+            async with httpx.AsyncClient(
+                transport=self._transport, timeout=self._timeout
+            ) as client:
+                resp = await client.request(
+                    method,
+                    url,
+                    headers=self._headers(token),
+                    params=params,
+                    json=json_body,
+                )
         if resp.status_code >= 400:
-            msg = resp.text
-            try:
-                msg = str(resp.json().get("message", resp.text))
-            except Exception:  # noqa: S110
-                pass
+            if is_rate_limited(resp):
+                raise GitHubRateLimitError(
+                    resp.status_code,
+                    retry_after_seconds=parse_retry_after_seconds(resp.headers),
+                )
+            msg = safe_upstream_message(resp, secret=token)
             if "signature" in msg.lower() or "signed commit" in msg.lower():
                 raise SignedCommitRequiredError(resp.status_code, msg)
             raise GitHubAPIError(resp.status_code, msg)
