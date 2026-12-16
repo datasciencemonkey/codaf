@@ -240,6 +240,8 @@ h4 {
   text-decoration: underline;
   text-underline-offset: 2px;
   font-weight: 500;
+  /* A bare URL has no break opportunity and ran past the Chat card at 390px (#114) */
+  overflow-wrap: anywhere;
 }
 
 .codaf-md-link:hover {
