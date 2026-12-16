@@ -169,6 +169,17 @@ export function formatTranscriptLine(raw: string): TranscriptRow {
   return { time, type, text };
 }
 
+/** The run state from an `event: end` payload (`{"run_id":…,"state":…}`), if readable. */
+export function readEndState(payload: string): string | null {
+  try {
+    const end: unknown = JSON.parse(payload);
+    return isObject(end) && typeof end.state === "string" && end.state ? end.state : null;
+  } catch {
+    // A malformed end frame still ends the stream; the state just stays unknown
+    return null;
+  }
+}
+
 /** A fully buffered `text/event-stream` body as run_event payloads plus the `end` state. */
 export function parseSseTranscript(body: string): { lines: string[]; endState: string | null } {
   const lines: string[] = [];
@@ -182,16 +193,8 @@ export function parseSseTranscript(body: string): { lines: string[]; endState: s
     }
     if (!data.length) continue;
     const payload = data.join("\n");
-    if (event === "run_event") {
-      lines.push(payload);
-    } else if (event === "end") {
-      try {
-        const end: unknown = JSON.parse(payload);
-        if (isObject(end) && typeof end.state === "string") endState = end.state;
-      } catch {
-        // A malformed end frame still ends the stream; the state just stays unknown
-      }
-    }
+    if (event === "run_event") lines.push(payload);
+    else if (event === "end") endState = readEndState(payload);
   }
   return { lines, endState };
 }

@@ -5,6 +5,7 @@ import {
   formatRelativeTime,
   formatTranscriptLine,
   parseSseTranscript,
+  readEndState,
   type RunCardData,
   type RunsPanelProps,
   type RunTranscript,
@@ -420,5 +421,12 @@ describe("run triage helpers (#101)", () => {
       endState: "failed",
     });
     expect(parseSseTranscript("")).toEqual({ lines: [], endState: null });
+  });
+
+  it("reads the end state defensively", () => {
+    expect(readEndState('{"run_id":"r1","state":"in_review"}')).toBe("in_review");
+    for (const bad of ["", "not json", "[]", '{"state":7}', '{"state":""}', "null"]) {
+      expect(readEndState(bad)).toBeNull();
+    }
   });
 });

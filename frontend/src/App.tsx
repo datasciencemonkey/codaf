@@ -9,6 +9,12 @@ import { AttentionQueue, type AttentionItem } from "./components/AttentionQueue"
 import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
 import { FactoryCanvas3D } from "./components/FactoryCanvas3D";
 import { NoticeBanner } from "./components/NoticeBanner";
+import {
+  RunsPanel,
+  parseSseTranscript,
+  readEndState,
+  type RunFocusRequest,
+} from "./components/RunsPanel";
 import { StatusPill } from "./components/StatusPill";
 import { StepUpSheet, type StepUpSheetState } from "./components/StepUpSheet";
 import {
@@ -108,6 +114,9 @@ interface RunSummary {
   pr_url?: string | null;
   report_json?: Record<string, unknown> | null;
   ssh_command?: string | null;
+  summary?: string | null;
+  title?: string | null;
+  last_event_at?: string | null;
 }
 
 interface WorkspaceTurn {
@@ -305,6 +314,7 @@ export function App({
     runId: string;
     lines: string[];
     live: boolean;
+    endState?: string | null;
   } | null>(null);
   const [terminalTabs, setTerminalTabs] = useState<TerminalTab[]>([]);
   const [terminalMaxSessions, setTerminalMaxSessions] = useState<number>(2);
@@ -830,14 +840,21 @@ export function App({
     }
   };
 
+  // Inspect Stream (#101): the run card RunsPanel scrolls into view and focuses (bump seq to repeat)
+  const [runFocus, setRunFocus] = useState<RunFocusRequest | null>(null);
+
   const handleStreamRun = useCallback(
     async (runId: string) => {
       if (!isLiveMode) return;
       sseRef.current?.close();
       sseRef.current = null;
+      setRunTranscript({ runId, lines: [], live: true });
+      const settle = (endState: string | null) =>
+        setRunTranscript((prev) =>
+          prev && prev.runId === runId ? { ...prev, live: false, endState } : prev
+        );
 
       if (typeof EventSource !== "undefined") {
-        setRunTranscript({ runId, lines: [], live: true });
         const es = new EventSource(`/api/runs/${encodeURIComponent(runId)}/stream`);
         sseRef.current = es;
         es.addEventListener("run_event", (ev) => {
@@ -846,24 +863,44 @@ export function App({
             prev && prev.runId === runId ? { ...prev, lines: [...prev.lines, data] } : prev
           );
         });
+        // `event: end` carries the final run state; close before the browser auto-reconnects
+        es.addEventListener("end", (ev) => {
+          es.close();
+          if (sseRef.current === es) sseRef.current = null;
+          settle(readEndState(String((ev as MessageEvent).data ?? "")));
+        });
         es.onerror = () => {
           es.close();
           if (sseRef.current === es) sseRef.current = null;
-          setRunTranscript((prev) => (prev && prev.runId === runId ? { ...prev, live: false } : prev));
+          settle(null);
         };
         return;
       }
 
-      const resp = await fetch(`/api/runs/${encodeURIComponent(runId)}/stream`);
-      if (resp.ok) {
-        const text = await resp.text();
-        setRunTranscript({ runId, lines: text.split("\n").filter(Boolean), live: false });
-      } else {
-        showNotice(await readErrorDetail(resp), "err");
+      try {
+        const resp = await fetch(`/api/runs/${encodeURIComponent(runId)}/stream`);
+        if (resp.ok) {
+          const { lines, endState } = parseSseTranscript(await resp.text());
+          setRunTranscript((prev) =>
+            prev && prev.runId === runId ? { runId, lines, live: false, endState } : prev
+          );
+        } else {
+          settle(null);
+          showNotice(await readErrorDetail(resp), "err");
+        }
+      } catch (err) {
+        settle(null);
+        throw err;
       }
     },
     [isLiveMode, showNotice]
   );
+
+  const handleHideTranscript = useCallback(() => {
+    sseRef.current?.close();
+    sseRef.current = null;
+    setRunTranscript(null);
+  }, []);
 
   const handleCancelRun = async (runId: string) => {
     if (!isLiveMode || !csrfToken) return;
@@ -1879,6 +1916,7 @@ export function App({
               onOpenSetup={() => openSettings("connections")}
               onInspectRun={(runId) => {
                 setTab("factories");
+                setRunFocus((prev) => ({ runId, seq: (prev?.seq ?? 0) + 1 }));
                 void runGuarded(() => handleStreamRun(runId));
               }}
             />
@@ -2177,97 +2215,24 @@ export function App({
                 </article>
               ))}
 
-              {runs.map((r) => (
-                <article key={r.run_id} className="codaf-item" data-testid={`run-${r.run_id}`}>
-                  <div className="codaf-item-row">
-                    <div className="codaf-item-title-group">
-                      <strong>
-                        Run {r.run_id} (#{r.issue_number})
-                      </strong>
-                      <span className="codaf-pill">{r.target}</span>
-                      <span className="codaf-pill codaf-tabular">attempt {r.attempt}</span>
-                    </div>
-                    <span
-                      className={
-                        r.state === "done" || r.state === "in_review"
-                          ? "codaf-pill is-ok"
-                          : r.state === "failed" || r.state === "needs_human"
-                            ? "codaf-pill is-err"
-                            : "codaf-pill is-warn"
-                      }
-                    >
-                      {r.state}
-                    </span>
-                  </div>
-                  <div className="codaf-input-row">
-                    <button
-                      type="button"
-                      onClick={() => void runGuarded(() => handleStreamRun(r.run_id))}
-                    >
-                      Stream SSE Transcript
-                    </button>
-                    {["queued", "dispatched", "running", "publishing", "awaiting_input", "paused_auth"].includes(
-                      r.state
-                    ) && (
-                      <button
-                        type="button"
-                        onClick={() => void runGuarded(() => handleCancelRun(r.run_id))}
-                      >
-                        Cancel Run{touchIdSuffix}
-                      </button>
-                    )}
-                    {["needs_human", "failed"].includes(r.state) && (
-                      <button
-                        type="button"
-                        className="btn-primary"
-                        onClick={() => void runGuarded(() => handleRetryRun(r.run_id))}
-                      >
-                        Retry Run{touchIdSuffix}
-                      </button>
-                    )}
-                    {r.ssh_command && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setTab("terminal");
-                          void runGuarded(async () => {
-                            await handleCreateTerminal(r.ssh_command ?? undefined);
-                          });
-                        }}
-                      >
-                        Open Sandbox SSH
-                      </button>
-                    )}
-                    {r.ssh_command && <code>{r.ssh_command}</code>}
-                  </div>
-                  {r.report_json && (
-                    <pre
-                      className="codaf-code-pre"
-                      data-testid={`run-report-${r.run_id}`}
-                    >
-                      {`Untrusted Run Report (plain text):\n${JSON.stringify(r.report_json, null, 2)}`}
-                    </pre>
-                  )}
-                </article>
-              ))}
-
-              {runTranscript && runTranscript.lines.length === 0 && runTranscript.live && (
-                <div className="codaf-skeleton-stack" aria-busy="true" aria-label="Connecting SSE">
-                  <div className="codaf-skeleton-row" />
-                </div>
-              )}
-
-              {runTranscript && (runTranscript.lines.length > 0 || !runTranscript.live) && (
-                <div className="codaf-console" data-testid="run-sse-transcript">
-                  <div className="codaf-console-bar">
-                    <strong>Live SSE Transcript ({runTranscript.runId})</strong>
-                    <span>
-                      {runTranscript.live ? "streaming · text/event-stream" : "text/event-stream"}
-                    </span>
-                  </div>
-                  <pre>{runTranscript.lines.join("\n")}</pre>
-                </div>
-              )}
+              <RunsPanel
+                runs={runs}
+                factories={factories}
+                workspaceHost={workspaceHost}
+                transcript={runTranscript}
+                focusRequest={runFocus}
+                actionSuffix={touchIdSuffix}
+                onViewTranscript={(runId) => void runGuarded(() => handleStreamRun(runId))}
+                onHideTranscript={handleHideTranscript}
+                onCancelRun={(runId) => void runGuarded(() => handleCancelRun(runId))}
+                onRetryRun={(runId) => void runGuarded(() => handleRetryRun(runId))}
+                onOpenSsh={(sshCommand) => {
+                  setTab("terminal");
+                  void runGuarded(async () => {
+                    await handleCreateTerminal(sshCommand);
+                  });
+                }}
+              />
             </section>
           )}
 

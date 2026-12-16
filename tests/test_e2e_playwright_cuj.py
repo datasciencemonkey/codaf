@@ -482,16 +482,23 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                 == "Synced 2 open issues from datasciencemonkey/codaf — 2 need approval"
             )
 
-            page.locator('[data-testid="run-run-ask-cuj"]').get_by_role(
-                "button", name="Stream SSE Transcript"
-            ).click()
-            page.wait_for_selector('[data-testid="run-sse-transcript"]')
-            assert (
-                "Analyzing Lakebase schema..."
-                in page.locator('[data-testid="run-sse-transcript"]').inner_text()
+            # #101: the transcript opens INSIDE its run card as readable `type · text` rows
+            ask_card = page.locator('[data-testid="run-run-ask-cuj"]')
+            ask_card.get_by_role("button", name="View transcript").click()
+            transcript = ask_card.locator('[data-testid="run-sse-transcript"]')
+            transcript.wait_for()
+            page.wait_for_function(
+                "() => (document.querySelector("
+                "'[data-testid=\"run-sse-transcript\"] [role=status]')"
+                "?.textContent || '').startsWith('Ended (')"
             )
-            # The untrusted run report (long unbroken tokens) wraps inside its run card
-            page.wait_for_selector('[data-testid="run-report-run-ask-cuj"]')
+            assert "assistant · Analyzing Lakebase schema..." in transcript.inner_text()
+            assert ask_card.get_by_role("button", name="Hide transcript").is_visible()
+            # The untrusted run report stays collapsed; opened, its long unbroken tokens wrap
+            report = page.locator('[data-testid="run-report-run-ask-cuj"]')
+            assert not report.is_visible()
+            ask_card.get_by_text("Raw untrusted report").click()
+            report.wait_for()
             _assert_contained(page, "Factories & Runs")
             _capture(page, screenshot_dir / "05-factories-live-sse.png")
 
