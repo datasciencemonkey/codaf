@@ -143,6 +143,52 @@ export function upsertStreamedTurn(
   return [...prev, { id: env.surface_id, mode, prompt, envelope: env }];
 }
 
+/** The thread on screen. `view` bumps on every switch (History, New Thread). */
+interface ShownThread {
+  conversationId: string | null;
+  view: number;
+}
+
+/** The single in-flight turn, bound to the thread it was sent from (#100). */
+interface LiveTurn {
+  /** One per submit, so a finished turn's handlers become no-ops. */
+  token: number;
+  /** Null until the 202 names a fresh thread's conversation. */
+  conversationId: string | null;
+  view: number;
+  mode: PromptMode;
+  prompt: string;
+  surfaceId: string | null;
+  /** Latest streamed card, so reopening the thread mid-flight still shows the turn. */
+  lastEnvelope: A2UIEnvelope | null;
+}
+
+/** A turn is on screen while its thread is: never switched away from, or reopened from History. */
+export function isTurnOnScreen(
+  turn: Pick<LiveTurn, "conversationId" | "view">,
+  shown: ShownThread
+): boolean {
+  return (
+    turn.view === shown.view ||
+    (turn.conversationId !== null && turn.conversationId === shown.conversationId)
+  );
+}
+
+/** A sent prompt keeps the line breaks typed or pasted into the composer. */
+function promptLines(text: string) {
+  return text.split("\n").flatMap((line, i) => (i > 0 ? [<br key={i} />, line] : [line]));
+}
+
+/** Grow the composer with its text; CSS caps it at six rows, after which it scrolls. */
+function fitComposer(box: HTMLTextAreaElement | null) {
+  if (!box) return;
+  // Empty: the stylesheet's one-row height (a long placeholder must not grow it)
+  box.style.height = "";
+  if (!box.value) return;
+  box.style.height = "auto";
+  box.style.height = `${box.scrollHeight + box.offsetHeight - box.clientHeight}px`;
+}
+
 export interface AppProps {
   initialAttention?: AttentionItem[];
   initialPreferences?: PreferenceItem[];
@@ -269,24 +315,49 @@ export function App({
   const [refreshing, setRefreshing] = useState(false);
 
   const [mode, setMode] = useState<PromptMode>("ask_genie");
-  const [pendingMode, setPendingMode] = useState<PromptMode>("ask_genie");
   const [prompt, setPrompt] = useState("");
-  const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
-  const [activeSurfaceId, setActiveSurfaceId] = useState<string | null>(null);
+  const [liveTurn, setLiveTurnState] = useState<LiveTurn | null>(null);
+  const submittingTurn = liveTurn !== null;
   const [turnElapsedSec, setTurnElapsedSec] = useState(0);
   const [selectedFactoryId, setSelectedFactoryId] = useState<string>("");
-  const [submittingTurn, setSubmittingTurn] = useState(false);
   const [turnError, setTurnError] = useState<string | null>(null);
-  const [conversationId, setConversationId] = useState<string | null>(() => {
-    if (typeof window === "undefined") return null;
+  const [shown, setShownState] = useState<ShownThread>(() => {
+    let stored: string | null = null;
     try {
-      return window.localStorage.getItem("codaf-active-conversation");
+      stored = window.localStorage.getItem("codaf-active-conversation");
     } catch {
-      return null;
+      // Storage unavailable
     }
+    return { conversationId: stored, view: 0 };
   });
+  const conversationId = shown.conversationId;
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [turns, setTurns] = useState<WorkspaceTurn[]>([]);
+  // Stream handlers outlive renders, so they read the shown thread and the live turn from refs
+  const shownRef = useRef(shown);
+  const liveTurnRef = useRef<LiveTurn | null>(null);
+  // The last finished turn: a thread reopened as it finished may load a copy saved just before it
+  const recentTurnRef = useRef<LiveTurn | null>(null);
+  const turnTokenRef = useRef(0);
+  // Last History click wins: an earlier, slower load never replaces a newer thread
+  const detailReqRef = useRef(0);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const setShown = useCallback((next: ShownThread) => {
+    shownRef.current = next;
+    setShownState(next);
+  }, []);
+  const setLiveTurn = useCallback((next: LiveTurn | null) => {
+    liveTurnRef.current = next;
+    setLiveTurnState(next);
+  }, []);
+  const showThread = useCallback(
+    (convId: string | null, nextTurns: WorkspaceTurn[]) => {
+      setShown({ conversationId: convId, view: shownRef.current.view + 1 });
+      setTurns(nextTurns);
+    },
+    [setShown]
+  );
+  useEffect(() => fitComposer(composerRef.current), [prompt, tab]);
 
   const [paused, setPaused] = useState(false);
   const [devMode, setDevMode] = useState(true);
@@ -546,13 +617,18 @@ export function App({
 
   const loadConversationDetail = useCallback(
     async (convId: string) => {
+      const req = ++detailReqRef.current;
       try {
         const r = await fetchWithTimeout(
           `/api/a2ui/conversations/${encodeURIComponent(convId)}`
         );
+        if (req !== detailReqRef.current) return;
         if (!r.ok) {
-          if (r.status === 404) {
-            setConversationId(null);
+          // A remembered thread that no longer exists falls back to a fresh one
+          if (r.status === 404 && shownRef.current.conversationId === convId) {
+            showThread(null, []);
+          } else {
+            showNotice("Could not load conversation history", "err");
           }
           return;
         }
@@ -566,23 +642,33 @@ export function App({
             envelope: A2UIEnvelope;
           }>;
         };
-        const restored: WorkspaceTurn[] = (data.turns ?? []).map((t) => ({
+        if (req !== detailReqRef.current) return;
+        let restored: WorkspaceTurn[] = (data.turns ?? []).map((t) => ({
           id: t.surface_id,
           mode: t.mode === "plan_coding" ? "plan_coding" : "ask_genie",
           prompt: t.prompt ?? "",
           envelope: t.envelope,
         }));
-        setConversationId(data.conversation_id);
-        setTurns(restored);
-        if (data.mode === "plan_coding" || data.mode === "ask_genie") {
-          setMode(data.mode);
+        // A running turn is saved only when it ends, and one that just ended may be missing from
+        // this response too: keep its live card (same surface_id, so a saved copy is not doubled)
+        const live = liveTurnRef.current ?? recentTurnRef.current;
+        if (live?.lastEnvelope && live.conversationId === data.conversation_id) {
+          restored = upsertStreamedTurn(restored, live.lastEnvelope, live.mode, live.prompt);
+        }
+        showThread(data.conversation_id, restored);
+        // The composer continues in the mode of the thread's last turn
+        const lastMode = restored.length > 0 ? restored[restored.length - 1].mode : data.mode;
+        if (lastMode === "plan_coding" || lastMode === "ask_genie") {
+          setMode(lastMode);
         }
         setTurnError(null);
       } catch {
-        showNotice("Could not load conversation history", "err");
+        if (req === detailReqRef.current) {
+          showNotice("Could not load conversation history", "err");
+        }
       }
     },
-    [showNotice]
+    [showNotice, showThread]
   );
 
   // Bumped by every full refresh so a slower background poll never overwrites newer state
@@ -1361,15 +1447,11 @@ export function App({
   };
 
   const handleNewThread = useCallback(() => {
-    activeTurnEsRef.current?.close();
-    activeTurnEsRef.current = null;
-    setSubmittingTurn(false);
-    setPendingPrompt(null);
-    setActiveSurfaceId(null);
-    setTurns([]);
-    setConversationId(null);
+    // A running turn keeps streaming into its own conversation; only the screen changes
+    detailReqRef.current += 1;
+    showThread(null, []);
     setTurnError(null);
-  }, []);
+  }, [showThread]);
 
   const handleSubmitPrompt = async (overridePrompt?: string, overrideMode?: PromptMode) => {
     const cleanPrompt = (overridePrompt ?? prompt).trim();
@@ -1382,20 +1464,56 @@ export function App({
         setTurnError("Session not ready yet. Retry loading CoDAF before submitting a turn.");
         return;
       }
+      // One turn at a time: its stream may still be finishing in a thread the user left
+      if (liveTurnRef.current) {
+        showNotice("Wait for the running turn to finish before sending another", "err");
+        return;
+      }
       // A live turn supersedes the one-time reload restore. Otherwise the first turn of a
       // fresh session (conversation_id arrives while turns are still empty) triggers the
       // restore effect, whose late GET of the not-yet-persisted conversation wipes the turn.
+      // A restore already in flight still lands: it merges this turn's live card.
       restoredConvRef.current = true;
-      setSubmittingTurn(true);
-      setPendingMode(activeMode);
-      setPendingPrompt(cleanPrompt);
+      const sentFrom = shownRef.current;
+      const token = ++turnTokenRef.current;
+      setLiveTurn({
+        token,
+        conversationId: sentFrom.conversationId,
+        view: sentFrom.view,
+        mode: activeMode,
+        prompt: cleanPrompt,
+        surfaceId: null,
+        lastEnvelope: null,
+      });
       setPrompt("");
+      // Every handler below is bound to this turn and does nothing once it has finished
+      const current = () => (liveTurnRef.current?.token === token ? liveTurnRef.current : null);
+      const patchTurn = (patch: Partial<LiveTurn>) => {
+        const cur = current();
+        if (cur) setLiveTurn({ ...cur, ...patch });
+      };
+      const onScreen = () => {
+        const cur = current();
+        return cur !== null && isTurnOnScreen(cur, shownRef.current);
+      };
+      // The server names a fresh thread's conversation; it is adopted only if still on screen
+      const bindConversation = (convId: string) => {
+        const cur = current();
+        if (!cur || cur.conversationId) return;
+        const adopt = isTurnOnScreen(cur, shownRef.current);
+        setLiveTurn({ ...cur, conversationId: convId });
+        if (adopt) setShown({ ...shownRef.current, conversationId: convId });
+      };
+      const reportError = (message: string) => {
+        if (onScreen()) setTurnError(message);
+        else showNotice(message, "err");
+      };
       try {
         const rawBody = JSON.stringify({
           mode: activeMode,
           prompt: cleanPrompt,
           factory_id: selectedFactoryId || factories[0]?.factory_id || null,
-          conversation_id: conversationId,
+          conversation_id: sentFrom.conversationId,
         });
         const resp = await fetch("/api/a2ui/turn", {
           method: "POST",
@@ -1408,7 +1526,7 @@ export function App({
           body: rawBody,
         });
         if (!resp.ok) {
-          setTurnError(await readErrorDetail(resp));
+          reportError(await readErrorDetail(resp));
           return;
         }
         const data = (await resp.json()) as
@@ -1416,17 +1534,27 @@ export function App({
           | { status: string; conversation_id?: string; surface_id: string; stream_url: string };
 
         if ("conversation_id" in data && typeof data.conversation_id === "string" && data.conversation_id) {
-          setConversationId(data.conversation_id);
+          bindConversation(data.conversation_id);
         }
         if ("surface_id" in data && typeof data.surface_id === "string" && data.surface_id) {
-          setActiveSurfaceId(data.surface_id);
+          patchTurn({ surfaceId: data.surface_id });
         }
 
+        // Frames for a thread the user left only refresh the live copy, never the screen
+        let listed = false;
         const appendEnvelope = (env: A2UIEnvelope) => {
-          if (env.conversation_id) {
-            setConversationId(env.conversation_id);
+          if (env.conversation_id) bindConversation(env.conversation_id);
+          const visible = onScreen();
+          patchTurn({ lastEnvelope: env });
+          if (visible) {
+            setTurns((prev) => upsertStreamedTurn(prev, env, activeMode, cleanPrompt));
           }
-          setTurns((prev) => upsertStreamedTurn(prev, env, activeMode, cleanPrompt));
+          // The conversation row exists by the first frame: list a new thread so the user can
+          // switch away and back while it runs
+          if (!listed) {
+            listed = true;
+            void refreshConversations();
+          }
         };
 
         if (resp.status === 202 && "stream_url" in data && data.stream_url) {
@@ -1459,14 +1587,16 @@ export function App({
         } else {
           appendEnvelope(data as A2UIEnvelope);
         }
-        setPrompt("");
+        // Wherever the user is now, History picks up the finished turn
         void refreshConversations();
       } catch (err) {
-        setTurnError(err instanceof Error ? err.message : "Network error submitting turn");
+        reportError(err instanceof Error ? err.message : "Network error submitting turn");
       } finally {
-        setSubmittingTurn(false);
-        setPendingPrompt(null);
-        setActiveSurfaceId(null);
+        const finished = current();
+        if (finished) {
+          recentTurnRef.current = finished;
+          setLiveTurn(null);
+        }
       }
       return;
     }
@@ -1646,8 +1776,10 @@ export function App({
         : "warn";
   const authPillLabel =
     authState === "INTERACTIVE_OBO_ONLY" ? "Databricks: SSO" : `Auth: ${authState}`;
+  // The pending turn and its spinner belong to the thread it was sent from
+  const liveTurnOnScreen = liveTurn !== null && isTurnOnScreen(liveTurn, shown);
   const activeSurfaceStreaming = Boolean(
-    activeSurfaceId && turns.some((t) => t.id === activeSurfaceId)
+    liveTurn?.surfaceId && turns.some((t) => t.id === liveTurn.surfaceId)
   );
   // Badge buttons with "(Touch ID)" only when mutatingHeaders will really ask for a passkey
   const stepUpEnforced = webauthnActive && !devMode;
@@ -1951,7 +2083,7 @@ export function App({
                     <button
                       type="button"
                       data-testid="new-thread-btn"
-                      disabled={submittingTurn || turns.length === 0}
+                      disabled={turns.length === 0 && !liveTurnOnScreen}
                       title="Start a fresh thread (past threads stay saved in History)"
                       onClick={handleNewThread}
                     >
@@ -1967,7 +2099,7 @@ export function App({
                   </div>
                 )}
 
-                {turns.length === 0 && !submittingTurn ? (
+                {turns.length === 0 && !liveTurnOnScreen ? (
                   <div className="codaf-empty">
                     <strong>Start a conversation</strong>
                     <p>
@@ -1983,7 +2115,7 @@ export function App({
                       <div key={t.id} className="codaf-turn">
                         <div className="codaf-turn-prompt">
                           <span className="codaf-pill">{MODE_LABELS[t.mode]}</span>
-                          <span>{t.prompt}</span>
+                          <span>{promptLines(t.prompt)}</span>
                         </div>
                         <A2UISurface
                           envelope={t.envelope}
@@ -1994,12 +2126,12 @@ export function App({
                         />
                       </div>
                     ))}
-                    {submittingTurn && (
+                    {liveTurn && liveTurnOnScreen && (
                       <div className="codaf-turn">
-                        {pendingPrompt && !activeSurfaceStreaming && (
+                        {!activeSurfaceStreaming && (
                           <div className="codaf-turn-prompt">
-                            <span className="codaf-pill">{MODE_LABELS[pendingMode]}</span>
-                            <span>{pendingPrompt}</span>
+                            <span className="codaf-pill">{MODE_LABELS[liveTurn.mode]}</span>
+                            <span>{promptLines(liveTurn.prompt)}</span>
                           </div>
                         )}
                         {!activeSurfaceStreaming && (
@@ -2010,7 +2142,7 @@ export function App({
                           >
                             <span className="codaf-turn-dot" aria-hidden="true" />
                             <span>
-                              {pendingMode === "ask_genie"
+                              {liveTurn.mode === "ask_genie"
                                 ? `Genie One is searching workspace docs & data… (${turnElapsedSec}s)`
                                 : `Claude Opus 5.5 is streaming & planning… (${turnElapsedSec}s)`}
                             </span>
@@ -2042,11 +2174,21 @@ export function App({
                       ))}
                     </select>
                   )}
-                  <input
+                  <textarea
+                    ref={composerRef}
                     aria-label="Unified CoDAF Prompt"
+                    rows={1}
                     value={prompt}
-                    disabled={submittingTurn}
+                    disabled={liveTurnOnScreen}
                     onChange={(e) => setPrompt(e.target.value)}
+                    onKeyDown={(e) => {
+                      // Enter sends and Shift+Enter is a newline; an IME's confirming Enter is
+                      // neither (Safari reports it as keyCode 229 with isComposing already false)
+                      if (e.key !== "Enter" || e.shiftKey) return;
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                      e.preventDefault();
+                      if (!submittingTurn) e.currentTarget.form?.requestSubmit();
+                    }}
                     placeholder={
                       turns.length > 0
                         ? "Reply to refine or ask a follow-up..."
@@ -2055,8 +2197,17 @@ export function App({
                           : "Describe the feature or bug to plan & iterate on coding tickets..."
                     }
                   />
-                  <button type="submit" className="btn-primary" disabled={submittingTurn}>
-                    {submittingTurn ? "Working…" : "Submit"}
+                  <button
+                    type="submit"
+                    className="btn-primary"
+                    disabled={submittingTurn}
+                    title={
+                      submittingTurn && !liveTurnOnScreen
+                        ? "A turn is still finishing in another thread"
+                        : undefined
+                    }
+                  >
+                    {liveTurnOnScreen ? "Working…" : "Submit"}
                   </button>
                 </form>
               </section>

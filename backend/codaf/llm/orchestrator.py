@@ -287,7 +287,8 @@ class AnthropicOrchestrator:
                   (conversation_id, team_id, launched_by, factory_id, mode, title)
                 VALUES (%s, %s, %s, %s, %s, %s)
                 ON CONFLICT (conversation_id) DO UPDATE
-                SET updated_at = NOW()
+                SET mode = EXCLUDED.mode,
+                    updated_at = NOW()
                 """,
                 (conv_id, team_id, owner_user, factory_id, mode, title[:160]),
             )
@@ -307,6 +308,36 @@ class AnthropicOrchestrator:
             last_seq = max(last_seq, int(seq))
             history.append({"role": str(role), "content": list(blocks or [])})
         return conv_id, history, last_seq
+
+    async def _persist_final_envelope(
+        self,
+        env: dict[str, Any],
+        *,
+        live_sink: Callable[[dict[str, Any]], Awaitable[None]] | None,
+        team_id: str,
+        owner_user: str,
+        factory_id: str | None,
+        conversation_id: str,
+        mode: str,
+        prompt: str,
+    ) -> None:
+        """Persist a turn's final card unless a live sink owns persistence.
+
+        The async 202 path passes `on_envelope`, which re-binds every card onto the live stream
+        surface and persists it there. Persisting it here too saved each prompt twice, so a
+        reopened thread showed every turn twice (#100).
+        """
+        if live_sink is not None:
+            return
+        await self._a2ui.persist_envelope(
+            env,
+            team_id=team_id,
+            launched_by=owner_user,
+            factory_id=factory_id,
+            conversation_id=conversation_id,
+            mode=mode,
+            prompt=prompt,
+        )
 
     async def _append_turns(
         self,
@@ -866,7 +897,11 @@ class AnthropicOrchestrator:
         on_envelope: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
         on_stream_envelope: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> OrchestratorTurnResult:
-        """Execute a persistent multi-turn orchestrator turn via Anthropic SDK Tool Runner."""
+        """Execute a persistent multi-turn orchestrator turn via Anthropic SDK Tool Runner.
+
+        Without `on_envelope` the final card is persisted here. With it, the sink receives
+        every card (the final one last) and owns persisting them, so one prompt is one surface.
+        """
         conv_id, history, last_seq = await self._load_or_create_conversation(
             conversation_id=conversation_id,
             team_id=team_id,
@@ -887,6 +922,16 @@ class AnthropicOrchestrator:
                 retry_prompt=prompt,
             )
             env["conversation_id"] = conv_id
+            await self._persist_final_envelope(
+                env,
+                live_sink=on_envelope,
+                team_id=team_id,
+                owner_user=owner_user,
+                factory_id=factory_id,
+                conversation_id=conv_id,
+                mode=mode,
+                prompt=prompt,
+            )
             if on_envelope is not None:
                 await on_envelope(env)
             return OrchestratorTurnResult(
@@ -1196,12 +1241,15 @@ class AnthropicOrchestrator:
                 retry_prompt=prompt,
             )
             env["conversation_id"] = conv_id
-            await self._a2ui.persist_envelope(
+            await self._persist_final_envelope(
                 env,
+                live_sink=on_envelope,
                 team_id=team_id,
-                launched_by=owner_user,
+                owner_user=owner_user,
                 factory_id=factory_id,
                 conversation_id=conv_id,
+                mode=mode,
+                prompt=prompt,
             )
             if on_envelope is not None:
                 await on_envelope(env)
@@ -1235,12 +1283,15 @@ class AnthropicOrchestrator:
                 retry_prompt=prompt,
             )
             env["conversation_id"] = conv_id
-            await self._a2ui.persist_envelope(
+            await self._persist_final_envelope(
                 env,
+                live_sink=on_envelope,
                 team_id=team_id,
-                launched_by=owner_user,
+                owner_user=owner_user,
                 factory_id=factory_id,
                 conversation_id=conv_id,
+                mode=mode,
+                prompt=prompt,
             )
             user_turn_id = await self._append_turns(
                 conversation_id=conv_id,
@@ -1350,10 +1401,11 @@ class AnthropicOrchestrator:
                 )
 
         env["conversation_id"] = conv_id
-        await self._a2ui.persist_envelope(
+        await self._persist_final_envelope(
             env,
+            live_sink=on_envelope,
             team_id=team_id,
-            launched_by=owner_user,
+            owner_user=owner_user,
             factory_id=factory_id,
             conversation_id=conv_id,
             mode=mode,
