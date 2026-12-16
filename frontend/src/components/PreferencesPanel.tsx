@@ -40,55 +40,27 @@ function scopeLabel(pref: PreferenceItem): string {
 }
 
 /** Plain-English origin of a preference; unknown sources read as words, not snake_case. */
-export function sourceLabel(sourceType: string): string {
+function sourceLabel(sourceType: string): string {
   const known = SOURCE_LABELS[sourceType];
   if (known) return known;
   const words = sourceType.replace(/[_-]+/g, " ").trim();
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Unknown source";
 }
 
-interface Props {
-  preferences: PreferenceItem[];
-  factoryIds?: string[];
+interface CardProps {
+  pref: PreferenceItem;
+  /** " (Touch ID)" when the action runs a real passkey step-up, else "" */
+  stepUp: string;
   onConfirm?: (prefId: string) => void;
   onPromoteGlobal?: (prefId: string) => void;
   onDelete?: (prefId: string) => void;
-  onSuggest?: (input: NewPreferenceInput) => void;
-  /** True only when a real passkey step-up will run (webauthnActive && !devMode) */
-  showTouchIdBadge?: boolean;
 }
 
-export function PreferencesPanel({
-  preferences,
-  factoryIds = [],
-  onConfirm,
-  onPromoteGlobal,
-  onDelete,
-  onSuggest,
-  showTouchIdBadge = false,
-}: Props) {
-  const stepUp = showTouchIdBadge ? " (Touch ID)" : "";
-  const [showForm, setShowForm] = useState(false);
-  const [factoryId, setFactoryId] = useState(factoryIds[0] ?? "");
-  const [prefKey, setPrefKey] = useState("");
-  const [valueText, setValueText] = useState("");
-  const [rawSignal, setRawSignal] = useState("");
-
-  const quarantined = preferences.filter((p) => p.status === "quarantined");
-  const activeGlobal = preferences.filter((p) => p.status === "active" && p.scope === "global");
-  const activeFactory = preferences.filter((p) => p.status === "active" && p.scope === "factory");
-  const others = preferences.filter((p) => p.status === "superseded");
-
-  const renderCard = (pref: PreferenceItem) => {
-    const status = STATUS_BADGES[pref.status] ?? STATUS_BADGES.superseded;
-    const scope = scopeLabel(pref);
-    return (
-    <article
-      key={pref.pref_id}
-      className="codaf-item"
-      data-testid={`pref-${pref.status}`}
-      data-pref-id={pref.pref_id}
-    >
+function PreferenceCard({ pref, stepUp, onConfirm, onPromoteGlobal, onDelete }: CardProps) {
+  const status = STATUS_BADGES[pref.status] ?? STATUS_BADGES.superseded;
+  const scope = scopeLabel(pref);
+  return (
+    <article className="codaf-item" data-testid={`pref-${pref.status}`} data-pref-id={pref.pref_id}>
       <div className="codaf-item-row">
         <div className="codaf-item-title-group codaf-pref-head">
           <strong className="codaf-pref-key">{pref.pref_key}</strong>
@@ -147,8 +119,51 @@ export function PreferencesPanel({
         </div>
       </div>
     </article>
-    );
-  };
+  );
+}
+
+interface Props {
+  preferences: PreferenceItem[];
+  factoryIds?: string[];
+  onConfirm?: (prefId: string) => void;
+  onPromoteGlobal?: (prefId: string) => void;
+  onDelete?: (prefId: string) => void;
+  onSuggest?: (input: NewPreferenceInput) => void;
+  /** True only when a real passkey step-up will run (webauthnActive && !devMode) */
+  showTouchIdBadge?: boolean;
+}
+
+export function PreferencesPanel({
+  preferences,
+  factoryIds = [],
+  onConfirm,
+  onPromoteGlobal,
+  onDelete,
+  onSuggest,
+  showTouchIdBadge = false,
+}: Props) {
+  const stepUp = showTouchIdBadge ? " (Touch ID)" : "";
+  const [showForm, setShowForm] = useState(false);
+  const [factoryId, setFactoryId] = useState(factoryIds[0] ?? "");
+  const [prefKey, setPrefKey] = useState("");
+  const [valueText, setValueText] = useState("");
+  const [rawSignal, setRawSignal] = useState("");
+
+  const quarantined = preferences.filter((p) => p.status === "quarantined");
+  const activeGlobal = preferences.filter((p) => p.status === "active" && p.scope === "global");
+  const activeFactory = preferences.filter((p) => p.status === "active" && p.scope === "factory");
+  const others = preferences.filter((p) => p.status === "superseded");
+
+  const renderCard = (pref: PreferenceItem) => (
+    <PreferenceCard
+      key={pref.pref_id}
+      pref={pref}
+      stepUp={stepUp}
+      onConfirm={onConfirm}
+      onPromoteGlobal={onPromoteGlobal}
+      onDelete={onDelete}
+    />
+  );
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
