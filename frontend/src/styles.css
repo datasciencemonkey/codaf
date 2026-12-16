@@ -1825,9 +1825,11 @@ code {
   }
 }
 
+/* Same height as the log: Inspect Stream scrolls while this shows, so the card must not grow */
 .codaf-run-transcript-empty {
   margin: 0;
   padding: 14px;
+  height: clamp(180px, 36vh, 360px);
   font-family: var(--font-mono);
   font-size: 0.78125rem;
   color: var(--console-muted);

@@ -77,6 +77,10 @@ describe("styles.css", () => {
     const log = declarations(".codaf-run-transcript-log");
     expect(log).toMatch(/height:\s*clamp\(/);
     expect(log).toMatch(/overflow:\s*auto/);
+    // ...including the "Connecting…" placeholder: Inspect Stream scrolls while it is showing, and
+    // real Chrome caught the card growing ~300px past the fold once the first events arrived
+    const height = /height:\s*(clamp\([^;]+\))/;
+    expect(declarations(".codaf-run-transcript-empty").match(height)?.[1]).toBe(log.match(height)?.[1]);
     expect(declarations(".codaf-run-transcript-row")).toMatch(/overflow-wrap:\s*anywhere/);
     // Inspect Stream scrolls the card in; without a margin the sticky top bar would cover it
     expect(declarations(".codaf-run-card")).toMatch(/scroll-margin-top:\s*\d+px/);
