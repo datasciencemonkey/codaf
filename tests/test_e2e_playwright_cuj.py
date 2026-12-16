@@ -532,10 +532,8 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             palette_filter.fill("genie")
             page.keyboard.press("Enter")
             page.wait_for_selector('[data-testid="command-palette"]', state="detached")
-            assert (
-                page.get_by_role("button", name="Ask Genie (Non-Code)").get_attribute("aria-pressed")
-                == "true"
-            )
+            ask_genie = page.get_by_role("button", name="Ask Genie (Non-Code)")
+            assert ask_genie.get_attribute("aria-pressed") == "true"
             assert page.locator(".codaf-history-item.is-active").count() == 0
             page.wait_for_function(
                 "() => document.activeElement?.getAttribute('aria-label')"
