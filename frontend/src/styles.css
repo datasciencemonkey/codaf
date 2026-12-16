@@ -2149,7 +2149,10 @@ code {
   min-width: 0;
 }
 
+/* `text-overflow` never reaches an inline-flex pill's anonymous text: a long factory scope was
+   hard-clipped mid-word. As a block the pill ellipsizes it (full id in its title). */
 .codaf-pref-badges > .codaf-pill {
+  display: block;
   min-width: 0;
   max-width: 100%;
 }
