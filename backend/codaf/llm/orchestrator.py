@@ -922,6 +922,16 @@ class AnthropicOrchestrator:
                 retry_prompt=prompt,
             )
             env["conversation_id"] = conv_id
+            await self._persist_final_envelope(
+                env,
+                live_sink=on_envelope,
+                team_id=team_id,
+                owner_user=owner_user,
+                factory_id=factory_id,
+                conversation_id=conv_id,
+                mode=mode,
+                prompt=prompt,
+            )
             if on_envelope is not None:
                 await on_envelope(env)
             return OrchestratorTurnResult(
