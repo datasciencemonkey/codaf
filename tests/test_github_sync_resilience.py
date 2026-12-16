@@ -598,6 +598,13 @@ def test_parse_retry_after_seconds_is_safe_and_bounded(
     assert parse_retry_after_seconds(httpx.Headers(headers), now=NOW) == expected
 
 
+def test_parse_retry_after_rejects_non_ascii_digits_from_the_wire() -> None:
+    # Wire header bytes decode as UTF-8; full-width "45" passes str.isdigit() but must not parse
+    headers = httpx.Headers([(b"Retry-After", "\uff14\uff15".encode())])
+    assert headers.get("retry-after") == "\uff14\uff15"
+    assert parse_retry_after_seconds(headers, now=NOW) is None
+
+
 @pytest.mark.parametrize(
     ("status", "headers", "expected"),
     [
