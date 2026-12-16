@@ -27,17 +27,37 @@ class RunInputRequest(BaseModel):
     answer: str = Field(min_length=1, max_length=8000)
 
 
+def _iso(value: Any) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+# Both run getters add the self-explaining triage columns (#101) as plain SQL literals:
+# - summary: the worker-observed summary wins; the untrusted agent report summary is only a
+#   fallback (`->>` yields NULL for non-object reports).
+# - title: the ticket for this exact (factory_id, issue_number); NULL when none was synced.
+# - last_event_at: owner answers log events without bumping runs.last_event_at, so take the
+#   newest of both.
 @router.get("")
 async def list_runs(request: Request) -> dict[str, Any]:
     async with request_db_connection(request) as conn:
         assert conn is not None
         cur = await conn.execute(
             """
-            SELECT run_id, factory_id, issue_number, attempt, target, sandbox_name,
-                   state, pr_url, report_json
-            FROM codaf.runs
-            ORDER BY started_at DESC
-            LIMIT 50
+            WITH recent AS (
+                SELECT * FROM codaf.runs ORDER BY started_at DESC LIMIT 50
+            )
+            SELECT r.run_id, r.factory_id, r.issue_number, r.attempt, r.target, r.sandbox_name,
+                   r.state, r.pr_url, r.report_json,
+                   COALESCE(NULLIF(r.summary, ''), NULLIF(r.report_json ->> 'summary', '')),
+                   t.title,
+                   GREATEST(r.last_event_at, ev.newest_at)
+            FROM recent r
+            LEFT JOIN codaf.tickets t
+              ON t.factory_id = r.factory_id AND t.issue_number = r.issue_number
+            LEFT JOIN LATERAL (
+                SELECT MAX(e.at) AS newest_at FROM codaf.events e WHERE e.run_id = r.run_id
+            ) ev ON TRUE
+            ORDER BY r.started_at DESC
             """
         )
         rows = await cur.fetchall()
@@ -54,6 +74,9 @@ async def list_runs(request: Request) -> dict[str, Any]:
                 "pr_url": r[7],
                 "report_json": r[8],
                 "ssh_command": f"databricks sandbox ssh {r[5]}" if r[5] else None,
+                "summary": r[9],
+                "title": r[10],
+                "last_event_at": _iso(r[11]),
             }
             for r in rows
         ]
@@ -66,11 +89,19 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
         assert conn is not None
         cur = await conn.execute(
             """
-            SELECT run_id, factory_id, issue_number, attempt, target, sandbox_id,
-                   sandbox_name, state, exit_code, pr_url, usd_spent, summary, run_folder,
-                   report_json
-            FROM codaf.runs
-            WHERE run_id = %s
+            SELECT r.run_id, r.factory_id, r.issue_number, r.attempt, r.target, r.sandbox_id,
+                   r.sandbox_name, r.state, r.exit_code, r.pr_url, r.usd_spent, r.run_folder,
+                   r.report_json,
+                   COALESCE(NULLIF(r.summary, ''), NULLIF(r.report_json ->> 'summary', '')),
+                   t.title,
+                   GREATEST(r.last_event_at, ev.newest_at)
+            FROM codaf.runs r
+            LEFT JOIN codaf.tickets t
+              ON t.factory_id = r.factory_id AND t.issue_number = r.issue_number
+            LEFT JOIN LATERAL (
+                SELECT MAX(e.at) AS newest_at FROM codaf.events e WHERE e.run_id = r.run_id
+            ) ev ON TRUE
+            WHERE r.run_id = %s
             """,
             (run_id,),
         )
@@ -89,9 +120,11 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
         "exit_code": r[8],
         "pr_url": r[9],
         "usd_spent": float(r[10] or 0.0),
-        "summary": r[11],
-        "report_json": r[13],
+        "summary": r[13],
+        "report_json": r[12],
         "ssh_command": f"databricks sandbox ssh {r[6]}" if r[6] else None,
+        "title": r[14],
+        "last_event_at": _iso(r[15]),
     }
 
 
