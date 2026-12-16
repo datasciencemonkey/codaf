@@ -74,4 +74,56 @@ describe("TerminalView", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("renders ug system.ai bar, triggers setup callback, and launches coding agent commands over WS", async () => {
+    const onSetupUg = vi.fn();
+    const sent: string[] = [];
+    class FakeWS {
+      static OPEN = 1;
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onmessage: ((e: { data: string }) => void) | null = null;
+      onclose: ((e: { code: number }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      send(msg: string) {
+        sent.push(msg);
+      }
+      close() {}
+    }
+    vi.stubGlobal("WebSocket", FakeWS);
+    try {
+      render(
+        <TerminalView
+          liveWebSocket
+          wsTicketRequired={false}
+          csrfToken="csrf-tok"
+          initialTabs={[{ session_id: "term_ug1" }]}
+          ugStatus={{
+            installed: true,
+            ug_version: "0.2.4",
+            configured: true,
+            model_location: "system.ai",
+            default_claude_model: "system.ai.claude-opus-5-5",
+            default_codex_model: "system.ai.gpt-5-5",
+            bearer_ready: true,
+          }}
+          onSetupUg={onSetupUg}
+        />
+      );
+      expect(screen.getByTestId("terminal-ug-status-pill").textContent).toContain(
+        "ug 0.2.4 · system.ai"
+      );
+      fireEvent.click(screen.getByTestId("terminal-ug-setup-btn"));
+      expect(onSetupUg).toHaveBeenCalledTimes(1);
+
+      await waitFor(() => {
+        fireEvent.click(screen.getByRole("button", { name: /ug claude \(claude-opus-5-5\)/i }));
+        expect(sent).toContain("ug claude --model system.ai.claude-opus-5-5\n");
+      });
+      fireEvent.click(screen.getByRole("button", { name: /ug codex \(gpt-5-5\)/i }));
+      expect(sent).toContain("ug codex\n");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

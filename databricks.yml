@@ -23,6 +23,9 @@ variables:
   enable_terminal:
     description: "Enable browser PTY terminal ('true' for dev; 'false' in Marketplace builds)"
     default: "true"
+  auto_install_ug:
+    description: "Auto-install Unity Gateway (ug) CLI & wire system.ai models for Browser Terminal ('true' for dev; 'false' in Marketplace)"
+    default: "true"
   orchestrator_model:
     description: "Unity AI Gateway 3-part UC model service name for Plan Coding orchestrator"
     default: system.ai.claude-opus-5-5
@@ -84,6 +87,8 @@ resources:
             value: ${var.require_passkey}
           - name: CODAF_ENABLE_TERMINAL
             value: ${var.enable_terminal}
+          - name: CODAF_AUTO_INSTALL_UG
+            value: ${var.auto_install_ug}
           - name: CODAF_ORCHESTRATOR_MODEL
             value: ${var.orchestrator_model}
           - name: CODAF_GITHUB_CLIENT_ID
@@ -137,6 +142,7 @@ targets:
       app_name: codaf
       require_passkey: "true"
       enable_terminal: "false"
+      auto_install_ug: "false"
     sync:
       include:
         - app.yaml

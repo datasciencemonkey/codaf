@@ -38,8 +38,14 @@ class PtySession:
 class PtySessionManager:
     """Manages capacity-guarded browser PTY sessions with scrubbed environments."""
 
-    def __init__(self, *, capacity: CapacityGuard | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        capacity: CapacityGuard | None = None,
+        extra_env_provider: Callable[[], dict[str, str]] | None = None,
+    ) -> None:
         self._capacity = capacity or CapacityGuard()
+        self._extra_env_provider = extra_env_provider
         self._sessions: dict[str, PtySession] = {}
 
     @property
@@ -55,11 +61,12 @@ class PtySessionManager:
         await self.reap_exited_sessions()
         session_id = f"term_{uuid.uuid4().hex[:10]}"
         await self._capacity.admit(session_id)
+        extra_env = self._extra_env_provider() if self._extra_env_provider is not None else None
         try:
             pid, master_fd = pty.fork()
             if pid == 0:
                 try:
-                    env = build_safe_pty_env()
+                    env = build_safe_pty_env(extra_safe=extra_env)
                     os.execve(shell, [shell], env)  # noqa: S606
                 except BaseException:
                     os._exit(127)

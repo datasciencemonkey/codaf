@@ -24,6 +24,7 @@ dependencies = [
 
 [project.scripts]
 codaf = "codaf.cli:main"
+codaf-ug-bearer = "codaf.terminal.bearer_helper:main"
 
 [dependency-groups]
 dev = [

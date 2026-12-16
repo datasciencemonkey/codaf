@@ -10,6 +10,20 @@ export interface TerminalTab {
   ssh_command?: string | null;
 }
 
+export interface UgTerminalStatus {
+  installed: boolean;
+  ug_path?: string | null;
+  ug_version?: string | null;
+  configured: boolean;
+  workspace_host?: string;
+  model_location?: string;
+  default_claude_model?: string;
+  default_codex_model?: string;
+  bearer_ready?: boolean;
+  installing?: boolean;
+  last_error?: string | null;
+}
+
 type WsState = "idle" | "connecting" | "connected" | "disconnected" | "closed" | "conflict";
 
 interface Props {
@@ -19,6 +33,10 @@ interface Props {
   csrfToken?: string;
   devMode?: boolean;
   wsTicketRequired?: boolean;
+  ugStatus?: UgTerminalStatus | null;
+  ugSettingUp?: boolean;
+  touchIdSuffix?: string;
+  onSetupUg?: () => Promise<void> | void;
   onCreateSession?: (sshCommand?: string) => Promise<TerminalTab | void> | TerminalTab | void;
   onCloseSession?: (sessionId: string) => Promise<void> | void;
 }
@@ -30,6 +48,10 @@ export function TerminalView({
   csrfToken = "",
   devMode = true,
   wsTicketRequired,
+  ugStatus = null,
+  ugSettingUp = false,
+  touchIdSuffix = "",
+  onSetupUg,
   onCreateSession,
   onCloseSession,
 }: Props) {
@@ -40,6 +62,7 @@ export function TerminalView({
   const [cmdInput, setCmdInput] = useState("");
   const [wsState, setWsState] = useState<WsState>("idle");
   const [creating, setCreating] = useState(false);
+  const pendingCommandRef = useRef<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const xtermHostRef = useRef<HTMLDivElement | null>(null);
   const xtermRef = useRef<Terminal | null>(null);
@@ -170,6 +193,11 @@ export function TerminalView({
               // Ignore fit errors in headless/zero-size containers
             }
           }
+          if (pendingCommandRef.current) {
+            const queued = pendingCommandRef.current;
+            pendingCommandRef.current = null;
+            ws?.send(queued + "\n");
+          }
         };
 
         ws.onmessage = (ev) => {
@@ -259,7 +287,26 @@ export function TerminalView({
     }
   };
 
+  const handleLaunchAgentCommand = async (command: string) => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(command + "\n");
+      return;
+    }
+    if (!active && !atCapacity) {
+      pendingCommandRef.current = command;
+      await handleNew();
+      return;
+    }
+    setCmdInput(command);
+  };
+
   const active = tabs.find((t) => t.session_id === activeId) ?? null;
+  const ugInstalled = Boolean(ugStatus?.installed);
+  const ugReady = Boolean(ugStatus?.installed && ugStatus?.configured);
+  const ugBusy = ugSettingUp || Boolean(ugStatus?.installing);
+  const modelLocation = ugStatus?.model_location || "system.ai";
+  const claudeModel = ugStatus?.default_claude_model || "system.ai.claude-opus-5-5";
+  const codexModel = ugStatus?.default_codex_model || "system.ai.gpt-5-5";
 
   const statusLabel =
     wsState === "connected"
@@ -299,6 +346,74 @@ export function TerminalView({
           </button>
         </div>
       </div>
+
+      {(ugStatus || onSetupUg) && (
+        <div className="codaf-ug-bar" data-testid="terminal-ug-bar">
+          <div className="codaf-ug-bar-head">
+            <div className="codaf-ug-bar-meta">
+              <span
+                className={`codaf-pill ${ugReady ? "is-ok" : "is-warn"}`}
+                data-testid="terminal-ug-status-pill"
+              >
+                {ugBusy
+                  ? "Installing ug…"
+                  : ugReady
+                    ? `ug ${ugStatus?.ug_version ?? "ready"} · ${modelLocation}`
+                    : ugInstalled
+                      ? `ug installed · wire ${modelLocation}`
+                      : "ug CLI not installed"}
+              </span>
+              <span className="codaf-ug-models">
+                Hosted models: <code>{claudeModel}</code> · <code>{codexModel}</code>
+              </span>
+            </div>
+            {onSetupUg && (
+              <button
+                type="button"
+                disabled={ugBusy}
+                data-testid="terminal-ug-setup-btn"
+                onClick={() => void onSetupUg()}
+              >
+                {ugBusy
+                  ? "Configuring…"
+                  : ugReady
+                    ? `Re-wire ${modelLocation}${touchIdSuffix}`
+                    : `Install & Wire ug (${modelLocation})${touchIdSuffix}`}
+              </button>
+            )}
+          </div>
+          {ugStatus?.last_error && (
+            <p className="codaf-ug-error" role="status">
+              {ugStatus.last_error}
+            </p>
+          )}
+          <div className="codaf-ug-launchers" aria-label="Coding Agent Quick Launchers">
+            <button
+              type="button"
+              disabled={!ugInstalled || (atCapacity && !active)}
+              onClick={() => void handleLaunchAgentCommand("ug status")}
+            >
+              ug status
+            </button>
+            <button
+              type="button"
+              disabled={!ugInstalled || (atCapacity && !active)}
+              onClick={() =>
+                void handleLaunchAgentCommand(`ug claude --model ${claudeModel}`)
+              }
+            >
+              ug claude ({claudeModel.replace(/^system\.ai\./, "")})
+            </button>
+            <button
+              type="button"
+              disabled={!ugInstalled || (atCapacity && !active)}
+              onClick={() => void handleLaunchAgentCommand("ug codex")}
+            >
+              ug codex ({codexModel.replace(/^system\.ai\./, "")})
+            </button>
+          </div>
+        </div>
+      )}
 
       {tabs.length > 0 && (
         <div role="tablist" className="codaf-tablist" aria-label="Terminal Sessions">
