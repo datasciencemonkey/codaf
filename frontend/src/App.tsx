@@ -54,6 +54,8 @@ type SettingsSection = "connections" | "preferences";
 type PromptMode = "ask_genie" | "plan_coding";
 type LoadState = "loading" | "ready" | "error";
 type ThemeMode = "light" | "dark";
+/** Fields an action can place the caret in after it switches views. */
+type FocusTarget = "composer" | "factory-form";
 
 const VALID_TABS: readonly TabId[] = [
   "attention",
@@ -491,6 +493,20 @@ export function App({
   const [newFacIntent, setNewFacIntent] = useState("");
   const [newFacTarget, setNewFacTarget] = useState<"sandbox" | "in_app">("sandbox");
   const [syncingFactoryId, setSyncingFactoryId] = useState<string | null>(null);
+  // Register a factory sits behind a disclosure once one exists, so runs stay above the fold
+  const [factoryFormOpen, setFactoryFormOpen] = useState(false);
+  const factoryIdInputRef = useRef<HTMLInputElement | null>(null);
+  // Actions that switch views place the caret once the target field has mounted
+  const [focusRequest, setFocusRequest] = useState<{ target: FocusTarget; seq: number } | null>(
+    null
+  );
+  const requestFocus = useCallback((target: FocusTarget) => {
+    setFocusRequest((prev) => ({ target, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
+  useEffect(() => {
+    if (!focusRequest) return;
+    (focusRequest.target === "composer" ? composerRef : factoryIdInputRef).current?.focus();
+  }, [focusRequest]);
 
   const sseRef = useRef<EventSource | null>(null);
   const activeTurnEsRef = useRef<EventSource | null>(null);
@@ -1013,6 +1029,7 @@ export function App({
       });
       if (resp.ok) {
         showNotice(`Created factory ${newFacId.trim()}`);
+        setFactoryFormOpen(false);
         setNewFacId("");
         setNewFacName("");
         setNewFacRepo("");
@@ -1152,7 +1169,8 @@ export function App({
     }
   };
 
-  const handleSyncFactory = async (factory: FactorySummary) => {
+  // A callback (not a fresh closure per render) because the ⌘K palette's memoized commands call it
+  const handleSyncFactory = useCallback(async (factory: FactorySummary) => {
     if (!isLiveMode || !csrfToken) return;
     const path = `/api/github/factories/${encodeURIComponent(factory.factory_id)}/sync`;
     setSyncingFactoryId(factory.factory_id);
@@ -1186,7 +1204,7 @@ export function App({
     } finally {
       setSyncingFactoryId(null);
     }
-  };
+  }, [isLiveMode, csrfToken, mutatingHeaders, showNotice, refreshLiveState]);
 
   const handleReplyInput = async (item: AttentionItem, answer: string) => {
     if (!answer.trim()) return;
@@ -1738,6 +1756,8 @@ export function App({
   ) => {
     if (action === "open_factory_form") {
       setTab("factories");
+      setFactoryFormOpen(true);
+      requestFocus("factory-form");
       showNotice("Register a repository factory below to dispatch Databricks Sandboxes.");
       return;
     }
@@ -1798,7 +1818,21 @@ export function App({
     }
   };
 
+  // Factory cards and the ⌘K palette give the same reason when GitHub sync is unavailable
+  const syncBlockedReason = !githubConfigured
+    ? "GitHub sign-in is not configured yet — see Settings to set it up"
+    : !githubLogin
+      ? "Connect GitHub in Settings to sync issues"
+      : null;
+
   const paletteCommands = useMemo<PaletteCommand[]>(() => {
+    // A fresh thread in the chosen mode, with the caret in the composer
+    const startThread = (nextMode: PromptMode) => {
+      setTab("workspace");
+      handleNewThread();
+      setMode(nextMode);
+      requestFocus("composer");
+    };
     const cmds: PaletteCommand[] = [
       { id: "nav-attention", group: "View", label: "Attention Queue", run: () => setTab("attention") },
       { id: "nav-workspace", group: "View", label: "Chat", run: () => setTab("workspace") },
@@ -1815,6 +1849,18 @@ export function App({
         group: "View",
         label: "Settings: Setup & Auth",
         run: () => openSettings("connections"),
+      },
+      {
+        id: "act-new-genie",
+        group: "Action",
+        label: "New Ask Genie thread",
+        run: () => startThread("ask_genie"),
+      },
+      {
+        id: "act-new-plan",
+        group: "Action",
+        label: "New Plan Coding thread",
+        run: () => startThread("plan_coding"),
       },
       {
         id: "act-theme",
@@ -1870,18 +1916,67 @@ export function App({
         },
       });
     }
+    // After the Factory jumps, so typing a factory's name still lands on its jump first. A
+    // blocked sync says what is missing in its row; run, it opens Settings with the card's reason.
+    const blockedHint = !githubConfigured
+      ? "GitHub not set up"
+      : !githubLogin
+        ? "Connect GitHub"
+        : undefined;
+    for (const f of factories) {
+      const syncing = syncingFactoryId === f.factory_id;
+      cmds.push({
+        id: `sync-${f.factory_id}`,
+        group: "Action",
+        label: `Sync GitHub Issues: ${f.name || f.factory_id}`,
+        hint: syncing ? "Syncing…" : blockedHint,
+        run: () => {
+          if (syncing) return;
+          if (syncBlockedReason) {
+            openSettings("connections");
+            showNotice(syncBlockedReason, "err");
+            return;
+          }
+          void runGuarded(() => handleSyncFactory(f));
+        },
+      });
+    }
+    // History is newest first
+    for (const c of conversations.slice(0, 10)) {
+      cmds.push({
+        id: `thread-${c.conversation_id}`,
+        group: "Thread",
+        label: `Open thread: ${c.title || "Untitled session"}`,
+        hint: c.mode === "plan_coding" ? MODE_LABELS.plan_coding : MODE_LABELS.ask_genie,
+        run: () => {
+          setTab("workspace");
+          requestFocus("composer");
+          void loadConversationDetail(c.conversation_id);
+        },
+      });
+    }
     return cmds;
   }, [
     factories,
+    conversations,
     paused,
     theme,
     fabricCollapsed,
     sidebarCollapsed,
+    syncingFactoryId,
+    syncBlockedReason,
+    githubConfigured,
+    githubLogin,
     setTab,
     openSettings,
+    showNotice,
     handleTogglePause,
     handleCreateTerminal,
+    handleNewThread,
+    handleSyncFactory,
+    loadConversationDetail,
     refreshLiveState,
+    requestFocus,
     runGuarded,
     toggleFabric,
     toggleSidebar,
@@ -1903,11 +1998,9 @@ export function App({
   // Badge buttons with "(Touch ID)" only when mutatingHeaders will really ask for a passkey
   const stepUpEnforced = webauthnActive && !devMode;
   const touchIdSuffix = stepUpEnforced ? " (Touch ID)" : "";
-  const syncBlockedReason = !githubConfigured
-    ? "GitHub sign-in is not configured yet — see Settings to set it up"
-    : !githubLogin
-      ? "Connect GitHub in Settings to sync issues"
-      : null;
+  // First run (zero factories) keeps the form open; it waits for the first load to decide
+  const factoryFormShown =
+    factoryFormOpen || (factories.length === 0 && loadState !== "loading");
 
   return (
     <div className={`codaf-shell ${sidebarCollapsed ? "is-rail-collapsed" : ""}`}>
@@ -2384,111 +2477,74 @@ export function App({
                 <h2>
                   Factories ({factories.length}) &amp; Live Runs ({runs.length})
                 </h2>
+                {factories.length > 0 && (
+                  <button
+                    type="button"
+                    className="codaf-register-toggle"
+                    aria-expanded={factoryFormOpen}
+                    aria-controls="register-factory-form"
+                    onClick={() => setFactoryFormOpen((open) => !open)}
+                  >
+                    + Register a factory
+                  </button>
+                )}
               </div>
 
-              <form
-                className="codaf-item codaf-form-grid"
-                data-testid="create-factory-form"
-                onSubmit={(e) => void runGuarded(() => handleCreateFactory(e))}
-              >
-                <strong>Register a factory</strong>
-                <div className="codaf-input-row">
-                  <input
-                    aria-label="Factory ID"
-                    placeholder="Factory ID (e.g. analytics-bot)"
-                    value={newFacId}
-                    onChange={(e) => setNewFacId(e.target.value)}
-                    required
-                  />
-                  <input
-                    aria-label="Factory Name"
-                    placeholder="Display Name"
-                    value={newFacName}
-                    onChange={(e) => setNewFacName(e.target.value)}
-                    required
-                  />
-                  <input
-                    aria-label="Factory Repo"
-                    placeholder="owner/repo"
-                    value={newFacRepo}
-                    onChange={(e) => setNewFacRepo(e.target.value)}
-                    required
-                  />
-                </div>
-                <div className="codaf-input-row">
-                  <input
-                    aria-label="Factory Intent"
-                    placeholder="Factory intent..."
-                    value={newFacIntent}
-                    onChange={(e) => setNewFacIntent(e.target.value)}
-                    required
-                  />
-                  <select
-                    aria-label="Execution Target"
-                    className="codaf-select-inline"
-                    value={newFacTarget}
-                    onChange={(e) => setNewFacTarget(e.target.value as "sandbox" | "in_app")}
-                  >
-                    <option value="sandbox">sandbox</option>
-                    <option value="in_app">in_app</option>
-                  </select>
-                  <button type="submit" className="btn-primary">
-                    Create Factory{touchIdSuffix}
-                  </button>
-                </div>
-              </form>
-
-              {factories.map((f) => (
-                <article
-                  key={f.factory_id}
-                  className="codaf-item"
-                  data-testid={`factory-${f.factory_id}`}
+              {factoryFormShown && (
+                <form
+                  id="register-factory-form"
+                  className="codaf-item codaf-form-grid"
+                  data-testid="create-factory-form"
+                  onSubmit={(e) => void runGuarded(() => handleCreateFactory(e))}
                 >
-                  <div className="codaf-item-row">
-                    <strong>
-                      {f.name} ({f.factory_id})
-                    </strong>
-                    <span className="codaf-pill">
-                      {f.config.execution_target} / {f.config.engine ?? "superpowers"} / v
-                      {f.config_version}
-                    </span>
-                  </div>
-                  <div className="codaf-muted">
-                    Repository: <code>{f.config.repo}</code>
-                  </div>
-                  <div>{f.config.intent}</div>
+                  <strong>Register a factory</strong>
                   <div className="codaf-input-row">
-                    <button
-                      type="button"
-                      disabled={syncBlockedReason !== null || syncingFactoryId === f.factory_id}
-                      title={
-                        syncBlockedReason ??
-                        `Pull open issues from ${f.config.repo} into the Attention Queue`
-                      }
-                      onClick={() => void runGuarded(() => handleSyncFactory(f))}
-                    >
-                      <RefreshIcon size={14} />
-                      <span>
-                        {syncingFactoryId === f.factory_id
-                          ? "Syncing…"
-                          : `Sync GitHub Issues${touchIdSuffix}`}
-                      </span>
-                    </button>
-                    {syncBlockedReason && (
-                      <>
-                        <span className="codaf-muted">{syncBlockedReason}</span>
-                        <button
-                          type="button"
-                          className="btn-xs"
-                          onClick={() => openSettings("connections")}
-                        >
-                          Open Settings
-                        </button>
-                      </>
-                    )}
+                    <input
+                      ref={factoryIdInputRef}
+                      aria-label="Factory ID"
+                      placeholder="Factory ID (e.g. analytics-bot)"
+                      value={newFacId}
+                      onChange={(e) => setNewFacId(e.target.value)}
+                      required
+                    />
+                    <input
+                      aria-label="Factory Name"
+                      placeholder="Display Name"
+                      value={newFacName}
+                      onChange={(e) => setNewFacName(e.target.value)}
+                      required
+                    />
+                    <input
+                      aria-label="Factory Repo"
+                      placeholder="owner/repo"
+                      value={newFacRepo}
+                      onChange={(e) => setNewFacRepo(e.target.value)}
+                      required
+                    />
                   </div>
-                </article>
-              ))}
+                  <div className="codaf-input-row">
+                    <input
+                      aria-label="Factory Intent"
+                      placeholder="Factory intent..."
+                      value={newFacIntent}
+                      onChange={(e) => setNewFacIntent(e.target.value)}
+                      required
+                    />
+                    <select
+                      aria-label="Execution Target"
+                      className="codaf-select-inline"
+                      value={newFacTarget}
+                      onChange={(e) => setNewFacTarget(e.target.value as "sandbox" | "in_app")}
+                    >
+                      <option value="sandbox">sandbox</option>
+                      <option value="in_app">in_app</option>
+                    </select>
+                    <button type="submit" className="btn-primary">
+                      Create Factory{touchIdSuffix}
+                    </button>
+                  </div>
+                </form>
+              )}
 
               <RunsPanel
                 runs={runs}
@@ -2508,6 +2564,63 @@ export function App({
                   });
                 }}
               />
+
+              {factories.length > 0 && (
+                <div className="codaf-group" data-testid="factories-panel">
+                  <h3 className="codaf-group-title">Factories</h3>
+                  {factories.map((f) => (
+                    <article
+                      key={f.factory_id}
+                      className="codaf-item"
+                      data-testid={`factory-${f.factory_id}`}
+                    >
+                      <div className="codaf-item-row">
+                        <strong>
+                          {f.name} ({f.factory_id})
+                        </strong>
+                        <span className="codaf-pill">
+                          {f.config.execution_target} / {f.config.engine ?? "superpowers"} / v
+                          {f.config_version}
+                        </span>
+                      </div>
+                      <div className="codaf-muted">
+                        Repository: <code>{f.config.repo}</code>
+                      </div>
+                      <div>{f.config.intent}</div>
+                      <div className="codaf-input-row">
+                        <button
+                          type="button"
+                          disabled={syncBlockedReason !== null || syncingFactoryId === f.factory_id}
+                          title={
+                            syncBlockedReason ??
+                            `Pull open issues from ${f.config.repo} into the Attention Queue`
+                          }
+                          onClick={() => void runGuarded(() => handleSyncFactory(f))}
+                        >
+                          <RefreshIcon size={14} />
+                          <span>
+                            {syncingFactoryId === f.factory_id
+                              ? "Syncing…"
+                              : `Sync GitHub Issues${touchIdSuffix}`}
+                          </span>
+                        </button>
+                        {syncBlockedReason && (
+                          <>
+                            <span className="codaf-muted">{syncBlockedReason}</span>
+                            <button
+                              type="button"
+                              className="btn-xs"
+                              onClick={() => openSettings("connections")}
+                            >
+                              Open Settings
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
             </section>
           )}
 
