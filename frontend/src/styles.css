@@ -960,6 +960,19 @@ h4 {
   color: var(--ink-secondary);
 }
 
+/* Factories & Runs (#108): once a factory exists the register form hides behind this header
+   disclosure, so the runs stay above the fold. Open, it carries the selected tint. */
+.codaf-register-toggle {
+  flex-shrink: 0;
+}
+
+.codaf-register-toggle[aria-expanded="true"],
+.codaf-register-toggle[aria-expanded="true"]:hover:not(:disabled) {
+  background: var(--accent-tint);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
+
 .codaf-item {
   border: 1px solid var(--rule);
   border-radius: 8px;

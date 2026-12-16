@@ -280,6 +280,8 @@ describe("Browser delivery loop & informed approvals (#95/#97)", () => {
         "Sync GitHub issues for codaf-demo (datasciencemonkey/codaf)"
       )
     );
+    // With a factory registered, the form sits behind its disclosure (#108)
+    fireEvent.click(screen.getByRole("button", { name: "+ Register a factory" }));
     expect(screen.getByRole("button", { name: "Create Factory (Touch ID)" })).toBeTruthy();
   });
 
@@ -288,6 +290,7 @@ describe("Browser delivery loop & informed approvals (#95/#97)", () => {
     await renderLive();
     expect(screen.getByRole("button", { name: "Approve & Launch" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Factories & Runs/ }));
+    fireEvent.click(screen.getByRole("button", { name: "+ Register a factory" }));
     expect(screen.getByRole("button", { name: "Create Factory" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Sync GitHub Issues" })).toBeTruthy();
   });
