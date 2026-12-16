@@ -241,6 +241,81 @@ describe("chat thread integrity (#100)", () => {
     expect(highlighted()).toEqual(["Thread A"]);
   });
 
+  it("keeps a turn that finished while its thread was still loading", async () => {
+    routes["/api/a2ui/turn"] = () => accepted("conv_a", "surf_live");
+    await openChat();
+    await openThread("Thread A", "A first answer");
+    send("Only the API side");
+    await waitFor(() => expect(FakeEventSource.all).toHaveLength(1));
+    const es = lastStream();
+    await openThread("Thread B", "B answer");
+
+    // Reopen A: its GET read the table just before the finished turn was saved
+    const staleA = deferred();
+    routes["/api/a2ui/conversations/conv_a"] = staleA.route;
+    fireEvent.click(historyButton("Thread A"));
+    await act(async () => {
+      es.emit("a2ui", JSON.stringify(frame("surf_live", "conv_a", 1, "A final plan")));
+      es.emit("end");
+    });
+    await act(async () => {
+      staleA.release({
+        conversation_id: "conv_a",
+        mode: "plan_coding",
+        turns: [savedTurn("surf_a1", "plan_coding", "Plan alerts", "A first answer")],
+      });
+    });
+
+    await waitFor(() => expect(thread()).toContain("A final plan"));
+    expect(thread()).toContain("A first answer");
+    expect(highlighted()).toEqual(["Thread A"]);
+  });
+
+  it("lists a new thread in History as soon as its first frame streams", async () => {
+    routes["/api/a2ui/turn"] = () => accepted("conv_new", "surf_new");
+    await openChat();
+    send("Brand new question");
+    await waitFor(() => expect(FakeEventSource.all).toHaveLength(1));
+    const listLoads = requested.filter((u) => u === "/api/a2ui/conversations").length;
+
+    await act(async () => {
+      lastStream().emit("a2ui", JSON.stringify(frame("surf_new", "conv_new", 1, "Thinking")));
+    });
+    expect(requested.filter((u) => u === "/api/a2ui/conversations").length).toBe(listLoads + 1);
+    // Later frames of the same turn do not refetch History
+    await act(async () => {
+      lastStream().emit("a2ui", JSON.stringify(frame("surf_new", "conv_new", 2, "Still thinking")));
+    });
+    expect(requested.filter((u) => u === "/api/a2ui/conversations").length).toBe(listLoads + 1);
+  });
+
+  it("keeps a restored thread's history when a reply is sent before the restore lands", async () => {
+    window.localStorage.setItem("codaf-active-conversation", "conv_a");
+    const restoreA = deferred();
+    routes["/api/a2ui/conversations/conv_a"] = restoreA.route;
+    routes["/api/a2ui/turn"] = () => accepted("conv_a", "surf_live");
+    await openChat();
+    await waitFor(() => expect(requested).toContain("/api/a2ui/conversations/conv_a"));
+
+    send("Follow-up question");
+    await waitFor(() => expect(FakeEventSource.all).toHaveLength(1));
+    expect(posted[0].conversation_id).toBe("conv_a");
+    await act(async () => {
+      lastStream().emit("a2ui", JSON.stringify(frame("surf_live", "conv_a", 1, "Follow-up answer")));
+    });
+    await act(async () => {
+      restoreA.release({
+        conversation_id: "conv_a",
+        mode: "plan_coding",
+        turns: [savedTurn("surf_a1", "plan_coding", "Plan alerts", "A first answer")],
+      });
+    });
+
+    await waitFor(() => expect(thread()).toContain("A first answer"));
+    expect(thread()).toContain("Follow-up answer");
+    expect(highlighted()).toEqual(["Thread A"]);
+  });
+
   it("lets New Thread leave a running turn in its own conversation", async () => {
     routes["/api/a2ui/turn"] = () => accepted("conv_a", "surf_live");
     await openChat();

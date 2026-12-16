@@ -248,6 +248,31 @@ async def test_synchronous_orchestrator_turn_persists_exactly_one_surface(
     assert root["props"]["title"] == PLAN_CARD_TITLE
 
 
+async def test_synchronous_auth_failure_persists_its_alert_exactly_once(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    engine = A2UIEngine(workspace_host="ws.cloud.databricks.com", db=db_conn)
+    orch = AnthropicOrchestrator(
+        conn=db_conn, workspace_host="https://ws.cloud.databricks.com", a2ui_engine=engine
+    )
+    # No OBO token and no broker: the turn ends with an auth alert
+    res = await orch.run_turn(owner_user=OWNER, mode="plan_coding", prompt="Plan a retry button")
+    assert res.outcome == "auth_required"
+    assert await _surface_ids(db_conn, res.conversation_id) == [res.envelope["surface_id"]]
+
+    sunk: list[dict[str, Any]] = []
+
+    async def _sink(env: dict[str, Any]) -> None:
+        sunk.append(env)
+
+    live = await orch.run_turn(
+        owner_user=OWNER, mode="plan_coding", prompt="Plan it again", on_envelope=_sink
+    )
+    # With a live sink the sink owns persistence: nothing extra is written here
+    assert [e["surface_id"] for e in sunk] == [live.envelope["surface_id"]]
+    assert await _surface_ids(db_conn, live.conversation_id) == []
+
+
 async def test_conversation_mode_follows_latest_turn_genie_to_plan_and_back(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
