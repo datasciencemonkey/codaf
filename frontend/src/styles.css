@@ -2202,16 +2202,34 @@ code {
   color: var(--accent-ink);
 }
 
+/* Rows are buttons (inline-flex): the label takes the free space and may shrink below its text,
+   so a long thread title or factory name ellipsizes instead of spilling out of the row */
 .codaf-palette-label {
-  display: inline-flex;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
   align-items: center;
   gap: 8px;
 }
 
-/* Fixed width so every label starts in the same column ("View" and "Action" differ) */
-.codaf-palette-group {
+.codaf-palette-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.codaf-palette-hint {
   flex-shrink: 0;
-  min-width: 50px;
+  white-space: nowrap;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+/* One fixed width so every label starts in the same column ("View" … "Factory" differ) */
+.codaf-palette-group {
+  flex: 0 0 60px;
   text-align: center;
   font-size: 0.72rem;
   font-weight: 600;

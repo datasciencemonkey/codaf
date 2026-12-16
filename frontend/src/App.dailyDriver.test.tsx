@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
-import type { A2UIEnvelope } from "./a2ui/A2UISurface";
+import type { A2UIComponentNode, A2UIEnvelope } from "./a2ui/A2UISurface";
 
 // Issue #108: runs above the fold, a collapsible "Register a factory" form, and a ⌘K palette
 // that does daily-driver work (new threads, GitHub sync, reopening History threads).
@@ -31,7 +31,7 @@ const RUN = {
   title: "Show the Lakebase CU ceiling",
 };
 
-const card = (surface: string, conv: string, components: unknown[]): A2UIEnvelope => ({
+const card = (surface: string, conv: string, components: A2UIComponentNode[]): A2UIEnvelope => ({
   envelope_seq: 1,
   surface_id: surface,
   conversation_id: conv,

@@ -7,6 +7,8 @@ export interface PaletteCommand {
   label: string;
   group: string;
   shortcut?: string;
+  /** Short muted note on the right, e.g. a thread's mode or why an action is unavailable. */
+  hint?: string;
   run: () => void;
 }
 
@@ -53,6 +55,14 @@ export function CommandPalette({ open, onClose, commands }: Props) {
     }
   }, [filtered.length, activeIndex]);
 
+  // The list scrolls (threads, factories and actions outgrow it), so keep the selection visible
+  useEffect(() => {
+    if (!open) return;
+    panelRef.current
+      ?.querySelector<HTMLElement>(".codaf-palette-item.is-selected")
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [open, activeIndex, filtered, panelRef]);
+
   if (!present) return null;
 
   const execute = (cmd: PaletteCommand | undefined) => {
@@ -80,7 +90,7 @@ export function CommandPalette({ open, onClose, commands }: Props) {
           <input
             ref={inputRef}
             aria-label="Filter commands"
-            placeholder="Jump to view, factory, or action..."
+            placeholder="Jump to a view, factory or thread, or run an action..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -122,13 +132,15 @@ export function CommandPalette({ open, onClose, commands }: Props) {
                 role="option"
                 aria-selected={idx === activeIndex}
                 className={`codaf-palette-item ${idx === activeIndex ? "is-selected" : ""}`}
+                title={cmd.label}
                 onMouseEnter={() => setActiveIndex(idx)}
                 onClick={() => execute(cmd)}
               >
                 <span className="codaf-palette-label">
                   <span className="codaf-palette-group">{cmd.group}</span>
-                  <span>{cmd.label}</span>
+                  <span className="codaf-palette-text">{cmd.label}</span>
                 </span>
+                {cmd.hint && <span className="codaf-palette-hint">{cmd.hint}</span>}
                 {cmd.shortcut && <kbd className="codaf-kbd">{cmd.shortcut}</kbd>}
               </button>
             ))

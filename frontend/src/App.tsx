@@ -1065,7 +1065,8 @@ export function App({
     }
   };
 
-  const handleSyncFactory = async (factory: FactorySummary) => {
+  // A callback (not a fresh closure per render) because the ⌘K palette's memoized commands call it
+  const handleSyncFactory = useCallback(async (factory: FactorySummary) => {
     if (!isLiveMode || !csrfToken) return;
     const path = `/api/github/factories/${encodeURIComponent(factory.factory_id)}/sync`;
     setSyncingFactoryId(factory.factory_id);
@@ -1099,7 +1100,7 @@ export function App({
     } finally {
       setSyncingFactoryId(null);
     }
-  };
+  }, [isLiveMode, csrfToken, mutatingHeaders, showNotice, refreshLiveState]);
 
   const handleReplyInput = async (item: AttentionItem, answer: string) => {
     if (!answer.trim()) return;
@@ -1697,7 +1698,21 @@ export function App({
     }
   };
 
+  // Factory cards and the ⌘K palette give the same reason when GitHub sync is unavailable
+  const syncBlockedReason = !githubConfigured
+    ? "GitHub sign-in is not configured yet — see Settings to set it up"
+    : !githubLogin
+      ? "Connect GitHub in Settings to sync issues"
+      : null;
+
   const paletteCommands = useMemo<PaletteCommand[]>(() => {
+    // A fresh thread in the chosen mode, with the caret in the composer
+    const startThread = (nextMode: PromptMode) => {
+      setTab("workspace");
+      handleNewThread();
+      setMode(nextMode);
+      requestFocus("composer");
+    };
     const cmds: PaletteCommand[] = [
       { id: "nav-attention", group: "View", label: "Attention Queue", run: () => setTab("attention") },
       { id: "nav-workspace", group: "View", label: "Chat", run: () => setTab("workspace") },
@@ -1714,6 +1729,18 @@ export function App({
         group: "View",
         label: "Settings: Setup & Auth",
         run: () => openSettings("connections"),
+      },
+      {
+        id: "act-new-genie",
+        group: "Action",
+        label: "New Ask Genie thread",
+        run: () => startThread("ask_genie"),
+      },
+      {
+        id: "act-new-plan",
+        group: "Action",
+        label: "New Plan Coding thread",
+        run: () => startThread("plan_coding"),
       },
       {
         id: "act-theme",
@@ -1769,18 +1796,66 @@ export function App({
         },
       });
     }
+    // After the Factory jumps, so typing a factory's name still lands on its jump first
+    for (const f of factories) {
+      const syncing = syncingFactoryId === f.factory_id;
+      cmds.push({
+        id: `sync-${f.factory_id}`,
+        group: "Action",
+        label: `Sync GitHub Issues: ${f.name || f.factory_id}`,
+        hint: syncing
+          ? "Syncing…"
+          : syncBlockedReason
+            ? githubConfigured
+              ? "Connect GitHub"
+              : "GitHub not set up"
+            : undefined,
+        run: () => {
+          if (syncing) return;
+          if (syncBlockedReason) {
+            openSettings("connections");
+            showNotice(syncBlockedReason, "err");
+            return;
+          }
+          void runGuarded(() => handleSyncFactory(f));
+        },
+      });
+    }
+    // History is newest first
+    for (const c of conversations.slice(0, 10)) {
+      cmds.push({
+        id: `thread-${c.conversation_id}`,
+        group: "Thread",
+        label: `Open thread: ${c.title || "Untitled session"}`,
+        hint: c.mode === "plan_coding" ? MODE_LABELS.plan_coding : MODE_LABELS.ask_genie,
+        run: () => {
+          setTab("workspace");
+          requestFocus("composer");
+          void loadConversationDetail(c.conversation_id);
+        },
+      });
+    }
     return cmds;
   }, [
     factories,
+    conversations,
     paused,
     theme,
     fabricCollapsed,
     sidebarCollapsed,
+    syncingFactoryId,
+    syncBlockedReason,
+    githubConfigured,
     setTab,
     openSettings,
+    showNotice,
     handleTogglePause,
     handleCreateTerminal,
+    handleNewThread,
+    handleSyncFactory,
+    loadConversationDetail,
     refreshLiveState,
+    requestFocus,
     runGuarded,
     toggleFabric,
     toggleSidebar,
@@ -1802,11 +1877,6 @@ export function App({
   // Badge buttons with "(Touch ID)" only when mutatingHeaders will really ask for a passkey
   const stepUpEnforced = webauthnActive && !devMode;
   const touchIdSuffix = stepUpEnforced ? " (Touch ID)" : "";
-  const syncBlockedReason = !githubConfigured
-    ? "GitHub sign-in is not configured yet — see Settings to set it up"
-    : !githubLogin
-      ? "Connect GitHub in Settings to sync issues"
-      : null;
   // First run (zero factories) keeps the form open; it waits for the first load to decide
   const factoryFormShown =
     factoryFormOpen || (factories.length === 0 && loadState !== "loading");
