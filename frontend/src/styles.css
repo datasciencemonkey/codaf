@@ -1620,6 +1620,65 @@ input::placeholder {
   border-bottom: none;
 }
 
+.codaf-ug-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--surface-alt);
+}
+
+.codaf-ug-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.codaf-ug-bar-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.codaf-ug-models {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+.codaf-ug-models code {
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.codaf-ug-error {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--err);
+  overflow-wrap: anywhere;
+}
+
+.codaf-ug-launchers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.codaf-ug-launchers button {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  padding: 5px 10px;
+}
+
 .codaf-codeblock,
 .codaf-diff {
   border: 1px solid var(--rule);

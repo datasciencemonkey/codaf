@@ -55,7 +55,7 @@ import { countUrgentAttention, useAttentionTitle } from "./hooks/useAttentionTit
 import { useLiveRefresh } from "./hooks/useLiveRefresh";
 import { loadGsap } from "./motion/gsapMotion";
 import { useNavIndicator, useViewReveal } from "./motion/useMotion";
-import { TerminalView, type TerminalTab } from "./terminal/TerminalView";
+import { TerminalView, type TerminalTab, type UgTerminalStatus } from "./terminal/TerminalView";
 
 type TabId = "attention" | "workspace" | "factories" | "terminal" | "settings";
 type SettingsSection = "connections" | "preferences";
@@ -491,6 +491,8 @@ export function App({
   } | null>(null);
   const [terminalTabs, setTerminalTabs] = useState<TerminalTab[]>([]);
   const [terminalMaxSessions, setTerminalMaxSessions] = useState<number>(2);
+  const [ugStatus, setUgStatus] = useState<UgTerminalStatus | null>(null);
+  const [ugSettingUp, setUgSettingUp] = useState(false);
   const [setupStatus, setSetupStatus] = useState<SetupStatusData | null>(null);
   const [omnigentStatus, setOmnigentStatus] = useState<OmnigentStatusData | null>(null);
   const [actionBanner, setActionBanner] = useState<Notice | null>(null);
@@ -707,13 +709,19 @@ export function App({
 
   const refreshTerminalSessions = useCallback(async () => {
     try {
-      const termR = await fetchWithTimeout("/api/terminal/sessions");
+      const [termR, ugR] = await Promise.all([
+        fetchWithTimeout("/api/terminal/sessions"),
+        fetchWithTimeout("/api/terminal/ug/status"),
+      ]);
       if (termR.ok) {
         const t = await termR.json();
         setTerminalTabs(Array.isArray(t.sessions) ? t.sessions : []);
         if (typeof t.max_sessions === "number" && t.max_sessions > 0) {
           setTerminalMaxSessions(t.max_sessions);
         }
+      }
+      if (ugR.ok) {
+        setUgStatus((await ugR.json()) as UgTerminalStatus);
       }
     } catch {
       // Ignore transient terminal refresh errors
@@ -821,6 +829,7 @@ export function App({
         fetchWithTimeout("/api/worker/status"),
         fetchWithTimeout("/api/auth/webauthn/credentials"),
         fetchWithTimeout("/api/a2ui/conversations"),
+        fetchWithTimeout("/api/terminal/ug/status"),
       ]);
 
       const okResp = (idx: number): Response | null => {
@@ -927,6 +936,10 @@ export function App({
       if (convR) {
         const cv = await convR.json();
         setConversations(Array.isArray(cv.conversations) ? cv.conversations : []);
+      }
+      const ugR = okResp(13);
+      if (ugR) {
+        setUgStatus((await ugR.json()) as UgTerminalStatus);
       }
       setLoadError(null);
       setLoadState("ready");
@@ -1412,6 +1425,35 @@ export function App({
     },
     [isLiveMode, csrfToken, mutatingHeaders, refreshTerminalSessions, showNotice]
   );
+
+  const handleSetupUg = useCallback(async () => {
+    if (!isLiveMode || !csrfToken) return;
+    setUgSettingUp(true);
+    try {
+      const path = "/api/terminal/ug/setup";
+      const resp = await fetch(path, {
+        method: "POST",
+        headers: await mutatingHeaders(
+          "POST",
+          path,
+          "{}",
+          "Install & wire ug CLI for Databricks system.ai coding agents"
+        ),
+        body: "{}",
+      });
+      if (resp.ok) {
+        const next = (await resp.json()) as UgTerminalStatus;
+        setUgStatus(next);
+        showNotice(
+          `ug CLI ready for ${next.model_location ?? "system.ai"} — launch ug claude or ug codex in a terminal tab.`
+        );
+      } else {
+        showNotice(await readErrorDetail(resp), "err");
+      }
+    } finally {
+      setUgSettingUp(false);
+    }
+  }, [isLiveMode, csrfToken, mutatingHeaders, showNotice]);
 
   const handleCloseTerminal = async (sessionId: string) => {
     if (!isLiveMode || !csrfToken) return;
@@ -2718,6 +2760,10 @@ export function App({
               csrfToken={csrfToken}
               devMode={devMode}
               wsTicketRequired={wsTicketRequired}
+              ugStatus={ugStatus}
+              ugSettingUp={ugSettingUp}
+              touchIdSuffix={touchIdSuffix}
+              onSetupUg={() => void runGuarded(handleSetupUg)}
               onCreateSession={async (cmd) => {
                 try {
                   return await handleCreateTerminal(cmd);
