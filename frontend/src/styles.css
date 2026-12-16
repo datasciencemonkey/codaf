@@ -973,7 +973,8 @@ h4 {
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  /* 190px keeps all three steps on one row at 1024px with the rail expanded */
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
   gap: 10px;
   counter-reset: codaf-start;
 }
