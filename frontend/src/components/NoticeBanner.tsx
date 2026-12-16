@@ -3,10 +3,17 @@ import { useEnterReveal } from "../motion/useMotion";
 import { CloseIcon } from "./Icons";
 
 interface Props {
-  tone: "ok" | "err";
+  tone: "ok" | "warn" | "err";
   text: string;
   onDismiss: () => void;
 }
+
+/** A warn notice borrows the warning alert's tint: `.codaf-banner` has only ok and err skins. */
+const TONE_CLASS: Record<Props["tone"], string> = {
+  ok: "codaf-banner is-ok",
+  warn: "codaf-banner codaf-alert is-warning",
+  err: "codaf-banner is-err",
+};
 
 /** Transient outcome notice for the last action; drops in once when it appears. */
 export function NoticeBanner({ tone, text, onDismiss }: Props) {
@@ -14,7 +21,13 @@ export function NoticeBanner({ tone, text, onDismiss }: Props) {
   useEnterReveal(ref);
 
   return (
-    <div ref={ref} role="status" className={`codaf-banner is-${tone}`} data-testid="action-banner">
+    <div
+      ref={ref}
+      role="status"
+      className={TONE_CLASS[tone]}
+      data-tone={tone}
+      data-testid="action-banner"
+    >
       <span>{text}</span>
       <button
         type="button"
