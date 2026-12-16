@@ -55,13 +55,15 @@ export function CommandPalette({ open, onClose, commands }: Props) {
     }
   }, [filtered.length, activeIndex]);
 
-  // The list scrolls (threads, factories and actions outgrow it), so keep the selection visible
+  // The list scrolls (threads, factories and actions outgrow it), so keep the selection visible.
+  // Keyed on the selection and query, not the list: the app rebuilds its commands on every
+  // live-state poll, which must not yank a list the user scrolled by hand.
   useEffect(() => {
     if (!open) return;
     panelRef.current
       ?.querySelector<HTMLElement>(".codaf-palette-item.is-selected")
       ?.scrollIntoView?.({ block: "nearest" });
-  }, [open, activeIndex, filtered, panelRef]);
+  }, [open, activeIndex, query, panelRef]);
 
   if (!present) return null;
 
