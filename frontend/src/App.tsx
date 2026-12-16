@@ -6,6 +6,7 @@ import {
   WebAuthnCancelledError,
 } from "./auth/webauthn";
 import { AttentionQueue, type AttentionItem } from "./components/AttentionQueue";
+import { ChatStarterChips } from "./components/ChatStarterChips";
 import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
 import { FactoryCanvas3D } from "./components/FactoryCanvas3D";
 import { NoticeBanner } from "./components/NoticeBanner";
@@ -2397,6 +2398,19 @@ export function App({
                       (collaborative ticket planning on Claude Opus 5.5, executed in Databricks
                       Sandboxes).
                     </p>
+                    <ChatStarterChips
+                      mode={mode}
+                      onSelectPrompt={(starter) => {
+                        if (!submittingTurn) {
+                          void runGuarded(() => handleSubmitPrompt(starter, mode));
+                          return;
+                        }
+                        // Another thread's turn is still running: one turn at a time, so stage
+                        // the starter in the composer for when it finishes
+                        setPrompt(starter);
+                        composerRef.current?.focus();
+                      }}
+                    />
                   </div>
                 ) : (
                   <div className="codaf-thread">

@@ -421,6 +421,9 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             )
             page.get_by_role("button", name="Chat", exact=True).click()
             page.get_by_role("button", name="Ask Genie (Non-Code)").click()
+            # #114: the empty Chat offers one-tap Ask Genie starters that stay inside the card
+            page.wait_for_selector('[data-testid="chat-starters"][data-mode="ask_genie"]')
+            _assert_contained(page, "Chat starters")
             page.get_by_label("Unified CoDAF Prompt").fill(long_prompt)
             page.get_by_role("button", name="Submit").click()
             page.wait_for_selector('[data-testid="a2ui-surface"]')
@@ -562,10 +565,17 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             page.get_by_role("button", name="Confirm & Activate").click()
             page.wait_for_selector('[data-testid="pref-active"]')
             page.get_by_role("button", name="Promote to Global").click()
+            # Cards carry plain-English badges, never raw `[global active human_prefer]` (#114)
             page.wait_for_function(
-                "() => (document.querySelector('[data-testid=\"pref-active\"]')"
-                "?.textContent || '').includes('[global')"
+                "() => (document.querySelector("
+                "'[data-testid=\"pref-active\"] [data-testid=\"pref-scope\"]')"
+                "?.textContent || '') === 'Global'"
             )
+            assert (
+                page.locator('[data-testid="pref-active"] [data-testid="pref-source"]').inner_text()
+                == "From your chat"
+            )
+            assert "human_prefer" not in page.locator('[aria-label="Preferences"]').inner_text()
 
             # 6. Browser Terminal CUJ: spawn real PTY AND run real command over live WebSocket!
             page.get_by_role("button", name="Browser Terminal").click()
