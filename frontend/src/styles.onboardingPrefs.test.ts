@@ -99,6 +99,9 @@ describe("learned preference cards (#114)", () => {
     const pill = declarations(".codaf-pref-badges > .codaf-pill");
     expect(pill).toMatch(/min-width:\s*0/);
     expect(pill).toMatch(/max-width:\s*100%/);
+    // Real-Chrome QA: `text-overflow` skips an inline-flex pill's anonymous text, so the long
+    // scope was hard-clipped with no ellipsis. A block pill ellipsizes it.
+    expect(pill).toMatch(/display:\s*block/);
   });
 
   it("stacks the key above its badges so action buttons keep their row", () => {
