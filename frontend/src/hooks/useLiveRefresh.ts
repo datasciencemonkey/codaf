@@ -43,8 +43,8 @@ function isVisible(): boolean {
  * Keeps a pinned tab fresh: polls `refresh` every `intervalMs` while the tab is visible, makes
  * zero requests while it is hidden (unless `pollWhileHidden`), refetches as soon as the tab is
  * shown or focused, and never runs two refreshes at once. A failed refresh flips `reconnecting`
- * and backs off exponentially
- * (15s -> 30s -> 60s) instead of surfacing an error; the next success restores the cadence.
+ * and backs off exponentially (15s -> 30s -> 60s) instead of surfacing an error; the next
+ * success restores the cadence.
  */
 export function useLiveRefresh(
   refresh: LiveRefreshFn,
