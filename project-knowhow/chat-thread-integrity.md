@@ -18,7 +18,7 @@ Verified while fixing issue #100 (`backend/codaf/llm/orchestrator.py`, `frontend
 - Rule: when `run_turn` gets an `on_envelope` sink, the sink owns persistence
   (`_persist_final_envelope` returns early). Without a sink (Path A `/path-a/ask`, the
   `run_genie_followup` event branch), the orchestrator persists, with `mode` and `prompt` on every
-  outcome, including the refusal and error cards.
+  outcome, including the refusal, error and auth-required cards.
 - The persisted surface is now the stream's `surface_id`, so the id the browser streamed is the id
   it gets back on reload. The frontend merges a live card into a reloaded thread by that id.
 - Ephemeral progress frames (`_push_ephemeral`) take `envelope_seq` numbers but are never persisted,
@@ -41,14 +41,22 @@ Verified while fixing issue #100 (`backend/codaf/llm/orchestrator.py`, `frontend
   `setState` and the re-render reads a stale thread.
 - A fresh thread has no conversation id until the 202. It adopts that id only if it is still on
   screen. Otherwise a late 202 renames whatever thread the user switched to.
-- Off-screen frames only refresh `liveTurn.lastEnvelope`; History still refreshes when the stream
-  ends. Reopening the thread mid-flight merges `lastEnvelope` into the server's turns
-  (`upsertStreamedTurn`), because the server saves the turn only when it ends.
+- Off-screen frames only refresh `liveTurn.lastEnvelope`. History refreshes on a turn's first
+  frame (by then the conversation row exists, so a new thread can be reopened mid-flight) and again
+  when the stream ends. Reopening the thread merges `lastEnvelope` into the server's turns
+  (`upsertStreamedTurn` by `surface_id`), because the server saves the turn only when it ends.
+  The last finished turn is merged too: a GET whose SELECT ran just before the final persist can
+  arrive after the SSE `end`.
 - One turn at a time across all threads. Submit stays disabled (with a tooltip) while another
   thread's turn finishes, but the textarea stays editable there. `New Thread` no longer closes the
   `EventSource`: closing it never fires `end` or `error`, so the old submit promise hung forever.
-- Last click wins: `detailReqRef` is bumped by every History load, New Thread and live submit, and a
-  stale response is dropped. Without it, a slow load of thread A replaced thread B after B was clicked.
+- Last click wins: `detailReqRef` is bumped by every History load and New Thread, and a stale
+  response is dropped. Without it, a slow load of thread A replaced thread B after B was clicked.
+  A submit does not bump it. A reload restore still in flight lands and merges the live card, so a
+  reply sent before the restore keeps the thread's history.
+- A turn that never ends locks Submit in every thread until reload. That was already true (New
+  Thread used to be disabled mid-flight). Server-side timeouts bound it: Genie polls are capped and
+  the gateway client has timeouts.
 
 ## Textarea composer
 - `<input type=text>` strips newlines from its value (HTML value sanitization, and jsdom does the
