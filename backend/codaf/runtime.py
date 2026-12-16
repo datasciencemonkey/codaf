@@ -44,6 +44,9 @@ from codaf.github.vault import GitHubTokenVault
 from codaf.llm.orchestrator import AnthropicOrchestrator
 from codaf.omnigent.supervisor import OmnigentHostSupervisor
 from codaf.protocols import CredentialBroker
+from codaf.terminal.bearer_sidecar import OboTokenCache, TerminalBearerSidecar
+from codaf.terminal.manager import PtySessionManager
+from codaf.terminal.ug_wiring import UgTerminalProvisioner
 from codaf.worker.loop import FactoryWorker
 
 logger = logging.getLogger(__name__)
@@ -90,6 +93,10 @@ class BootstrappedRuntime:
     worker: FactoryWorker
     omnigent_supervisor: OmnigentHostSupervisor | None
     oidc_client: DatabricksDeviceCodeClient | None = None
+    obo_token_cache: OboTokenCache | None = None
+    bearer_sidecar: TerminalBearerSidecar | None = None
+    ug_provisioner: UgTerminalProvisioner | None = None
+    terminal_manager: PtySessionManager | None = None
 
     def attach_to(self, main_app: Any, path_a_app: Any) -> None:
         """Attach all live services to both the main TCP app and Path A Unix-socket app."""
@@ -103,6 +110,14 @@ class BootstrappedRuntime:
         main_app.state.worker = self.worker
         main_app.state.omnigent_supervisor = self.omnigent_supervisor
         main_app.state.oidc_client = self.oidc_client
+        if self.obo_token_cache is not None:
+            main_app.state.obo_token_cache = self.obo_token_cache
+        if self.bearer_sidecar is not None:
+            main_app.state.bearer_sidecar = self.bearer_sidecar
+        if self.ug_provisioner is not None:
+            main_app.state.ug_provisioner = self.ug_provisioner
+        if self.terminal_manager is not None:
+            main_app.state.terminal_manager = self.terminal_manager
 
     async def run_worker_loop(
         self,
@@ -362,6 +377,38 @@ async def bootstrap_runtime(
             if omni_enabled
             else None
         )
+        obo_token_cache = OboTokenCache()
+        bearer_sidecar: TerminalBearerSidecar | None = None
+        ug_provisioner: UgTerminalProvisioner | None = None
+        terminal_manager: PtySessionManager | None = None
+        ug_bg_task: asyncio.Task[Any] | None = None
+        if settings.enable_terminal:
+            bearer_sidecar = TerminalBearerSidecar(obo_cache=obo_token_cache, broker=broker)
+            sock_path = await bearer_sidecar.start()
+            ug_provisioner = UgTerminalProvisioner(
+                workspace_host=ws_host,
+                bearer_socket=sock_path,
+                obo_cache=obo_token_cache,
+                claude_model=orchestrator_model,
+            )
+            terminal_manager = PtySessionManager(
+                extra_env_provider=ug_provisioner.build_pty_env
+            )
+            auto_install_ug = os.environ.get("CODAF_AUTO_INSTALL_UG", "").strip().lower() in {
+                "1",
+                "true",
+                "yes",
+                "on",
+            }
+            if auto_install_ug:
+                async def _auto_provision_ug() -> None:
+                    try:
+                        await ug_provisioner.ensure_ready()
+                        logger.info("Background ug CLI provisioning ready (system.ai)")
+                    except Exception as exc:
+                        logger.warning("Background ug CLI provisioning skipped/failed: %s", exc)
+
+                ug_bg_task = asyncio.create_task(_auto_provision_ug(), name="codaf-ug-provision")
         try:
             yield BootstrappedRuntime(
                 dsn=effective_dsn,
@@ -377,6 +424,16 @@ async def bootstrap_runtime(
                 worker=worker,
                 omnigent_supervisor=omni_sup,
                 oidc_client=oidc_client,
+                obo_token_cache=obo_token_cache,
+                bearer_sidecar=bearer_sidecar,
+                ug_provisioner=ug_provisioner,
+                terminal_manager=terminal_manager,
             )
         finally:
+            if ug_bg_task is not None and not ug_bg_task.done():
+                ug_bg_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await ug_bg_task
+            if bearer_sidecar is not None:
+                await bearer_sidecar.aclose()
             await orchestrator.aclose()

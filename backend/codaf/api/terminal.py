@@ -11,8 +11,10 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
+from codaf.terminal.bearer_sidecar import OboTokenCache
 from codaf.terminal.capacity import CapacityExceededError
 from codaf.terminal.manager import PtySessionManager
+from codaf.terminal.ug_wiring import UgTerminalProvisioner
 
 router = APIRouter(tags=["terminal"])
 
@@ -21,10 +23,31 @@ class CreateTerminalRequest(BaseModel):
     ssh_command: str | None = None
 
 
+def _record_obo_token(request: Request) -> None:
+    cache: OboTokenCache | None = getattr(request.app.state, "obo_token_cache", None)
+    if cache is not None:
+        cache.update(request.headers.get("x-forwarded-access-token"))
+
+
+def _get_ug_provisioner(app: Any) -> UgTerminalProvisioner:
+    prov = getattr(app.state, "ug_provisioner", None)
+    if prov is None:
+        ws_host = (os.environ.get("DATABRICKS_HOST") or "").strip()
+        prov = UgTerminalProvisioner(
+            workspace_host=ws_host,
+            obo_cache=getattr(app.state, "obo_token_cache", None),
+        )
+        app.state.ug_provisioner = prov
+    return prov
+
+
 def _get_manager(app: Any) -> PtySessionManager:
     mgr = getattr(app.state, "terminal_manager", None)
     if mgr is None:
-        mgr = PtySessionManager()
+        prov = getattr(app.state, "ug_provisioner", None)
+        mgr = PtySessionManager(
+            extra_env_provider=prov.build_pty_env if prov is not None else None
+        )
         app.state.terminal_manager = mgr
     return mgr
 
@@ -50,9 +73,29 @@ def _check_terminal_allowed(app: Any) -> None:
 
 @router.get("/api/terminal/sessions")
 async def list_terminal_sessions(request: Request) -> dict[str, Any]:
+    _record_obo_token(request)
     mgr = _get_manager(request.app)
     await mgr.reap_exited_sessions()
     return {"sessions": mgr.list_sessions(), "max_sessions": mgr.max_sessions}
+
+
+@router.get("/api/terminal/ug/status")
+async def get_terminal_ug_status(request: Request) -> dict[str, Any]:
+    """Read-only Unity Gateway (`ug`) CLI & `system.ai.*` wiring status for Browser Terminal."""
+    _record_obo_token(request)
+    return await _get_ug_provisioner(request.app).status()
+
+
+@router.post("/api/terminal/ug/setup")
+async def setup_terminal_ug(request: Request) -> dict[str, Any]:
+    """WebAuthn-guarded (default-deny) `ug` CLI install + `system.ai.*` agent wiring."""
+    _check_terminal_allowed(request.app)
+    _record_obo_token(request)
+    prov = _get_ug_provisioner(request.app)
+    try:
+        return await prov.ensure_ready()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.post("/api/terminal/sessions")
@@ -62,6 +105,7 @@ async def create_terminal_session(
 ) -> dict[str, Any]:
     """WebAuthn-guarded (default-deny) PTY session creation."""
     _check_terminal_allowed(request.app)
+    _record_obo_token(request)
     try:
         return await _get_manager(request.app).create_session(ssh_command=payload.ssh_command)
     except CapacityExceededError as exc:

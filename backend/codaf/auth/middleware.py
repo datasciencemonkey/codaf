@@ -160,6 +160,9 @@ class TrustBoundaryMiddleware:
 
         state["principal"] = "owner_browser"
         state["owner_user"] = forwarded_user
+        obo_cache = getattr(getattr(scope.get("app"), "state", None), "obo_token_cache", None)
+        if obo_cache is not None:
+            obo_cache.update(headers.get("x-forwarded-access-token"))
 
         is_mutating_http = scope_type == "http" and method in MUTATING_METHODS
         if scope_type == "websocket" or is_mutating_http:

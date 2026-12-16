@@ -1,0 +1,279 @@
+"""TDD tests for TerminalBearerSidecar, bearer_helper, UgTerminalProvisioner & PTY ug wiring."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from codaf.app import create_main_app
+from codaf.auth.middleware import issue_csrf_token
+from codaf.config import load_settings
+from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+from codaf.terminal.bearer_sidecar import OboTokenCache, TerminalBearerSidecar
+from codaf.terminal.capacity import CapacityGuard
+from codaf.terminal.env import build_safe_pty_env
+from codaf.terminal.manager import PtySessionManager
+from codaf.terminal.ug_wiring import (
+    DEFAULT_SYSTEM_AI_CLAUDE_MODEL,
+    DEFAULT_SYSTEM_AI_CODEX_MODEL,
+    UgTerminalProvisioner,
+    build_terminal_ug_env,
+)
+
+
+def test_obo_token_cache_respects_ttl_and_never_persists() -> None:
+    now = 1000.0
+    cache = OboTokenCache(ttl_seconds=60.0, clock=lambda: now)
+    assert cache.get() is None
+    assert cache.has_valid() is False
+
+    cache.update("obo-fresh-1")
+    assert cache.get() == "obo-fresh-1"
+    assert cache.has_valid() is True
+
+    now = 1061.0
+    assert cache.get() is None
+    assert cache.has_valid() is False
+
+
+async def test_bearer_sidecar_0600_uds_and_helper_cli(tmp_path: Path) -> None:
+    cache = OboTokenCache(ttl_seconds=300.0)
+    broker = FakeCredentialBroker()
+    sidecar = TerminalBearerSidecar(
+        obo_cache=cache,
+        broker=broker,
+        runtime_dir=tmp_path / "bearer_rt",
+    )
+    await sidecar.start()
+    try:
+        sock_path = sidecar.socket_path
+        assert sock_path is not None and sock_path.exists()
+        assert stat.S_IMODE(sock_path.parent.stat().st_mode) == 0o700
+        assert stat.S_IMODE(sock_path.stat().st_mode) == 0o600
+
+        def _run_helper() -> subprocess.CompletedProcess[str]:
+            env = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "backend"),
+                "CODAF_BEARER_SOCKET": str(sock_path),
+            }
+            return subprocess.run(  # noqa: S603
+                [sys.executable, "-m", "codaf.terminal.bearer_helper"],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=10,
+                check=False,
+            )
+
+        # 1. With no OBO cached, falls back to authenticated CredentialBroker
+        res_broker = await asyncio.to_thread(_run_helper)
+        assert res_broker.returncode == 0
+        assert res_broker.stdout.strip() == "fake-databricks-token"
+
+        # 2. Fresh OBO token takes priority over broker fallback
+        cache.update("live-obo-token-xyz")
+        res_obo = await asyncio.to_thread(_run_helper)
+        assert res_obo.returncode == 0
+        assert res_obo.stdout.strip() == "live-obo-token-xyz"
+
+        # 3. Fails closed (non-zero, empty stdout) when neither OBO nor broker token exists
+        cache.clear()
+        broker._state = "UNAUTHENTICATED"
+        res_unauth = await asyncio.to_thread(_run_helper)
+        assert res_unauth.returncode != 0
+        assert res_unauth.stdout.strip() == ""
+    finally:
+        await sidecar.aclose()
+        assert not (tmp_path / "bearer_rt" / "bearer.sock").exists()
+
+
+def test_build_terminal_ug_env_sets_non_secret_wiring_and_strips_all_secrets(
+    tmp_path: Path,
+) -> None:
+    dirty_host_env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "DATABRICKS_CLIENT_ID": "sp-client-id",
+        "DATABRICKS_CLIENT_SECRET": "sp-super-secret",
+        "DATABRICKS_TOKEN": "dapi_raw_pat",
+        "DATABRICKS_BEARER": "raw_bearer_in_host_env",
+        "ANTHROPIC_API_KEY": "sk-ant-bad",
+        "ANTHROPIC_AUTH_TOKEN": "bad-auth-tok",
+        "GH_TOKEN": "gho_secret",
+    }
+    ug_extra = build_terminal_ug_env(
+        workspace_host="fevm-serverless-9cefok.cloud.databricks.com",
+        bearer_socket=tmp_path / "bearer.sock",
+        home_dir=tmp_path,
+        python_executable=sys.executable,
+    )
+    clean = build_safe_pty_env(dirty_host_env, extra_safe=ug_extra)
+
+    # Non-secret Unity Gateway wiring present
+    assert clean["UG_WORKSPACE"] == "https://fevm-serverless-9cefok.cloud.databricks.com"
+    assert clean["DATABRICKS_HOST"] == "https://fevm-serverless-9cefok.cloud.databricks.com"
+    assert clean["CODAF_BEARER_SOCKET"] == str(tmp_path / "bearer.sock")
+    assert "codaf.terminal.bearer_helper" in clean["DATABRICKS_BEARER_COMMAND"]
+    assert clean["UG_AUTO_UPGRADE_AGENT"] == "0"
+    assert str(tmp_path / ".local" / "bin") in clean["PATH"]
+
+    # Every secret, SP credential, and conflicting Claude env var MUST stay stripped
+    for forbidden in (
+        "DATABRICKS_CLIENT_ID",
+        "DATABRICKS_CLIENT_SECRET",
+        "DATABRICKS_TOKEN",
+        "DATABRICKS_BEARER",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "GH_TOKEN",
+    ):
+        assert forbidden not in clean
+
+
+async def test_ug_provisioner_install_pypi_fallback_and_system_ai_configure(
+    tmp_path: Path,
+) -> None:
+    calls: list[tuple[list[str], dict[str, str]]] = []
+    ug_bin = tmp_path / ".local" / "bin" / "ug"
+
+    async def _fake_runner(
+        argv: list[str],
+        env: dict[str, str],
+        _timeout: float,
+    ) -> tuple[int, str, str]:
+        calls.append((argv, env))
+        # Simulate PyPI failing first, then git+https succeeding and creating ~/.local/bin/ug
+        if argv[:4] == ["uv", "tool", "install", "--python"] and "unity-gateway" in argv:
+            return (1, "", "network proxy blocked pypi.org")
+        if any("git+https://github.com/databricks/unity-gateway" in a for a in argv):
+            ug_bin.parent.mkdir(parents=True, exist_ok=True)
+            ug_bin.write_text("#!/bin/sh\necho 0.2.4\n", encoding="utf-8")
+            ug_bin.chmod(0o755)
+            return (0, "Installed unity-gateway 0.2.4", "")
+        if argv[0] == str(ug_bin) and argv[1] == "--version":
+            return (0, "0.2.4\n", "")
+        if argv[0] == str(ug_bin) and argv[1] == "configure":
+            return (0, "Configured claude,codex against system.ai\n", "")
+        return (0, "", "")
+
+    cache = OboTokenCache()
+    cache.update("obo-live-token")
+    prov = UgTerminalProvisioner(
+        workspace_host="https://fevm-serverless-9cefok.cloud.databricks.com",
+        home_dir=tmp_path,
+        bearer_socket=tmp_path / "bearer.sock",
+        obo_cache=cache,
+        uv_bin="uv",
+        search_path="/nonexistent",
+        runner=_fake_runner,
+    )
+    before = await prov.status()
+    assert before["installed"] is False
+    assert before["configured"] is False
+    assert before["model_location"] == "system.ai"
+
+    after = await prov.ensure_ready()
+    assert after["installed"] is True
+    assert after["ug_version"] == "0.2.4"
+    assert after["configured"] is True
+    assert after["default_claude_model"] == DEFAULT_SYSTEM_AI_CLAUDE_MODEL
+    assert after["default_codex_model"] == DEFAULT_SYSTEM_AI_CODEX_MODEL
+
+    # Verify uv fallback + headless ug configure with --model-location system.ai & zero PATs
+    cmd_strs = [" ".join(argv) for argv, _ in calls]
+    assert any("uv tool install --python 3.12 unity-gateway" in c for c in cmd_strs)
+    assert any("git+https://github.com/databricks/unity-gateway" in c for c in cmd_strs)
+    cfg_calls = [(argv, env) for argv, env in calls if len(argv) > 1 and argv[1] == "configure"]
+    assert len(cfg_calls) == 1
+    cfg_argv, cfg_env = cfg_calls[0]
+    assert "--model-location" in cfg_argv
+    assert cfg_argv[cfg_argv.index("--model-location") + 1] == "system.ai"
+    assert "--use-pat" not in cfg_argv
+    assert "DATABRICKS_BEARER_COMMAND" in cfg_env
+    assert "DATABRICKS_BEARER" not in cfg_env
+    assert "DATABRICKS_CLIENT_SECRET" not in cfg_env
+
+    # Verify non-destructive fallback configs written with system.ai.* models & ug auth-token
+    claude_cfg = json.loads((tmp_path / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    assert claude_cfg["apiKeyHelper"] == "ug auth-token"
+    assert (
+        claude_cfg["env"]["ANTHROPIC_BASE_URL"]
+        == "https://fevm-serverless-9cefok.cloud.databricks.com/ai-gateway/anthropic"
+    )
+    assert claude_cfg["env"]["ANTHROPIC_MODEL"] == DEFAULT_SYSTEM_AI_CLAUDE_MODEL
+    assert (
+        claude_cfg["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        == "x-databricks-use-coding-agent-mode: true"
+    )
+
+    codex_cfg = (tmp_path / ".codex" / "config.toml").read_text(encoding="utf-8")
+    assert DEFAULT_SYSTEM_AI_CODEX_MODEL in codex_cfg
+    assert "https://fevm-serverless-9cefok.cloud.databricks.com/ai-gateway/codex/v1" in codex_cfg
+
+
+async def test_terminal_ug_api_routes_status_and_setup(tmp_path: Path) -> None:
+    ug_bin = tmp_path / ".local" / "bin" / "ug"
+    ug_bin.parent.mkdir(parents=True, exist_ok=True)
+    ug_bin.write_text("#!/bin/sh\necho 0.2.4\n", encoding="utf-8")
+    ug_bin.chmod(0o755)
+
+    async def _ok_runner(
+        argv: list[str],
+        _env: dict[str, str],
+        _timeout: float,
+    ) -> tuple[int, str, str]:
+        if len(argv) > 1 and argv[1] == "--version":
+            return (0, "0.2.4\n", "")
+        return (0, "ok\n", "")
+
+    cache = OboTokenCache()
+    prov = UgTerminalProvisioner(
+        workspace_host="https://fevm-serverless-9cefok.cloud.databricks.com",
+        home_dir=tmp_path,
+        bearer_socket=tmp_path / "bearer.sock",
+        obo_cache=cache,
+        runner=_ok_runner,
+    )
+    settings = load_settings(
+        {"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42", "CODAF_ENABLE_TERMINAL": "true"}
+    )
+    app = create_main_app(
+        settings=settings,
+        webauthn_store=InMemoryWebAuthnStore(),
+        broker=FakeCredentialBroker(),
+    )
+    app.state.obo_token_cache = cache
+    app.state.ug_provisioner = prov
+    app.state.terminal_manager = PtySessionManager(
+        capacity=CapacityGuard(max_sessions=2, memory_reader=lambda: None),
+        extra_env_provider=prov.build_pty_env,
+    )
+
+    csrf = issue_csrf_token(settings.csrf_secret, settings.owner_user)
+    headers = {
+        "X-Forwarded-User": "owner-42",
+        "Origin": "http://localhost:8000",
+        "X-CoDAF-CSRF": csrf,
+        "X-Forwarded-Access-Token": "fresh-obo-from-browser",
+    }
+    transport = httpx.ASGITransport(app=app, client=("203.0.113.5", 44444))
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost:8000") as client:
+        st = await client.get("/api/terminal/ug/status", headers=headers)
+        assert st.status_code == 200
+        assert st.json()["installed"] is True
+        assert st.json()["model_location"] == "system.ai"
+
+        res = await client.post("/api/terminal/ug/setup", json={}, headers=headers)
+        assert res.status_code == 200
+        body: dict[str, Any] = res.json()
+        assert body["configured"] is True
+        assert cache.get() == "fresh-obo-from-browser"
