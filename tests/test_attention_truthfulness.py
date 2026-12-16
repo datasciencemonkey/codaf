@@ -120,6 +120,26 @@ async def test_stale_heartbeat_summary_scales_to_hours_and_days(
     assert hb["summary"] == "Factory worker heartbeat is 3 days old — queued runs will not start"
 
 
+async def test_worker_offline_leads_the_queue_because_it_blocks_every_queued_run(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    await _seed_factory(db_conn)
+    await _seed_run(db_conn, "run-failed", issue_number=1)
+    await _seed_run(db_conn, "run-human", issue_number=2, state="needs_human")
+    await db_conn.execute(
+        """
+        INSERT INTO codaf.tickets (factory_id, issue_number, team_id, launched_by, title, body_hash)
+        VALUES ('f1', 3, 't1', 'owner-42', 'Pending ticket', 'h')
+        """
+    )
+    await _seed_heartbeat(db_conn, "10 minutes")
+
+    items = await _attention(db_conn)
+
+    assert items[0]["kind"] == "stale_heartbeat"
+    assert {i["kind"] for i in items[1:]} == {"needs_human", "ticket_approval", "failed"}
+
+
 async def test_fresh_heartbeat_raises_no_worker_offline_item(
     db_conn: psycopg.AsyncConnection,
 ) -> None:

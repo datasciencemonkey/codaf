@@ -228,7 +228,10 @@ async def attention_queue(request: Request) -> dict[str, Any]:
 
     if hb_row is not None and float(hb_row[4] or 0.0) > STALE_HEARTBEAT_SECONDS:
         age_seconds = int(float(hb_row[4]))
-        items.append(
+        # An offline worker blocks every queued run, so it leads the queue instead of
+        # sitting below the fold under the items it is silently stalling
+        items.insert(
+            0,
             {
                 "id": f"heartbeat:{hb_row[0]}",
                 "kind": "stale_heartbeat",
@@ -240,7 +243,7 @@ async def attention_queue(request: Request) -> dict[str, Any]:
                     f"Factory worker heartbeat is {_humanize_age(age_seconds)} old"
                     " — queued runs will not start"
                 ),
-            }
+            },
         )
 
     auth_state = await request.app.state.broker.auth_state()
