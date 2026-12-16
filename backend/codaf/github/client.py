@@ -9,30 +9,17 @@ from typing import Any
 
 import httpx
 
-# Re-exported so existing ``from codaf.github.client import GitHubAPIError`` callers keep working
+# GitHubAPIError lives in codaf.github.errors; importing it here keeps the historical
+# ``from codaf.github.client import GitHubAPIError`` path working for existing callers.
 from codaf.github.errors import (
     GitHubAPIError,
-    GitHubNetworkError,
     GitHubRateLimitError,
-    GitHubTimeoutError,
-    GitHubTransportError,
     is_rate_limited,
     parse_retry_after_seconds,
     safe_upstream_message,
     translate_transport_errors,
 )
 from codaf.github.vault import GitHubTokenVault, api_base_url
-
-__all__ = [
-    "FileChange",
-    "GitHubAPIError",
-    "GitHubClient",
-    "GitHubNetworkError",
-    "GitHubRateLimitError",
-    "GitHubTimeoutError",
-    "GitHubTransportError",
-    "SignedCommitRequiredError",
-]
 
 
 class SignedCommitRequiredError(GitHubAPIError):

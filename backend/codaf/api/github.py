@@ -38,6 +38,8 @@ class DraftTicketsRequest(BaseModel):
 
 
 NETWORK_ERROR_DETAIL = "Could not reach GitHub (network error). Check connectivity and try again."
+# Upstream failures that warrant a precise 429 / 502 / 504 instead of an opaque 500
+_RETRYABLE_GITHUB_ERRORS = (GitHubTransportError, GitHubRateLimitError)
 
 
 def _rate_limit_detail(retry_after_seconds: int | None) -> str:
@@ -87,7 +89,7 @@ async def github_auth_start(request: Request) -> dict[str, Any]:
         return await _get_vault(request).start_device_flow()
     except GitHubUnconfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except (GitHubTransportError, GitHubRateLimitError) as exc:
+    except _RETRYABLE_GITHUB_ERRORS as exc:
         raise _upstream_http_exception(exc, action="starting sign-in") from exc
     except GitHubAuthError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -98,7 +100,7 @@ async def github_auth_poll(payload: DevicePollRequest, request: Request) -> dict
     """Exempt non-privileged poll of a server-initiated device flow by opaque flow_id."""
     try:
         return await _get_vault(request).poll_device_flow(payload.flow_id)
-    except (GitHubTransportError, GitHubRateLimitError) as exc:
+    except _RETRYABLE_GITHUB_ERRORS as exc:
         raise _upstream_http_exception(exc, action="checking sign-in") from exc
     except GitHubAuthError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -180,7 +182,7 @@ async def sync_factory_tickets(factory_id: str, request: Request) -> dict[str, A
                 status_code=401,
                 detail="GitHub is not signed in. Connect GitHub in Settings to sync issues.",
             ) from exc
-        except (GitHubTransportError, GitHubRateLimitError) as exc:
+        except _RETRYABLE_GITHUB_ERRORS as exc:
             raise _upstream_http_exception(exc, action="syncing issues") from exc
         except GitHubAPIError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
