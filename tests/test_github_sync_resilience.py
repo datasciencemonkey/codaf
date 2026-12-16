@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
+from email.utils import format_datetime
 
 import httpx
 import psycopg
@@ -19,14 +21,28 @@ from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.db.repos import FactoryConfig, FactoryRepo
 from codaf.db.webauthn_store import PostgresWebAuthnStore
-from codaf.github.vault import GitHubTokenVault
+from codaf.github import client as client_module
+from codaf.github.client import GitHubClient
+from codaf.github.errors import (
+    MAX_RETRY_AFTER_SECONDS,
+    GitHubAPIError,
+    GitHubNetworkError,
+    GitHubRateLimitError,
+    GitHubTimeoutError,
+    GitHubTransportError,
+    is_rate_limited,
+    parse_retry_after_seconds,
+)
+from codaf.github.vault import GitHubAuthError, GitHubTokenVault
 from codaf.protocols import FakeCredentialBroker
 
 BASE_URL = "http://localhost:8000"
 SECRET_TOKEN = "gho_resilience_secret_tok_115"
-ISSUES_PATH = "/repos/org/repo/issues"
+DEVICE_CODE = "secret-device-code-115"
 
 SYNC_TIMEOUT_DETAIL = "GitHub timed out while syncing issues. Try again in a moment."
+START_TIMEOUT_DETAIL = "GitHub timed out while starting sign-in. Try again in a moment."
+POLL_TIMEOUT_DETAIL = "GitHub timed out while checking sign-in. Try again in a moment."
 NETWORK_DETAIL = "Could not reach GitHub (network error). Check connectivity and try again."
 
 Handler = Callable[[httpx.Request], httpx.Response]
@@ -35,6 +51,7 @@ Handler = Callable[[httpx.Request], httpx.Response]
 def _assert_secret_free(resp: httpx.Response) -> None:
     body = resp.text
     assert SECRET_TOKEN not in body
+    assert DEVICE_CODE not in body
     assert "Bearer" not in body
     assert "Authorization" not in body
     for value in resp.headers.values():
@@ -297,3 +314,303 @@ async def test_sync_signed_out_and_missing_factory_semantics_unchanged(
         assert resp.status_code == 401
         missing = await client.post("/api/github/factories/nope/sync", headers=headers)
         assert missing.status_code == 404
+
+
+# --------------------------------------------------------------------------------------------
+# /api/github/auth/start + /api/github/auth/poll (GitHub OAuth device flow)
+# --------------------------------------------------------------------------------------------
+
+
+class _DeviceFlowUpstream:
+    """Scriptable GitHub device-flow upstream: any endpoint path can be made to fail on demand."""
+
+    def __init__(self) -> None:
+        self.fail: dict[str, Handler] = {}
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path in self.fail:
+            return self.fail[path](request)
+        if path == "/login/device/code":
+            return httpx.Response(
+                200,
+                json={
+                    "device_code": DEVICE_CODE,
+                    "user_code": "ABCD-1234",
+                    "verification_uri": "https://github.com/login/device",
+                    "expires_in": 900,
+                    "interval": 5,
+                },
+            )
+        if path == "/login/oauth/access_token":
+            return httpx.Response(
+                200, json={"access_token": SECRET_TOKEN, "scope": "repo,read:org"}
+            )
+        if path == "/user":
+            return httpx.Response(200, json={"login": "owner-gh", "name": "Owner"})
+        return httpx.Response(404, json={"message": "Not Found"})
+
+
+def _raises(exc_type: type[httpx.TransportError]) -> Handler:
+    def fail(request: httpx.Request) -> httpx.Response:
+        raise exc_type(f"boom Bearer {SECRET_TOKEN} {DEVICE_CODE}", request=request)
+
+    return fail
+
+
+def _device_vault(upstream: _DeviceFlowUpstream) -> GitHubTokenVault:
+    return GitHubTokenVault(client_id="Iv1.test", transport=httpx.MockTransport(upstream))
+
+
+@pytest.mark.parametrize(
+    ("exc_type", "status", "detail"),
+    [
+        (httpx.ReadTimeout, 504, START_TIMEOUT_DETAIL),
+        (httpx.ConnectTimeout, 504, START_TIMEOUT_DETAIL),
+        (httpx.ConnectError, 502, NETWORK_DETAIL),
+    ],
+)
+async def test_device_flow_start_transport_failures_map_cleanly(
+    db_conn: psycopg.AsyncConnection,
+    exc_type: type[httpx.TransportError],
+    status: int,
+    detail: str,
+) -> None:
+    upstream = _DeviceFlowUpstream()
+    upstream.fail["/login/device/code"] = _raises(exc_type)
+    client, headers = _app_client(db_conn, _device_vault(upstream))
+    async with client:
+        resp = await client.post("/api/github/auth/start", headers=headers)
+    assert resp.status_code == status
+    assert resp.json()["detail"] == detail
+    _assert_secret_free(resp)
+
+
+async def test_device_flow_start_rate_limit_maps_to_429_with_retry_after(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    upstream = _DeviceFlowUpstream()
+    upstream.fail["/login/device/code"] = lambda request: httpx.Response(
+        429, headers={"Retry-After": "30"}, json={"message": f"slow down {SECRET_TOKEN}"}
+    )
+    client, headers = _app_client(db_conn, _device_vault(upstream))
+    async with client:
+        resp = await client.post("/api/github/auth/start", headers=headers)
+    assert resp.status_code == 429
+    assert resp.headers["Retry-After"] == "30"
+    assert resp.json()["detail"] == "GitHub API rate limit reached — try again in ~30 s."
+    _assert_secret_free(resp)
+
+
+@pytest.mark.parametrize(
+    ("failing_path", "exc_type", "status", "detail"),
+    [
+        ("/login/oauth/access_token", httpx.ReadTimeout, 504, POLL_TIMEOUT_DETAIL),
+        ("/login/oauth/access_token", httpx.ConnectError, 502, NETWORK_DETAIL),
+        ("/user", httpx.WriteTimeout, 504, POLL_TIMEOUT_DETAIL),
+        ("/user", httpx.ReadError, 502, NETWORK_DETAIL),
+    ],
+)
+async def test_device_flow_poll_transport_failures_map_cleanly_and_flow_survives(
+    db_conn: psycopg.AsyncConnection,
+    failing_path: str,
+    exc_type: type[httpx.TransportError],
+    status: int,
+    detail: str,
+) -> None:
+    upstream = _DeviceFlowUpstream()
+    vault = _device_vault(upstream)
+    client, headers = _app_client(db_conn, vault)
+    async with client:
+        started = await client.post("/api/github/auth/start", headers=headers)
+        assert started.status_code == 200
+        flow_id = started.json()["flow_id"]
+
+        upstream.fail[failing_path] = _raises(exc_type)
+        resp = await client.post(
+            "/api/github/auth/poll", headers=headers, json={"flow_id": flow_id}
+        )
+        assert resp.status_code == status
+        assert resp.json()["detail"] == detail
+        _assert_secret_free(resp)
+        assert vault.status()["authenticated"] is False
+
+        # A transient glitch must not burn the server-side flow: the next poll signs in
+        upstream.fail.clear()
+        done = await client.post(
+            "/api/github/auth/poll", headers=headers, json={"flow_id": flow_id}
+        )
+        assert done.status_code == 200
+        assert done.json()["status"] == "authenticated"
+        _assert_secret_free(done)
+
+
+async def test_device_flow_poll_rate_limit_maps_to_429_with_reset_window(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    upstream = _DeviceFlowUpstream()
+    client, headers = _app_client(db_conn, _device_vault(upstream))
+    async with client:
+        started = await client.post("/api/github/auth/start", headers=headers)
+        flow_id = started.json()["flow_id"]
+        reset_epoch = int(time.time()) + 5 * 60
+        upstream.fail["/login/oauth/access_token"] = lambda request: httpx.Response(
+            429, headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(reset_epoch)}
+        )
+        resp = await client.post(
+            "/api/github/auth/poll", headers=headers, json={"flow_id": flow_id}
+        )
+    assert resp.status_code == 429
+    assert resp.json()["detail"] == "GitHub API rate limit reached — resets in ~5 min."
+    assert 5 * 60 - 5 <= int(resp.headers["Retry-After"]) <= 5 * 60
+    _assert_secret_free(resp)
+
+
+async def test_device_flow_existing_400_and_503_semantics_unchanged(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    upstream = _DeviceFlowUpstream()
+    upstream.fail["/login/device/code"] = lambda request: httpx.Response(500, text="oops")
+    client, headers = _app_client(db_conn, _device_vault(upstream))
+    async with client:
+        failed = await client.post("/api/github/auth/start", headers=headers)
+        assert failed.status_code == 400
+        assert failed.json()["detail"] == "GitHub device flow start failed (500)"
+
+        unknown = await client.post(
+            "/api/github/auth/poll", headers=headers, json={"flow_id": "nope"}
+        )
+        assert unknown.status_code == 400
+        assert unknown.json()["detail"] == "Unknown or expired GitHub device flow_id"
+
+    client, headers = _app_client(db_conn, GitHubTokenVault(client_id=""))
+    async with client:
+        unconfigured = await client.post("/api/github/auth/start", headers=headers)
+        assert unconfigured.status_code == 503
+
+
+# --------------------------------------------------------------------------------------------
+# Typed error taxonomy & safe header parsing (unit level)
+# --------------------------------------------------------------------------------------------
+
+
+def test_typed_errors_keep_backwards_compatible_hierarchy() -> None:
+    assert client_module.GitHubAPIError is GitHubAPIError
+    assert issubclass(GitHubRateLimitError, GitHubAPIError)
+    assert issubclass(GitHubRateLimitError, RuntimeError)
+    for cls in (GitHubTimeoutError, GitHubNetworkError):
+        assert issubclass(cls, GitHubTransportError)
+        assert issubclass(cls, RuntimeError)
+        assert not issubclass(cls, GitHubAPIError)
+        assert not issubclass(cls, GitHubAuthError)
+    err = GitHubRateLimitError(429, retry_after_seconds=45)
+    assert (err.status_code, err.retry_after_seconds) == (429, 45)
+    assert str(err) == "GitHub API error (429): API rate limit exceeded"
+
+
+@pytest.mark.parametrize(
+    ("exc_type", "expected"),
+    [(httpx.ReadTimeout, GitHubTimeoutError), (httpx.ConnectError, GitHubNetworkError)],
+)
+async def test_client_wraps_httpx_transport_errors_with_token_free_messages(
+    exc_type: type[httpx.TransportError], expected: type[GitHubTransportError]
+) -> None:
+    vault = GitHubTokenVault(client_id="Iv1.test")
+    vault.set_token_for_testing(SECRET_TOKEN)
+    client = GitHubClient(vault, transport=httpx.MockTransport(_raises(exc_type)))
+    with pytest.raises(expected) as info:
+        await client.list_open_issues("org/repo")
+    assert SECRET_TOKEN not in str(info.value)
+    assert "boom" not in str(info.value)
+    assert exc_type.__name__ in str(info.value)
+
+
+async def test_client_rate_limit_error_carries_retry_after_seconds() -> None:
+    reset_epoch = int(time.time()) + 90
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            403,
+            headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(reset_epoch)},
+            json={"message": f"API rate limit exceeded {SECRET_TOKEN}"},
+        )
+
+    vault = GitHubTokenVault(client_id="Iv1.test")
+    vault.set_token_for_testing(SECRET_TOKEN)
+    client = GitHubClient(vault, transport=httpx.MockTransport(handler))
+    with pytest.raises(GitHubRateLimitError) as info:
+        await client.get_issue("org/repo", 1)
+    assert info.value.status_code == 403
+    assert info.value.retry_after_seconds is not None
+    assert 85 <= info.value.retry_after_seconds <= 90
+    assert SECRET_TOKEN not in str(info.value)
+
+
+@pytest.mark.parametrize(
+    ("exc_type", "expected"),
+    [(httpx.ReadTimeout, GitHubTimeoutError), (httpx.ConnectError, GitHubNetworkError)],
+)
+async def test_vault_device_flow_wraps_httpx_transport_errors(
+    exc_type: type[httpx.TransportError], expected: type[GitHubTransportError]
+) -> None:
+    upstream = _DeviceFlowUpstream()
+    vault = _device_vault(upstream)
+    upstream.fail["/login/device/code"] = _raises(exc_type)
+    with pytest.raises(expected) as start_info:
+        await vault.start_device_flow()
+    assert DEVICE_CODE not in str(start_info.value)
+
+    upstream.fail.clear()
+    flow_id = (await vault.start_device_flow())["flow_id"]
+    upstream.fail["/login/oauth/access_token"] = _raises(exc_type)
+    with pytest.raises(expected) as poll_info:
+        await vault.poll_device_flow(flow_id)
+    assert SECRET_TOKEN not in str(poll_info.value)
+    assert DEVICE_CODE not in str(poll_info.value)
+
+
+NOW = 1_800_000_000.0
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({"Retry-After": "45"}, 45),
+        ({"retry-after": " 7 "}, 7),
+        ({"Retry-After": format_datetime(datetime.fromtimestamp(NOW + 90, UTC), usegmt=True)}, 90),
+        ({"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}, None),
+        ({"Retry-After": "0"}, None),
+        ({"Retry-After": "-5"}, None),
+        ({"Retry-After": "soon"}, None),
+        ({"Retry-After": "9" * 50}, MAX_RETRY_AFTER_SECONDS),
+        ({"X-RateLimit-Reset": str(int(NOW) + 600)}, 600),
+        ({"X-RateLimit-Reset": str(int(NOW) - 10)}, None),
+        ({"X-RateLimit-Reset": "1.8e9"}, None),
+        ({"X-RateLimit-Reset": str(int(NOW) + 10 * 24 * 3600)}, MAX_RETRY_AFTER_SECONDS),
+        ({"Retry-After": "30", "X-RateLimit-Reset": str(int(NOW) + 600)}, 30),
+        ({"Retry-After": "garbage", "X-RateLimit-Reset": str(int(NOW) + 600)}, 600),
+        ({}, None),
+    ],
+)
+def test_parse_retry_after_seconds_is_safe_and_bounded(
+    headers: dict[str, str], expected: int | None
+) -> None:
+    assert parse_retry_after_seconds(httpx.Headers(headers), now=NOW) == expected
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "expected"),
+    [
+        (429, {}, True),
+        (403, {"X-RateLimit-Remaining": "0"}, True),
+        (403, {"Retry-After": "60"}, True),
+        (403, {"X-RateLimit-Remaining": "4999"}, False),
+        (403, {}, False),
+        (404, {"X-RateLimit-Remaining": "0"}, False),
+        (500, {"Retry-After": "5"}, False),
+    ],
+)
+def test_is_rate_limited_never_misclassifies_plain_403(
+    status: int, headers: dict[str, str], expected: bool
+) -> None:
+    assert is_rate_limited(httpx.Response(status, headers=headers)) is expected
