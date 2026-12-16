@@ -67,6 +67,14 @@ describe("chat starter chips (#114)", () => {
   });
 });
 
+describe("first answer on a phone (#114)", () => {
+  it("breaks a bare URL in an answer instead of spilling it out of the 390px card", () => {
+    // Real-Chrome QA: a tapped Ask Genie starter answered with a bare GitHub URL that ran
+    // past the Chat card on a 390px iPhone
+    expect(declarations(".codaf-md-link")).toMatch(/overflow-wrap:\s*anywhere/);
+  });
+});
+
 describe("learned preference cards (#114)", () => {
   it("lets the value columns shrink below an unbroken token's width", () => {
     // `1fr` keeps a min-content floor, so a long unbroken value widened the whole card
