@@ -27,6 +27,30 @@ from codaf.worker.launch import enqueue_approved_ticket_run, wake_worker
 
 router = APIRouter(tags=["attention"])
 
+STALE_HEARTBEAT_SECONDS = 180.0
+# Failed runs older than this, or past the cap, are history (Factories & Runs), not attention
+FAILED_RUN_WINDOW = "7 days"
+FAILED_RUN_LIMIT = 50
+GETTING_STARTED_SUMMARY = (
+    "No factories yet. Ask Genie about your data, plan a coding task, "
+    "or register a factory to start shipping PRs."
+)
+
+
+def _humanize_age(seconds: int) -> str:
+    if seconds < 2 * 3600:
+        return f"{seconds // 60} min"
+    if seconds < 2 * 86400:
+        return f"{seconds // 3600} h"
+    return f"{seconds // 86400} days"
+
+
+def _github_signed_in(vault: Any) -> bool:
+    status = getattr(vault, "status", None)
+    if not callable(status):
+        return False
+    return bool(status().get("authenticated", False))
+
 
 class ApproveTicketRequest(BaseModel):
     expected_body_hash: str = Field(min_length=1)
@@ -41,7 +65,11 @@ class ApproveMcpWriteRequest(BaseModel):
 
 @router.get("/api/attention")
 async def attention_queue(request: Request) -> dict[str, Any]:
-    """Cross-project Attention Queue: needs_human, awaiting_input, pending approvals, auth/hb."""
+    """Cross-project Attention Queue: runs needing the owner, approvals, failures, auth/hb.
+
+    Also emits a single `getting_started` item while no factory exists, so a brand-new
+    workstation never shows a dead-end "All clear".
+    """
     items: list[dict[str, Any]] = []
     async with request_db_connection(request) as conn:
         assert conn is not None
@@ -87,6 +115,30 @@ async def attention_queue(request: Request) -> dict[str, Any]:
             """
         )
         hb_row = await cur_hb.fetchone()
+
+        # The latest attempt per ticket only: a newer attempt in any state supersedes a failure
+        cur_failed = await conn.execute(
+            """
+            SELECT r.run_id, r.factory_id, r.issue_number, r.attempt, r.summary
+            FROM codaf.runs r
+            WHERE r.state = 'failed'
+              AND r.last_event_at > NOW() - %s::interval
+              AND NOT EXISTS (
+                  SELECT 1 FROM codaf.runs newer
+                  WHERE newer.factory_id = r.factory_id
+                    AND newer.issue_number = r.issue_number
+                    AND newer.attempt > r.attempt
+              )
+            ORDER BY r.last_event_at DESC
+            LIMIT %s
+            """,
+            (FAILED_RUN_WINDOW, FAILED_RUN_LIMIT),
+        )
+        failed_rows = await cur_failed.fetchall()
+
+        cur_fac = await conn.execute("SELECT EXISTS (SELECT 1 FROM codaf.factories)")
+        fac_row = await cur_fac.fetchone()
+        has_factories = bool(fac_row and fac_row[0])
 
     for (
         run_id,
@@ -161,21 +213,49 @@ async def attention_queue(request: Request) -> dict[str, Any]:
             }
         )
 
-    if hb_row is not None and float(hb_row[4] or 0.0) > 180.0:
+    for run_id, factory_id, issue_num, attempt, summary in failed_rows:
+        items.append(
+            {
+                "id": run_id,
+                "kind": "failed",
+                "run_id": run_id,
+                "factory_id": factory_id,
+                "issue_number": int(issue_num),
+                "attempt": int(attempt),
+                "summary": summary or "",
+            }
+        )
+
+    if hb_row is not None and float(hb_row[4] or 0.0) > STALE_HEARTBEAT_SECONDS:
+        age_seconds = int(float(hb_row[4]))
         items.append(
             {
                 "id": f"heartbeat:{hb_row[0]}",
                 "kind": "stale_heartbeat",
                 "worker_id": str(hb_row[0]),
                 "fencing_epoch": int(hb_row[1]),
-                "age_seconds": round(float(hb_row[4]), 1),
+                "age_seconds": age_seconds,
                 "last_seen": hb_row[2].isoformat() if hb_row[2] else None,
+                "summary": (
+                    f"Factory worker heartbeat is {_humanize_age(age_seconds)} old"
+                    " — queued runs will not start"
+                ),
             }
         )
 
     auth_state = await request.app.state.broker.auth_state()
     if auth_state in {"EXPIRING_SOON", "PAUSED_AUTH", "UNAUTHENTICATED"}:
         items.append({"id": f"auth:{auth_state}", "kind": "auth_warning", "auth_state": auth_state})
+
+    if not has_factories:
+        items.append(
+            {
+                "id": "getting_started",
+                "kind": "getting_started",
+                "github_signed_in": _github_signed_in(vault),
+                "summary": GETTING_STARTED_SUMMARY,
+            }
+        )
 
     worker = getattr(request.app.state, "worker", None)
     return {"items": items, "worker_paused": bool(getattr(worker, "paused", False))}
