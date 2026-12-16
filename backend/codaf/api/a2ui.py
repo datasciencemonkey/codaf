@@ -6,21 +6,61 @@ import asyncio
 import contextlib
 import inspect
 import json
+import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any, Literal
 
+import httpx
+import psycopg
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from codaf.a2ui.engine import ALLOWED_ACTIONS, A2UIEngine, A2UIValidationError
 from codaf.db.pool import request_db_connection
-from codaf.genie.client import build_genie_a2ui_blocks
+from codaf.genie.client import GenieAuthRequiredError, build_genie_a2ui_blocks
 from codaf.memory.preferences import PreferenceDistiller, PreferenceError, PreferenceStore
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/a2ui", tags=["a2ui"])
+
+_MCP_HTTP_STATUS_RE = re.compile(r"MCP JSON-RPC [A-Za-z0-9_/.-]+ failed \((\d{3})\)")
+
+
+def _safe_turn_error_message(exc: Exception, mode: str) -> str:
+    """Return a plain-English, secret-free diagnostic for a failed A2UI background turn."""
+    service_label = "Genie One" if mode == "ask_genie" else "the planning gateway"
+    if isinstance(exc, GenieAuthRequiredError):
+        return (
+            "Authentication required: sign in via Databricks SSO or configure "
+            "offline OAuth in Settings."
+        )
+    if isinstance(exc, httpx.TimeoutException):
+        return f"The request to {service_label} timed out. Tap Retry Turn to try again."
+    if isinstance(exc, httpx.TransportError):
+        return f"Could not reach {service_label} (network error). Tap Retry Turn to try again."
+    if isinstance(exc, psycopg.Error):
+        return (
+            f"Database error ({type(exc).__name__}) while saving conversation state. "
+            "Check app logs or retry."
+        )
+    if isinstance(exc, RuntimeError):
+        m = _MCP_HTTP_STATUS_RE.search(str(exc))
+        if m:
+            code = int(m.group(1))
+            if code in {401, 403}:
+                return (
+                    f"{service_label} denied access (HTTP {code}). "
+                    "Refresh your Databricks SSO session or verify workspace permissions."
+                )
+            return f"{service_label} returned HTTP {code}. Tap Retry Turn to try again."
+    return (
+        f"An unexpected error ({type(exc).__name__}) occurred while processing this turn. "
+        "Check app logs for details."
+    )
 
 
 class TurnRequest(BaseModel):
@@ -325,8 +365,15 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                         answer_text=answer_text,
                     )
                     await _push_live(tmp)
-            except Exception:
-                # Map ALL unexpected errors to a persisted structured Alert (never raw 500) (#69)
+            except Exception as exc:
+                # Log full traceback to APP logs so Databricks Apps logs are never blind,
+                # while surfacing only a safe, secret-free diagnostic to the UI (#69).
+                logger.exception(
+                    "A2UI background turn failed (mode=%s, surface_id=%s, conversation_id=%s)",
+                    payload.mode,
+                    surface_id,
+                    conv_id,
+                )
                 err_tmp = engine.create_structured_surface(
                     title="Upstream Gateway Error",
                     mode=payload.mode,
@@ -337,9 +384,7 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                             "props": {
                                 "tone": "error",
                                 "title": "Turn Failed",
-                                "message": (
-                                    "An unexpected error occurred while processing this turn."
-                                ),
+                                "message": _safe_turn_error_message(exc, payload.mode),
                             },
                         },
                         {
@@ -350,14 +395,23 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                                 "onClick": {
                                     "@call": "invoke_codaf_action",
                                     "action": "run_genie_followup",
-                                    "payload": {"prompt": payload.prompt[:500]},
+                                    "payload": {
+                                        "prompt": payload.prompt[:500],
+                                        "mode": payload.mode,
+                                    },
                                 },
                             },
                         },
                     ],
                 )
-                with contextlib.suppress(Exception):
+                try:
                     await _push_live(err_tmp)
+                except Exception:
+                    logger.warning(
+                        "Failed to persist A2UI error envelope (surface_id=%s)",
+                        surface_id,
+                        exc_info=True,
+                    )
             finally:
                 engine.complete_surface(surface_id)
 
