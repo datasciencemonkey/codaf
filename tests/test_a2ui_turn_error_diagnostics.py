@@ -24,7 +24,7 @@ async def test_background_turn_logs_traceback_and_surfaces_safe_http_status(
     db_conn: psycopg.AsyncConnection,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Turn failures must log to codaf.api.a2ui and return safe diagnostics without leaking secrets."""
+    """Turn failures log to codaf.api.a2ui and return safe diagnostics without leaking secrets."""
     secret_sentinel = "dapi_super_secret_token_never_echo"
 
     def _failing_genie(_request: httpx.Request) -> httpx.Response:

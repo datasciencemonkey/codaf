@@ -89,7 +89,9 @@ async def test_ask_genie_and_history_succeed_after_v4_upgrade(
                             "conversation_id": "genie_conv_99",
                             "response_id": "resp_1",
                             "status": "COMPLETED",
-                            "final_answer": "You have 2 meetings today: 10am Standup and 2pm Review.",
+                            "final_answer": (
+                                "You have 2 meetings today: 10am Standup and 2pm Review."
+                            ),
                         }
                     },
                 },
@@ -156,7 +158,7 @@ async def test_ask_genie_and_history_succeed_after_v4_upgrade(
 
 
 def test_every_schema_sql_alter_column_has_post_v1_versioned_migration() -> None:
-    """Invariant: every ALTER TABLE ADD COLUMN in V1 SCHEMA_SQL must also exist in V2+ migrations."""
+    """Invariant: every ALTER TABLE in V1 SCHEMA_SQL must also exist in a V2+ migration."""
     v1_alters = {
         stmt.strip()
         for stmt in SCHEMA_SQL
