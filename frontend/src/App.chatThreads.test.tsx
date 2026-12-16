@@ -1,7 +1,9 @@
+/// <reference types="vite/client" />
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { A2UIEnvelope } from "./a2ui/A2UISurface";
+import css from "./styles.css?raw";
 
 // Issue #100: a turn belongs to the thread it was sent from, reopened threads keep their mode,
 // and the composer is a multi-line textarea.
@@ -373,5 +375,22 @@ describe("multi-line chat composer (#100)", () => {
     await waitFor(() => expect(posted).toHaveLength(1));
     expect(posted[0].prompt).toBe(pasted);
     expect(composer().value).toBe("");
+
+    // The sent prompt keeps its line breaks in the thread too
+    await waitFor(() => expect(FakeEventSource.all).toHaveLength(1));
+    await act(async () => {
+      lastStream().emit("a2ui", JSON.stringify(frame("surf_ml", "conv_ml", 1, "Planned")));
+      lastStream().emit("end");
+    });
+    const sent = document.querySelector(".codaf-turn-prompt > span:last-child")!;
+    expect(sent.querySelectorAll("br")).toHaveLength(2);
+    expect(sent.textContent).toBe(pasted.replace(/\n/g, ""));
+  });
+
+  it("styles the composer textarea: no resize grip, six rows at most", () => {
+    const rule = /\.codaf-chat-composer textarea\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(rule).toMatch(/resize:\s*none/);
+    expect(rule).toMatch(/max-height:\s*calc\(6 \*/);
+    expect(rule).toMatch(/overflow-y:\s*auto/);
   });
 });

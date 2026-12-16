@@ -286,6 +286,8 @@ h4 {
 
 .codaf-chat-composer.codaf-input-row {
   flex-wrap: nowrap;
+  /* A grown prompt keeps the factory picker and Submit level with its last line */
+  align-items: flex-end;
 }
 
 /* A <select> is as wide as its longest option; long factory names squeezed the prompt */
@@ -293,16 +295,53 @@ h4 {
   flex: 0 1 200px;
   min-width: 120px;
   max-width: 200px;
+  height: 34px;
   text-overflow: ellipsis;
 }
 
-.codaf-chat-composer input {
+/* Multi-line prompt: fitComposer() grows it from one 18px row up to six, then it scrolls.
+   At one row it is 34px, the same height as the factory picker and Submit. */
+.codaf-chat-composer textarea {
+  flex: 1 1 200px;
   min-width: 0;
-  text-overflow: ellipsis;
+  height: 34px;
+  max-height: calc(6 * 18px + 16px);
+  overflow-y: auto;
+  resize: none;
+  font-family: inherit;
+  font-size: 0.84375rem;
+  line-height: 18px;
+  padding: 7px 11px;
+  border-radius: 7px;
+  border: 1px solid var(--rule-strong);
+  background: var(--surface);
+  color: var(--ink);
+  transition:
+    border-color var(--dur-fast) ease,
+    background-color var(--dur-fast) ease;
+}
+
+.codaf-chat-composer textarea::placeholder {
+  color: var(--ink-muted);
+}
+
+.codaf-chat-composer textarea:hover:not(:disabled):not(:focus-visible) {
+  border-color: var(--ink-muted);
+}
+
+.codaf-chat-composer textarea:focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 2px;
+}
+
+.codaf-chat-composer textarea:disabled {
+  cursor: not-allowed;
+  opacity: 0.7;
 }
 
 .codaf-chat-composer > button {
   flex-shrink: 0;
+  height: 34px;
 }
 
 /* Sticky Precision Rail */

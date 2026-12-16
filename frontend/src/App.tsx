@@ -165,6 +165,18 @@ export function isTurnOnScreen(
   );
 }
 
+/** A sent prompt keeps the line breaks typed or pasted into the composer. */
+function promptLines(text: string) {
+  return text.split("\n").flatMap((line, i) => (i > 0 ? [<br key={i} />, line] : [line]));
+}
+
+/** Grow the composer with its text; CSS caps it at six rows, after which it scrolls. */
+function fitComposer(box: HTMLTextAreaElement | null) {
+  if (!box) return;
+  box.style.height = "auto";
+  box.style.height = `${box.scrollHeight + box.offsetHeight - box.clientHeight}px`;
+}
+
 export interface AppProps {
   initialAttention?: AttentionItem[];
   initialPreferences?: PreferenceItem[];
@@ -315,6 +327,7 @@ export function App({
   const turnTokenRef = useRef(0);
   // Last History click wins: an earlier, slower load never replaces a newer thread
   const detailReqRef = useRef(0);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const setShown = useCallback((next: ShownThread) => {
     shownRef.current = next;
     setShownState(next);
@@ -330,6 +343,7 @@ export function App({
     },
     [setShown]
   );
+  useEffect(() => fitComposer(composerRef.current), [prompt, tab]);
 
   const [paused, setPaused] = useState(false);
   const [devMode, setDevMode] = useState(true);
@@ -2047,7 +2061,7 @@ export function App({
                       <div key={t.id} className="codaf-turn">
                         <div className="codaf-turn-prompt">
                           <span className="codaf-pill">{MODE_LABELS[t.mode]}</span>
-                          <span>{t.prompt}</span>
+                          <span>{promptLines(t.prompt)}</span>
                         </div>
                         <A2UISurface
                           envelope={t.envelope}
@@ -2063,7 +2077,7 @@ export function App({
                         {!activeSurfaceStreaming && (
                           <div className="codaf-turn-prompt">
                             <span className="codaf-pill">{MODE_LABELS[liveTurn.mode]}</span>
-                            <span>{liveTurn.prompt}</span>
+                            <span>{promptLines(liveTurn.prompt)}</span>
                           </div>
                         )}
                         {!activeSurfaceStreaming && (
@@ -2106,11 +2120,21 @@ export function App({
                       ))}
                     </select>
                   )}
-                  <input
+                  <textarea
+                    ref={composerRef}
                     aria-label="Unified CoDAF Prompt"
+                    rows={1}
                     value={prompt}
                     disabled={liveTurnOnScreen}
                     onChange={(e) => setPrompt(e.target.value)}
+                    onKeyDown={(e) => {
+                      // Enter sends and Shift+Enter is a newline; an IME's confirming Enter is
+                      // neither (Safari reports it as keyCode 229 with isComposing already false)
+                      if (e.key !== "Enter" || e.shiftKey) return;
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                      e.preventDefault();
+                      if (!submittingTurn) e.currentTarget.form?.requestSubmit();
+                    }}
                     placeholder={
                       turns.length > 0
                         ? "Reply to refine or ask a follow-up..."
