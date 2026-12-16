@@ -451,6 +451,7 @@ export function App({
     online: workerOnline,
     heartbeatAgeSeconds: workerHeartbeatAgeSeconds,
   };
+  const workerPillState = workerPill(workerTruth);
   const [devMode, setDevMode] = useState(true);
   const [requireWebAuthn, setRequireWebAuthn] = useState(false);
   const [webauthnActive, setWebauthnActive] = useState(false);
@@ -1870,7 +1871,6 @@ export function App({
     toggleSidebar,
   ]);
 
-  const workerPillState = workerPill(workerTruth);
   const authPillTone: "ok" | "neutral" | "warn" =
     authState === "RUNNING" || authState === "INTERACTIVE_OBO_ONLY"
       ? "ok"
