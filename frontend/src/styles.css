@@ -321,8 +321,10 @@ h4 {
     background-color var(--dur-fast) ease;
 }
 
+/* A long placeholder stays on the one visible row instead of wrapping under it */
 .codaf-chat-composer textarea::placeholder {
   color: var(--ink-muted);
+  white-space: nowrap;
 }
 
 .codaf-chat-composer textarea:hover:not(:disabled):not(:focus-visible) {

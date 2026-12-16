@@ -173,6 +173,9 @@ function promptLines(text: string) {
 /** Grow the composer with its text; CSS caps it at six rows, after which it scrolls. */
 function fitComposer(box: HTMLTextAreaElement | null) {
   if (!box) return;
+  // Empty: the stylesheet's one-row height (a long placeholder must not grow it)
+  box.style.height = "";
+  if (!box.value) return;
   box.style.height = "auto";
   box.style.height = `${box.scrollHeight + box.offsetHeight - box.clientHeight}px`;
 }
