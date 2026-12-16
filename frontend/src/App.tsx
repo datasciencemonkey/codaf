@@ -1656,6 +1656,22 @@ export function App({
         return;
       }
     }
+    if (action === "sync_factory_issues") {
+      // Client-side only: the WebAuthn-guarded sync route, never the exempt /api/a2ui/event
+      const factory =
+        factories.find((f) => f.factory_id === payload.factory_id) ??
+        factories.find((f) => f.factory_id === selectedFactoryId) ??
+        factories[0];
+      if (!factory) {
+        showNotice("Register a repository factory before syncing issues", "err");
+      } else if (syncBlockedReason) {
+        showNotice(syncBlockedReason, "err");
+      } else {
+        setTab("attention");
+        await handleSyncFactory(factory);
+      }
+      return;
+    }
     if (!isLiveMode || !csrfToken) return;
     const path = "/api/a2ui/event";
     const rawBody = JSON.stringify({

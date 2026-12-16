@@ -30,6 +30,8 @@ from codaf.db.pool import DbTarget, acquire_connection
 from codaf.db.repos import FactoryRepo
 from codaf.genie.client import GenieOneClient
 from codaf.github.parser import TicketDraft, compute_ticket_hash, render_ticket_body
+from codaf.github.vault import DEFAULT_GITHUB_HOST
+from codaf.llm.plan_handoff import HANDOFF_ID_PREFIX, build_plan_handoff_blocks
 from codaf.llm.pricing import (
     build_gateway_request_tags,
     llm_trace_span,
@@ -62,8 +64,13 @@ STATIC_ORCHESTRATOR_SYSTEM_PROMPT = (
     "`codaf.mcp_write_approvals` for human confirmation with a fresh OBO token — never claim a "
     "queued write has already executed.\n"
     "4. Every drafted ticket returned by `draft_tickets` is a preview grounded in the factory's "
-    "`allowed_paths` and open issues; tickets execute in Databricks Sandboxes once the owner "
-    "approves them in the Control Plane. If `list_factories` returns zero factories, NEVER "
+    "`allowed_paths` and open issues; CoDAF never writes it to GitHub. Below your plan card "
+    "CoDAF appends a `Next step` section with a prefilled `File on GitHub ↗` link and a "
+    "copyable body per ticket plus one `Sync issues into Attention Queue` button. A drafted "
+    "ticket becomes runnable only once it is filed on GitHub and synced into the Attention "
+    "Queue, where the owner approves it and it launches in an isolated Databricks Sandbox. "
+    "Never claim a draft is filed, approved, or running, and do not render your own file or "
+    "sync buttons. If `list_factories` returns zero factories, NEVER "
     "dead-end: call `render_surface` with an `Alert` and a `Button` using "
     "`{\"@call\": \"invoke_codaf_action\", \"action\": \"open_factory_form\", \"payload\": {}}` "
     "labeled `Connect Repository / Create Factory` so the user can register one in one click.\n"
@@ -224,8 +231,10 @@ class AnthropicOrchestrator:
         refusal_fallback_model: str | None = None,
         auto_distill_preferences: bool = False,
         transport: httpx2.AsyncBaseTransport | None = None,
+        github_host: str = DEFAULT_GITHUB_HOST,
     ) -> None:
         self._conn = conn
+        self._github_host = github_host
         self._base_url = f"{workspace_host.rstrip('/')}/ai-gateway/anthropic"
         self._a2ui = a2ui_engine
         self._broker = broker
@@ -544,9 +553,15 @@ class AnthropicOrchestrator:
         factory_id: str | None,
         obo_token: str | None,
         emitted_envelopes: list[dict[str, Any]],
+        drafted: dict[str, Any] | None = None,
     ) -> list[Any]:
-        """Register ONLY strictly bounded read-only/drafting tools (never Bash/FS/write tools)."""
+        """Register ONLY strictly bounded read-only/drafting tools (never Bash/FS/write tools).
+
+        `drafted["batch"]` holds the latest `draft_tickets` outcome: `{factory_id, drafts}` on
+        success, None after a failed call, so the hand-off only reflects a plan that validated.
+        """
         conn = self._conn
+        drafted = {} if drafted is None else drafted
         genie = self._genie
         a2ui = self._a2ui
         orchestrator = self
@@ -710,6 +725,7 @@ class AnthropicOrchestrator:
                 request: Feature or bug description to decompose into structured tickets.
                 target_factory_id: Factory ID whose allowed_paths and open tickets ground the draft.
             """
+            drafted["batch"] = None
             fid = (target_factory_id or factory_id or "").strip()
             if not fid:
                 return json.dumps({"error": "factory_id is required to draft grounded tickets"})
@@ -720,9 +736,10 @@ class AnthropicOrchestrator:
                     user_request=request,
                     obo_token=obo_token,
                 )
-                return cap_tool_result(json.dumps({"factory_id": fid, "drafts": drafts}))
             except ValueError as exc:
                 return json.dumps({"error": str(exc)})
+            drafted["batch"] = {"factory_id": fid, "drafts": drafts}
+            return cap_tool_result(json.dumps({"factory_id": fid, "drafts": drafts}))
 
         @beta_async_tool
         async def render_surface(
@@ -835,6 +852,52 @@ class AnthropicOrchestrator:
             draft_tickets,
             render_surface,
         ]
+
+    async def _plan_handoff_blocks(
+        self, *, mode: str, batch: dict[str, Any] | None
+    ) -> list[dict[str, Any]]:
+        """Server-built `Next step` section for a plan turn whose last draft validated (#106).
+
+        Reads the factory repo from Postgres only; never calls GitHub.
+        """
+        if mode != "plan_coding" or not batch or not batch.get("drafts"):
+            return []
+        fid = str(batch["factory_id"])
+        async with acquire_connection(self._conn) as db:
+            factory = await FactoryRepo(db).get_factory(fid)
+        repo = (factory or {}).get("config", {}).get("repo")
+        return build_plan_handoff_blocks(
+            factory_id=fid,
+            repo=str(repo) if repo else None,
+            drafts=list(batch["drafts"]),
+            github_host=self._github_host,
+            workspace_host=self._a2ui.workspace_host,
+        )
+
+    def _final_surface(
+        self,
+        *,
+        title: str,
+        mode: str,
+        blocks: list[dict[str, Any]],
+        handoff: list[dict[str, Any]],
+        data_model: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Final card with the hand-off appended; a hand-off that fails validation is dropped.
+
+        The planner card itself must still reach the user even if the hand-off cannot render
+        (for example a plan so large it would exceed the A2UI payload cap).
+        """
+        if handoff:
+            try:
+                return self._a2ui.create_structured_surface(
+                    title=title, mode=mode, blocks=[*blocks, *handoff], data_model=data_model
+                )
+            except A2UIValidationError:
+                pass
+        return self._a2ui.create_structured_surface(
+            title=title, mode=mode, blocks=blocks, data_model=data_model
+        )
 
     def _build_alert_envelope(
         self,
@@ -977,6 +1040,7 @@ class AnthropicOrchestrator:
         mode_effort = effort_for_mode(mode)
 
         emitted: list[dict[str, Any]] = []
+        drafted: dict[str, Any] = {"batch": None}
         tools = self._build_bounded_tools(
             owner_user=owner_user,
             team_id=team_id,
@@ -984,6 +1048,7 @@ class AnthropicOrchestrator:
             factory_id=factory_id,
             obo_token=obo_token,
             emitted_envelopes=emitted,
+            drafted=drafted,
         )
 
         user_blocks = [{"type": "text", "text": f"[mode={mode}] {prompt}"}]
@@ -1353,6 +1418,7 @@ class AnthropicOrchestrator:
                 retry_prompt=prompt,
             )
         else:
+            handoff = await self._plan_handoff_blocks(mode=mode, batch=drafted["batch"])
             if emitted:
                 last_card = emitted[-1]
                 root_comps = (
@@ -1365,15 +1431,19 @@ class AnthropicOrchestrator:
                     if root_comps
                     else ""
                 ) or ("CoDAF Planner" if mode == "plan_coding" else "CoDAF Assistant")
-                card_children = (
-                    list(root_comps[0].get("children") or []) if root_comps else []
-                )
+                # `handoff-` ids are server-reserved: an LLM block may not pose as the hand-off
+                card_children = [
+                    c
+                    for c in (list(root_comps[0].get("children") or []) if root_comps else [])
+                    if not str(c.get("id") or "").startswith(HANDOFF_ID_PREFIX)
+                ]
                 existing_md = "\n".join(
                     str((c.get("props") or {}).get("text") or "")
                     for c in card_children
                     if isinstance(c, dict) and c.get("component") == "Markdown"
                 )
-                merged_blocks: list[dict[str, Any]] = []
+                # Closing narration follows the card ("Review the tickets above"), then hand-off
+                merged_blocks: list[dict[str, Any]] = list(card_children)
                 if (
                     final_text
                     and final_text != "Completed orchestrator turn."
@@ -1386,12 +1456,25 @@ class AnthropicOrchestrator:
                             "props": {"text": escape_markdown_html(final_text)},
                         }
                     )
-                merged_blocks.extend(card_children)
-                env = self._a2ui.create_structured_surface(
+                env = self._final_surface(
                     title=card_title,
                     mode=mode,
                     blocks=merged_blocks,
+                    handoff=handoff,
                     data_model=(last_card.get("message") or {}).get("updateDataModel"),
+                )
+            elif handoff:
+                env = self._final_surface(
+                    title="CoDAF Planner",
+                    mode=mode,
+                    blocks=[
+                        {
+                            "id": "answer-md",
+                            "component": "Markdown",
+                            "props": {"text": escape_markdown_html(final_text)},
+                        }
+                    ],
+                    handoff=handoff,
                 )
             else:
                 env = self._a2ui.create_turn_surface(

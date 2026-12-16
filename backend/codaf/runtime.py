@@ -324,6 +324,7 @@ async def bootstrap_runtime(
             genie=genie,
             model=orchestrator_model,
             transport=orchestrator_transport,
+            github_host=github_vault.host,
         )
         owner_ws_user = (
             (settings.jwks_subject or settings.owner_user or "owner").strip()
