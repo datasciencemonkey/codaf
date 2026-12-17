@@ -12,7 +12,8 @@ import contextlib
 import itertools
 import json
 import threading
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
@@ -29,6 +30,7 @@ class MockIdP:
         access_ttl: int = 3600,
         pending_polls: int = 1,
         token_prefix: str = "fake-night-owl-at",
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self.base = base.rstrip("/")
         self.access_ttl = access_ttl
@@ -46,6 +48,8 @@ class MockIdP:
         self.device_scopes: list[str] = []
         # Mock *workspace* side: every Authorization header a non-OIDC request carried.
         self.workspace_auth: list[tuple[str, str | None]] = []
+        self.clock = clock
+        self.access_expiry: dict[str, float] = {}
         self.lock = threading.Lock()
 
     # ------------------------------------------------------------------ handlers
@@ -62,6 +66,13 @@ class MockIdP:
         with self.lock:
             if not path.startswith("/oidc/"):
                 self.workspace_auth.append((path, auth))
+                if path.startswith("/api/"):
+                    # A real workspace rejects unknown and expired bearers: so must the mock, or
+                    # a consumer holding a stale token would look like it works.
+                    token = (auth or "").removeprefix("Bearer ").strip()
+                    exp = self.access_expiry.get(token)
+                    if exp is None or exp <= self.clock():
+                        return 401, {"error_code": "UNAUTHENTICATED", "message": "expired"}
                 if path.startswith("/api/2.0/preview/scim/v2/Me"):
                     return 200, {"id": "4242", "userName": "night-owl-sim@example.com"}
                 return 404, {"error_code": "NOT_FOUND"}
@@ -98,6 +109,7 @@ class MockIdP:
         rt = f"fake-night-owl-rt-{n}"
         self.valid_refresh.add(rt)
         self.issued_access.append(at)
+        self.access_expiry[at] = self.clock() + self.access_ttl
         return {
             "access_token": at,
             "refresh_token": rt,
