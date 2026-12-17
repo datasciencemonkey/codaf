@@ -193,3 +193,45 @@ async def test_plugin_errors_surface_as_a_calm_409(tmp_path: Path) -> None:
         r = await client.post("/api/terminal/auth-mode", json={"mode": "unattended"}, headers=hdrs)
         assert r.status_code == 409
         assert r.json()["detail"] == "Sign-in isn't configured on this app."
+
+
+async def test_opt_in_passkey_mode_still_demands_a_passkey_for_on_and_forget(
+    tmp_path: Path,
+) -> None:
+    """Review M1: with CODAF_REQUIRE_WEBAUTHN=false and no passkey enrolled the middleware lets
+    mutations through; an unattended credential mode must still require a real step-up."""
+    cfg = load_settings(
+        {
+            "CODAF_DEV_MODE": "false",
+            "CODAF_OWNER_USER": OWNER,
+            "CODAF_APP_HOST": "codaf.cloud.databricksapps.com",
+            "CODAF_REQUIRE_WEBAUTHN": "false",
+            "CODAF_ALLOW_IN_MEMORY_WEBAUTHN": "true",
+            "CODAF_PEER_POLICY": "off",
+            "CODAF_ENABLE_TERMINAL": "true",
+        }
+    )
+    app = create_main_app(
+        settings=cfg, webauthn_store=InMemoryWebAuthnStore(), broker=FakeCredentialBroker()
+    )
+    app.state.process_hardened = True
+    mode = FakeMode()
+    seam = _wire(app, tmp_path, mode)
+    hdrs = {
+        "X-Forwarded-User": OWNER,
+        "Origin": "https://codaf.cloud.databricksapps.com",
+        "X-CoDAF-CSRF": issue_csrf_token(cfg.csrf_secret, OWNER),
+    }
+    transport = httpx.ASGITransport(app=app, client=("203.0.113.5", 44444))
+    async with httpx.AsyncClient(
+        transport=transport, base_url="https://codaf.cloud.databricksapps.com"
+    ) as client:
+        on = await client.post("/api/terminal/auth-mode", json={"mode": "unattended"}, headers=hdrs)
+        assert on.status_code == 403 and "passkey" in on.json()["detail"].lower()
+        forget = await client.post(
+            "/api/terminal/auth-mode/forget", json={"mode": "unattended"}, headers=hdrs
+        )
+        assert forget.status_code == 403
+        off = await client.post("/api/terminal/auth-mode", json={"mode": "obo"}, headers=hdrs)
+        assert off.status_code == 200  # turning the risk OFF never needs a passkey
+    assert mode.calls == ["off"] and seam.mode == "OBO"

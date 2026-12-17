@@ -40,6 +40,10 @@ class TerminalAuthModeError(RuntimeError):
     """A plugin refused an owner action; ``str(exc)`` is a short, owner-facing sentence."""
 
 
+class UnknownTerminalAuthModeError(LookupError):
+    """No registered mode has that id (only this maps to 404, not a plugin's own KeyError)."""
+
+
 @runtime_checkable
 class TerminalAuthMode(Protocol):
     """An alternative terminal bearer mode contributed by an auth plugin."""
@@ -170,7 +174,7 @@ class TerminalAuthModes:
     def _mode(self, mode_id: str) -> TerminalAuthMode:
         mode = self._modes.get(mode_id)
         if mode is None:
-            raise LookupError(f"Unknown terminal auth mode: {mode_id!r}")
+            raise UnknownTerminalAuthModeError(f"Unknown terminal auth mode: {mode_id!r}")
         return mode
 
     # ----------------------------------------------------------------- seam swaps (plugin API)
