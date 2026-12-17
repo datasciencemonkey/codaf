@@ -406,3 +406,42 @@ def test_pty_path_uses_venv_bin_not_resolved_system_python_dir(tmp_path: Path) -
         str(venv_bin),
         "/opt/base",
     ]
+
+
+def test_claude_fallback_keeps_owner_model_and_gateway_url(tmp_path: Path) -> None:
+    """Review #2: never reset an owner/ug-chosen system.ai model or gateway base URL."""
+    from codaf.terminal.ug_wiring import _write_system_ai_agent_configs
+
+    cfg = tmp_path / ".claude" / "settings.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text(
+        json.dumps(
+            {
+                "env": {
+                    "ANTHROPIC_MODEL": "system.ai.claude-sonnet-5",
+                    "ANTHROPIC_BASE_URL": f"{WS}/ai-gateway/anthropic",
+                    "ANTHROPIC_API_KEY": "sk-stale",
+                },
+                "theme": "dark",
+            }
+        ),
+        encoding="utf-8",
+    )
+    _write_system_ai_agent_configs(
+        home_dir=tmp_path, workspace_url=WS, claude_model=DEFAULT_SYSTEM_AI_CLAUDE_MODEL,
+        codex_model=DEFAULT_SYSTEM_AI_CODEX_MODEL, ug_bin="/opt/ug",
+    )
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    assert data["env"]["ANTHROPIC_MODEL"] == "system.ai.claude-sonnet-5"
+    assert data["theme"] == "dark"
+    assert "ANTHROPIC_API_KEY" not in data["env"]
+
+    # A non-gateway base URL is still corrected (otherwise claude bypasses Databricks)
+    data["env"]["ANTHROPIC_BASE_URL"] = "https://api.anthropic.com"
+    cfg.write_text(json.dumps(data), encoding="utf-8")
+    _write_system_ai_agent_configs(
+        home_dir=tmp_path, workspace_url=WS, claude_model=DEFAULT_SYSTEM_AI_CLAUDE_MODEL,
+        codex_model=DEFAULT_SYSTEM_AI_CODEX_MODEL, ug_bin="/opt/ug",
+    )
+    fixed = json.loads(cfg.read_text(encoding="utf-8"))
+    assert fixed["env"]["ANTHROPIC_BASE_URL"] == f"{WS}/ai-gateway/anthropic"

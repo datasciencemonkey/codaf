@@ -120,6 +120,13 @@ async def _default_runner(
         proc.kill()
         await proc.communicate()
         return (124, "", f"command timed out after {timeout:.0f}s")
+    except asyncio.CancelledError:
+        # Shutdown: never leave npm / ug configure writing into ~/.local after we exit.
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            await asyncio.shield(proc.wait())
+        raise
     return (
         int(proc.returncode or 0),
         out_b.decode("utf-8", errors="replace"),
@@ -207,8 +214,10 @@ def _write_system_ai_agent_configs(
     # Never leave conflicting Anthropic API key env vars that override apiKeyHelper (ES-2297582)
     claude_env.pop("ANTHROPIC_API_KEY", None)
     claude_env.pop("ANTHROPIC_AUTH_TOKEN", None)
-    claude_env["ANTHROPIC_BASE_URL"] = f"{workspace_url}/ai-gateway/anthropic"
-    claude_env["ANTHROPIC_MODEL"] = claude_model
+    # Keep an owner/ug-chosen gateway URL & model; only correct a non-gateway base URL.
+    if "/ai-gateway/" not in str(claude_env.get("ANTHROPIC_BASE_URL") or ""):
+        claude_env["ANTHROPIC_BASE_URL"] = f"{workspace_url}/ai-gateway/anthropic"
+    claude_env.setdefault("ANTHROPIC_MODEL", claude_model)
     claude_env.setdefault(
         "ANTHROPIC_CUSTOM_HEADERS", "x-databricks-use-coding-agent-mode: true"
     )
@@ -310,6 +319,7 @@ class UgTerminalProvisioner:
         self._awaiting_bearer = False
         self._ug_version: str | None = None
         self._cli_version: str | None = None
+        self._cli_probed: str | None = None
         self._last_error: str | None = None
         if obo_cache is not None:
             obo_cache.add_listener(self._on_bearer_available)
@@ -377,7 +387,8 @@ class UgTerminalProvisioner:
         if ug_bin and not self._ug_version:
             self._ug_version = await self._probe_ug_version(ug_bin)
         cli_bin = self._which("databricks")
-        if cli_bin and not self._cli_version:
+        if cli_bin and not self._cli_version and cli_bin != self._cli_probed:
+            self._cli_probed = cli_bin  # probe each binary once, not on every 3s poll
             self._cli_version = self._format_semver(await self._probe_version(cli_bin))
         agents = self._detect_agents()
         bearer_ready = await self._bearer_ready()
@@ -500,7 +511,7 @@ class UgTerminalProvisioner:
                     machine=self._machine,
                 )
                 return str(dest)
-            except ToolInstallError as exc:
+            except Exception as exc:  # disk full, odd archives... never abort the whole run
                 logger.warning("%s fallback install failed: %s", name, exc)
         raise RuntimeError(f"Couldn't install {AGENT_DISPLAY[name]}.")
 
@@ -582,13 +593,16 @@ class UgTerminalProvisioner:
         return await self.status()
 
     def _pending(self) -> bool:
-        return self._awaiting_bearer and not self._configured and not self._last_error
+        # Independent of agent install errors: a working `claude` still gets wired up when the
+        # bearer arrives even if `codex` failed to install (the error stays visible).
+        return self._awaiting_bearer and not self._configured
 
     async def _run_background(self) -> None:
         with contextlib.suppress(Exception):
             await self.ensure_ready()
-            # A bearer that landed after the check but before this run finished is not lost.
-            if self._pending() and await self._bearer_ready():
+        # A bearer that landed after the check but before this run finished is not lost.
+        if self._pending() and await self._bearer_ready():
+            with contextlib.suppress(Exception):
                 await self.ensure_ready()
 
     def kick(self) -> asyncio.Task[Any] | None:

@@ -310,3 +310,22 @@ async def test_default_downloaders_use_system_trust_store(
     assert len(seen) == 2
     assert all(isinstance(v, ssl.SSLContext) for v in seen)
     assert all(v.verify_mode == ssl.CERT_REQUIRED for v in seen)  # type: ignore[union-attr]
+
+
+async def test_codex_traversal_rejected_even_without_tarfile_data_filter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review #5: Python 3.11 < 3.11.4 has no tarfile data filter; stay safe there too."""
+    from codaf.terminal import tool_install
+
+    monkeypatch.setattr(tool_install, "_HAS_TAR_DATA_FILTER", False)
+    await test_install_codex_release_rejects_path_traversal(tmp_path)
+
+
+async def test_codex_package_installs_without_tarfile_data_filter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from codaf.terminal import tool_install
+
+    monkeypatch.setattr(tool_install, "_HAS_TAR_DATA_FILTER", False)
+    await test_install_codex_release_fallback_pinned_and_sha256sums_verified(tmp_path)

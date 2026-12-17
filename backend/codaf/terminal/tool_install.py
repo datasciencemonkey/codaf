@@ -9,6 +9,7 @@ tests never touch the network.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import json
@@ -90,12 +91,13 @@ def _verify(path: Path, expected: str | None, label: str) -> None:
         raise ToolInstallError(f"{label}: checksum mismatch (download rejected)")
 
 
-def _install_bytes_atomically(data: bytes, dest: Path) -> Path:
+def _install_file_atomically(src: Path, dest: Path) -> Path:
+    """Copy ``src`` beside ``dest`` (same filesystem), chmod 0755, then atomically rename."""
     dest.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", dir=dest.parent)
     try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
+        with os.fdopen(fd, "wb") as out, src.open("rb") as inp:
+            shutil.copyfileobj(inp, out, 1024 * 1024)
         os.chmod(tmp_name, 0o755)  # noqa: S103 - owner-writable executable, like any CLI
         os.replace(tmp_name, dest)
     except BaseException:
@@ -103,6 +105,32 @@ def _install_bytes_atomically(data: bytes, dest: Path) -> Path:
             os.unlink(tmp_name)
         raise
     return dest
+
+
+def _extract_zip_member(archive: Path, member: str, out: Path) -> None:
+    try:
+        with zipfile.ZipFile(archive) as zf, zf.open(member) as inp, out.open("wb") as fh:
+            shutil.copyfileobj(inp, fh, 1024 * 1024)
+    except (zipfile.BadZipFile, KeyError) as exc:
+        raise ToolInstallError("Databricks CLI: release archive is malformed") from exc
+
+
+_HAS_TAR_DATA_FILTER = hasattr(tarfile, "data_filter")
+
+
+def _safe_extract_tar(archive: Path, dest: Path) -> None:
+    """Extract with the stdlib ``data`` filter, or an equivalent check on Python < 3.11.4."""
+    with tarfile.open(archive, mode="r:gz") as tf:
+        if _HAS_TAR_DATA_FILTER:
+            tf.extractall(dest, filter="data")
+            return
+        root = dest.resolve()
+        members = tf.getmembers()
+        for m in members:
+            target = (dest / m.name).resolve()
+            if not (m.isfile() or m.isdir()) or not target.is_relative_to(root):
+                raise tarfile.TarError(f"unsafe archive member: {m.name}")
+        tf.extractall(dest, members=members)  # noqa: S202 - every member validated above
 
 
 def _local_bin(home_dir: Path) -> Path:
@@ -150,13 +178,13 @@ async def install_databricks_cli(
     with tempfile.TemporaryDirectory(prefix="codaf-dbcli-") as tmp:
         archive = Path(tmp) / asset
         await download(f"{base}/{asset}", archive)
-        _verify(archive, sums.get(asset), "Databricks CLI")
-        try:
-            with zipfile.ZipFile(archive) as zf:
-                data = zf.read("databricks")
-        except (zipfile.BadZipFile, KeyError) as exc:
-            raise ToolInstallError("Databricks CLI: release archive is malformed") from exc
-    return _install_bytes_atomically(data, _local_bin(home_dir) / "databricks")
+        # Hashing/unzipping ~100 MB runs off the event loop serving HTTP, WS & the sidecar.
+        await asyncio.to_thread(_verify, archive, sums.get(asset), "Databricks CLI")
+        member = Path(tmp) / "databricks"
+        await asyncio.to_thread(_extract_zip_member, archive, "databricks", member)
+        return await asyncio.to_thread(
+            _install_file_atomically, member, _local_bin(home_dir) / "databricks"
+        )
 
 
 def _codex_triple(machine: str | None) -> str:
@@ -186,20 +214,24 @@ async def install_codex_release(
     with tempfile.TemporaryDirectory(prefix="codaf-codex-") as tmp:
         archive = Path(tmp) / asset
         await download(f"{base}/{asset}", archive)
-        _verify(archive, sums.get(asset), "Codex")
+        await asyncio.to_thread(_verify, archive, sums.get(asset), "Codex")
         staging = Path(tmp) / "pkg"
         staging.mkdir()
         try:
-            with tarfile.open(archive, mode="r:gz") as tf:
-                tf.extractall(staging, filter="data")  # rejects traversal, links out, devices
+            # Rejects traversal, links pointing outside, and device nodes.
+            await asyncio.to_thread(_safe_extract_tar, archive, staging)
         except (tarfile.TarError, OSError) as exc:
             raise ToolInstallError("Codex: release archive is malformed or unsafe") from exc
         if not (staging / "bin" / "codex").is_file():
             raise ToolInstallError("Codex: release archive is missing bin/codex")
-        install_root.parent.mkdir(parents=True, exist_ok=True)
-        if install_root.exists():
-            shutil.rmtree(install_root)
-        shutil.move(str(staging), str(install_root))
+
+        def _place() -> None:
+            install_root.parent.mkdir(parents=True, exist_ok=True)
+            if install_root.exists():
+                shutil.rmtree(install_root)
+            shutil.move(str(staging), str(install_root))
+
+        await asyncio.to_thread(_place)
     target = install_root / "bin" / "codex"
     os.chmod(target, 0o755)  # noqa: S103 - owner-writable executable, like any CLI
     link = _local_bin(home_dir) / "codex"
@@ -239,9 +271,10 @@ async def install_claude_native(
     with tempfile.TemporaryDirectory(prefix="codaf-claude-") as tmp:
         binary = Path(tmp) / "claude"
         await download(f"{CLAUDE_RELEASES_BASE}/{version}/{plat}/claude", binary)
-        _verify(binary, checksum, "Claude Code")
-        data = binary.read_bytes()
-    return _install_bytes_atomically(data, _local_bin(home_dir) / "claude")
+        await asyncio.to_thread(_verify, binary, checksum, "Claude Code")
+        return await asyncio.to_thread(
+            _install_file_atomically, binary, _local_bin(home_dir) / "claude"
+        )
 
 
 def _system_tls() -> ssl.SSLContext:

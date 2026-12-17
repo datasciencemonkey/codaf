@@ -385,3 +385,68 @@ async def test_session_creation_kicks_pending_configure_when_broker_bearer_appea
         await asyncio.wait_for(prov.wait_idle(), timeout=5)
         assert (await prov.status())["phase"] == "ready"
         await mgr.close_session(res.json()["session_id"])
+
+
+async def test_partial_install_failure_still_configures_when_bearer_arrives(
+    tmp_path: Path,
+) -> None:
+    """Review #1: a failed codex install must not block the deferred ug configure."""
+    _exe(tmp_path / "sys" / "npm")
+    cache = OboTokenCache()
+    runner = _Recorder(tmp_path, npm_rc=1)
+    calls: list[str] = []
+
+    async def _claude_ok(**kwargs: Any) -> Path:
+        calls.append("claude")
+        dest = kwargs["home_dir"] / ".local" / "bin" / "claude"
+        _exe(dest)
+        return dest
+
+    async def _codex_boom(**_kwargs: Any) -> Path:
+        calls.append("codex")
+        raise OSError("disk full")  # review #5: non-ToolInstallError must not abort the run
+
+    prov = _make(
+        tmp_path, runner, cache=cache, search_path=str(tmp_path / "sys"),
+        agent_fallbacks={"claude": _claude_ok, "codex": _codex_boom},
+    )
+    try:
+        await prov.ensure_ready()
+    except RuntimeError as exc:
+        assert "Codex" in str(exc)
+    assert (await prov.status())["phase"] == "error"
+
+    cache.update("first-owner-request")
+    await asyncio.wait_for(prov.wait_idle(), timeout=5)
+    st = await prov.status()
+    assert st["configured"] is True
+    assert any(len(a) > 1 and a[1] == "configure" for a, _ in runner.calls)
+    assert st["components"]["claude"]["ready"] is True
+
+
+async def test_cancelled_runner_kills_its_child(tmp_path: Path) -> None:
+    """Review #6: shutdown must not leave npm / ug configure running."""
+    from codaf.terminal.ug_wiring import _default_runner
+
+    pid_file = tmp_path / "pid"
+    script = f"echo $$ > {pid_file}; exec sleep 30"
+    task = asyncio.create_task(
+        _default_runner(["/bin/sh", "-c", script], {"PATH": "/bin:/usr/bin"}, 60)
+    )
+    for _ in range(100):
+        if pid_file.exists() and pid_file.read_text().strip():
+            break
+        await asyncio.sleep(0.02)
+    pid = int(pid_file.read_text())
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    await asyncio.sleep(0.05)
+    try:
+        os.kill(pid, 0)
+        alive = True
+    except ProcessLookupError:
+        alive = False
+    assert alive is False
