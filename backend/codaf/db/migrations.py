@@ -28,6 +28,7 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
         "turns",
         "a2ui_surfaces",
         "llm_calls",
+        "terminal_auth_mode",
     }
 )
 
@@ -475,11 +476,24 @@ MIGRATION_V4_SQL: tuple[str, ...] = (
     "ALTER TABLE codaf.a2ui_surfaces ADD COLUMN IF NOT EXISTS prompt TEXT",
 )
 
+MIGRATION_V5_SQL: tuple[str, ...] = (
+    # #122: the owner's terminal bearer-mode choice (OBO or a plugin mode), row-HMAC'd.
+    """
+    CREATE TABLE IF NOT EXISTS codaf.terminal_auth_mode (
+        owner_user TEXT PRIMARY KEY,
+        mode_id TEXT NOT NULL,
+        row_hmac TEXT NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+)
+
 VERSIONED_MIGRATIONS: tuple[tuple[int, str, tuple[str, ...]], ...] = (
     (1, "core_codaf_schema", SCHEMA_SQL),
     (2, "runs_constraints_and_idempotency", MIGRATION_V2_SQL),
     (3, "llm_calls_and_run_report", MIGRATION_V3_SQL),
     (4, "conversation_genie_id_and_surface_metadata", MIGRATION_V4_SQL),
+    (5, "terminal_auth_mode", MIGRATION_V5_SQL),
 )
 
 
