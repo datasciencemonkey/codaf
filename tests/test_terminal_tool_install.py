@@ -242,3 +242,30 @@ async def test_install_claude_native_fallback_verifies_manifest_checksum(tmp_pat
             machine="aarch64", musl=False,
         )
     assert not dest.exists()
+
+
+async def test_default_downloaders_use_system_trust_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Same CA trust as curl/uv/npm (system bundle), so TLS-intercepting egress still works."""
+    import ssl
+
+    import httpx
+
+    from codaf.terminal import tool_install
+
+    seen: list[object] = []
+
+    class _Client:
+        def __init__(self, **kwargs: object) -> None:
+            seen.append(kwargs.get("verify"))
+            raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(httpx, "AsyncClient", _Client)
+    with pytest.raises(ToolInstallError):
+        await tool_install.httpx_fetch_text("https://example.invalid/x")
+    with pytest.raises(ToolInstallError):
+        await tool_install.httpx_download("https://example.invalid/x", tmp_path / "x")
+    assert len(seen) == 2
+    assert all(isinstance(v, ssl.SSLContext) for v in seen)
+    assert all(v.verify_mode == ssl.CERT_REQUIRED for v in seen)  # type: ignore[union-attr]

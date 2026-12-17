@@ -77,7 +77,8 @@ def build_terminal_ug_env(
     py = python_executable or sys.executable
     ws_url = normalize_workspace_url(workspace_host)
     local_bin = str(home / ".local" / "bin")
-    py_bin = str(Path(py).resolve().parent) if py else ""
+    # The venv's bin dir (not the symlink-resolved interpreter dir, which is often /usr/bin).
+    py_bin = str(Path(py).absolute().parent) if py else ""
     current_path = base_path if base_path is not None else os.environ.get("PATH", "")
     path_dirs = [d for d in (local_bin, py_bin) if d]
 

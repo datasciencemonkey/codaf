@@ -15,6 +15,7 @@ import json
 import os
 import platform
 import re
+import ssl
 import tarfile
 import tempfile
 import zipfile
@@ -227,6 +228,11 @@ async def install_claude_native(
     return _install_bytes_atomically(data, _local_bin(home_dir) / "claude")
 
 
+def _system_tls() -> ssl.SSLContext:
+    """System CA bundle (what curl/uv/npm use) so TLS-intercepting egress proxies still verify."""
+    return ssl.create_default_context()
+
+
 async def httpx_fetch_text(url: str) -> str:
     """Default small-text fetcher (HTTPS only, redirects followed)."""
     import httpx
@@ -234,7 +240,9 @@ async def httpx_fetch_text(url: str) -> str:
     if not url.startswith("https://"):
         raise ToolInstallError("Refusing non-HTTPS download")
     try:
-        async with httpx.AsyncClient(follow_redirects=True, timeout=30.0) as client:
+        async with httpx.AsyncClient(
+            follow_redirects=True, timeout=30.0, verify=_system_tls()
+        ) as client:
             resp = await client.get(url, headers={"Accept": "application/json, text/plain"})
             resp.raise_for_status()
             return resp.text
@@ -251,7 +259,9 @@ async def httpx_download(url: str, dest: Path) -> None:
     total = 0
     try:
         async with (
-            httpx.AsyncClient(follow_redirects=True, timeout=120.0) as client,
+            httpx.AsyncClient(
+                follow_redirects=True, timeout=120.0, verify=_system_tls()
+            ) as client,
             client.stream("GET", url) as resp,
         ):
             resp.raise_for_status()

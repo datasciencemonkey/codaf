@@ -386,3 +386,23 @@ def test_codex_fallback_never_clobbers_ug_or_user_config(tmp_path: Path) -> None
     )
     _write_system_ai_agent_configs(**kwargs)
     assert 'command = "/opt/ug"' in codex_cfg.read_text(encoding="utf-8")
+
+
+def test_pty_path_uses_venv_bin_not_resolved_system_python_dir(tmp_path: Path) -> None:
+    """A venv python symlinked to /usr/bin/python3 must not put /usr/bin (sudo...) first."""
+    venv_bin = tmp_path / "venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    py = venv_bin / "python"
+    py.symlink_to(sys.executable)
+    env = build_terminal_ug_env(
+        workspace_host=WS,
+        bearer_socket=None,
+        home_dir=tmp_path,
+        python_executable=str(py),
+        base_path="/opt/base",
+    )
+    assert env["PATH"].split(os.pathsep) == [
+        str(tmp_path / ".local" / "bin"),
+        str(venv_bin),
+        "/opt/base",
+    ]
