@@ -90,17 +90,33 @@ class _Flow:
     device_code: str = field(repr=False)  # never leaves this process
 
 
-def _safe_verification_uri(raw: str) -> str:
-    """Only https links (http only for loopback mocks) ever reach the bar."""
+_DATABRICKS_SUFFIXES = (".databricks.com", ".azuredatabricks.net")
+
+
+def _safe_verification_uri(raw: str, *, workspace_host: str | None = None) -> str:
+    """Only a link to the workspace or a Databricks host ever reaches the bar.
+
+    https with no userinfo, host == the workspace host or under a Databricks domain; plain http
+    only for a loopback mock IdP. Anything else is refused rather than rendered.
+    """
     parsed = urlparse(raw)
-    host = parsed.hostname or ""
-    if parsed.scheme == "https" and host:
-        return raw
+    host = (parsed.hostname or "").lower()
+    bad = TerminalAuthModeError("Databricks returned an unexpected sign-in link.")
+    if not host or parsed.username is not None or parsed.password is not None or "@" in (
+        parsed.netloc
+    ):
+        raise bad
     if parsed.scheme == "http":
         with contextlib.suppress(ValueError):
             if host == "localhost" or ipaddress.ip_address(host).is_loopback:
                 return raw
-    raise TerminalAuthModeError("Databricks returned an unexpected sign-in link.")
+        raise bad
+    if parsed.scheme != "https":
+        raise bad
+    ws_host = (urlparse(workspace_host).hostname or "").lower() if workspace_host else ""
+    if (ws_host and host == ws_host) or host.endswith(_DATABRICKS_SUFFIXES):
+        return raw
+    raise bad
 
 
 class NightOwlMode:
@@ -115,6 +131,7 @@ class NightOwlMode:
         broker: _Broker | None,
         device_client: _DeviceClient | None,
         unavailable_reason: str | None = None,
+        workspace_host: str | None = None,
         scopes: tuple[str, ...] = NIGHT_OWL_SCOPES,
         lead_seconds: float = REFRESH_LEAD_SECONDS,
         clock: Callable[[], float] | None = None,
@@ -123,6 +140,7 @@ class NightOwlMode:
         self._scopes = enforce_scopes(scopes)
         self._broker = broker
         self._device = device_client
+        self._workspace_host = workspace_host
         self._unavailable = unavailable_reason
         if broker is None or device_client is None:
             self._unavailable = unavailable_reason or "Night Owl isn't configured on this app."
@@ -325,7 +343,9 @@ class NightOwlMode:
         assert self._device is not None
         try:
             started = await self._device.start_device_login(scopes=" ".join(self._scopes))
-            verification_uri = _safe_verification_uri(str(started["verification_uri"]))
+            verification_uri = _safe_verification_uri(
+                str(started["verification_uri"]), workspace_host=self._workspace_host
+            )
         except TerminalAuthModeError:
             raise
         except Exception as exc:

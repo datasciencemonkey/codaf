@@ -61,6 +61,7 @@ function safeLink(raw: string | null | undefined): URL | null {
   if (!raw) return null;
   try {
     const url = new URL(raw);
+    if (url.username || url.password) return null; // userinfo tricks: https://real@evil/
     return url.protocol === "https:" || url.protocol === "http:" ? url : null;
   } catch {
     return null;

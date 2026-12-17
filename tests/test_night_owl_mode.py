@@ -136,7 +136,11 @@ class Rig:
             owner_user=OWNER,
         )
         self.mode = NightOwlMode(
-            broker=self.broker, device_client=self.device, clock=mt.clock, sleep=mt.sleep
+            broker=self.broker,
+            device_client=self.device,
+            workspace_host=WS,
+            clock=mt.clock,
+            sleep=mt.sleep,
         )
         self.modes.register(self.mode)
         _RIGS.append(self)
@@ -359,3 +363,29 @@ async def test_plugin_registers_unavailable_without_offline_oauth() -> None:
     with pytest.raises(TerminalAuthModeError):
         await modes.select(MODE_ID)
     assert seam.mode == OBO_MODE
+
+
+@pytest.mark.parametrize(
+    ("uri", "ok"),
+    [
+        ("https://ws-122.cloud.databricks.com/oidc/device", True),
+        ("https://accounts.cloud.databricks.com/oidc/device", True),
+        ("https://adb-1.azuredatabricks.net/oidc/device", True),
+        ("https://ws-122.cloud.databricks.com@evil.example/oidc/device", False),
+        ("https://user:pw@ws-122.cloud.databricks.com/oidc/device", False),
+        ("https://evil.example/oidc/device", False),
+        ("https://databricks.com.evil.example/x", False),
+        ("http://ws-122.cloud.databricks.com/oidc/device", False),
+        ("http://127.0.0.1:4242/oidc/device", True),  # loopback mock IdP only
+        ("javascript:alert(1)", False),
+    ],
+)
+def test_verification_link_is_pinned_to_databricks_hosts(uri: str, ok: bool) -> None:
+    """Review M2: never hand the owner a sign-in link to a lookalike or userinfo-trick host."""
+    from codaf_night_owl.mode import _safe_verification_uri
+
+    if ok:
+        assert _safe_verification_uri(uri, workspace_host=WS) == uri
+    else:
+        with pytest.raises(TerminalAuthModeError):
+            _safe_verification_uri(uri, workspace_host=WS)

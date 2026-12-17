@@ -93,6 +93,19 @@ describe("Terminal auth-mode knob (#122)", () => {
     expect(document.body.textContent).not.toMatch(/device_code|opaque-flow/);
   });
 
+  it("enabling: a userinfo-trick link is shown as text, not a link", () => {
+    render(
+      <TerminalView
+        ugStatus={status({
+          state: "enabling",
+          user_code: "OWL-0003",
+          verification_uri: "https://ws.cloud.databricks.com@evil.example/oidc/device",
+        })}
+      />
+    );
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
   it("enabling: a non-http(s) verification link is shown as text, not a link", () => {
     render(
       <TerminalView

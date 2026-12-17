@@ -40,6 +40,7 @@ class NightOwlAuthPlugin:
             broker=None if reason else broker,
             device_client=None if reason else device_client,
             unavailable_reason=reason,
+            workspace_host=getattr(ctx, "workspace_host", None),
         )
         modes.register(self.mode)
         logger.info("Night Owl mode registered (%s)", "unavailable" if reason else "available")
