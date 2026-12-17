@@ -232,3 +232,44 @@ async def test_aclose_stops_listening_and_clears_url() -> None:
     assert svc.url is None
     with pytest.raises(OSError):
         await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port), timeout=2.0)
+
+
+async def test_slow_bearer_source_times_out_to_503_and_aclose_never_hangs() -> None:
+    class _Slow:
+        async def __call__(self) -> Bearer | None:
+            await asyncio.sleep(30)
+            return FAKE_BEARER
+
+    svc = TerminalMetadataService(
+        workspace_host=WS, bearer_source=_Slow(), bearer_timeout_seconds=0.2
+    )
+    await svc.start()
+    try:
+        resp = await _get(svc.url or "", GOOD)
+        assert resp.status_code == 503
+        # an idle client connection must not hold shutdown open
+        port = urlparse(svc.url or "").port
+        _r, w = await asyncio.open_connection("127.0.0.1", port)
+    finally:
+        await asyncio.wait_for(svc.aclose(), timeout=3.0)
+    w.close()
+
+
+async def test_connection_cap_refuses_excess_idle_connections() -> None:
+    svc = TerminalMetadataService(
+        workspace_host=WS, bearer_source=_Source(FAKE_BEARER), max_connections=2
+    )
+    await svc.start()
+    port = urlparse(svc.url or "").port
+    held = [await asyncio.open_connection("127.0.0.1", port) for _ in range(2)]
+    try:
+        await asyncio.sleep(0.05)
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        data = await asyncio.wait_for(reader.read(), timeout=2.0)
+        assert data.startswith(b"HTTP/1.1 503") or data == b""
+        assert FAKE.encode() not in data
+        writer.close()
+    finally:
+        for _r, w in held:
+            w.close()
+        await svc.aclose()

@@ -36,7 +36,10 @@ VERSION_HEADER = "x-databricks-metadata-version"
 HOST_HEADER = "x-databricks-host"
 LOOPBACK_HOST = "127.0.0.1"
 _MAX_HEAD_BYTES = 8192
-_READ_TIMEOUT_SECONDS = 5.0
+_READ_TIMEOUT_SECONDS = 2.0
+_DEFAULT_BEARER_TIMEOUT_SECONDS = 8.0  # under the SDKs' 10s metadata-service client timeout
+_DEFAULT_MAX_CONNECTIONS = 32
+_CLOSE_TIMEOUT_SECONDS = 2.0
 _REASONS = {
     200: "OK",
     400: "Bad Request",
@@ -78,12 +81,17 @@ class TerminalMetadataService:
         workspace_host: str,
         bearer_source: BearerSource,
         path_token: str | None = None,
+        bearer_timeout_seconds: float = _DEFAULT_BEARER_TIMEOUT_SECONDS,
+        max_connections: int = _DEFAULT_MAX_CONNECTIONS,
     ) -> None:
         self._workspace = canonical_host(workspace_host)
         self._bearer_source = bearer_source
+        self._bearer_timeout = bearer_timeout_seconds
+        self._max_connections = max(1, max_connections)
         self._path = "/" + (path_token or secrets.token_urlsafe(32))
         self._server: asyncio.AbstractServer | None = None
         self._port: int | None = None
+        self._writers: set[asyncio.StreamWriter] = set()
 
     @property
     def url(self) -> str | None:
@@ -110,8 +118,11 @@ class TerminalMetadataService:
         server, self._server, self._port = self._server, None, None
         if server is not None:
             server.close()
+            # Python 3.12+ wait_closed() waits for every open connection: drop them first.
+            for writer in list(self._writers):
+                writer.transport.abort()
             with contextlib.suppress(Exception):
-                await server.wait_closed()
+                await asyncio.wait_for(server.wait_closed(), timeout=_CLOSE_TIMEOUT_SECONDS)
 
     # ------------------------------------------------------------------ protocol
     async def respond(
@@ -133,7 +144,10 @@ class TerminalMetadataService:
             return 400, {"error": "missing_databricks_host"}
         if self._workspace is None or canonical_host(requested[0]) != self._workspace:
             return 403, {"error": "workspace_host_mismatch"}
-        bearer = await self._bearer_source()
+        try:
+            bearer = await asyncio.wait_for(self._bearer_source(), timeout=self._bearer_timeout)
+        except TimeoutError:
+            bearer = None
         if bearer is None:
             return 503, {"error": "no_active_databricks_session"}
         return 200, {
@@ -150,17 +164,30 @@ class TerminalMetadataService:
     async def _handle_client(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
-        status = 500
-        body: dict[str, object] = {"error": "internal_error"}
+        if len(self._writers) >= self._max_connections:
+            await self._send(writer, 503, {"error": "too_many_connections"})
+            return
+        self._writers.add(writer)
         try:
-            parsed = await self._read_head(reader)
-            if isinstance(parsed, int):
-                status, body = parsed, {"error": "bad_request"}
-            else:
-                status, body = await self.respond(*parsed)
-        except Exception as exc:  # never echo request data or tokens
-            logger.warning("metadata-service request failed: %s", type(exc).__name__)
-        logger.debug("metadata-service responded %s", status)
+            status = 500
+            body: dict[str, object] = {"error": "internal_error"}
+            try:
+                parsed = await self._read_head(reader)
+                if isinstance(parsed, int):
+                    status, body = parsed, {"error": "bad_request"}
+                else:
+                    status, body = await self.respond(*parsed)
+            except Exception as exc:  # never echo request data or tokens
+                logger.warning("metadata-service request failed: %s", type(exc).__name__)
+            logger.debug("metadata-service responded %s", status)
+            await self._send(writer, status, body)
+        finally:
+            self._writers.discard(writer)
+
+    @staticmethod
+    async def _send(
+        writer: asyncio.StreamWriter, status: int, body: dict[str, object]
+    ) -> None:
         payload = json.dumps(body).encode()
         head = (
             f"HTTP/1.1 {status} {_REASONS.get(status, 'Error')}\r\n"
