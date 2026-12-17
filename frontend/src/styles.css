@@ -1706,6 +1706,117 @@ input::placeholder {
   overflow-wrap: anywhere;
 }
 
+/* #122: OBO <-> plugin-mode knob. Calm segmented toggle; labels and badge come from the server. */
+.codaf-auth-knob {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+.codaf-auth-knob-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.codaf-auth-knob-toggle {
+  display: inline-flex;
+  flex-shrink: 0;
+  padding: 2px;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  background: var(--surface-subtle);
+}
+
+.codaf-auth-knob-toggle button {
+  min-height: 28px;
+  padding: 2px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  box-shadow: none;
+}
+
+.codaf-auth-knob-toggle button.is-on {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 0 0 1px var(--rule);
+}
+
+.codaf-auth-knob[data-state="active"] .codaf-auth-knob-toggle button.is-on[data-mode]:not([data-mode="obo"]) {
+  background: var(--ok-tint);
+  color: var(--ok);
+  box-shadow: 0 0 0 1px var(--ok-border);
+}
+
+.codaf-auth-knob[data-state="paused_auth"] .codaf-auth-knob-toggle button.is-on:not([data-mode="obo"]),
+.codaf-auth-knob[data-state="enabling"] .codaf-auth-knob-toggle button.is-on:not([data-mode="obo"]) {
+  background: var(--warn-tint);
+  color: var(--warn);
+  box-shadow: 0 0 0 1px var(--warn-border);
+}
+
+.codaf-auth-knob-toggle button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.codaf-auth-knob-badge {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.codaf-auth-knob-code,
+.codaf-auth-knob-detail {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.codaf-auth-knob-code code {
+  padding: 1px 6px;
+  border: 1px solid var(--warn-border);
+  border-radius: 6px;
+  background: var(--warn-tint);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.codaf-auth-knob-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.codaf-auth-knob-forget {
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 0.75rem;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  box-shadow: none;
+}
+
+.codaf-auth-knob-error {
+  margin: 0;
+  color: var(--err);
+  overflow-wrap: break-word;
+}
+
 .codaf-ug-launchers {
   display: flex;
   flex-wrap: wrap;
