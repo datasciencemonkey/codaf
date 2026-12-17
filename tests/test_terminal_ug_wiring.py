@@ -208,7 +208,7 @@ async def test_ug_provisioner_install_pypi_fallback_and_system_ai_configure(
 
     # Verify non-destructive fallback configs written with system.ai.* models & ug auth-token
     claude_cfg = json.loads((tmp_path / ".claude" / "settings.json").read_text(encoding="utf-8"))
-    assert claude_cfg["apiKeyHelper"] == "ug auth-token"
+    assert "auth-token --host https://fevm-serverless-9cefok" in claude_cfg["apiKeyHelper"]
     assert (
         claude_cfg["env"]["ANTHROPIC_BASE_URL"]
         == "https://fevm-serverless-9cefok.cloud.databricks.com/ai-gateway/anthropic"
@@ -281,3 +281,81 @@ async def test_terminal_ug_api_routes_status_and_setup(tmp_path: Path) -> None:
         body: dict[str, Any] = res.json()
         assert body["configured"] is True
         assert cache.get() == "fresh-obo-from-browser"
+
+
+WS = "https://fevm-serverless-9cefok.cloud.databricks.com"
+
+
+def test_codex_fallback_config_carries_ug_auth_command(tmp_path: Path) -> None:
+    import tomllib
+
+    from codaf.terminal.ug_wiring import _write_system_ai_agent_configs
+
+    ug = str(tmp_path / ".local" / "bin" / "ug")
+    _write_system_ai_agent_configs(
+        home_dir=tmp_path,
+        workspace_url=WS,
+        claude_model=DEFAULT_SYSTEM_AI_CLAUDE_MODEL,
+        codex_model=DEFAULT_SYSTEM_AI_CODEX_MODEL,
+        ug_bin=ug,
+    )
+    doc = tomllib.loads((tmp_path / ".codex" / "config.toml").read_text(encoding="utf-8"))
+    assert doc["model"] == DEFAULT_SYSTEM_AI_CODEX_MODEL
+    assert doc["model_provider"] == "databricks"
+    provider = doc["model_providers"]["databricks"]
+    assert provider["base_url"] == f"{WS}/ai-gateway/codex/v1"
+    assert provider["wire_api"] == "responses"
+    # Same shape ug writes: run `ug auth-token` directly (no shell) for a fresh bearer
+    assert provider["auth"]["command"] == ug
+    assert provider["auth"]["args"] == ["auth-token", "--host", WS]
+    assert provider["auth"]["timeout_ms"] >= 5000
+    assert "requires_openai_auth" not in provider
+    text = (tmp_path / ".codex" / "config.toml").read_text(encoding="utf-8")
+    assert "token" not in text.replace("auth-token", "")
+    # Claude: apiKeyHelper is the same ug helper
+    claude = json.loads((tmp_path / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    assert claude["apiKeyHelper"].endswith(f"auth-token --host {WS}")
+
+
+def test_codex_fallback_never_clobbers_ug_or_user_config(tmp_path: Path) -> None:
+    from codaf.terminal.ug_wiring import _write_system_ai_agent_configs
+
+    codex_cfg = tmp_path / ".codex" / "config.toml"
+    codex_cfg.parent.mkdir(parents=True)
+    claude_cfg = tmp_path / ".claude" / "settings.json"
+    claude_cfg.parent.mkdir(parents=True)
+    ug_written_helper = f"/opt/ug auth-token --host {WS} --profile x"
+    claude_cfg.write_text(
+        json.dumps({"apiKeyHelper": ug_written_helper, "env": {"ANTHROPIC_BASE_URL": "x"}}),
+        encoding="utf-8",
+    )
+    kwargs: dict[str, Any] = {
+        "home_dir": tmp_path,
+        "workspace_url": WS,
+        "claude_model": DEFAULT_SYSTEM_AI_CLAUDE_MODEL,
+        "codex_model": DEFAULT_SYSTEM_AI_CODEX_MODEL,
+        "ug_bin": "/opt/ug",
+    }
+    for existing in (
+        # ug's legacy-layout (< Codex 0.134) shared config
+        'profile = "ucode"\n[profiles.ucode]\nmodel_provider = "Databricks"\n',
+        # a user's own config
+        'model = "o4"\n',
+    ):
+        codex_cfg.write_text(existing, encoding="utf-8")
+        _write_system_ai_agent_configs(**kwargs)
+        assert codex_cfg.read_text(encoding="utf-8") == existing
+
+    # ug's own Claude helper is kept verbatim (never downgraded to a CoDAF one)
+    assert json.loads(claude_cfg.read_text(encoding="utf-8"))["apiKeyHelper"] == ug_written_helper
+
+    # A #119-era CoDAF config (no auth command -> codex sends no bearer) IS upgraded in place
+    codex_cfg.write_text(
+        'model = "system.ai.gpt-5-5"\nmodel_provider = "databricks"\n\n'
+        '[model_providers.databricks]\nname = "Databricks"\n'
+        f'base_url = "{WS}/ai-gateway/codex/v1"\nwire_api = "responses"\n'
+        "requires_openai_auth = false\n",
+        encoding="utf-8",
+    )
+    _write_system_ai_agent_configs(**kwargs)
+    assert 'command = "/opt/ug"' in codex_cfg.read_text(encoding="utf-8")

@@ -112,16 +112,69 @@ async def _default_runner(
     )
 
 
+CODAF_CODEX_MARKER = "# Managed by CoDAF Browser Terminal"
+CODEX_AUTH_TIMEOUT_MS = 60000
+CODEX_AUTH_REFRESH_MS = 900000
+
+
+def _toml_str(value: str) -> str:
+    # JSON string escaping is a valid TOML basic string for the ASCII URLs/paths we emit.
+    return json.dumps(value)
+
+
+def _render_codex_config(*, workspace_url: str, codex_model: str, ug_bin: str) -> str:
+    args = ", ".join(_toml_str(a) for a in ("auth-token", "--host", workspace_url))
+    return (
+        f"{CODAF_CODEX_MARKER} (plain `codex` -> Databricks system.ai via `ug auth-token`).\n"
+        "# Holds no credentials: the bearer is minted on demand by the auth command below.\n"
+        f"model = {_toml_str(codex_model)}\n"
+        'model_provider = "databricks"\n'
+        "\n"
+        "[model_providers.databricks]\n"
+        'name = "Databricks"\n'
+        f"base_url = {_toml_str(workspace_url + '/ai-gateway/codex/v1')}\n"
+        'wire_api = "responses"\n'
+        "\n"
+        "[model_providers.databricks.auth]\n"
+        f"command = {_toml_str(ug_bin)}\n"
+        f"args = [{args}]\n"
+        f"timeout_ms = {CODEX_AUTH_TIMEOUT_MS}\n"
+        f"refresh_interval_ms = {CODEX_AUTH_REFRESH_MS}\n"
+    )
+
+
+def _codex_config_is_codaf_owned(text: str) -> bool:
+    """True for configs CoDAF wrote (marker, or the #119 shape that lacked an auth command)."""
+    if CODAF_CODEX_MARKER in text:
+        return True
+    legacy_119 = (
+        'model_provider = "databricks"' in text
+        and "[model_providers.databricks]" in text
+        and "/ai-gateway/codex/v1" in text
+        and "requires_openai_auth = false" in text
+        and "auth" not in text.replace("requires_openai_auth", "")
+    )
+    return legacy_119
+
+
 def _write_system_ai_agent_configs(
     *,
     home_dir: Path,
     workspace_url: str,
     claude_model: str,
     codex_model: str,
+    ug_bin: str | None = None,
 ) -> None:
-    """Write non-destructive Claude Code & Codex defaults wired to Databricks `system.ai.*`."""
+    """Write non-destructive Claude Code & Codex defaults wired to Databricks `system.ai.*`.
+
+    Never clobbers a config `ug configure` or the owner wrote; both agents authenticate by
+    running `ug auth-token`, which resolves the bearer via DATABRICKS_BEARER_COMMAND.
+    """
     if not workspace_url:
         return
+    helper_bin = ug_bin or "ug"
+    helper_cmd = f"{shlex.quote(helper_bin)} auth-token --host {shlex.quote(workspace_url)}"
+
     # 1. Claude Code (~/.claude/settings.json) using `ug auth-token` (no static API key!)
     claude_dir = home_dir / ".claude"
     claude_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -141,29 +194,36 @@ def _write_system_ai_agent_configs(
     claude_env.pop("ANTHROPIC_AUTH_TOKEN", None)
     claude_env["ANTHROPIC_BASE_URL"] = f"{workspace_url}/ai-gateway/anthropic"
     claude_env["ANTHROPIC_MODEL"] = claude_model
-    claude_env["ANTHROPIC_CUSTOM_HEADERS"] = "x-databricks-use-coding-agent-mode: true"
-    existing_claude["apiKeyHelper"] = "ug auth-token"
+    claude_env.setdefault(
+        "ANTHROPIC_CUSTOM_HEADERS", "x-databricks-use-coding-agent-mode: true"
+    )
+    current_helper = str(existing_claude.get("apiKeyHelper") or "")
+    if "auth-token" not in current_helper:
+        existing_claude["apiKeyHelper"] = helper_cmd
     existing_claude["env"] = claude_env
     claude_settings_path.write_text(
         json.dumps(existing_claude, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
 
-    # 2. Codex (~/.codex/config.toml) pointing at Databricks Unity Gateway Responses API
+    # 2. Codex (~/.codex/config.toml): plain `codex` reads only this file (ug's own config is
+    # ~/.codex/ucode.config.toml, selected by `ug codex`).
     codex_dir = home_dir / ".codex"
     codex_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     codex_cfg_path = codex_dir / "config.toml"
-    codex_toml = (
-        f'model = "{codex_model}"\n'
-        'model_provider = "databricks"\n'
-        "\n"
-        "[model_providers.databricks]\n"
-        'name = "Databricks"\n'
-        f'base_url = "{workspace_url}/ai-gateway/codex/v1"\n'
-        'wire_api = "responses"\n'
-        "requires_openai_auth = false\n"
+    if codex_cfg_path.is_file():
+        try:
+            current = codex_cfg_path.read_text(encoding="utf-8")
+        except OSError:
+            return
+        if not _codex_config_is_codaf_owned(current):
+            return
+    codex_cfg_path.write_text(
+        _render_codex_config(
+            workspace_url=workspace_url, codex_model=codex_model, ug_bin=helper_bin
+        ),
+        encoding="utf-8",
     )
-    codex_cfg_path.write_text(codex_toml, encoding="utf-8")
 
 
 class UgTerminalProvisioner:
