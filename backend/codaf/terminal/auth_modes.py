@@ -160,6 +160,10 @@ class TerminalAuthModes:
         mode.bind(self)
 
     @property
+    def has_modes(self) -> bool:
+        return bool(self._modes)
+
+    @property
     def selected(self) -> str:
         return self._selected
 
