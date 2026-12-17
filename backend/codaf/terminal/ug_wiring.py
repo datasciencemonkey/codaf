@@ -16,7 +16,7 @@ from typing import Any
 
 from codaf.security.child_env import build_child_env
 from codaf.terminal.bearer_sidecar import OboTokenCache
-from codaf.terminal.bearer_source import TerminalBearerSource
+from codaf.terminal.bearer_source import OBO_MODE, OBO_USER_API_SCOPES, TerminalBearerSource
 from codaf.terminal.tool_install import (
     Downloader,
     TextFetcher,
@@ -446,6 +446,19 @@ class UgTerminalProvisioner:
             "agents_detected": agents,
             "installing": self._installing,
             "last_error": self._last_error,
+            "auth": self._auth_status(bearer_ready),
+        }
+
+    def _auth_status(self, bearer_ready: bool) -> dict[str, Any] | None:
+        """Terminal auth indicator: active bearer mode + its scope limits (#121). No secrets."""
+        if not self._metadata_service_url:
+            return None
+        seam = self._bearer_source
+        return {
+            "mode": seam.mode if seam is not None else OBO_MODE,
+            "cli_auth": METADATA_SERVICE_AUTH_TYPE,
+            "scopes": list(seam.scopes if seam is not None else OBO_USER_API_SCOPES),
+            "ready": bearer_ready,
         }
 
     @staticmethod

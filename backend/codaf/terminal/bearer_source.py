@@ -116,18 +116,30 @@ def obo_bearer_source(
 class TerminalBearerSource:
     """The one swappable bearer seam shared by every terminal auth consumer."""
 
-    def __init__(self, source: BearerSource, *, mode: str = OBO_MODE) -> None:
+    def __init__(
+        self,
+        source: BearerSource,
+        *,
+        mode: str = OBO_MODE,
+        scopes: tuple[str, ...] = OBO_USER_API_SCOPES,
+    ) -> None:
         self._source = source
         self._mode = mode
+        self._scopes = scopes
 
     @property
     def mode(self) -> str:
         return self._mode
 
-    def use(self, source: BearerSource, *, mode: str) -> None:
+    @property
+    def scopes(self) -> tuple[str, ...]:
+        return self._scopes
+
+    def use(self, source: BearerSource, *, mode: str, scopes: tuple[str, ...]) -> None:
         """Swap the bearer source for every consumer at once (takes effect on the next fetch)."""
         self._source = source
         self._mode = mode
+        self._scopes = scopes
 
     async def __call__(self) -> Bearer | None:
         try:

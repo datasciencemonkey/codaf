@@ -45,7 +45,9 @@ from codaf.llm.orchestrator import AnthropicOrchestrator
 from codaf.omnigent.supervisor import OmnigentHostSupervisor
 from codaf.protocols import CredentialBroker
 from codaf.terminal.bearer_sidecar import OboTokenCache, TerminalBearerSidecar
+from codaf.terminal.bearer_source import TerminalBearerSource, obo_bearer_source
 from codaf.terminal.manager import PtySessionManager
+from codaf.terminal.metadata_service import TerminalMetadataService
 from codaf.terminal.ug_wiring import UgTerminalProvisioner
 from codaf.worker.loop import FactoryWorker
 
@@ -95,6 +97,8 @@ class BootstrappedRuntime:
     oidc_client: DatabricksDeviceCodeClient | None = None
     obo_token_cache: OboTokenCache | None = None
     bearer_sidecar: TerminalBearerSidecar | None = None
+    terminal_bearer_source: TerminalBearerSource | None = None
+    metadata_service: TerminalMetadataService | None = None
     ug_provisioner: UgTerminalProvisioner | None = None
     terminal_manager: PtySessionManager | None = None
 
@@ -114,6 +118,10 @@ class BootstrappedRuntime:
             main_app.state.obo_token_cache = self.obo_token_cache
         if self.bearer_sidecar is not None:
             main_app.state.bearer_sidecar = self.bearer_sidecar
+        if self.terminal_bearer_source is not None:
+            main_app.state.terminal_bearer_source = self.terminal_bearer_source
+        if self.metadata_service is not None:
+            main_app.state.metadata_service = self.metadata_service
         if self.ug_provisioner is not None:
             main_app.state.ug_provisioner = self.ug_provisioner
         if self.terminal_manager is not None:
@@ -379,11 +387,23 @@ async def bootstrap_runtime(
         )
         obo_token_cache = OboTokenCache()
         bearer_sidecar: TerminalBearerSidecar | None = None
+        terminal_bearer: TerminalBearerSource | None = None
+        metadata_service: TerminalMetadataService | None = None
         ug_provisioner: UgTerminalProvisioner | None = None
         terminal_manager: PtySessionManager | None = None
         if settings.enable_terminal:
-            bearer_sidecar = TerminalBearerSidecar(obo_cache=obo_token_cache, broker=broker)
+            # One bearer seam (#121) for both terminal auth paths: the 0600 socket behind
+            # DATABRICKS_BEARER_COMMAND (ug, claude, codex) and the loopback metadata-service
+            # endpoint behind DATABRICKS_AUTH_TYPE=metadata-service (plain `databricks`, SDKs).
+            terminal_bearer = TerminalBearerSource(obo_bearer_source(obo_token_cache, broker))
+            bearer_sidecar = TerminalBearerSidecar(
+                obo_cache=obo_token_cache, broker=broker, bearer_source=terminal_bearer
+            )
             sock_path = await bearer_sidecar.start()
+            metadata_service = TerminalMetadataService(
+                workspace_host=ws_host, bearer_source=terminal_bearer
+            )
+            metadata_url = await metadata_service.start()
             auto_install_ug = os.environ.get("CODAF_AUTO_INSTALL_UG", "").strip().lower() in {
                 "1",
                 "true",
@@ -393,6 +413,8 @@ async def bootstrap_runtime(
             ug_provisioner = UgTerminalProvisioner(
                 workspace_host=ws_host,
                 bearer_socket=sock_path,
+                metadata_service_url=metadata_url,
+                bearer_source=terminal_bearer,
                 obo_cache=obo_token_cache,
                 claude_model=orchestrator_model,
                 bearer_probe=bearer_sidecar.has_bearer,
@@ -423,12 +445,16 @@ async def bootstrap_runtime(
                 oidc_client=oidc_client,
                 obo_token_cache=obo_token_cache,
                 bearer_sidecar=bearer_sidecar,
+                terminal_bearer_source=terminal_bearer,
+                metadata_service=metadata_service,
                 ug_provisioner=ug_provisioner,
                 terminal_manager=terminal_manager,
             )
         finally:
             if ug_provisioner is not None:
                 await ug_provisioner.aclose()
+            if metadata_service is not None:
+                await metadata_service.aclose()
             if bearer_sidecar is not None:
                 await bearer_sidecar.aclose()
             await orchestrator.aclose()

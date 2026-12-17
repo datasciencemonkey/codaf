@@ -126,3 +126,39 @@ async def test_real_pty_env_has_cli_wiring_and_zero_token_material(tmp_path: Pat
         assert not list(tmp_path.rglob("*token*"))  # nothing written to disk either
     finally:
         await mgr.close_session(info["session_id"])
+
+
+async def test_status_reports_obo_auth_mode_scopes_and_readiness(tmp_path: Path) -> None:
+    bearer: list[Bearer] = []
+
+    async def _source() -> Bearer | None:
+        return bearer[0] if bearer else None
+
+    seam = TerminalBearerSource(_source)
+    prov = UgTerminalProvisioner(
+        workspace_host=WS,
+        home_dir=tmp_path,
+        metadata_service_url=MD_URL,
+        bearer_source=seam,
+        search_path="/nonexistent",
+        bearer_probe=lambda: _has(seam),
+    )
+    status = await prov.status()
+    assert status["auth"] == {
+        "mode": "OBO",
+        "cli_auth": "metadata-service",
+        "scopes": ["model-serving", "ai-gateway", "genie", "files"],
+        "ready": False,
+    }
+    bearer.append(Bearer(token="t", expires_on=int(time.time()) + 60))
+    status = await prov.status()
+    assert status["auth"]["ready"] is True
+    assert "t" not in {str(v) for v in status["auth"].values()}
+
+    # No metadata-service endpoint (e.g. a bare provisioner): no auth indicator at all.
+    bare = UgTerminalProvisioner(workspace_host=WS, home_dir=tmp_path, search_path="/x")
+    assert (await bare.status())["auth"] is None
+
+
+async def _has(seam: TerminalBearerSource) -> bool:
+    return (await seam()) is not None

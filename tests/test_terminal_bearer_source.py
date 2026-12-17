@@ -111,11 +111,13 @@ async def test_terminal_bearer_source_is_the_one_swappable_seam() -> None:
     assert seam.mode == OBO_MODE == "OBO"
     assert (await seam()) == Bearer(token="first", expires_on=1)
 
-    seam.use(_second, mode="Unattended")
+    assert seam.scopes == OBO_USER_API_SCOPES
+    seam.use(_second, mode="Unattended", scopes=("model-serving",))
     assert seam.mode == "Unattended"
+    assert seam.scopes == ("model-serving",)
     assert (await seam()).token == "second"  # type: ignore[union-attr]
 
-    seam.use(_broken, mode="OBO")
+    seam.use(_broken, mode="OBO", scopes=OBO_USER_API_SCOPES)
     assert await seam() is None  # a failing source never raises into a consumer
 
 
