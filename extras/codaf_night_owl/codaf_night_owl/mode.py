@@ -132,6 +132,7 @@ class NightOwlMode:
         self._controller: TerminalAuthModes | None = None
         self._lock = asyncio.Lock()
         self._state = NightOwlState.UNAVAILABLE if self._unavailable else NightOwlState.OFF
+        self._state_before_flow = NightOwlState.OFF
         self._error: str | None = None
         self._flow: _Flow | None = None
         self._poll_task: asyncio.Task[None] | None = None
@@ -342,6 +343,13 @@ class NightOwlMode:
             token_endpoint=started.get("token_endpoint"),
             device_code=str(started["device_code"]),
         )
+        # A failed or declined sign-in returns to where it started: OFF, or still PAUSED_AUTH
+        # (selected, serving nothing) when this was a re-login.
+        self._state_before_flow = (
+            NightOwlState.PAUSED_AUTH
+            if self._state is NightOwlState.PAUSED_AUTH
+            else NightOwlState.OFF
+        )
         self._state = NightOwlState.ENABLING
         self._poll_task = asyncio.create_task(self._poll(self._flow), name="night-owl-device")
 
@@ -383,7 +391,7 @@ class NightOwlMode:
 
     def _end_flow(self, error: str) -> None:
         self._flow = None
-        self._state = NightOwlState.OFF
+        self._state = self._state_before_flow
         self._error = error
 
     async def wait_flow(self) -> None:

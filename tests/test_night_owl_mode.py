@@ -257,7 +257,18 @@ async def test_invalid_grant_pauses_serves_nothing_and_re_login_recovers(
     st = await rig.status()
     assert st["state"] == "paused_auth" and "Sign in again" in (st["error"] or "")
 
+    # A declined re-login keeps it PAUSED (still selected, still serving nothing) with the reason.
     idp.revoked = False
+    idp.deny = True
+    await rig.modes.select(MODE_ID)
+    await until(lambda: mt.parked > 0)
+    await mt.advance(5)
+    await rig.mode.wait_flow()
+    st = await rig.status()
+    assert st["state"] == "paused_auth" and "declined" in (st["error"] or "")
+    assert await rig.seam() is None and rig.modes.selected == MODE_ID
+
+    idp.deny = False
     await _approve_device_flow(rig, idp, mt)  # the bar's re-login CTA is just "turn on" again
     assert (await rig.seam()).token == idp.issued_access[-1]  # type: ignore[union-attr]
 
