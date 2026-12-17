@@ -1783,6 +1783,12 @@ input::placeholder {
   overflow-wrap: anywhere;
 }
 
+.codaf-auth-knob-code a {
+  color: var(--ink);
+  font-weight: 600;
+  text-underline-offset: 2px;
+}
+
 .codaf-auth-knob-code code {
   padding: 1px 6px;
   border: 1px solid var(--warn-border);

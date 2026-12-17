@@ -367,7 +367,7 @@ class NightOwlMode:
                     )
                 except Exception as exc:
                     self._end_flow(
-                        "The sign-in was declined or failed. Turn Night Owl on to retry."
+                        "The sign-in was declined or failed. Try again when you're ready."
                     )
                     logger.warning("Night Owl device-code poll ended: %s", type(exc).__name__)
                     return
@@ -382,12 +382,12 @@ class NightOwlMode:
                     if self._flow is flow:
                         await self._go_active(token, expires_at)
                 return
-            self._end_flow("The sign-in code expired. Turn Night Owl on to get a new one.")
+            self._end_flow("The sign-in code expired. Try again to get a new one.")
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             logger.warning("Night Owl sign-in failed: %s", type(exc).__name__)
-            self._end_flow("Couldn't finish the Databricks sign-in. Turn Night Owl on to retry.")
+            self._end_flow("Couldn't finish the Databricks sign-in. Try again.")
 
     def _end_flow(self, error: str) -> None:
         self._flow = None

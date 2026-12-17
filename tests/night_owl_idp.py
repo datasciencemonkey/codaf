@@ -44,16 +44,27 @@ class MockIdP:
         self.issued_access: list[str] = []
         self.requests: list[tuple[str, dict[str, str]]] = []
         self.device_scopes: list[str] = []
+        # Mock *workspace* side: every Authorization header a non-OIDC request carried.
+        self.workspace_auth: list[tuple[str, str | None]] = []
         self.lock = threading.Lock()
 
     # ------------------------------------------------------------------ handlers
     def __call__(self, request: httpx.Request) -> httpx.Response:
         form = {k: v[0] for k, v in parse_qs(request.content.decode() or "").items()}
-        status, body = self.handle(request.method, request.url.path, form)
+        status, body = self.handle(
+            request.method, request.url.path, form, auth=request.headers.get("Authorization")
+        )
         return httpx.Response(status, json=body)
 
-    def handle(self, method: str, path: str, form: dict[str, str]) -> tuple[int, dict]:
+    def handle(
+        self, method: str, path: str, form: dict[str, str], *, auth: str | None = None
+    ) -> tuple[int, dict]:
         with self.lock:
+            if not path.startswith("/oidc/"):
+                self.workspace_auth.append((path, auth))
+                if path.startswith("/api/2.0/preview/scim/v2/Me"):
+                    return 200, {"id": "4242", "userName": "night-owl-sim@example.com"}
+                return 404, {"error_code": "NOT_FOUND"}
             self.requests.append((path, {k: v for k, v in form.items() if k == "grant_type"}))
             if method == "GET" and path.endswith("/oidc/.well-known/oauth-authorization-server"):
                 return 200, {
@@ -141,7 +152,12 @@ def serve_http(idp: MockIdP) -> Iterator[str]:
             length = int(self.headers.get("Content-Length") or 0)
             raw = self.rfile.read(length).decode() if length else ""
             form = {k: v[0] for k, v in parse_qs(raw).items()}
-            status, body = idp.handle(method, self.path.split("?", 1)[0], form)
+            status, body = idp.handle(
+                method,
+                self.path.split("?", 1)[0],
+                form,
+                auth=self.headers.get("Authorization"),
+            )
             data = json.dumps(body).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")

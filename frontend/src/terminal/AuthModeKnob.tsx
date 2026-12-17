@@ -148,6 +148,7 @@ export function AuthModeKnob({
 
       {state === "enabling" && alt.user_code && (
         <p className="codaf-auth-knob-code" data-testid="terminal-auth-knob-code" aria-live="polite">
+          {"Open "}
           {link ? (
             <a href={link.toString()} target="_blank" rel="noopener noreferrer">
               {link.host}
@@ -155,7 +156,7 @@ export function AuthModeKnob({
           ) : (
             <span>{alt.verification_uri}</span>
           )}
-          {" · enter "}
+          {" and enter "}
           <code>{alt.user_code}</code>
           {alt.code_expires_at ? ` · expires in ${span(alt.code_expires_at - now)}` : ""}
         </p>
