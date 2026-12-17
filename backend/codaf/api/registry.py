@@ -82,7 +82,8 @@ def load_auth_plugins(
             logger.warning("Auth plugin path %s has no readable pyproject.toml; skipping", raw)
             continue
         if str(project_dir) not in sys.path:
-            sys.path.insert(0, str(project_dir))
+            # Appended, never prepended: a plugin dir must not shadow stdlib or installed packages.
+            sys.path.append(str(project_dir))
         for name, target in targets:
             if name in seen:
                 continue

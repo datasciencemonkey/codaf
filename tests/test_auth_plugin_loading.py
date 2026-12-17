@@ -50,6 +50,7 @@ def test_plugin_path_reads_the_projects_own_entry_point_table(tmp_path: Path) ->
     loaded = registry.load_auth_plugins("dev", plugin_paths=(str(proj),))
     assert [(n, type(p).__name__) for n, p in loaded] == [("demo", "Plugin")]
     assert str(proj) in sys.path
+    assert sys.path.index(str(proj)) > 0  # appended: cannot shadow stdlib/site-packages
 
 
 def test_installed_entry_points_win_over_a_duplicate_path(

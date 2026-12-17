@@ -207,8 +207,10 @@ class NightOwlMode:
             await self._controller.revert_to_obo()
             return
         try:
+            # Same lead as the rotator: a boot validates with the IdP unless the stored token
+            # still outlives every consumer cache.
             token, expires_at = await self._broker.get_access_bearer(
-                min_valid_seconds=SERVE_FLOOR_SECONDS
+                min_valid_seconds=self._lead
             )
         except Exception:
             state = await self._safe_auth_state()
@@ -289,6 +291,8 @@ class NightOwlMode:
                 await self._rotate_once()
             except Exception:
                 return None
+            if self._state is not NightOwlState.ACTIVE:
+                return None  # OFF / Forget / PAUSED landed while we were refreshing
             cached = self._cached
             if cached is None:
                 return None
