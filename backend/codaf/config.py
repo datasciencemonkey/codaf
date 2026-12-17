@@ -91,6 +91,8 @@ class Settings:
     enable_offline_oauth: bool = False
     oauth_client_id: str | None = None
     oauth_scopes: str = "model-serving genie files offline_access"
+    # Unpacked auth-plugin projects to load in non-marketplace builds (#122).
+    auth_plugin_paths: tuple[str, ...] = ()
 
     def validate_webauthn_store(self, store: WebAuthnCredentialStore) -> None:
         """Refuse to run production with an ephemeral InMemoryWebAuthnStore."""
@@ -273,6 +275,13 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
             "CODAF_JWKS_URL is configured in production."
         )
 
+    raw_plugin_paths = (source.get("CODAF_AUTH_PLUGIN_PATHS") or "").strip()
+    auth_plugin_paths: tuple[str, ...] = (
+        ()
+        if raw_plugin_paths.lower() in {"", "none", "unconfigured"}
+        else tuple(p.strip() for p in raw_plugin_paths.split(",") if p.strip())
+    )
+
     return Settings(
         owner_user=owner_user,
         dev_mode=dev_mode,
@@ -298,4 +307,5 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
         enable_offline_oauth=enable_offline_oauth,
         oauth_client_id=oauth_client_id,
         oauth_scopes=oauth_scopes,
+        auth_plugin_paths=auth_plugin_paths,
     )
