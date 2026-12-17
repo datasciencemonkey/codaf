@@ -70,8 +70,11 @@ description: Zero-click Browser Terminal coding agents (#120) - why ug failed in
   at most 160 chars, raw stderr only in server logs), and `auto_provision`. The legacy keys stay.
 - The bar shows "Setting up coding agents…" plus component dots while provisioning or awaiting a
   bearer, "Ready · system.ai" with chips that type `claude` / `codex` / `ug status`, and one error
-  line plus Retry (the WebAuthn-guarded `POST /api/terminal/ug/setup`) on failure. App polls status
-  every 3s only while provisioning.
+  line plus Retry (the WebAuthn-guarded `POST /api/terminal/ug/setup`) on failure. While only
+  `awaiting_bearer`, a "Connect now" button (same endpoint) means it is never a dead end. The SPA
+  polls every 3s while installing, every 15s while awaiting a bearer, and not at all otherwise.
+- The deferred configure retries even if an agent install failed (`_pending` ignores install
+  errors), so a working `claude` is still wired when `codex` failed.
 
 ## Marketplace ruling
 - `dev`: `auto_install_ug: "true"`. `marketplace`: `enable_terminal` and `auto_install_ug` stay
@@ -95,5 +98,13 @@ env -i HOME=$SIM/home PATH=$SIM/simbin .venv/bin/python -I <script outside repo>
   `FakeCredentialBroker` and run the codex `auth` command plus the Claude `apiKeyHelper` from
   the written configs. Both printed `fake-databricks-token` via
   `ug auth-token` → `DATABRICKS_BEARER_COMMAND` → helper → 0600 socket.
+- **Plain `codex` auth proof (no real token):** point the CoDAF `config.toml` at a local mock
+  gateway and set `DATABRICKS_BEARER_COMMAND` to a script that echoes a fake value. codex
+  0.175 sent `Authorization: Bearer <fake>` on both `GET .../codex/v1/models` and
+  `POST .../codex/v1/responses`, so the `[model_providers.databricks.auth]` table works.
+- **Plain `claude` can't be proven on an Arca:** `/etc/claude-code/managed-settings.json`
+  (org policy) sets its own `apiKeyHelper` and `ANTHROPIC_BASE_URL`, which outrank
+  `~/.claude/settings.json`. Don't bypass it. Verify on the live Apps container, which has no
+  managed settings.
 - Real-Chrome CUJ: `tests/test_e2e_terminal_agents_cuj.py` (screenshots
-  `120-<state>-<desktop|iphone>-<light|dark>.png`).
+  `120-<provisioning|ready|error|awaiting_bearer>-<desktop|iphone>-<light|dark>.png`).
