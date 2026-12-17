@@ -154,3 +154,42 @@ async def test_without_plugins_there_is_no_mode_controller_on_the_app(
         assert rt.terminal_bearer_source.mode == "OBO"
         status = await rt.ug_provisioner.status()
         assert status["auth"]["knob"] is None
+
+
+async def test_off_means_obo_only_once_a_plugin_offers_an_unattended_mode(
+    pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review C1: OBO's broker fallback would keep serving the plugin's credential after OFF."""
+    async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as prep:
+        await prep.execute("DROP SCHEMA IF EXISTS codaf CASCADE")
+    live_broker = FakeCredentialBroker(token="refresh-token-derived", state="RUNNING")
+
+    def _boot_with(plugins: list[Any]) -> Any:
+        monkeypatch.setattr(
+            runtime_mod, "load_auth_plugins", lambda variant, plugin_paths=(): plugins
+        )
+        return bootstrap_runtime(
+            _settings(tmp_path),
+            dsn=pg_dsn,
+            workspace_host=WS,
+            cred_key="v1:test-key-122",
+            broker_override=live_broker,
+        )
+
+    # No plugin (Marketplace shape): #121's OBO -> broker fallback is unchanged.
+    async with _boot_with([]) as rt:
+        bearer = await rt.terminal_bearer_source()
+        assert bearer is not None and bearer.origin == "broker"
+
+    log: list[str] = []
+    async with _boot_with([("fake", FakePlugin(log))]) as rt:
+        assert await rt.terminal_bearer_source() is None  # OBO, no OBO token yet: nothing
+        await rt.terminal_auth_modes.select("unattended")
+        assert (await rt.terminal_bearer_source()).token == "alt"  # type: ignore[union-attr]
+        await rt.terminal_auth_modes.select("obo")
+        assert await rt.terminal_bearer_source() is None
+        rt.obo_token_cache.update("owner-obo")
+        assert (await rt.terminal_bearer_source()).token == "owner-obo"  # type: ignore[union-attr]
+
+    async with _boot_with([("fake", FakePlugin(log))]) as rt:  # restart with obo persisted
+        assert await rt.terminal_bearer_source() is None

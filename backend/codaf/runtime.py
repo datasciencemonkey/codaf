@@ -498,6 +498,11 @@ async def bootstrap_runtime(
                 ),
             )
             if auth_modes is not None:
+                if auth_modes.has_modes:
+                    # A plugin offers an explicit unattended mode, so OBO means OBO only: its
+                    # broker fallback would otherwise keep serving that mode's stored credential
+                    # after the owner turned it OFF.
+                    auth_modes.use_obo_source(obo_bearer_source(obo_token_cache, None))
                 # Unattended agents keep their mode across restarts and redeploys.
                 await auth_modes.restore()
             yield BootstrappedRuntime(

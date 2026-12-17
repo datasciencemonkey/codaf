@@ -183,6 +183,12 @@ class TerminalAuthModes:
         self._seam.use(source, mode=mode.label, scopes=tuple(scopes))
         await self._persist(mode_id)
 
+    def use_obo_source(self, source: BearerSource) -> None:
+        """Replace what "OBO" serves (e.g. OBO-only once a plugin offers an unattended mode)."""
+        self._obo_source = source
+        if self._selected == OBO_MODE_ID:
+            self._seam.use(source, mode=OBO_MODE, scopes=OBO_USER_API_SCOPES)
+
     async def revert_to_obo(self) -> None:
         self._selected = OBO_MODE_ID
         self._seam.use(self._obo_source, mode=OBO_MODE, scopes=OBO_USER_API_SCOPES)
