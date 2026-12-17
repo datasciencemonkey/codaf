@@ -228,6 +228,21 @@ class EncryptedCredentialStore:
             )
         return int(row[0])
 
+    async def delete(
+        self,
+        key_name: str,
+        *,
+        conn: psycopg.AsyncConnection | None = None,
+    ) -> bool:
+        """Delete one credential row. True when a row existed."""
+        target: DbTarget = conn if conn is not None else self._conn
+        async with acquire_connection(target) as db:
+            cur = await db.execute(
+                "DELETE FROM codaf.credentials WHERE key = %s RETURNING key", (key_name,)
+            )
+            row = await cur.fetchone()
+        return row is not None
+
     async def load(
         self,
         key_name: str,

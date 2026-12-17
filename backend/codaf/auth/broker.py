@@ -133,12 +133,38 @@ class DatabricksCredentialBroker:
             obo_available=self._obo_available,
         ).value
 
-    async def get_access_token(self) -> str:
+    async def get_access_token(
+        self, *, min_valid_seconds: float = ACCESS_REFRESH_SKEW_SECONDS
+    ) -> str:
         """Return a valid short-lived access token, serializing refresh via Postgres FOR UPDATE."""
+        return (await self._valid_bundle(min_valid_seconds)).access_token
+
+    async def get_access_bearer(
+        self, *, min_valid_seconds: float = ACCESS_REFRESH_SKEW_SECONDS
+    ) -> tuple[str, float]:
+        """`(access_token, access_expires_at)` valid for at least ``min_valid_seconds``.
+
+        A background refresher asks for more than the default skew so the single-use refresh
+        token rotates *before* any consumer cache could outlive the access token.
+        """
+        bundle = await self._valid_bundle(min_valid_seconds)
+        return bundle.access_token, bundle.access_expires_at
+
+    async def forget_session(self) -> bool:
+        """Wipe the stored refresh-token row and every in-memory copy. True if a row existed."""
+        async with self._local_lock:
+            deleted = await self._store.delete(CREDENTIAL_ROW_KEY)
+            self._in_memory_bundle = None
+            self._model_serving_token = None
+            self._paused_due_to_error = False
+            return deleted
+
+    async def _valid_bundle(self, min_valid_seconds: float) -> OAuthTokenBundle:
         if not self._enable_offline_oauth:
             raise RuntimeError(
                 "Offline OAuth broker is disabled (INTERACTIVE_OBO_ONLY); use request OBO token"
             )
+        min_valid = max(float(ACCESS_REFRESH_SKEW_SECONDS), float(min_valid_seconds))
         async with self._local_lock:
             now = self._clock()
             async with acquire_connection(self._conn) as tx_conn, tx_conn.transaction():
@@ -157,10 +183,10 @@ class DatabricksCredentialBroker:
                     self._paused_due_to_error = True
                     raise RuntimeError("Databricks OAuth session expired (PAUSED_AUTH)")
 
-                if bundle.access_expires_at > now + ACCESS_REFRESH_SKEW_SECONDS:
+                if bundle.access_expires_at > now + min_valid:
                     self._paused_due_to_error = False
                     self._in_memory_bundle = bundle
-                    return bundle.access_token
+                    return bundle
 
                 # Refresh single-use rotating refresh token under DB row lock
                 refreshed = await self._refresh_with_idp(bundle)
@@ -176,18 +202,20 @@ class DatabricksCredentialBroker:
                         expected_version=version,
                         conn=tx_conn,
                     )
-                    return refreshed.access_token
+                    return refreshed
 
             # Backoff & re-read after invalid_grant before marking PAUSED_AUTH
             await asyncio.sleep(self._invalid_grant_backoff)
             reread, _ = await self._store.load(CREDENTIAL_ROW_KEY)
             if reread is not None:
                 candidate = OAuthTokenBundle.from_dict(reread)
-                if candidate.access_expires_at > self._clock() + ACCESS_REFRESH_SKEW_SECONDS:
+                if candidate.access_expires_at > self._clock() + min_valid:
                     self._in_memory_bundle = candidate
                     self._paused_due_to_error = False
-                    return candidate.access_token
+                    return candidate
 
+            # The refresh token is dead: never hand out the old access token again.
+            self._in_memory_bundle = None
             self._paused_due_to_error = True
             raise RuntimeError("Databricks refresh rejected with invalid_grant (PAUSED_AUTH)")
 
