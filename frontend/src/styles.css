@@ -1695,6 +1695,12 @@ input::placeholder {
   color: var(--ok);
 }
 
+.codaf-ug-auth.is-conflict .codaf-ug-auth-badge {
+  background: var(--warn-tint);
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+
 .codaf-ug-auth-text {
   min-width: 0;
   overflow-wrap: anywhere;

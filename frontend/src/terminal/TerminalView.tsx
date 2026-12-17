@@ -23,6 +23,10 @@ export interface TerminalAuthStatus {
   cli_auth?: string;
   scopes?: string[];
   ready?: boolean;
+  /** Where the served bearer came from ("obo", "broker", ...). */
+  origin?: string | null;
+  /** e.g. "default_profile": a ~/.databrickscfg default profile outranks this wiring. */
+  conflict?: string | null;
 }
 
 export interface UgTerminalStatus {
@@ -377,10 +381,22 @@ export function TerminalView({
   const launchDisabled = atCapacity && !active;
   const auth = ugStatus?.auth ?? null;
   const authReady = Boolean(auth?.ready);
+  const authConflict = Boolean(auth?.conflict);
+  const authState = authConflict ? "conflict" : authReady ? "ready" : "pending";
   const authScopes = (auth?.scopes ?? []).join(", ");
+  const authText = authConflict
+    ? "A default profile in ~/.databrickscfg overrides this"
+    : !authReady
+      ? "Waiting for your session"
+      : auth?.origin === "broker"
+        ? "databricks runs as you · offline session"
+        : "databricks runs as you";
   const authTitle = auth
-    ? `databricks CLI runs as you (${auth.mode}, on-behalf-of)` +
-      (authScopes ? ` · scopes: ${authScopes}` : "")
+    ? authConflict
+      ? "The Databricks CLI picks the [__settings__] default_profile in ~/.databrickscfg " +
+        `over ${auth.mode}; remove it to run as you with zero login`
+      : `databricks CLI runs as you via ${auth.mode}` +
+        (authScopes ? ` · scopes: ${authScopes}` : "")
     : "";
   const cliChip =
     authReady && (ugReady || Boolean(ugStatus?.components?.databricks_cli?.ready));
@@ -499,17 +515,17 @@ export function TerminalView({
           )}
           {auth && (
             <p
-              className={`codaf-ug-auth ${authReady ? "is-ready" : "is-pending"}`}
+              className={`codaf-ug-auth is-${authState}`}
               data-testid="terminal-auth-mode"
-              data-state={authReady ? "ready" : "pending"}
+              data-state={authState}
               title={authTitle}
             >
               <span className="codaf-ug-auth-badge" data-testid="terminal-auth-mode-label">
                 {auth.mode}
               </span>
               <span className="codaf-ug-auth-text">
-                {authReady ? "databricks runs as you" : "Waiting for your session"}
-                {authScopes && (
+                {authText}
+                {authScopes && !authConflict && (
                   <>
                     {" · "}
                     <span data-testid="terminal-auth-scopes">{authScopes}</span>

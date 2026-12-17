@@ -209,11 +209,10 @@ def test_terminal_obo_badge_and_databricks_chip_in_real_chrome(
                             "?.dataset.state === s",
                             arg=state,
                         )
-                        assert badge.get_attribute("title") and "files" in (
-                            badge.get_attribute("title") or ""
-                        )
+                        title = badge.get_attribute("title") or ""
+                        assert title and ("files" in title or state == "conflict")
                         chip = page.get_by_role("button", name="Run databricks current-user me")
-                        assert chip.count() == (1 if state == "ready" else 0)
+                        assert chip.count() == (0 if state == "pending" else 1)
                         if run_chip and view == "desktop" and theme == "light":
                             chip.click()
                             marker = "cuj-owner@example.com" if real_cli else (
@@ -243,6 +242,12 @@ def test_terminal_obo_badge_and_databricks_chip_in_real_chrome(
             _shoot("ready", run_chip=True)
             holder["loop"].call_soon_threadsafe(holder["cache"].clear)
             _shoot("pending")
+            # A CLI default profile outranks the env wiring: the badge says so, calmly.
+            holder["loop"].call_soon_threadsafe(holder["cache"].update, FAKE)
+            (home / ".databrickscfg").write_text(
+                "[__settings__]\ndefault_profile = mine\n\n[mine]\nhost = https://x\n"
+            )
+            _shoot("conflict")
             browser.close()
 
         assert page_errors == []

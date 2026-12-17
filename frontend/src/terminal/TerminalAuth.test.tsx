@@ -120,4 +120,26 @@ describe("Terminal auth-mode indicator (#121)", () => {
     expect(screen.getByRole("button", { name: /Run databricks current-user me/i })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Launch claude/i })).toBeNull();
   });
+
+  it("broker origin: says it is the offline session and drops the OBO scope list", () => {
+    render(
+      <TerminalView
+        ugStatus={{ ...READY, auth: { ...READY.auth!, origin: "broker", scopes: [] } }}
+      />
+    );
+    const badge = screen.getByTestId("terminal-auth-mode");
+    expect(badge.getAttribute("data-state")).toBe("ready");
+    expect(badge.textContent).toMatch(/offline session/i);
+    expect(screen.queryByTestId("terminal-auth-scopes")).toBeNull();
+  });
+
+  it("profile conflict: warns calmly that a CLI default profile overrides OBO", () => {
+    render(
+      <TerminalView ugStatus={{ ...READY, auth: { ...READY.auth!, conflict: "default_profile" } }} />
+    );
+    const badge = screen.getByTestId("terminal-auth-mode");
+    expect(badge.getAttribute("data-state")).toBe("conflict");
+    expect(badge.textContent).toMatch(/default profile/i);
+    expect(badge.textContent).not.toMatch(/runs as you/i);
+  });
 });
