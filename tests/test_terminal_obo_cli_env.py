@@ -162,3 +162,14 @@ async def test_status_reports_obo_auth_mode_scopes_and_readiness(tmp_path: Path)
 
 async def _has(seam: TerminalBearerSource) -> bool:
     return (await seam()) is not None
+
+
+def test_pty_home_is_the_provisioner_home_so_cli_config_is_consistent(tmp_path: Path) -> None:
+    # The CLI reads ~/.databrickscfg (a [__settings__] default_profile there outranks the env
+    # wiring in CLI 1.31.0), so the PTY HOME must be the home CoDAF provisioned, never whatever
+    # HOME the server process happened to inherit.
+    extra = build_terminal_ug_env(
+        workspace_host=WS, bearer_socket=None, metadata_service_url=MD_URL, home_dir=tmp_path
+    )
+    clean = build_safe_pty_env({"PATH": "/usr/bin", "HOME": "/somewhere/else"}, extra_safe=extra)
+    assert clean["HOME"] == str(tmp_path)

@@ -88,6 +88,8 @@ def build_terminal_ug_env(
     path_dirs = [d for d in (local_bin, py_bin) if d]
 
     env: dict[str, str] = {
+        # The home CoDAF provisioned (agent configs, ~/.databrickscfg), not an inherited HOME.
+        "HOME": str(home),
         "PATH": _prepend_path(current_path or "/usr/local/bin:/usr/bin:/bin", path_dirs),
         "UG_AUTO_UPGRADE_AGENT": "0",
         # Rootless container (#120): `npm install -g` (ug's agent installer) targets
