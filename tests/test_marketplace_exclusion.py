@@ -156,3 +156,14 @@ def test_dab_wires_the_opt_in_knobs_with_unchanged_defaults() -> None:
     assert env["CODAF_AUTH_PLUGIN_PATHS"] == "${var.auth_plugin_paths}"
     assert env["CODAF_ENABLE_OFFLINE_OAUTH"] == "${var.enable_offline_oauth}"
     assert env["CODAF_OAUTH_CLIENT_ID"] == "${var.oauth_client_id}"
+
+
+def test_audit_scans_every_staged_non_doc_file_for_the_plugin_name(tmp_path: Path) -> None:
+    """Review M3: anything synced to Marketplace (bar prose docs) must not ship the plugin name."""
+    root = _copy_minimal_repo(tmp_path)
+    (root / "README.md").write_text("Night Owl is an optional dev plugin.\n")
+    assert audit_repo(root) == []  # prose docs may describe it
+    (root / "skills").mkdir()
+    (root / "skills" / "manifest.json").write_text('{"label": "Night Owl"}\n')
+    errors = audit_repo(root)
+    assert any("skills/manifest.json" in e for e in errors), errors

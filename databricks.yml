@@ -30,7 +30,7 @@ variables:
     description: "CoDAF build variant ('marketplace' never loads optional auth plugins; 'dev' may)"
     default: marketplace
   auth_plugin_paths:
-    description: "Comma-separated unpacked codaf.auth_plugins projects to load in a dev build (e.g. extras/codaf_night_owl); 'none' loads nothing"
+    description: "Comma-separated unpacked codaf.auth_plugins projects to load in a dev build (e.g. a plugin project under extras/); 'none' loads nothing"
     default: none
   enable_offline_oauth:
     description: "Opt in to the device-code offline OAuth broker ('true' needs oauth_client_id)"

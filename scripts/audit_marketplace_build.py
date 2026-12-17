@@ -34,6 +34,10 @@ REQUIRED_MARKETPLACE_EXCLUDES: tuple[str, ...] = (
 )
 
 FORBIDDEN_LOCKFILE_HOST = "cloud.databricks.com"
+STAGED_TEXT_SUFFIXES = frozenset(
+    {".py", ".yml", ".yaml", ".json", ".toml", ".md", ".lock", ".js", ".ts", ".tsx", ".css",
+     ".html", ".txt", ".cfg", ".ini", ".sh"}
+)
 
 
 MARKETPLACE_OPT_IN_VARIABLES = ("enable_terminal", "auto_install_ug")
@@ -156,13 +160,18 @@ def audit_repo(root: Path) -> list[str]:
             if rel.startswith(("extras/", "docs/", "project-knowhow/", "tests/")):
                 errors.append(f"Forbidden path leaked into staged Marketplace artifact: {rel}")
                 continue
-            if path.suffix in {".py", ".yml", ".yaml", ".json", ".toml", ".md", ".lock"}:
+            if path.suffix in STAGED_TEXT_SUFFIXES:
                 text = path.read_text(encoding="utf-8", errors="replace")
                 for label, pattern in FORBIDDEN_STAGED_HOST_PATTERNS:
                     if pattern.search(text):
                         errors.append(
                             f"Forbidden staged host pattern '{label}' found in {rel}"
                         )
+                # #122: nothing Marketplace ships may name the dev-only plugin; prose docs
+                # (README.md, LICENSE) may describe that it exists.
+                already_scanned = rel.startswith("backend/codaf/")  # step 2 reports those
+                if path.suffix != ".md" and not already_scanned and night_owl_pattern.search(text):
+                    errors.append(f"Forbidden pattern 'night_owl' found in staged file: {rel}")
 
     # 4. Verify committed lockfiles contain zero internal Databricks proxy URLs
     for rel_lock in ("uv.lock", "frontend/package-lock.json"):
