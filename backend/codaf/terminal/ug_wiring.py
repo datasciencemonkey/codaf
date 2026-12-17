@@ -337,6 +337,8 @@ class UgTerminalProvisioner:
         self._last_error: str | None = None
         if obo_cache is not None:
             obo_cache.add_listener(self._on_bearer_available)
+        if bearer_source is not None:
+            bearer_source.add_listener(self._on_bearer_available)
 
     # ----------------------------------------------------------------- env & discovery
     def set_bearer_socket(self, socket_path: Path | None) -> None:
@@ -448,20 +450,52 @@ class UgTerminalProvisioner:
             "agents_detected": agents,
             "installing": self._installing,
             "last_error": self._last_error,
-            "auth": self._auth_status(bearer_ready),
+            "auth": await self._auth_status(bearer_ready),
         }
 
-    def _auth_status(self, bearer_ready: bool) -> dict[str, Any] | None:
-        """Terminal auth indicator: active bearer mode + its scope limits (#121). No secrets."""
-        if not self._metadata_service_url:
+    async def _auth_status(self, bearer_ready: bool) -> dict[str, Any] | None:
+        """Terminal auth indicator: active bearer mode, origin, scope limits (#121). No secrets."""
+        if not self._metadata_service_url or not self._workspace_url:
             return None
         seam = self._bearer_source
+        mode = seam.mode if seam is not None else OBO_MODE
+        scopes = list(seam.scopes if seam is not None else OBO_USER_API_SCOPES)
+        origin: str | None = None
+        ready = bearer_ready
+        if seam is not None:
+            bearer = await seam()
+            ready = bearer is not None
+            origin = bearer.origin if bearer is not None else None
+        if mode == OBO_MODE and origin == "broker":
+            scopes = []  # the owner's offline session token, not limited to user_api_scopes
         return {
-            "mode": seam.mode if seam is not None else OBO_MODE,
+            "mode": mode,
             "cli_auth": METADATA_SERVICE_AUTH_TYPE,
-            "scopes": list(seam.scopes if seam is not None else OBO_USER_API_SCOPES),
-            "ready": bearer_ready,
+            "scopes": scopes,
+            "ready": ready,
+            "origin": origin,
+            "conflict": self._cli_profile_conflict(),
         }
+
+    def _cli_profile_conflict(self) -> str | None:
+        """`default_profile` when ~/.databrickscfg has a [__settings__] default_profile.
+
+        Databricks CLI 1.31.0 then selects that profile over the PTY's metadata-service wiring.
+        Only section/key names are inspected; no value ever leaves this function.
+        """
+        try:
+            text = (self._home_dir / ".databrickscfg").read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None
+        in_settings = False
+        for raw in text.splitlines():
+            line = raw.strip()
+            if line.startswith("[") and line.endswith("]"):
+                in_settings = line[1:-1].strip() == "__settings__"
+            elif in_settings and line.partition("=")[0].strip() == "default_profile":
+                if line.partition("=")[2].strip():
+                    return "default_profile"
+        return None
 
     @staticmethod
     def _format_semver(text: str | None) -> str | None:

@@ -138,3 +138,23 @@ def test_obo_scopes_match_databricks_yml_user_api_scopes() -> None:
     )
     scopes = dab["resources"]["apps"]["codaf_app"]["user_api_scopes"]
     assert tuple(scopes) == OBO_USER_API_SCOPES
+
+
+async def test_bearers_carry_their_origin_so_status_never_mislabels_broker_tokens() -> None:
+    cache = OboTokenCache()
+    cache.update("opaque-obo")
+    src = obo_bearer_source(cache, FakeCredentialBroker(), wall_clock=lambda: WALL)
+    assert (await src()).origin == "obo"  # type: ignore[union-attr]
+    cache.clear()
+    assert (await src()).origin == "broker"  # type: ignore[union-attr]
+
+
+async def test_swapping_the_source_notifies_listeners_without_the_token() -> None:
+    async def _src() -> Bearer | None:
+        return Bearer(token="x", expires_on=1)
+
+    seam = TerminalBearerSource(_src)
+    calls: list[tuple[object, ...]] = []
+    seam.add_listener(lambda *a: calls.append(a))
+    seam.use(_src, mode="Other", scopes=())
+    assert calls == [()]

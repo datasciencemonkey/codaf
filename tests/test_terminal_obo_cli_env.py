@@ -149,10 +149,13 @@ async def test_status_reports_obo_auth_mode_scopes_and_readiness(tmp_path: Path)
         "cli_auth": "metadata-service",
         "scopes": ["model-serving", "ai-gateway", "genie", "files"],
         "ready": False,
+        "origin": None,
+        "conflict": None,
     }
     bearer.append(Bearer(token="t", expires_on=int(time.time()) + 60))
     status = await prov.status()
     assert status["auth"]["ready"] is True
+    assert status["auth"]["origin"] == "obo"
     assert "t" not in {str(v) for v in status["auth"].values()}
 
     # No metadata-service endpoint (e.g. a bare provisioner): no auth indicator at all.
@@ -173,3 +176,53 @@ def test_pty_home_is_the_provisioner_home_so_cli_config_is_consistent(tmp_path: 
     )
     clean = build_safe_pty_env({"PATH": "/usr/bin", "HOME": "/somewhere/else"}, extra_safe=extra)
     assert clean["HOME"] == str(tmp_path)
+
+
+async def test_status_flags_broker_origin_and_cli_profile_conflicts(tmp_path: Path) -> None:
+    current: list[Bearer] = [Bearer(token="t", expires_on=int(time.time()) + 60, origin="broker")]
+
+    async def _source() -> Bearer | None:
+        return current[0] if current else None
+
+    prov = UgTerminalProvisioner(
+        workspace_host=WS,
+        home_dir=tmp_path,
+        metadata_service_url=MD_URL,
+        bearer_source=TerminalBearerSource(_source),
+        search_path="/nonexistent",
+    )
+    auth = (await prov.status())["auth"]
+    assert auth["ready"] is True and auth["origin"] == "broker"
+    assert auth["scopes"] == []  # an offline broker token isn't limited to the OBO scopes
+    assert auth["conflict"] is None
+
+    # A CLI default_profile outranks the env wiring: surface it instead of claiming OBO.
+    (tmp_path / ".databrickscfg").write_text(
+        "[__settings__]\ndefault_profile = mine\n\n[mine]\nhost = https://x\ntoken = dapi-secret\n"
+    )
+    status = await prov.status()
+    assert status["auth"]["conflict"] == "default_profile"
+    assert "dapi-secret" not in repr(status)
+    (tmp_path / ".databrickscfg").write_text("[DEFAULT]\nhost = https://x\n")
+    assert (await prov.status())["auth"]["conflict"] is None
+
+
+async def test_no_workspace_means_no_auth_indicator(tmp_path: Path) -> None:
+    prov = UgTerminalProvisioner(
+        workspace_host="", home_dir=tmp_path, metadata_service_url=MD_URL, search_path="/x"
+    )
+    assert (await prov.status())["auth"] is None
+
+
+async def test_swapping_the_seam_retries_a_deferred_configure(tmp_path: Path) -> None:
+    async def _none() -> Bearer | None:
+        return None
+
+    seam = TerminalBearerSource(_none)
+    prov = UgTerminalProvisioner(
+        workspace_host=WS, home_dir=tmp_path, metadata_service_url=MD_URL, bearer_source=seam
+    )
+    kicked: list[bool] = []
+    prov.kick_if_pending = lambda: kicked.append(True)  # type: ignore[method-assign]
+    seam.use(_none, mode="Other", scopes=())
+    assert kicked == [True]

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import json
 import time
 from collections.abc import Awaitable, Callable
@@ -38,6 +39,7 @@ class Bearer:
 
     token: str = field(repr=False)
     expires_on: int
+    origin: str = "obo"  # where it came from ("obo", "broker", ...) so status never mislabels it
 
 
 BearerSource = Callable[[], Awaitable["Bearer | None"]]
@@ -70,14 +72,14 @@ def jwt_expiry(token: str) -> int | None:
     return int(exp)
 
 
-def _lease(token: str, *, now: float, ceiling: float) -> Bearer | None:
+def _lease(token: str, *, now: float, ceiling: float, origin: str) -> Bearer | None:
     remaining = ceiling
     exp = jwt_expiry(token)
     if exp is not None:
         remaining = min(remaining, exp - now)
     if remaining < 1:
         return None
-    return Bearer(token=token, expires_on=int(now + remaining))
+    return Bearer(token=token, expires_on=int(now + remaining), origin=origin)
 
 
 def obo_bearer_source(
@@ -95,7 +97,7 @@ def obo_bearer_source(
         token = obo_cache.get()
         if token:
             ceiling = min(max_lease_seconds, obo_cache.remaining_seconds())
-            bearer = _lease(token, now=now, ceiling=ceiling)
+            bearer = _lease(token, now=now, ceiling=ceiling, origin="obo")
             if bearer is not None:
                 return bearer
         if broker is None:
@@ -106,7 +108,7 @@ def obo_bearer_source(
             brokered = _clean(await broker.get_access_token())
             if brokered is None:
                 return None
-            return _lease(brokered, now=now, ceiling=max_lease_seconds)
+            return _lease(brokered, now=now, ceiling=max_lease_seconds, origin="broker")
         except Exception:
             return None
 
@@ -126,6 +128,11 @@ class TerminalBearerSource:
         self._source = source
         self._mode = mode
         self._scopes = scopes
+        self._listeners: list[Callable[[], None]] = []
+
+    def add_listener(self, callback: Callable[[], None]) -> None:
+        """Call ``callback`` (no args, never the token) whenever the source is swapped."""
+        self._listeners.append(callback)
 
     @property
     def mode(self) -> str:
@@ -140,6 +147,9 @@ class TerminalBearerSource:
         self._source = source
         self._mode = mode
         self._scopes = scopes
+        for callback in list(self._listeners):
+            with contextlib.suppress(Exception):
+                callback()
 
     async def __call__(self) -> Bearer | None:
         try:
