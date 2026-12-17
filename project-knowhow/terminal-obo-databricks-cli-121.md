@@ -33,13 +33,21 @@ description: Plain `databricks` in the Browser Terminal runs as the owner via a 
   (`ug`, claude, codex) and `TerminalMetadataService` (CLI, SDKs) both resolve through it.
   `obo_bearer_source` = `OboTokenCache`, else the `CredentialBroker` fallback (unchanged
   semantics). Switching to another bearer source is `seam.use(source, mode=..., scopes=...)`.
-  The status `auth.mode` / `auth.scopes` follow the seam automatically.
+  `use()` fires the seam's listeners, and the provisioner listens there too, so a deferred
+  `ug configure` retries. The status `auth.mode` / `auth.scopes` follow the seam automatically.
+- Every `Bearer` carries its `origin` (`obo` / `broker`). Status reports `auth.origin`, and it
+  drops the OBO scope list when a broker token is served, because offline device-code tokens
+  have different scopes. The bar then says "offline session". `auth.conflict` is
+  `"default_profile"` when `~/.databrickscfg` has a `[__settings__] default_profile` (only
+  section and key names are read). The bar then warns instead of claiming "runs as you".
 - Leases: `expires_on = now + min(600s, cache TTL left, JWT exp)`. The cap stops long-lived SDK
   clients from caching a token until its real expiry. An OBO JWT that is already expired falls
   through to the broker.
 - Endpoint hardening: binds `127.0.0.1:0`, uses a `secrets.token_urlsafe(32)` path per boot
   (compared with `hmac.compare_digest`), pins the `Host` header to the loopback authority (DNS
-  rebinding), caps the head at 8 KiB (`limit=` on `start_server` plus 431), times out at 5s, sets
+  rebinding), caps the head at 8 KiB (`limit=` on `start_server` plus 431), times out reads at 2s
+  and the bearer source at 8s (under the SDKs' 10s client timeout), allows at most 32 concurrent
+  connections, sets
   `Connection: close` and `Cache-Control: no-store`, and logs status codes only. It returns 400
   for a bad or missing version or a missing host, 403 for a host mismatch, 404 for a wrong path
   and 503 when there's no bearer.
@@ -52,6 +60,14 @@ description: Plain `databricks` in the Browser Terminal runs as the owner via a 
   `databricks` subprocess ug spawns now authenticates through the same seam.
 - The metadata service only starts when `enable_terminal` is on, so it's off for Marketplace.
   No new env flag was added, so the audit is unchanged.
+
+- Shutdown: on Python 3.12+, `Server.wait_closed()` waits for every open connection, so
+  `aclose()` aborts tracked transports first and bounds `wait_closed()`. This was checked on
+  3.11.13 and 3.12.11, and an in-flight slow request plus an idle socket close in 0.00s.
+  Over 16 KiB the head hits `LimitOverrunError`: the client gets a 431 or an RST, and both
+  fail safely.
+- A failed terminal boot (for example, the metadata bind failing) closes the sidecar socket
+  before it re-raises.
 
 ## CLI config precedence traps (found by the sim)
 - **`[__settings__] default_profile` in `~/.databrickscfg` beats the env wiring in CLI 1.31.0.**
