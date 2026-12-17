@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from codaf.protocols import CredentialBroker
+from codaf.terminal.bearer_source import TerminalBearerSource, obo_bearer_source
 
 DEFAULT_OBO_TTL_SECONDS = 3300.0  # Databricks Apps OBO tokens live ~1h; refresh continuously
 
@@ -58,6 +59,12 @@ class OboTokenCache:
     def has_valid(self) -> bool:
         return self.get() is not None
 
+    def remaining_seconds(self) -> float:
+        """Seconds the cached token stays servable (0.0 when there is none)."""
+        if self.get() is None:
+            return 0.0
+        return max(0.0, self._expires_at - self._clock())
+
     def clear(self) -> None:
         self._token = None
         self._expires_at = 0.0
@@ -77,9 +84,11 @@ class TerminalBearerSidecar:
         obo_cache: OboTokenCache,
         broker: CredentialBroker | None = None,
         runtime_dir: Path | None = None,
+        bearer_source: TerminalBearerSource | None = None,
     ) -> None:
-        self._obo_cache = obo_cache
-        self._broker = broker
+        self._bearer_source = bearer_source or TerminalBearerSource(
+            obo_bearer_source(obo_cache, broker)
+        )
         self._runtime_dir = runtime_dir
         self._owned_temp_dir: Path | None = None
         self._socket_path: Path | None = None
@@ -89,24 +98,17 @@ class TerminalBearerSidecar:
     def socket_path(self) -> Path | None:
         return self._socket_path
 
+    @property
+    def bearer_source(self) -> TerminalBearerSource:
+        return self._bearer_source
+
     async def has_bearer(self) -> bool:
         """Whether a bearer could be served right now (the value never leaves this process)."""
         return (await self.resolve_bearer()) is not None
 
     async def resolve_bearer(self) -> str | None:
-        obo = self._obo_cache.get()
-        if obo:
-            return obo
-        if self._broker is not None:
-            try:
-                state = await self._broker.auth_state()
-                if state not in {"UNAUTHENTICATED", "INTERACTIVE_OBO_ONLY", "PAUSED_AUTH"}:
-                    tok = (await self._broker.get_access_token()).strip()
-                    if tok and "\n" not in tok and "\r" not in tok:
-                        return tok
-            except Exception:
-                return None
-        return None
+        bearer = await self._bearer_source()
+        return bearer.token if bearer is not None else None
 
     async def _handle_client(
         self,
