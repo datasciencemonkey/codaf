@@ -354,13 +354,25 @@ async def test_auth_api_wires_live_device_code_start_poll_and_obo_fallback(
         start_body = start_r.json()
         assert start_body["user_code"] == "ABCD-1234"
         assert start_body["client_id"] == "codaf-custom-oauth-app"
+        # #122 review: device_code and the token endpoint stay server-side (opaque flow id).
+        assert "device_code" not in start_body and "token_endpoint" not in start_body
+        assert start_body["flow_id"]
+
+        # A client can no longer point the poll at its own token endpoint or device code.
+        for forged in (
+            {"flow_id": start_body["flow_id"], "token_endpoint": "https://evil.example/t"},
+            {"device_code": "dev-code-xyz"},
+        ):
+            r = await client.post("/api/auth/device-code/poll", json=forged, headers=hdrs)
+            assert r.status_code == 422, forged
+        r = await client.post(
+            "/api/auth/device-code/poll", json={"flow_id": "not-a-flow"}, headers=hdrs
+        )
+        assert r.status_code == 404
 
         poll_r = await client.post(
             "/api/auth/device-code/poll",
-            json={
-                "device_code": start_body["device_code"],
-                "token_endpoint": start_body["token_endpoint"],
-            },
+            json={"flow_id": start_body["flow_id"]},
             headers=hdrs,
         )
         assert poll_r.status_code == 200

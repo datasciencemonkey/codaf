@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import os
+import secrets
+import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from codaf.auth.databricks_oidc import (
     DatabricksOIDCError,
@@ -18,8 +20,25 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
 class DeviceCodePollRequest(BaseModel):
-    device_code: str = Field(..., min_length=1, max_length=512)
-    token_endpoint: str | None = Field(default=None, max_length=512)
+    """Only the opaque flow id: device_code and the token endpoint never leave the server."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    flow_id: str = Field(..., min_length=8, max_length=64)
+
+
+_MAX_PENDING_FLOWS = 4
+
+
+def _pending_flows(app: Any) -> dict[str, dict[str, Any]]:
+    flows: dict[str, dict[str, Any]] | None = getattr(app.state, "device_code_flows", None)
+    if flows is None:
+        flows = {}
+        app.state.device_code_flows = flows
+    now = time.time()
+    for fid in [f for f, v in flows.items() if v["expires_at"] <= now]:
+        flows.pop(fid, None)
+    return flows
 
 
 @router.get("/status")
@@ -81,12 +100,25 @@ async def start_device_code(request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except DatabricksOIDCError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+    flows = _pending_flows(request.app)
+    while len(flows) >= _MAX_PENDING_FLOWS:
+        flows.pop(next(iter(flows)))
+    flow_id = secrets.token_urlsafe(16)
+    flows[flow_id] = {
+        "device_code": started["device_code"],
+        "token_endpoint": started.get("token_endpoint"),
+        "expires_at": time.time() + int(started.get("expires_in", 600)),
+    }
     return {
         "status": "device_code_started",
         "client_id": settings.oauth_client_id,
         "scopes": settings.oauth_scopes.split(),
         "owner_user": owner_user,
-        **started,
+        "flow_id": flow_id,
+        "user_code": started["user_code"],
+        "verification_uri": started["verification_uri"],
+        "expires_in": started.get("expires_in"),
+        "interval": started.get("interval"),
     }
 
 
@@ -108,11 +140,18 @@ async def poll_device_code(
             status_code=503,
             detail="Databricks OIDC device-code client is not configured on this runtime",
         )
+    flows = _pending_flows(request.app)
+    flow = flows.get(body.flow_id)
+    if flow is None:
+        raise HTTPException(status_code=404, detail="Unknown or expired device-code flow")
     try:
         result = await oidc_client.poll_device_login(
-            device_code=body.device_code,
-            token_endpoint=body.token_endpoint,
+            device_code=flow["device_code"],
+            token_endpoint=flow["token_endpoint"],
         )
     except DatabricksOIDCError as exc:
+        flows.pop(body.flow_id, None)
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+    if result.get("status") != "pending":
+        flows.pop(body.flow_id, None)
     return result
