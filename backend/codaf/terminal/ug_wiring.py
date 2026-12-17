@@ -3,18 +3,31 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import shlex
 import shutil
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 from codaf.security.child_env import build_child_env
 from codaf.terminal.bearer_sidecar import OboTokenCache
+from codaf.terminal.tool_install import (
+    Downloader,
+    TextFetcher,
+    ToolInstallError,
+    find_databricks_cli,
+    httpx_download,
+    httpx_fetch_text,
+    install_claude_native,
+    install_codex_release,
+    install_databricks_cli,
+    parse_semver,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +108,7 @@ async def _default_runner(
 ) -> tuple[int, str, str]:
     proc = await asyncio.create_subprocess_exec(
         *argv,
+        stdin=asyncio.subprocess.DEVNULL,  # headless: ug prompts take defaults / fail fast
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=env,
@@ -226,8 +240,24 @@ def _write_system_ai_agent_configs(
     )
 
 
+AGENT_NPM_PACKAGES: dict[str, str] = {
+    "claude": "@anthropic-ai/claude-code",
+    "codex": "@openai/codex",
+}
+AGENT_DISPLAY = {"claude": "Claude Code", "codex": "Codex"}
+AgentFallback = Callable[..., Awaitable[Path]]
+CliInstaller = Callable[..., Awaitable[Path]]
+BearerProbe = Callable[[], Awaitable[bool]]
+_MAX_ERROR_CHARS = 160
+
+
+def _log_detail(text: str) -> str:
+    return " | ".join(line.strip() for line in (text or "").splitlines() if line.strip())[-500:]
+
+
 class UgTerminalProvisioner:
-    """Installs `ug` CLI and configures coding agents against Databricks `system.ai.*` models."""
+    """Bakes `ug`, the Databricks CLI, Claude Code & Codex into the container (rootless) and wires
+    them to Databricks `system.ai.*` via headless bearer auth — zero setup clicks (#120)."""
 
     def __init__(
         self,
@@ -242,6 +272,13 @@ class UgTerminalProvisioner:
         python_executable: str | None = None,
         search_path: str | None = None,
         runner: CommandRunner | None = None,
+        download: Downloader | None = None,
+        fetch_text: TextFetcher | None = None,
+        cli_installer: CliInstaller | None = None,
+        agent_fallbacks: Mapping[str, AgentFallback] | None = None,
+        bearer_probe: BearerProbe | None = None,
+        machine: str | None = None,
+        auto_provision: bool = False,
     ) -> None:
         self._workspace_url = normalize_workspace_url(workspace_host)
         self._home_dir = home_dir or Path.home()
@@ -253,12 +290,30 @@ class UgTerminalProvisioner:
         self._python = python_executable or sys.executable
         self._search_path = search_path
         self._runner = runner or _default_runner
+        self._download = download or httpx_download
+        self._fetch_text = fetch_text or httpx_fetch_text
+        self._cli_installer = cli_installer or install_databricks_cli
+        self._agent_fallbacks: Mapping[str, AgentFallback] = (
+            agent_fallbacks
+            if agent_fallbacks is not None
+            else {"claude": install_claude_native, "codex": install_codex_release}
+        )
+        self._bearer_probe = bearer_probe
+        self._machine = machine
+        self.auto_provision = auto_provision
         self._lock = asyncio.Lock()
+        self._bg_task: asyncio.Task[Any] | None = None
         self._installing = False
+        self._step: str | None = None
         self._configured = False
+        self._awaiting_bearer = False
         self._ug_version: str | None = None
+        self._cli_version: str | None = None
         self._last_error: str | None = None
+        if obo_cache is not None:
+            obo_cache.add_listener(self._on_bearer_available)
 
+    # ----------------------------------------------------------------- env & discovery
     def set_bearer_socket(self, socket_path: Path | None) -> None:
         self._bearer_socket = socket_path
 
@@ -268,7 +323,11 @@ class UgTerminalProvisioner:
             bearer_socket=self._bearer_socket,
             home_dir=self._home_dir,
             python_executable=self._python,
+            base_path=self._search_path,
         )
+
+    def _pty_path(self) -> str:
+        return self.build_pty_env().get("PATH", "")
 
     def find_ug_binary(self) -> str | None:
         override = (os.environ.get("CODAF_UG_BIN") or "").strip()
@@ -279,29 +338,12 @@ class UgTerminalProvisioner:
             return str(local_candidate)
         return shutil.which("ug", path=self._search_path)
 
-    def _detect_agents(self) -> dict[str, bool]:
-        pty_path = self.build_pty_env().get("PATH", "")
-        return {
-            "claude": shutil.which("claude", path=pty_path) is not None,
-            "codex": shutil.which("codex", path=pty_path) is not None,
-            "gemini": shutil.which("gemini", path=pty_path) is not None,
-            "opencode": shutil.which("opencode", path=pty_path) is not None,
-        }
+    def _which(self, binary: str) -> str | None:
+        return shutil.which(binary, path=self._pty_path())
 
-    def _has_local_system_ai_config(self) -> bool:
-        claude_cfg = self._home_dir / ".claude" / "settings.json"
-        if not claude_cfg.is_file():
-            return False
-        try:
-            data = json.loads(claude_cfg.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return False
-        env = data.get("env") if isinstance(data, dict) else None
-        if not isinstance(env, dict):
-            return False
-        base_url = str(env.get("ANTHROPIC_BASE_URL") or "")
-        model = str(env.get("ANTHROPIC_MODEL") or "")
-        return "/ai-gateway/" in base_url and model.startswith("system.ai.")
+    def _detect_agents(self) -> dict[str, bool]:
+        names = ("claude", "codex", "gemini", "opencode")
+        return {name: self._which(name) is not None for name in names}
 
     def _subprocess_env(self) -> dict[str, str]:
         extra = self.build_pty_env()
@@ -313,35 +355,83 @@ class UgTerminalProvisioner:
         )
         return build_child_env(os.environ, extra_safe=extra)
 
-    async def _probe_ug_version(self, ug_bin: str) -> str | None:
-        rc, out, _err = await self._runner([ug_bin, "--version"], self._subprocess_env(), 10.0)
-        if rc == 0 and out.strip():
-            return out.strip().splitlines()[0][:64]
+    async def _probe_version(self, binary: str) -> str | None:
+        rc, out, err = await self._runner([binary, "--version"], self._subprocess_env(), 15.0)
+        text = (out or err or "").strip()
+        if rc == 0 and text:
+            return text.splitlines()[0][:64]
         return None
 
+    async def _bearer_ready(self) -> bool:
+        if self._bearer_probe is not None:
+            try:
+                return bool(await self._bearer_probe())
+            except Exception:
+                return False
+        return bool(self._obo_cache and self._obo_cache.has_valid())
+
+    # ----------------------------------------------------------------- status
     async def status(self) -> dict[str, Any]:
         ug_bin = self.find_ug_binary()
         if ug_bin and not self._ug_version:
             self._ug_version = await self._probe_ug_version(ug_bin)
-        configured = self._configured or (bool(ug_bin) and self._has_local_system_ai_config())
-        bearer_ready = bool(self._bearer_socket and self._bearer_socket.exists()) or bool(
-            self._obo_cache and self._obo_cache.has_valid()
-        )
+        cli_bin = self._which("databricks")
+        if cli_bin and not self._cli_version:
+            self._cli_version = self._format_semver(await self._probe_version(cli_bin))
+        agents = self._detect_agents()
+        bearer_ready = await self._bearer_ready()
+        components = {
+            "ug": {"ready": ug_bin is not None, "version": self._ug_version if ug_bin else None},
+            "databricks_cli": {
+                "ready": cli_bin is not None,
+                "version": self._cli_version if cli_bin else None,
+            },
+            "claude": {"ready": agents["claude"]},
+            "codex": {"ready": agents["codex"]},
+            "configured": {"ready": self._configured},
+            "bearer": {"ready": bearer_ready},
+        }
+        required = ("ug", "databricks_cli", "claude", "codex", "configured")
+        all_ready = all(components[k]["ready"] for k in required)
+        if self._installing:
+            phase = "provisioning"
+        elif self._last_error:
+            phase = "error"
+        elif all_ready:
+            phase = "ready"
+        elif self._awaiting_bearer:
+            phase = "awaiting_bearer"
+        else:
+            phase = "idle"
         return {
+            "phase": phase,
+            "step": self._step if self._installing else None,
+            "components": components,
+            "error": self._last_error,
+            "auto_provision": self.auto_provision,
             "installed": ug_bin is not None,
             "ug_path": ug_bin,
             "ug_version": self._ug_version if ug_bin else None,
-            "configured": configured,
+            "configured": self._configured,
             "workspace_host": self._workspace_url,
             "model_location": DEFAULT_MODEL_LOCATION,
             "default_claude_model": self._claude_model,
             "default_codex_model": self._codex_model,
             "bearer_ready": bearer_ready,
-            "agents_detected": self._detect_agents(),
+            "agents_detected": agents,
             "installing": self._installing,
             "last_error": self._last_error,
         }
 
+    @staticmethod
+    def _format_semver(text: str | None) -> str | None:
+        parsed = parse_semver(text)
+        return ".".join(str(n) for n in parsed) if parsed else None
+
+    async def _probe_ug_version(self, ug_bin: str) -> str | None:
+        return await self._probe_version(ug_bin)
+
+    # ----------------------------------------------------------------- install steps
     async def install_ug(self) -> str:
         """Install `unity-gateway` (`ug` CLI) idempotently via `uv tool install --python 3.12`."""
         existing = self.find_ug_binary()
@@ -354,32 +444,80 @@ class UgTerminalProvisioner:
             [self._uv_bin, "tool", "install", "--python", "3.12", UG_PYPI_PACKAGE],
             [self._uv_bin, "tool", "install", "--python", "3.12", UG_GIT_FALLBACK_URL],
         ]
-        last_err = ""
         for argv in attempts:
-            rc, _out, err = await self._runner(argv, env, 180.0)
+            rc, _out, err = await self._runner(argv, env, 300.0)
             if rc == 0:
                 found = self.find_ug_binary()
                 if found:
                     self._ug_version = await self._probe_ug_version(found)
                     return found
-            last_err = (err or f"exit {rc}").strip()[:300]
-            logger.warning("ug install attempt failed (%s): %s", " ".join(argv), last_err)
+            logger.warning("ug install attempt failed (%s): %s", " ".join(argv), _log_detail(err))
+        raise RuntimeError("Couldn't install the Unity Gateway (ug) CLI. Check network access.")
 
-        raise RuntimeError(f"Failed to install unity-gateway (ug) CLI: {last_err}")
+    async def ensure_databricks_cli(self) -> str:
+        """Use a good-enough `databricks` on PATH, else install the verified release rootless."""
+        found = await find_databricks_cli(
+            search_path=self._pty_path(), probe=self._probe_version
+        )
+        if found is not None:
+            self._cli_version = ".".join(str(n) for n in found[1])
+            return found[0]
+        try:
+            dest = await self._cli_installer(
+                home_dir=self._home_dir,
+                download=self._download,
+                fetch_text=self._fetch_text,
+                machine=self._machine,
+            )
+        except ToolInstallError as exc:
+            logger.warning("Databricks CLI install failed: %s", exc)
+            raise RuntimeError(f"Couldn't install the Databricks CLI ({exc}).") from exc
+        self._cli_version = self._format_semver(await self._probe_version(str(dest)))
+        return str(dest)
 
-    async def configure_system_ai(self, *, ug_bin: str | None = None) -> None:
-        """Wire `ug` and coding agent configs to Databricks `system.ai.*` via headless bearer."""
+    async def ensure_agent(self, name: str) -> str:
+        """Install `claude` / `codex` rootless: npm with a ~/.local prefix, else verified binary."""
+        existing = self._which(name)
+        if existing:
+            return existing
+        npm = self._which("npm")
+        if npm:
+            rc, _out, err = await self._runner(
+                [npm, "install", "-g", AGENT_NPM_PACKAGES[name]], self._subprocess_env(), 600.0
+            )
+            found = self._which(name)
+            if rc == 0 and found:
+                return found
+            logger.warning("npm install of %s failed (rc=%s): %s", name, rc, _log_detail(err))
+        fallback = self._agent_fallbacks.get(name)
+        if fallback is not None:
+            try:
+                dest = await fallback(
+                    home_dir=self._home_dir,
+                    download=self._download,
+                    fetch_text=self._fetch_text,
+                    machine=self._machine,
+                )
+                return str(dest)
+            except ToolInstallError as exc:
+                logger.warning("%s fallback install failed: %s", name, exc)
+        raise RuntimeError(f"Couldn't install {AGENT_DISPLAY[name]}.")
+
+    def _write_fallback_configs(self, ug_bin: str | None) -> None:
         _write_system_ai_agent_configs(
             home_dir=self._home_dir,
             workspace_url=self._workspace_url,
             claude_model=self._claude_model,
             codex_model=self._codex_model,
+            ug_bin=ug_bin,
         )
-        binary = ug_bin or self.find_ug_binary()
-        if not binary or not self._workspace_url:
-            self._configured = bool(binary and self._has_local_system_ai_config())
-            return
 
+    async def configure_system_ai(self, *, ug_bin: str | None = None) -> None:
+        """Run headless `ug configure` (bearer via DATABRICKS_BEARER_COMMAND, never a PAT)."""
+        binary = ug_bin or self.find_ug_binary()
+        self._write_fallback_configs(binary)
+        if not binary or not self._workspace_url:
+            raise RuntimeError("Workspace host is unknown; can't connect coding agents.")
         argv = [
             binary,
             "configure",
@@ -392,34 +530,93 @@ class UgTerminalProvisioner:
             "--verbose",
             "low",
         ]
-        rc, _out, err = await self._runner(argv, self._subprocess_env(), 60.0)
+        rc, _out, err = await self._runner(argv, self._subprocess_env(), 300.0)
         if rc != 0:
-            detail = (err or f"exit {rc}").strip()[:300]
-            logger.warning("ug configure returned non-zero (%s): %s", rc, detail)
-            self._last_error = f"ug configure exited {rc}: {detail}"
-        else:
-            self._last_error = None
-        if not self._has_local_system_ai_config():
-            _write_system_ai_agent_configs(
-                home_dir=self._home_dir,
-                workspace_url=self._workspace_url,
-                claude_model=self._claude_model,
-                codex_model=self._codex_model,
+            logger.warning("ug configure exited %s: %s", rc, _log_detail(err))
+            raise RuntimeError(
+                "Couldn't connect coding agents to Databricks (ug configure failed)."
             )
+        self._write_fallback_configs(binary)
         self._configured = True
 
+    # ----------------------------------------------------------------- orchestration
+    async def _provision(self) -> None:
+        self._step = "Installing Unity Gateway CLI"
+        ug_bin = await self.install_ug()
+        self._step = "Installing Databricks CLI"
+        await self.ensure_databricks_cli()
+        problems: list[str] = []
+        for name in ("claude", "codex"):
+            self._step = f"Installing {AGENT_DISPLAY[name]}"
+            try:
+                await self.ensure_agent(name)
+            except RuntimeError as exc:
+                problems.append(str(exc))
+        self._write_fallback_configs(ug_bin)
+        if not await self._bearer_ready():
+            # Boot before any owner request: retried automatically when a bearer arrives.
+            self._awaiting_bearer = True
+        else:
+            self._awaiting_bearer = False
+            self._step = "Connecting agents to Databricks system.ai"
+            await self.configure_system_ai(ug_bin=ug_bin)
+        if problems:
+            raise RuntimeError(" ".join(problems))
+
     async def ensure_ready(self) -> dict[str, Any]:
-        """Install `ug` (if needed) and wire coding agents to Databricks `system.ai.*` models."""
+        """Idempotently provision everything; raises RuntimeError with a short human message."""
         async with self._lock:
             self._installing = True
             self._last_error = None
             try:
-                ug_bin = await self.install_ug()
-                await self.configure_system_ai(ug_bin=ug_bin)
+                await self._provision()
             except Exception as exc:
-                self._last_error = str(exc)[:300]
-                logger.exception("UgTerminalProvisioner.ensure_ready failed")
-                raise
+                msg = " ".join(str(exc).split()) or "Coding agent setup failed."
+                self._last_error = msg[:_MAX_ERROR_CHARS]
+                logger.warning("Coding agent provisioning failed: %s", self._last_error)
+                raise RuntimeError(self._last_error) from exc
             finally:
                 self._installing = False
+                self._step = None
         return await self.status()
+
+    def _pending(self) -> bool:
+        return self._awaiting_bearer and not self._configured and not self._last_error
+
+    async def _run_background(self) -> None:
+        with contextlib.suppress(Exception):
+            await self.ensure_ready()
+            # A bearer that landed after the check but before this run finished is not lost.
+            if self._pending() and await self._bearer_ready():
+                await self.ensure_ready()
+
+    def kick(self) -> asyncio.Task[Any] | None:
+        """Start background provisioning unless it is already running (never blocks)."""
+        if self._bg_task is not None and not self._bg_task.done():
+            return self._bg_task
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+        self._bg_task = loop.create_task(self._run_background(), name="codaf-agents-provision")
+        return self._bg_task
+
+    def kick_if_pending(self) -> None:
+        """Retry the deferred `ug configure` once a bearer exists (e.g. a terminal was opened)."""
+        if self._pending():
+            self.kick()
+
+    def _on_bearer_available(self) -> None:
+        self.kick_if_pending()
+
+    async def wait_idle(self) -> None:
+        while self._bg_task is not None and not self._bg_task.done():
+            with contextlib.suppress(Exception):
+                await asyncio.shield(self._bg_task)
+
+    async def aclose(self) -> None:
+        task = self._bg_task
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task

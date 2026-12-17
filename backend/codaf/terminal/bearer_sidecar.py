@@ -28,13 +28,23 @@ class OboTokenCache:
         self._clock = time.monotonic if clock is None else clock
         self._token: str | None = None
         self._expires_at: float = 0.0
+        self._listeners: list[Callable[[], None]] = []
+
+    def add_listener(self, callback: Callable[[], None]) -> None:
+        """Call ``callback`` (no args, never the token) when a bearer becomes available."""
+        self._listeners.append(callback)
 
     def update(self, token: str | None) -> None:
         cleaned = (token or "").strip()
         if not cleaned or "\n" in cleaned or "\r" in cleaned:
             return
+        was_valid = self.get() is not None
         self._token = cleaned
         self._expires_at = self._clock() + self._ttl
+        if not was_valid:
+            for callback in list(self._listeners):
+                with contextlib.suppress(Exception):
+                    callback()
 
     def get(self) -> str | None:
         if self._token is None:
@@ -78,6 +88,10 @@ class TerminalBearerSidecar:
     @property
     def socket_path(self) -> Path | None:
         return self._socket_path
+
+    async def has_bearer(self) -> bool:
+        """Whether a bearer could be served right now (the value never leaves this process)."""
+        return (await self.resolve_bearer()) is not None
 
     async def resolve_bearer(self) -> str | None:
         obo = self._obo_cache.get()

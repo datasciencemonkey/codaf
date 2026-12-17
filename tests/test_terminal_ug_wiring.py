@@ -29,6 +29,28 @@ from codaf.terminal.ug_wiring import (
 )
 
 
+async def _offline_cli_installer(**kwargs: Any) -> Path:
+    dest = kwargs["home_dir"] / ".local" / "bin" / "databricks"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text("#!/bin/sh\necho 'Databricks CLI v1.31.0'\n", encoding="utf-8")
+    dest.chmod(0o755)
+    return dest
+
+
+def _offline_agents(home: Path) -> dict[str, Any]:
+    async def _install(name: str, home_dir: Path) -> Path:
+        dest = home_dir / ".local" / "bin" / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text("#!/bin/sh\n", encoding="utf-8")
+        dest.chmod(0o755)
+        return dest
+
+    return {
+        "claude": lambda **kw: _install("claude", kw["home_dir"]),
+        "codex": lambda **kw: _install("codex", kw["home_dir"]),
+    }
+
+
 def test_obo_token_cache_respects_ttl_and_never_persists() -> None:
     now = 1000.0
     cache = OboTokenCache(ttl_seconds=60.0, clock=lambda: now)
@@ -179,6 +201,8 @@ async def test_ug_provisioner_install_pypi_fallback_and_system_ai_configure(
         uv_bin="uv",
         search_path="/nonexistent",
         runner=_fake_runner,
+        cli_installer=_offline_cli_installer,
+        agent_fallbacks=_offline_agents(tmp_path),
     )
     before = await prov.status()
     assert before["installed"] is False
@@ -246,6 +270,9 @@ async def test_terminal_ug_api_routes_status_and_setup(tmp_path: Path) -> None:
         bearer_socket=tmp_path / "bearer.sock",
         obo_cache=cache,
         runner=_ok_runner,
+        search_path="/nonexistent",
+        cli_installer=_offline_cli_installer,
+        agent_fallbacks=_offline_agents(tmp_path),
     )
     settings = load_settings(
         {"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42", "CODAF_ENABLE_TERMINAL": "true"}
