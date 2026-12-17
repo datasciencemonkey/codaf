@@ -125,3 +125,34 @@ def test_audit_scans_shipped_frontend_source_but_not_its_tests(tmp_path: Path) -
     (src / "Knob.tsx").write_text("export const L = 'Night Owl';\n")
     errors = audit_repo(root)
     assert any("frontend/src/terminal/Knob.tsx" in e for e in errors)
+
+
+def test_audit_pins_marketplace_to_no_auth_plugins(tmp_path: Path) -> None:
+    """#122: Marketplace never loads an auth plugin (build variant + plugin paths pinned)."""
+    root = _copy_minimal_repo(tmp_path)
+    dab = root / "databricks.yml"
+    original = dab.read_text()
+    assert audit_repo(root) == []
+    dab.write_text(original.replace('build_variant: "marketplace"', 'build_variant: "dev"'))
+    assert any("build_variant" in e for e in audit_repo(root))
+    dab.write_text(
+        original.replace('auth_plugin_paths: "none"', 'auth_plugin_paths: "extras/x"')
+    )
+    assert any("auth_plugin_paths" in e for e in audit_repo(root))
+
+
+def test_dab_wires_the_opt_in_knobs_with_unchanged_defaults() -> None:
+    import yaml
+
+    dab = yaml.safe_load(Path("databricks.yml").read_text())
+    variables = dab["variables"]
+    assert variables["build_variant"]["default"] == "marketplace"
+    assert variables["auth_plugin_paths"]["default"] == "none"
+    assert variables["enable_offline_oauth"]["default"] == "false"
+    assert variables["oauth_client_id"]["default"] == "unconfigured"
+    app_env = dab["resources"]["apps"]["codaf_app"]["config"]["env"]
+    env = {e["name"]: e.get("value") for e in app_env}
+    assert env["CODAF_BUILD_VARIANT"] == "${var.build_variant}"
+    assert env["CODAF_AUTH_PLUGIN_PATHS"] == "${var.auth_plugin_paths}"
+    assert env["CODAF_ENABLE_OFFLINE_OAUTH"] == "${var.enable_offline_oauth}"
+    assert env["CODAF_OAUTH_CLIENT_ID"] == "${var.oauth_client_id}"

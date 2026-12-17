@@ -231,6 +231,8 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
     enable_omnigent_host = _parse_bool(source.get("CODAF_ENABLE_OMNIGENT_HOST"), default=False)
     enable_offline_oauth = _parse_bool(source.get("CODAF_ENABLE_OFFLINE_OAUTH"), default=False)
     oauth_client_id = (source.get("CODAF_OAUTH_CLIENT_ID") or "").strip() or None
+    if oauth_client_id is not None and oauth_client_id.lower() == "unconfigured":
+        oauth_client_id = None  # DAB env values cannot be empty strings
     raw_oauth_scopes = (source.get("CODAF_OAUTH_SCOPES") or "").strip()
     oauth_scopes = raw_oauth_scopes or "model-serving genie files offline_access"
 

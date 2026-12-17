@@ -37,6 +37,8 @@ FORBIDDEN_LOCKFILE_HOST = "cloud.databricks.com"
 
 
 MARKETPLACE_OPT_IN_VARIABLES = ("enable_terminal", "auto_install_ug")
+# #122: a Marketplace install never loads codaf.auth_plugins (e.g. Night Owl).
+MARKETPLACE_PINNED_VARIABLES = {"build_variant": "marketplace", "auth_plugin_paths": "none"}
 
 
 def _matches_any(rel_posix: str, patterns: list[str]) -> bool:
@@ -101,6 +103,12 @@ def audit_repo(root: Path) -> list[str]:
             if str(mp_vars.get(var_name, "")).strip().lower() != "false":
                 errors.append(
                     f'databricks.yml targets.marketplace.variables.{var_name} must be "false"'
+                )
+
+        for var_name, pinned in MARKETPLACE_PINNED_VARIABLES.items():
+            if str(mp_vars.get(var_name, "")).strip().lower() != pinned:
+                errors.append(
+                    f'databricks.yml targets.marketplace.variables.{var_name} must be "{pinned}"'
                 )
 
         apps = (dab.get("resources") or {}).get("apps") or {}

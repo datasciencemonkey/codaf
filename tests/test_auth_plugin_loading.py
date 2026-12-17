@@ -82,3 +82,9 @@ def test_settings_parse_plugin_paths_and_treat_none_as_empty() -> None:
     assert load_settings({**base, "CODAF_AUTH_PLUGIN_PATHS": "none"}).auth_plugin_paths == ()
     got = load_settings({**base, "CODAF_AUTH_PLUGIN_PATHS": "extras/a, extras/b"})
     assert got.auth_plugin_paths == ("extras/a", "extras/b")
+
+
+def test_unconfigured_oauth_client_id_is_treated_as_absent() -> None:
+    base = {"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "o"}
+    cfg = load_settings({**base, "CODAF_OAUTH_CLIENT_ID": "unconfigured"})
+    assert cfg.oauth_client_id is None and cfg.enable_offline_oauth is False

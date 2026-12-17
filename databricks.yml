@@ -26,6 +26,18 @@ variables:
   auto_install_ug:
     description: "Zero-click boot install of ug, Databricks CLI, Claude Code & Codex (rootless, checksum-verified) wired to system.ai for Browser Terminal ('true' for dev; 'false' in Marketplace, where the owner opts in via the passkey-guarded Set up button)"
     default: "true"
+  build_variant:
+    description: "CoDAF build variant ('marketplace' never loads optional auth plugins; 'dev' may)"
+    default: marketplace
+  auth_plugin_paths:
+    description: "Comma-separated unpacked codaf.auth_plugins projects to load in a dev build (e.g. extras/codaf_night_owl); 'none' loads nothing"
+    default: none
+  enable_offline_oauth:
+    description: "Opt in to the device-code offline OAuth broker ('true' needs oauth_client_id)"
+    default: "false"
+  oauth_client_id:
+    description: "Registered custom OAuth app client ID for device-code offline OAuth; 'unconfigured' disables it"
+    default: unconfigured
   orchestrator_model:
     description: "Unity AI Gateway 3-part UC model service name for Plan Coding orchestrator"
     default: system.ai.claude-opus-5-5
@@ -66,7 +78,13 @@ resources:
           - name: PYTHONPATH
             value: backend
           - name: CODAF_BUILD_VARIANT
-            value: marketplace
+            value: ${var.build_variant}
+          - name: CODAF_AUTH_PLUGIN_PATHS
+            value: ${var.auth_plugin_paths}
+          - name: CODAF_ENABLE_OFFLINE_OAUTH
+            value: ${var.enable_offline_oauth}
+          - name: CODAF_OAUTH_CLIENT_ID
+            value: ${var.oauth_client_id}
           - name: CODAF_PEER_POLICY
             value: allow_cidrs
           - name: CODAF_ALLOWED_PEER_CIDRS
@@ -143,6 +161,8 @@ targets:
       require_passkey: "true"
       enable_terminal: "false"
       auto_install_ug: "false"
+      build_variant: "marketplace"
+      auth_plugin_paths: "none"
     sync:
       include:
         - app.yaml
