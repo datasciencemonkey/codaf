@@ -179,3 +179,38 @@ async def test_store_delete_is_scoped_to_one_key(db_conn: psycopg.AsyncConnectio
     assert await store.delete("databricks_oauth") is True
     assert await store.delete("databricks_oauth") is False
     assert (await store.load("other_row"))[0] == {"v": 1}
+
+
+async def test_a_rotated_token_that_failed_to_persist_is_persisted_before_any_reuse(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """Review H3: a non-OSError write failure after IdP rotation must not strand the session."""
+    now = 9_000_000.0
+
+    class FailOnce(EncryptedCredentialStore):
+        fail = 0
+
+        async def save(self, key_name, payload, *, expected_version=None, conn=None):  # type: ignore[no-untyped-def]
+            if self.fail:
+                self.fail -= 1
+                raise psycopg.OperationalError("server closed the connection unexpectedly")
+            return await super().save(
+                key_name, payload, expected_version=expected_version, conn=conn
+            )
+
+    key = AESGCM.generate_key(bit_length=256)
+    store = FailOnce(db_conn, active_key_id="k1", keys={"k1": key})
+    await _seed(store, now=now, access_left=10)
+    idp = _SingleUseIdP()
+    broker = _broker(db_conn, store, idp, lambda: now)
+
+    store.fail = 3  # every in-transaction retry fails (e.g. the connection dropped)
+    with pytest.raises(psycopg.OperationalError):
+        await broker.get_access_bearer(min_valid_seconds=1200)
+    assert idp.seen == ["rt-0"]  # rt-0 is now consumed at the IdP; rt-1 exists only in memory
+
+    tok, _ = await broker.get_access_bearer(min_valid_seconds=1200)
+    assert tok == "at-1" and idp.seen == ["rt-0"]  # no second refresh, no invalid_grant
+    raw, _ = await store.load(CREDENTIAL_ROW_KEY)
+    assert raw is not None and raw["refresh_token"] == "rt-1"
+    assert await broker.auth_state() != "PAUSED_AUTH"

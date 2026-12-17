@@ -102,6 +102,10 @@ class DatabricksCredentialBroker:
         self._in_memory_bundle: OAuthTokenBundle | None = None
         self._model_serving_token: tuple[str, float] | None = None
         self._paused_due_to_error = False
+        # A rotated single-use bundle the IdP issued but Postgres hasn't committed yet. It is
+        # authoritative (the IdP already consumed the stored refresh token), so it is persisted
+        # before anything else touches the session.
+        self._unpersisted: OAuthTokenBundle | None = None
 
     async def remaining_ttl_seconds(self) -> int:
         if not self._enable_offline_oauth:
@@ -154,6 +158,7 @@ class DatabricksCredentialBroker:
         """Wipe the stored refresh-token row and every in-memory copy. True if a row existed."""
         async with self._local_lock:
             deleted = await self._store.delete(CREDENTIAL_ROW_KEY)
+            self._unpersisted = None
             self._in_memory_bundle = None
             self._model_serving_token = None
             self._paused_due_to_error = False
@@ -178,6 +183,14 @@ class DatabricksCredentialBroker:
                     OAuthTokenBundle.from_dict(raw) if raw is not None else self._in_memory_bundle
                 )
                 assert bundle is not None
+                pending = self._unpersisted
+                if pending is not None and raw is not None:
+                    # Finish the commit an earlier rotation lost, before using or refreshing.
+                    version = await self._persist_with_retry(
+                        pending, expected_version=version, conn=tx_conn
+                    )
+                    self._unpersisted = None
+                    bundle = pending
 
                 if bundle.session_expires_at <= now:
                     self._paused_due_to_error = True
@@ -194,14 +207,17 @@ class DatabricksCredentialBroker:
                     # invalid_grant: release tx, backoff, re-read in case sibling refreshed
                     pass
                 else:
-                    # Retain immediately in memory so transient DB write failure never drops it
+                    # Retain immediately in memory so a failed or cancelled DB write never
+                    # drops the only copy of the new single-use refresh token.
                     self._in_memory_bundle = refreshed
+                    self._unpersisted = refreshed
                     self._paused_due_to_error = False
                     await self._persist_with_retry(
                         refreshed,
                         expected_version=version,
                         conn=tx_conn,
                     )
+                    self._unpersisted = None
                     return refreshed
 
             # Backoff & re-read after invalid_grant before marking PAUSED_AUTH
@@ -258,7 +274,9 @@ class DatabricksCredentialBroker:
                     session_expires_at=bundle.session_expires_at,
                 )
                 self._in_memory_bundle = rotated
+                self._unpersisted = rotated
                 await self._persist_with_retry(rotated, expected_version=version, conn=tx_conn)
+                self._unpersisted = None
                 expires_at = min(scoped.access_expires_at, now + capped_ttl)
                 self._model_serving_token = (scoped.access_token, expires_at)
                 return scoped.access_token
@@ -303,26 +321,24 @@ class DatabricksCredentialBroker:
         expected_version: int,
         conn: psycopg.AsyncConnection | None = None,
         attempts: int = 3,
-    ) -> None:
+    ) -> int:
         last_exc: Exception | None = None
         for _ in range(attempts):
             try:
                 if conn is not None and conn is not self._conn:
-                    await self._store.save(
+                    return await self._store.save(
                         CREDENTIAL_ROW_KEY,
                         bundle.to_dict(),
                         expected_version=expected_version,
                         conn=conn,
                     )
-                else:
-                    await self._store.save(
-                        CREDENTIAL_ROW_KEY,
-                        bundle.to_dict(),
-                        expected_version=expected_version,
-                    )
-                return
-            except OSError as exc:
+                return await self._store.save(
+                    CREDENTIAL_ROW_KEY,
+                    bundle.to_dict(),
+                    expected_version=expected_version,
+                )
+            except Exception as exc:  # psycopg errors are not OSError: retry those too
                 last_exc = exc
                 await asyncio.sleep(0.01)
-        if last_exc is not None:
-            raise last_exc
+        assert last_exc is not None
+        raise last_exc
