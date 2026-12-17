@@ -417,7 +417,7 @@ export function TerminalView({
                 {ugPillLabel}
               </span>
               <span className="codaf-ug-models">
-                Hosted models: <code>{claudeModel}</code> · <code>{codexModel}</code>
+                Hosted models: <code>{claudeModel}</code> <code>{codexModel}</code>
               </span>
             </div>
             {onSetupUg && ugPhase === "error" && (
