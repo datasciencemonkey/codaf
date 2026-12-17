@@ -36,6 +36,10 @@ TERMINAL_AUTH_MODE_HMAC_DOMAIN = "codaf.terminal_auth_mode"
 _MODE_ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
 
 
+class TerminalAuthModeError(RuntimeError):
+    """A plugin refused an owner action; ``str(exc)`` is a short, owner-facing sentence."""
+
+
 @runtime_checkable
 class TerminalAuthMode(Protocol):
     """An alternative terminal bearer mode contributed by an auth plugin."""

@@ -9,8 +9,9 @@ import os
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
+from codaf.terminal.auth_modes import TerminalAuthModeError, TerminalAuthModes
 from codaf.terminal.bearer_sidecar import OboTokenCache
 from codaf.terminal.capacity import CapacityExceededError
 from codaf.terminal.manager import PtySessionManager
@@ -96,6 +97,55 @@ async def setup_terminal_ug(request: Request) -> dict[str, Any]:
         return await prov.ensure_ready()
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+class TerminalAuthModeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: str = Field(min_length=2, max_length=32, pattern=r"^[a-z][a-z0-9-]{1,31}$")
+
+
+def _auth_modes(app: Any) -> TerminalAuthModes:
+    modes: TerminalAuthModes | None = getattr(app.state, "terminal_auth_modes", None)
+    if modes is None:
+        raise HTTPException(status_code=404, detail="Only OBO terminal auth is available here")
+    return modes
+
+
+async def _run_mode_action(request: Request, action: Any) -> dict[str, Any]:
+    try:
+        await action
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="Unknown terminal auth mode") from exc
+    except TerminalAuthModeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return await _get_ug_provisioner(request.app).status()
+
+
+@router.post("/api/terminal/auth-mode")
+async def select_terminal_auth_mode(
+    payload: TerminalAuthModeRequest, request: Request
+) -> dict[str, Any]:
+    """WebAuthn-guarded (default-deny) switch of the terminal bearer mode (#122).
+
+    `obo` reverts every terminal consumer to OBO immediately; any other id is a mode a
+    registered auth plugin supplied.
+    """
+    _check_terminal_allowed(request.app)
+    _record_obo_token(request)
+    modes = _auth_modes(request.app)
+    return await _run_mode_action(request, modes.select(payload.mode))
+
+
+@router.post("/api/terminal/auth-mode/forget")
+async def forget_terminal_auth_mode(
+    payload: TerminalAuthModeRequest, request: Request
+) -> dict[str, Any]:
+    """WebAuthn-guarded (default-deny): the plugin wipes the credential its mode stored."""
+    _check_terminal_allowed(request.app)
+    _record_obo_token(request)
+    modes = _auth_modes(request.app)
+    return await _run_mode_action(request, modes.forget(payload.mode))
 
 
 @router.post("/api/terminal/sessions")

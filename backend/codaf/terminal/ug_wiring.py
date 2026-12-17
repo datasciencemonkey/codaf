@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from codaf.security.child_env import build_child_env
+from codaf.terminal.auth_modes import TerminalAuthModes
 from codaf.terminal.bearer_sidecar import OboTokenCache
 from codaf.terminal.bearer_source import OBO_MODE, OBO_USER_API_SCOPES, TerminalBearerSource
 from codaf.terminal.tool_install import (
@@ -287,6 +288,7 @@ class UgTerminalProvisioner:
         bearer_socket: Path | None = None,
         metadata_service_url: str | None = None,
         bearer_source: TerminalBearerSource | None = None,
+        auth_modes: TerminalAuthModes | None = None,
         obo_cache: OboTokenCache | None = None,
         claude_model: str = DEFAULT_SYSTEM_AI_CLAUDE_MODEL,
         codex_model: str = DEFAULT_SYSTEM_AI_CODEX_MODEL,
@@ -307,6 +309,7 @@ class UgTerminalProvisioner:
         self._bearer_socket = bearer_socket
         self._metadata_service_url = metadata_service_url
         self._bearer_source = bearer_source
+        self.auth_modes = auth_modes
         self._obo_cache = obo_cache
         self._claude_model = claude_model
         self._codex_model = codex_model
@@ -475,6 +478,8 @@ class UgTerminalProvisioner:
             "ready": ready,
             "origin": origin,
             "conflict": self._cli_profile_conflict(),
+            # The OBO <-> plugin-mode knob (#122); None when no auth plugin added a mode.
+            "knob": await self.auth_modes.knob() if self.auth_modes is not None else None,
         }
 
     def _cli_profile_conflict(self) -> str | None:
