@@ -24,7 +24,7 @@ variables:
     description: "Enable browser PTY terminal ('true' for dev; 'false' in Marketplace builds)"
     default: "true"
   auto_install_ug:
-    description: "Auto-install Unity Gateway (ug) CLI & wire system.ai models for Browser Terminal ('true' for dev; 'false' in Marketplace)"
+    description: "Zero-click boot install of ug, Databricks CLI, Claude Code & Codex (rootless, checksum-verified) wired to system.ai for Browser Terminal ('true' for dev; 'false' in Marketplace, where the owner opts in via the passkey-guarded Set up button)"
     default: "true"
   orchestrator_model:
     description: "Unity AI Gateway 3-part UC model service name for Plan Coding orchestrator"
