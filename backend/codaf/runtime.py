@@ -392,42 +392,50 @@ async def bootstrap_runtime(
         ug_provisioner: UgTerminalProvisioner | None = None
         terminal_manager: PtySessionManager | None = None
         if settings.enable_terminal:
-            # One bearer seam (#121) for both terminal auth paths: the 0600 socket behind
-            # DATABRICKS_BEARER_COMMAND (ug, claude, codex) and the loopback metadata-service
-            # endpoint behind DATABRICKS_AUTH_TYPE=metadata-service (plain `databricks`, SDKs).
-            terminal_bearer = TerminalBearerSource(obo_bearer_source(obo_token_cache, broker))
-            bearer_sidecar = TerminalBearerSidecar(
-                obo_cache=obo_token_cache, broker=broker, bearer_source=terminal_bearer
-            )
-            sock_path = await bearer_sidecar.start()
-            metadata_service = TerminalMetadataService(
-                workspace_host=ws_host, bearer_source=terminal_bearer
-            )
-            metadata_url = await metadata_service.start()
-            auto_install_ug = os.environ.get("CODAF_AUTO_INSTALL_UG", "").strip().lower() in {
-                "1",
-                "true",
-                "yes",
-                "on",
-            }
-            ug_provisioner = UgTerminalProvisioner(
-                workspace_host=ws_host,
-                bearer_socket=sock_path,
-                metadata_service_url=metadata_url,
-                bearer_source=terminal_bearer,
-                obo_cache=obo_token_cache,
-                claude_model=orchestrator_model,
-                bearer_probe=bearer_sidecar.has_bearer,
-                auto_provision=auto_install_ug,
-            )
-            terminal_manager = PtySessionManager(
-                extra_env_provider=ug_provisioner.build_pty_env
-            )
-            if auto_install_ug:
-                # Background, idempotent, rootless (#120): ug + Databricks CLI + claude + codex,
-                # then headless `ug configure` (deferred until the first owner bearer arrives).
-                ug_provisioner.kick()
-                logger.info("Background coding-agent provisioning started (system.ai)")
+            try:
+                # One bearer seam (#121) for both terminal auth paths: the 0600 socket behind
+                # DATABRICKS_BEARER_COMMAND (ug, claude, codex) and the loopback metadata-service
+                # endpoint behind DATABRICKS_AUTH_TYPE=metadata-service (plain `databricks`, SDKs).
+                terminal_bearer = TerminalBearerSource(obo_bearer_source(obo_token_cache, broker))
+                bearer_sidecar = TerminalBearerSidecar(
+                    obo_cache=obo_token_cache, broker=broker, bearer_source=terminal_bearer
+                )
+                sock_path = await bearer_sidecar.start()
+                metadata_service = TerminalMetadataService(
+                    workspace_host=ws_host, bearer_source=terminal_bearer
+                )
+                metadata_url = await metadata_service.start()
+                auto_install_ug = os.environ.get("CODAF_AUTO_INSTALL_UG", "").strip().lower() in {
+                    "1",
+                    "true",
+                    "yes",
+                    "on",
+                }
+                ug_provisioner = UgTerminalProvisioner(
+                    workspace_host=ws_host,
+                    bearer_socket=sock_path,
+                    metadata_service_url=metadata_url,
+                    bearer_source=terminal_bearer,
+                    obo_cache=obo_token_cache,
+                    claude_model=orchestrator_model,
+                    bearer_probe=bearer_sidecar.has_bearer,
+                    auto_provision=auto_install_ug,
+                )
+                terminal_manager = PtySessionManager(
+                    extra_env_provider=ug_provisioner.build_pty_env
+                )
+                if auto_install_ug:
+                    # Background, idempotent, rootless (#120): ug + Databricks CLI + claude + codex,
+                    # then headless `ug configure` (deferred until the first owner bearer arrives).
+                    ug_provisioner.kick()
+                    logger.info("Background coding-agent provisioning started (system.ai)")
+            except BaseException:
+                # Never leak the 0600 socket or the loopback listener on a failed boot.
+                if metadata_service is not None:
+                    await metadata_service.aclose()
+                if bearer_sidecar is not None:
+                    await bearer_sidecar.aclose()
+                raise
         try:
             yield BootstrappedRuntime(
                 dsn=effective_dsn,

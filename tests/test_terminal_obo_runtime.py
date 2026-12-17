@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 
 import httpx
 import psycopg
+import pytest
 
 from codaf.config import load_settings
 from codaf.protocols import FakeCredentialBroker
@@ -77,3 +78,35 @@ async def test_terminal_off_means_no_metadata_service(pg_dsn: str, tmp_path: Pat
     ) as rt:
         assert rt.metadata_service is None
         assert rt.bearer_sidecar is None
+
+
+async def test_failed_terminal_setup_never_leaks_the_sidecar_socket(
+    pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from codaf.terminal import bearer_sidecar as sidecar_mod
+    from codaf.terminal.metadata_service import TerminalMetadataService
+
+    started: list[Path] = []
+    real_start = sidecar_mod.TerminalBearerSidecar.start
+
+    async def _tracking_start(self: sidecar_mod.TerminalBearerSidecar) -> Path:
+        path = await real_start(self)
+        started.append(path)
+        return path
+
+    async def _boom(self: TerminalMetadataService) -> str:
+        raise OSError("no IPv4 loopback")
+
+    monkeypatch.setattr(sidecar_mod.TerminalBearerSidecar, "start", _tracking_start)
+    monkeypatch.setattr(TerminalMetadataService, "start", _boom)
+    await _fresh_schema(pg_dsn)
+    with pytest.raises(OSError):
+        async with bootstrap_runtime(
+            _settings(tmp_path, terminal=True),  # type: ignore[arg-type]
+            dsn=pg_dsn,
+            workspace_host=WS,
+            cred_key="v1:test-key-121",
+            broker_override=FakeCredentialBroker(),
+        ):
+            pass
+    assert started and not started[0].exists()
