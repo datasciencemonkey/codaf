@@ -71,6 +71,11 @@ def build_terminal_ug_env(
     env: dict[str, str] = {
         "PATH": _prepend_path(current_path or "/usr/local/bin:/usr/bin:/bin", path_dirs),
         "UG_AUTO_UPGRADE_AGENT": "0",
+        # Rootless container (#120): `npm install -g` (ug's agent installer) targets
+        # ~/.local instead of the root-owned global prefix, and ug never tries the
+        # sudo-only machine-wide (OS-managed) settings path.
+        "NPM_CONFIG_PREFIX": str(home / ".local"),
+        "UG_SKIP_OS_SETTINGS": "1",
     }
     if ws_url:
         env["UG_WORKSPACE"] = ws_url

@@ -125,6 +125,10 @@ def test_build_terminal_ug_env_sets_non_secret_wiring_and_strips_all_secrets(
     assert "codaf.terminal.bearer_helper" in clean["DATABRICKS_BEARER_COMMAND"]
     assert clean["UG_AUTO_UPGRADE_AGENT"] == "0"
     assert str(tmp_path / ".local" / "bin") in clean["PATH"]
+    # Rootless installs (#120): npm -g lands in ~/.local/bin, ug never reaches for sudo
+    assert clean["NPM_CONFIG_PREFIX"] == str(tmp_path / ".local")
+    assert clean["UG_SKIP_OS_SETTINGS"] == "1"
+    assert clean["PATH"].split(os.pathsep)[0] == str(tmp_path / ".local" / "bin")
 
     # Every secret, SP credential, and conflicting Claude env var MUST stay stripped
     for forbidden in (
