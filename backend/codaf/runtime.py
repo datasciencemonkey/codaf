@@ -381,34 +381,31 @@ async def bootstrap_runtime(
         bearer_sidecar: TerminalBearerSidecar | None = None
         ug_provisioner: UgTerminalProvisioner | None = None
         terminal_manager: PtySessionManager | None = None
-        ug_bg_task: asyncio.Task[Any] | None = None
         if settings.enable_terminal:
             bearer_sidecar = TerminalBearerSidecar(obo_cache=obo_token_cache, broker=broker)
             sock_path = await bearer_sidecar.start()
-            ug_provisioner = UgTerminalProvisioner(
-                workspace_host=ws_host,
-                bearer_socket=sock_path,
-                obo_cache=obo_token_cache,
-                claude_model=orchestrator_model,
-            )
-            terminal_manager = PtySessionManager(
-                extra_env_provider=ug_provisioner.build_pty_env
-            )
             auto_install_ug = os.environ.get("CODAF_AUTO_INSTALL_UG", "").strip().lower() in {
                 "1",
                 "true",
                 "yes",
                 "on",
             }
+            ug_provisioner = UgTerminalProvisioner(
+                workspace_host=ws_host,
+                bearer_socket=sock_path,
+                obo_cache=obo_token_cache,
+                claude_model=orchestrator_model,
+                bearer_probe=bearer_sidecar.has_bearer,
+                auto_provision=auto_install_ug,
+            )
+            terminal_manager = PtySessionManager(
+                extra_env_provider=ug_provisioner.build_pty_env
+            )
             if auto_install_ug:
-                async def _auto_provision_ug() -> None:
-                    try:
-                        await ug_provisioner.ensure_ready()
-                        logger.info("Background ug CLI provisioning ready (system.ai)")
-                    except Exception as exc:
-                        logger.warning("Background ug CLI provisioning skipped/failed: %s", exc)
-
-                ug_bg_task = asyncio.create_task(_auto_provision_ug(), name="codaf-ug-provision")
+                # Background, idempotent, rootless (#120): ug + Databricks CLI + claude + codex,
+                # then headless `ug configure` (deferred until the first owner bearer arrives).
+                ug_provisioner.kick()
+                logger.info("Background coding-agent provisioning started (system.ai)")
         try:
             yield BootstrappedRuntime(
                 dsn=effective_dsn,
@@ -430,10 +427,8 @@ async def bootstrap_runtime(
                 terminal_manager=terminal_manager,
             )
         finally:
-            if ug_bg_task is not None and not ug_bg_task.done():
-                ug_bg_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await ug_bg_task
+            if ug_provisioner is not None:
+                await ug_provisioner.aclose()
             if bearer_sidecar is not None:
                 await bearer_sidecar.aclose()
             await orchestrator.aclose()

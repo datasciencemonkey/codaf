@@ -106,6 +106,10 @@ async def create_terminal_session(
     """WebAuthn-guarded (default-deny) PTY session creation."""
     _check_terminal_allowed(request.app)
     _record_obo_token(request)
+    prov = getattr(request.app.state, "ug_provisioner", None)
+    if prov is not None:
+        # Zero-click (#120): a deferred `ug configure` retries as soon as a terminal opens.
+        prov.kick_if_pending()
     try:
         return await _get_manager(request.app).create_session(ssh_command=payload.ssh_command)
     except CapacityExceededError as exc:

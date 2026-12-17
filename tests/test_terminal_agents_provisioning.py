@@ -276,3 +276,112 @@ async def test_bearer_arriving_mid_provisioning_is_not_lost(tmp_path: Path) -> N
     cache.update("obo-mid-flight")
     await asyncio.wait_for(prov.wait_idle(), timeout=5)
     assert (await prov.status())["configured"] is True
+
+
+async def test_api_status_shape_and_session_creation_retries_deferred_configure(
+    tmp_path: Path,
+) -> None:
+    import httpx
+
+    from codaf.app import create_main_app
+    from codaf.auth.middleware import issue_csrf_token
+    from codaf.config import load_settings
+    from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+    from codaf.terminal.capacity import CapacityGuard
+    from codaf.terminal.manager import PtySessionManager
+
+    _exe(tmp_path / "sys" / "npm")
+    cache = OboTokenCache()
+    runner = _Recorder(tmp_path)
+    prov = _make(tmp_path, runner, cache=cache, search_path=str(tmp_path / "sys"))
+    await prov.ensure_ready()  # boot with no bearer -> awaiting_bearer
+    assert (await prov.status())["phase"] == "awaiting_bearer"
+
+    settings = load_settings(
+        {"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42", "CODAF_ENABLE_TERMINAL": "true"}
+    )
+    app = create_main_app(
+        settings=settings, webauthn_store=InMemoryWebAuthnStore(), broker=FakeCredentialBroker()
+    )
+    app.state.obo_token_cache = cache
+    app.state.ug_provisioner = prov
+    mgr = PtySessionManager(
+        capacity=CapacityGuard(max_sessions=2, memory_reader=lambda: None),
+        extra_env_provider=prov.build_pty_env,
+    )
+    app.state.terminal_manager = mgr
+    headers = {
+        "X-Forwarded-User": "owner-42",
+        "Origin": "http://localhost:8000",
+        "X-CoDAF-CSRF": issue_csrf_token(settings.csrf_secret, settings.owner_user),
+    }
+    transport = httpx.ASGITransport(app=app, client=("203.0.113.5", 44444))
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost:8000") as client:
+        st = (await client.get("/api/terminal/ug/status", headers=headers)).json()
+        assert st["phase"] == "awaiting_bearer"
+        assert st["components"]["claude"]["ready"] is True
+        assert st["error"] is None
+
+        # Opening a terminal carries the owner's OBO token -> deferred configure runs by itself
+        res = await client.post(
+            "/api/terminal/sessions",
+            json={},
+            headers={**headers, "X-Forwarded-Access-Token": "obo-from-browser"},
+        )
+        assert res.status_code == 200
+        await asyncio.wait_for(prov.wait_idle(), timeout=5)
+        st2 = (await client.get("/api/terminal/ug/status", headers=headers)).json()
+        assert st2["phase"] == "ready"
+        assert st2["components"]["configured"]["ready"] is True
+        await mgr.close_session(res.json()["session_id"])
+
+
+async def test_session_creation_kicks_pending_configure_when_broker_bearer_appears(
+    tmp_path: Path,
+) -> None:
+    import httpx
+
+    from codaf.app import create_main_app
+    from codaf.auth.middleware import issue_csrf_token
+    from codaf.config import load_settings
+    from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+    from codaf.terminal.capacity import CapacityGuard
+    from codaf.terminal.manager import PtySessionManager
+
+    _exe(tmp_path / "sys" / "npm")
+    runner = _Recorder(tmp_path)
+    prov = _make(tmp_path, runner, cache=OboTokenCache(), search_path=str(tmp_path / "sys"))
+    broker_ready = False
+
+    async def _probe() -> bool:
+        return broker_ready
+
+    prov._bearer_probe = _probe
+    await prov.ensure_ready()
+    assert (await prov.status())["phase"] == "awaiting_bearer"
+    broker_ready = True  # e.g. owner finished device-code login; no OBO cache update
+
+    settings = load_settings(
+        {"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42", "CODAF_ENABLE_TERMINAL": "true"}
+    )
+    app = create_main_app(
+        settings=settings, webauthn_store=InMemoryWebAuthnStore(), broker=FakeCredentialBroker()
+    )
+    app.state.ug_provisioner = prov
+    mgr = PtySessionManager(
+        capacity=CapacityGuard(max_sessions=2, memory_reader=lambda: None),
+        extra_env_provider=prov.build_pty_env,
+    )
+    app.state.terminal_manager = mgr
+    headers = {
+        "X-Forwarded-User": "owner-42",
+        "Origin": "http://localhost:8000",
+        "X-CoDAF-CSRF": issue_csrf_token(settings.csrf_secret, settings.owner_user),
+    }
+    transport = httpx.ASGITransport(app=app, client=("203.0.113.5", 44444))
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost:8000") as client:
+        res = await client.post("/api/terminal/sessions", json={}, headers=headers)
+        assert res.status_code == 200
+        await asyncio.wait_for(prov.wait_idle(), timeout=5)
+        assert (await prov.status())["phase"] == "ready"
+        await mgr.close_session(res.json()["session_id"])
