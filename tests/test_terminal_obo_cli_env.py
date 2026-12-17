@@ -1,0 +1,128 @@
+"""TDD tests: PTY env wires the Databricks CLI to the metadata-service endpoint (#121)."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import time
+from pathlib import Path
+
+from codaf.security.child_env import build_child_env
+from codaf.terminal.bearer_sidecar import OboTokenCache
+from codaf.terminal.bearer_source import Bearer, TerminalBearerSource
+from codaf.terminal.env import build_safe_pty_env
+from codaf.terminal.manager import PtySessionManager
+from codaf.terminal.ug_wiring import UgTerminalProvisioner, build_terminal_ug_env
+
+WS_BARE = "dbc-env-121.cloud.databricks.com"
+WS = f"https://{WS_BARE}"
+MD_URL = "http://127.0.0.1:45678/per-boot-secret-path-segment-0123456789abcdef"
+SECRET_HOST_ENV = {
+    "DATABRICKS_CLIENT_ID": "sp-client-id",
+    "DATABRICKS_CLIENT_SECRET": "sp-super-secret",
+    "DATABRICKS_TOKEN": "dapi_raw_pat",
+    "DATABRICKS_BEARER": "raw_bearer_in_host_env",
+    "ANTHROPIC_API_KEY": "sk-ant-bad",
+    "ANTHROPIC_AUTH_TOKEN": "bad-auth-tok",
+    "DATABRICKS_AUTH_TYPE": "oauth-m2m",
+    "DATABRICKS_METADATA_SERVICE_URL": "http://127.0.0.1:1/host-leak",
+}
+
+
+def test_pty_env_adds_metadata_service_auth_and_keeps_every_strip(tmp_path: Path) -> None:
+    extra = build_terminal_ug_env(
+        workspace_host=WS_BARE,
+        bearer_socket=tmp_path / "bearer.sock",
+        metadata_service_url=MD_URL,
+        home_dir=tmp_path,
+        python_executable=sys.executable,
+    )
+    clean = build_safe_pty_env({"PATH": "/usr/bin:/bin", **SECRET_HOST_ENV}, extra_safe=extra)
+
+    assert clean["DATABRICKS_HOST"] == WS
+    assert clean["DATABRICKS_AUTH_TYPE"] == "metadata-service"
+    assert clean["DATABRICKS_METADATA_SERVICE_URL"] == MD_URL
+    # ug keeps its own path (consistent bearer, same seam)
+    assert "codaf.terminal.bearer_helper" in clean["DATABRICKS_BEARER_COMMAND"]
+    for forbidden in (
+        "DATABRICKS_CLIENT_ID",
+        "DATABRICKS_CLIENT_SECRET",
+        "DATABRICKS_TOKEN",
+        "DATABRICKS_BEARER",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+    ):
+        assert forbidden not in clean
+    joined = "\n".join(clean.values())
+    for secret in SECRET_HOST_ENV.values():
+        assert secret not in joined
+
+
+def test_no_metadata_service_means_no_cli_auth_override(tmp_path: Path) -> None:
+    extra = build_terminal_ug_env(
+        workspace_host=WS, bearer_socket=None, home_dir=tmp_path, python_executable=sys.executable
+    )
+    clean = build_safe_pty_env({"PATH": "/usr/bin", **SECRET_HOST_ENV}, extra_safe=extra)
+    assert "DATABRICKS_AUTH_TYPE" not in clean
+    assert "DATABRICKS_METADATA_SERVICE_URL" not in clean
+
+
+def test_child_env_passes_only_the_non_secret_auth_type_through_extras() -> None:
+    clean = build_child_env(
+        {"PATH": "/bin", "DATABRICKS_AUTH_TYPE": "pat"},
+        extra_safe={
+            "DATABRICKS_AUTH_TYPE": "metadata-service",
+            "MY_AUTH_TOKEN": "nope",
+            "SOME_SECRET": "nope",
+        },
+    )
+    assert clean["DATABRICKS_AUTH_TYPE"] == "metadata-service"
+    assert "MY_AUTH_TOKEN" not in clean and "SOME_SECRET" not in clean
+    # never inherited from the app's own environment
+    assert "DATABRICKS_AUTH_TYPE" not in build_child_env({"DATABRICKS_AUTH_TYPE": "pat"})
+
+
+def _provisioner(tmp_path: Path, seam: TerminalBearerSource | None) -> UgTerminalProvisioner:
+    return UgTerminalProvisioner(
+        workspace_host=WS,
+        home_dir=tmp_path,
+        bearer_socket=tmp_path / "bearer.sock",
+        metadata_service_url=MD_URL,
+        bearer_source=seam,
+        obo_cache=OboTokenCache(),
+        search_path="/usr/bin:/bin",
+    )
+
+
+async def test_real_pty_env_has_cli_wiring_and_zero_token_material(tmp_path: Path) -> None:
+    fake = "fake-obo-never-in-env-121"
+
+    async def _source() -> Bearer | None:
+        return Bearer(token=fake, expires_on=int(time.time()) + 300)
+
+    prov = _provisioner(tmp_path, TerminalBearerSource(_source))
+    mgr = PtySessionManager(extra_env_provider=prov.build_pty_env)
+    info = await mgr.create_session()
+    sess = mgr.get_session(info["session_id"])
+    assert sess is not None
+    try:
+        os.write(sess.master_fd, b"env; echo __END_ENV__\n")
+        buf = b""
+        deadline = time.monotonic() + 10
+        while b"__END_ENV__\r\n" not in buf.split(b"echo __END_ENV__", 1)[-1]:
+            assert time.monotonic() < deadline, buf[-400:]
+            try:
+                buf += os.read(sess.master_fd, 65536)
+            except BlockingIOError:
+                await asyncio.sleep(0.02)
+        out = buf.decode(errors="replace")
+        assert "DATABRICKS_AUTH_TYPE=metadata-service" in out
+        assert f"DATABRICKS_METADATA_SERVICE_URL={MD_URL}" in out
+        assert f"DATABRICKS_HOST={WS}" in out
+        assert fake not in out
+        for key in ("DATABRICKS_TOKEN=", "DATABRICKS_BEARER=", "DATABRICKS_CLIENT_SECRET="):
+            assert key not in out
+        assert not list(tmp_path.rglob("*token*"))  # nothing written to disk either
+    finally:
+        await mgr.close_session(info["session_id"])

@@ -16,6 +16,7 @@ from typing import Any
 
 from codaf.security.child_env import build_child_env
 from codaf.terminal.bearer_sidecar import OboTokenCache
+from codaf.terminal.bearer_source import TerminalBearerSource
 from codaf.terminal.tool_install import (
     Downloader,
     TextFetcher,
@@ -36,6 +37,7 @@ DEFAULT_SYSTEM_AI_CLAUDE_MODEL = "system.ai.claude-opus-5-5"
 DEFAULT_SYSTEM_AI_CODEX_MODEL = "system.ai.gpt-5-5"
 UG_PYPI_PACKAGE = "unity-gateway"
 UG_GIT_FALLBACK_URL = "git+https://github.com/databricks/unity-gateway"
+METADATA_SERVICE_AUTH_TYPE = "metadata-service"
 
 CommandRunner = Callable[[list[str], dict[str, str], float], Awaitable[tuple[int, str, str]]]
 
@@ -64,14 +66,17 @@ def build_terminal_ug_env(
     *,
     workspace_host: str,
     bearer_socket: Path | None,
+    metadata_service_url: str | None = None,
     home_dir: Path | None = None,
     python_executable: str | None = None,
     base_path: str | None = None,
 ) -> dict[str, str]:
-    """Build non-secret environment additions wiring `ug` and coding agents to Unity Gateway.
+    """Build non-secret environment additions wiring `ug`, coding agents and the Databricks CLI.
 
     Contains ZERO tokens, PATs, or service-principal secrets. Auth flows on demand through
-    `DATABRICKS_BEARER_COMMAND` -> `codaf.terminal.bearer_helper` -> `0600` Unix socket.
+    `DATABRICKS_BEARER_COMMAND` -> `codaf.terminal.bearer_helper` -> `0600` Unix socket (`ug`,
+    claude, codex) and `DATABRICKS_AUTH_TYPE=metadata-service` -> loopback endpoint (plain
+    `databricks` / SDKs, #121). Both resolve the same `TerminalBearerSource`.
     """
     home = home_dir or Path.home()
     py = python_executable or sys.executable
@@ -99,6 +104,9 @@ def build_terminal_ug_env(
         env["DATABRICKS_BEARER_COMMAND"] = (
             f"{shlex.quote(py)} -m codaf.terminal.bearer_helper"
         )
+    if ws_url and metadata_service_url:
+        env["DATABRICKS_AUTH_TYPE"] = METADATA_SERVICE_AUTH_TYPE
+        env["DATABRICKS_METADATA_SERVICE_URL"] = metadata_service_url
     return env
 
 
@@ -275,6 +283,8 @@ class UgTerminalProvisioner:
         workspace_host: str,
         home_dir: Path | None = None,
         bearer_socket: Path | None = None,
+        metadata_service_url: str | None = None,
+        bearer_source: TerminalBearerSource | None = None,
         obo_cache: OboTokenCache | None = None,
         claude_model: str = DEFAULT_SYSTEM_AI_CLAUDE_MODEL,
         codex_model: str = DEFAULT_SYSTEM_AI_CODEX_MODEL,
@@ -293,6 +303,8 @@ class UgTerminalProvisioner:
         self._workspace_url = normalize_workspace_url(workspace_host)
         self._home_dir = home_dir or Path.home()
         self._bearer_socket = bearer_socket
+        self._metadata_service_url = metadata_service_url
+        self._bearer_source = bearer_source
         self._obo_cache = obo_cache
         self._claude_model = claude_model
         self._codex_model = codex_model
@@ -332,6 +344,7 @@ class UgTerminalProvisioner:
         return build_terminal_ug_env(
             workspace_host=self._workspace_url,
             bearer_socket=self._bearer_socket,
+            metadata_service_url=self._metadata_service_url,
             home_dir=self._home_dir,
             python_executable=self._python,
             base_path=self._search_path,

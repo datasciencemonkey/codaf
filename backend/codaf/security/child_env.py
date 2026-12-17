@@ -22,6 +22,10 @@ SAFE_CHILD_ENV_KEYS: frozenset[str] = frozenset(
     }
 )
 
+# Non-secret config keys allowed through `extra_safe` even though their names contain a
+# sensitive fragment ("auth"). Values are mode names, never credentials (#121).
+NON_SECRET_EXTRA_KEYS: frozenset[str] = frozenset({"DATABRICKS_AUTH_TYPE"})
+
 _CRED_URL_RE = re.compile(r"https?://[^/\s:@]+:[^/\s@]+@", re.IGNORECASE)
 _SENSITIVE_KEY_FRAGMENTS = ("secret", "token", "key", "password", "cred", "auth", "cookie")
 
@@ -51,7 +55,9 @@ def build_child_env(
     if extra_safe:
         for k, v in extra_safe.items():
             low = k.lower()
-            if any(bad in low for bad in _SENSITIVE_KEY_FRAGMENTS):
+            if k not in NON_SECRET_EXTRA_KEYS and any(
+                bad in low for bad in _SENSITIVE_KEY_FRAGMENTS
+            ):
                 continue
             if _CRED_URL_RE.search(v):
                 continue
