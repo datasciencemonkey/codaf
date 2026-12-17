@@ -75,7 +75,7 @@ describe("TerminalView", () => {
     }
   });
 
-  it("renders ug system.ai bar, triggers setup callback, and launches coding agent commands over WS", async () => {
+  it("ready bar shows Ready + quick-launch chips that type plain claude / codex / ug status", async () => {
     const onSetupUg = vi.fn();
     const sent: string[] = [];
     class FakeWS {
@@ -98,32 +98,127 @@ describe("TerminalView", () => {
           wsTicketRequired={false}
           csrfToken="csrf-tok"
           initialTabs={[{ session_id: "term_ug1" }]}
-          ugStatus={{
-            installed: true,
-            ug_version: "0.2.4",
-            configured: true,
-            model_location: "system.ai",
-            default_claude_model: "system.ai.claude-opus-5-5",
-            default_codex_model: "system.ai.gpt-5-5",
-            bearer_ready: true,
-          }}
+          ugStatus={{ ...READY }}
           onSetupUg={onSetupUg}
         />
       );
-      expect(screen.getByTestId("terminal-ug-status-pill").textContent).toContain(
-        "ug 0.2.4 · system.ai"
-      );
-      fireEvent.click(screen.getByTestId("terminal-ug-setup-btn"));
-      expect(onSetupUg).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("terminal-ug-bar").getAttribute("data-phase")).toBe("ready");
+      expect(screen.getByTestId("terminal-ug-status-pill").textContent).toContain("Ready");
+      // Happy path: no manual Re-wire / Retry button, no error text
+      expect(screen.queryByTestId("terminal-ug-setup-btn")).toBeNull();
+      expect(screen.queryByTestId("terminal-ug-retry-btn")).toBeNull();
+      expect(screen.queryByTestId("terminal-ug-error")).toBeNull();
 
       await waitFor(() => {
-        fireEvent.click(screen.getByRole("button", { name: /ug claude \(claude-opus-5-5\)/i }));
-        expect(sent).toContain("ug claude --model system.ai.claude-opus-5-5\n");
+        fireEvent.click(screen.getByRole("button", { name: /^Launch claude/i }));
+        expect(sent).toContain("claude\n");
       });
-      fireEvent.click(screen.getByRole("button", { name: /ug codex \(gpt-5-5\)/i }));
-      expect(sent).toContain("ug codex\n");
+      fireEvent.click(screen.getByRole("button", { name: /^Launch codex/i }));
+      expect(sent).toContain("codex\n");
+      fireEvent.click(screen.getByRole("button", { name: /^ug status$/i }));
+      expect(sent).toContain("ug status\n");
+      expect(onSetupUg).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
     }
   });
+
+  it("provisioning bar shows progress + per-component readiness and no launch chips", () => {
+    render(
+      <TerminalView
+        ugStatus={{
+          ...READY,
+          phase: "provisioning",
+          step: "Installing Codex",
+          installing: true,
+          configured: false,
+          components: {
+            ...READY.components!,
+            codex: { ready: false },
+            configured: { ready: false },
+          },
+        }}
+        onSetupUg={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId("terminal-ug-status-pill").textContent).toContain(
+      "Setting up coding agents"
+    );
+    expect(screen.getByTestId("terminal-ug-step").textContent).toContain("Installing Codex");
+    const comps = screen.getByTestId("terminal-ug-components");
+    expect(comps.querySelector('[data-component="claude"]')?.className).toContain("is-done");
+    expect(comps.querySelector('[data-component="codex"]')?.className).toContain("is-pending");
+    expect(screen.queryByRole("button", { name: /^Launch claude/i })).toBeNull();
+    expect(screen.queryByTestId("terminal-ug-retry-btn")).toBeNull();
+  });
+
+  it("awaiting-bearer still reads as setting up (connecting), not an error", () => {
+    render(
+      <TerminalView
+        ugStatus={{ ...READY, phase: "awaiting_bearer", configured: false }}
+        onSetupUg={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId("terminal-ug-status-pill").textContent).toContain(
+      "Setting up coding agents"
+    );
+    expect(screen.getByTestId("terminal-ug-step").textContent).toMatch(/Connecting/i);
+  });
+
+  it("error bar shows one short friendly line + Retry, never a raw stderr wall", () => {
+    const onSetupUg = vi.fn();
+    const wall = "sh: 1: sudo: not found\ncurl: (23) Failed writing body\n" + "x".repeat(600);
+    render(
+      <TerminalView
+        ugStatus={{ ...READY, phase: "error", configured: false, error: wall, last_error: wall }}
+        onSetupUg={onSetupUg}
+        touchIdSuffix=" (Touch ID)"
+      />
+    );
+    const err = screen.getByTestId("terminal-ug-error");
+    expect(err.textContent).not.toContain("\n");
+    expect((err.textContent ?? "").length).toBeLessThanOrEqual(200);
+    expect(err.textContent).toContain("sudo: not found");
+    const retry = screen.getByTestId("terminal-ug-retry-btn");
+    expect(retry.textContent).toContain("Retry");
+    fireEvent.click(retry);
+    expect(onSetupUg).toHaveBeenCalledTimes(1);
+  });
+
+  it("idle (auto-provision off) offers a single Set up button", () => {
+    const onSetupUg = vi.fn();
+    render(
+      <TerminalView
+        ugStatus={{
+          installed: false,
+          configured: false,
+          phase: "idle",
+          auto_provision: false,
+        }}
+        onSetupUg={onSetupUg}
+      />
+    );
+    fireEvent.click(screen.getByTestId("terminal-ug-setup-btn"));
+    expect(onSetupUg).toHaveBeenCalledTimes(1);
+  });
 });
+
+const READY = {
+  phase: "ready" as const,
+  installed: true,
+  ug_version: "0.2.5",
+  configured: true,
+  model_location: "system.ai",
+  default_claude_model: "system.ai.claude-opus-5-5",
+  default_codex_model: "system.ai.gpt-5-5",
+  bearer_ready: true,
+  error: null,
+  components: {
+    ug: { ready: true, version: "0.2.5" },
+    databricks_cli: { ready: true, version: "1.31.0" },
+    claude: { ready: true },
+    codex: { ready: true },
+    configured: { ready: true },
+    bearer: { ready: true },
+  },
+};

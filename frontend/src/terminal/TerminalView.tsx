@@ -10,7 +10,21 @@ export interface TerminalTab {
   ssh_command?: string | null;
 }
 
+export type UgPhase = "idle" | "provisioning" | "awaiting_bearer" | "ready" | "error";
+
+export interface UgComponentStatus {
+  ready: boolean;
+  version?: string | null;
+}
+
 export interface UgTerminalStatus {
+  phase?: UgPhase;
+  step?: string | null;
+  error?: string | null;
+  auto_provision?: boolean;
+  components?: Partial<
+    Record<"ug" | "databricks_cli" | "claude" | "codex" | "configured" | "bearer", UgComponentStatus>
+  >;
   installed: boolean;
   ug_path?: string | null;
   ug_version?: string | null;
@@ -22,6 +36,33 @@ export interface UgTerminalStatus {
   bearer_ready?: boolean;
   installing?: boolean;
   last_error?: string | null;
+}
+
+const UG_COMPONENTS: { key: "ug" | "databricks_cli" | "claude" | "codex" | "configured"; label: string }[] = [
+  { key: "ug", label: "ug" },
+  { key: "databricks_cli", label: "Databricks CLI" },
+  { key: "claude", label: "Claude Code" },
+  { key: "codex", label: "Codex" },
+  { key: "configured", label: "system.ai link" },
+];
+
+export function derivePhase(status: UgTerminalStatus | null, settingUp: boolean): UgPhase {
+  if (settingUp || status?.installing) return "provisioning";
+  if (status?.phase) return status.phase;
+  if (status?.last_error) return "error";
+  if (status?.installed && status?.configured) return "ready";
+  return "idle";
+}
+
+/** One short line for the owner; full diagnostics stay in the server logs. */
+export function friendlyError(raw: string | null | undefined): string {
+  const first =
+    (raw ?? "")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l.length > 0) ?? "";
+  if (!first) return "Coding agent setup failed.";
+  return first.length > 160 ? `${first.slice(0, 157)}…` : first;
 }
 
 type WsState = "idle" | "connecting" | "connected" | "disconnected" | "closed" | "conflict";
@@ -301,12 +342,28 @@ export function TerminalView({
   };
 
   const active = tabs.find((t) => t.session_id === activeId) ?? null;
-  const ugInstalled = Boolean(ugStatus?.installed);
-  const ugReady = Boolean(ugStatus?.installed && ugStatus?.configured);
-  const ugBusy = ugSettingUp || Boolean(ugStatus?.installing);
+  const ugPhase = derivePhase(ugStatus, ugSettingUp);
+  const ugBusy = ugPhase === "provisioning" || ugPhase === "awaiting_bearer";
+  const ugReady = ugPhase === "ready";
   const modelLocation = ugStatus?.model_location || "system.ai";
   const claudeModel = ugStatus?.default_claude_model || "system.ai.claude-opus-5-5";
   const codexModel = ugStatus?.default_codex_model || "system.ai.gpt-5-5";
+  const ugStepText =
+    ugPhase === "awaiting_bearer"
+      ? "Connecting to Databricks…"
+      : ugSettingUp && !ugStatus?.step
+        ? "Starting setup…"
+        : ugStatus?.step
+          ? `${ugStatus.step}…`
+          : "Preparing…";
+  const ugPillLabel = ugBusy
+    ? "Setting up coding agents…"
+    : ugReady
+      ? `Ready · ${modelLocation}`
+      : ugPhase === "error"
+        ? "Setup needs attention"
+        : "Coding agents not set up";
+  const launchDisabled = atCapacity && !active;
 
   const statusLabel =
     wsState === "connected"
@@ -348,70 +405,102 @@ export function TerminalView({
       </div>
 
       {(ugStatus || onSetupUg) && (
-        <div className="codaf-ug-bar" data-testid="terminal-ug-bar">
+        <div className="codaf-ug-bar" data-testid="terminal-ug-bar" data-phase={ugPhase}>
           <div className="codaf-ug-bar-head">
             <div className="codaf-ug-bar-meta">
               <span
-                className={`codaf-pill ${ugReady ? "is-ok" : "is-warn"}`}
+                className={`codaf-pill ${ugReady ? "is-ok" : ugPhase === "error" ? "is-err" : "is-warn"}`}
                 data-testid="terminal-ug-status-pill"
+                aria-live="polite"
               >
-                {ugBusy
-                  ? "Installing ug…"
-                  : ugReady
-                    ? `ug ${ugStatus?.ug_version ?? "ready"} · ${modelLocation}`
-                    : ugInstalled
-                      ? `ug installed · wire ${modelLocation}`
-                      : "ug CLI not installed"}
+                {ugBusy && <span className="codaf-ug-spinner" aria-hidden="true" />}
+                {ugPillLabel}
               </span>
               <span className="codaf-ug-models">
                 Hosted models: <code>{claudeModel}</code> · <code>{codexModel}</code>
               </span>
             </div>
-            {onSetupUg && (
+            {onSetupUg && ugPhase === "error" && (
               <button
                 type="button"
-                disabled={ugBusy}
+                data-testid="terminal-ug-retry-btn"
+                onClick={() => void onSetupUg()}
+              >
+                {`Retry${touchIdSuffix}`}
+              </button>
+            )}
+            {onSetupUg && ugPhase === "idle" && (
+              <button
+                type="button"
+                className="btn-primary"
                 data-testid="terminal-ug-setup-btn"
                 onClick={() => void onSetupUg()}
               >
-                {ugBusy
-                  ? "Configuring…"
-                  : ugReady
-                    ? `Re-wire ${modelLocation}${touchIdSuffix}`
-                    : `Install & Wire ug (${modelLocation})${touchIdSuffix}`}
+                {`Set up coding agents${touchIdSuffix}`}
               </button>
             )}
           </div>
-          {ugStatus?.last_error && (
-            <p className="codaf-ug-error" role="status">
-              {ugStatus.last_error}
+          {ugBusy && (
+            <>
+              <p className="codaf-ug-step" data-testid="terminal-ug-step">
+                {ugStepText}
+              </p>
+              <ul
+                className="codaf-ug-components"
+                data-testid="terminal-ug-components"
+                aria-label="Coding agent setup progress"
+              >
+                {UG_COMPONENTS.map(({ key, label }) => {
+                  const done = Boolean(ugStatus?.components?.[key]?.ready);
+                  return (
+                    <li
+                      key={key}
+                      data-component={key}
+                      className={`codaf-ug-component ${done ? "is-done" : "is-pending"}`}
+                    >
+                      <span className="codaf-ug-dot" aria-hidden="true" />
+                      {label}
+                      <span className="codaf-sr-only">{done ? " ready" : " pending"}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          )}
+          {ugPhase === "error" && (
+            <p className="codaf-ug-error" role="alert" data-testid="terminal-ug-error">
+              {friendlyError(ugStatus?.error ?? ugStatus?.last_error)}
             </p>
           )}
-          <div className="codaf-ug-launchers" aria-label="Coding Agent Quick Launchers">
-            <button
-              type="button"
-              disabled={!ugInstalled || (atCapacity && !active)}
-              onClick={() => void handleLaunchAgentCommand("ug status")}
-            >
-              ug status
-            </button>
-            <button
-              type="button"
-              disabled={!ugInstalled || (atCapacity && !active)}
-              onClick={() =>
-                void handleLaunchAgentCommand(`ug claude --model ${claudeModel}`)
-              }
-            >
-              ug claude ({claudeModel.replace(/^system\.ai\./, "")})
-            </button>
-            <button
-              type="button"
-              disabled={!ugInstalled || (atCapacity && !active)}
-              onClick={() => void handleLaunchAgentCommand("ug codex")}
-            >
-              ug codex ({codexModel.replace(/^system\.ai\./, "")})
-            </button>
-          </div>
+          {ugReady && (
+            <div className="codaf-ug-launchers" aria-label="Coding Agent Quick Launchers">
+              <button
+                type="button"
+                aria-label={`Launch claude (${claudeModel})`}
+                title={`Type claude (${claudeModel})`}
+                disabled={launchDisabled}
+                onClick={() => void handleLaunchAgentCommand("claude")}
+              >
+                claude
+              </button>
+              <button
+                type="button"
+                aria-label={`Launch codex (${codexModel})`}
+                title={`Type codex (${codexModel})`}
+                disabled={launchDisabled}
+                onClick={() => void handleLaunchAgentCommand("codex")}
+              >
+                codex
+              </button>
+              <button
+                type="button"
+                disabled={launchDisabled}
+                onClick={() => void handleLaunchAgentCommand("ug status")}
+              >
+                ug status
+              </button>
+            </div>
+          )}
         </div>
       )}
 
