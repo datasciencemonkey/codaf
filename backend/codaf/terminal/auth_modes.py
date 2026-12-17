@@ -190,16 +190,25 @@ class TerminalAuthModes:
             self._seam.use(source, mode=OBO_MODE, scopes=OBO_USER_API_SCOPES)
 
     async def revert_to_obo(self) -> None:
+        """Back to OBO now; the choice MUST be durable or a reboot would resume the plugin mode."""
         self._selected = OBO_MODE_ID
         self._seam.use(self._obo_source, mode=OBO_MODE, scopes=OBO_USER_API_SCOPES)
-        await self._persist(OBO_MODE_ID)
+        if not await self._persist(OBO_MODE_ID):
+            raise TerminalAuthModeError(
+                "Switched to OBO, but the choice couldn't be saved. Turn it off again so it "
+                "sticks after a restart."
+            )
 
-    async def _persist(self, mode_id: str) -> None:
-        try:
-            await self._store.set(self._owner, mode_id)
-        except Exception:
-            # The live seam already switched; only durability across a restart is lost.
-            logger.exception("Could not persist the terminal auth mode choice")
+    async def _persist(self, mode_id: str, *, attempts: int = 3) -> bool:
+        for attempt in range(attempts):
+            try:
+                await self._store.set(self._owner, mode_id)
+                return True
+            except Exception:
+                if attempt == attempts - 1:
+                    # The live seam already switched; durability across a restart is at stake.
+                    logger.exception("Could not persist the terminal auth mode choice")
+        return False
 
     # ----------------------------------------------------------------- owner actions
     async def select(self, mode_id: str) -> None:

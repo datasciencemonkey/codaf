@@ -210,3 +210,36 @@ async def test_live_databases_at_v4_gain_the_table_on_upgrade(
     modes.register(FakeMode())
     await modes.select("unattended")
     assert await _pg_store(db_conn).get(OWNER) == "unattended"
+
+
+async def test_off_must_persist_or_the_owner_is_told(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review H2: a swallowed OFF write would resurrect the plugin mode on the next boot."""
+    from codaf.terminal.auth_modes import TerminalAuthModeError
+
+    class FlakyStore(InMemoryTerminalAuthModeStore):
+        def __init__(self, fail_obo_times: int) -> None:
+            super().__init__()
+            self.fail_obo_times = fail_obo_times
+
+        async def set(self, owner_user: str, mode_id: str) -> None:
+            if mode_id == "obo" and self.fail_obo_times > 0:
+                self.fail_obo_times -= 1
+                raise OSError("Lakebase blip")
+            await super().set(owner_user, mode_id)
+
+    # A transient blip is retried and OFF sticks.
+    store = FlakyStore(fail_obo_times=2)
+    modes, seam, _ = _modes(store)
+    modes.register(FakeMode())
+    await modes.select("unattended")
+    await modes.select(OBO_MODE_ID)
+    assert await store.get(OWNER) == "obo"
+
+    # A persistent failure still reverts the live seam at once but reports the problem.
+    store2 = FlakyStore(fail_obo_times=99)
+    modes2, seam2, _ = _modes(store2)
+    modes2.register(FakeMode())
+    await modes2.select("unattended")
+    with pytest.raises(TerminalAuthModeError, match="couldn't be saved"):
+        await modes2.select(OBO_MODE_ID)
+    assert seam2.mode == OBO_MODE
