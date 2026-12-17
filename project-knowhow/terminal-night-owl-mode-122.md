@@ -25,6 +25,30 @@ description: Night Owl knob (#122) - neutral core bearer-mode seam vs extras/ pl
   `backend/codaf/**` and in non-test `frontend/src/**` (dist ships to Marketplace). Test files may
   name it. Watch docstrings: `api/auth.py` said "zero Night Owl code" and had to be reworded.
 
+## Security review findings that changed the design
+- **OFF must mean OBO only.** #121's `obo_bearer_source(cache, broker)` falls back to the broker
+  when the OBO token ages out (~55 min). Once Night Owl stored a device-code row, that fallback
+  kept serving rotating tokens after OFF. With a plugin mode registered, runtime swaps OBO to
+  `obo_bearer_source(cache, None)` (`TerminalAuthModes.use_obo_source`). The no-plugin
+  (Marketplace) shape keeps the #121 fallback. Test with the *real* OBO source, not a stub.
+- **ON/Forget always need a passkey.** In opt-in passkey mode with nothing enrolled the
+  middleware lets mutations through (`webauthn_verified=False`), so the knob routes check
+  `scope["state"]["webauthn_verified"]` themselves outside dev mode. OFF is exempt (it only
+  reduces risk). Events: `terminal_auth_mode_select|forget[_refused]`.
+- **OFF must be durable:** `revert_to_obo` retries the row write and raises (409) if it still
+  fails, otherwise the next boot would resume Night Owl without a step-up.
+- **An uncommitted rotation is authoritative.** psycopg errors are not `OSError`; a failed or
+  cancelled write after the IdP rotated left Postgres with the consumed token -> `invalid_grant`.
+  The broker keeps `_unpersisted` and commits it under the row lock before any reuse.
+- **Legacy `/api/auth/device-code/start|poll` (core, #15)** returned `device_code` and let the
+  client pick the token endpoint. They now use a server-held opaque `flow_id` like GitHub's flow.
+- Verification links: https to the workspace host or a Databricks domain, no userinfo; http only
+  for loopback mocks. The SPA also refuses to link URLs with userinfo.
+- The audit also scans every staged non-`.md` Marketplace file for the plugin name.
+- Deferred (documented, not fixed): Forget deletes the row but does not RFC 7009-revoke at the IdP
+  (the token is single-use and capped at 24 h); the mode row's HMAC binds `(owner, mode)` only,
+  so a principal with write access to `codaf.*` (app SP only, per S8) could replay an old row.
+
 ## Device-code facts that bound "indefinitely" (docs.databricks.com, 2026-12)
 - **24 h hard session cap.** "Refresh tokens work for at most 24 hours after you complete the
   device code flow. Your OAuth application's token access policy can shorten this limit but can't
@@ -52,7 +76,7 @@ description: Night Owl knob (#122) - neutral core bearer-mode seam vs extras/ pl
 | Claude Code `apiKeyHelper` | re-runs after `CLAUDE_CODE_API_KEY_HELPER_TTL_MS` (default 5 min), on 401/403, and before a request when its cached JWT expired (>= 2.1.246) |
 | Codex `[model_providers.*.auth]` | re-runs after `refresh_interval_ms` (CoDAF writes 900000 = 15 min; default 300000) and on the 401 retry path (`codex-rs/login/src/auth/external_bearer.rs`, `refresh_after_unauthorized`) |
 
-`REFRESH_LEAD_SECONDS = 1200`: the rotator rotates when < 20 min of access-token life remain, so
+`REFRESH_LEAD_SECONDS = 1200` (also used by `resume()` at boot): the rotator rotates when < 20 min of access-token life remain, so
 any token a consumer is handed outlives its longest cache (Codex 15 min). Never serves a token in
 its last 60 s. Nothing extra had to be wired into the agent configs.
 
