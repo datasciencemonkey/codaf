@@ -1,0 +1,281 @@
+"""Rootless, checksum-verified installs of Browser Terminal tools into ``~/.local/bin`` (#120).
+
+Databricks Apps containers have no ``sudo``, no ``databricks`` CLI, and a root-owned npm global
+prefix. ``ug`` would otherwise run ``curl <setup-cli> | sudo sh`` and fail. Every download here
+is an official release artifact, SHA-256 verified against its publisher's checksum source before
+it is atomically moved into place. All network access goes through injectable callables so unit
+tests never touch the network.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+import platform
+import re
+import tarfile
+import tempfile
+import zipfile
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+
+DATABRICKS_CLI_VERSION = "1.31.0"
+DATABRICKS_CLI_RELEASE_BASE = "https://github.com/databricks/cli/releases/download"
+# ug needs >= 1.0.0; its skills MCP needs >= 1.11.0. Anything older gets a private copy.
+DATABRICKS_CLI_MIN_VERSION: tuple[int, int, int] = (1, 11, 0)
+CODEX_LATEST_RELEASE_API = "https://api.github.com/repos/openai/codex/releases/latest"
+CLAUDE_RELEASES_BASE = "https://downloads.claude.ai/claude-code-releases"
+MAX_DOWNLOAD_BYTES = 600 * 1024 * 1024
+
+Downloader = Callable[[str, Path], Awaitable[None]]
+TextFetcher = Callable[[str], Awaitable[str]]
+VersionProbe = Callable[[str], Awaitable[str | None]]
+
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_SEMVER_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+
+
+class ToolInstallError(RuntimeError):
+    """A tool could not be installed; the message is short and safe to show the owner."""
+
+
+def linux_release_arch(machine: str | None = None) -> str:
+    """Map ``platform.machine()`` to the ``amd64`` / ``arm64`` release asset suffix."""
+    raw = (machine if machine is not None else platform.machine()).strip().lower()
+    if raw in {"x86_64", "amd64"}:
+        return "amd64"
+    if raw in {"aarch64", "arm64"}:
+        return "arm64"
+    raise ToolInstallError(f"Unsupported CPU architecture: {raw or 'unknown'}")
+
+
+def parse_sha256sums(text: str) -> dict[str, str]:
+    sums: dict[str, str] = {}
+    for line in text.splitlines():
+        parts = line.strip().split()
+        if len(parts) != 2:
+            continue
+        digest, name = parts[0].lower(), parts[1].lstrip("*")
+        if _SHA256_RE.match(digest):
+            sums[name] = digest
+    return sums
+
+
+def parse_semver(text: str | None) -> tuple[int, int, int] | None:
+    match = _SEMVER_RE.search(text or "")
+    if not match:
+        return None
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _verify(path: Path, expected: str | None, label: str) -> None:
+    want = (expected or "").strip().lower()
+    if not _SHA256_RE.match(want):
+        raise ToolInstallError(f"{label}: no published SHA-256 checksum found")
+    if _sha256_file(path) != want:
+        raise ToolInstallError(f"{label}: checksum mismatch (download rejected)")
+
+
+def _install_bytes_atomically(data: bytes, dest: Path) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", dir=dest.parent)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.chmod(tmp_name, 0o755)  # noqa: S103 - owner-writable executable, like any CLI
+        os.replace(tmp_name, dest)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+    return dest
+
+
+def _local_bin(home_dir: Path) -> Path:
+    return home_dir / ".local" / "bin"
+
+
+async def find_databricks_cli(
+    *,
+    search_path: str,
+    probe: VersionProbe,
+    minimum: tuple[int, int, int] = DATABRICKS_CLI_MIN_VERSION,
+) -> tuple[str, tuple[int, int, int]] | None:
+    """Newest ``databricks`` on ``search_path`` meeting ``minimum``, or None."""
+    best: tuple[str, tuple[int, int, int]] | None = None
+    seen: set[str] = set()
+    for directory in search_path.split(os.pathsep):
+        if not directory:
+            continue
+        candidate = os.path.join(directory, "databricks")
+        real = os.path.realpath(candidate)
+        if real in seen or not os.path.isfile(candidate) or not os.access(candidate, os.X_OK):
+            continue
+        seen.add(real)
+        version = parse_semver(await probe(candidate))
+        if version is None or version < minimum:
+            continue
+        if best is None or version > best[1]:
+            best = (candidate, version)
+    return best
+
+
+async def install_databricks_cli(
+    *,
+    home_dir: Path,
+    download: Downloader,
+    fetch_text: TextFetcher,
+    version: str = DATABRICKS_CLI_VERSION,
+    machine: str | None = None,
+) -> Path:
+    """Install the official Databricks CLI release zip into ``~/.local/bin/databricks``."""
+    arch = linux_release_arch(machine)
+    base = f"{DATABRICKS_CLI_RELEASE_BASE}/v{version}"
+    asset = f"databricks_cli_{version}_linux_{arch}.zip"
+    sums = parse_sha256sums(await fetch_text(f"{base}/databricks_cli_{version}_SHA256SUMS"))
+    with tempfile.TemporaryDirectory(prefix="codaf-dbcli-") as tmp:
+        archive = Path(tmp) / asset
+        await download(f"{base}/{asset}", archive)
+        _verify(archive, sums.get(asset), "Databricks CLI")
+        try:
+            with zipfile.ZipFile(archive) as zf:
+                data = zf.read("databricks")
+        except (zipfile.BadZipFile, KeyError) as exc:
+            raise ToolInstallError("Databricks CLI: release archive is malformed") from exc
+    return _install_bytes_atomically(data, _local_bin(home_dir) / "databricks")
+
+
+def _codex_triple(machine: str | None) -> str:
+    arch = linux_release_arch(machine)
+    return "x86_64-unknown-linux-musl" if arch == "amd64" else "aarch64-unknown-linux-musl"
+
+
+async def install_codex_release(
+    *,
+    home_dir: Path,
+    download: Downloader,
+    fetch_text: TextFetcher,
+    machine: str | None = None,
+) -> Path:
+    """Fallback when npm is absent: official Codex GitHub release, verified by asset digest."""
+    triple = _codex_triple(machine)
+    asset_name = f"codex-{triple}.tar.gz"
+    try:
+        release = json.loads(await fetch_text(CODEX_LATEST_RELEASE_API))
+        asset = next(a for a in release.get("assets", []) if a.get("name") == asset_name)
+    except (ValueError, StopIteration, AttributeError) as exc:
+        raise ToolInstallError("Codex: release asset not found") from exc
+    url = str(asset.get("browser_download_url") or "")
+    if not url.startswith("https://github.com/openai/codex/releases/download/"):
+        raise ToolInstallError("Codex: unexpected release download URL")
+    digest = str(asset.get("digest") or "").removeprefix("sha256:")
+    with tempfile.TemporaryDirectory(prefix="codaf-codex-") as tmp:
+        archive = Path(tmp) / asset_name
+        await download(url, archive)
+        _verify(archive, digest, "Codex")
+        try:
+            with tarfile.open(archive, mode="r:gz") as tf:
+                member = tf.getmember(f"codex-{triple}")
+                fh = tf.extractfile(member) if member.isfile() else None
+                if fh is None:
+                    raise KeyError(member.name)
+                data = fh.read()
+        except (tarfile.TarError, KeyError) as exc:
+            raise ToolInstallError("Codex: release archive is malformed") from exc
+    return _install_bytes_atomically(data, _local_bin(home_dir) / "codex")
+
+
+def _is_musl() -> bool:
+    libs = ("/lib/libc.musl-x86_64.so.1", "/lib/libc.musl-aarch64.so.1")
+    return any(Path(p).exists() for p in libs)
+
+
+async def install_claude_native(
+    *,
+    home_dir: Path,
+    download: Downloader,
+    fetch_text: TextFetcher,
+    machine: str | None = None,
+    musl: bool | None = None,
+) -> Path:
+    """Fallback when npm is absent: official Claude Code native binary, manifest-verified."""
+    arch = "x64" if linux_release_arch(machine) == "amd64" else "arm64"
+    plat = f"linux-{arch}{'-musl' if (_is_musl() if musl is None else musl) else ''}"
+    version = (await fetch_text(f"{CLAUDE_RELEASES_BASE}/latest")).strip()
+    if not re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?", version):
+        raise ToolInstallError("Claude Code: unexpected release version")
+    try:
+        manifest = json.loads(await fetch_text(f"{CLAUDE_RELEASES_BASE}/{version}/manifest.json"))
+        checksum = str(manifest["platforms"][plat]["checksum"])
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ToolInstallError(f"Claude Code: no published checksum for {plat}") from exc
+    with tempfile.TemporaryDirectory(prefix="codaf-claude-") as tmp:
+        binary = Path(tmp) / "claude"
+        await download(f"{CLAUDE_RELEASES_BASE}/{version}/{plat}/claude", binary)
+        _verify(binary, checksum, "Claude Code")
+        data = binary.read_bytes()
+    return _install_bytes_atomically(data, _local_bin(home_dir) / "claude")
+
+
+async def httpx_fetch_text(url: str) -> str:
+    """Default small-text fetcher (HTTPS only, redirects followed)."""
+    import httpx
+
+    if not url.startswith("https://"):
+        raise ToolInstallError("Refusing non-HTTPS download")
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, timeout=30.0) as client:
+            resp = await client.get(url, headers={"Accept": "application/json, text/plain"})
+            resp.raise_for_status()
+            return resp.text
+    except httpx.HTTPError as exc:
+        raise ToolInstallError(f"Download failed ({type(exc).__name__})") from exc
+
+
+async def httpx_download(url: str, dest: Path) -> None:
+    """Default streaming downloader with a hard size cap (HTTPS only, redirects followed)."""
+    import httpx
+
+    if not url.startswith("https://"):
+        raise ToolInstallError("Refusing non-HTTPS download")
+    total = 0
+    try:
+        async with (
+            httpx.AsyncClient(follow_redirects=True, timeout=120.0) as client,
+            client.stream("GET", url) as resp,
+        ):
+            resp.raise_for_status()
+            with dest.open("wb") as fh:
+                async for chunk in resp.aiter_bytes(1024 * 1024):
+                    total += len(chunk)
+                    if total > MAX_DOWNLOAD_BYTES:
+                        raise ToolInstallError("Download exceeded size limit")
+                    fh.write(chunk)
+    except httpx.HTTPError as exc:
+        raise ToolInstallError(f"Download failed ({type(exc).__name__})") from exc
+
+
+__all__ = [
+    "DATABRICKS_CLI_MIN_VERSION",
+    "DATABRICKS_CLI_VERSION",
+    "ToolInstallError",
+    "find_databricks_cli",
+    "httpx_download",
+    "httpx_fetch_text",
+    "install_claude_native",
+    "install_codex_release",
+    "install_databricks_cli",
+    "linux_release_arch",
+    "parse_semver",
+    "parse_sha256sums",
+]
