@@ -103,3 +103,25 @@ def test_audit_requires_marketplace_terminal_and_agent_auto_install_opt_in(
     dab.write_text(original.replace('enable_terminal: "false"', 'enable_terminal: "true"'))
     errors2 = audit_repo(root)
     assert any("enable_terminal" in e for e in errors2)
+
+
+def test_audit_fails_on_any_night_owl_spelling_in_core(tmp_path: Path) -> None:
+    """#122: core stays neutral; every spelling of the plugin's name is a leak."""
+    root = _copy_minimal_repo(tmp_path)
+    for i, spelling in enumerate(("NightOwl", "night-owl", "Night Owl", "NIGHT_OWL")):
+        (root / "backend" / "codaf" / f"leak{i}.py").write_text(f"LABEL = '{spelling}'\n")
+    errors = audit_repo(root)
+    leaked = [e for e in errors if "night_owl" in e]
+    assert len(leaked) == 4, errors
+
+
+def test_audit_scans_shipped_frontend_source_but_not_its_tests(tmp_path: Path) -> None:
+    """frontend/dist ships to Marketplace, so frontend/src must stay plugin-neutral too."""
+    root = _copy_minimal_repo(tmp_path)
+    src = root / "frontend" / "src" / "terminal"
+    src.mkdir(parents=True)
+    (src / "Knob.test.tsx").write_text("const label = 'Night Owl';\n")
+    assert audit_repo(root) == []
+    (src / "Knob.tsx").write_text("export const L = 'Night Owl';\n")
+    errors = audit_repo(root)
+    assert any("frontend/src/terminal/Knob.tsx" in e for e in errors)

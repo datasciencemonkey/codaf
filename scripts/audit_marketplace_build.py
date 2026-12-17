@@ -12,7 +12,9 @@ from typing import Any
 import yaml
 
 FORBIDDEN_CORE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("night_owl", re.compile(r"\bnight_owl\b|\bcodaf_night_owl\b", re.IGNORECASE)),
+    # Every spelling (night_owl, NightOwl, night-owl, "Night Owl"): core and the shipped SPA only
+    # expose a neutral bearer-mode seam; the plugin supplies its own name at runtime (#122).
+    ("night_owl", re.compile(r"night[\s_-]?owl", re.IGNORECASE)),
     ("pat_rotator", re.compile(r"\bpat_rotator\b|\brotate_pat\b", re.IGNORECASE)),
     ("token_create_api", re.compile(r"/api/2\.0/token/create", re.IGNORECASE)),
     ("forbidden_all_apis_scope", re.compile(r"\ball-apis\b", re.IGNORECASE)),
@@ -118,12 +120,26 @@ def audit_repo(root: Path) -> list[str]:
     if core_dir.exists():
         for path in sorted(core_dir.rglob("*.py")):
             rel = path.relative_to(root).as_posix()
-            if "night_owl" in rel.lower() or "pat_rotat" in rel.lower():
+            if FORBIDDEN_CORE_PATTERNS[0][1].search(rel) or "pat_rotat" in rel.lower():
                 errors.append(f"Forbidden Night Owl/PAT filename in core package: {rel}")
             text = path.read_text(encoding="utf-8", errors="replace")
             for label, pattern in FORBIDDEN_CORE_PATTERNS:
                 if pattern.search(text):
                     errors.append(f"Forbidden pattern '{label}' found in core file: {rel}")
+
+    # 2b. frontend/dist ships to Marketplace, so its source must stay plugin-neutral (#122).
+    # Test files never reach the bundle and may name the plugin in fixtures.
+    night_owl_pattern = FORBIDDEN_CORE_PATTERNS[0][1]
+    spa_dir = root / "frontend" / "src"
+    if spa_dir.exists():
+        for path in sorted(spa_dir.rglob("*")):
+            if not path.is_file() or path.suffix not in {".ts", ".tsx", ".js", ".jsx", ".css"}:
+                continue
+            if ".test." in path.name:
+                continue
+            rel = path.relative_to(root).as_posix()
+            if night_owl_pattern.search(path.read_text(encoding="utf-8", errors="replace")):
+                errors.append(f"Forbidden pattern 'night_owl' found in shipped frontend: {rel}")
 
     # 3. Audit the actual staged Marketplace sync tree for leaked extras/docs or internal hosts
     if dab:

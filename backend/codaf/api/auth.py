@@ -1,4 +1,4 @@
-"""Auto-registered Marketplace-clean /api/auth router (zero Night Owl code in core)."""
+"""Auto-registered Marketplace-clean /api/auth router (zero optional-plugin code in core)."""
 
 from __future__ import annotations
 
