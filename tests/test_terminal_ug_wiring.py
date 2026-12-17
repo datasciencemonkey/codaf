@@ -29,6 +29,28 @@ from codaf.terminal.ug_wiring import (
 )
 
 
+async def _offline_cli_installer(**kwargs: Any) -> Path:
+    dest = kwargs["home_dir"] / ".local" / "bin" / "databricks"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text("#!/bin/sh\necho 'Databricks CLI v1.31.0'\n", encoding="utf-8")
+    dest.chmod(0o755)
+    return dest
+
+
+def _offline_agents(home: Path) -> dict[str, Any]:
+    async def _install(name: str, home_dir: Path) -> Path:
+        dest = home_dir / ".local" / "bin" / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text("#!/bin/sh\n", encoding="utf-8")
+        dest.chmod(0o755)
+        return dest
+
+    return {
+        "claude": lambda **kw: _install("claude", kw["home_dir"]),
+        "codex": lambda **kw: _install("codex", kw["home_dir"]),
+    }
+
+
 def test_obo_token_cache_respects_ttl_and_never_persists() -> None:
     now = 1000.0
     cache = OboTokenCache(ttl_seconds=60.0, clock=lambda: now)
@@ -125,6 +147,10 @@ def test_build_terminal_ug_env_sets_non_secret_wiring_and_strips_all_secrets(
     assert "codaf.terminal.bearer_helper" in clean["DATABRICKS_BEARER_COMMAND"]
     assert clean["UG_AUTO_UPGRADE_AGENT"] == "0"
     assert str(tmp_path / ".local" / "bin") in clean["PATH"]
+    # Rootless installs (#120): npm -g lands in ~/.local/bin, ug never reaches for sudo
+    assert clean["NPM_CONFIG_PREFIX"] == str(tmp_path / ".local")
+    assert clean["UG_SKIP_OS_SETTINGS"] == "1"
+    assert clean["PATH"].split(os.pathsep)[0] == str(tmp_path / ".local" / "bin")
 
     # Every secret, SP credential, and conflicting Claude env var MUST stay stripped
     for forbidden in (
@@ -175,6 +201,8 @@ async def test_ug_provisioner_install_pypi_fallback_and_system_ai_configure(
         uv_bin="uv",
         search_path="/nonexistent",
         runner=_fake_runner,
+        cli_installer=_offline_cli_installer,
+        agent_fallbacks=_offline_agents(tmp_path),
     )
     before = await prov.status()
     assert before["installed"] is False
@@ -204,7 +232,7 @@ async def test_ug_provisioner_install_pypi_fallback_and_system_ai_configure(
 
     # Verify non-destructive fallback configs written with system.ai.* models & ug auth-token
     claude_cfg = json.loads((tmp_path / ".claude" / "settings.json").read_text(encoding="utf-8"))
-    assert claude_cfg["apiKeyHelper"] == "ug auth-token"
+    assert "auth-token --host https://fevm-serverless-9cefok" in claude_cfg["apiKeyHelper"]
     assert (
         claude_cfg["env"]["ANTHROPIC_BASE_URL"]
         == "https://fevm-serverless-9cefok.cloud.databricks.com/ai-gateway/anthropic"
@@ -242,6 +270,9 @@ async def test_terminal_ug_api_routes_status_and_setup(tmp_path: Path) -> None:
         bearer_socket=tmp_path / "bearer.sock",
         obo_cache=cache,
         runner=_ok_runner,
+        search_path="/nonexistent",
+        cli_installer=_offline_cli_installer,
+        agent_fallbacks=_offline_agents(tmp_path),
     )
     settings = load_settings(
         {"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42", "CODAF_ENABLE_TERMINAL": "true"}
@@ -277,3 +308,140 @@ async def test_terminal_ug_api_routes_status_and_setup(tmp_path: Path) -> None:
         body: dict[str, Any] = res.json()
         assert body["configured"] is True
         assert cache.get() == "fresh-obo-from-browser"
+
+
+WS = "https://fevm-serverless-9cefok.cloud.databricks.com"
+
+
+def test_codex_fallback_config_carries_ug_auth_command(tmp_path: Path) -> None:
+    import tomllib
+
+    from codaf.terminal.ug_wiring import _write_system_ai_agent_configs
+
+    ug = str(tmp_path / ".local" / "bin" / "ug")
+    _write_system_ai_agent_configs(
+        home_dir=tmp_path,
+        workspace_url=WS,
+        claude_model=DEFAULT_SYSTEM_AI_CLAUDE_MODEL,
+        codex_model=DEFAULT_SYSTEM_AI_CODEX_MODEL,
+        ug_bin=ug,
+    )
+    doc = tomllib.loads((tmp_path / ".codex" / "config.toml").read_text(encoding="utf-8"))
+    assert doc["model"] == DEFAULT_SYSTEM_AI_CODEX_MODEL
+    assert doc["model_provider"] == "databricks"
+    provider = doc["model_providers"]["databricks"]
+    assert provider["base_url"] == f"{WS}/ai-gateway/codex/v1"
+    assert provider["wire_api"] == "responses"
+    # Same shape ug writes: run `ug auth-token` directly (no shell) for a fresh bearer
+    assert provider["auth"]["command"] == ug
+    assert provider["auth"]["args"] == ["auth-token", "--host", WS]
+    assert provider["auth"]["timeout_ms"] >= 5000
+    assert "requires_openai_auth" not in provider
+    text = (tmp_path / ".codex" / "config.toml").read_text(encoding="utf-8")
+    assert "token" not in text.replace("auth-token", "")
+    # Claude: apiKeyHelper is the same ug helper
+    claude = json.loads((tmp_path / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    assert claude["apiKeyHelper"].endswith(f"auth-token --host {WS}")
+
+
+def test_codex_fallback_never_clobbers_ug_or_user_config(tmp_path: Path) -> None:
+    from codaf.terminal.ug_wiring import _write_system_ai_agent_configs
+
+    codex_cfg = tmp_path / ".codex" / "config.toml"
+    codex_cfg.parent.mkdir(parents=True)
+    claude_cfg = tmp_path / ".claude" / "settings.json"
+    claude_cfg.parent.mkdir(parents=True)
+    ug_written_helper = f"/opt/ug auth-token --host {WS} --profile x"
+    claude_cfg.write_text(
+        json.dumps({"apiKeyHelper": ug_written_helper, "env": {"ANTHROPIC_BASE_URL": "x"}}),
+        encoding="utf-8",
+    )
+    kwargs: dict[str, Any] = {
+        "home_dir": tmp_path,
+        "workspace_url": WS,
+        "claude_model": DEFAULT_SYSTEM_AI_CLAUDE_MODEL,
+        "codex_model": DEFAULT_SYSTEM_AI_CODEX_MODEL,
+        "ug_bin": "/opt/ug",
+    }
+    for existing in (
+        # ug's legacy-layout (< Codex 0.134) shared config
+        'profile = "ucode"\n[profiles.ucode]\nmodel_provider = "Databricks"\n',
+        # a user's own config
+        'model = "o4"\n',
+    ):
+        codex_cfg.write_text(existing, encoding="utf-8")
+        _write_system_ai_agent_configs(**kwargs)
+        assert codex_cfg.read_text(encoding="utf-8") == existing
+
+    # ug's own Claude helper is kept verbatim (never downgraded to a CoDAF one)
+    assert json.loads(claude_cfg.read_text(encoding="utf-8"))["apiKeyHelper"] == ug_written_helper
+
+    # A #119-era CoDAF config (no auth command -> codex sends no bearer) IS upgraded in place
+    codex_cfg.write_text(
+        'model = "system.ai.gpt-5-5"\nmodel_provider = "databricks"\n\n'
+        '[model_providers.databricks]\nname = "Databricks"\n'
+        f'base_url = "{WS}/ai-gateway/codex/v1"\nwire_api = "responses"\n'
+        "requires_openai_auth = false\n",
+        encoding="utf-8",
+    )
+    _write_system_ai_agent_configs(**kwargs)
+    assert 'command = "/opt/ug"' in codex_cfg.read_text(encoding="utf-8")
+
+
+def test_pty_path_uses_venv_bin_not_resolved_system_python_dir(tmp_path: Path) -> None:
+    """A venv python symlinked to /usr/bin/python3 must not put /usr/bin (sudo...) first."""
+    venv_bin = tmp_path / "venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    py = venv_bin / "python"
+    py.symlink_to(sys.executable)
+    env = build_terminal_ug_env(
+        workspace_host=WS,
+        bearer_socket=None,
+        home_dir=tmp_path,
+        python_executable=str(py),
+        base_path="/opt/base",
+    )
+    assert env["PATH"].split(os.pathsep) == [
+        str(tmp_path / ".local" / "bin"),
+        str(venv_bin),
+        "/opt/base",
+    ]
+
+
+def test_claude_fallback_keeps_owner_model_and_gateway_url(tmp_path: Path) -> None:
+    """Review #2: never reset an owner/ug-chosen system.ai model or gateway base URL."""
+    from codaf.terminal.ug_wiring import _write_system_ai_agent_configs
+
+    cfg = tmp_path / ".claude" / "settings.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text(
+        json.dumps(
+            {
+                "env": {
+                    "ANTHROPIC_MODEL": "system.ai.claude-sonnet-5",
+                    "ANTHROPIC_BASE_URL": f"{WS}/ai-gateway/anthropic",
+                    "ANTHROPIC_API_KEY": "sk-stale",
+                },
+                "theme": "dark",
+            }
+        ),
+        encoding="utf-8",
+    )
+    _write_system_ai_agent_configs(
+        home_dir=tmp_path, workspace_url=WS, claude_model=DEFAULT_SYSTEM_AI_CLAUDE_MODEL,
+        codex_model=DEFAULT_SYSTEM_AI_CODEX_MODEL, ug_bin="/opt/ug",
+    )
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    assert data["env"]["ANTHROPIC_MODEL"] == "system.ai.claude-sonnet-5"
+    assert data["theme"] == "dark"
+    assert "ANTHROPIC_API_KEY" not in data["env"]
+
+    # A non-gateway base URL is still corrected (otherwise claude bypasses Databricks)
+    data["env"]["ANTHROPIC_BASE_URL"] = "https://api.anthropic.com"
+    cfg.write_text(json.dumps(data), encoding="utf-8")
+    _write_system_ai_agent_configs(
+        home_dir=tmp_path, workspace_url=WS, claude_model=DEFAULT_SYSTEM_AI_CLAUDE_MODEL,
+        codex_model=DEFAULT_SYSTEM_AI_CODEX_MODEL, ug_bin="/opt/ug",
+    )
+    fixed = json.loads(cfg.read_text(encoding="utf-8"))
+    assert fixed["env"]["ANTHROPIC_BASE_URL"] == f"{WS}/ai-gateway/anthropic"

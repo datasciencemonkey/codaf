@@ -728,6 +728,32 @@ export function App({
     }
   }, []);
 
+  // #120: follow background coding-agent provisioning without a manual refresh. Polls only
+  // while setup is in flight, so the steady state adds zero requests.
+  const ugInstalling =
+    ugSettingUp || Boolean(ugStatus?.installing) || ugStatus?.phase === "provisioning";
+  // Waiting only for the owner's Databricks session: poll gently (the next owner request
+  // usually completes it server-side; "Connect now" is the explicit way out).
+  const ugPollMs = ugInstalling ? 3000 : ugStatus?.phase === "awaiting_bearer" ? 15000 : 0;
+  useEffect(() => {
+    if (!isLiveMode || !ugPollMs) return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      void (async () => {
+        try {
+          const r = await fetchWithTimeout("/api/terminal/ug/status");
+          if (r.ok && !cancelled) setUgStatus((await r.json()) as UgTerminalStatus);
+        } catch {
+          // Transient; the next tick retries
+        }
+      })();
+    }, ugPollMs);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [isLiveMode, ugPollMs]);
+
   const refreshConversations = useCallback(async () => {
     try {
       const r = await fetchWithTimeout("/api/a2ui/conversations");
@@ -1437,18 +1463,24 @@ export function App({
           "POST",
           path,
           "{}",
-          "Install & wire ug CLI for Databricks system.ai coding agents"
+          "Set up Claude Code & Codex for Databricks system.ai"
         ),
         body: "{}",
       });
       if (resp.ok) {
         const next = (await resp.json()) as UgTerminalStatus;
         setUgStatus(next);
-        showNotice(
-          `ug CLI ready for ${next.model_location ?? "system.ai"} — launch ug claude or ug codex in a terminal tab.`
-        );
+        if (next.phase === "ready") {
+          showNotice("Coding agents ready — type claude or codex in a terminal tab.");
+        }
       } else {
-        showNotice(await readErrorDetail(resp), "err");
+        // The bar shows the short, friendly error from the status endpoint (no stderr dump)
+        try {
+          const st = await fetchWithTimeout("/api/terminal/ug/status");
+          if (st.ok) setUgStatus((await st.json()) as UgTerminalStatus);
+        } catch {
+          // Keep the previous status
+        }
       }
     } finally {
       setUgSettingUp(false);

@@ -87,3 +87,19 @@ def test_audit_verifies_marketplace_default_target_and_blocks_internal_fevm_in_s
     dab.write_text(dab.read_text().replace("default: true", "default: false"))
     errors2 = audit_repo(root)
     assert any("default: true" in e for e in errors2)
+
+
+def test_audit_requires_marketplace_terminal_and_agent_auto_install_opt_in(
+    tmp_path: Path,
+) -> None:
+    """#120 ruling: Marketplace never downloads third-party agent binaries without consent."""
+    root = _copy_minimal_repo(tmp_path)
+    dab = root / "databricks.yml"
+    original = dab.read_text()
+    dab.write_text(original.replace('auto_install_ug: "false"', 'auto_install_ug: "true"'))
+    errors = audit_repo(root)
+    assert any("auto_install_ug" in e for e in errors)
+
+    dab.write_text(original.replace('enable_terminal: "false"', 'enable_terminal: "true"'))
+    errors2 = audit_repo(root)
+    assert any("enable_terminal" in e for e in errors2)

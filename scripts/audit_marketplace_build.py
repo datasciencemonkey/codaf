@@ -34,6 +34,9 @@ REQUIRED_MARKETPLACE_EXCLUDES: tuple[str, ...] = (
 FORBIDDEN_LOCKFILE_HOST = "cloud.databricks.com"
 
 
+MARKETPLACE_OPT_IN_VARIABLES = ("enable_terminal", "auto_install_ug")
+
+
 def _matches_any(rel_posix: str, patterns: list[str]) -> bool:
     for raw in patterns:
         pat = raw.strip()
@@ -87,6 +90,15 @@ def audit_repo(root: Path) -> list[str]:
             if req_ex not in excludes:
                 errors.append(
                     f"databricks.yml targets.marketplace.sync.exclude must include '{req_ex}'"
+                )
+
+        # #120: the Browser Terminal and its zero-click coding-agent install (third-party
+        # binaries fetched at runtime) stay opt-in for Marketplace installs.
+        mp_vars = mp.get("variables") or {}
+        for var_name in MARKETPLACE_OPT_IN_VARIABLES:
+            if str(mp_vars.get(var_name, "")).strip().lower() != "false":
+                errors.append(
+                    f'databricks.yml targets.marketplace.variables.{var_name} must be "false"'
                 )
 
         apps = (dab.get("resources") or {}).get("apps") or {}
