@@ -15,6 +15,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import ssl
 import tarfile
 import tempfile
@@ -26,7 +27,9 @@ DATABRICKS_CLI_VERSION = "1.31.0"
 DATABRICKS_CLI_RELEASE_BASE = "https://github.com/databricks/cli/releases/download"
 # ug needs >= 1.0.0; its skills MCP needs >= 1.11.0. Anything older gets a private copy.
 DATABRICKS_CLI_MIN_VERSION: tuple[int, int, int] = (1, 11, 0)
-CODEX_LATEST_RELEASE_API = "https://api.github.com/repos/openai/codex/releases/latest"
+CODEX_RELEASE_BASE = "https://github.com/openai/codex/releases/download"
+# >= ug 0.2.5's MINIMUM_CODEX_VERSION (0.156.0); only used when npm is unavailable.
+CODEX_FALLBACK_VERSION = "0.178.0"
 CLAUDE_RELEASES_BASE = "https://downloads.claude.ai/claude-code-releases"
 MAX_DOWNLOAD_BYTES = 600 * 1024 * 1024
 
@@ -167,33 +170,46 @@ async def install_codex_release(
     download: Downloader,
     fetch_text: TextFetcher,
     machine: str | None = None,
+    version: str = CODEX_FALLBACK_VERSION,
 ) -> Path:
-    """Fallback when npm is absent: official Codex GitHub release, verified by asset digest."""
+    """Fallback when npm is absent: pinned official Codex release package, SHA256SUMS-verified.
+
+    Uses release *download* URLs only: the GitHub REST API is rate limited (60/h) per shared
+    egress IP. The package is extracted intact (``bin/codex`` + bundled ``codex-resources``)
+    under ``~/.local/share/codaf/codex-<version>`` and symlinked into ``~/.local/bin``.
+    """
     triple = _codex_triple(machine)
-    asset_name = f"codex-{triple}.tar.gz"
-    try:
-        release = json.loads(await fetch_text(CODEX_LATEST_RELEASE_API))
-        asset = next(a for a in release.get("assets", []) if a.get("name") == asset_name)
-    except (ValueError, StopIteration, AttributeError) as exc:
-        raise ToolInstallError("Codex: release asset not found") from exc
-    url = str(asset.get("browser_download_url") or "")
-    if not url.startswith("https://github.com/openai/codex/releases/download/"):
-        raise ToolInstallError("Codex: unexpected release download URL")
-    digest = str(asset.get("digest") or "").removeprefix("sha256:")
+    base = f"{CODEX_RELEASE_BASE}/rust-v{version}"
+    asset = f"codex-package-{triple}.tar.gz"
+    sums = parse_sha256sums(await fetch_text(f"{base}/codex-package_SHA256SUMS"))
+    install_root = home_dir / ".local" / "share" / "codaf" / f"codex-{version}"
     with tempfile.TemporaryDirectory(prefix="codaf-codex-") as tmp:
-        archive = Path(tmp) / asset_name
-        await download(url, archive)
-        _verify(archive, digest, "Codex")
+        archive = Path(tmp) / asset
+        await download(f"{base}/{asset}", archive)
+        _verify(archive, sums.get(asset), "Codex")
+        staging = Path(tmp) / "pkg"
+        staging.mkdir()
         try:
             with tarfile.open(archive, mode="r:gz") as tf:
-                member = tf.getmember(f"codex-{triple}")
-                fh = tf.extractfile(member) if member.isfile() else None
-                if fh is None:
-                    raise KeyError(member.name)
-                data = fh.read()
-        except (tarfile.TarError, KeyError) as exc:
-            raise ToolInstallError("Codex: release archive is malformed") from exc
-    return _install_bytes_atomically(data, _local_bin(home_dir) / "codex")
+                tf.extractall(staging, filter="data")  # rejects traversal, links out, devices
+        except (tarfile.TarError, OSError) as exc:
+            raise ToolInstallError("Codex: release archive is malformed or unsafe") from exc
+        if not (staging / "bin" / "codex").is_file():
+            raise ToolInstallError("Codex: release archive is missing bin/codex")
+        install_root.parent.mkdir(parents=True, exist_ok=True)
+        if install_root.exists():
+            shutil.rmtree(install_root)
+        shutil.move(str(staging), str(install_root))
+    target = install_root / "bin" / "codex"
+    os.chmod(target, 0o755)  # noqa: S103 - owner-writable executable, like any CLI
+    link = _local_bin(home_dir) / "codex"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    tmp_link = link.with_name(f".codex.{os.getpid()}.lnk")
+    with contextlib.suppress(FileNotFoundError):
+        tmp_link.unlink()
+    tmp_link.symlink_to(target)
+    os.replace(tmp_link, link)
+    return link
 
 
 def _is_musl() -> bool:
@@ -277,6 +293,7 @@ async def httpx_download(url: str, dest: Path) -> None:
 
 __all__ = [
     "DATABRICKS_CLI_MIN_VERSION",
+    "CODEX_FALLBACK_VERSION",
     "DATABRICKS_CLI_VERSION",
     "ToolInstallError",
     "find_databricks_cli",

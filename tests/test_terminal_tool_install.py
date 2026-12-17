@@ -171,42 +171,83 @@ async def test_find_databricks_cli_skips_install_when_good_enough_cli_present(
     assert too_old is None
 
 
-async def test_install_codex_release_fallback_verifies_github_digest(tmp_path: Path) -> None:
-    triple = "x86_64-unknown-linux-musl"
+def _codex_package(triple: str, *, evil: bool = False) -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
-        data = b"#!/bin/sh\necho codex-cli 0.178.0\n"
-        info = tarfile.TarInfo(name=f"codex-{triple}")
-        info.size = len(data)
-        info.mode = 0o755
-        tf.addfile(info, io.BytesIO(data))
-    tgz = buf.getvalue()
-    asset_url = f"https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-{triple}.tar.gz"
-    release = {
-        "tag_name": "rust-v0.178.0",
-        "assets": [
-            {"name": f"codex-{triple}.tar.gz", "browser_download_url": asset_url,
-             "digest": f"sha256:{hashlib.sha256(tgz).hexdigest()}"},
-        ],
-    }
-    api = "https://api.github.com/repos/openai/codex/releases/latest"
-    net = _FakeNet({api: json.dumps(release).encode(), asset_url: tgz})
+        members = {
+            "bin/codex": b"#!/bin/sh\necho codex-cli 0.178.0\n",
+            "codex-resources/bwrap": b"bwrap",
+        }
+        if evil:
+            members["../../escape"] = b"pwned"
+        for name, data in members.items():
+            info = tarfile.TarInfo(name=name)
+            info.size = len(data)
+            info.mode = 0o755
+            tf.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+async def test_install_codex_release_fallback_pinned_and_sha256sums_verified(
+    tmp_path: Path,
+) -> None:
+    from codaf.terminal.tool_install import CODEX_FALLBACK_VERSION
+
+    triple = "x86_64-unknown-linux-musl"
+    pkg = _codex_package(triple)
+    base = f"https://github.com/openai/codex/releases/download/rust-v{CODEX_FALLBACK_VERSION}"
+    sums_url = f"{base}/codex-package_SHA256SUMS"
+    pkg_url = f"{base}/codex-package-{triple}.tar.gz"
+    net = _FakeNet(
+        {
+            sums_url: (
+                f"{hashlib.sha256(pkg).hexdigest()}  codex-package-{triple}.tar.gz\n"
+            ).encode(),
+            pkg_url: pkg,
+        }
+    )
     dest = await install_codex_release(
         home_dir=tmp_path, download=net.download, fetch_text=net.fetch_text, machine="x86_64"
     )
     assert dest == tmp_path / ".local" / "bin" / "codex"
     assert b"codex-cli" in dest.read_bytes()
     assert os.access(dest, os.X_OK)
+    # Whole package kept intact (codex finds its bundled resources beside the binary)
+    assert (dest.resolve().parent.parent / "codex-resources" / "bwrap").is_file()
+    # No GitHub API (rate-limited on shared egress IPs): only release download URLs
+    assert all(u.startswith("https://github.com/openai/codex/releases/download/") for u in net.urls)
 
-    release["assets"][0]["digest"] = "sha256:" + "0" * 64
-    net_bad = _FakeNet({api: json.dumps(release).encode(), asset_url: tgz})
+    net.blobs[sums_url] = f"{'0' * 64}  codex-package-{triple}.tar.gz\n".encode()
     dest.unlink()
     with pytest.raises(ToolInstallError, match="checksum"):
         await install_codex_release(
-            home_dir=tmp_path, download=net_bad.download, fetch_text=net_bad.fetch_text,
+            home_dir=tmp_path, download=net.download, fetch_text=net.fetch_text,
             machine="x86_64",
         )
     assert not dest.exists()
+
+
+async def test_install_codex_release_rejects_path_traversal(tmp_path: Path) -> None:
+    from codaf.terminal.tool_install import CODEX_FALLBACK_VERSION
+
+    triple = "aarch64-unknown-linux-musl"
+    pkg = _codex_package(triple, evil=True)
+    base = f"https://github.com/openai/codex/releases/download/rust-v{CODEX_FALLBACK_VERSION}"
+    net = _FakeNet(
+        {
+            f"{base}/codex-package_SHA256SUMS": (
+                f"{hashlib.sha256(pkg).hexdigest()}  codex-package-{triple}.tar.gz\n"
+            ).encode(),
+            f"{base}/codex-package-{triple}.tar.gz": pkg,
+        }
+    )
+    home = tmp_path / "home"
+    with pytest.raises(ToolInstallError):
+        await install_codex_release(
+            home_dir=home, download=net.download, fetch_text=net.fetch_text, machine="aarch64"
+        )
+    assert not any(p.name == "escape" for p in tmp_path.rglob("escape"))
+    assert not (home / ".local" / "bin" / "codex").exists()
 
 
 async def test_install_claude_native_fallback_verifies_manifest_checksum(tmp_path: Path) -> None:
