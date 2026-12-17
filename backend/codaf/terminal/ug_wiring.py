@@ -16,6 +16,7 @@ from typing import Any
 
 from codaf.security.child_env import build_child_env
 from codaf.terminal.bearer_sidecar import OboTokenCache
+from codaf.terminal.bearer_source import OBO_MODE, OBO_USER_API_SCOPES, TerminalBearerSource
 from codaf.terminal.tool_install import (
     Downloader,
     TextFetcher,
@@ -36,6 +37,7 @@ DEFAULT_SYSTEM_AI_CLAUDE_MODEL = "system.ai.claude-opus-5-5"
 DEFAULT_SYSTEM_AI_CODEX_MODEL = "system.ai.gpt-5-5"
 UG_PYPI_PACKAGE = "unity-gateway"
 UG_GIT_FALLBACK_URL = "git+https://github.com/databricks/unity-gateway"
+METADATA_SERVICE_AUTH_TYPE = "metadata-service"
 
 CommandRunner = Callable[[list[str], dict[str, str], float], Awaitable[tuple[int, str, str]]]
 
@@ -64,14 +66,17 @@ def build_terminal_ug_env(
     *,
     workspace_host: str,
     bearer_socket: Path | None,
+    metadata_service_url: str | None = None,
     home_dir: Path | None = None,
     python_executable: str | None = None,
     base_path: str | None = None,
 ) -> dict[str, str]:
-    """Build non-secret environment additions wiring `ug` and coding agents to Unity Gateway.
+    """Build non-secret environment additions wiring `ug`, coding agents and the Databricks CLI.
 
     Contains ZERO tokens, PATs, or service-principal secrets. Auth flows on demand through
-    `DATABRICKS_BEARER_COMMAND` -> `codaf.terminal.bearer_helper` -> `0600` Unix socket.
+    `DATABRICKS_BEARER_COMMAND` -> `codaf.terminal.bearer_helper` -> `0600` Unix socket (`ug`,
+    claude, codex) and `DATABRICKS_AUTH_TYPE=metadata-service` -> loopback endpoint (plain
+    `databricks` / SDKs, #121). Both resolve the same `TerminalBearerSource`.
     """
     home = home_dir or Path.home()
     py = python_executable or sys.executable
@@ -83,6 +88,8 @@ def build_terminal_ug_env(
     path_dirs = [d for d in (local_bin, py_bin) if d]
 
     env: dict[str, str] = {
+        # The home CoDAF provisioned (agent configs, ~/.databrickscfg), not an inherited HOME.
+        "HOME": str(home),
         "PATH": _prepend_path(current_path or "/usr/local/bin:/usr/bin:/bin", path_dirs),
         "UG_AUTO_UPGRADE_AGENT": "0",
         # Rootless container (#120): `npm install -g` (ug's agent installer) targets
@@ -99,6 +106,9 @@ def build_terminal_ug_env(
         env["DATABRICKS_BEARER_COMMAND"] = (
             f"{shlex.quote(py)} -m codaf.terminal.bearer_helper"
         )
+    if ws_url and metadata_service_url:
+        env["DATABRICKS_AUTH_TYPE"] = METADATA_SERVICE_AUTH_TYPE
+        env["DATABRICKS_METADATA_SERVICE_URL"] = metadata_service_url
     return env
 
 
@@ -275,6 +285,8 @@ class UgTerminalProvisioner:
         workspace_host: str,
         home_dir: Path | None = None,
         bearer_socket: Path | None = None,
+        metadata_service_url: str | None = None,
+        bearer_source: TerminalBearerSource | None = None,
         obo_cache: OboTokenCache | None = None,
         claude_model: str = DEFAULT_SYSTEM_AI_CLAUDE_MODEL,
         codex_model: str = DEFAULT_SYSTEM_AI_CODEX_MODEL,
@@ -293,6 +305,8 @@ class UgTerminalProvisioner:
         self._workspace_url = normalize_workspace_url(workspace_host)
         self._home_dir = home_dir or Path.home()
         self._bearer_socket = bearer_socket
+        self._metadata_service_url = metadata_service_url
+        self._bearer_source = bearer_source
         self._obo_cache = obo_cache
         self._claude_model = claude_model
         self._codex_model = codex_model
@@ -323,6 +337,8 @@ class UgTerminalProvisioner:
         self._last_error: str | None = None
         if obo_cache is not None:
             obo_cache.add_listener(self._on_bearer_available)
+        if bearer_source is not None:
+            bearer_source.add_listener(self._on_bearer_available)
 
     # ----------------------------------------------------------------- env & discovery
     def set_bearer_socket(self, socket_path: Path | None) -> None:
@@ -332,6 +348,7 @@ class UgTerminalProvisioner:
         return build_terminal_ug_env(
             workspace_host=self._workspace_url,
             bearer_socket=self._bearer_socket,
+            metadata_service_url=self._metadata_service_url,
             home_dir=self._home_dir,
             python_executable=self._python,
             base_path=self._search_path,
@@ -433,7 +450,52 @@ class UgTerminalProvisioner:
             "agents_detected": agents,
             "installing": self._installing,
             "last_error": self._last_error,
+            "auth": await self._auth_status(bearer_ready),
         }
+
+    async def _auth_status(self, bearer_ready: bool) -> dict[str, Any] | None:
+        """Terminal auth indicator: active bearer mode, origin, scope limits (#121). No secrets."""
+        if not self._metadata_service_url or not self._workspace_url:
+            return None
+        seam = self._bearer_source
+        mode = seam.mode if seam is not None else OBO_MODE
+        scopes = list(seam.scopes if seam is not None else OBO_USER_API_SCOPES)
+        origin: str | None = None
+        ready = bearer_ready
+        if seam is not None:
+            bearer = await seam()
+            ready = bearer is not None
+            origin = bearer.origin if bearer is not None else None
+        if mode == OBO_MODE and origin == "broker":
+            scopes = []  # the owner's offline session token, not limited to user_api_scopes
+        return {
+            "mode": mode,
+            "cli_auth": METADATA_SERVICE_AUTH_TYPE,
+            "scopes": scopes,
+            "ready": ready,
+            "origin": origin,
+            "conflict": self._cli_profile_conflict(),
+        }
+
+    def _cli_profile_conflict(self) -> str | None:
+        """`default_profile` when ~/.databrickscfg has a [__settings__] default_profile.
+
+        Databricks CLI 1.31.0 then selects that profile over the PTY's metadata-service wiring.
+        Only section/key names are inspected; no value ever leaves this function.
+        """
+        try:
+            text = (self._home_dir / ".databrickscfg").read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None
+        in_settings = False
+        for raw in text.splitlines():
+            line = raw.strip()
+            if line.startswith("[") and line.endswith("]"):
+                in_settings = line[1:-1].strip() == "__settings__"
+            elif in_settings and line.partition("=")[0].strip() == "default_profile":
+                if line.partition("=")[2].strip():
+                    return "default_profile"
+        return None
 
     @staticmethod
     def _format_semver(text: str | None) -> str | None:

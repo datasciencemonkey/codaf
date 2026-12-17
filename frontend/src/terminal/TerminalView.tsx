@@ -17,6 +17,18 @@ export interface UgComponentStatus {
   version?: string | null;
 }
 
+/** Terminal auth (#121): who `databricks` runs as in the PTY. Never carries token material. */
+export interface TerminalAuthStatus {
+  mode: string;
+  cli_auth?: string;
+  scopes?: string[];
+  ready?: boolean;
+  /** Where the served bearer came from ("obo", "broker", ...). */
+  origin?: string | null;
+  /** e.g. "default_profile": a ~/.databrickscfg default profile outranks this wiring. */
+  conflict?: string | null;
+}
+
 export interface UgTerminalStatus {
   phase?: UgPhase;
   step?: string | null;
@@ -36,7 +48,10 @@ export interface UgTerminalStatus {
   bearer_ready?: boolean;
   installing?: boolean;
   last_error?: string | null;
+  auth?: TerminalAuthStatus | null;
 }
+
+export const DATABRICKS_CLI_CHIP = "databricks current-user me";
 
 const UG_COMPONENTS: { key: "ug" | "databricks_cli" | "claude" | "codex" | "configured"; label: string }[] = [
   { key: "ug", label: "ug" },
@@ -364,6 +379,27 @@ export function TerminalView({
         ? "Setup needs attention"
         : "Coding agents not set up";
   const launchDisabled = atCapacity && !active;
+  const auth = ugStatus?.auth ?? null;
+  const authReady = Boolean(auth?.ready);
+  const authConflict = Boolean(auth?.conflict);
+  const authState = authConflict ? "conflict" : authReady ? "ready" : "pending";
+  const authScopes = (auth?.scopes ?? []).join(", ");
+  const authText = authConflict
+    ? "A default profile in ~/.databrickscfg overrides this"
+    : !authReady
+      ? "Waiting for your session"
+      : auth?.origin === "broker"
+        ? "databricks runs as you · offline session"
+        : "databricks runs as you";
+  const authTitle = auth
+    ? authConflict
+      ? "The Databricks CLI picks the [__settings__] default_profile in ~/.databrickscfg " +
+        `over ${auth.mode}; remove it to run as you with zero login`
+      : `databricks CLI runs as you via ${auth.mode}` +
+        (authScopes ? ` · scopes: ${authScopes}` : "")
+    : "";
+  const cliChip =
+    authReady && (ugReady || Boolean(ugStatus?.components?.databricks_cli?.ready));
 
   const statusLabel =
     wsState === "connected"
@@ -477,38 +513,74 @@ export function TerminalView({
               </ul>
             </>
           )}
+          {auth && (
+            <p
+              className={`codaf-ug-auth is-${authState}`}
+              data-testid="terminal-auth-mode"
+              data-state={authState}
+              title={authTitle}
+            >
+              <span className="codaf-ug-auth-badge" data-testid="terminal-auth-mode-label">
+                {auth.mode}
+              </span>
+              <span className="codaf-ug-auth-text">
+                {authText}
+                {authScopes && !authConflict && (
+                  <>
+                    {" · "}
+                    <span data-testid="terminal-auth-scopes">{authScopes}</span>
+                  </>
+                )}
+              </span>
+            </p>
+          )}
           {ugPhase === "error" && (
             <p className="codaf-ug-error" role="alert" data-testid="terminal-ug-error">
               {friendlyError(ugStatus?.error ?? ugStatus?.last_error)}
             </p>
           )}
-          {ugReady && (
+          {(ugReady || cliChip) && (
             <div className="codaf-ug-launchers" aria-label="Coding Agent Quick Launchers">
-              <button
-                type="button"
-                aria-label={`Launch claude (${claudeModel})`}
-                title={`Type claude (${claudeModel})`}
-                disabled={launchDisabled}
-                onClick={() => void handleLaunchAgentCommand("claude")}
-              >
-                claude
-              </button>
-              <button
-                type="button"
-                aria-label={`Launch codex (${codexModel})`}
-                title={`Type codex (${codexModel})`}
-                disabled={launchDisabled}
-                onClick={() => void handleLaunchAgentCommand("codex")}
-              >
-                codex
-              </button>
-              <button
-                type="button"
-                disabled={launchDisabled}
-                onClick={() => void handleLaunchAgentCommand("ug status")}
-              >
-                ug status
-              </button>
+              {ugReady && (
+                <>
+                  <button
+                    type="button"
+                    aria-label={`Launch claude (${claudeModel})`}
+                    title={`Type claude (${claudeModel})`}
+                    disabled={launchDisabled}
+                    onClick={() => void handleLaunchAgentCommand("claude")}
+                  >
+                    claude
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Launch codex (${codexModel})`}
+                    title={`Type codex (${codexModel})`}
+                    disabled={launchDisabled}
+                    onClick={() => void handleLaunchAgentCommand("codex")}
+                  >
+                    codex
+                  </button>
+                  <button
+                    type="button"
+                    disabled={launchDisabled}
+                    onClick={() => void handleLaunchAgentCommand("ug status")}
+                  >
+                    ug status
+                  </button>
+                </>
+              )}
+              {cliChip && (
+                <button
+                  type="button"
+                  aria-label={`Run ${DATABRICKS_CLI_CHIP}`}
+                  title={`Type ${DATABRICKS_CLI_CHIP} (runs as you via ${auth?.mode ?? "OBO"})`}
+                  disabled={launchDisabled}
+                  onClick={() => void handleLaunchAgentCommand(DATABRICKS_CLI_CHIP)}
+                >
+                  {DATABRICKS_CLI_CHIP}
+                </button>
+              )}
             </div>
           )}
         </div>

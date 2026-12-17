@@ -1667,6 +1667,45 @@ input::placeholder {
   overflow-wrap: break-word;
 }
 
+.codaf-ug-auth {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+  min-width: 0;
+}
+
+.codaf-ug-auth-badge {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.5;
+}
+
+.codaf-ug-auth.is-ready .codaf-ug-auth-badge {
+  background: var(--ok-tint);
+  border-color: var(--ok-border);
+  color: var(--ok);
+}
+
+.codaf-ug-auth.is-conflict .codaf-ug-auth-badge {
+  background: var(--warn-tint);
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+
+.codaf-ug-auth-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .codaf-ug-launchers {
   display: flex;
   flex-wrap: wrap;
