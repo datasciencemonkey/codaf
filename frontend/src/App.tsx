@@ -730,13 +730,13 @@ export function App({
 
   // #120: follow background coding-agent provisioning without a manual refresh. Polls only
   // while setup is in flight, so the steady state adds zero requests.
-  const ugProvisioning =
-    ugSettingUp ||
-    Boolean(ugStatus?.installing) ||
-    ugStatus?.phase === "provisioning" ||
-    ugStatus?.phase === "awaiting_bearer";
+  const ugInstalling =
+    ugSettingUp || Boolean(ugStatus?.installing) || ugStatus?.phase === "provisioning";
+  // Waiting only for the owner's Databricks session: poll gently (the next owner request
+  // usually completes it server-side; "Connect now" is the explicit way out).
+  const ugPollMs = ugInstalling ? 3000 : ugStatus?.phase === "awaiting_bearer" ? 15000 : 0;
   useEffect(() => {
-    if (!isLiveMode || !ugProvisioning) return;
+    if (!isLiveMode || !ugPollMs) return;
     let cancelled = false;
     const timer = window.setInterval(() => {
       void (async () => {
@@ -747,12 +747,12 @@ export function App({
           // Transient; the next tick retries
         }
       })();
-    }, 3000);
+    }, ugPollMs);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [isLiveMode, ugProvisioning]);
+  }, [isLiveMode, ugPollMs]);
 
   const refreshConversations = useCallback(async () => {
     try {

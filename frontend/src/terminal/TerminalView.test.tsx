@@ -152,17 +152,23 @@ describe("TerminalView", () => {
     expect(screen.queryByTestId("terminal-ug-retry-btn")).toBeNull();
   });
 
-  it("awaiting-bearer still reads as setting up (connecting), not an error", () => {
+  it("awaiting-bearer reads as connecting, with a Connect now way out (never stuck)", () => {
+    const onSetupUg = vi.fn();
     render(
       <TerminalView
         ugStatus={{ ...READY, phase: "awaiting_bearer", configured: false }}
-        onSetupUg={vi.fn()}
+        onSetupUg={onSetupUg}
+        touchIdSuffix=" (Touch ID)"
       />
     );
     expect(screen.getByTestId("terminal-ug-status-pill").textContent).toContain(
       "Setting up coding agents"
     );
     expect(screen.getByTestId("terminal-ug-step").textContent).toMatch(/Connecting/i);
+    const connect = screen.getByTestId("terminal-ug-connect-btn");
+    expect(connect.textContent).toContain("Connect now");
+    fireEvent.click(connect);
+    expect(onSetupUg).toHaveBeenCalledTimes(1);
   });
 
   it("error bar shows one short friendly line + Retry, never a raw stderr wall", () => {

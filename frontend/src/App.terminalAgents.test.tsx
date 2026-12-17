@@ -88,4 +88,21 @@ describe("terminal coding agents status polling (#120)", () => {
     await advance(10_000);
     expect(statusCalls).toBe(settled);
   });
+
+  it("backs off to a slow poll while only waiting for the owner's Databricks session", async () => {
+    ugStatus = {
+      phase: "awaiting_bearer",
+      installed: true,
+      configured: false,
+      installing: false,
+      components: components(false),
+    };
+    render(<App />);
+    await advance(50);
+    const start = statusCalls;
+    await advance(9_000);
+    expect(statusCalls).toBe(start);
+    await advance(6_500);
+    expect(statusCalls).toBe(start + 1);
+  });
 });

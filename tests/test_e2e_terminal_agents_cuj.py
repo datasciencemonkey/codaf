@@ -252,6 +252,19 @@ def test_terminal_agents_bar_provisioning_ready_error_in_real_chrome(
 
             _on_loop(_swap)
             _shoot("error")
+
+            # 4. Awaiting bearer: everything installed, no owner session yet -> Connect now
+            wait_home = tmp_path / "wait-home"
+            wait_prov = _provisioner(
+                wait_home, _GatedRunner(wait_home, gate_open), OboTokenCache(), tmp_path / "sys3"
+            )
+
+            def _swap_wait() -> None:
+                holder["srv"].main_app.state.ug_provisioner = wait_prov
+                wait_prov.kick()
+
+            _on_loop(_swap_wait)
+            _shoot("awaiting_bearer")
             browser.close()
 
         assert page_errors == []

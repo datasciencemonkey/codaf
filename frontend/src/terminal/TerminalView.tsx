@@ -429,6 +429,16 @@ export function TerminalView({
                 {`Retry${touchIdSuffix}`}
               </button>
             )}
+            {onSetupUg && ugPhase === "awaiting_bearer" && !ugSettingUp && (
+              <button
+                type="button"
+                data-testid="terminal-ug-connect-btn"
+                title="Finish connecting Claude Code & Codex to Databricks now"
+                onClick={() => void onSetupUg()}
+              >
+                {`Connect now${touchIdSuffix}`}
+              </button>
+            )}
             {onSetupUg && ugPhase === "idle" && (
               <button
                 type="button"
