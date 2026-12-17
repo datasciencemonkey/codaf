@@ -1,132 +1,112 @@
-"""Atomic 10-minute PAT rotator (create -> verify -> swap -> revoke previous) with rollback."""
+"""Proactive background rotation for Night Owl (#122).
+
+Replaces the earlier PAT rotator: Night Owl now rides the device-code `DatabricksCredentialBroker`
+(rotating single-use refresh token, persisted before use), so nothing mints PATs. This loop wakes
+`lead_seconds` before the access token expires and rotates it without the owner present, so every
+consumer cache (Claude `apiKeyHelper` 5 min, Codex `auth` 15 min, SDK metadata leases 10 min) only
+ever holds a token with time to spare.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-from typing import Any
+import logging
+import time
+from collections.abc import Awaitable, Callable
 
-import httpx
+logger = logging.getLogger(__name__)
 
-DEFAULT_PAT_LIFETIME_SECONDS = 900  # 15m TTL rotated every 10m (600s)
-DEFAULT_ROTATE_INTERVAL_SECONDS = 600
-
-
-class NightOwlError(RuntimeError):
-    """Raised when Night Owl PAT creation or verification fails."""
+DEFAULT_RETRY_SECONDS: tuple[float, ...] = (15.0, 30.0, 60.0, 120.0, 300.0)
 
 
-class NightOwlRotator:
-    """Dev-only opt-in PAT rotator kept strictly outside Marketplace builds."""
+class RotationStopped(Exception):
+    """Raised by ``rotate_once`` to end the loop for good (e.g. the IdP ended the session)."""
+
+
+def schedule_next(access_expires_at: float, *, now: float, lead: float, min_wait: float) -> float:
+    """When to rotate next: ``lead`` seconds before expiry, but never sooner than ``min_wait``."""
+    return max(now + min_wait, access_expires_at - lead)
+
+
+class ProactiveRotator:
+    """Sleep until `schedule_next`, call ``rotate_once`` (returns the new expiry), repeat."""
 
     def __init__(
         self,
+        rotate_once: Callable[[], Awaitable[float]],
         *,
-        workspace_host: str,
-        lifetime_seconds: int = DEFAULT_PAT_LIFETIME_SECONDS,
-        transport: httpx.AsyncBaseTransport | httpx.BaseTransport | None = None,
+        lead_seconds: float,
+        clock: Callable[[], float] | None = None,
+        sleep: Callable[[float], Awaitable[None]] | None = None,
+        min_wait_seconds: float = 30.0,
+        retry_seconds: tuple[float, ...] = DEFAULT_RETRY_SECONDS,
     ) -> None:
-        self._base = workspace_host.rstrip("/")
-        self._lifetime = lifetime_seconds
-        self._transport = transport
-        self._lock = asyncio.Lock()
-        self._enabled = False
-        self._current_token: str | None = None
-        self._current_token_id: str | None = None
+        self._rotate_once = rotate_once
+        self._lead = float(lead_seconds)
+        self._clock = clock or time.time
+        self._sleep = sleep or asyncio.sleep
+        self._min_wait = float(min_wait_seconds)
+        self._retry = retry_seconds or DEFAULT_RETRY_SECONDS
+        self._task: asyncio.Task[None] | None = None
+        self.next_refresh_at: float | None = None
+        self.last_refresh_at: float | None = None
+        self.consecutive_failures = 0
 
     @property
-    def enabled(self) -> bool:
-        return self._enabled
+    def running(self) -> bool:
+        return self._task is not None and not self._task.done()
 
-    @property
-    def current_token(self) -> str | None:
-        return self._current_token
+    def start(self, *, access_expires_at: float) -> None:
+        if self.running:
+            return
+        self.next_refresh_at = schedule_next(
+            access_expires_at, now=self._clock(), lead=self._lead, min_wait=self._min_wait
+        )
+        self._task = asyncio.create_task(self._run(), name="night-owl-rotator")
 
-    @property
-    def current_token_id(self) -> str | None:
-        return self._current_token_id
+    def retry_soon(self) -> None:
+        """Start (or keep) the loop with the first retry delay, e.g. after a failed boot refresh."""
+        if self.running:
+            return
+        self.next_refresh_at = self._clock() + self._retry[0]
+        self._task = asyncio.create_task(self._run(), name="night-owl-rotator")
 
-    def status(self) -> dict[str, Any]:
-        return {
-            "enabled": self._enabled,
-            "active_token_id": self._current_token_id,
-            "rotate_interval_seconds": DEFAULT_ROTATE_INTERVAL_SECONDS,
-        }
-
-    async def enable(self, *, bootstrap_token: str) -> dict[str, Any]:
-        """Bootstrap Night Owl using an initial token, minting & verifying a short-lived PAT."""
-        async with self._lock:
-            new_tok, new_id = await self._create_pat(bootstrap_token)
+    async def _run(self) -> None:
+        while True:
+            assert self.next_refresh_at is not None
+            await self._sleep(max(0.0, self.next_refresh_at - self._clock()))
             try:
-                await self._verify_pat(new_tok)
+                expires_at = await self._rotate_once()
+            except RotationStopped:
+                self.next_refresh_at = None
+                return
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
-                await self._best_effort_revoke(bootstrap_token, new_id)
-                raise NightOwlError(f"Failed to verify newly minted Night Owl PAT: {exc}") from exc
-            self._current_token = new_tok
-            self._current_token_id = new_id
-            self._enabled = True
-            return self.status()
-
-    async def rotate_once(self) -> dict[str, Any]:
-        """Atomically rotate active PAT: create -> verify -> swap -> revoke previous."""
-        async with self._lock:
-            if not self._enabled or not self._current_token or not self._current_token_id:
-                raise NightOwlError("Night Owl mode is not enabled")
-            old_tok = self._current_token
-            old_id = self._current_token_id
-
-            new_tok, new_id = await self._create_pat(old_tok)
-            try:
-                await self._verify_pat(new_tok)
-            except Exception as exc:
-                await self._best_effort_revoke(old_tok, new_id)
-                raise NightOwlError(
-                    f"Failed to verify rotated Night Owl PAT; rolled back: {exc}"
-                ) from exc
-
-            self._current_token = new_tok
-            self._current_token_id = new_id
-            await self._best_effort_revoke(new_tok, old_id)
-            return self.status()
-
-    async def disable(self) -> dict[str, Any]:
-        """Revoke active short-lived PAT and clear in-memory state cleanly."""
-        async with self._lock:
-            tok = self._current_token
-            tid = self._current_token_id
-            self._enabled = False
-            self._current_token = None
-            self._current_token_id = None
-            if tok and tid:
-                await self._best_effort_revoke(tok, tid)
-            return self.status()
-
-    async def _create_pat(self, auth_token: str) -> tuple[str, str]:
-        async with httpx.AsyncClient(transport=self._transport, timeout=30.0) as client:
-            resp = await client.post(
-                f"{self._base}/api/2.0/token/create",
-                headers={"Authorization": f"Bearer {auth_token}"},
-                json={"comment": "codaf-night-owl", "lifetime_seconds": self._lifetime},
-            )
-        if resp.status_code >= 400:
-            raise NightOwlError(f"PAT create failed ({resp.status_code}): {resp.text}")
-        data = resp.json()
-        return str(data["token_value"]), str(data["token_info"]["token_id"])
-
-    async def _verify_pat(self, token: str) -> None:
-        async with httpx.AsyncClient(transport=self._transport, timeout=15.0) as client:
-            resp = await client.get(
-                f"{self._base}/api/2.0/preview/scim/v2/Me",
-                headers={"Authorization": f"Bearer {token}"},
-            )
-        if resp.status_code >= 400:
-            raise NightOwlError(f"PAT verify returned {resp.status_code}")
-
-    async def _best_effort_revoke(self, auth_token: str, token_id: str) -> None:
-        with contextlib.suppress(Exception):
-            async with httpx.AsyncClient(transport=self._transport, timeout=15.0) as client:
-                await client.post(
-                    f"{self._base}/api/2.0/token/delete",
-                    headers={"Authorization": f"Bearer {auth_token}"},
-                    json={"token_id": token_id},
+                delay = self._retry[min(self.consecutive_failures, len(self._retry) - 1)]
+                self.consecutive_failures += 1
+                self.next_refresh_at = self._clock() + delay
+                logger.warning(
+                    "Night Owl rotation failed (%s); retrying in %.0fs", type(exc).__name__, delay
                 )
+                continue
+            now = self._clock()
+            self.consecutive_failures = 0
+            self.last_refresh_at = now
+            self.next_refresh_at = schedule_next(
+                expires_at, now=now, lead=self._lead, min_wait=self._min_wait
+            )
+
+    async def wait_stopped(self) -> None:
+        if self._task is not None:
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._task
+
+    async def stop(self) -> None:
+        task, self._task = self._task, None
+        self.next_refresh_at = None
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
