@@ -27,7 +27,7 @@ Two platform gaps block that workflow today:
 2. **Custom plumbing & fragmented surfaces:** CoDA proved running coding agents inside a Databricks App, but relies on 10+ hand-rolled agent setup scripts (`setup_claude.py`, `setup_codex.py`, `gateway_models.py`, etc.), defaults to PATs (which Marketplace Apps prohibit), only serves terminal coding, and lacks a cross-project control plane or shared preference store.
 
 **CoDAF** rebuilds CoDA on **Databricks-native tooling** (`databricks` CLI `>= 1.31.0`, `ug` where supported, Databricks Sandbox, Lakebase Postgres, Genie One MCP, DABs) as a single-user Databricks App that:
-- Ships **Marketplace-clean by default** (OBO interactive + Device-Code U2M offline, zero PATs; optional **Night Owl** 10-minute PAT rotator lives in a **separate top-level plugin package `extras/codaf_night_owl/`** excluded from the Marketplace DAB target via `sync.exclude` and audited in GitHub Actions CI from Issue #1 onward).
+- Ships **Marketplace-clean by default** (OBO interactive + Device-Code U2M offline, zero PATs; optional **Night Owl** mode — device-code refresh-token rotation that keeps terminal CLIs and agents running unattended until the 24 h device-code session cap, zero PATs — lives in a **separate top-level plugin package `extras/codaf_night_owl/`** excluded from the Marketplace DAB target via `sync.exclude` and audited in GitHub Actions CI from Issue #1 onward).
 - Provides **one unified entry point** across projects with an explicit user mode switch: **Coding tasks** go through ticket drafting, WebAuthn-verified human approval, a deterministic 6-check Gate, and isolated execution (Databricks Sandbox or trusted `in_app` worktree) with hardened zero-trust git-bundle PR publishing via **in-process GitHub REST + Git Data APIs**; **Non-coding tasks** route to **Genie One MCP** + configured Unity Gateway MCPs and render dynamically via **A2UI v1.0 (`@a2ui/react`)** using a custom restricted catalog.
 - **Propagates human-confirmed preferences** across coding and non-coding work without allowing untrusted agents to poison `/global` context.
 
@@ -51,7 +51,7 @@ Two platform gaps block that workflow today:
 - Automated CI-failure/review follow-up loops, custom Sandbox container images + serverless egress policies, GitHub App bot PR authoring, and MLflow/OTEL trace pipelines (**Phase 2**).
 
 ### Anti-Goals (Failure Conditions)
-- Shipping Night Owl PAT code inside the Marketplace build artifact (enforced by `.github/workflows/ci.yml` + `scripts/audit_marketplace_build.py` from Issue #1 onward).
+- Shipping Night Owl plugin code inside the Marketplace build artifact (enforced by `.github/workflows/ci.yml` + `scripts/audit_marketplace_build.py` from Issue #1 onward).
 - Writing a GitHub token to disk, Lakebase, or any subprocess environment (`/proc/<pid>/environ`).
 - Allowing unguarded mutating routes on the TCP app or allowing Path A Unix-socket calls to reach privileged routes.
 - Allowing unapproved or agent-authored text to activate preferences or bypass human ticket approval.
@@ -90,12 +90,12 @@ Two platform gaps block that workflow today:
 
 ### 4.2 Auth State Machine & Real Build-Time Night Owl Separation *(Decided)*
 
-Global auth states: `UNAUTHENTICATED` → `INTERACTIVE_OBO_ONLY` | `RUNNING` → `EXPIRING_SOON` → `PAUSED_AUTH` (and `NIGHT_OWL_ACTIVE` only when the optional `extras/codaf_night_owl` distribution is installed).
+Global auth states: `UNAUTHENTICATED` → `INTERACTIVE_OBO_ONLY` | `RUNNING` → `EXPIRING_SOON` → `PAUSED_AUTH` (the optional `extras/codaf_night_owl` plugin adds no global state: it is a terminal bearer mode with its own `off` / `enabling` / `active` / `paused_auth` states, and pauses for one re-login at the 24 h device-code session cap).
 
 - **Warning threshold:** Fires `EXPIRING_SOON` at **`T - (max_enabled_factory_wall_clock_limit + 2h)`** (e.g. T-6h for 4h limit).
 - **Runway check:** Evaluated per-factory in **Gate Check #6** (`broker.remaining_ttl >= factory.wall_clock_limit`), NOT a global auth state.
 - **At expiry (`PAUSED_AUTH`):** In-flight Sandboxes continue on their own 24h credential; in-flight `in_app` runs finish current turn or transition to `paused_auth`; **stall detection is suspended during `PAUSED_AUTH`**.
-- **Night Owl build-time exclusion *(Decided)*:** Lives strictly in a **separate top-level package `extras/codaf_night_owl/`** (with its own `pyproject.toml`, discovered ONLY via Python `entry_points` group `codaf.auth_plugins` when installed in dev environments). The Marketplace DAB target excludes `extras/**` via `sync.exclude` (and Spike S9 verifies Marketplace packaging format — if Marketplace consumes a git repo directly rather than DAB sync, maintain a clean release branch/tag with `extras/` stripped). `.github/workflows/ci.yml` + `scripts/audit_marketplace_build.py` run from **Issue #1 onward** and fail if any Night Owl/PAT code appears in the Marketplace artifact.
+- **Night Owl build-time exclusion *(Decided)*:** Lives strictly in a **separate top-level package `extras/codaf_night_owl/`** (with its own `pyproject.toml`, discovered ONLY via Python `entry_points` group `codaf.auth_plugins` when installed in dev environments). The Marketplace DAB target excludes `extras/**` via `sync.exclude` (and Spike S9 verifies Marketplace packaging format — if Marketplace consumes a git repo directly rather than DAB sync, maintain a clean release branch/tag with `extras/` stripped). `.github/workflows/ci.yml` + `scripts/audit_marketplace_build.py` run from **Issue #1 onward** and fail if any Night Owl plugin or PAT-minting code appears in the Marketplace artifact. A dev deploy loads it with `build_variant=dev`, `auth_plugin_paths=extras/codaf_night_owl`, `enable_offline_oauth=true` and `oauth_client_id=<custom OAuth app>`; that app needs device-code authorization enabled by Databricks support and the scopes `model-serving ai-gateway genie files offline_access`.
 
 ### 4.3 Native Bootstrap, DAB Root Layout & Public Lockfiles *(Decided)*
 

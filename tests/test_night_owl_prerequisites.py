@@ -351,3 +351,15 @@ async def test_slow_down_backs_off_says_so_and_names_it_if_the_code_runs_out() -
     assert st["state"] == "off" and st["error"] == SIGN_IN_ERROR_COPY["slow_down"]
     # Each slow_down added 5 s: far fewer polls than the 600 s / 1 s a fixed interval would make.
     assert idp.device_polls < 20
+
+
+def test_readme_and_spec_describe_the_device_code_design_not_pat_rotation() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    spec = (ROOT / "docs/superpowers/specs/2026-12-13-codaf-design.md").read_text(encoding="utf-8")
+    for doc in (readme, spec):
+        assert "multi-day rotation" not in doc
+        assert "PAT rotator" not in doc and "PAT-rotation" not in doc
+        assert "24 h" in doc
+        for name, value in DAB_VARS[:3]:
+            assert f"{name}={value}" in doc
+        assert SCOPES in doc
