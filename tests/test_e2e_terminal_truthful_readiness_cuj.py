@@ -118,9 +118,12 @@ class _NightOwlStandIn:
 
 
 class _Runner:
-    def __init__(self, *, uv_missing: bool = False, uv_stderr: str = "") -> None:
+    def __init__(
+        self, *, uv_missing: bool = False, uv_stderr: str = "", configure_stderr: str = ""
+    ) -> None:
         self.uv_missing = uv_missing
         self.uv_stderr = uv_stderr
+        self.configure_stderr = configure_stderr
 
     async def __call__(
         self, argv: list[str], env: dict[str, str], _timeout: float
@@ -133,7 +136,18 @@ class _Runner:
                 return (2, "", self.uv_stderr)
         if argv[-1] == "--version":
             return (0, "Databricks CLI v1.31.0" if name == "databricks" else "0.2.5", "")
+        if len(argv) > 1 and argv[1] == "configure" and self.configure_stderr:
+            return (1, "", self.configure_stderr)
         return (0, "Configured", "")
+
+
+# ug 0.2.5's missing-scope error, as logged live on 9cefok (#131).
+UC_SCOPE_403 = (
+    f"ERROR The access token for {WS} is missing an OAuth scope required by the Unity Gateway "
+    'APIs (HTTP 403 Forbidden: {"error_code":403,"message":"Provided OAuth token does not have '
+    'required scopes: unity-catalog"}). Re-authenticate to mint a token with the needed '
+    f"scopes:\n  databricks auth login --host {WS}\n"
+)
 
 
 def _fail_with(exc: BaseException) -> Any:
@@ -188,7 +202,11 @@ def _scenario(
             seam.use(_never, mode=LABEL, scopes=())
         elif knob == NightOwlState.ACTIVE:
             modes._selected = mode.mode_id
-            seam.use(switch, mode=LABEL, scopes=("model-serving", "ai-gateway", "genie", "files"))
+            seam.use(
+                switch,
+                mode=LABEL,
+                scopes=("model-serving", "ai-gateway", "unity-catalog", "genie", "files"),
+            )
     prov = UgTerminalProvisioner(
         workspace_host=WS,
         home_dir=home,
@@ -402,6 +420,20 @@ def test_terminal_truthful_readiness_and_disabled_in_real_chrome(
                     configured=False,
                     cli_installer=_fail_with(bad_sum),
                 ),
+                # #131: the session token lacks the new unity-catalog scope.
+                "err-uc-scope": _scenario(
+                    root,
+                    "err-uc-scope",
+                    configured=False,
+                    runner=_Runner(configure_stderr=UC_SCOPE_403),
+                ),
+                "err-uc-scope-offline": _scenario(
+                    root,
+                    "err-uc-scope-offline",
+                    configured=False,
+                    knob=NightOwlState.ACTIVE,
+                    runner=_Runner(configure_stderr=UC_SCOPE_403),
+                ),
             }
             for name, prov in errors.items():
                 _use(prov)
@@ -439,8 +471,14 @@ def test_terminal_truthful_readiness_and_disabled_in_real_chrome(
             "err-tls": "TLS",
             "err-network": "network",
             "err-checksum": "checksum",
+            "err-uc-scope": "Reload the app to approve it",
+            "err-uc-scope-offline": "custom OAuth app's scopes",
         }.items():
             assert needle in seen[f"{name} desktop light"]["text"], name
+        for name in ("err-uc-scope", "err-uc-scope-offline"):
+            text = seen[f"{name} desktop light"]["text"]
+            assert "Unity Catalog" in text and "required scopes" not in text, (name, text)
+            assert "auth login" not in text and "403" not in text, (name, text)
     finally:
         srv = holder.get("srv")
         loop = holder.get("loop")
