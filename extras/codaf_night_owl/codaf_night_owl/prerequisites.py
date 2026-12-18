@@ -45,3 +45,62 @@ def unavailable_hint(missing: list[str]) -> str:
     if not missing:
         return needs
     return f"Missing: {', '.join(missing)}. {needs}"
+
+
+# The IdP's RFC 6749 / 8628 `error` -> the owner's next step. One line each, <= 160 chars (the
+# knob's error slot). The raw IdP text never reaches the browser; mode.py logs it.
+SIGN_IN_ERROR_COPY: dict[str, str] = {
+    "invalid_scope": (
+        "Databricks refused the scopes. Give the custom OAuth app "
+        f"{' '.join(NIGHT_OWL_SCOPES)}, then try again."
+    ),
+    "unauthorized_client": (
+        "This OAuth app can't use device code yet. Ask Databricks support to enable device-code "
+        "sign-in for it, then try again."
+    ),
+    "invalid_client": (
+        "Databricks doesn't know this oauth_client_id. Set it to your custom OAuth app's client ID "
+        "and redeploy."
+    ),
+    "access_denied": (
+        "The sign-in was declined in Databricks. Try again when you're ready to approve."
+    ),
+    "expired_token": (
+        "The sign-in code expired before it was approved. Try again to get a new code."
+    ),
+    "slow_down": (
+        "Databricks asked CoDAF to check less often and the code ran out. Wait a minute, then "
+        "try again."
+    ),
+}
+DEVICE_CODE_UNSUPPORTED_COPY = (
+    "This workspace doesn't offer device-code sign-in. Ask Databricks support to enable it for "
+    "your custom OAuth app."
+)
+START_FAILED_COPY = (
+    "Couldn't start the Databricks sign-in. Check oauth_client_id and that the custom OAuth app "
+    "has device code and the Night Owl scopes."
+)
+SIGN_IN_FAILED_COPY = "The sign-in was declined or failed. Try again when you're ready."
+CODE_EXPIRED_COPY = "The sign-in code expired. Try again to get a new one."
+SLOW_DOWN_DETAIL = (
+    "Databricks asked CoDAF to check less often. Approve in the Databricks tab; this updates by "
+    "itself."
+)
+
+
+def sign_in_error_copy(exc: BaseException, fallback: str) -> str:
+    """Next-step copy for a device-code failure, keyed on the IdP's OAuth `error` code."""
+    from codaf.auth.databricks_oidc import DeviceCodeUnsupportedError
+
+    if isinstance(exc, DeviceCodeUnsupportedError):
+        return DEVICE_CODE_UNSUPPORTED_COPY
+    code = getattr(exc, "error", None)
+    return SIGN_IN_ERROR_COPY.get(code, fallback) if isinstance(code, str) else fallback
+
+
+def log_fields(exc: BaseException) -> tuple[str, str, str]:
+    """(exception type, OAuth error code, truncated raw IdP description) for logs only."""
+    code = getattr(exc, "error", None) or "-"
+    desc = getattr(exc, "error_description", None) or ""
+    return type(exc).__name__, str(code), repr(str(desc)[:300])

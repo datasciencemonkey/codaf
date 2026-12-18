@@ -29,6 +29,15 @@ from urllib.parse import urlparse
 
 from codaf.terminal.auth_modes import TerminalAuthModeError, TerminalAuthModes
 from codaf.terminal.bearer_source import Bearer
+from codaf_night_owl.prerequisites import (
+    CODE_EXPIRED_COPY,
+    SIGN_IN_ERROR_COPY,
+    SIGN_IN_FAILED_COPY,
+    SLOW_DOWN_DETAIL,
+    START_FAILED_COPY,
+    log_fields,
+    sign_in_error_copy,
+)
 from codaf_night_owl.rotator import ProactiveRotator, RotationStopped
 from codaf_night_owl.scopes import NIGHT_OWL_SCOPES, SERVED_SCOPES, enforce_scopes
 
@@ -88,6 +97,7 @@ class _Flow:
     interval: float
     token_endpoint: str | None
     device_code: str = field(repr=False)  # never leaves this process
+    slowed_down: bool = False
 
 
 _DATABRICKS_SUFFIXES = (".databricks.com", ".azuredatabricks.net")
@@ -259,7 +269,11 @@ class NightOwlMode:
                 user_code=flow.user_code,
                 verification_uri=flow.verification_uri,
                 code_expires_at=int(flow.expires_at),
-                detail="Open the link, enter the code, and approve. This page updates by itself.",
+                detail=(
+                    SLOW_DOWN_DETAIL
+                    if flow.slowed_down
+                    else "Open the link, enter the code, and approve. This page updates by itself."
+                ),
             )
         if self._state is NightOwlState.ACTIVE:
             status["detail"] = "Refreshes automatically · " + ", ".join(SERVED_SCOPES)
@@ -353,10 +367,12 @@ class NightOwlMode:
         except TerminalAuthModeError:
             raise
         except Exception as exc:
-            logger.warning("Night Owl device-code start failed: %s", type(exc).__name__)
-            raise TerminalAuthModeError(
-                "Couldn't start the Databricks sign-in. Check the app's OAuth settings."
-            ) from None
+            logger.warning(
+                "Night Owl device-code start failed: %s (error=%s, description=%s)",
+                *log_fields(exc),
+            )
+            self._error = sign_in_error_copy(exc, START_FAILED_COPY)
+            raise TerminalAuthModeError(self._error) from None
         now = self._clock()
         self._flow = _Flow(
             flow_id=secrets.token_urlsafe(12),
@@ -390,14 +406,16 @@ class NightOwlMode:
                         device_code=flow.device_code, token_endpoint=flow.token_endpoint
                     )
                 except Exception as exc:
-                    self._end_flow(
-                        "The sign-in was declined or failed. Try again when you're ready."
+                    self._end_flow(sign_in_error_copy(exc, SIGN_IN_FAILED_COPY))
+                    logger.warning(
+                        "Night Owl device-code poll ended: %s (error=%s, description=%s)",
+                        *log_fields(exc),
                     )
-                    logger.warning("Night Owl device-code poll ended: %s", type(exc).__name__)
                     return
                 if result.get("status") == "pending":
                     if result.get("error") == "slow_down":
                         interval += 5.0
+                        flow.slowed_down = True
                     continue
                 token, expires_at = await self._broker.get_access_bearer(
                     min_valid_seconds=SERVE_FLOOR_SECONDS
@@ -406,7 +424,9 @@ class NightOwlMode:
                     if self._flow is flow:
                         await self._go_active(token, expires_at)
                 return
-            self._end_flow("The sign-in code expired. Try again to get a new one.")
+            self._end_flow(
+                SIGN_IN_ERROR_COPY["slow_down"] if flow.slowed_down else CODE_EXPIRED_COPY
+            )
         except asyncio.CancelledError:
             raise
         except Exception as exc:

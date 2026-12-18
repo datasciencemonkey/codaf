@@ -145,3 +145,181 @@ async def test_plugin_hint_names_the_missing_dab_vars() -> None:
 
     owl = await _start_plugin(_Settings(enabled=False, client_id="custom-app-id"))
     assert owl["detail"].startswith("Missing: enable_offline_oauth=true.")
+
+
+# ---------------------------------------------------------------------------- IdP error copy
+import asyncio  # noqa: E402
+import logging  # noqa: E402
+from collections.abc import Callable  # noqa: E402
+
+import httpx  # noqa: E402
+from codaf_night_owl.mode import NightOwlMode, NightOwlState  # noqa: E402
+from codaf_night_owl.prerequisites import SIGN_IN_ERROR_COPY  # noqa: E402
+
+from codaf.auth.databricks_oidc import DatabricksDeviceCodeClient  # noqa: E402
+from night_owl_idp import MockIdP  # noqa: E402
+
+WS = "https://ws-127.cloud.databricks.com"
+RAW = "RAW-IDP-TEXT-only-for-logs"
+
+
+class _NoCredentialBroker:
+    """No stored session yet: ON has to start the device-code flow."""
+
+    async def get_access_bearer(self, *, min_valid_seconds: float = 0) -> tuple[str, float]:
+        raise RuntimeError("no session")
+
+    async def auth_state(self) -> str:
+        return "UNAUTHENTICATED"
+
+    async def remaining_ttl_seconds(self) -> int:
+        return 0
+
+    async def forget_session(self) -> bool:
+        return False
+
+
+class _NoStore:
+    async def save(self, *_: object) -> int:
+        raise AssertionError("an error never stores a token")
+
+
+class _FastTime:
+    """Sleeping advances the fake clock at once; `hold` parks the poller until released."""
+
+    def __init__(self) -> None:
+        self.t = 1_800_000_000.0
+        self.hold: Callable[[], bool] = lambda: False
+        self.released = asyncio.Event()
+
+    def clock(self) -> float:
+        return self.t
+
+    async def sleep(self, seconds: float) -> None:
+        if self.hold() and not self.released.is_set():
+            await self.released.wait()
+        self.t += seconds
+        await asyncio.sleep(0)
+
+
+def _rig(idp: MockIdP, ft: _FastTime | None = None) -> tuple[NightOwlMode, TerminalAuthModes]:
+    ft = ft or _FastTime()
+    device = DatabricksDeviceCodeClient(
+        workspace_host=WS,
+        cred_store=_NoStore(),  # type: ignore[arg-type]
+        client_id="codaf-custom-oauth-app",
+        transport=httpx.MockTransport(idp),
+    )
+    mode = NightOwlMode(
+        broker=_NoCredentialBroker(),
+        device_client=device,
+        workspace_host=WS,
+        clock=ft.clock,
+        sleep=ft.sleep,
+    )
+    modes = TerminalAuthModes(
+        TerminalBearerSource(_obo), obo_source=_obo, store=_Store(), owner_user="owner-127"
+    )
+    modes.register(mode)
+    return mode, modes
+
+
+def test_every_sign_in_error_copy_fits_the_one_line_error_slot() -> None:
+    for code in (
+        "invalid_scope",
+        "unauthorized_client",
+        "invalid_client",
+        "access_denied",
+        "expired_token",
+        "slow_down",
+    ):
+        copy = SIGN_IN_ERROR_COPY[code]
+        assert len(copy) <= 160 and "\n" not in copy, code  # the knob truncates past 160
+    assert SIGN_IN_ERROR_COPY["invalid_scope"].count(SCOPES) == 1
+    assert "Databricks support" in SIGN_IN_ERROR_COPY["unauthorized_client"]
+    assert "oauth_client_id" in SIGN_IN_ERROR_COPY["invalid_client"]
+    assert "declined" in SIGN_IN_ERROR_COPY["access_denied"]
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [(400, "invalid_scope"), (400, "unauthorized_client"), (401, "invalid_client")],
+)
+async def test_device_start_errors_map_to_next_step_copy_and_raw_text_only_logs(
+    status: int, code: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    idp = MockIdP(WS)
+    idp.start_error = (status, {"error": code, "error_description": RAW})
+    mode, modes = _rig(idp)
+    with caplog.at_level(logging.WARNING, logger="codaf_night_owl.mode"):
+        with pytest.raises(TerminalAuthModeError) as err:
+            await modes.select(MODE_ID)
+    assert str(err.value) == SIGN_IN_ERROR_COPY[code]
+    st = await mode.knob_status()
+    assert st["state"] == "off" and st["error"] == SIGN_IN_ERROR_COPY[code]
+    assert RAW not in str(err.value) and RAW not in repr(st)
+    assert code in caplog.text and RAW in caplog.text
+
+
+async def test_workspace_without_device_code_says_ask_databricks_support() -> None:
+    idp = MockIdP(WS)
+    idp.advertise_device_code = False
+    _, modes = _rig(idp)
+    with pytest.raises(TerminalAuthModeError) as err:
+        await modes.select(MODE_ID)
+    assert "device-code" in str(err.value) and "Databricks support" in str(err.value)
+
+
+async def test_unknown_start_failure_points_at_the_oauth_app_prerequisites() -> None:
+    idp = MockIdP(WS)
+    idp.start_error = (500, {"message": RAW})
+    _, modes = _rig(idp)
+    with pytest.raises(TerminalAuthModeError) as err:
+        await modes.select(MODE_ID)
+    assert "oauth_client_id" in str(err.value) and RAW not in str(err.value)
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (400, "access_denied"),
+        (400, "expired_token"),
+        (401, "invalid_client"),
+        (400, "unauthorized_client"),
+    ],
+)
+async def test_device_poll_errors_map_to_next_step_copy(
+    status: int, code: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    idp = MockIdP(WS)
+    idp.poll_error = (status, {"error": code, "error_description": RAW})
+    mode, modes = _rig(idp)
+    with caplog.at_level(logging.WARNING, logger="codaf_night_owl.mode"):
+        await modes.select(MODE_ID)
+        assert mode.state is NightOwlState.ENABLING
+        await mode.wait_flow()
+    st = await mode.knob_status()
+    assert st["state"] == "off" and st["error"] == SIGN_IN_ERROR_COPY[code]
+    assert RAW not in repr(st)
+    assert code in caplog.text and RAW in caplog.text
+
+
+async def test_slow_down_backs_off_says_so_and_names_it_if_the_code_runs_out() -> None:
+    idp = MockIdP(WS, pending_polls=10**6)
+    idp.slow_down_always = True
+    ft = _FastTime()
+    ft.hold = lambda: idp.device_polls >= 2
+    mode, modes = _rig(idp, ft)
+    await modes.select(MODE_ID)
+    for _ in range(100):
+        if idp.device_polls >= 2:
+            break
+        await asyncio.sleep(0.01)
+    st = await mode.knob_status()
+    assert st["state"] == "enabling" and "check less often" in (st["detail"] or "")
+    ft.released.set()
+    await mode.wait_flow()
+    st = await mode.knob_status()
+    assert st["state"] == "off" and st["error"] == SIGN_IN_ERROR_COPY["slow_down"]
+    # Each slow_down added 5 s: far fewer polls than the 600 s / 1 s a fixed interval would make.
+    assert idp.device_polls < 20
