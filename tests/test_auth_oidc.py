@@ -412,3 +412,70 @@ async def test_auth_api_wires_live_device_code_start_poll_and_obo_fallback(
         assert start_r2.status_code == 503
         assert "INTERACTIVE_OBO_ONLY" in start_r2.text
 
+
+
+async def test_device_code_errors_carry_the_oauth_error_code_for_next_step_copy() -> None:
+    """#127: callers map the IdP's `error` to next-step copy; the raw text is for logs only."""
+    import pytest
+
+    from codaf.auth.databricks_oidc import DatabricksOIDCError
+
+    replies: dict[str, httpx.Response] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        u = str(request.url)
+        if u.endswith("/.well-known/oauth-authorization-server"):
+            return httpx.Response(
+                200,
+                json={
+                    "device_authorization_endpoint": "https://ws.cloud.databricks.com/oidc/v1/device/code",
+                    "token_endpoint": "https://ws.cloud.databricks.com/oidc/v1/token",
+                },
+            )
+        if u.endswith("/oidc/v1/device/code"):
+            return replies["start"]
+        if u.endswith("/oidc/v1/token"):
+            return replies["poll"]
+        return httpx.Response(404)
+
+    class _Store:
+        async def save(self, *_: object) -> int:
+            raise AssertionError("no token is ever stored on an error")
+
+    client = DatabricksDeviceCodeClient(
+        workspace_host="https://ws.cloud.databricks.com",
+        cred_store=_Store(),  # type: ignore[arg-type]
+        client_id="codaf-custom-oauth-app",
+        transport=httpx.MockTransport(handler),
+    )
+
+    replies["start"] = httpx.Response(
+        400, json={"error": "invalid_scope", "error_description": "ai-gateway not allowed"}
+    )
+    with pytest.raises(DatabricksOIDCError) as start_err:
+        await client.start_device_login("model-serving ai-gateway offline_access")
+    assert start_err.value.error == "invalid_scope"
+    assert start_err.value.error_description == "ai-gateway not allowed"
+
+    replies["start"] = httpx.Response(401, json={"error": "invalid_client"})
+    with pytest.raises(DatabricksOIDCError) as client_err:
+        await client.start_device_login()
+    assert client_err.value.error == "invalid_client"
+
+    replies["start"] = httpx.Response(500, text="<html>boom</html>")
+    with pytest.raises(DatabricksOIDCError) as html_err:
+        await client.start_device_login()
+    assert html_err.value.error is None
+
+    poll_errors = ((400, "access_denied"), (400, "expired_token"), (401, "unauthorized_client"))
+    for status, code in poll_errors:
+        replies["poll"] = httpx.Response(status, json={"error": code})
+        with pytest.raises(DatabricksOIDCError) as poll_err:
+            await client.poll_device_login(device_code="dc-err")
+        assert poll_err.value.error == code
+
+    replies["poll"] = httpx.Response(400, json={"error": "slow_down"})
+    assert await client.poll_device_login(device_code="dc-err") == {
+        "status": "pending",
+        "error": "slow_down",
+    }
