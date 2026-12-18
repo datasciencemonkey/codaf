@@ -1,5 +1,7 @@
 # CoDAF (CoDA Factory) — Design Specification (v4)
 
+> **Superseded in part (2026-12-18).** The product is now **PartyFact**, specified in [`2026-12-18-partyfact-design.md`](2026-12-18-partyfact-design.md). Where the two conflict, **PartyFact wins**. Superseded areas: the in-app browser terminal / `xterm.js` (now behind a flag, OFF), passkeys / WebAuthn step-up (dropped), `ug configure` and the `ug` agent setup mode (workers run raw agents in Sandboxes), the Night Owl plugin (replaced by the in-app "Sign in with secure code" button), the CLI-based Sandbox adapter (now SDK), and the `user_authorization` scope list (see PartyFact §11). Everything else here still stands.
+
 **Date:** 2026-12-13  
 **Repository:** `datasciencemonkey/codaf`  
 **Reference App:** `databrickslabs/coding-agents-databricks-apps` (CoDA)  
@@ -47,8 +49,8 @@ Two platform gaps block that workflow today:
 - Non-GitHub issue trackers (Jira, Linear) or Omnigent-managed sandboxes (Path B).
 - Exposing an Apps-hosted MCP server to Genie One.
 - Per-factory Lakebase projects or per-factory Postgres schemas.
-- Agent Bricks Managed Memory Beta (deferred to Phase 2; MVP uses `codaf.preferences`).
-- Automated CI-failure/review follow-up loops, custom Sandbox container images + serverless egress policies, GitHub App bot PR authoring, and MLflow/OTEL trace pipelines (**Phase 2**).
+- Agent Bricks Managed Memory Beta (deferred to Phase 2; MVP uses `codaf.preferences`). *(Superseded: PartyFact §5 adopts Agent Bricks memory and runtime for the main agent.)*
+- Automated CI-failure/review follow-up loops, custom Sandbox container images + serverless egress policies, GitHub App bot PR authoring, and MLflow/OTEL trace pipelines (**Phase 2**). *(Tracing is in scope for PartyFact v1, §9.4.)*
 
 ### Anti-Goals (Failure Conditions)
 - Shipping Night Owl plugin code inside the Marketplace build artifact (enforced by `.github/workflows/ci.yml` + `scripts/audit_marketplace_build.py` from Issue #1 onward).
@@ -80,11 +82,11 @@ Two platform gaps block that workflow today:
 
 | Operation | Principal / Identity | Works in `INTERACTIVE_OBO_ONLY`? | Notes |
 |---|---|---|---|
-| UI reads, Factory/Preference reads, Attention Queue view | `owner_browser` (Apps proxy + JWKS) + App SP (Lakebase) | Yes | Provisional `user_authorization` scopes: `sandbox`, `postgres`, `model-serving`, `sql`, `genie`, `files`, `vector-search` |
+| UI reads, Factory/Preference reads, Attention Queue view | `owner_browser` (Apps proxy + JWKS) + App SP (Lakebase) | Yes | `user_api_scopes` (v1, per PartyFact §11): `ai-gateway`, `genie`, `sandbox`, `workspace.workspace`, `files`, `sql` (+`vector-search` only if that MCP ships). `unity-catalog` and `all-apis` are not valid app scopes |
 | All mutating TCP routes & Terminal WS (except explicit tested allowlist) | `owner_browser` **+ Default-Deny WebAuthn step-up** (+ `Origin` & HMAC `X-CoDAF-CSRF`) | Yes | Single-use challenge TTL `<= 120s`, `UV`, bound to `(method, path, body_hash)` |
 | Non-coding A2UI turns (Genie One MCP & configured UC MCPs) | `owner_browser` OBO token (`x-forwarded-access-token`) — *Assumed (S1)* | Yes | Explicit **read-only tool allowlist** (`genie_ask`, `genie_poll_response`, `genie_get_query_result`, `genie_cancel_response`, `view_ask`, plus configured read tools). Any non-allowlisted write tool creates an Attention Queue approval bound to **SHA-256 of `(tool_name, canonical_args)`** and executes strictly inside the approving WebAuthn-verified `owner_browser` request's **fresh OBO context** |
 | LLM Orchestrator turns (ticket drafting, A2UI synthesis, Genie summarization) | `LLMClient` → Unity Gateway via OBO (interactive) or `CredentialBroker` (background) | Yes (interactive) | Tracks token/cost telemetry; mock provider for tests |
-| Background worker, Databricks Sandbox lifecycle, Workspace run-folder download | **`CredentialBroker`** (DB-serialized single refresh owner) or optional `extras/codaf_night_owl` plugin | No (pauses background launches cleanly) | Runs OIDC device-code flow directly via `httpx` (never writing plaintext `~/.databricks/token-cache.json`); serializes refreshes via `SELECT ... FOR UPDATE` + monotonic `version` on `codaf.credentials`; persists encrypted blob (carrying `key_id` for `CODAF_CRED_KEY` rotation) BEFORE returning access token; retains rotated token in memory + retries DB write on transient DB failure; on `invalid_grant`, re-reads `codaf.credentials` with backoff before transitioning to `PAUSED_AUTH`. Short-lived access token handed to CLI subprocesses (`sandbox create`) and `in_app` harnesses via ephemeral `apiKeyHelper` script |
+| Background worker, Databricks Sandbox lifecycle, Workspace run-folder download | **`CredentialBroker`** (DB-serialized single refresh owner) or optional `extras/codaf_night_owl` plugin | No (pauses background launches cleanly) | Runs OIDC device-code flow directly via `httpx` (never writing plaintext `~/.databricks/token-cache.json`); serializes refreshes via `SELECT ... FOR UPDATE` + monotonic `version` on `codaf.credentials`; persists encrypted blob (carrying `key_id` for `CODAF_CRED_KEY` rotation) BEFORE returning access token; retains rotated token in memory + retries DB write on transient DB failure; on `invalid_grant`, re-reads `codaf.credentials` with backoff before transitioning to `PAUSED_AUTH`. Short-lived access token handed to CLI subprocesses (`sandbox create`) and `in_app` harnesses via ephemeral `apiKeyHelper` script *(Superseded: PartyFact §6.4 background identity matrix.)* |
 | GitHub issue sync, branch push, PR create | **In-memory `GitHubTokenVault`** (100% in-process `httpx` REST + Git Data API; no `workflow` scope) | Yes (once device-flow authenticated in session) | Supports `github.com` or `GH_HOST` |
 | Path A `codaf` CLI / Omnigent skill calls | `loopback_cli` over pre-bound `0600` Unix socket → dedicated **6-route Path A ASGI app** | **Read-only (`factories list`, `runs status`, `runs follow`) only**; `draft_tickets`, `ask_non_code`, `request_launch` require active `CredentialBroker` (return `503 auth_required` in `INTERACTIVE_OBO_ONLY` since Path A has no browser OBO token!) | Exposes ONLY 6 non-privileged routes (`list_factories`, `draft_tickets`, `request_launch`, `run_status`, `follow_run`, `ask_non_code`). `runs/{id}/input`, `/prefer`, approvals, Night Owl, credentials, and terminal do NOT exist on this ASGI app |
 
@@ -93,9 +95,9 @@ Two platform gaps block that workflow today:
 Global auth states: `UNAUTHENTICATED` → `INTERACTIVE_OBO_ONLY` | `RUNNING` → `EXPIRING_SOON` → `PAUSED_AUTH` (the optional `extras/codaf_night_owl` plugin adds no global state: it is a terminal bearer mode with its own `off` / `enabling` / `active` / `paused_auth` states, and pauses for one re-login at the 24 h device-code session cap).
 
 - **Warning threshold:** Fires `EXPIRING_SOON` at **`T - (max_enabled_factory_wall_clock_limit + 2h)`** (e.g. T-6h for 4h limit).
-- **Runway check:** Evaluated per-factory in **Gate Check #6** (`broker.remaining_ttl >= factory.wall_clock_limit`), NOT a global auth state.
+- **Runway check:** Evaluated per-factory in **Gate Check #6** (`broker.remaining_ttl >= factory.wall_clock_limit`), NOT a global auth state. *(Superseded: PartyFact §6.4 defines Gate #6 for signed-in and signed-out runs.)*
 - **At expiry (`PAUSED_AUTH`):** In-flight Sandboxes continue on their own 24h credential; in-flight `in_app` runs finish current turn or transition to `paused_auth`; **stall detection is suspended during `PAUSED_AUTH`**.
-- **Night Owl build-time exclusion *(Decided)*:** Lives strictly in a **separate top-level package `extras/codaf_night_owl/`** (with its own `pyproject.toml`, discovered ONLY via Python `entry_points` group `codaf.auth_plugins` when installed in dev environments). The Marketplace DAB target excludes `extras/**` via `sync.exclude` (and Spike S9 verifies Marketplace packaging format — if Marketplace consumes a git repo directly rather than DAB sync, maintain a clean release branch/tag with `extras/` stripped). `.github/workflows/ci.yml` + `scripts/audit_marketplace_build.py` run from **Issue #1 onward** and fail if any Night Owl plugin or PAT-minting code appears in the Marketplace artifact. A dev deploy loads it with `build_variant=dev`, `auth_plugin_paths=extras/codaf_night_owl`, `enable_offline_oauth=true` and `oauth_client_id=<custom OAuth app>`; that app needs device-code authorization enabled by Databricks support and the scopes `model-serving ai-gateway genie files offline_access`.
+- **Night Owl build-time exclusion *(Decided)*:** Lives strictly in a **separate top-level package `extras/codaf_night_owl/`** (with its own `pyproject.toml`, discovered ONLY via Python `entry_points` group `codaf.auth_plugins` when installed in dev environments). The Marketplace DAB target excludes `extras/**` via `sync.exclude` (and Spike S9 verifies Marketplace packaging format — if Marketplace consumes a git repo directly rather than DAB sync, maintain a clean release branch/tag with `extras/` stripped). `.github/workflows/ci.yml` + `scripts/audit_marketplace_build.py` run from **Issue #1 onward** and fail if any Night Owl plugin or PAT-minting code appears in the Marketplace artifact. A dev deploy loads it with `build_variant=dev`, `auth_plugin_paths=extras/codaf_night_owl`, `enable_offline_oauth=true` and `oauth_client_id=<custom OAuth app>`; that app needs device-code authorization enabled by Databricks support and the scopes `model-serving ai-gateway genie files offline_access`. *(Superseded by PartyFact §6: device code uses the public `databricks-cli` client with `all-apis offline_access`, no custom OAuth app; a workspace admin enables it under Workspace settings → Previews → Device code authorization; it moves into core as the "Sign in with secure code" button.)*
 
 ### 4.3 Native Bootstrap, DAB Root Layout & Public Lockfiles *(Decided)*
 
@@ -152,7 +154,7 @@ Global auth states: `UNAUTHENTICATED` → `INTERACTIVE_OBO_ONLY` | `RUNNING` →
 | `queued` | `dispatched` | All 6 Gate checks pass (including TOCTOU `body_hash` re-check) + target provisioned |
 | `dispatched` | `running` | Wrapper started & handle recorded |
 | `running` | `awaiting_input` | Wrapper exits sentinel `42` AND `input_request.json` (+ session snapshot + `wip.bundle`) written to run folder |
-| `awaiting_input` | `running` | WebAuthn-verified `owner_browser` submits answer → worker launches fresh target from snapshot + `wip.bundle` (`claude -p --resume`) |
+| `awaiting_input` | `running` | WebAuthn-verified `owner_browser` submits answer → worker launches fresh target from snapshot + `wip.bundle` (`claude -p --resume`) *(PartyFact §12: authenticated `owner_browser`, no WebAuthn.)* |
 | `awaiting_input` | `needs_human` | Input wait timeout (`input_timeout`, default 2h) exceeded without response |
 | `running` | `paused_auth` | Databricks auth expires while `in_app` run active (stall detection suspended) |
 | `paused_auth` | `running` / `publishing` | Owner re-authenticates (Databricks broker or in-memory GitHub session restored) |
@@ -171,12 +173,12 @@ Global auth states: `UNAUTHENTICATED` → `INTERACTIVE_OBO_ONLY` | `RUNNING` →
 ### 5.3 Deterministic 6-Check Gate & Hardened `BundleChecker` *(Decided)*
 
 **6-Check Gate (strict order):**
-1. **Human Approval (TOCTOU-safe):** `tickets.approved_by` MUST be set via WebAuthn-verified `owner_browser`, AND the ticket's live GitHub `body_hash`, `paths`, and `depends_on` MUST still match `(approved_body_hash, approved_paths, approved_depends_on)`. If the issue was edited after approval, re-approval is required.
+1. **Human Approval (TOCTOU-safe):** `tickets.approved_by` MUST be set via WebAuthn-verified `owner_browser`, AND the ticket's live GitHub `body_hash`, `paths`, and `depends_on` MUST still match `(approved_body_hash, approved_paths, approved_depends_on)`. If the issue was edited after approval, re-approval is required. *(Superseded in part: "WebAuthn-verified" becomes an authenticated `owner_browser` request, PartyFact §12; the TOCTOU checks stand.)*
 2. **Dependencies:** All `Depends on: #N` issues closed with `state_reason == "completed"` OR merged PR.
 3. **File Overlap:** Normalized POSIX prefix/fnmatch intersection; explicit `shared_manifests` policy (`pyproject.toml`, `uv.lock`, `frontend/package.json`, `package-lock.json`, `tests/conftest.py`, serialized by default).
 4. **Concurrency:** Below `factory.max_concurrency` and `industry.max_concurrency` (default 10 sandbox, hard cap **2** `in_app`).
 5. **Spend Cap:** `estimated_usd + today_spend <= daily_cap` (defaults: `$5`/ticket, `$25`/day factory soft cap, `$50`/day industry cap). Hard cap enforced by Unity Gateway user budgets (verified block vs alert in S5/S6).
-6. **Auth Runway:** `broker.remaining_ttl >= factory.wall_clock_limit` (default `4h`, strictly `< 24h`).
+6. **Auth Runway:** `broker.remaining_ttl >= factory.wall_clock_limit` (default `4h`, strictly `< 24h`). *(Superseded: PartyFact §6.4.)*
 
 **Hardened Zero-Trust `BundleChecker`:**
 - Runs git with `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, temp `HOME`, `-c transfer.fsckObjects=true`, `-c core.hooksPath=/dev/null` into a **bare quarantine repo** (zero working-tree checkout).
@@ -187,7 +189,7 @@ Global auth states: `UNAUTHENTICATED` → `INTERACTIVE_OBO_ONLY` | `RUNNING` →
 ### 5.4 Sandbox Execution Contract & Session-Snapshot Resume *(Decided, with Spikes S5/S6)*
 
 - **Foreground wrapper (`codaf_wrapper.py`):** Runs in foreground, launches harness inside named `tmux`, tails `events.jsonl` to stdout, enforces `wall_clock_limit`, creates `result.bundle`, computes `bundle_sha256` + `bundle_bytes`, writes `result.json` **LAST** (atomic primary completion signal, also echoing `bundle_sha256` on stdout), and exits with harness's real exit code.
-- **Session-snapshot `ask_human` resume (Claude-only MVP):** `ask_human` hook writes `input_request.json` + Claude session snapshot + `wip.bundle` and exits sentinel `42`, allowing immediate Sandbox teardown. When `owner_browser` answers in Attention Queue (rendered strictly as plain unformatted text inside an **"Untrusted Agent Question"** banner), worker spawns a fresh target hydrated from snapshot + `wip.bundle` and runs `claude -p --resume <session_id>`. Issue #6 includes a **local smoke test against the real `claude` CLI** verifying snapshot portability, `--resume` across `tool_use`, and exit code `42`.
+- **Session-snapshot `ask_human` resume (Claude-only MVP):** `ask_human` hook writes `input_request.json` + Claude session snapshot + `wip.bundle` and exits sentinel `42`, allowing immediate Sandbox teardown. When `owner_browser` answers in Attention Queue (rendered strictly as plain unformatted text inside an **"Untrusted Agent Question"** banner), worker spawns a fresh target hydrated from snapshot + `wip.bundle` and runs `claude -p --resume <session_id>`. Issue #6 includes a **local smoke test against the real `claude` CLI** verifying snapshot portability, `--resume` across `tool_use`, and exit code `42`. *(Extended: PartyFact §9.5 adds Codex resume and hook-denial approvals.)*
 - **`in_app` token refresh:** `InAppWorktreeTarget` supplies an ephemeral `apiKeyHelper` script reading short-lived access tokens from `CredentialBroker` so 4-hour runs refresh cleanly past 1h without exposing refresh tokens.
 - **Retention & compute budget:** Prune Workspace run folders > 14 days; app container (`2 vCPU / 6 GB`): max 2 PTYs + max 2 `in_app` worktrees, 1 GB scratch cap, cgroup v1/v2 guard (verified in S9).
 
