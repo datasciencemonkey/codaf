@@ -164,3 +164,29 @@ def test_todays_provider_modules_register_nothing() -> None:
     reg = ComponentRegistry(_defaults())
     reg.load_providers()
     assert not any(reg.is_overridden(slot) for slot in COMPONENT_SLOTS)
+
+
+def test_a_hook_that_fails_partway_is_retried_on_the_next_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    attempts: list[int] = []
+
+    def flaky(registry: ComponentRegistry) -> None:
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise RuntimeError("provider bug")
+
+    mod = types.ModuleType("codaf_test_flaky_137")
+    mod.register_components = flaky  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "codaf_test_flaky_137", mod)
+    reg = ComponentRegistry(_defaults())
+    with pytest.raises(RuntimeError):
+        reg.load_providers(("codaf_test_flaky_137",))
+    assert reg.load_providers(("codaf_test_flaky_137",)) == ["codaf_test_flaky_137"]
+
+
+def test_skipping_a_missing_provider_logs_a_warning(caplog: pytest.LogCaptureFixture) -> None:
+    reg = ComponentRegistry(_defaults())
+    with caplog.at_level("WARNING", logger="codaf.interfaces.components"):
+        reg.load_providers(("codaf.execution.worker_bootstrp",))
+    assert "codaf.execution.worker_bootstrp" in caplog.text

@@ -23,7 +23,9 @@ from codaf.interfaces.worker import (
     PreparedWorker,
     PrepareWorker,
     WorkerAttempt,
+    WorkerHardeningUnavailableError,
     ensure_preflight_passed,
+    require_prepare_worker,
     run_folder_path,
 )
 
@@ -172,3 +174,38 @@ async def test_a_conforming_prepare_worker_runs_against_the_fake_client() -> Non
     client.add_exec_handler(lambda c: ExecResult(1, "", "password required"))
     worker = await fn(client, _attempt(sandbox_id=info.sandbox_id))
     assert worker.agent_binary == "/usr/local/libexec/claude"
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        "/Workspace/Users/a;$(id)/.partyfact/runs/r1",
+        "/Workspace/Users/a b/.partyfact/runs/r1",
+        "/Workspace/Users/a/x/y/.partyfact/runs/r1",
+        "/Workspace/Users//.partyfact/runs/r1",
+    ],
+)
+def test_attempt_run_folder_must_be_exactly_run_folder_path(folder: str) -> None:
+    with pytest.raises(ValueError):
+        _attempt(run_folder=folder)
+
+
+def test_attempt_and_prepared_worker_freeze_collections() -> None:
+    good = hashlib.sha256(b"x").hexdigest()
+    attempt = _attempt(approved_command_hashes=[good])
+    assert attempt.approved_command_hashes == frozenset({good})
+    hash(attempt)
+    worker = PreparedWorker(
+        attempt=attempt, preflight=list(_all_passed()), agent_binary=AGENT_BINARIES["claude"]
+    )
+    assert isinstance(worker.preflight, tuple)
+
+
+def test_require_prepare_worker_fails_closed_when_the_slot_is_empty() -> None:
+    with pytest.raises(WorkerHardeningUnavailableError):
+        require_prepare_worker(None)
+
+    async def prepare(sandbox_client: SandboxClient, attempt: WorkerAttempt) -> PreparedWorker:
+        raise AssertionError
+
+    assert require_prepare_worker(prepare) is prepare

@@ -47,6 +47,7 @@ from codaf.interfaces.sandbox import (
     SandboxFileTooLargeError,
     SandboxInfo,
     SandboxNotFoundError,
+    SandboxNotRunningError,
     SandboxSpec,
     SandboxState,
     is_reapable_sandbox_name,
@@ -60,7 +61,9 @@ from codaf.interfaces.worker import (
     PreparedWorker,
     PrepareWorker,
     WorkerAttempt,
+    WorkerHardeningUnavailableError,
     ensure_preflight_passed,
+    require_prepare_worker,
     run_folder_path,
 )
 
@@ -100,12 +103,15 @@ __all__ = [
     "SandboxFileTooLargeError",
     "SandboxInfo",
     "SandboxNotFoundError",
+    "SandboxNotRunningError",
     "SandboxSpec",
     "SandboxState",
     "WorkerAttempt",
+    "WorkerHardeningUnavailableError",
     "ensure_preflight_passed",
     "is_reapable_sandbox_name",
     "policy_for",
+    "require_prepare_worker",
     "run_folder_path",
     "run_sandbox_name",
 ]

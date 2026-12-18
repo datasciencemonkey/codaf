@@ -22,6 +22,7 @@ from codaf.interfaces.sandbox import (
     SandboxFileNotFoundError,
     SandboxFileTooLargeError,
     SandboxNotFoundError,
+    SandboxNotRunningError,
     SandboxSpec,
     SandboxState,
     is_reapable_sandbox_name,
@@ -242,3 +243,33 @@ async def test_fake_refuses_to_create_when_signed_out() -> None:
     with pytest.raises(CredentialUnavailableError):
         await client.create(SandboxSpec(name="pf-run-r1", idle_timeout_seconds=60))
     assert client.list_all() == []
+
+
+@pytest.mark.parametrize("state", [SandboxState.STOPPED, SandboxState.FAILED])
+async def test_non_running_sandboxes_refuse_exec_stream_and_file_ops(state: SandboxState) -> None:
+    client = InMemorySandboxClient()
+    info = await client.create(SandboxSpec(name="pf-run-r1", idle_timeout_seconds=60))
+    await client.upload(info.sandbox_id, "/tmp/f", b"x")
+    client.set_state(info.sandbox_id, state)
+    with pytest.raises(SandboxNotRunningError):
+        await client.exec(info.sandbox_id, ["true"])
+    with pytest.raises(SandboxNotRunningError):
+        [e async for e in client.exec_stream(info.sandbox_id, ["true"])]
+    with pytest.raises(SandboxNotRunningError):
+        await client.upload(info.sandbox_id, "/tmp/g", b"x")
+    with pytest.raises(SandboxNotRunningError):
+        await client.download(info.sandbox_id, "/tmp/f", max_bytes=8)
+    assert (await client.get(info.sandbox_id)).state is state  # type: ignore[union-attr]
+    await client.delete(info.sandbox_id)  # delete still works on a stopped Sandbox
+
+
+@pytest.mark.parametrize("idle", [60.5, True])
+def test_spec_requires_an_int_idle_timeout(idle: object) -> None:
+    with pytest.raises(TypeError):
+        SandboxSpec(name="pf-run-1", idle_timeout_seconds=idle)  # type: ignore[arg-type]
+
+
+async def test_fake_aclose_is_idempotent() -> None:
+    client = InMemorySandboxClient()
+    await client.aclose()
+    await client.aclose()

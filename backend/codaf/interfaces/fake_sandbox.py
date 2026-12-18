@@ -27,6 +27,7 @@ from codaf.interfaces.sandbox import (
     SandboxFileTooLargeError,
     SandboxInfo,
     SandboxNotFoundError,
+    SandboxNotRunningError,
     SandboxSpec,
     SandboxState,
     validate_argv,
@@ -77,6 +78,7 @@ class InMemorySandboxClient:
         self._handlers: list[ExecHandler] = []
         self.exec_calls: list[ExecCall] = []
         self.token_requests = 0
+        self.closed = False
 
     # --- test helpers ----------------------------------------------------------------------
 
@@ -108,6 +110,12 @@ class InMemorySandboxClient:
         box = self._sandboxes.get(sandbox_id)
         if box is None:
             raise SandboxNotFoundError(f"sandbox {sandbox_id!r} not found")
+        return box
+
+    def _running(self, sandbox_id: str) -> _FakeSandbox:
+        box = self._live(sandbox_id)
+        if box.info.state is not SandboxState.RUNNING:
+            raise SandboxNotRunningError(f"sandbox {sandbox_id!r} is {box.info.state.value}")
         return box
 
     def _run(self, call: ExecCall) -> ExecResult:
@@ -158,7 +166,7 @@ class InMemorySandboxClient:
         if cwd is not None:
             validate_remote_path(cwd)
         await self._authorize()
-        self._live(sandbox_id)
+        self._running(sandbox_id)
         result = self._run(ExecCall(sandbox_id, items, cwd, False))
         stdout, cut_out = _truncate(result.stdout, EXEC_SYNC_OUTPUT_LIMIT_BYTES)
         stderr, cut_err = _truncate(result.stderr, EXEC_SYNC_OUTPUT_LIMIT_BYTES)
@@ -176,7 +184,7 @@ class InMemorySandboxClient:
         if cwd is not None:
             validate_remote_path(cwd)
         await self._authorize()
-        self._live(sandbox_id)
+        self._running(sandbox_id)
         result = self._run(ExecCall(sandbox_id, items, cwd, True))
         for line in result.stdout.splitlines():
             yield ExecEvent(ExecEventKind.STDOUT, line)
@@ -189,14 +197,14 @@ class InMemorySandboxClient:
     ) -> None:
         path = validate_remote_path(remote_path)
         await self._authorize()
-        self._live(sandbox_id).files[path] = (bytes(data), mode)
+        self._running(sandbox_id).files[path] = (bytes(data), mode)
 
     async def download(self, sandbox_id: str, remote_path: str, *, max_bytes: int) -> bytes:
         path = validate_remote_path(remote_path)
         if max_bytes <= 0:
             raise ValueError("max_bytes must be > 0")
         await self._authorize()
-        entry = self._live(sandbox_id).files.get(path)
+        entry = self._running(sandbox_id).files.get(path)
         if entry is None:
             raise SandboxFileNotFoundError(f"{path} not found in sandbox {sandbox_id!r}")
         if len(entry[0]) > max_bytes:
@@ -206,3 +214,6 @@ class InMemorySandboxClient:
     async def delete(self, sandbox_id: str) -> None:
         await self._authorize()
         self._sandboxes.pop(sandbox_id, None)
+
+    async def aclose(self) -> None:
+        self.closed = True

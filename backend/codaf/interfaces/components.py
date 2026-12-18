@@ -20,8 +20,10 @@ holding the boot inputs plus every slot built before it (``broker`` → ``sandbo
 **How a provider registers.** A provider module listed in ``COMPONENT_PROVIDER_MODULES``
 defines ``register_components(registry: ComponentRegistry) -> None`` and calls
 ``registry.register(slot, factory)`` there. ``bootstrap_runtime`` loads the providers once per
-registry. A listed module that does not exist yet is skipped; a provider whose own imports
-fail raises, so a broken provider never silently falls back to the default.
+registry. A listed module that does not exist yet is skipped with a WARNING log; a provider
+whose own imports fail raises, so a broken provider never silently falls back to the default.
+An empty ``prepare_worker`` slot never means "launch unhardened": consumers call
+``codaf.interfaces.worker.require_prepare_worker``, which fails closed.
 
 Rules: one owner per slot (a second, different factory raises ``ComponentConflictError``);
 factories are sync callables, cheap and side-effect free apart from building the object;
@@ -32,6 +34,7 @@ factories (in ``codaf.runtime``) reproduce the pre-#137 wiring exactly.
 from __future__ import annotations
 
 import importlib
+import logging
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -61,6 +64,8 @@ COMPONENT_PROVIDER_MODULES: tuple[str, ...] = (
 )
 
 PROVIDER_HOOK = "register_components"
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,11 +169,16 @@ class ComponentRegistry:
             except ModuleNotFoundError as exc:
                 missing = exc.name or ""
                 if module_name == missing or module_name.startswith(missing + "."):
+                    logger.warning(
+                        "Component provider %s not found; its slots keep their defaults",
+                        module_name,
+                    )
                     continue
                 raise
-            self._loaded.add(module_name)
             hook = getattr(module, PROVIDER_HOOK, None)
             if callable(hook):
                 hook(self)
                 ran.append(module_name)
+            # Only after the hook succeeded: a hook that raised is retried on the next load.
+            self._loaded.add(module_name)
         return ran

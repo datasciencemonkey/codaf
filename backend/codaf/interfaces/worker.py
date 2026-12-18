@@ -9,6 +9,10 @@ Division of work:
   ``WorkerAttempt``, awaits ``prepare_worker(sandbox_client, attempt)`` exactly once, then
   launches ``PreparedWorker.agent_binary`` as ``sandbox-agent``. On ``HardeningFailedError``
   it marks the attempt ``failed`` with reason ``hardening_failed`` and deletes the Sandbox.
+* **Fail closed.** The dispatcher gets the slot's object through ``require_prepare_worker``,
+  which raises ``WorkerHardeningUnavailableError`` when the slot is empty (None, today's
+  default). An agent is never launched on a Sandbox that did not go through
+  ``prepare_worker``.
 * ``prepare_worker`` (issue 6) never creates or deletes Sandboxes and never launches the agent.
 
 What ``prepare_worker`` does, in order (§9.0):
@@ -29,9 +33,10 @@ What ``prepare_worker`` does, in order (§9.0):
    through ``ensure_preflight_passed``; any failure (or a missing sentinel) raises
    ``HardeningFailedError``.
 
-A ``PreparedWorker`` cannot be constructed unless every required check passed and the agent
-binary is the raw binary for the attempt's harness, so holding one proves the Sandbox was
-hardened. Hooks are defense in depth, not a security boundary (§9).
+``PreparedWorker`` is a shape guard: it cannot be constructed unless every required check is
+present and passed and the agent binary is the raw binary for the attempt's harness. It does
+not prove the checks were run; that is ``prepare_worker``'s obligation. Hooks are defense in
+depth, not a security boundary (§9).
 """
 
 from __future__ import annotations
@@ -42,7 +47,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
-from codaf.interfaces.sandbox import SandboxClient, validate_remote_path
+from codaf.interfaces.sandbox import SandboxClient
 
 WORKER_USER = "sandbox-agent"
 PARTYFACT_ROOT = "/opt/partyfact"
@@ -71,6 +76,9 @@ AGENT_BINARIES: dict[AgentHarness, str] = {
     AgentHarness.CLAUDE: "/usr/local/libexec/claude",
     AgentHarness.CODEX: "/usr/local/libexec/codex-package/bin/codex",
 }
+
+
+_RUN_FOLDER_RE = re.compile(r"^/Workspace/Users/(?P<user>[^/]+)/\.partyfact/runs/(?P<run>[^/]+)$")
 
 
 def run_folder_path(workspace_user: str, run_id: str) -> str:
@@ -129,12 +137,10 @@ class WorkerAttempt:
         object.__setattr__(self, "harness", AgentHarness(self.harness))
         if not self.workspace_host.startswith("https://"):
             raise ValueError("workspace_host must be an https:// URL")
-        validate_remote_path(self.run_folder)
-        if not (
-            self.run_folder.startswith("/Workspace/Users/")
-            and self.run_folder.endswith(f"/.partyfact/runs/{self.run_id}")
-        ):
+        match = _RUN_FOLDER_RE.match(self.run_folder)
+        if match is None or self.run_folder != run_folder_path(match["user"], self.run_id):
             raise ValueError(f"run_folder must be run_folder_path(<user>, {self.run_id!r})")
+        object.__setattr__(self, "approved_command_hashes", frozenset(self.approved_command_hashes))
         bad = [h for h in self.approved_command_hashes if not _SHA256_RE.match(h)]
         if bad:
             raise ValueError("approved_command_hashes must be lowercase sha256 hex digests")
@@ -192,7 +198,8 @@ class PreparedWorker:
     run_as_user: str = WORKER_USER
 
     def __post_init__(self) -> None:
-        problem = _preflight_problem(tuple(self.preflight))
+        object.__setattr__(self, "preflight", tuple(self.preflight))
+        problem = _preflight_problem(self.preflight)
         if problem is not None:
             raise ValueError(f"PreparedWorker requires a passed preflight: {problem}")
         if self.agent_binary != AGENT_BINARIES[self.attempt.harness]:
@@ -213,3 +220,17 @@ class PrepareWorker(Protocol):
     ) -> PreparedWorker:
         """Bootstrap and preflight ``attempt.sandbox_id``; raise ``HardeningFailedError``."""
         ...
+
+
+class WorkerHardeningUnavailableError(RuntimeError):
+    """No ``prepare_worker`` is registered, so no agent may be launched."""
+
+
+def require_prepare_worker(prepare_worker: PrepareWorker | None) -> PrepareWorker:
+    """Return the ``prepare_worker`` slot's object, or fail closed when the slot is empty."""
+    if prepare_worker is None:
+        raise WorkerHardeningUnavailableError(
+            "no prepare_worker is registered (codaf.execution.worker_bootstrap); refusing to "
+            "launch an agent on an unhardened Sandbox"
+        )
+    return prepare_worker

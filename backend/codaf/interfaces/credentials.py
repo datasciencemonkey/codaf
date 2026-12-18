@@ -167,7 +167,13 @@ class BrokerCredentialProvider:
         reason = await self._unavailable_reason()
         if reason is not None:
             raise CredentialUnavailableError(self.kind, reason)
-        return await self._broker.get_access_token()
+        try:
+            return await self._broker.get_access_token()
+        except Exception as exc:
+            # The real broker raises RuntimeError when the session expires or a single-use
+            # refresh is rejected mid-call; callers only ever see CredentialUnavailableError.
+            after = await self._unavailable_reason()
+            raise CredentialUnavailableError(self.kind, after or "REFRESH_FAILED") from exc
 
     async def remaining_ttl_seconds(self) -> int:
         return max(0, await self._broker.remaining_ttl_seconds())

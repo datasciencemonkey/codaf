@@ -97,3 +97,26 @@ def test_credential_unavailable_error_never_carries_a_token() -> None:
     assert err.kind is CredentialKind.SECURE_CODE
     assert "PAUSED_AUTH" in str(err)
     assert "Sign in with secure code" in str(err)
+
+
+class _RaisingBroker(FakeCredentialBroker):
+    """Reports RUNNING but its refresh is rejected at call time (real broker RuntimeError)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls = 0
+
+    async def get_access_token(self) -> str:
+        self.calls += 1
+        self._state = "PAUSED_AUTH"
+        raise RuntimeError("refresh rejected with invalid_grant (PAUSED_AUTH)")
+
+
+async def test_broker_provider_maps_call_time_broker_failures_to_unavailable() -> None:
+    broker = _RaisingBroker()
+    provider = BrokerCredentialProvider(broker)
+    with pytest.raises(CredentialUnavailableError) as exc:
+        await provider.access_token()
+    assert broker.calls == 1
+    assert exc.value.reason == "PAUSED_AUTH"
+    assert isinstance(exc.value.__cause__, RuntimeError)

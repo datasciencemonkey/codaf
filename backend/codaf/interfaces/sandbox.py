@@ -31,9 +31,17 @@ Contract (every implementation, real or fake):
   takes a mandatory ``max_bytes`` and raises ``SandboxFileTooLargeError`` beyond it: everything
   read from a Sandbox is hostile input (§7.5). Run results are read from the run folder
   (``/Workspace/Users/<u>/.partyfact/runs/<run_id>/``), not through this client.
+* **State.** ``exec``, ``exec_stream``, ``upload`` and ``download`` need a RUNNING Sandbox and
+  raise ``SandboxNotRunningError`` otherwise (e.g. STOPPED after the inactivity timeout);
+  ``get``, ``list_sandboxes`` and ``delete`` work in any state.
 * **delete** is idempotent: deleting an unknown or already-deleted Sandbox succeeds. After
   delete, ``get`` returns None and ``list_sandboxes`` omits it; every other call raises
   ``SandboxNotFoundError``.
+* **Reaper ownership.** A ``pf-run-*`` name is necessary, not sufficient: the reaper deletes
+  only Sandboxes whose ``sandbox_id`` this install recorded in Lakebase when it created them
+  (the dispatcher persists the id right after ``create``). Another install, or a developer,
+  may use the same identity in the same workspace.
+* **aclose** releases the client's transports; ``bootstrap_runtime`` calls it on shutdown.
 """
 
 from __future__ import annotations
@@ -128,6 +136,10 @@ class SandboxSpec:
         prefix = next((p for p in prefixes if self.name.startswith(p)), None)
         if prefix is None or not _ID_RE.match(self.name[len(prefix) :]):
             raise ValueError(f"Sandbox name must be pf-run-<id> or pf-spike-<id>: {self.name!r}")
+        if isinstance(self.idle_timeout_seconds, bool) or not isinstance(
+            self.idle_timeout_seconds, int
+        ):
+            raise TypeError("idle_timeout_seconds must be an int")
         if not 0 < self.idle_timeout_seconds <= MAX_IDLE_TIMEOUT_SECONDS:
             raise ValueError(
                 f"idle_timeout_seconds must be in (0, {MAX_IDLE_TIMEOUT_SECONDS}]: "
@@ -178,6 +190,10 @@ class SandboxClientError(RuntimeError):
 
 class SandboxNotFoundError(SandboxClientError):
     """The Sandbox does not exist or was deleted."""
+
+
+class SandboxNotRunningError(SandboxClientError):
+    """The Sandbox exists but is not RUNNING (stopped, failed or still provisioning)."""
 
 
 class SandboxFileNotFoundError(SandboxClientError, FileNotFoundError):
@@ -233,4 +249,8 @@ class SandboxClient(Protocol):
 
     async def delete(self, sandbox_id: str) -> None:
         """Delete the Sandbox. Idempotent."""
+        ...
+
+    async def aclose(self) -> None:
+        """Release transports. Idempotent; called once at runtime shutdown."""
         ...
