@@ -7,9 +7,11 @@ description: One truthful Browser Terminal readiness signal (#126) and the disab
 ## Phase rules (`UgTerminalProvisioner.status()`)
 Evaluated in order, and the first match wins:
 1. `provisioning`: an install is running.
-2. `error`: `_last_error` is set.
-3. `paused_auth`: the knob's **selected** option reports `state == "paused_auth"` and no bearer is
-   served. This also wins over `idle`. The bar still offers Set up while any tool is missing.
+2. `paused_auth`: the knob's **selected** option reports `state == "paused_auth"` and no bearer is
+   served. This wins over `error` and `idle`, so the pill and the auth line always agree.
+   - A stored setup error stays in `error`, and the bar shows it with Retry.
+   - The bar offers Set up while any tool is missing.
+3. `error`: `_last_error` is set.
 4. `ready`: the tools are installed and configured, **and the seam serves a bearer right now**.
    If the seam serves none, the phase is `awaiting_session`.
 5. `awaiting_bearer`: configure is deferred, then `idle`.
@@ -17,7 +19,7 @@ Evaluated in order, and the first match wins:
 - The seam (`TerminalBearerSource`) is called once per status read, and it drives `phase`,
   `bearer_ready`, `auth.ready` and `auth.origin`. Before this fix `phase` ignored the bearer, so
   green "Ready" sat beside "Waiting for your session".
-- `auth.paused` mirrors rule 3 for the auth line.
+- `auth.paused` mirrors rule 2 for the auth line.
 - `disabled`: with `enable_terminal=false`, `GET /api/terminal/ug/status` returns the static
   `disabled_terminal_status()`. It never builds a provisioner and never probes binaries. Guarded
   routes still 503, now with an admin sentence. Keep that detail under 123 bytes, because the WS
@@ -57,7 +59,14 @@ These are neutral strings, so the audit (`night[\s_-]?owl` in `backend/codaf/**`
   4. An `httpx.TransportError`, gaierror or ECONN*, or a network marker (uv's "dns error", npm's
      ENOTFOUND, ...): `network`.
   5. An npm absent from PATH with a failed fallback: `npm`.
-- Two agents failing for the same reason read as one sentence (`combine`).
+- Only a failed **launch** (`launching=True`, from the runner's `OSError`) maps to "X isn't
+  installed". A FileNotFoundError deeper in an installer (temp files, archives) is not a missing
+  tool.
+- CoDAF-authored `ToolInstallError` sentences (for example an unsupported CPU) are shown as they
+  are.
+- Two agents failing for the same reason read as one sentence (`combine`). Different causes name
+  both agents and point to the logs.
+- With no agents installed, a paused knob `error` that mentions agents is rewritten too.
 - `ensure_ready` logs `%r` of the raw exception and stores only `friendly_setup_error(exc)`.
 - Every step/reason line must fit **whole** in 160 chars. A test covers every pair, because the
   first TLS line was cut to "then Retr".
