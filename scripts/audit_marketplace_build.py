@@ -21,6 +21,13 @@ FORBIDDEN_CORE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("forbidden_databricks_cli_client", re.compile(r"\bdatabricks-cli\b", re.IGNORECASE)),
 )
 
+# #136 / PartyFact §6, §19: secure-code sign-in (`databricks-cli` public client, `all-apis
+# offline_access`) lives in ONE identity module; only there may those two strings appear.
+SECURE_CODE_MODULE = "backend/codaf/auth/secure_code.py"
+SECURE_CODE_ALLOWED_LABELS = frozenset(
+    {"forbidden_all_apis_scope", "forbidden_databricks_cli_client"}
+)
+
 FORBIDDEN_STAGED_HOST_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("internal_proxy_host", re.compile(r"(?:pypi|npm)-proxy\.cloud\.databricks\.com", re.I)),
     ("internal_fevm_host", re.compile(r"fevm-serverless-[a-z0-9]+\.cloud\.databricks\.com", re.I)),
@@ -136,6 +143,8 @@ def audit_repo(root: Path) -> list[str]:
                 errors.append(f"Forbidden Night Owl/PAT filename in core package: {rel}")
             text = path.read_text(encoding="utf-8", errors="replace")
             for label, pattern in FORBIDDEN_CORE_PATTERNS:
+                if rel == SECURE_CODE_MODULE and label in SECURE_CODE_ALLOWED_LABELS:
+                    continue
                 if pattern.search(text):
                     errors.append(f"Forbidden pattern '{label}' found in core file: {rel}")
 

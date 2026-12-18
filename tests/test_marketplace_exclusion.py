@@ -167,3 +167,60 @@ def test_audit_scans_every_staged_non_doc_file_for_the_plugin_name(tmp_path: Pat
     (root / "skills" / "manifest.json").write_text('{"label": "Night Owl"}\n')
     errors = audit_repo(root)
     assert any("skills/manifest.json" in e for e in errors), errors
+
+
+def test_audit_allows_secure_code_strings_only_in_the_secure_code_module(
+    tmp_path: Path,
+) -> None:
+    """#136 / PartyFact §6, §19: the secure-code sign-in module is the one allowlisted home."""
+    root = _copy_minimal_repo(tmp_path)
+    auth = root / "backend" / "codaf" / "auth"
+    auth.mkdir()
+    (auth / "secure_code.py").write_text(
+        'CLIENT_ID = "databricks-cli"\nSCOPES = "all-apis offline_access"\n'
+    )
+    assert audit_repo(root) == []
+
+
+def test_audit_still_bans_secure_code_strings_outside_the_allowlisted_file(
+    tmp_path: Path,
+) -> None:
+    """Neighbours, look-alike names and nested copies of secure_code.py are not allowlisted."""
+    root = _copy_minimal_repo(tmp_path)
+    leak = 'CLIENT_ID = "databricks-cli"\nSCOPES = "all-apis offline_access"\n'
+    for rel in (
+        "auth/broker.py",
+        "auth/secure_code_helpers.py",
+        "auth/Secure_Code.py",
+        "terminal/auth/secure_code.py",
+        "secure_code.py",
+    ):
+        path = root / "backend" / "codaf" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(leak)
+    errors = audit_repo(root)
+    for rel in (
+        "auth/broker.py",
+        "auth/secure_code_helpers.py",
+        "auth/Secure_Code.py",
+        "terminal/auth/secure_code.py",
+        "secure_code.py",
+    ):
+        core_rel = f"backend/codaf/{rel}"
+        assert any("all_apis" in e and e.endswith(core_rel) for e in errors), (rel, errors)
+        assert any("databricks_cli" in e and e.endswith(core_rel) for e in errors), (rel, errors)
+
+
+def test_secure_code_allowlist_does_not_exempt_other_core_bans(tmp_path: Path) -> None:
+    """The allowlist covers only the two secure-code strings, never Night Owl or PAT minting."""
+    root = _copy_minimal_repo(tmp_path)
+    auth = root / "backend" / "codaf" / "auth"
+    auth.mkdir()
+    (auth / "secure_code.py").write_text(
+        'CLIENT_ID = "databricks-cli"\nLABEL = "Night Owl"\nURL = "/api/2.0/token/create"\n'
+    )
+    errors = audit_repo(root)
+    rel = "backend/codaf/auth/secure_code.py"
+    assert any("night_owl" in e and e.endswith(rel) for e in errors), errors
+    assert any("token_create_api" in e and e.endswith(rel) for e in errors), errors
+    assert not any("databricks_cli" in e for e in errors), errors
