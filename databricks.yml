@@ -18,7 +18,7 @@ variables:
     description: "Expected Databricks OIDC JWT sub claim for the single app owner"
     default: ${workspace.current_user.userName}
   require_passkey:
-    description: "Passkey (WebAuthn) step-up is dropped for PartyFact v1 and stays 'false' on every target (PartyFact §12)"
+    description: "Never admin-enforce Passkey (WebAuthn) step-up: 'false' on every target (PartyFact §12). An owner who already enrolled a passkey keeps the opt-in prompt until the WebAuthn code is removed (later build issue)"
     default: "false"
   enable_terminal:
     description: "In-app browser PTY terminal; kept behind this flag and 'false' on every target (PartyFact §11)"
