@@ -1701,9 +1701,33 @@ input::placeholder {
   color: var(--warn);
 }
 
+.codaf-ug-auth.is-paused .codaf-ug-auth-badge {
+  background: var(--warn-tint);
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+
+/* #126: wrap between words and scopes only, never inside "ai-gateway" or "model-serving". */
 .codaf-ug-auth-text {
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+}
+
+.codaf-ug-scope {
+  white-space: nowrap;
+}
+
+/* #128: the terminal is off for this app; one calm explanatory line, no dead buttons. */
+.codaf-terminal-off {
+  margin: 0;
+  padding: 14px 16px;
+  max-width: 72ch;
+  border: 1px dashed var(--rule-strong);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  color: var(--ink-muted);
+  font-size: 0.85rem;
+  line-height: 1.5;
 }
 
 /* #122: OBO <-> plugin-mode knob. Calm segmented toggle; labels and badge come from the server. */
@@ -1773,7 +1797,7 @@ input::placeholder {
 
 .codaf-auth-knob-badge {
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .codaf-auth-knob-code,

@@ -6,6 +6,8 @@
  * stays in the main bundle and is fully unit-testable in jsdom.
  */
 
+import { readinessLabel, type UgPhase } from "../terminal/readiness";
+
 export type FabricTone = "ok" | "warn" | "err" | "idle";
 export type FabricKind = "hub" | "service" | "run" | "slot";
 export type FabricRow = "hub" | "upstream" | "runs";
@@ -26,6 +28,11 @@ export interface TopologyInput {
   authState: string;
   githubLogin: string | null;
   runs: readonly TopologyRun[];
+  /**
+   * Browser Terminal readiness (#126) driving the Unity Gateway node: `null` while it is unknown.
+   * Omitted (undefined) keeps the session-only reading for callers without a terminal.
+   */
+  terminalPhase?: UgPhase | null;
   /** Most run nodes the strip can show before folding the rest into a "+N more" node. */
   maxRuns?: number;
 }
@@ -109,6 +116,33 @@ function databricksService(id: string, label: string, authState: string, halted:
   };
 }
 
+const GATEWAY_TONES: Record<UgPhase, FabricTone> = {
+  ready: "ok",
+  provisioning: "idle",
+  awaiting_bearer: "idle",
+  awaiting_session: "warn",
+  paused_auth: "warn",
+  idle: "warn",
+  error: "err",
+  disabled: "idle",
+};
+
+/** The Unity Gateway node says exactly what the terminal bar's pill says. */
+function gatewayService(phase: UgPhase | null, halted: boolean): FabricNode {
+  const linked = phase === "ready";
+  return {
+    id: "gateway",
+    kind: "service",
+    row: "upstream",
+    label: "Unity Gateway",
+    detail: phase === null ? "Checking terminal" : readinessLabel(phase).replace(/…$/, ""),
+    tone: phase === null ? "idle" : GATEWAY_TONES[phase],
+    linked,
+    active: linked,
+    flowing: linked && !halted,
+  };
+}
+
 function joinNames(names: string[]): string {
   if (names.length <= 1) return names.join("");
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
@@ -135,7 +169,9 @@ export function buildTopology(input: TopologyInput): FactoryTopology {
 
   const upstream: FabricNode[] = [
     databricksService("genie", "Genie One", input.authState, halted),
-    databricksService("gateway", "Unity Gateway", input.authState, halted),
+    input.terminalPhase === undefined
+      ? databricksService("gateway", "Unity Gateway", input.authState, halted)
+      : gatewayService(input.terminalPhase, halted),
     {
       id: "github",
       kind: "service",

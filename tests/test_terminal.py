@@ -240,3 +240,36 @@ async def test_close_session_escalates_to_sigkill_and_reaps_term_trapping_child(
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
 
+
+
+async def test_terminate_never_signals_the_servers_own_process_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A child that hasn't reached `setsid()` yet still reports the server's group as its pgid;
+    killpg on that would SIGTERM CoDAF itself (seen as a flaky SIGTERM of pytest)."""
+    import os
+    import subprocess
+
+    from codaf.terminal import manager as manager_mod
+
+    child = subprocess.Popen(["/bin/sleep", "30"])  # same process group as this test
+    killed_groups: list[tuple[int, int]] = []
+    real_killpg = os.killpg
+
+    def _spy_killpg(pgid: int, sig: int) -> None:
+        killed_groups.append((pgid, sig))
+        if pgid == os.getpgrp():
+            return  # never actually signal ourselves, even if the guard regresses
+        real_killpg(pgid, sig)
+
+    monkeypatch.setattr(manager_mod.os, "killpg", _spy_killpg)
+    monkeypatch.setattr(manager_mod, "_SIGTERM_GRACE_SECONDS", 0.2)
+    try:
+        await PtySessionManager()._terminate_and_reap(child.pid)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+    assert all(pgid != os.getpgrp() for pgid, _ in killed_groups), killed_groups
+    with pytest.raises(ChildProcessError):  # the manager signalled and reaped the child itself
+        os.waitpid(child.pid, os.WNOHANG)

@@ -56,6 +56,7 @@ import { useLiveRefresh } from "./hooks/useLiveRefresh";
 import { loadGsap } from "./motion/gsapMotion";
 import { useNavIndicator, useViewReveal } from "./motion/useMotion";
 import { TerminalView, type TerminalTab, type UgTerminalStatus } from "./terminal/TerminalView";
+import { derivePhase, statusPollMs } from "./terminal/readiness";
 
 type TabId = "attention" | "workspace" | "factories" | "terminal" | "settings";
 type SettingsSection = "connections" | "preferences";
@@ -730,24 +731,20 @@ export function App({
     }
   }, []);
 
-  // #120: follow background coding-agent provisioning without a manual refresh. Polls only
-  // while setup is in flight, so the steady state adds zero requests.
-  const ugInstalling =
-    ugSettingUp || Boolean(ugStatus?.installing) || ugStatus?.phase === "provisioning";
-  // Waiting only for the owner's Databricks session: poll gently (the next owner request
-  // usually completes it server-side; "Connect now" is the explicit way out).
-  // #122: a plugin mode signing in (device code shown) polls briskly; an active one refreshes
-  // its freshness line gently. No knob -> no extra requests.
+  // #120: follow background coding-agent provisioning without a manual refresh (3 s), and
+  // waiting for the owner's session gently (15 s). #126: re-read every 60 s while Ready or
+  // paused, so a lapsed bearer never keeps reading Ready. #122: a plugin mode signing in polls
+  // briskly; an active one refreshes its freshness line. Off / idle / error: no requests.
   const knobState =
     ugStatus?.auth?.knob?.options?.find((o) => o.id !== "obo")?.state ?? null;
+  // `null` until the first status read, so the topology says "Checking terminal", not a guess
+  const terminalPhase = ugStatus ? derivePhase(ugStatus, ugSettingUp) : null;
+  const terminalOff = terminalPhase === "disabled";
+  // Unknown (the first read failed): keep trying gently rather than going quiet forever
   const ugPollMs =
-    ugInstalling || knobState === "enabling"
-      ? 3000
-      : ugStatus?.phase === "awaiting_bearer"
-        ? 15000
-        : knobState === "active"
-          ? 60000
-          : 0;
+    terminalPhase === null && !ugSettingUp
+      ? 15000
+      : statusPollMs(terminalPhase ?? "provisioning", knobState);
   useEffect(() => {
     if (!isLiveMode || !ugPollMs) return;
     let cancelled = false;
@@ -2037,17 +2034,22 @@ export function App({
         label: paused ? "Resume Worker" : "Pause Worker",
         run: () => void runGuarded(handleTogglePause),
       },
-      {
-        id: "act-term",
-        group: "Action",
-        label: "Open New Terminal Tab",
-        run: () => {
-          setTab("terminal");
-          void runGuarded(async () => {
-            await handleCreateTerminal();
-          });
-        },
-      },
+      // #128: no dead "new tab" action when the app runs with the terminal off
+      ...(terminalOff
+        ? []
+        : [
+            {
+              id: "act-term",
+              group: "Action",
+              label: "Open New Terminal Tab",
+              run: () => {
+                setTab("terminal");
+                void runGuarded(async () => {
+                  await handleCreateTerminal();
+                });
+              },
+            },
+          ]),
       {
         id: "act-refresh",
         group: "Action",
@@ -2135,6 +2137,7 @@ export function App({
     showNotice,
     handleTogglePause,
     handleCreateTerminal,
+    terminalOff,
     handleNewThread,
     handleSyncFactory,
     loadConversationDetail,
@@ -2436,6 +2439,7 @@ export function App({
             authState={authState}
             githubLogin={githubLogin}
             runs={runs}
+            terminalPhase={isLiveMode ? terminalPhase : undefined}
             collapsed={fabricCollapsed}
             onToggleCollapsed={toggleFabric}
             suspended={paletteOpen || stepUpState !== null}
@@ -2780,6 +2784,7 @@ export function App({
                 onRetryRun={(runId) => void runGuarded(() => handleRetryRun(runId))}
                 onOpenSsh={(sshCommand) => {
                   setTab("terminal");
+                  if (terminalOff) return; // the terminal view explains why (#128)
                   void runGuarded(async () => {
                     await handleCreateTerminal(sshCommand);
                   });

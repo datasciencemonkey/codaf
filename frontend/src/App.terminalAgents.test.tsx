@@ -66,7 +66,7 @@ describe("terminal coding agents status polling (#120)", () => {
     window.localStorage.clear();
   });
 
-  it("polls while provisioning, flips to Ready with launch chips, then stops polling", async () => {
+  it("polls while provisioning, flips to Ready with launch chips, then backs off to 60 s", async () => {
     render(<App />);
     await advance(50);
     expect(screen.getByTestId("terminal-ug-status-pill").textContent).toContain(
@@ -87,6 +87,9 @@ describe("terminal coding agents status polling (#120)", () => {
     const settled = statusCalls;
     await advance(10_000);
     expect(statusCalls).toBe(settled);
+    // #126: Ready keeps being re-read (gently), so a lapsed bearer can't keep reading Ready
+    await advance(50_500);
+    expect(statusCalls).toBe(settled + 1);
   });
 
   it("backs off to a slow poll while only waiting for the owner's Databricks session", async () => {
