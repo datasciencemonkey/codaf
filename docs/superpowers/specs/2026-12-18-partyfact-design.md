@@ -174,7 +174,7 @@ UI (from the owner conversation):
 - The Night Owl plugin's device-code flow moves into core as this button. `extras/codaf_night_owl/` and its `build_variant=dev` gate are retired by the build issues; `scripts/audit_marketplace_build.py`'s ban on `all-apis` / `databricks-cli` strings in `backend/codaf/` is relaxed to allow exactly the identity module that implements §6.2.
 - The custom-OAuth-app prerequisite and copy are removed.
 
-### 6.4 Background identity matrix *(Director's call)*
+### 6.4 Background identity matrix *(Decided: owner decision, 2026-12-18)*
 An OBO token exists only while a browser request is in flight (`OboTokenCache`, `backend/codaf/terminal/bearer_sidecar.py:19`, is an in-memory TTL cache), and the app service principal cannot see the user's Sandboxes or home folder. So:
 
 | Operation | Signed in (secure code) | Signed out (OBO only) |
@@ -185,7 +185,10 @@ An OBO token exists only while a browser request is in flight (`OboTokenCache`, 
 | Download results | Background | Same as poll: results arrive on the next visit |
 | Delete the Sandbox | Background, when the run ends | Same as poll; otherwise the Sandbox inactivity timeout and the 24 h runtime cap clean up |
 | Reaper (§7.1) | Runs every 15 min | Does not run |
+| Maximum run lifetime | Per factory `wall_clock_limit`; new attempts allowed | **Hard 24 h**: an OBO-started run ends at the 24 h Sandbox runtime cap |
+| Restart, resume, retry or new attempt | Allowed (§9.5) | **Never.** No new Sandbox, no resume, no extension for that run while signed out |
 
+- **OBO 24 h rule (owner decision):** work started under OBO while the owner is signed out never runs longer than 24 h. It ends at the Sandbox's 24 h runtime cap. While the owner stays signed out, nothing restarts it, resumes it, retries it, or creates a new attempt or Sandbox for it, and nothing extends its runtime. Going beyond 24 h requires the owner to **sign in with the secure code**; only then may the run continue as a new attempt under the secure-code credential. An OBO run that reaches the cap, or hits `awaiting_input` (§9.5), stops and waits in the UI with "Sign in with secure code to continue".
 - **Gate check #6 (auth runway):** signed in, `broker.remaining_ttl >= factory.wall_clock_limit` as before. Signed out, it checks `factory.wall_clock_limit <=` the Sandbox runtime cap (24 h) instead, because the run lives on the Sandbox's credential.
 - **Crash recovery:** `DurableAgentServer` cannot recover OBO runs after a crash; a signed-out run whose app request died is picked up on the next visit by polling its run folder.
 - This supersedes the CoDAF spec's §4.1 "Background worker" row and its Gate #6 wording.
@@ -359,7 +362,7 @@ Nothing the agent can write grants approval. After §9.0, the dispatcher's in-Sa
 1. **Within an attempt a deny is final.** `pf-guard` returns `deny`; `continueOnBlock` lets the agent continue with other work; the hook appends an approval request (command text, tool, reason, `sha256(command)`) to `approval_requests.jsonl` in the run folder. Requests are untrusted text, shown verbatim and unformatted in the Attention Queue.
 2. **Attempt end:** if any requests are pending when the agent stops, the wrapper writes `input_request.json` plus the session snapshot and `wip.bundle` and exits `42`; the run moves to `awaiting_input` (CoDAF spec §5.4 state machine, unchanged).
 3. **Owner decides in the app**, as `owner_browser`. **Approve** records `sha256(command)` in Lakebase against the run. **Reject** records a denial note.
-4. **New attempt:** the dispatcher creates a fresh Sandbox, restores `wip.bundle` and the session snapshot, and at bootstrap writes the approved hashes into the root-owned `/opt/partyfact/approved.json` (§9.0 step 3). `pf-guard` allows an exact hash match only, and only for that attempt. Then it resumes: Claude with `claude -p --resume <session_id>` (the CoDAF spec's mechanism; restoring the snapshot into a new Sandbox is *Unverified* live); Codex with `codex exec resume <session_id>` (*Unverified on 0.178*; if unsupported, Codex restarts from `wip.bundle` with a summary of the prior attempt). A rejection resumes the same way with the denial note in the prompt.
+4. **New attempt** (only with the secure-code credential; an OBO-started run waits for sign-in, §6.4): the dispatcher creates a fresh Sandbox, restores `wip.bundle` and the session snapshot, and at bootstrap writes the approved hashes into the root-owned `/opt/partyfact/approved.json` (§9.0 step 3). `pf-guard` allows an exact hash match only, and only for that attempt. Then it resumes: Claude with `claude -p --resume <session_id>` (the CoDAF spec's mechanism; restoring the snapshot into a new Sandbox is *Unverified* live); Codex with `codex exec resume <session_id>` (*Unverified on 0.178*; if unsupported, Codex restarts from `wip.bundle` with a summary of the prior attempt). A rejection resumes the same way with the denial note in the prompt.
 This extends the CoDAF spec's Claude-only `ask_human` resume (§5.4) to Codex and to hook denials.
 
 ---
