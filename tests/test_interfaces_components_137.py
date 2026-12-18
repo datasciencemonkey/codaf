@@ -1,0 +1,166 @@
+"""TDD (#137): the component registry behind ``runtime.register_component`` (spec §18)."""
+
+from __future__ import annotations
+
+import sys
+import types
+from dataclasses import replace
+from typing import Any
+
+import pytest
+
+from codaf.interfaces.components import (
+    COMPONENT_PROVIDER_MODULES,
+    COMPONENT_SLOTS,
+    ComponentConflictError,
+    ComponentContext,
+    ComponentRegistry,
+    ComponentTypeError,
+)
+from codaf.interfaces.fake_sandbox import InMemorySandboxClient
+from codaf.protocols import FakeCredentialBroker
+
+
+def _ctx(**overrides: Any) -> ComponentContext:
+    base: dict[str, Any] = {
+        "settings": object(),
+        "workspace_host": "https://ws.example.com",
+        "pool": object(),
+        "cred_store": object(),
+        "owner_workspace_user": "owner",
+    }
+    base.update(overrides)
+    return ComponentContext(**base)
+
+
+def _defaults() -> dict[str, Any]:
+    return {
+        "broker": lambda ctx: FakeCredentialBroker(token="default"),
+        "sandbox_client": lambda ctx: None,
+        "prepare_worker": lambda ctx: None,
+        "target_resolver": lambda ctx: (lambda name, cfg: None),
+    }
+
+
+def test_slots_and_build_order_match_the_spec() -> None:
+    # broker first (everything needs it); target_resolver last (it consumes the other three).
+    assert COMPONENT_SLOTS == ("broker", "sandbox_client", "prepare_worker", "target_resolver")
+
+
+def test_provider_modules_are_the_owning_issue_files() -> None:
+    assert COMPONENT_PROVIDER_MODULES == (
+        "codaf.auth.secure_code",  # issue 4 (#138): broker
+        "codaf.execution.sandbox",  # issue 5 (#139): sandbox_client, target_resolver
+        "codaf.execution.worker_bootstrap",  # issue 6 (#140): prepare_worker
+    )
+
+
+def test_registry_requires_a_default_for_every_slot() -> None:
+    partial = _defaults()
+    del partial["prepare_worker"]
+    with pytest.raises(ValueError, match="prepare_worker"):
+        ComponentRegistry(partial)
+
+
+def test_build_uses_the_default_until_a_factory_is_registered() -> None:
+    reg = ComponentRegistry(_defaults())
+    assert not reg.is_overridden("broker")
+    assert reg.build("sandbox_client", _ctx()) is None
+
+    fake = InMemorySandboxClient()
+    reg.register("sandbox_client", lambda ctx: fake)
+    assert reg.is_overridden("sandbox_client")
+    assert reg.build("sandbox_client", _ctx()) is fake
+
+
+def test_factories_receive_the_context() -> None:
+    reg = ComponentRegistry(_defaults())
+    seen: list[ComponentContext] = []
+    reg.register("target_resolver", lambda ctx: seen.append(ctx) or (lambda n, c: None))
+    broker = FakeCredentialBroker()
+    ctx = replace(_ctx(), broker=broker)
+    reg.build("target_resolver", ctx)
+    assert seen == [ctx]
+    assert seen[0].broker is broker
+
+
+def test_unknown_slot_is_rejected() -> None:
+    reg = ComponentRegistry(_defaults())
+    with pytest.raises(KeyError, match="orchestrator"):
+        reg.register("orchestrator", lambda ctx: None)
+    with pytest.raises(KeyError):
+        reg.build("nope", _ctx())
+
+
+def test_one_owner_per_slot_re_registering_the_same_factory_is_a_no_op() -> None:
+    reg = ComponentRegistry(_defaults())
+
+    def factory(ctx: ComponentContext) -> None:
+        return None
+
+    reg.register("prepare_worker", factory)
+    reg.register("prepare_worker", factory)
+    with pytest.raises(ComponentConflictError, match="prepare_worker"):
+        reg.register("prepare_worker", lambda ctx: None)
+
+
+def test_non_callable_factory_is_rejected() -> None:
+    reg = ComponentRegistry(_defaults())
+    with pytest.raises(TypeError):
+        reg.register("broker", object())  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "slot,bad",
+    [
+        ("broker", None),
+        ("broker", object()),
+        ("sandbox_client", object()),
+        ("prepare_worker", "not callable"),
+        ("target_resolver", None),
+    ],
+)
+def test_build_validates_what_each_slot_returns(slot: str, bad: object) -> None:
+    reg = ComponentRegistry(_defaults())
+    reg.register(slot, lambda ctx: bad)
+    with pytest.raises(ComponentTypeError, match=slot):
+        reg.build(slot, _ctx())
+
+
+def test_load_providers_calls_register_components_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[ComponentRegistry] = []
+    mod = types.ModuleType("codaf_test_provider_137")
+    mod.register_components = lambda registry: calls.append(registry)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "codaf_test_provider_137", mod)
+
+    reg = ComponentRegistry(_defaults())
+    assert reg.load_providers(("codaf_test_provider_137",)) == ["codaf_test_provider_137"]
+    assert reg.load_providers(("codaf_test_provider_137",)) == []
+    assert calls == [reg]
+
+
+def test_load_providers_skips_modules_that_do_not_exist_yet() -> None:
+    reg = ComponentRegistry(_defaults())
+    assert reg.load_providers(("codaf.does_not_exist_137",)) == []
+
+
+def test_load_providers_skips_modules_without_a_hook(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "codaf_test_nohook_137", types.ModuleType("x"))
+    reg = ComponentRegistry(_defaults())
+    assert reg.load_providers(("codaf_test_nohook_137",)) == []
+
+
+def test_load_providers_surfaces_broken_imports_inside_a_provider(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    (tmp_path / "codaf_test_broken_137.py").write_text("import codaf_missing_dependency_137\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    reg = ComponentRegistry(_defaults())
+    with pytest.raises(ModuleNotFoundError, match="codaf_missing_dependency_137"):
+        reg.load_providers(("codaf_test_broken_137",))
+
+
+def test_todays_provider_modules_register_nothing() -> None:
+    reg = ComponentRegistry(_defaults())
+    reg.load_providers()
+    assert not any(reg.is_overridden(slot) for slot in COMPONENT_SLOTS)
