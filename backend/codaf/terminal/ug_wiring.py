@@ -23,6 +23,7 @@ from codaf.terminal.bearer_source import (
     Bearer,
     TerminalBearerSource,
 )
+from codaf.terminal.setup_errors import SetupStepError, combine, friendly_setup_error
 from codaf.terminal.tool_install import (
     Downloader,
     TextFetcher,
@@ -608,15 +609,22 @@ class UgTerminalProvisioner:
             [self._uv_bin, "tool", "install", "--python", "3.12", UG_PYPI_PACKAGE],
             [self._uv_bin, "tool", "install", "--python", "3.12", UG_GIT_FALLBACK_URL],
         ]
+        what = "the Unity Gateway CLI"
+        stderr = ""
         for argv in attempts:
-            rc, _out, err = await self._runner(argv, env, 300.0)
+            try:
+                rc, _out, err = await self._runner(argv, env, 300.0)
+            except OSError as exc:  # e.g. uv itself is missing: [Errno 2] ... 'uv'
+                logger.warning("ug install could not run %s: %s", argv[0], exc)
+                raise SetupStepError.from_failure(what, exc) from exc
             if rc == 0:
                 found = self.find_ug_binary()
                 if found:
                     self._ug_version = await self._probe_ug_version(found)
                     return found
+            stderr = f"{stderr}\n{err}"
             logger.warning("ug install attempt failed (%s): %s", " ".join(argv), _log_detail(err))
-        raise RuntimeError("Couldn't install the Unity Gateway (ug) CLI. Check network access.")
+        raise SetupStepError.from_failure(what, detail=stderr)
 
     async def ensure_databricks_cli(self) -> str:
         """Use a good-enough `databricks` on PATH, else install the verified release rootless."""
@@ -633,9 +641,9 @@ class UgTerminalProvisioner:
                 fetch_text=self._fetch_text,
                 machine=self._machine,
             )
-        except ToolInstallError as exc:
-            logger.warning("Databricks CLI install failed: %s", exc)
-            raise RuntimeError(f"Couldn't install the Databricks CLI ({exc}).") from exc
+        except (ToolInstallError, OSError) as exc:
+            logger.warning("Databricks CLI install failed: %r (cause: %r)", exc, exc.__cause__)
+            raise SetupStepError.from_failure("the Databricks CLI", exc) from exc
         self._cli_version = self._format_semver(await self._probe_version(str(dest)))
         return str(dest)
 
@@ -645,15 +653,17 @@ class UgTerminalProvisioner:
         if existing:
             return existing
         npm = self._which("npm")
+        npm_err = ""
         if npm:
-            rc, _out, err = await self._runner(
+            rc, _out, npm_err = await self._runner(
                 [npm, "install", "-g", AGENT_NPM_PACKAGES[name]], self._subprocess_env(), 600.0
             )
             found = self._which(name)
             if rc == 0 and found:
                 return found
-            logger.warning("npm install of %s failed (rc=%s): %s", name, rc, _log_detail(err))
+            logger.warning("npm install of %s failed (rc=%s): %s", name, rc, _log_detail(npm_err))
         fallback = self._agent_fallbacks.get(name)
+        fallback_exc: BaseException | None = None
         if fallback is not None:
             try:
                 dest = await fallback(
@@ -664,8 +674,13 @@ class UgTerminalProvisioner:
                 )
                 return str(dest)
             except Exception as exc:  # disk full, odd archives... never abort the whole run
-                logger.warning("%s fallback install failed: %s", name, exc)
-        raise RuntimeError(f"Couldn't install {AGENT_DISPLAY[name]}.")
+                fallback_exc = exc
+                logger.warning(
+                    "%s fallback install failed: %r (cause: %r)", name, exc, exc.__cause__
+                )
+        raise SetupStepError.from_failure(
+            AGENT_DISPLAY[name], fallback_exc, detail=npm_err, npm_missing=npm is None
+        )
 
     def _write_fallback_configs(self, ug_bin: str | None) -> None:
         _write_system_ai_agent_configs(
@@ -709,13 +724,13 @@ class UgTerminalProvisioner:
         ug_bin = await self.install_ug()
         self._step = "Installing Databricks CLI"
         await self.ensure_databricks_cli()
-        problems: list[str] = []
+        problems: list[SetupStepError] = []
         for name in ("claude", "codex"):
             self._step = f"Installing {AGENT_DISPLAY[name]}"
             try:
                 await self.ensure_agent(name)
-            except RuntimeError as exc:
-                problems.append(str(exc))
+            except SetupStepError as exc:
+                problems.append(exc)
         self._write_fallback_configs(ug_bin)
         if not await self._bearer_ready():
             # Boot before any owner request: retried automatically when a bearer arrives.
@@ -725,7 +740,7 @@ class UgTerminalProvisioner:
             self._step = "Connecting agents to Databricks system.ai"
             await self.configure_system_ai(ug_bin=ug_bin)
         if problems:
-            raise RuntimeError(" ".join(problems))
+            raise combine(problems)
 
     async def ensure_ready(self) -> dict[str, Any]:
         """Idempotently provision everything; raises RuntimeError with a short human message."""
@@ -735,9 +750,9 @@ class UgTerminalProvisioner:
             try:
                 await self._provision()
             except Exception as exc:
-                msg = " ".join(str(exc).split()) or "Coding agent setup failed."
-                self._last_error = msg[:_MAX_ERROR_CHARS]
-                logger.warning("Coding agent provisioning failed: %s", self._last_error)
+                # Raw errno / stderr text goes to the logs only; the bar gets a next action.
+                logger.warning("Coding agent provisioning failed: %r", exc)
+                self._last_error = friendly_setup_error(exc)[:_MAX_ERROR_CHARS]
                 raise RuntimeError(self._last_error) from exc
             finally:
                 self._installing = False
