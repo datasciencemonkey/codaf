@@ -611,4 +611,7 @@ async def bootstrap_runtime(
                 await metadata_service.aclose()
             if bearer_sidecar is not None:
                 await bearer_sidecar.aclose()
+            if sandbox_client is not None:
+                with contextlib.suppress(Exception):
+                    await sandbox_client.aclose()
             await orchestrator.aclose()

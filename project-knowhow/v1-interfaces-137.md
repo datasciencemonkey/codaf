@@ -27,6 +27,15 @@ and the pitfalls found while building them.
   `target_resolver` a callable. `@runtime_checkable` only checks that the attributes exist, not
   their signatures, so test against the real protocol methods as well.
 - `bootstrap_runtime(broker_override=…)` (used by tests) still wins over the `broker` slot.
+- `FactoryWorker` takes no `SandboxClient`; only the `target_resolver` slot reaches the worker
+  loop. For the reaper (issue 5), make the resolver a callable object that captures
+  `ctx.sandbox_client` and also exposes a method such as `reap()`, and have `worker/loop.py` (which
+  issue 5 owns) call it through the resolver. Adding a new constructor argument would mean editing
+  `runtime.py`.
+- `bootstrap_runtime` calls `sandbox_client.aclose()` on shutdown, so every `SandboxClient` needs
+  an idempotent `aclose()`.
+- A provider hook that raises is not marked as loaded, so it runs again on the next load. A
+  provider module that cannot be found is logged at WARNING and skipped.
 - Test isolation: `monkeypatch.setattr(codaf.runtime, "COMPONENTS", codaf.runtime.build_component_registry())`.
   `register_component` resolves `COMPONENTS` when it is called, so the swap takes effect. To
   simulate a provider before its file exists, use
@@ -37,7 +46,8 @@ and the pitfalls found while building them.
   client_id=settings.oauth_client_id or "", obo_available=True, enable_offline_oauth=settings.enable_offline_oauth)`.
 - `target_resolver`: `build_default_target_resolver(workspace_host, broker, owner_workspace_user)`.
 - `sandbox_client` and `prepare_worker`: None.
-- `tests/test_runtime_components_137.py` compares the old and new objects field by field. Note that
+- `tests/test_runtime_components_137.py` compares the slot-built objects field by field against
+  a copy of the pre-#137 constructor calls, and runs a real `bootstrap_runtime`. Note that
   `FactoryWorker` stores the broker as the public `.broker`, while `GenieOneClient` uses `._broker`.
 
 ## Migration blocks
@@ -62,6 +72,17 @@ and the pitfalls found while building them.
   Sandbox.
 - `BrokerCredentialProvider` counts broker states `RUNNING` and `EXPIRING_SOON` with TTL > 0 as
   signed in. Every other state raises `CredentialUnavailableError`, which never falls back to OBO.
+  So does a broker failure in the middle of a call: the real broker raises `RuntimeError` on an
+  expired session or a rejected single-use refresh, and the adapter re-raises it as
+  `CredentialUnavailableError` with the cause chained.
+- An empty `prepare_worker` slot (None) must fail closed. The dispatcher calls
+  `require_prepare_worker(ctx.prepare_worker)`, which raises `WorkerHardeningUnavailableError`.
+- The reaper needs more than a `pf-run-*` name. It deletes only `sandbox_id`s that this install
+  recorded in Lakebase when it created them, because another install may share the same identity.
+- `exec`, `exec_stream`, `upload` and `download` raise `SandboxNotRunningError` on a Sandbox that
+  is not RUNNING. The fake enforces this too: simulate it with `client.set_state(id, SandboxState.STOPPED)`.
+- `WorkerAttempt.run_folder` must equal `run_folder_path(<user>, run_id)` exactly. Hostile user
+  segments are rejected. `PreparedWorker` only checks shape: it does not prove the checks ran.
 - Interface files must not contain the strings `all-apis` or `databricks-cli`, not even in
   docstrings: the Marketplace audit scans all of `backend/codaf`. Write "full workspace scopes"
   instead. `tests/test_interfaces_package_137.py` enforces this.

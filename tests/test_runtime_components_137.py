@@ -214,6 +214,8 @@ async def test_bootstrap_builds_registered_slots_in_order_with_context(
         assert ctx.pool is rt.pool and ctx.cred_store is rt.cred_store
         assert ctx.workspace_host == WS
         assert ctx.owner_workspace_user == "owner-137@example.com"
+        assert client.closed is False
+    assert client.closed is True  # runtime shutdown closes the registered SandboxClient
 
 
 async def test_broker_override_still_wins_over_the_broker_slot(
@@ -251,3 +253,18 @@ async def test_bootstrap_loads_provider_modules_so_issue_files_register_themselv
         _settings(tmp_path), dsn=pg_dsn, workspace_host=WS, cred_key="v1:test-key-137"
     ) as rt:
         assert rt.broker is provider_broker
+
+
+async def test_bootstrap_surfaces_a_provider_factory_that_breaks_its_slot_contract(
+    pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from codaf.interfaces.components import ComponentTypeError
+
+    monkeypatch.setattr(runtime, "COMPONENTS", runtime.build_component_registry())
+    runtime.register_component("sandbox_client", lambda ctx: object())
+    await _fresh_schema(pg_dsn)
+    with pytest.raises(ComponentTypeError, match="sandbox_client"):
+        async with runtime.bootstrap_runtime(
+            _settings(tmp_path), dsn=pg_dsn, workspace_host=WS, cred_key="v1:test-key-137"
+        ):
+            pass
