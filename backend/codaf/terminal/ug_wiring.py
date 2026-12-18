@@ -277,6 +277,22 @@ BearerProbe = Callable[[], Awaitable[bool]]
 _MAX_ERROR_CHARS = 160
 
 
+# Neutral badge copy for knob states whose plugin badge may promise coding agents (#126).
+_NO_AGENT_BADGES = {
+    "active": "On · the terminal stays signed in while you're away",
+    "off": "Off · the terminal uses your browser session",
+}
+
+
+def _without_agent_claims(knob: dict[str, Any]) -> dict[str, Any]:
+    """With neither claude nor codex installed, no knob badge may claim agents are running."""
+    options = []
+    for o in knob.get("options") or []:
+        badge = _NO_AGENT_BADGES.get(str(o.get("state"))) if isinstance(o, Mapping) else None
+        options.append({**o, "badge": badge} if badge and o.get("badge") else o)
+    return {**knob, "options": options}
+
+
 def _selected_mode_paused(knob: Mapping[str, Any] | None) -> bool:
     """The knob's selected plugin mode reports `paused_auth` (its session needs a re-login)."""
     if not knob:
@@ -436,6 +452,8 @@ class UgTerminalProvisioner:
         else:
             bearer_ready = await self._bearer_ready()
         knob = await self.auth_modes.knob() if self.auth_modes is not None else None
+        if knob is not None and not (agents["claude"] or agents["codex"]):
+            knob = _without_agent_claims(knob)
         paused = not bearer_ready and _selected_mode_paused(knob)
         components = {
             "ug": {"ready": ug_bin is not None, "version": self._ug_version if ug_bin else None},

@@ -150,3 +150,36 @@ async def test_paused_wins_over_a_deferred_configure(tmp_path: Path) -> None:
     await modes.activate("unattended", _never, scopes=())
     mode.state = "paused_auth"
     assert (await prov.status())["phase"] == "paused_auth"
+
+
+def _alt_option(st: dict[str, Any]) -> dict[str, Any]:
+    return next(o for o in st["auth"]["knob"]["options"] if o["id"] != "obo")
+
+
+async def test_on_badge_claims_agents_only_when_an_agent_is_installed(tmp_path: Path) -> None:
+    prov, _switch, (_modes, mode, _seam) = _prov(tmp_path, agents=(), with_mode=True)
+    mode.state = "active"
+    mode.badge = "On · agents keep running while you're away"
+    badge = _alt_option(await prov.status())["badge"]
+    assert "agent" not in badge.lower()
+    assert badge.startswith("On · ")
+
+    mode.state = "off"
+    mode.badge = "Off · agents use your browser session"
+    badge = _alt_option(await prov.status())["badge"]
+    assert "agent" not in badge.lower()
+    assert badge.startswith("Off · ")
+
+    # Other states keep the plugin's own copy
+    mode.state = "paused_auth"
+    mode.badge = "Paused · Databricks needs you to sign in again"
+    assert _alt_option(await prov.status())["badge"] == mode.badge
+
+
+async def test_on_badge_keeps_plugin_copy_once_claude_or_codex_is_installed(
+    tmp_path: Path,
+) -> None:
+    prov, _switch, (_modes, mode, _seam) = _prov(tmp_path, agents=("codex",), with_mode=True)
+    mode.state = "active"
+    mode.badge = "On · agents keep running while you're away"
+    assert _alt_option(await prov.status())["badge"] == mode.badge
