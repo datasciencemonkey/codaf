@@ -402,6 +402,11 @@ export function TerminalView({
           ? `${ugStatus.step}…`
           : "Preparing…";
   const ugPillLabel = readinessLabel(ugPhase, modelLocation);
+  const toolsInstalled = (["ug", "databricks_cli", "claude", "codex"] as const).every((k) =>
+    Boolean(ugStatus?.components?.[k]?.ready)
+  );
+  // Set up is offered whenever tools are missing and nothing is running (incl. while paused)
+  const offerSetup = ugPhase === "idle" || (ugPhase === "paused_auth" && !toolsInstalled);
   const terminalOff = ugPhase === "disabled";
   const launchDisabled = atCapacity && !active;
   const auth = ugStatus?.auth ?? null;
@@ -519,7 +524,7 @@ export function TerminalView({
                 {`Connect now${touchIdSuffix}`}
               </button>
             )}
-            {onSetupUg && ugPhase === "idle" && (
+            {onSetupUg && offerSetup && (
               <button
                 type="button"
                 className="btn-primary"

@@ -69,6 +69,35 @@ describe("one truthful readiness signal (#126)", () => {
     expect(screen.queryByRole("button", { name: /^Launch claude/i })).toBeNull();
   });
 
+  it("paused before agents were ever set up still offers Set up (never a dead end)", () => {
+    const onSetupUg = vi.fn();
+    render(
+      <TerminalView
+        onSetupUg={onSetupUg}
+        ugStatus={{
+          phase: "paused_auth",
+          installed: false,
+          configured: false,
+          components: { ug: { ready: false }, claude: { ready: false }, codex: { ready: false } },
+          auth: { mode: "Unattended", ready: false, paused: true, scopes: [] },
+        }}
+      />
+    );
+    expect(pill()).toBe("Paused · Sign in again");
+    screen.getByTestId("terminal-ug-setup-btn").click();
+    expect(onSetupUg).toHaveBeenCalledTimes(1);
+  });
+
+  it("paused with every tool installed offers no Set up (sign in again is the action)", () => {
+    render(
+      <TerminalView
+        onSetupUg={vi.fn()}
+        ugStatus={{ ...READY, phase: "paused_auth", auth: { ...READY.auth!, ready: false, paused: true } }}
+      />
+    );
+    expect(screen.queryByTestId("terminal-ug-setup-btn")).toBeNull();
+  });
+
   it("Ready only with a served bearer: pill and auth line agree", () => {
     render(<TerminalView ugStatus={READY} />);
     expect(pill()).toBe("Ready · system.ai");

@@ -225,3 +225,13 @@ async def test_disabled_terminal_reports_phase_disabled_without_probing(tmp_path
         assert "enable_terminal" in detail and "CODAF_ENABLE_TERMINAL" not in detail
         res = await client.post("/api/terminal/sessions", json={}, headers=headers)
         assert res.status_code == 503
+
+
+async def test_paused_wins_over_idle_when_agents_were_never_set_up(tmp_path: Path) -> None:
+    prov, _switch, (modes, mode, _seam) = _prov(tmp_path, agents=(), with_mode=True)
+    prov._configured = False
+    await modes.activate("unattended", _never, scopes=())
+    mode.state = "paused_auth"
+    st = await prov.status()
+    assert st["phase"] == "paused_auth"
+    assert st["components"]["claude"]["ready"] is False  # the bar still offers Set up

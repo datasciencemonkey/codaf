@@ -505,7 +505,7 @@ class UgTerminalProvisioner:
             phase = "provisioning"
         elif self._last_error:
             phase = "error"
-        elif paused and (all_ready or self._awaiting_bearer):
+        elif paused:
             phase = "paused_auth"  # the selected unattended mode needs one re-login
         elif all_ready:
             phase = "ready" if bearer_ready else "awaiting_session"
