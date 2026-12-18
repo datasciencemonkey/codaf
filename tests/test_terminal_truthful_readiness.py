@@ -235,3 +235,32 @@ async def test_paused_wins_over_idle_when_agents_were_never_set_up(tmp_path: Pat
     st = await prov.status()
     assert st["phase"] == "paused_auth"
     assert st["components"]["claude"]["ready"] is False  # the bar still offers Set up
+
+
+async def test_paused_outranks_a_stored_setup_error_so_pill_and_auth_line_agree(
+    tmp_path: Path,
+) -> None:
+    prov, _switch, (modes, mode, _seam) = _prov(tmp_path, with_mode=True)
+    prov._last_error = "Couldn't install Codex. Retry; details are in the app logs."
+    await modes.activate("unattended", _never, scopes=())
+    mode.state = "paused_auth"
+    st = await prov.status()
+    assert st["phase"] == "paused_auth" and st["auth"]["paused"] is True
+    assert st["error"]  # still reported, so the bar can show it next to Retry
+
+
+async def test_paused_error_copy_never_claims_agents_when_none_installed(tmp_path: Path) -> None:
+    prov, _switch, (_modes, mode, _seam) = _prov(tmp_path, agents=(), with_mode=True)
+    mode.state = "paused_auth"
+    mode.badge = "Paused · Databricks needs you to sign in again"
+
+    async def _status() -> dict[str, Any]:
+        return {
+            "state": "paused_auth",
+            "badge": mode.badge,
+            "error": "Databricks ended the session. Sign in again to keep agents going.",
+        }
+
+    mode.knob_status = _status  # type: ignore[method-assign]
+    opt = _alt_option(await prov.status())
+    assert "agent" not in opt["error"].lower() and "Sign in again" in opt["error"]

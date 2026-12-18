@@ -285,12 +285,25 @@ _NO_AGENT_BADGES = {
 }
 
 
+_NO_AGENT_PAUSED_ERROR = (
+    "Databricks ended this session. Sign in again to keep the terminal signed in."
+)
+
+
 def _without_agent_claims(knob: dict[str, Any]) -> dict[str, Any]:
-    """With neither claude nor codex installed, no knob badge may claim agents are running."""
+    """With neither claude nor codex installed, no knob copy may claim agents are running."""
     options = []
     for o in knob.get("options") or []:
-        badge = _NO_AGENT_BADGES.get(str(o.get("state"))) if isinstance(o, Mapping) else None
-        options.append({**o, "badge": badge} if badge and o.get("badge") else o)
+        if not isinstance(o, Mapping):
+            options.append(o)
+            continue
+        o = dict(o)
+        badge = _NO_AGENT_BADGES.get(str(o.get("state")))
+        if badge and o.get("badge"):
+            o["badge"] = badge
+        if o.get("state") == "paused_auth" and "agent" in str(o.get("error") or "").lower():
+            o["error"] = _NO_AGENT_PAUSED_ERROR
+        options.append(o)
     return {**knob, "options": options}
 
 
@@ -503,10 +516,12 @@ class UgTerminalProvisioner:
         all_ready = all(components[k]["ready"] for k in required)
         if self._installing:
             phase = "provisioning"
+        elif paused:
+            # The selected unattended mode needs one re-login; a stored setup error stays in
+            # `error` so the bar shows it beside Retry, but the pill and auth line agree.
+            phase = "paused_auth"
         elif self._last_error:
             phase = "error"
-        elif paused:
-            phase = "paused_auth"  # the selected unattended mode needs one re-login
         elif all_ready:
             phase = "ready" if bearer_ready else "awaiting_session"
         elif self._awaiting_bearer:
@@ -616,7 +631,7 @@ class UgTerminalProvisioner:
                 rc, _out, err = await self._runner(argv, env, 300.0)
             except OSError as exc:  # e.g. uv itself is missing: [Errno 2] ... 'uv'
                 logger.warning("ug install could not run %s: %s", argv[0], exc)
-                raise SetupStepError.from_failure(what, exc) from exc
+                raise SetupStepError.from_failure(what, exc, launching=True) from exc
             if rc == 0:
                 found = self.find_ug_binary()
                 if found:

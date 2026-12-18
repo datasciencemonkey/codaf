@@ -14,6 +14,8 @@ from pathlib import Path
 
 import httpx
 
+from codaf.terminal.tool_install import ToolInstallError
+
 MAX_ERROR_CHARS = 160
 GENERIC_SETUP_ERROR = "Coding agent setup failed. Retry; details are in the app logs."
 
@@ -78,11 +80,25 @@ def _chain(exc: BaseException | None) -> Iterator[BaseException]:
         exc = exc.__cause__ or exc.__context__
 
 
+_MAX_TOOL_CHARS = 20
+_RAW_TEXT = ("[errno", "traceback", "\n")
+
+
 def missing_tool(exc: BaseException | None) -> str | None:
-    """The executable a FileNotFoundError says is missing (`uv`, `npm`, ...), if any."""
+    """The executable a failed launch says is missing (`uv`, ...). Only the launch error itself:
+    a FileNotFoundError deeper in an installer (temp files, archives) is not a missing tool."""
+    if isinstance(exc, FileNotFoundError) and exc.filename:
+        return Path(str(exc.filename)).name
+    return None
+
+
+def _authored_reason(exc: BaseException | None) -> str | None:
+    """A CoDAF-written ToolInstallError sentence (e.g. an unsupported CPU), safe to show."""
     for e in _chain(exc):
-        if isinstance(e, FileNotFoundError) and e.filename:
-            return Path(str(e.filename)).name
+        if isinstance(e, ToolInstallError):
+            text = " ".join(str(e).split())
+            if text and not any(m in str(e).lower() for m in _RAW_TEXT):
+                return text
     return None
 
 
@@ -124,21 +140,31 @@ class SetupStepError(RuntimeError):
         *,
         detail: str = "",
         npm_missing: bool = False,
+        launching: bool = False,
     ) -> SetupStepError:
-        tool = missing_tool(exc)
+        tool = missing_tool(exc) if launching else None
         if tool:
             return cls(what, f"tool:{tool}")
         reason = classify(exc, detail)
         if reason is None and npm_missing:
             reason = "npm"
+        if reason is None:
+            authored = _authored_reason(exc)
+            reason = f"msg:{authored}" if authored else None
         return cls(what, reason)
 
 
 def _line(what: str, reason: str | None) -> str:
     if reason and reason.startswith("tool:"):
-        tool = reason.removeprefix("tool:")
+        tool = reason.removeprefix("tool:")[:_MAX_TOOL_CHARS]
         text = f"Couldn't install {what}: {tool} isn't installed on this app. Add {tool} to the "
         text += "app environment, then Retry."
+    elif reason and reason.startswith("msg:"):
+        msg = reason.removeprefix("msg:").rstrip(".")
+        head, sep, tail = msg.partition(": ")
+        if sep and head.lower() in what.lower():
+            msg = tail  # "Claude Code: bad version" under "Couldn't install Claude Code: ..."
+        text = f"Couldn't install {what}: {msg}."
     elif reason in _REASONS:
         text = f"Couldn't install {what}: {_REASONS[reason]}"
     else:
@@ -148,11 +174,11 @@ def _line(what: str, reason: str | None) -> str:
 
 def combine(errors: list[SetupStepError]) -> SetupStepError:
     """One line for several failed installs: shared reason -> "Couldn't install A and B: ..."."""
+    names = [e.what for e in errors]
+    what = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
     if len({e.reason for e in errors}) == 1:
-        names = [e.what for e in errors]
-        what = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
         return SetupStepError(what, errors[0].reason)
-    return errors[0]
+    return SetupStepError(what, None)  # different causes: name both, details in the logs
 
 
 def friendly_setup_error(exc: BaseException) -> str:
@@ -160,9 +186,6 @@ def friendly_setup_error(exc: BaseException) -> str:
     if isinstance(exc, SetupStepError):
         return str(exc)
     if type(exc) is not RuntimeError:  # OSError, ToolInstallError, httpx errors, bugs...
-        tool = missing_tool(exc)
-        if tool:
-            return _line("the coding agent tools", f"tool:{tool}")
         reason = classify(exc)
         return _line("the coding agent tools", reason) if reason else GENERIC_SETUP_ERROR
     # CoDAF's own RuntimeErrors already carry a short human sentence.

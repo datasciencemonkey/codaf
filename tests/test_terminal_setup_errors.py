@@ -190,3 +190,37 @@ def test_every_friendly_line_fits_whole_in_one_bar_line() -> None:
         for reason in ("tool:uv", "npm", "tls", "network", "checksum", None):
             line = str(SetupStepError(what, reason))
             assert len(line) <= MAX_ERROR_CHARS and line.endswith("."), line
+
+
+async def test_file_not_found_inside_an_installer_is_not_a_missing_tool(tmp_path: Path) -> None:
+    inner = FileNotFoundError(2, "No such file or directory", "/home/app/.local/bin/.codex.1.lnk")
+    bad = _chained(ToolInstallError("Codex: release archive is malformed or unsafe"), inner)
+    err = await _error(
+        _prov(
+            tmp_path,
+            _Runner(),
+            npm=True,
+            agent_fallbacks={"claude": _fail_with(bad), "codex": _fail_with(bad)},
+        )
+    )
+    assert ".lnk" not in err and "isn't installed on this app" not in err
+
+
+async def test_codaf_authored_install_reason_is_kept(tmp_path: Path) -> None:
+    arch = ToolInstallError("Unsupported CPU architecture: riscv64")
+    err = await _error(_prov(tmp_path, _Runner(), cli=False, cli_installer=_fail_with(arch)))
+    assert "Unsupported CPU architecture: riscv64" in err
+
+
+def test_different_reasons_name_every_failed_component() -> None:
+    from codaf.terminal.setup_errors import SetupStepError, combine
+
+    line = str(combine([SetupStepError("Claude Code", "npm"), SetupStepError("Codex", "checksum")]))
+    assert "Claude Code" in line and "Codex" in line
+
+
+def test_long_tool_names_never_push_the_next_action_off_the_line() -> None:
+    from codaf.terminal.setup_errors import SetupStepError
+
+    line = str(SetupStepError("the coding agent tools", "tool:" + "x" * 60))
+    assert len(line) <= 160 and line.endswith("then Retry.")
