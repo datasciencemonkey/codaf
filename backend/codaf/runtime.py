@@ -8,7 +8,7 @@ import logging
 import os
 import secrets
 from collections.abc import AsyncIterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +43,17 @@ from codaf.db.webauthn_store import PostgresWebAuthnStore
 from codaf.execution.sandbox import build_default_target_resolver
 from codaf.genie.client import GenieOneClient
 from codaf.github.vault import GitHubTokenVault
+from codaf.interfaces.components import (
+    SLOT_BROKER,
+    SLOT_PREPARE_WORKER,
+    SLOT_SANDBOX_CLIENT,
+    SLOT_TARGET_RESOLVER,
+    ComponentContext,
+    ComponentFactory,
+    ComponentRegistry,
+)
+from codaf.interfaces.sandbox import SandboxClient
+from codaf.interfaces.worker import PrepareWorker
 from codaf.llm.orchestrator import AnthropicOrchestrator
 from codaf.omnigent.supervisor import OmnigentHostSupervisor
 from codaf.protocols import CredentialBroker
@@ -81,6 +92,61 @@ def resolve_pg_dsn(env: Mapping[str, str] | None = None) -> str | None:
     return make_conninfo(**params)
 
 
+# --- Component registration hook (PartyFact spec §18, #137) -----------------------------------
+# Later v1 issues change what bootstrap_runtime builds only through these named slots (see
+# codaf.interfaces.components). The default factories below are the exact pre-#137 wiring.
+
+
+def _default_broker(ctx: ComponentContext) -> CredentialBroker:
+    return DatabricksCredentialBroker(
+        conn=ctx.pool,
+        cred_store=ctx.cred_store,
+        token_endpoint=f"{ctx.workspace_host}/oidc/v1/token",
+        client_id=ctx.settings.oauth_client_id or "",
+        obo_available=True,
+        enable_offline_oauth=ctx.settings.enable_offline_oauth,
+    )
+
+
+def _default_target_resolver(ctx: ComponentContext) -> Any:
+    if ctx.broker is None:  # the broker slot is always built first (COMPONENT_SLOTS order)
+        raise ValueError("target_resolver needs ComponentContext.broker")
+    return build_default_target_resolver(
+        workspace_host=ctx.workspace_host,
+        broker=ctx.broker,
+        owner_workspace_user=ctx.owner_workspace_user,
+    )
+
+
+def _no_component(ctx: ComponentContext) -> None:
+    return None
+
+
+def build_component_registry() -> ComponentRegistry:
+    """A fresh registry holding today's default factory for every slot."""
+    return ComponentRegistry(
+        {
+            SLOT_BROKER: _default_broker,
+            SLOT_SANDBOX_CLIENT: _no_component,
+            SLOT_PREPARE_WORKER: _no_component,
+            SLOT_TARGET_RESOLVER: _default_target_resolver,
+        }
+    )
+
+
+COMPONENTS: ComponentRegistry = build_component_registry()
+
+
+def register_component(name: str, factory: ComponentFactory) -> None:
+    """Register ``factory`` for slot ``name`` (``broker``, ``sandbox_client``, ``prepare_worker``,
+    ``target_resolver``) in the process registry used by ``bootstrap_runtime``.
+
+    Provider modules should prefer ``register_components(registry)`` (see
+    ``codaf.interfaces.components``) so they never import this module.
+    """
+    COMPONENTS.register(name, factory)
+
+
 @dataclass(slots=True)
 class BootstrappedRuntime:
     """Container holding all wired production services backed by Lakebase Postgres pool."""
@@ -106,6 +172,8 @@ class BootstrappedRuntime:
     terminal_manager: PtySessionManager | None = None
     terminal_auth_modes: TerminalAuthModes | None = None
     auth_plugins: list[Any] = field(default_factory=list)
+    sandbox_client: SandboxClient | None = None
+    prepare_worker: PrepareWorker | None = None
 
     def attach_to(self, main_app: Any, path_a_app: Any) -> None:
         """Attach all live services to both the main TCP app and Path A Unix-socket app."""
@@ -345,14 +413,22 @@ async def bootstrap_runtime(
             keys=aead_keys,
             legacy_keys=legacy_aead_keys,
         )
-        broker: CredentialBroker = broker_override or DatabricksCredentialBroker(
-            conn=pool,
-            cred_store=cred_store,
-            token_endpoint=f"{ws_host}/oidc/v1/token",
-            client_id=settings.oauth_client_id or "",
-            obo_available=True,
-            enable_offline_oauth=settings.enable_offline_oauth,
+        owner_ws_user = (
+            (settings.jwks_subject or settings.owner_user or "owner").strip()
         )
+        components = COMPONENTS
+        components.load_providers()
+        component_ctx = ComponentContext(
+            settings=settings,
+            workspace_host=ws_host,
+            pool=pool,
+            cred_store=cred_store,
+            owner_workspace_user=owner_ws_user,
+        )
+        broker: CredentialBroker = broker_override or components.build(
+            SLOT_BROKER, component_ctx
+        )
+        component_ctx = replace(component_ctx, broker=broker)
         oidc_client = (
             DatabricksDeviceCodeClient(
                 workspace_host=ws_host,
@@ -384,19 +460,16 @@ async def bootstrap_runtime(
             transport=orchestrator_transport,
             github_host=github_vault.host,
         )
-        owner_ws_user = (
-            (settings.jwks_subject or settings.owner_user or "owner").strip()
-        )
+        sandbox_client = components.build(SLOT_SANDBOX_CLIENT, component_ctx)
+        component_ctx = replace(component_ctx, sandbox_client=sandbox_client)
+        prepare_worker = components.build(SLOT_PREPARE_WORKER, component_ctx)
+        component_ctx = replace(component_ctx, prepare_worker=prepare_worker)
         worker = FactoryWorker(
             conn=pool,
             lease=PostgresLeaderLease(dsn_source),
             broker=broker,
             workspace_host=ws_host,
-            target_resolver=build_default_target_resolver(
-                workspace_host=ws_host,
-                broker=broker,
-                owner_workspace_user=owner_ws_user,
-            ),
+            target_resolver=components.build(SLOT_TARGET_RESOLVER, component_ctx),
         )
         omni_enabled = bool(enable_omnigent_host or settings.enable_omnigent_host)
         omni_server_url = (
@@ -527,6 +600,8 @@ async def bootstrap_runtime(
                 terminal_manager=terminal_manager,
                 terminal_auth_modes=auth_modes,
                 auth_plugins=started_plugins,
+                sandbox_client=sandbox_client,
+                prepare_worker=prepare_worker,
             )
         finally:
             await _close_auth_plugins(started_plugins)
@@ -536,4 +611,7 @@ async def bootstrap_runtime(
                 await metadata_service.aclose()
             if bearer_sidecar is not None:
                 await bearer_sidecar.aclose()
+            if sandbox_client is not None:
+                with contextlib.suppress(Exception):
+                    await sandbox_client.aclose()
             await orchestrator.aclose()

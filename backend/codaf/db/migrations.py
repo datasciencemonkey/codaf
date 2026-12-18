@@ -488,12 +488,69 @@ MIGRATION_V5_SQL: tuple[str, ...] = (
     """,
 )
 
-VERSIONED_MIGRATIONS: tuple[tuple[int, str, tuple[str, ...]], ...] = (
+# --- Migration numbering (PartyFact spec §18, #137) -------------------------------------------
+# Versions 1..LEGACY_MAX_VERSION predate PartyFact and are frozen: never add another one there.
+# PartyFact build-plan issue N (the §18 build-plan number, NOT the GitHub issue number) appends
+# versions only inside its own block ``100 + N*10 + 1 … 100 + N*10 + 9`` (issue 3 → 131…139,
+# issue 4 → 141…149, issue 5 → 151…159, issue 6 → 161…169). The ``+0`` slot is never used.
+# Rules: keep VERSIONED_MIGRATIONS sorted ascending, never renumber or delete an applied
+# version, and never depend on another open issue's migration (blocks merge in any order; the
+# runner applies every unapplied version in tuple order, so a late-merged lower version still
+# runs on databases that already applied a higher one).
+LEGACY_MAX_VERSION = 5
+_BLOCK_BASE = 100
+_BLOCK_SIZE = 10
+
+Migration = tuple[int, str, tuple[str, ...]]
+
+
+class MigrationNumberingError(ValueError):
+    """VERSIONED_MIGRATIONS breaks the numbering scheme (unsorted, duplicate, or out of block)."""
+
+
+def migration_block(issue_number: int) -> range:
+    """Return the versions owned by PartyFact build-plan issue ``issue_number`` (§18)."""
+    if issue_number < 0:
+        raise ValueError(f"build-plan issue number must be >= 0, got {issue_number}")
+    start = _BLOCK_BASE + issue_number * _BLOCK_SIZE + 1
+    return range(start, start + _BLOCK_SIZE - 1)
+
+
+def migration_block_owner(version: int) -> int | None:
+    """Return the build-plan issue that owns ``version``, or None (legacy or unassigned)."""
+    if version <= _BLOCK_BASE:
+        return None
+    issue_number, offset = divmod(version - _BLOCK_BASE, _BLOCK_SIZE)
+    if offset == 0:
+        return None
+    return issue_number
+
+
+def validate_versioned_migrations(migrations: tuple[Migration, ...]) -> None:
+    """Raise MigrationNumberingError unless ``migrations`` follows the numbering scheme."""
+    previous = 0
+    for version, name, _statements in migrations:
+        if version <= previous:
+            raise MigrationNumberingError(
+                f"migration {version} ({name}) must be > {previous}: keep the tuple sorted, "
+                "with unique versions, and never renumber"
+            )
+        if version > LEGACY_MAX_VERSION and migration_block_owner(version) is None:
+            raise MigrationNumberingError(
+                f"migration {version} ({name}) is outside every issue block: build-plan issue "
+                f"N uses {_BLOCK_BASE}+N*{_BLOCK_SIZE}+1 … +9 (versions 1–{LEGACY_MAX_VERSION} "
+                "are frozen)"
+            )
+        previous = version
+
+
+VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (1, "core_codaf_schema", SCHEMA_SQL),
     (2, "runs_constraints_and_idempotency", MIGRATION_V2_SQL),
     (3, "llm_calls_and_run_report", MIGRATION_V3_SQL),
     (4, "conversation_genie_id_and_surface_metadata", MIGRATION_V4_SQL),
     (5, "terminal_auth_mode", MIGRATION_V5_SQL),
+    # PartyFact blocks go below, in ascending order (see the numbering rules above).
 )
 
 
@@ -504,6 +561,7 @@ async def run_migrations(
     hmac_backfill: tuple[str, bytes] | None = None,
 ) -> None:
     """Apply versioned schema migrations (per-version tx + lock_timeout) under advisory lock."""
+    validate_versioned_migrations(VERSIONED_MIGRATIONS)
     await conn.execute("SELECT pg_advisory_lock(%s)", (MIGRATION_ADVISORY_LOCK_KEY,))
     try:
         await conn.execute("CREATE SCHEMA IF NOT EXISTS codaf")
