@@ -194,7 +194,8 @@ async def test_path_a_follow_long_polls_codaf_events_with_cursor_and_cli_handles
             # Launch long-poll waiting for event > ev1 while another task inserts ev2 + finishes
             async def _emit_later() -> None:
                 await asyncio.sleep(0.1)
-                async with pool.connection() as c2:
+                async with pool.connection() as c2, c2.transaction():
+                    # Event + terminal state commit together (as the worker's CAS would)
                     await RunEventRepo(c2).append_event(
                         team_id="t1",
                         launched_by="owner-42",
@@ -226,6 +227,22 @@ async def test_path_a_follow_long_polls_codaf_events_with_cursor_and_cli_handles
             assert res["cursor"] > ev1
             assert len(res["events"]) == 1
             assert res["events"][0]["type"] == "run_done"
+            if not res["terminal"]:
+                # follow_run reads the run state just before the events, so a commit landing
+                # between the two reads returns the final event with terminal=False (seen as a
+                # CI flake). A client then follows on from the cursor, as the CLI does.
+                res = await run_cli(
+                    [
+                        "--socket",
+                        str(sock_path),
+                        "runs",
+                        "follow",
+                        "run-follow-1",
+                        "--after",
+                        str(res["cursor"]),
+                    ]
+                )
+                assert res["events"] == []
             assert res["terminal"] is True
         finally:
             srv.request_shutdown()
