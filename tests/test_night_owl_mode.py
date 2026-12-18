@@ -360,7 +360,9 @@ async def test_plugin_registers_unavailable_without_offline_oauth() -> None:
     assert knob is not None
     owl = knob["options"][1]
     assert owl["label"] == "Night Owl" and owl["state"] == "unavailable"
-    assert owl["detail"] == unavailable_hint(["enable_offline_oauth=true", "oauth_client_id=<id>"])
+    assert owl["detail"] == unavailable_hint(
+        ["enable_offline_oauth=true", "oauth_client_id=CLIENT_ID"]
+    )
     with pytest.raises(TerminalAuthModeError):
         await modes.select(MODE_ID)
     assert seam.mode == OBO_MODE

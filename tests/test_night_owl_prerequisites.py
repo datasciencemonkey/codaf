@@ -30,6 +30,10 @@ from codaf.terminal.auth_modes import TerminalAuthModeError, TerminalAuthModes  
 from codaf.terminal.bearer_source import Bearer, TerminalBearerSource  # noqa: E402
 
 SCOPES = "model-serving ai-gateway genie files offline_access"
+# The knob renders plain text, and real Chrome breaks after an ASCII hyphen ("ai-|gateway" on an
+# iPhone). Knob copy shows scopes with U+2011 (non-breaking hyphen) and points at Setup & Auth,
+# whose ASCII chips are the copy-safe source.
+SHOWN_SCOPES = SCOPES.replace("-", "\u2011")
 
 
 class _Settings:
@@ -70,7 +74,7 @@ def test_the_scopes_named_are_exactly_the_scopes_requested() -> None:
 @pytest.mark.parametrize(
     ("enabled", "client_id", "missing"),
     [
-        (False, None, ["enable_offline_oauth=true", "oauth_client_id=<id>"]),
+        (False, None, ["enable_offline_oauth=true", "oauth_client_id=CLIENT_ID"]),
         (False, "custom-app-id", ["enable_offline_oauth=true"]),
         (True, "custom-app-id", []),
     ],
@@ -82,21 +86,25 @@ def test_missing_dab_vars_are_named_without_contacting_the_idp(
 
 
 def test_unavailable_hint_states_every_prerequisite_and_what_is_missing() -> None:
-    hint = unavailable_hint(["enable_offline_oauth=true", "oauth_client_id=<id>"])
-    assert hint.startswith("Missing: enable_offline_oauth=true, oauth_client_id=<id>.")
+    hint = unavailable_hint(["enable_offline_oauth=true", "oauth_client_id=CLIENT_ID"])
+    assert hint.startswith("Missing: enable_offline_oauth=true, oauth_client_id=CLIENT_ID.")
     for needed in (
         "build_variant=dev",
         "auth_plugin_paths=extras/codaf_night_owl",
         "enable_offline_oauth=true",
-        "oauth_client_id=<id>",
+        "oauth_client_id=CLIENT_ID",
         "custom OAuth app",
         "device code",
         "Databricks support",
-        SCOPES,
-        "24 h",
+        SHOWN_SCOPES,
+        "Setup & Auth",
+        "24\u00a0h",  # no-break space: "24 | h" never splits
     ):
         assert needed in hint, needed
+    assert "model-serving" not in hint and "ai-gateway" not in hint
     assert "\n" not in hint
+    # Real Chrome breaks a line between "=" and "<"/"("/"[": placeholders stay unbreakable.
+    assert not any(f"={c}" in hint for c in "<([{")
     assert "CODAF_" not in hint  # DAB var names, not env names
     # Nothing missing that the app can see: no "Missing" line, the rest is unchanged.
     assert not unavailable_hint([]).startswith("Missing")
@@ -140,7 +148,7 @@ async def test_plugin_hint_names_the_missing_dab_vars() -> None:
     owl = await _start_plugin(_Settings(enabled=False, client_id=None))
     assert owl["state"] == "unavailable"
     assert owl["detail"] == unavailable_hint(
-        ["enable_offline_oauth=true", "oauth_client_id=<id>"]
+        ["enable_offline_oauth=true", "oauth_client_id=CLIENT_ID"]
     )
 
     owl = await _start_plugin(_Settings(enabled=False, client_id="custom-app-id"))
@@ -235,10 +243,30 @@ def test_every_sign_in_error_copy_fits_the_one_line_error_slot() -> None:
     ):
         copy = SIGN_IN_ERROR_COPY[code]
         assert len(copy) <= 160 and "\n" not in copy, code  # the knob truncates past 160
-    assert SIGN_IN_ERROR_COPY["invalid_scope"].count(SCOPES) == 1
+    assert SIGN_IN_ERROR_COPY["invalid_scope"].count(SHOWN_SCOPES) == 1
+    assert "Setup & Auth" in SIGN_IN_ERROR_COPY["invalid_scope"]
     assert "Databricks support" in SIGN_IN_ERROR_COPY["unauthorized_client"]
     assert "oauth_client_id" in SIGN_IN_ERROR_COPY["invalid_client"]
     assert "declined" in SIGN_IN_ERROR_COPY["access_denied"]
+
+
+def test_knob_copy_has_no_ascii_hyphen_a_browser_could_wrap_at() -> None:
+    """Real Chrome wraps "ai-|gateway" / "sign-|in" mid-token in the knob's plain-text lines."""
+    import re
+
+    from codaf_night_owl import prerequisites as pre
+
+    copies = [
+        unavailable_hint(["enable_offline_oauth=true", "oauth_client_id=CLIENT_ID"]),
+        *SIGN_IN_ERROR_COPY.values(),
+        pre.DEVICE_CODE_UNSUPPORTED_COPY,
+        pre.START_FAILED_COPY,
+        pre.SIGN_IN_FAILED_COPY,
+        pre.CODE_EXPIRED_COPY,
+        pre.SLOW_DOWN_DETAIL,
+    ]
+    for copy in copies:
+        assert not re.search(r"\w-\w", copy), copy
 
 
 @pytest.mark.parametrize(
@@ -267,7 +295,7 @@ async def test_workspace_without_device_code_says_ask_databricks_support() -> No
     _, modes = _rig(idp)
     with pytest.raises(TerminalAuthModeError) as err:
         await modes.select(MODE_ID)
-    assert "device-code" in str(err.value) and "Databricks support" in str(err.value)
+    assert "device code" in str(err.value) and "Databricks support" in str(err.value)
 
 
 async def test_unknown_start_failure_points_at_the_oauth_app_prerequisites() -> None:

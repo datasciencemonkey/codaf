@@ -83,3 +83,141 @@ describe("SetupPanel truthful readiness & auth UX (C3/C4/C5)", () => {
     expect(screen.getByTestId("github-user-code").textContent).toBe("WXYZ-1234");
   });
 });
+
+describe("SetupPanel unattended terminal auth prerequisites (#127)", () => {
+  const base = {
+    min_databricks_cli: "1.31.0",
+    databricks_auth_state: "INTERACTIVE_OBO_ONLY",
+    github_authenticated: false,
+    github_login: null,
+    tools: {},
+  };
+  const omnigent = { enabled: false, running: false, paused_for_auth: false, server_url: null };
+  const card = () => screen.getByTestId("setup-unattended-auth-card");
+  const row = (name: string) => screen.getByTestId(`unattended-prereq-${name}`);
+
+  it("lists every prerequisite: DAB vars, support-enabled device-code app, scopes, 24 h cap", () => {
+    render(<SetupPanel devMode={false} setup={base} omnigent={omnigent} />);
+    const text = card().textContent ?? "";
+    for (const needed of [
+      "build_variant=dev",
+      "auth_plugin_paths=",
+      "enable_offline_oauth=true",
+      "oauth_client_id=CLIENT_ID",
+      "custom OAuth app",
+      "device code",
+      "Databricks support",
+      "24\u00a0h",
+    ]) {
+      expect(text).toContain(needed);
+    }
+    // Scopes as separate unbreakable chips that copy as the exact space-separated list.
+    const scopes = Array.from(card().querySelectorAll("[data-testid=unattended-scopes] code")).map(
+      (c) => c.textContent
+    );
+    expect(scopes.join(" ")).toBe("model-serving ai-gateway genie files offline_access");
+    // Without status data nothing claims Set or Missing.
+    expect(text).not.toMatch(/\bMissing\b|\bSet\b/);
+    // Core SPA never names the plugin (Marketplace audit).
+    expect(text).not.toMatch(/night[\s_-]?owl/i);
+  });
+
+  it("marks what a Marketplace build is missing without contacting the IdP", () => {
+    render(
+      <SetupPanel
+        devMode={false}
+        setup={{
+          ...base,
+          unattended_auth: {
+            build_variant: "marketplace",
+            plugin_paths: [],
+            plugin_mode_loaded: false,
+            offline_oauth_enabled: false,
+            oauth_client_configured: false,
+          },
+        }}
+        omnigent={omnigent}
+      />
+    );
+    for (const name of ["build_variant", "auth_plugin_paths", "enable_offline_oauth", "oauth_client_id"]) {
+      expect(row(name).textContent).toContain("Missing");
+    }
+    expect(row("oauth_app").textContent).toContain("Checked at login");
+    expect(card().textContent).toContain("4 missing");
+  });
+
+  it("names only the missing var on a half-configured dev deploy and shows configured paths", () => {
+    render(
+      <SetupPanel
+        devMode={false}
+        setup={{
+          ...base,
+          unattended_auth: {
+            build_variant: "dev",
+            plugin_paths: ["extras/some_plugin"],
+            plugin_mode_loaded: true,
+            offline_oauth_enabled: false,
+            oauth_client_configured: true,
+          },
+        }}
+        omnigent={omnigent}
+      />
+    );
+    expect(row("build_variant").textContent).toContain("Set");
+    expect(row("auth_plugin_paths").textContent).toContain("auth_plugin_paths=extras/some_plugin");
+    expect(row("auth_plugin_paths").textContent).toContain("Set");
+    expect(row("enable_offline_oauth").textContent).toContain("Missing");
+    expect(row("oauth_client_id").textContent).toContain("Set");
+    expect(card().textContent).toContain("1 missing");
+  });
+
+  it("says turn it on from the Terminal bar once every var is set and the mode loaded", () => {
+    render(
+      <SetupPanel
+        devMode={false}
+        offlineOAuthEnabled
+        setup={{
+          ...base,
+          unattended_auth: {
+            build_variant: "dev",
+            plugin_paths: ["extras/some_plugin"],
+            plugin_mode_loaded: true,
+            offline_oauth_enabled: true,
+            oauth_client_configured: true,
+          },
+        }}
+        omnigent={omnigent}
+      />
+    );
+    expect(card().textContent).toContain("Ready in Terminal");
+    expect(card().textContent).not.toContain("Missing");
+  });
+
+  it("flags vars that are set when no mode loaded (check the app logs)", () => {
+    render(
+      <SetupPanel
+        devMode={false}
+        setup={{
+          ...base,
+          unattended_auth: {
+            build_variant: "dev",
+            plugin_paths: ["extras/some_plugin"],
+            plugin_mode_loaded: false,
+            offline_oauth_enabled: true,
+            oauth_client_configured: true,
+          },
+        }}
+        omnigent={omnigent}
+      />
+    );
+    expect(card().textContent).toContain("Not loaded");
+    expect(card().textContent).toContain("app logs");
+  });
+
+  it("points the Databricks card at the prerequisites instead of a bare env var", () => {
+    render(<SetupPanel devMode={false} setup={base} omnigent={omnigent} />);
+    const db = screen.getByTestId("setup-databricks-card").textContent ?? "";
+    expect(db).not.toContain("CODAF_ENABLE_OFFLINE_OAUTH");
+    expect(db).toContain("Unattended Terminal Auth");
+  });
+});

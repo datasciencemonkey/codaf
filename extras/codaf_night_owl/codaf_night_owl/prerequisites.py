@@ -16,9 +16,13 @@ DAB_VARS: tuple[tuple[str, str], ...] = (
     ("build_variant", "dev"),
     ("auth_plugin_paths", "extras/codaf_night_owl"),
     ("enable_offline_oauth", "true"),
-    ("oauth_client_id", "<id>"),
+    ("oauth_client_id", "CLIENT_ID"),
 )
 SESSION_CAP_HOURS = 24
+# The knob renders plain text and Chrome breaks a line after an ASCII hyphen ("ai-|gateway"), so
+# knob copy shows scopes with U+2011 NON-BREAKING HYPHEN and sends the owner to Setup & Auth,
+# whose chips carry the copy-safe ASCII scopes.
+SHOWN_SCOPES = " ".join(s.replace("-", "\u2011") for s in NIGHT_OWL_SCOPES)
 
 
 def _var(name: str) -> str:
@@ -40,7 +44,8 @@ def unavailable_hint(missing: list[str]) -> str:
     needs = (
         "Night Owl needs " + ", ".join(_var(name) for name, _ in DAB_VARS)
         + " for a custom OAuth app that Databricks support has enabled for device code, with "
-        f"scopes {' '.join(NIGHT_OWL_SCOPES)}. Each sign-in lasts up to {SESSION_CAP_HOURS} h."
+        f"scopes {SHOWN_SCOPES} (copy them from Setup & Auth). Each session lasts up to "
+        f"{SESSION_CAP_HOURS}\u00a0h."
     )
     if not missing:
         return needs
@@ -51,22 +56,22 @@ def unavailable_hint(missing: list[str]) -> str:
 # knob's error slot). The raw IdP text never reaches the browser; mode.py logs it.
 SIGN_IN_ERROR_COPY: dict[str, str] = {
     "invalid_scope": (
-        "Databricks refused the scopes. Give the custom OAuth app "
-        f"{' '.join(NIGHT_OWL_SCOPES)}, then try again."
+        f"Databricks refused the scopes. Give the custom OAuth app {SHOWN_SCOPES} (see Setup & "
+        "Auth), then try again."
     ),
     "unauthorized_client": (
-        "This OAuth app can't use device code yet. Ask Databricks support to enable device-code "
-        "sign-in for it, then try again."
+        "This OAuth app can't use device code yet. Ask Databricks support to enable device code "
+        "authorization for it, then try again."
     ),
     "invalid_client": (
         "Databricks doesn't know this oauth_client_id. Set it to your custom OAuth app's client ID "
         "and redeploy."
     ),
     "access_denied": (
-        "The sign-in was declined in Databricks. Try again when you're ready to approve."
+        "You declined the request in Databricks. Try again when you're ready to approve it."
     ),
     "expired_token": (
-        "The sign-in code expired before it was approved. Try again to get a new code."
+        "The code expired before it was approved. Try again to get a new code."
     ),
     "slow_down": (
         "Databricks asked CoDAF to check less often and the code ran out. Wait a minute, then "
@@ -74,15 +79,15 @@ SIGN_IN_ERROR_COPY: dict[str, str] = {
     ),
 }
 DEVICE_CODE_UNSUPPORTED_COPY = (
-    "This workspace doesn't offer device-code sign-in. Ask Databricks support to enable it for "
-    "your custom OAuth app."
+    "This workspace doesn't offer device code authorization. Ask Databricks support to enable "
+    "it for your custom OAuth app."
 )
 START_FAILED_COPY = (
-    "Couldn't start the Databricks sign-in. Check oauth_client_id and that the custom OAuth app "
+    "Couldn't start the Databricks login. Check oauth_client_id and that the custom OAuth app "
     "has device code and the Night Owl scopes."
 )
-SIGN_IN_FAILED_COPY = "The sign-in was declined or failed. Try again when you're ready."
-CODE_EXPIRED_COPY = "The sign-in code expired. Try again to get a new one."
+SIGN_IN_FAILED_COPY = "The login was declined or failed. Try again when you're ready."
+CODE_EXPIRED_COPY = "The code expired. Try again to get a new one."
 SLOW_DOWN_DETAIL = (
     "Databricks asked CoDAF to check less often. Approve in the Databricks tab; this updates by "
     "itself."

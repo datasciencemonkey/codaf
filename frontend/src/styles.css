@@ -2473,6 +2473,46 @@ code {
   gap: 8px;
 }
 
+/* #127: unattended terminal auth prerequisites. Each var, value and scope stays one unbroken
+   token (a var may break only at "=" when its configured value is long). */
+.codaf-prereq-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.84rem;
+  line-height: 1.6;
+}
+
+.codaf-prereq-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.codaf-prereq-row > :first-child {
+  justify-self: start;
+  min-width: 0;
+}
+
+.codaf-prereq-row > .codaf-pill {
+  justify-self: end;
+}
+
+.codaf-prereq-var {
+  font-size: 0.75rem;
+}
+
+.codaf-prereq-var > span,
+.codaf-prereq-scope,
+.codaf-prereq-cmd {
+  white-space: nowrap;
+}
+
 /* Four tiles need ~824px; below that a 2x2 grid beats labels breaking at "In-|Memory" */
 @media (max-width: 1199px) {
   .codaf-shell:not(.is-rail-collapsed) .codaf-checklist {
