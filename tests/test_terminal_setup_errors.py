@@ -271,12 +271,13 @@ async def test_scope_403_wrapped_across_lines_is_still_recognised(tmp_path: Path
 
 
 async def test_other_missing_scope_403_gets_the_generic_permission_line(tmp_path: Path) -> None:
-    other = UC_SCOPE_403.replace("required scopes: unity-catalog", "required scopes: sql")
+    # A scope the deploy requests but this session's token lacks: reloading re-consents.
+    other = UC_SCOPE_403.replace("required scopes: unity-catalog", "required scopes: genie")
     err = await _error(_prov(tmp_path, _Runner(configure_stderr=other)))
     assert "Unity Catalog" not in err
     assert "permission" in err and "Reload the app" in err and "Retry" in err
     _assert_no_raw_configure_text(err)
-    assert "sql" not in err
+    assert "genie" not in err
 
 
 async def test_non_scope_configure_failure_keeps_the_generic_line(tmp_path: Path) -> None:
@@ -295,9 +296,11 @@ def test_configure_lines_fit_whole_in_one_bar_line() -> None:
         MAX_ERROR_CHARS,
         MISSING_SCOPE,
         MISSING_UNITY_CATALOG_SCOPE,
+        MISSING_UNREQUESTED_SCOPE,
     )
 
-    for line in (CONFIGURE_FAILED, MISSING_SCOPE, MISSING_UNITY_CATALOG_SCOPE):
+    for line in (CONFIGURE_FAILED, MISSING_SCOPE, MISSING_UNITY_CATALOG_SCOPE,
+                 MISSING_UNREQUESTED_SCOPE):
         assert len(line) <= MAX_ERROR_CHARS and line.endswith(".") and "\n" not in line, line
         # Plain-text bar copy: no ASCII hyphen a browser could wrap at (#127 trap).
         assert "-" not in line, line
@@ -333,3 +336,54 @@ def test_offline_configure_lines_fit_whole_in_one_bar_line() -> None:
 
     for line in (OFFLINE_MISSING_SCOPE, OFFLINE_MISSING_UNITY_CATALOG_SCOPE):
         assert len(line) <= MAX_ERROR_CHARS and line.endswith(".") and "-" not in line, line
+
+
+async def test_broker_fallback_in_obo_mode_says_reload_not_fix_the_oauth_app(
+    tmp_path: Path,
+) -> None:
+    # Review: with no OBO token cached, the OBO seam serves the broker's token. Opening the app
+    # refills the OBO cache, so the reload line is the step that works.
+    import time
+
+    from codaf.terminal.bearer_source import OBO_MODE, Bearer, TerminalBearerSource
+
+    async def _broker() -> Bearer:
+        return Bearer(token="broker-tok", expires_on=int(time.time()) + 600, origin="broker")
+
+    prov = _prov(tmp_path, _Runner(configure_stderr=UC_SCOPE_403))
+    prov._bearer_source = TerminalBearerSource(_broker, mode=OBO_MODE)
+    err = await _error(prov)
+    assert "Reload the app" in err and "OAuth app" not in err
+
+
+def test_scope_matcher_edge_cases() -> None:
+    from codaf.terminal.setup_errors import (
+        CONFIGURE_FAILED,
+        MISSING_UNITY_CATALOG_SCOPE,
+        configure_failure_line,
+    )
+
+    trailing = UC_SCOPE_403.replace('unity-catalog\\"}', "unity-catalog.")
+    assert configure_failure_line(trailing) == MISSING_UNITY_CATALOG_SCOPE
+    # "403" inside another number is not an HTTP 403.
+    not_403 = UC_SCOPE_403.replace("HTTP 403 Forbidden", "HTTP 500 error 40312").replace(
+        '"error_code":403', '"error_code":500'
+    )
+    assert configure_failure_line(not_403) == CONFIGURE_FAILED
+
+
+def test_a_scope_the_deploy_never_requests_says_redeploy_not_reload() -> None:
+    from codaf.terminal.setup_errors import (
+        MISSING_SCOPE,
+        MISSING_UNREQUESTED_SCOPE,
+        configure_failure_line,
+    )
+
+    sql = UC_SCOPE_403.replace("required scopes: unity-catalog", "required scopes: sql")
+    requested = ("model-serving", "ai-gateway", "unity-catalog", "genie", "files")
+    line = configure_failure_line(sql, requested=requested)
+    assert line == MISSING_UNREQUESTED_SCOPE and "redeploy" in line and "sql" not in line
+    assert len(line) <= 160 and "-" not in line
+    # Without a parsed scope there is nothing to compare: reloading is the best next step.
+    vague = "ERROR ... missing an OAuth scope required by the Unity Gateway APIs (HTTP 403)"
+    assert configure_failure_line(vague, requested=requested) == MISSING_SCOPE

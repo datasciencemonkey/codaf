@@ -184,6 +184,14 @@ def test_audit_keeps_terminal_only_scopes_out_of_marketplace(tmp_path: Path) -> 
     dab_path.write_text(yaml.safe_dump(leaked))
     assert any("unity-catalog" in e for e in audit_repo(root))
 
+    # Review: an allowlist, not a one-item denylist.
+    broad = yaml.safe_load(yaml.safe_dump(clean))
+    broad["targets"]["marketplace"]["resources"]["apps"]["codaf_app"]["user_api_scopes"] += [
+        "sql"
+    ]
+    dab_path.write_text(yaml.safe_dump(broad))
+    assert any("'sql'" in e for e in audit_repo(root))
+
     # A list on the shared resource is concatenated into every target, Marketplace included.
     shared = yaml.safe_load(yaml.safe_dump(clean))
     shared["resources"]["apps"]["codaf_app"]["user_api_scopes"] = ["model-serving"]

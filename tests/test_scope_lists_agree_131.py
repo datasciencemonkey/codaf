@@ -46,8 +46,8 @@ def test_scopes_are_set_per_target_never_on_the_shared_resource() -> None:
     # Marketplace target couldn't drop a scope. Each target owns its whole list instead.
     dab = _dab()
     assert "user_api_scopes" not in dab["resources"]["apps"]["codaf_app"]
-    assert _target_scopes(dab, "dev")
-    assert _target_scopes(dab, "marketplace")
+    for target in dab["targets"]:  # a target without a list would get no OBO token at all
+        assert _target_scopes(dab, target), target
 
 
 def test_dev_asks_for_unity_catalog_and_marketplace_does_not() -> None:

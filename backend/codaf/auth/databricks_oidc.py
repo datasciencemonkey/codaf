@@ -18,6 +18,8 @@ from codaf.auth.broker import CREDENTIAL_ROW_KEY, OAuthTokenBundle
 from codaf.auth.cred_store import EncryptedCredentialStore
 from codaf.security.child_env import build_child_env, write_secret_file_0600
 
+# What a custom OAuth app may be asked for. `unity-catalog` is here only so an unattended terminal
+# session can run `ug configure` (#131); core's own default request below doesn't include it.
 ALLOWED_DEVICE_SCOPES: frozenset[str] = frozenset(
     {"model-serving", "ai-gateway", "unity-catalog", "genie", "files", "sandbox", "offline_access"}
 )

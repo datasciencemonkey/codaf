@@ -46,6 +46,8 @@ MARKETPLACE_PINNED_VARIABLES = {"build_variant": "marketplace", "auth_plugin_pat
 # #131: scopes only the Browser Terminal needs (`ug configure` lists system.ai model services via
 # the Unity Catalog API). The terminal is off for Marketplace, so these stay out of it.
 TERMINAL_ONLY_SCOPES = ("unity-catalog",)
+# Everything a Marketplace install may ask for; anything else needs a new Security ruling.
+MARKETPLACE_ALLOWED_SCOPES = frozenset({"model-serving", "ai-gateway", "genie", "files"})
 
 
 def _matches_any(rel_posix: str, patterns: list[str]) -> bool:
@@ -99,11 +101,16 @@ def _audit_user_api_scopes(apps: dict[str, Any], mp: dict[str, Any]) -> list[str
                 "must be set"
             )
             continue
-        for scope in TERMINAL_ONLY_SCOPES:
-            if scope in scopes:
+        for scope in scopes:
+            if scope in TERMINAL_ONLY_SCOPES:
                 errors.append(
                     f"databricks.yml targets.marketplace must not request the terminal-only "
                     f"scope '{scope}'"
+                )
+            elif scope not in MARKETPLACE_ALLOWED_SCOPES:
+                errors.append(
+                    f"databricks.yml targets.marketplace requests scope '{scope}' outside "
+                    f"{sorted(MARKETPLACE_ALLOWED_SCOPES)}"
                 )
     return errors
 

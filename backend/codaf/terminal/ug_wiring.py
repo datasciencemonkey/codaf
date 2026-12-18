@@ -711,15 +711,13 @@ class UgTerminalProvisioner:
             ug_bin=ug_bin,
         )
 
-    async def _served_by_browser_session(self) -> bool:
-        """True when the terminal bearer is the owner's OBO token (a reload can re-consent)."""
+    def _served_by_browser_session(self) -> bool:
+        """True in OBO mode: reloading the app refreshes (and re-consents) the OBO token.
+
+        That includes the broker fallback, which only serves while no OBO token is cached.
+        """
         seam = self._bearer_source
-        if seam is None:
-            return True
-        if seam.mode != OBO_MODE:
-            return False
-        serving = await seam()
-        return serving is None or serving.origin == "obo"
+        return seam is None or seam.mode == OBO_MODE
 
     async def configure_system_ai(self, *, ug_bin: str | None = None) -> None:
         """Run headless `ug configure` (bearer via DATABRICKS_BEARER_COMMAND, never a PAT)."""
@@ -742,10 +740,15 @@ class UgTerminalProvisioner:
         rc, out, err = await self._runner(argv, self._subprocess_env(), 300.0)
         if rc != 0:
             # Raw ug text goes to the logs only; the bar gets one next step (#131).
-            logger.warning("ug configure exited %s: %s", rc, _log_detail(err))
+            logger.warning(
+                "ug configure exited %s: %s | stdout: %s", rc, _log_detail(err), _log_detail(out)
+            )
+            seam = self._bearer_source
             raise RuntimeError(
                 configure_failure_line(
-                    f"{err}\n{out}", browser_session=await self._served_by_browser_session()
+                    f"{err}\n{out}",
+                    browser_session=self._served_by_browser_session(),
+                    requested=seam.scopes if seam is not None else OBO_USER_API_SCOPES,
                 )
             )
         self._write_fallback_configs(binary)

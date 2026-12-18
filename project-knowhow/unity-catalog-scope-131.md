@@ -18,7 +18,7 @@ is a git build (`0.1.0+97b25fe8`), so don't cite it for 0.2.5.
 | --- | --- | --- |
 | Token (`cli.py:925`, `databricks.py:1923` `_bearer_from_command`) | runs `DATABRICKS_BEARER_COMMAND`, no HTTP | none |
 | Auth check (`databricks.py:1559`) | `external_bearer_configured()` short-circuits to valid, no HTTP | none |
-| Gateway probe (`cli.py:938` -> `databricks.py:5167` `_probe_model_services`) | `GET /api/2.1/unity-catalog/model-services?page_size=50`. **Fatal** on 403 (`databricks.py:5246`) | `unity-catalog` |
+| Gateway probe (`cli.py:938` -> `databricks.py:5167` `_probe_model_services`) | `GET /api/2.1/unity-catalog/model-services?page_size=50`. **Fatal** on 403 (`databricks.py:5247`) | `unity-catalog` |
 | Model discovery (`cli.py:931` -> `databricks.py:3171` -> `list_model_services` `:2973`) | `GET /api/2.1/unity-catalog/model-services?parent=system.ai...` | `unity-catalog` |
 | Per-family fallback (only if the UC listing is empty) | `/ai-gateway/anthropic/v1/models`, `/ai-gateway/codex/v1/models`, ... | `ai-gateway` |
 | Managed config (`_refresh_configured_policy`) | `/api/ai-gateway/v2/coding-agent-configs` (`databricks.py:3220`). Failures fall back to "no managed config" (`managed_config.py:756-771`) | non-fatal |
@@ -42,8 +42,10 @@ is a git build (`0.1.0+97b25fe8`), so don't cite it for 0.2.5.
   `ALLOWED_DEVICE_SCOPES` (core OIDC) must be a superset.
 - `UNATTENDED_SCOPES` in `SetupPanel.tsx` (the copy-safe chips), plus the prose in the
   `oauth_client_id` var description, `README.md` and the design spec.
-- `DEFAULT_DEVICE_SCOPES` (core offline OAuth for factory runs) is deliberately unchanged, because
-  it never drives `ug`.
+- `DEFAULT_DEVICE_SCOPES` / `CODAF_OAUTH_SCOPES` (core offline OAuth for factory runs) is
+  deliberately unchanged. It does reach `ug` in one case: the OBO seam falls back to the broker
+  token while no OBO token is cached. That token lacks `unity-catalog`, and opening the app refills
+  the OBO cache, so the bar's reload line is right there too.
 
 ## DAB merges sequences by concatenation (verified)
 With a list on `resources.apps.codaf_app` and `[unity-catalog]` under `targets.dev`, the pinned CLI
@@ -61,8 +63,12 @@ too old for `ThreadingHTTPServer`, so run the mock with the venv python.
 ## Marketplace ruling (Security tenet)
 Marketplace keeps `model-serving, ai-gateway, genie, files`. The terminal is off there
 (`enable_terminal=false`, pinned by the audit), and no core feature calls `/api/2.1/unity-catalog/*`.
-The LLM client, orchestrator and Genie MCP all go through `/ai-gateway/*`. `unity-catalog` would let
-the owner's OBO token reach every UC API the owner can, for no Marketplace feature.
+The LLM client, orchestrator and Genie MCP all go through `/ai-gateway/*`. `unity-catalog` covers every
+UC API, writes included (grants, deletes, credentials), within the owner's own grants. No narrower
+scope covers model-services listing, so dev accepts that breadth for the terminal. Marketplace would
+get it for no feature.
+- The audit allowlists Marketplace scopes (`MARKETPLACE_ALLOWED_SCOPES`). A new one needs a new
+  ruling.
 
 ## Re-consent after a scope change
 - Databricks Apps docs: "Users consent one time per app and set of scopes", scopes are enforced at
@@ -78,11 +84,17 @@ the owner's OBO token reach every UC API the owner can, for no Marketplace featu
   Whitespace is collapsed first because Rich may wrap ug's text.
   - With `unity-catalog` in the required list: "...missing the new Unity Catalog permission. Reload
     the app to approve it, then Retry."
-  - With any other scope: a generic permission line.
-- When the seam serves a non-OBO bearer (a plugin mode, or the broker fallback), reloading can't add
-  a scope, so the line says to add it to the custom OAuth app's scopes and sign in again.
+  - With another scope the deploy requests (`seam.scopes`): a generic "reload to approve" line.
+  - With a scope the deploy never requests: "add it to user_api_scopes in databricks.yml and
+    redeploy". A reload can't grant it.
+  - The scope token pattern is `[a-z0-9_-]+`, so trailing punctuation doesn't stick to the name.
+    `403` must be a whole word.
+- When the seam is in a non-OBO mode (a plugin's unattended mode), reloading can't add a scope,
+  so the line says to add it to the custom OAuth app's scopes and sign in again. In OBO mode the
+  reload line is used even when the broker fallback served the token (see above).
 - A plain grants 403 (`PERMISSION_DENIED`, USE CATALOG/SCHEMA) is not a scope failure and keeps
-  the generic "ug configure failed" line. The raw text stays in `logger.warning` only.
+  the generic "ug configure failed" line. The raw stderr and stdout stay in `logger.warning`
+  only.
 - No ASCII hyphens in these lines (the #127 wrap trap). Each line fits in 160 chars.
 
 ## Unattended-auth owners

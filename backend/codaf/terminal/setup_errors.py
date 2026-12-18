@@ -10,7 +10,7 @@ import errno
 import re
 import socket
 import ssl
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from pathlib import Path
 
 import httpx
@@ -194,6 +194,11 @@ MISSING_SCOPE = (
     "Your Databricks session is missing a permission coding agents need. Reload the app to "
     "approve it, then Retry."
 )
+# The missing scope isn't in this deploy's `user_api_scopes`, so no reload can grant it.
+MISSING_UNREQUESTED_SCOPE = (
+    "Coding agents need a permission this app doesn't request. Add it to user_api_scopes in "
+    "databricks.yml and redeploy; details are in the app logs."
+)
 # An offline (refresh-token) session carries the custom OAuth app's scopes, so reloading the app
 # can't add one; the app's scope list needs it and the owner signs in again.
 OFFLINE_MISSING_UNITY_CATALOG_SCOPE = (
@@ -208,25 +213,31 @@ _SCOPE_FAILURE_MARKERS = (
     "missing an oauth scope",
     "does not have required scopes",
 )
-_REQUIRED_SCOPES = re.compile(r"required scopes?:\s*([a-z0-9_.:-]+(?:\s*,\s*[a-z0-9_.:-]+)*)")
+_HTTP_403 = re.compile(r"\b403\b")
+_REQUIRED_SCOPES = re.compile(r"required scopes?:\s*([a-z0-9_-]+(?:\s*,\s*[a-z0-9_-]+)*)")
 
 
-def configure_failure_line(output: str, *, browser_session: bool = True) -> str:
+def configure_failure_line(
+    output: str, *, browser_session: bool = True, requested: Collection[str] | None = None
+) -> str:
     """The bar line for a failed `ug configure`, from its raw stdout/stderr (logged separately).
 
     ug 0.2.5 reports a token without a needed OAuth scope as "missing an OAuth scope ... (HTTP
     403 ...: Provided OAuth token does not have required scopes: unity-catalog)". Rich may wrap
     that at the console width, so whitespace is collapsed before matching. ``browser_session``
-    is False when the bearer came from an offline session rather than the app's OBO token.
+    is False when the bearer came from an offline session rather than the app's OBO token;
+    ``requested`` is the scope set the session can be granted (the deploy's `user_api_scopes`).
     """
     text = " ".join((output or "").split()).lower()
-    if "403" not in text or not any(m in text for m in _SCOPE_FAILURE_MARKERS):
+    if not _HTTP_403.search(text) or not any(m in text for m in _SCOPE_FAILURE_MARKERS):
         return CONFIGURE_FAILED
     match = _REQUIRED_SCOPES.search(text)
     scopes = {s.strip() for s in match.group(1).split(",")} if match else set()
     unity_catalog = "unity-catalog" in scopes
     if not browser_session:
         return OFFLINE_MISSING_UNITY_CATALOG_SCOPE if unity_catalog else OFFLINE_MISSING_SCOPE
+    if scopes and requested is not None and not scopes <= set(requested):
+        return MISSING_UNREQUESTED_SCOPE
     return MISSING_UNITY_CATALOG_SCOPE if unity_catalog else MISSING_SCOPE
 
 
