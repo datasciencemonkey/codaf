@@ -1,5 +1,7 @@
 # CoDAF (CoDA Factory) — Design Specification (v4)
 
+> **Superseded in part (2026-12-18).** The product is now **PartyFact**, specified in [`2026-12-18-partyfact-design.md`](2026-12-18-partyfact-design.md). Where the two conflict, **PartyFact wins**. Superseded areas: the in-app browser terminal / `xterm.js` (now behind a flag, OFF), passkeys / WebAuthn step-up (dropped), `ug configure` and the `ug` agent setup mode (workers run raw agents in Sandboxes), the Night Owl plugin (replaced by the in-app "Sign in with secure code" button), the CLI-based Sandbox adapter (now SDK), and the `user_authorization` scope list (see PartyFact §11). Everything else here still stands.
+
 **Date:** 2026-12-13  
 **Repository:** `datasciencemonkey/codaf`  
 **Reference App:** `databrickslabs/coding-agents-databricks-apps` (CoDA)  
@@ -47,8 +49,8 @@ Two platform gaps block that workflow today:
 - Non-GitHub issue trackers (Jira, Linear) or Omnigent-managed sandboxes (Path B).
 - Exposing an Apps-hosted MCP server to Genie One.
 - Per-factory Lakebase projects or per-factory Postgres schemas.
-- Agent Bricks Managed Memory Beta (deferred to Phase 2; MVP uses `codaf.preferences`).
-- Automated CI-failure/review follow-up loops, custom Sandbox container images + serverless egress policies, GitHub App bot PR authoring, and MLflow/OTEL trace pipelines (**Phase 2**).
+- Agent Bricks Managed Memory Beta (deferred to Phase 2; MVP uses `codaf.preferences`). *(Superseded: PartyFact §5 adopts Agent Bricks memory and runtime for the main agent.)*
+- Automated CI-failure/review follow-up loops, custom Sandbox container images + serverless egress policies, GitHub App bot PR authoring, and MLflow/OTEL trace pipelines (**Phase 2**). *(Tracing is in scope for PartyFact v1, §9.4.)*
 
 ### Anti-Goals (Failure Conditions)
 - Shipping Night Owl plugin code inside the Marketplace build artifact (enforced by `.github/workflows/ci.yml` + `scripts/audit_marketplace_build.py` from Issue #1 onward).
@@ -80,7 +82,7 @@ Two platform gaps block that workflow today:
 
 | Operation | Principal / Identity | Works in `INTERACTIVE_OBO_ONLY`? | Notes |
 |---|---|---|---|
-| UI reads, Factory/Preference reads, Attention Queue view | `owner_browser` (Apps proxy + JWKS) + App SP (Lakebase) | Yes | Provisional `user_authorization` scopes: `sandbox`, `postgres`, `model-serving`, `sql`, `genie`, `files`, `vector-search` |
+| UI reads, Factory/Preference reads, Attention Queue view | `owner_browser` (Apps proxy + JWKS) + App SP (Lakebase) | Yes | `user_api_scopes` (v1, per PartyFact §11): `ai-gateway`, `genie`, `sandbox`, `workspace.workspace`, `files`, `sql` (+`vector-search` only if that MCP ships). `unity-catalog` and `all-apis` are not valid app scopes |
 | All mutating TCP routes & Terminal WS (except explicit tested allowlist) | `owner_browser` **+ Default-Deny WebAuthn step-up** (+ `Origin` & HMAC `X-CoDAF-CSRF`) | Yes | Single-use challenge TTL `<= 120s`, `UV`, bound to `(method, path, body_hash)` |
 | Non-coding A2UI turns (Genie One MCP & configured UC MCPs) | `owner_browser` OBO token (`x-forwarded-access-token`) — *Assumed (S1)* | Yes | Explicit **read-only tool allowlist** (`genie_ask`, `genie_poll_response`, `genie_get_query_result`, `genie_cancel_response`, `view_ask`, plus configured read tools). Any non-allowlisted write tool creates an Attention Queue approval bound to **SHA-256 of `(tool_name, canonical_args)`** and executes strictly inside the approving WebAuthn-verified `owner_browser` request's **fresh OBO context** |
 | LLM Orchestrator turns (ticket drafting, A2UI synthesis, Genie summarization) | `LLMClient` → Unity Gateway via OBO (interactive) or `CredentialBroker` (background) | Yes (interactive) | Tracks token/cost telemetry; mock provider for tests |
@@ -95,7 +97,7 @@ Global auth states: `UNAUTHENTICATED` → `INTERACTIVE_OBO_ONLY` | `RUNNING` →
 - **Warning threshold:** Fires `EXPIRING_SOON` at **`T - (max_enabled_factory_wall_clock_limit + 2h)`** (e.g. T-6h for 4h limit).
 - **Runway check:** Evaluated per-factory in **Gate Check #6** (`broker.remaining_ttl >= factory.wall_clock_limit`), NOT a global auth state.
 - **At expiry (`PAUSED_AUTH`):** In-flight Sandboxes continue on their own 24h credential; in-flight `in_app` runs finish current turn or transition to `paused_auth`; **stall detection is suspended during `PAUSED_AUTH`**.
-- **Night Owl build-time exclusion *(Decided)*:** Lives strictly in a **separate top-level package `extras/codaf_night_owl/`** (with its own `pyproject.toml`, discovered ONLY via Python `entry_points` group `codaf.auth_plugins` when installed in dev environments). The Marketplace DAB target excludes `extras/**` via `sync.exclude` (and Spike S9 verifies Marketplace packaging format — if Marketplace consumes a git repo directly rather than DAB sync, maintain a clean release branch/tag with `extras/` stripped). `.github/workflows/ci.yml` + `scripts/audit_marketplace_build.py` run from **Issue #1 onward** and fail if any Night Owl plugin or PAT-minting code appears in the Marketplace artifact. A dev deploy loads it with `build_variant=dev`, `auth_plugin_paths=extras/codaf_night_owl`, `enable_offline_oauth=true` and `oauth_client_id=<custom OAuth app>`; that app needs device-code authorization enabled by Databricks support and the scopes `model-serving ai-gateway genie files offline_access`.
+- **Night Owl build-time exclusion *(Decided)*:** Lives strictly in a **separate top-level package `extras/codaf_night_owl/`** (with its own `pyproject.toml`, discovered ONLY via Python `entry_points` group `codaf.auth_plugins` when installed in dev environments). The Marketplace DAB target excludes `extras/**` via `sync.exclude` (and Spike S9 verifies Marketplace packaging format — if Marketplace consumes a git repo directly rather than DAB sync, maintain a clean release branch/tag with `extras/` stripped). `.github/workflows/ci.yml` + `scripts/audit_marketplace_build.py` run from **Issue #1 onward** and fail if any Night Owl plugin or PAT-minting code appears in the Marketplace artifact. A dev deploy loads it with `build_variant=dev`, `auth_plugin_paths=extras/codaf_night_owl`, `enable_offline_oauth=true` and `oauth_client_id=<custom OAuth app>`; that app needs device-code authorization enabled by Databricks support and the scopes `model-serving ai-gateway genie files offline_access`. *(Superseded by PartyFact §6: device code uses the public `databricks-cli` client with `all-apis offline_access`, no custom OAuth app; a workspace admin enables it under Workspace settings → Previews → Device code authorization; it moves into core as the "Sign in with secure code" button.)*
 
 ### 4.3 Native Bootstrap, DAB Root Layout & Public Lockfiles *(Decided)*
 

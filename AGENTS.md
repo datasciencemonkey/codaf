@@ -7,7 +7,7 @@ This is the **single canonical instruction file** for every coding agent and hum
 ## 1. What This Repo Is
 **CoDAF (CoDA Factory)** is an Arca-like, long-running personal AI workstation running as a single-user **Databricks App** packaged via a root **Databricks Asset Bundle (DAB)** for eventual **Databricks Marketplace** distribution.
 
-- **Architecture spec:** `docs/superpowers/specs/2026-12-13-codaf-design.md` (v4 — authoritative).
+- **Architecture specs:** `docs/superpowers/specs/2026-12-18-partyfact-design.md` (**PartyFact v1 — authoritative; wins on conflict**) and `docs/superpowers/specs/2026-12-13-codaf-design.md` (CoDAF v4 — still authoritative where PartyFact is silent). Where an invariant below conflicts with PartyFact (WebAuthn step-up, Night Owl exclusion, `all-apis`/`databricks-cli` audit ban), follow PartyFact and the issue you are working on.
 - **Project harness learnings:** `project-knowhow/` — **read `project-knowhow/README.md` before starting any issue**, and add durable learnings there before cutting any PR.
 - **Reference app:** `databrickslabs/coding-agents-databricks-apps` (CoDA).
 
@@ -104,3 +104,24 @@ databricks bundle validate
 6. **Fresh Verification Evidence:** Run full relevant test, lint, Marketplace audit, Playwright CUJ, and build suites after your final edit and include exact observed output in the PR description.
 7. **No PR Pollution:** Never commit `.factory/`, `.human_docs/`, `.omc/`, or temporary worktree artifacts (ignored via both `.gitignore` and `.git/info/exclude`).
 8. **Ready PRs, No Auto-Merge:** Link `Closes #<N>` in every PR description; never auto-merge.
+9. **Live tests and spikes run in a background subagent; record findings here via PR.** Never block the main (Director) session on live code. Spike Sandboxes are prefixed (`pf-spike-*`), created with persistence off, and deleted in `try/finally`; never touch Sandboxes you did not create.
+
+---
+
+## 6. Live-Verified Platform Facts (2026-12-18, workspace `9cefok`)
+
+Facts observed live. Prefer these over docs when they disagree; re-verify if a version changes.
+
+- **Sandbox default image:** Ubuntu 24.04, user `sandbox-agent` (sudo), 2 vCPU / ~8.5 GiB, open egress, `/Workspace` + `/Volumes` mounted read-write. Preinstalled: python 3.12, node 26, uv, git, gh, tmux, ssh, databricks CLI 1.31.0, claude 2.1.348, codex 0.178, ug 0.2.3.
+- **Sandbox credential:** DEFAULT profile is `pat`-typed holding a 1 h JWT (refreshes up to 24 h) with the **creator token's scopes**. `spec.identity.api_scopes` can only narrow, fixed at create.
+- **Sandbox lifecycle:** create → RUNNING ≈ 1 s (CLI or SDK); **persistence defaults to true** — always pass `StorageSpec(persistence_enabled=False)`; default inactivity timeout 600 s; 24 h per start; 200 active per user.
+- **Exec:** `execute_command_sync` is hard-capped at **~45 s** (children survive; 512 KiB output). Use streaming `execute_command` (`databricks-sdk[sandbox]` gRPC extra, uncapped) or `nohup` + file polling for agent runs.
+- **App isolation:** Sandbox-issued tokens get **401 from the app** (even all-apis). Results flow via `/Workspace/Users/<u>/.partyfact/runs/<id>/`.
+- **ug in workers:** in SDK-created Sandboxes `ug claude`/`ug codex` prompt for a workspace URL (ug only auto-configures on first SSH). Call the raw agents.
+- **Token helper:** `databricks auth describe --profile DEFAULT --sensitive --output json | jq -r .details.configuration.token.value` (`databricks auth token` fails on the `pat`-typed profile).
+- **Claude worker:** `~/.claude/settings.json` env `ANTHROPIC_BASE_URL=https://<host>/ai-gateway/anthropic`, `ANTHROPIC_MODEL=system.ai.claude-opus-5-5`, `ANTHROPIC_CUSTOM_HEADERS=x-databricks-use-coding-agent-mode: true`, `DISABLE_AUTOUPDATER=1`; `apiKeyHelper` = the token helper; run `/usr/local/libexec/claude -p "..."`.
+- **Codex worker:** `CODEX_HOME=$HOME/.pfx` (not under `/tmp`); `config.toml` `model="system.ai.gpt-5-6-sol"`, `model_provider="Databricks"`, `[model_providers.Databricks] base_url="https://<host>/ai-gateway/codex/v1"`, `wire_api="responses"`, `[model_providers.Databricks.auth] command="sh"`, `args=["-c","<token helper>"]`, `timeout_ms=5000`, `refresh_interval_ms=1800000`; run `/usr/local/libexec/codex-package/bin/codex exec --skip-git-repo-check -m system.ai.gpt-5-6-sol -c approval_policy="never" "..."`.
+- **Model discovery:** `/ai-gateway/{anthropic,codex}/v1/models` (UC model-services needs `unity-catalog`, which apps cannot request).
+- **App `user_api_scopes`:** valid include `ai-functions ai-gateway apps files genie model-serving postgres sandbox sql vector-search catalog.* workspace.workspace`. **Invalid:** `unity-catalog` ("not a valid scope"), `all-apis`, `*`.
+- **Device code:** enabled per workspace by an admin (*Workspace settings → Previews → Device code authorization*). Discover `device_authorization_endpoint` from `/oidc/.well-known/oauth-authorization-server` (9cefok: `/oidc/v1/device/auth`; `/oidc/v1/device/code` is wrong). Databricks variant: user code → approve → confirmation code pasted back; refresh tokens single-use, 24 h cap.
+- **`ai_decide`:** `SELECT ai_decide(:text, '{"<id>": {"type": "noul", "instructions": "..."}}')`; question fields only `type`, `instructions`, `criteria`; `type ∈ {choice, noul, score}`; returns `{"response":{"answers":{"<id>":{"probability":…,"type":"noul"}}}}`. Needs a **serverless PRO** warehouse (REALTIME warehouses reject it). `DESCRIBE FUNCTION ai_decide` reports not found even though it works. Injection probe: injected README 0.99, benign 0, ~2–3 s warm.
