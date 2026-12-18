@@ -14,5 +14,5 @@ Verified lessons from Issue #1 on this Databricks Arca host.
 - Always run `uv run --no-sync python scripts/rewrite_lockfiles.py` before committing lockfile updates, then run `uv run --no-sync python scripts/audit_marketplace_build.py` (which fails CI if any `cloud.databricks.com` hostname remains in a lockfile or if Night Owl/PAT code enters `backend/codaf/`).
 
 ## DAB Schema Placement
-- `user_api_scopes` (`model-serving`, `sql`, `genie`, `files`, `vector-search`) belongs on the `resources.apps.<name>` object in root `databricks.yml`, **not** in `app.yaml`.
+- `user_api_scopes` belongs in root `databricks.yml`, **not** in `app.yaml`. Since #131 it is set per target (`targets.<t>.resources.apps.codaf_app.user_api_scopes`), because DAB concatenates a shared list into every target. See `unity-catalog-scope-131.md`.
 - `app.yaml` sets `command: ["python", "-m", "codaf.server"]` and `PYTHONPATH: backend` so the `backend/codaf/` layout imports cleanly without editable install assumptions in the Apps runtime.

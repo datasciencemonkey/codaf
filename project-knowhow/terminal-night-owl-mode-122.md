@@ -63,8 +63,9 @@ description: Night Owl knob (#122) - neutral core bearer-mode seam vs extras/ pl
   (`/api/workspace/api/scopes#ai-gateway`) and in the live 9cefok `scopes_supported` (see
   `databricks-platform.md`). It must also be in the custom app integration's scope list, or the
   device-code start fails with `invalid_scope`. Night Owl requests exactly
-  `model-serving ai-gateway genie files offline_access` (`scopes.enforce_scopes` rejects anything
-  else and requires `offline_access`); refreshes send no `scope`, so they keep that set.
+  `model-serving ai-gateway unity-catalog genie files offline_access` (#131 added
+  `unity-catalog`; `scopes.enforce_scopes` rejects anything else and requires `offline_access`);
+  refreshes send no `scope`, so they keep that set.
 - Not verifiable from an Arca without a real login: whether 9cefok's custom client has device
   code enabled and `ai-gateway` consented. The first real ON shows it.
 

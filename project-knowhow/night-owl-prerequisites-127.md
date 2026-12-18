@@ -10,7 +10,8 @@ description: Night Owl prerequisites in the product (#127) - which prerequisites
   `oauth_client_id=CLIENT_ID`. `databricks.yml` wires each to `CODAF_<NAME>`;
   `tests/test_night_owl_prerequisites.py` pins the names to the bundle.
 - A custom OAuth app with device-code authorization enabled by Databricks support, with scopes
-  `model-serving ai-gateway genie files offline_access`. Each session ends after 24 h at most.
+  `model-serving ai-gateway unity-catalog genie files offline_access` (`unity-catalog` since #131).
+  Each session ends after 24 h at most.
 - `enable_offline_oauth=true` with no client id fails at boot (`load_settings`), so a running app
   can only be missing `enable_offline_oauth` and/or `oauth_client_id`; if the plugin is running,
   `build_variant` and the plugin path are already satisfied.

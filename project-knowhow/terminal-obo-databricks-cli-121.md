@@ -113,6 +113,7 @@ Real-Chrome CUJ: `tests/test_e2e_terminal_obo_cli_cuj.py` (screenshots
 - In a fresh 9cefok PTY, `databricks current-user me` should print the owner, and
   `databricks auth describe` should report `metadata-service`.
 - OBO scopes limit what works. Something like `databricks clusters list` outside
-  `model-serving, ai-gateway, genie, files` should return a scope 403. That's expected.
+  `model-serving, ai-gateway, unity-catalog, genie, files` (dev, #131) should return a scope 403.
+  That's expected.
 - Check `grep -n '__settings__' ~/.databrickscfg` in the container. If it's present, the CLI
   ignores OBO (see above).
