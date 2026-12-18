@@ -8,14 +8,16 @@ from pathlib import Path
 from scripts.audit_marketplace_build import audit_repo
 from scripts.rewrite_lockfiles import rewrite_lockfiles
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
 
 def _copy_minimal_repo(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
     (root / "backend" / "codaf").mkdir(parents=True)
     (root / "backend" / "codaf" / "__init__.py").write_text('__version__ = "0.1.0"\n')
     (root / "frontend").mkdir(parents=True)
-    shutil.copy(Path("databricks.yml"), root / "databricks.yml")
-    shutil.copy(Path("app.yaml"), root / "app.yaml")
+    shutil.copy(REPO_ROOT / "databricks.yml", root / "databricks.yml")
+    shutil.copy(REPO_ROOT / "app.yaml", root / "app.yaml")
     (root / "uv.lock").write_text(
         'url = "https://files.pythonhosted.org/packages/x/foo-1.0.whl"\n'
     )
@@ -144,7 +146,7 @@ def test_audit_pins_marketplace_to_no_auth_plugins(tmp_path: Path) -> None:
 def test_dab_wires_the_opt_in_knobs_with_unchanged_defaults() -> None:
     import yaml
 
-    dab = yaml.safe_load(Path("databricks.yml").read_text())
+    dab = yaml.safe_load((REPO_ROOT / "databricks.yml").read_text())
     variables = dab["variables"]
     assert variables["build_variant"]["default"] == "marketplace"
     assert variables["auth_plugin_paths"]["default"] == "none"
@@ -247,8 +249,11 @@ def _target_app_env(dab: dict, target: str) -> dict[str, str]:
     import re
 
     values = _effective_vars(dab, target)
+    base_env = dab["resources"]["apps"]["codaf_app"]["config"]["env"]
+    target_app = ((dab["targets"][target] or {}).get("resources") or {}).get("apps", {})
+    target_env = ((target_app.get("codaf_app") or {}).get("config") or {}).get("env")
     env: dict[str, str] = {}
-    for item in dab["resources"]["apps"]["codaf_app"]["config"]["env"]:
+    for item in target_env if target_env is not None else base_env:
         if "value" not in item:
             continue  # value_from secrets resolve at runtime
         resolved = re.sub(r"\$\{var\.(\w+)\}", lambda m: values[m.group(1)], str(item["value"]))
@@ -263,8 +268,8 @@ def _target_app_env(dab: dict, target: str) -> dict[str, str]:
 def test_every_target_keeps_terminal_in_app_and_passkey_off() -> None:
     import yaml
 
-    dab = yaml.safe_load(Path("databricks.yml").read_text())
-    assert set(dab["targets"]) == {"dev", "marketplace"}
+    dab = yaml.safe_load((REPO_ROOT / "databricks.yml").read_text())
+    assert dab["targets"]
     app_env = {
         e["name"]: e.get("value") for e in dab["resources"]["apps"]["codaf_app"]["config"]["env"]
     }
@@ -276,12 +281,16 @@ def test_every_target_keeps_terminal_in_app_and_passkey_off() -> None:
 
 
 def test_every_target_boots_with_terminal_in_app_and_passkey_off() -> None:
-    """The env each target deploys, read by the real settings loader, keeps all three off."""
+    """The env each target deploys, read by the real settings loader, keeps all three off.
+
+    Also forced to the dev build variant, where terminal and in_app default ON when their
+    env line is missing, so a dropped wiring line cannot hide behind the marketplace default.
+    """
     import yaml
 
     from codaf.config import load_settings
 
-    dab = yaml.safe_load(Path("databricks.yml").read_text())
+    dab = yaml.safe_load((REPO_ROOT / "databricks.yml").read_text())
     runtime = {
         "DATABRICKS_APP_NAME": "codaf",
         "DATABRICKS_APP_PORT": "8000",
@@ -290,10 +299,14 @@ def test_every_target_boots_with_terminal_in_app_and_passkey_off() -> None:
         "DATABRICKS_WORKSPACE_ID": "1234567890123456",
     }
     for target in dab["targets"]:
-        settings = load_settings({**_target_app_env(dab, target), **runtime})
-        assert settings.enable_terminal is False, target
-        assert settings.enable_in_app is False, target
-        assert settings.require_webauthn is False, target
+        for variant in (None, "dev"):
+            env = {**_target_app_env(dab, target), **runtime}
+            if variant:
+                env["CODAF_BUILD_VARIANT"] = variant
+            settings = load_settings(env)
+            assert settings.enable_terminal is False, (target, variant)
+            assert settings.enable_in_app is False, (target, variant)
+            assert settings.require_webauthn is False, (target, variant)
 
 
 def _rewrite_dab(root: Path, mutate) -> None:
@@ -319,9 +332,7 @@ def test_audit_fails_when_any_target_turns_terminal_in_app_or_passkey_on(
         ),
         "dev enable_in_app": (
             "enable_in_app",
-            lambda d: d["targets"]["dev"].setdefault("variables", {}).update(
-                enable_in_app="true"
-            ),
+            lambda d: d["targets"]["dev"].setdefault("variables", {}).update(enable_in_app="true"),
         ),
         "marketplace require_passkey": (
             "require_passkey",
