@@ -21,7 +21,7 @@ from codaf.terminal.auth_modes import (
 from codaf.terminal.bearer_sidecar import OboTokenCache
 from codaf.terminal.capacity import CapacityExceededError
 from codaf.terminal.manager import PtySessionManager
-from codaf.terminal.ug_wiring import UgTerminalProvisioner
+from codaf.terminal.ug_wiring import UgTerminalProvisioner, disabled_terminal_status
 
 router = APIRouter(tags=["terminal"])
 
@@ -59,16 +59,20 @@ def _get_manager(app: Any) -> PtySessionManager:
     return mgr
 
 
-def _check_terminal_allowed(app: Any) -> None:
+TERMINAL_DISABLED_DETAIL = (
+    "The Browser Terminal is off for this app. An admin can turn it on by redeploying "
+    "with enable_terminal set to true."
+)
+
+
+def _terminal_enabled(app: Any) -> bool:
     settings = getattr(app.state, "settings", None)
-    if settings is not None and not settings.enable_terminal:
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "Browser PTY terminal is disabled by default in Marketplace builds "
-                "(set CODAF_ENABLE_TERMINAL=true to opt in)"
-            ),
-        )
+    return settings is None or bool(settings.enable_terminal)
+
+
+def _check_terminal_allowed(app: Any) -> None:
+    if not _terminal_enabled(app):
+        raise HTTPException(status_code=503, detail=TERMINAL_DISABLED_DETAIL)
     if getattr(app.state, "enforce_process_hardening", False) and not getattr(
         app.state, "process_hardened", False
     ):
@@ -89,6 +93,8 @@ async def list_terminal_sessions(request: Request) -> dict[str, Any]:
 @router.get("/api/terminal/ug/status")
 async def get_terminal_ug_status(request: Request) -> dict[str, Any]:
     """Read-only Unity Gateway (`ug`) CLI & `system.ai.*` wiring status for Browser Terminal."""
+    if not _terminal_enabled(request.app):
+        return disabled_terminal_status()  # #128: one truthful "off" state, nothing probed
     _record_obo_token(request)
     return await _get_ug_provisioner(request.app).status()
 

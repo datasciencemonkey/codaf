@@ -309,6 +309,38 @@ def _log_detail(text: str) -> str:
     return " | ".join(line.strip() for line in (text or "").splitlines() if line.strip())[-500:]
 
 
+def disabled_terminal_status() -> dict[str, Any]:
+    """Status for an app whose Browser Terminal is off (`enable_terminal=false`, #128).
+
+    Static: nothing is probed or installed, and no bearer is looked at.
+    """
+    components = {
+        key: {"ready": False}
+        for key in ("ug", "databricks_cli", "claude", "codex", "configured", "bearer")
+    }
+    return {
+        "phase": "disabled",
+        "enabled": False,
+        "step": None,
+        "components": components,
+        "error": None,
+        "auto_provision": False,
+        "installed": False,
+        "ug_path": None,
+        "ug_version": None,
+        "configured": False,
+        "workspace_host": "",
+        "model_location": DEFAULT_MODEL_LOCATION,
+        "default_claude_model": DEFAULT_SYSTEM_AI_CLAUDE_MODEL,
+        "default_codex_model": DEFAULT_SYSTEM_AI_CODEX_MODEL,
+        "bearer_ready": False,
+        "agents_detected": {},
+        "installing": False,
+        "last_error": None,
+        "auth": None,
+    }
+
+
 class UgTerminalProvisioner:
     """Bakes `ug`, the Databricks CLI, Claude Code & Codex into the container (rootless) and wires
     them to Databricks `system.ai.*` via headless bearer auth — zero setup clicks (#120)."""
@@ -482,6 +514,7 @@ class UgTerminalProvisioner:
             phase = "idle"
         return {
             "phase": phase,
+            "enabled": True,
             "step": self._step if self._installing else None,
             "components": components,
             "error": self._last_error,
