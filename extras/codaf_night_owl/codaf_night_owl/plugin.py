@@ -1,53 +1,50 @@
-"""codaf.auth_plugins entry point contributing Night Owl routes ONLY in dev builds."""
+"""`codaf.auth_plugins` entry point for Night Owl (dev builds only; excluded from Marketplace)."""
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, Field
+from codaf_night_owl.mode import NightOwlMode
 
-from codaf_night_owl.rotator import NightOwlError, NightOwlRotator
+logger = logging.getLogger(__name__)
 
-
-class _EnableNightOwlRequest(BaseModel):
-    workspace_host: str = Field(min_length=8)
-    bootstrap_token: str = Field(min_length=8)
+OFFLINE_OAUTH_HINT = (
+    "Night Owl needs offline OAuth: set CODAF_ENABLE_OFFLINE_OAUTH=true and "
+    "CODAF_OAUTH_CLIENT_ID on the app, then redeploy."
+)
 
 
 class NightOwlAuthPlugin:
-    """Implements codaf.protocols.AuthPlugin for dev-variant Night Owl installs."""
+    """Implements codaf.protocols.AuthPlugin: registers the Night Owl terminal bearer mode."""
 
     name = "night-owl"
 
-    def get_router(self) -> APIRouter:
-        router = APIRouter(prefix="/api/auth/night-owl", tags=["night-owl"])
+    def __init__(self) -> None:
+        self.mode: NightOwlMode | None = None
 
-        @router.get("/status")
-        async def night_owl_status(request: Request) -> dict[str, Any]:
-            rot: NightOwlRotator | None = getattr(request.app.state, "night_owl_rotator", None)
-            if rot is None:
-                return {"enabled": False, "active_token_id": None}
-            return rot.status()
+    async def start(self, ctx: Any) -> None:
+        modes = getattr(ctx, "terminal_modes", None)
+        if modes is None:
+            return  # Browser Terminal disabled: nothing to drive
+        broker = ctx.broker
+        device_client = ctx.device_code_client
+        reason: str | None = None
+        if (
+            not getattr(ctx.settings, "enable_offline_oauth", False)
+            or device_client is None
+            or not callable(getattr(broker, "get_access_bearer", None))
+        ):
+            reason = OFFLINE_OAUTH_HINT
+        self.mode = NightOwlMode(
+            broker=None if reason else broker,
+            device_client=None if reason else device_client,
+            unavailable_reason=reason,
+            workspace_host=getattr(ctx, "workspace_host", None),
+        )
+        modes.register(self.mode)
+        logger.info("Night Owl mode registered (%s)", "unavailable" if reason else "available")
 
-        @router.post("/enable")
-        async def enable_night_owl(
-            payload: _EnableNightOwlRequest,
-            request: Request,
-        ) -> dict[str, Any]:
-            rot = NightOwlRotator(workspace_host=payload.workspace_host)
-            try:
-                st = await rot.enable(bootstrap_token=payload.bootstrap_token)
-            except NightOwlError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-            request.app.state.night_owl_rotator = rot
-            return st
-
-        @router.post("/disable")
-        async def disable_night_owl(request: Request) -> dict[str, Any]:
-            rot: NightOwlRotator | None = getattr(request.app.state, "night_owl_rotator", None)
-            if rot is None:
-                return {"enabled": False, "active_token_id": None}
-            return await rot.disable()
-
-        return router
+    async def aclose(self) -> None:
+        if self.mode is not None:
+            await self.mode.aclose()

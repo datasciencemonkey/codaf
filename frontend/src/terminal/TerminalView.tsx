@@ -4,6 +4,13 @@ import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
 import { mintTerminalWsTicket } from "../auth/webauthn";
 import { CloseIcon, TerminalIcon } from "../components/Icons";
+import {
+  AuthModeKnob,
+  type AuthModeAction,
+  type AuthModeKnobStatus,
+} from "./AuthModeKnob";
+
+export type { AuthModeKnobStatus, AuthModeOption } from "./AuthModeKnob";
 
 export interface TerminalTab {
   session_id: string;
@@ -27,6 +34,8 @@ export interface TerminalAuthStatus {
   origin?: string | null;
   /** e.g. "default_profile": a ~/.databrickscfg default profile outranks this wiring. */
   conflict?: string | null;
+  /** #122: OBO <-> plugin-mode knob; null when no auth plugin is installed (Marketplace). */
+  knob?: AuthModeKnobStatus | null;
 }
 
 export interface UgTerminalStatus {
@@ -95,6 +104,12 @@ interface Props {
   onSetupUg?: () => Promise<void> | void;
   onCreateSession?: (sshCommand?: string) => Promise<TerminalTab | void> | TerminalTab | void;
   onCloseSession?: (sessionId: string) => Promise<void> | void;
+  onSelectAuthMode?: AuthModeAction;
+  onForgetAuthMode?: AuthModeAction;
+  authModeBusy?: boolean;
+  authModeError?: string | null;
+  /** Fixed clock for tests; live views tick on their own. */
+  nowSeconds?: number;
 }
 
 export function TerminalView({
@@ -110,6 +125,11 @@ export function TerminalView({
   onSetupUg,
   onCreateSession,
   onCloseSession,
+  onSelectAuthMode,
+  onForgetAuthMode,
+  authModeBusy = false,
+  authModeError = null,
+  nowSeconds,
 }: Props) {
   const requiresWsTicket = wsTicketRequired ?? !devMode;
   const [tabs, setTabs] = useState<TerminalTab[]>(initialTabs);
@@ -533,6 +553,17 @@ export function TerminalView({
                 )}
               </span>
             </p>
+          )}
+          {auth?.knob && (
+            <AuthModeKnob
+              knob={auth.knob}
+              busy={authModeBusy}
+              clientError={authModeError}
+              touchIdSuffix={touchIdSuffix}
+              nowSeconds={nowSeconds}
+              onSelect={onSelectAuthMode}
+              onForget={onForgetAuthMode}
+            />
           )}
           {ugPhase === "error" && (
             <p className="codaf-ug-error" role="alert" data-testid="terminal-ug-error">

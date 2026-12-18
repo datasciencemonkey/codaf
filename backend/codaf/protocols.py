@@ -60,10 +60,18 @@ class WebAuthnCredentialStore(Protocol):
 
 @runtime_checkable
 class AuthPlugin(Protocol):
-    """Optional entry-point plugin contract (codaf.auth_plugins) for non-Marketplace extras."""
+    """Optional entry-point plugin contract (codaf.auth_plugins) for non-Marketplace extras.
+
+    Every hook is optional except ``name``: ``get_router() -> APIRouter`` mounts routes on the
+    main app, ``async start(ctx: AuthPluginContext)`` runs at runtime boot (e.g. to register a
+    terminal bearer mode), and ``async aclose()`` runs at shutdown.
+    """
 
     name: str
 
+
+@runtime_checkable
+class RouterAuthPlugin(AuthPlugin, Protocol):
     def get_router(self) -> APIRouter: ...
 
 

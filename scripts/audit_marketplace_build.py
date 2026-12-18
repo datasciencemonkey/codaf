@@ -12,7 +12,9 @@ from typing import Any
 import yaml
 
 FORBIDDEN_CORE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("night_owl", re.compile(r"\bnight_owl\b|\bcodaf_night_owl\b", re.IGNORECASE)),
+    # Every spelling (night_owl, NightOwl, night-owl, "Night Owl"): core and the shipped SPA only
+    # expose a neutral bearer-mode seam; the plugin supplies its own name at runtime (#122).
+    ("night_owl", re.compile(r"night[\s_-]?owl", re.IGNORECASE)),
     ("pat_rotator", re.compile(r"\bpat_rotator\b|\brotate_pat\b", re.IGNORECASE)),
     ("token_create_api", re.compile(r"/api/2\.0/token/create", re.IGNORECASE)),
     ("forbidden_all_apis_scope", re.compile(r"\ball-apis\b", re.IGNORECASE)),
@@ -32,9 +34,15 @@ REQUIRED_MARKETPLACE_EXCLUDES: tuple[str, ...] = (
 )
 
 FORBIDDEN_LOCKFILE_HOST = "cloud.databricks.com"
+STAGED_TEXT_SUFFIXES = frozenset(
+    {".py", ".yml", ".yaml", ".json", ".toml", ".md", ".lock", ".js", ".ts", ".tsx", ".css",
+     ".html", ".txt", ".cfg", ".ini", ".sh"}
+)
 
 
 MARKETPLACE_OPT_IN_VARIABLES = ("enable_terminal", "auto_install_ug")
+# #122: a Marketplace install never loads codaf.auth_plugins (e.g. Night Owl).
+MARKETPLACE_PINNED_VARIABLES = {"build_variant": "marketplace", "auth_plugin_paths": "none"}
 
 
 def _matches_any(rel_posix: str, patterns: list[str]) -> bool:
@@ -101,6 +109,12 @@ def audit_repo(root: Path) -> list[str]:
                     f'databricks.yml targets.marketplace.variables.{var_name} must be "false"'
                 )
 
+        for var_name, pinned in MARKETPLACE_PINNED_VARIABLES.items():
+            if str(mp_vars.get(var_name, "")).strip().lower() != pinned:
+                errors.append(
+                    f'databricks.yml targets.marketplace.variables.{var_name} must be "{pinned}"'
+                )
+
         apps = (dab.get("resources") or {}).get("apps") or {}
         if not apps:
             errors.append("databricks.yml must declare resources.apps")
@@ -118,12 +132,26 @@ def audit_repo(root: Path) -> list[str]:
     if core_dir.exists():
         for path in sorted(core_dir.rglob("*.py")):
             rel = path.relative_to(root).as_posix()
-            if "night_owl" in rel.lower() or "pat_rotat" in rel.lower():
+            if FORBIDDEN_CORE_PATTERNS[0][1].search(rel) or "pat_rotat" in rel.lower():
                 errors.append(f"Forbidden Night Owl/PAT filename in core package: {rel}")
             text = path.read_text(encoding="utf-8", errors="replace")
             for label, pattern in FORBIDDEN_CORE_PATTERNS:
                 if pattern.search(text):
                     errors.append(f"Forbidden pattern '{label}' found in core file: {rel}")
+
+    # 2b. frontend/dist ships to Marketplace, so its source must stay plugin-neutral (#122).
+    # Test files never reach the bundle and may name the plugin in fixtures.
+    night_owl_pattern = FORBIDDEN_CORE_PATTERNS[0][1]
+    spa_dir = root / "frontend" / "src"
+    if spa_dir.exists():
+        for path in sorted(spa_dir.rglob("*")):
+            if not path.is_file() or path.suffix not in {".ts", ".tsx", ".js", ".jsx", ".css"}:
+                continue
+            if ".test." in path.name:
+                continue
+            rel = path.relative_to(root).as_posix()
+            if night_owl_pattern.search(path.read_text(encoding="utf-8", errors="replace")):
+                errors.append(f"Forbidden pattern 'night_owl' found in shipped frontend: {rel}")
 
     # 3. Audit the actual staged Marketplace sync tree for leaked extras/docs or internal hosts
     if dab:
@@ -132,13 +160,18 @@ def audit_repo(root: Path) -> list[str]:
             if rel.startswith(("extras/", "docs/", "project-knowhow/", "tests/")):
                 errors.append(f"Forbidden path leaked into staged Marketplace artifact: {rel}")
                 continue
-            if path.suffix in {".py", ".yml", ".yaml", ".json", ".toml", ".md", ".lock"}:
+            if path.suffix in STAGED_TEXT_SUFFIXES:
                 text = path.read_text(encoding="utf-8", errors="replace")
                 for label, pattern in FORBIDDEN_STAGED_HOST_PATTERNS:
                     if pattern.search(text):
                         errors.append(
                             f"Forbidden staged host pattern '{label}' found in {rel}"
                         )
+                # #122: nothing Marketplace ships may name the dev-only plugin; prose docs
+                # (README.md, LICENSE) may describe that it exists.
+                already_scanned = rel.startswith("backend/codaf/")  # step 2 reports those
+                if path.suffix != ".md" and not already_scanned and night_owl_pattern.search(text):
+                    errors.append(f"Forbidden pattern 'night_owl' found in staged file: {rel}")
 
     # 4. Verify committed lockfiles contain zero internal Databricks proxy URLs
     for rel_lock in ("uv.lock", "frontend/package-lock.json"):

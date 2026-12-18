@@ -103,3 +103,67 @@ def test_audit_requires_marketplace_terminal_and_agent_auto_install_opt_in(
     dab.write_text(original.replace('enable_terminal: "false"', 'enable_terminal: "true"'))
     errors2 = audit_repo(root)
     assert any("enable_terminal" in e for e in errors2)
+
+
+def test_audit_fails_on_any_night_owl_spelling_in_core(tmp_path: Path) -> None:
+    """#122: core stays neutral; every spelling of the plugin's name is a leak."""
+    root = _copy_minimal_repo(tmp_path)
+    for i, spelling in enumerate(("NightOwl", "night-owl", "Night Owl", "NIGHT_OWL")):
+        (root / "backend" / "codaf" / f"leak{i}.py").write_text(f"LABEL = '{spelling}'\n")
+    errors = audit_repo(root)
+    leaked = [e for e in errors if "night_owl" in e]
+    assert len(leaked) == 4, errors
+
+
+def test_audit_scans_shipped_frontend_source_but_not_its_tests(tmp_path: Path) -> None:
+    """frontend/dist ships to Marketplace, so frontend/src must stay plugin-neutral too."""
+    root = _copy_minimal_repo(tmp_path)
+    src = root / "frontend" / "src" / "terminal"
+    src.mkdir(parents=True)
+    (src / "Knob.test.tsx").write_text("const label = 'Night Owl';\n")
+    assert audit_repo(root) == []
+    (src / "Knob.tsx").write_text("export const L = 'Night Owl';\n")
+    errors = audit_repo(root)
+    assert any("frontend/src/terminal/Knob.tsx" in e for e in errors)
+
+
+def test_audit_pins_marketplace_to_no_auth_plugins(tmp_path: Path) -> None:
+    """#122: Marketplace never loads an auth plugin (build variant + plugin paths pinned)."""
+    root = _copy_minimal_repo(tmp_path)
+    dab = root / "databricks.yml"
+    original = dab.read_text()
+    assert audit_repo(root) == []
+    dab.write_text(original.replace('build_variant: "marketplace"', 'build_variant: "dev"'))
+    assert any("build_variant" in e for e in audit_repo(root))
+    dab.write_text(
+        original.replace('auth_plugin_paths: "none"', 'auth_plugin_paths: "extras/x"')
+    )
+    assert any("auth_plugin_paths" in e for e in audit_repo(root))
+
+
+def test_dab_wires_the_opt_in_knobs_with_unchanged_defaults() -> None:
+    import yaml
+
+    dab = yaml.safe_load(Path("databricks.yml").read_text())
+    variables = dab["variables"]
+    assert variables["build_variant"]["default"] == "marketplace"
+    assert variables["auth_plugin_paths"]["default"] == "none"
+    assert variables["enable_offline_oauth"]["default"] == "false"
+    assert variables["oauth_client_id"]["default"] == "unconfigured"
+    app_env = dab["resources"]["apps"]["codaf_app"]["config"]["env"]
+    env = {e["name"]: e.get("value") for e in app_env}
+    assert env["CODAF_BUILD_VARIANT"] == "${var.build_variant}"
+    assert env["CODAF_AUTH_PLUGIN_PATHS"] == "${var.auth_plugin_paths}"
+    assert env["CODAF_ENABLE_OFFLINE_OAUTH"] == "${var.enable_offline_oauth}"
+    assert env["CODAF_OAUTH_CLIENT_ID"] == "${var.oauth_client_id}"
+
+
+def test_audit_scans_every_staged_non_doc_file_for_the_plugin_name(tmp_path: Path) -> None:
+    """Review M3: anything synced to Marketplace (bar prose docs) must not ship the plugin name."""
+    root = _copy_minimal_repo(tmp_path)
+    (root / "README.md").write_text("Night Owl is an optional dev plugin.\n")
+    assert audit_repo(root) == []  # prose docs may describe it
+    (root / "skills").mkdir()
+    (root / "skills" / "manifest.json").write_text('{"label": "Night Owl"}\n')
+    errors = audit_repo(root)
+    assert any("skills/manifest.json" in e for e in errors), errors

@@ -9,8 +9,15 @@ import os
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
+from codaf.observability import emit_security_audit
+from codaf.terminal.auth_modes import (
+    OBO_MODE_ID,
+    TerminalAuthModeError,
+    TerminalAuthModes,
+    UnknownTerminalAuthModeError,
+)
 from codaf.terminal.bearer_sidecar import OboTokenCache
 from codaf.terminal.capacity import CapacityExceededError
 from codaf.terminal.manager import PtySessionManager
@@ -96,6 +103,80 @@ async def setup_terminal_ug(request: Request) -> dict[str, Any]:
         return await prov.ensure_ready()
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+class TerminalAuthModeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: str = Field(min_length=2, max_length=32, pattern=r"^[a-z][a-z0-9-]{1,31}$")
+
+
+def _auth_modes(app: Any) -> TerminalAuthModes:
+    modes: TerminalAuthModes | None = getattr(app.state, "terminal_auth_modes", None)
+    if modes is None:
+        raise HTTPException(status_code=404, detail="Only OBO terminal auth is available here")
+    return modes
+
+
+def _require_passkey_step_up(request: Request) -> None:
+    """An unattended credential mode needs a real WebAuthn assertion, even in opt-in passkey
+    mode with nothing enrolled (where the middleware lets mutations through)."""
+    settings = getattr(request.app.state, "settings", None)
+    if settings is not None and settings.dev_mode:
+        return
+    if not request.scope.get("state", {}).get("webauthn_verified"):
+        raise HTTPException(
+            status_code=403,
+            detail="Enroll a passkey in Setup & Auth first: this needs a passkey step-up.",
+        )
+
+
+async def _run_mode_action(
+    request: Request, event: str, mode_id: str, action: Any
+) -> dict[str, Any]:
+    owner = str(request.scope.get("state", {}).get("owner_user", "")) or None
+    try:
+        await action
+    except UnknownTerminalAuthModeError as exc:
+        raise HTTPException(status_code=404, detail="Unknown terminal auth mode") from exc
+    except TerminalAuthModeError as exc:
+        emit_security_audit(f"{event}_refused", actor=owner, details={"mode": mode_id})
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    emit_security_audit(event, actor=owner, details={"mode": mode_id})
+    return await _get_ug_provisioner(request.app).status()
+
+
+@router.post("/api/terminal/auth-mode")
+async def select_terminal_auth_mode(
+    payload: TerminalAuthModeRequest, request: Request
+) -> dict[str, Any]:
+    """WebAuthn-guarded (default-deny) switch of the terminal bearer mode (#122).
+
+    `obo` reverts every terminal consumer to OBO immediately; any other id is a mode a
+    registered auth plugin supplied, and turning one on always needs a passkey step-up.
+    """
+    _check_terminal_allowed(request.app)
+    _record_obo_token(request)
+    modes = _auth_modes(request.app)
+    if payload.mode != OBO_MODE_ID:
+        _require_passkey_step_up(request)
+    return await _run_mode_action(
+        request, "terminal_auth_mode_select", payload.mode, modes.select(payload.mode)
+    )
+
+
+@router.post("/api/terminal/auth-mode/forget")
+async def forget_terminal_auth_mode(
+    payload: TerminalAuthModeRequest, request: Request
+) -> dict[str, Any]:
+    """WebAuthn-guarded (default-deny): the plugin wipes the credential its mode stored."""
+    _check_terminal_allowed(request.app)
+    _record_obo_token(request)
+    modes = _auth_modes(request.app)
+    _require_passkey_step_up(request)
+    return await _run_mode_action(
+        request, "terminal_auth_mode_forget", payload.mode, modes.forget(payload.mode)
+    )
 
 
 @router.post("/api/terminal/sessions")

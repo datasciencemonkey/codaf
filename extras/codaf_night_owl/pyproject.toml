@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "codaf-night-owl"
 version = "0.1.0"
-description = "Optional dev-only 10-minute PAT rotator plugin for CoDAF (excluded from Marketplace builds)"
+description = "Optional dev-only Night Owl mode for CoDAF: unattended auto-refreshing terminal auth (excluded from Marketplace builds)"
 requires-python = ">=3.11,<3.13"
 dependencies = [
     "fastapi>=0.115.0,<1.0.0",
