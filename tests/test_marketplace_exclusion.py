@@ -473,3 +473,16 @@ def test_audit_pins_app_yaml_to_the_marketplace_build_variant(tmp_path: Path) ->
     app.write_text(app.read_text().replace("value: marketplace", "value: dev"))
     errors = audit_repo(root)
     assert any("CODAF_BUILD_VARIANT" in e and "app.yaml" in e for e in errors), errors
+
+
+def test_audit_rejects_target_level_app_config_without_env(tmp_path: Path) -> None:
+    """If a target's config map replaced the base one, the env wiring would vanish with it."""
+    root = _copy_minimal_repo(tmp_path)
+    _rewrite_dab(
+        root,
+        lambda d: d["targets"]["dev"].update(
+            resources={"apps": {"codaf_app": {"config": {"command": ["python", "-m", "x"]}}}}
+        ),
+    )
+    errors = audit_repo(root)
+    assert any("targets.dev.resources.apps.codaf_app" in e for e in errors), errors

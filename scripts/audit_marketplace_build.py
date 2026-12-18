@@ -91,15 +91,15 @@ def _audit_off_on_every_target(dab: dict[str, Any]) -> list[str]:
                     f"exactly once, to ${{var.{var_name}}}"
                 )
 
-    # A target-level env list can replace the base one and drop or re-declare the wiring,
-    # so targets may not override app env at all.
+    # A target-level env list (or a whole config map) can replace the base one and drop or
+    # re-declare the wiring, so targets may not override app config at all.
     for target_name, target in targets.items():
         target_apps = (((target or {}).get("resources") or {}).get("apps")) or {}
         for app_name, app in target_apps.items():
-            if "env" in ((app or {}).get("config") or {}):
+            if "config" in (app or {}):
                 errors.append(
                     f"databricks.yml targets.{target_name}.resources.apps.{app_name} "
-                    "must not override config.env"
+                    "must not override config (it carries the flag env wiring)"
                 )
     return errors
 
