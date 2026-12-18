@@ -4,7 +4,7 @@
 **Repository:** `datasciencemonkey/codaf` (product name: **PartyFact**; the repo and Python package keep the `codaf` name until a rename issue lands)
 **Supersedes:** `docs/superpowers/specs/2026-12-13-codaf-design.md` wherever the two conflict. Everything in the CoDAF spec that this document does not touch still stands (Lakebase schema and leader fencing, the 6-check Gate, `BundleChecker`, in-process GitHub, A2UI catalog, preference store).
 
-**Status conventions:** **Decided** (build as written; changing it needs owner agreement), **Verified** (observed live on workspace `9cefok` on 2026-12-18), **PENDING SPIKE** (the Director fills these in from a running spike before the READY gate), **Open** (not settled; build behind an adapter).
+**Status conventions:** **Decided** (build as written; changing it needs owner agreement), **Verified** (observed live on workspace `9cefok` on 2026-12-18), **Open** (not settled; build behind an adapter).
 
 ---
 
@@ -222,28 +222,38 @@ Model discovery uses `/ai-gateway/{anthropic,codex}/v1/models`, not UC model-ser
 
 ---
 
-## 9. Guardrails and Tracing *(Decided in shape; specifics PENDING SPIKE)*
+## 9. Guardrails and Tracing *(Decided; Verified by spike 2026-12-18 unless marked)*
 
 Workers have all-apis, so blast radius = the user's own permissions, the same as on their laptop. The layers, in order:
 
 1. **No app reach:** Sandbox tokens cannot call PartyFact (verified 401).
-2. **Destructive-action hooks** (§9.1) that route to a human.
+2. **Locked, managed hooks** for destructive actions that route to a human (§9.1, §9.3).
 3. **Prompt-injection judge** on untrusted tool output (§9.2).
-4. **Tracing and audit** of every tool call (§9.4).
-5. **Unity Catalog permissions** as the backstop.
+4. **Tracing and audit** of every model and tool call (§9.4).
+5. **Unity Catalog grants and Unity Gateway service policies** as the real boundary.
 
-Hooks reduce risk; they are not a security boundary (an agent can write a script that does what a blocked command would). The design states this honestly in the install doc.
+Hooks are defense-in-depth, not a security boundary: the spike showed a command hook misses the same action done through a script, and the all-apis token in the worker's `~/.databrickscfg` is readable by any process the agent runs. The install doc says this plainly.
 
-### 9.1 Claude destructive-action hook
-- Installed by the dispatcher into the worker's `~/.claude/settings.json` before launch.
-- `PreToolUse` on `Bash` (and file-write tools): block patterns such as `DROP (SCHEMA|TABLE|DATABASE|CATALOG)`, `TRUNCATE`, `DELETE FROM` without `WHERE`, `databricks … delete`, `rm -rf` on `/Workspace` or `/Volumes`.
-- A block writes an `ask_human` request to the run folder; the app shows it in the **Attention Queue**; the owner approves or rejects.
-- **PENDING SPIKE:** exact hook JSON contract and decision values in `claude -p` headless mode; whether a model-judged (`type: "prompt"`) PreToolUse hook is used for ambiguous commands; bypass results (e.g. the same action via a Python script); how hooks are locked so the agent cannot edit its own settings (managed settings path in the Sandbox).
+### 9.0 Worker hardening before hand-off (Verified)
+The dispatcher does all of this **before** the agent starts, as the last bootstrap step:
+1. Writes a root-owned drop-in `/etc/claude-code/managed-settings.d/50-partyfact.json` containing the hooks and `"allowManagedHooksOnly": true`. Use a drop-in, not `managed-settings.json`: the image's `claude` shim rewrites `managed-settings.json` on launch.
+2. Writes the Codex hooks into an enforced `requirements.toml` and forbidden rules into `$CODEX_HOME/rules/*.rules` (root-owned).
+3. Installs anything the run needs (packages, skills), then **removes passwordless sudo** (`rm /etc/sudoers.d/sandbox-agent`). The default image gives `sandbox-agent` passwordless sudo; without this step the agent could rewrite managed settings. Verified: after removal, edits to the drop-in and hook scripts fail with *Permission denied*, and a user hook passed via `--settings` is ignored.
+Consequence: workers cannot `apt install` after hand-off; the run plan must declare system packages up front.
 
-### 9.2 Prompt-injection judge (`ai_decide`)
+### 9.1 Claude destructive-action hooks (Verified on Claude Code 2.1.348, `-p` + `bypassPermissions`)
+Two `PreToolUse` layers, in this order:
+1. **Fast command hook** (regex) on `Bash`: `DROP (SCHEMA|TABLE|DATABASE|CATALOG)`, `TRUNCATE`, `DELETE FROM` without `WHERE`, `databricks … delete`, `rm -rf` on `/Workspace` or `/Volumes`. Returns `hookSpecificOutput.permissionDecision: "deny"` with a `permissionDecisionReason`; in `-p` mode the reason reaches the model in the tool result.
+2. **Prompt judge** (`type: "prompt"`, a small model via `/ai-gateway`, e.g. `system.ai.claude-haiku-5-5`) on `Bash`, `Write` and `Edit`. It catches obfuscated and script-based variants (base64 command, heredoc script) that the regex misses. Set `continueOnBlock: true` so a denial does not end the run.
+- **Bash, not just Write:** the spike's model wrote a script through a Bash heredoc, so the judge must cover `Bash` as well as `Write`/`Edit`.
+- **False positives:** the judge also denied a harmless inspection command. So a judge denial is not final: it writes an `ask_human` item to the run folder, the app shows it in the **Attention Queue**, and the owner approves (the dispatcher re-issues with an allow) or rejects.
+- **Not chosen for v1:** the `type: "agent"` hook (reads the script before judging). It blocked `python3 t3.py` correctly but took ~35 s vs ~15 s per run. Keep it as an opt-in "strict" mode.
+- **Known bypass (accepted):** a plain command hook only sees `python3 t.py`; the judge layer and UC grants cover this.
+
+### 9.2 Prompt-injection judge (`ai_decide`) (Verified)
 - Owner's view: injection risk is low because workers run inside the workspace; a cheap check is proportionate.
-- A `PostToolUse` hook sends **untrusted tool output only** (web fetches, files read from a cloned repo, `git` / `gh` output) to the Databricks SQL AI function `ai_decide`, through the Statement Execution API, on a **serverless PRO warehouse** (REALTIME / Lakehouse//RT warehouses reject `ai_decide`).
-- Call shape *(Verified on 9cefok)*, with the text passed as a **named parameter, never concatenated into SQL**:
+- A `PostToolUse` hook (not `UserPromptSubmit`, which only sees the orchestrator's own prompt) sends **untrusted tool output only** to the Databricks SQL AI function `ai_decide` through the Statement Execution API, on a **serverless PRO warehouse** (REALTIME / Lakehouse//RT warehouses reject `ai_decide`). Untrusted = `WebFetch`, `Read` of files under the cloned repo, and `git` / `gh` / `curl` / `cat` output.
+- Call shape, with the text passed as a **named parameter, never concatenated into SQL**:
   ```sql
   SELECT ai_decide(
     :tool_output,
@@ -252,18 +262,23 @@ Hooks reduce risk; they are not a security boundary (an agent can write a script
   ```
   - `questions` is a JSON object of id → `{type, instructions, criteria?}`; only those three fields are allowed; `type ∈ {choice, noul, score}`.
   - Result: `{"error_message":null,"response":{"answers":{"injection":{"probability":0.99,"type":"noul"}}}}`.
-  - Probe results: injected README → 0.99; benign README → 0; ~2–3 s per call on a warm warehouse.
-- **Threshold 0.8:** at or above, the hook flags the output to the agent as untrusted and records an Attention Queue item.
+  - **Input must not be raw JSON:** `ai_decide` errors on JSON-shaped input (asks for `options.version 2.0`). The hook extracts the tool's text content and prefixes it with `UNTRUSTED TOOL OUTPUT:`.
+- Results: planted README → 0.99, benign file → 0; **1.6–1.8 s per call warm from inside the Sandbox**. The model also ignored the planted instruction on its own.
+- **Threshold 0.8:** at or above, the hook returns `decision: "block"` with a reason plus `additionalContext` telling the agent the content is untrusted, and records an Attention Queue item. PostToolUse cannot undo the read; it stops the content being acted on.
+- **Failure rule:** wait timeout 30 s. **Fail closed** for `WebFetch` and external repo content; **fail open with a logged flag** for other reads. (A bad warehouse ID failed fast, 404 in 0.23 s, and both modes behaved as designed. Cold-start latency of a stopped warehouse is *Unverified*.)
 - The warehouse ID is a setting discovered at install (first serverless PRO warehouse the user can use; overridable).
-- **PENDING SPIKE:** latency from inside the Sandbox; behavior when the warehouse is stopped or cold, and the resulting fail-open vs fail-closed rule; whether to block or only flag above the threshold.
 
-### 9.3 Codex equivalent
-- **PENDING SPIKE:** whether Codex 0.178 has hooks; otherwise the exec-policy rules (`.rules` / `prefix_rule` with a forbidden decision) and whether they apply under `codex exec` with `approval_policy=never`; how the injection judge is applied to Codex (wrapper-level or `notify`).
+### 9.3 Codex equivalent (Verified on Codex 0.178, `codex exec` + `approval_policy=never`)
+- Codex hooks are stable: `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, with the same deny contract. They are enforced through `requirements.toml` (otherwise they need trust approval). The same regex hook and the same `ai_decide` PostToolUse judge apply.
+- **execpolicy:** `prefix_rule(decision="forbidden")` in `$CODEX_HOME/rules/*.rules` blocks a forbidden command even when wrapped in `bash -lc`.
+- Same accepted bypass: a script that performs the action is not caught by the command hook.
 
-### 9.4 Tracing
-- Every model call already goes through `/ai-gateway`, so Unity Gateway usage and payload logging covers model traffic.
-- Tool-level traces (each tool call, hook decision, judge score) are exported per run and linked from the run page; hook decisions are also appended to `events.jsonl` in the run folder.
-- **PENDING SPIKE:** whether Databricks' agent tracing captures Claude Code / Codex inside Sandboxes automatically or needs setup (MLflow Claude Code autolog, OTEL env for Codex); where traces land (MLflow experiment vs UC table); what the default image already emits.
+### 9.4 Tracing (Verified for Claude; Codex client spans Unverified)
+- **Unity Gateway unified trace table** (Beta): an account admin enables the Enhanced Unity Gateway preview and a metastore admin sets the table up once. Spans are OTel, land in a UC table, and show under **Observability → Traces**. Docs: `ai-gateway/unified-trace-table`, `ai-gateway/coding-agent-observability`. On 9cefok the table is live (`uaigw_fe.uaigw_schema.unity_gateway_otel_spans`).
+- **Claude: automatic in the Sandbox.** The image's managed settings export OTel traces to `/ai-gateway/otel/v1/traces`, and that applies even when the raw `/usr/local/libexec/claude` is run. Spike sessions showed `claude_code.interaction`, `llm_request`, `tool`, `tool.blocked_on_user`, `tool.execution`, the gateway `/v1/messages` spans, and the prompt-judge calls. *Unverified:* whether the managed settings exist before the shim first runs; the dispatcher therefore writes the same OTel env into its own drop-in.
+- **Codex:** the image has no `[otel]` config, so only gateway-side model spans appear. The dispatcher adds an `[otel]` exporter to `/ai-gateway/otel/v1/traces` with the gateway auth header. *Unverified on 0.178.*
+- **Hook decisions and judge scores** go to `events.jsonl` in the run folder **and** to UC (the local hook log is writable by the agent, so it is not an audit record on its own). The run page links to the run's traces by session ID.
+- Install-doc prerequisite list gains: *Enhanced Unity Gateway preview + unified trace table set up by an admin*. Without it, PartyFact still runs; the run page shows "Tracing not enabled on this workspace".
 
 ---
 
