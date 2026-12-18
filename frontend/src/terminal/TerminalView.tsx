@@ -9,15 +9,21 @@ import {
   type AuthModeAction,
   type AuthModeKnobStatus,
 } from "./AuthModeKnob";
+import {
+  PAUSED_LABEL,
+  WAITING_LABEL,
+  derivePhase,
+  readinessLabel,
+  type UgPhase,
+} from "./readiness";
 
 export type { AuthModeKnobStatus, AuthModeOption } from "./AuthModeKnob";
+export { derivePhase, type UgPhase } from "./readiness";
 
 export interface TerminalTab {
   session_id: string;
   ssh_command?: string | null;
 }
-
-export type UgPhase = "idle" | "provisioning" | "awaiting_bearer" | "ready" | "error";
 
 export interface UgComponentStatus {
   ready: boolean;
@@ -30,6 +36,8 @@ export interface TerminalAuthStatus {
   cli_auth?: string;
   scopes?: string[];
   ready?: boolean;
+  /** #126: the selected plugin mode's session ended; it serves nothing until a re-login. */
+  paused?: boolean;
   /** Where the served bearer came from ("obo", "broker", ...). */
   origin?: string | null;
   /** e.g. "default_profile": a ~/.databrickscfg default profile outranks this wiring. */
@@ -40,6 +48,8 @@ export interface TerminalAuthStatus {
 
 export interface UgTerminalStatus {
   phase?: UgPhase;
+  /** #128: false when the app runs with enable_terminal=false (then phase is "disabled"). */
+  enabled?: boolean;
   step?: string | null;
   error?: string | null;
   auto_provision?: boolean;
@@ -70,13 +80,13 @@ const UG_COMPONENTS: { key: "ug" | "databricks_cli" | "claude" | "codex" | "conf
   { key: "configured", label: "system.ai link" },
 ];
 
-export function derivePhase(status: UgTerminalStatus | null, settingUp: boolean): UgPhase {
-  if (settingUp || status?.installing) return "provisioning";
-  if (status?.phase) return status.phase;
-  if (status?.last_error) return "error";
-  if (status?.installed && status?.configured) return "ready";
-  return "idle";
-}
+const GENERIC_SETUP_ERROR = "Coding agent setup failed. Retry; details are in the app logs.";
+/** Raw OS / interpreter text that must never reach the owner (#128). */
+const RAW_ERROR = /\[Errno\s*-?\d+\]|Traceback \(most recent call last\)/;
+
+export const TERMINAL_DISABLED_TEXT =
+  "The Browser Terminal is off for this app. It is a shell with the Databricks CLI, Claude Code " +
+  "and Codex; an admin can turn it on by redeploying with enable_terminal set to true.";
 
 /** One short line for the owner; full diagnostics stay in the server logs. */
 export function friendlyError(raw: string | null | undefined): string {
@@ -85,7 +95,7 @@ export function friendlyError(raw: string | null | undefined): string {
       .split(/\r?\n/)
       .map((l) => l.trim())
       .find((l) => l.length > 0) ?? "";
-  if (!first) return "Coding agent setup failed.";
+  if (!first || RAW_ERROR.test(raw ?? "")) return GENERIC_SETUP_ERROR;
   return first.length > 160 ? `${first.slice(0, 157)}…` : first;
 }
 
@@ -391,26 +401,31 @@ export function TerminalView({
         : ugStatus?.step
           ? `${ugStatus.step}…`
           : "Preparing…";
-  const ugPillLabel = ugBusy
-    ? "Setting up coding agents…"
-    : ugReady
-      ? `Ready · ${modelLocation}`
-      : ugPhase === "error"
-        ? "Setup needs attention"
-        : "Coding agents not set up";
+  const ugPillLabel = readinessLabel(ugPhase, modelLocation);
+  const terminalOff = ugPhase === "disabled";
   const launchDisabled = atCapacity && !active;
   const auth = ugStatus?.auth ?? null;
   const authReady = Boolean(auth?.ready);
   const authConflict = Boolean(auth?.conflict);
-  const authState = authConflict ? "conflict" : authReady ? "ready" : "pending";
-  const authScopes = (auth?.scopes ?? []).join(", ");
+  const authPaused = !authReady && (Boolean(auth?.paused) || ugPhase === "paused_auth");
+  const authState = authConflict
+    ? "conflict"
+    : authReady
+      ? "ready"
+      : authPaused
+        ? "paused"
+        : "pending";
+  const scopeList = auth?.scopes ?? [];
+  const authScopes = scopeList.join(", ");
   const authText = authConflict
     ? "A default profile in ~/.databrickscfg overrides this"
-    : !authReady
-      ? "Waiting for your session"
-      : auth?.origin === "broker"
-        ? "databricks runs as you · offline session"
-        : "databricks runs as you";
+    : authPaused
+      ? PAUSED_LABEL
+      : !authReady
+        ? WAITING_LABEL
+        : auth?.origin === "broker"
+          ? "databricks runs as you · offline session"
+          : "databricks runs as you";
   const authTitle = auth
     ? authConflict
       ? "The Databricks CLI picks the [__settings__] default_profile in ~/.databrickscfg " +
@@ -438,34 +453,43 @@ export function TerminalView({
     <section className="codaf-section" aria-label="Browser Terminal">
       <div className="codaf-section-head">
         <h2>Browser Terminal</h2>
-        <div className="codaf-input-row">
-          <span className="codaf-pill codaf-tabular" data-testid="terminal-capacity-pill">
-            {tabs.length} / {maxSessions} terminals
-          </span>
-          {liveWebSocket && active && (
-            <button type="button" onClick={handleSendCtrlC}>
-              Send Ctrl-C
+        {!terminalOff && (
+          <div className="codaf-input-row">
+            <span className="codaf-pill codaf-tabular" data-testid="terminal-capacity-pill">
+              {tabs.length} / {maxSessions} terminals
+            </span>
+            {liveWebSocket && active && (
+              <button type="button" onClick={handleSendCtrlC}>
+                Send Ctrl-C
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={atCapacity || creating}
+              title={atCapacity ? `Max ${maxSessions} terminals reached` : "Start a new scrubbed PTY tab"}
+              onClick={() => void handleNew()}
+            >
+              <TerminalIcon size={14} />
+              <span>{atCapacity ? `Max ${maxSessions} terminals` : "New Terminal Tab"}</span>
             </button>
-          )}
-          <button
-            type="button"
-            className="btn-primary"
-            disabled={atCapacity || creating}
-            title={atCapacity ? `Max ${maxSessions} terminals reached` : "Start a new scrubbed PTY tab"}
-            onClick={() => void handleNew()}
-          >
-            <TerminalIcon size={14} />
-            <span>{atCapacity ? `Max ${maxSessions} terminals` : "New Terminal Tab"}</span>
-          </button>
-        </div>
+          </div>
+        )}
       </div>
 
-      {(ugStatus || onSetupUg) && (
+      {terminalOff && (
+        <p className="codaf-terminal-off" data-testid="terminal-disabled">
+          {TERMINAL_DISABLED_TEXT}
+        </p>
+      )}
+
+      {!terminalOff && (ugStatus || onSetupUg) && (
         <div className="codaf-ug-bar" data-testid="terminal-ug-bar" data-phase={ugPhase}>
           <div className="codaf-ug-bar-head">
             <div className="codaf-ug-bar-meta">
               <span
                 className={`codaf-pill ${ugReady ? "is-ok" : ugPhase === "error" ? "is-err" : "is-warn"}`}
+                data-phase={ugPhase}
                 data-testid="terminal-ug-status-pill"
                 aria-live="polite"
               >
@@ -545,10 +569,17 @@ export function TerminalView({
               </span>
               <span className="codaf-ug-auth-text">
                 {authText}
-                {authScopes && !authConflict && (
+                {authScopes && !authConflict && !authPaused && (
                   <>
                     {" · "}
-                    <span data-testid="terminal-auth-scopes">{authScopes}</span>
+                    <span data-testid="terminal-auth-scopes">
+                      {scopeList.map((scope, i) => (
+                        <span key={scope}>
+                          {i > 0 && ", "}
+                          <span className="codaf-ug-scope">{scope}</span>
+                        </span>
+                      ))}
+                    </span>
                   </>
                 )}
               </span>
@@ -617,7 +648,7 @@ export function TerminalView({
         </div>
       )}
 
-      {tabs.length > 0 && (
+      {!terminalOff && tabs.length > 0 && (
         <div role="tablist" className="codaf-tablist" aria-label="Terminal Sessions">
           {tabs.map((t, idx) => {
             const label =
@@ -652,7 +683,7 @@ export function TerminalView({
         </div>
       )}
 
-      {active ? (
+      {terminalOff ? null : active ? (
         <div className="codaf-console" data-testid="terminal-pane">
           <div className="codaf-console-bar">
             <code>{active.ssh_command ?? `PTY session ${active.session_id}`}</code>
