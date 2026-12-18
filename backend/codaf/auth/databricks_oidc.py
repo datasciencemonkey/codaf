@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import re
 import shutil
 import tempfile
 import time
@@ -43,6 +44,14 @@ class DatabricksOIDCError(RuntimeError):
         super().__init__(message)
         self.error = error
         self.error_description = error_description
+
+
+_PLAIN_OAUTH_CODE = re.compile(r"[a-z_]{1,40}")
+
+
+def _code_for_message(err: str | None) -> str:
+    """Only a plain RFC 6749 code may appear in an exception message (core may show it)."""
+    return err if err and _PLAIN_OAUTH_CODE.fullmatch(err) else "unknown"
 
 
 def _oauth_error(resp: httpx.Response) -> tuple[str | None, str | None]:
@@ -246,8 +255,8 @@ class DatabricksDeviceCodeClient:
         if resp.status_code >= 400:
             err, desc = _oauth_error(resp)
             raise DatabricksOIDCError(
-                f"Device-code start failed ({resp.status_code}{', ' + err if err else ''}); "
-                "verify Workspace Device Code Authorization preview is enabled",
+                f"Device-code start failed ({resp.status_code}, {_code_for_message(err)}); "
+                "check the OAuth app's device-code authorization and scopes",
                 error=err,
                 error_description=desc,
             )
@@ -284,7 +293,7 @@ class DatabricksDeviceCodeClient:
             if resp.status_code == 400 and err in {"authorization_pending", "slow_down"}:
                 return {"status": "pending", "error": err}
             raise DatabricksOIDCError(
-                f"Device-code poll error ({resp.status_code}): {err or 'unknown'}",
+                f"Device-code poll error ({resp.status_code}): {_code_for_message(err)}",
                 error=err,
                 error_description=desc,
             )

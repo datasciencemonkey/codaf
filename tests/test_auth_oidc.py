@@ -479,3 +479,46 @@ async def test_device_code_errors_carry_the_oauth_error_code_for_next_step_copy(
         "status": "pending",
         "error": "slow_down",
     }
+
+
+async def test_device_code_error_messages_never_embed_odd_idp_error_text() -> None:
+    """#127 review: core's legacy route returns str(exc); only a plain OAuth code may appear."""
+    import pytest
+
+    from codaf.auth.databricks_oidc import DatabricksOIDCError
+
+    replies: dict[str, httpx.Response] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        u = str(request.url)
+        if u.endswith("/.well-known/oauth-authorization-server"):
+            return httpx.Response(
+                200,
+                json={
+                    "device_authorization_endpoint": "https://ws.cloud.databricks.com/oidc/v1/device/code",
+                    "token_endpoint": "https://ws.cloud.databricks.com/oidc/v1/token",
+                },
+            )
+        return replies["start" if u.endswith("/device/code") else "poll"]
+
+    client = DatabricksDeviceCodeClient(
+        workspace_host="https://ws.cloud.databricks.com",
+        cred_store=object(),  # type: ignore[arg-type]
+        client_id="codaf-custom-oauth-app",
+        transport=httpx.MockTransport(handler),
+    )
+    odd = "<script>alert(1)</script> " * 20
+    replies["start"] = httpx.Response(400, json={"error": odd})
+    with pytest.raises(DatabricksOIDCError) as start_err:
+        await client.start_device_login()
+    assert "script" not in str(start_err.value) and start_err.value.error == odd.strip()
+
+    replies["poll"] = httpx.Response(400, json={"error": odd})
+    with pytest.raises(DatabricksOIDCError) as poll_err:
+        await client.poll_device_login(device_code="dc")
+    assert "script" not in str(poll_err.value)
+
+    replies["poll"] = httpx.Response(502, text="<html>bad gateway</html>")
+    with pytest.raises(DatabricksOIDCError) as html_err:
+        await client.poll_device_login(device_code="dc")
+    assert html_err.value.error is None and "html" not in str(html_err.value)

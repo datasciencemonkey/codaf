@@ -30,7 +30,10 @@ def _var(name: str) -> str:
 
 
 def missing_dab_vars(settings: Any) -> list[str]:
-    """The DAB vars this running app visibly lacks (if the plugin runs, the first two are set)."""
+    """The DAB vars this running app visibly lacks.
+
+    The plugin is running, so the build is dev and the plugin is loaded (by path or installed).
+    """
     missing: list[str] = []
     if not getattr(settings, "enable_offline_oauth", False):
         missing.append(_var("enable_offline_oauth"))
@@ -86,6 +89,7 @@ START_FAILED_COPY = (
     "Couldn't start the Databricks login. Check oauth_client_id and that the custom OAuth app "
     "has device code and the Night Owl scopes."
 )
+UNREACHABLE_COPY = "Couldn't reach Databricks. Check the connection and try again."
 SIGN_IN_FAILED_COPY = "The login was declined or failed. Try again when you're ready."
 CODE_EXPIRED_COPY = "The code expired. Try again to get a new one."
 SLOW_DOWN_DETAIL = (
@@ -96,10 +100,14 @@ SLOW_DOWN_DETAIL = (
 
 def sign_in_error_copy(exc: BaseException, fallback: str) -> str:
     """Next-step copy for a device-code failure, keyed on the IdP's OAuth `error` code."""
+    import httpx
+
     from codaf.auth.databricks_oidc import DeviceCodeUnsupportedError
 
     if isinstance(exc, DeviceCodeUnsupportedError):
         return DEVICE_CODE_UNSUPPORTED_COPY
+    if isinstance(exc, httpx.TransportError):
+        return UNREACHABLE_COPY
     code = getattr(exc, "error", None)
     return SIGN_IN_ERROR_COPY.get(code, fallback) if isinstance(code, str) else fallback
 
@@ -108,4 +116,4 @@ def log_fields(exc: BaseException) -> tuple[str, str, str]:
     """(exception type, OAuth error code, truncated raw IdP description) for logs only."""
     code = getattr(exc, "error", None) or "-"
     desc = getattr(exc, "error_description", None) or ""
-    return type(exc).__name__, str(code), repr(str(desc)[:300])
+    return type(exc).__name__, repr(str(code)[:64]), repr(str(desc)[:300])

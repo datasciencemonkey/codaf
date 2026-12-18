@@ -413,9 +413,10 @@ class NightOwlMode:
                     )
                     return
                 if result.get("status") == "pending":
-                    if result.get("error") == "slow_down":
+                    # Only the latest reply counts: one early slow_down is not why a code expired.
+                    flow.slowed_down = result.get("error") == "slow_down"
+                    if flow.slowed_down:
                         interval += 5.0
-                        flow.slowed_down = True
                     continue
                 token, expires_at = await self._broker.get_access_bearer(
                     min_valid_seconds=SERVE_FLOOR_SECONDS

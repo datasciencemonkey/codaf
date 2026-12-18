@@ -363,3 +363,39 @@ def test_readme_and_spec_describe_the_device_code_design_not_pat_rotation() -> N
         for name, value in DAB_VARS[:3]:
             assert f"{name}={value}" in doc
         assert SCOPES in doc
+
+
+# ---------------------------------------------------------------------------- review follow-ups
+async def test_one_early_slow_down_then_no_approval_blames_expiry_not_databricks() -> None:
+    from codaf_night_owl.prerequisites import CODE_EXPIRED_COPY
+
+    idp = MockIdP(WS, pending_polls=10**6)
+    idp.slow_down_once = True
+    mode, modes = _rig(idp)
+    await modes.select(MODE_ID)
+    await mode.wait_flow()
+    st = await mode.knob_status()
+    assert st["state"] == "off" and st["error"] == CODE_EXPIRED_COPY
+
+
+async def test_network_failure_says_try_again_not_fix_your_config() -> None:
+    from codaf_night_owl.prerequisites import UNREACHABLE_COPY
+
+    def offline(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no route", request=request)
+
+    mode, modes = _rig(offline)  # type: ignore[arg-type]
+    with pytest.raises(TerminalAuthModeError) as err:
+        await modes.select(MODE_ID)
+    assert str(err.value) == UNREACHABLE_COPY and "oauth_client_id" not in UNREACHABLE_COPY
+
+
+def test_log_fields_escape_the_idp_error_code() -> None:
+    from codaf_night_owl.prerequisites import log_fields
+
+    from codaf.auth.databricks_oidc import DatabricksOIDCError
+
+    _, code, desc = log_fields(
+        DatabricksOIDCError("x", error="evil\nFORGED line", error_description="d\nx")
+    )
+    assert "\n" not in code and "\n" not in desc
