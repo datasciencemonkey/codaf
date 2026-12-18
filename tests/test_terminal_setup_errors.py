@@ -129,7 +129,7 @@ async def test_tls_interception_is_named(tmp_path: Path) -> None:
     )
     err = await _error(_prov(tmp_path, _Runner(), cli=False, cli_installer=_fail_with(tls)))
     assert err.startswith("Couldn't install the Databricks CLI")
-    assert "TLS" in err and "trust store" in err
+    assert "TLS" in err and "trust store" in err and err.endswith("then Retry.")
 
 
 async def test_network_failure_is_named(tmp_path: Path) -> None:
@@ -180,3 +180,13 @@ async def test_unexpected_oserror_never_leaks_errno(tmp_path: Path) -> None:
     err = await _error(_prov(tmp_path, _Runner(), cli=False, cli_installer=_fail_with(boom)))
     assert err.startswith("Couldn't install the Databricks CLI")
     assert "app logs" in err
+
+
+def test_every_friendly_line_fits_whole_in_one_bar_line() -> None:
+    from codaf.terminal.setup_errors import MAX_ERROR_CHARS, SetupStepError
+
+    names = ("Claude Code and Codex", "the Unity Gateway CLI", "the coding agent tools")
+    for what in names:
+        for reason in ("tool:uv", "npm", "tls", "network", "checksum", None):
+            line = str(SetupStepError(what, reason))
+            assert len(line) <= MAX_ERROR_CHARS and line.endswith("."), line

@@ -129,6 +129,7 @@ describe("disabled terminal (#128)", () => {
     expect(note.textContent).toMatch(/Browser Terminal is off/i);
     expect(note.textContent).toMatch(/admin/i);
     expect(note.textContent).toContain("enable_terminal");
+    expect(note.querySelector("code")?.textContent).toBe("enable_terminal");
     expect(screen.queryByRole("button", { name: /New Terminal Tab/i })).toBeNull();
     expect(screen.queryByTestId("terminal-ug-setup-btn")).toBeNull();
     expect(screen.queryByTestId("terminal-ug-bar")).toBeNull();

@@ -20,8 +20,8 @@ GENERIC_SETUP_ERROR = "Coding agent setup failed. Retry; details are in the app 
 _REASONS = {
     "npm": "npm isn't on this app's PATH and the direct download failed. Add Node.js "
     "(with npm), then Retry.",
-    "tls": "a download server's TLS certificate wasn't trusted. If egress uses a TLS proxy, "
-    "add its CA to the system trust store.",
+    "tls": "the download's TLS certificate wasn't trusted. Behind a TLS proxy? Add its CA to "
+    "the trust store, then Retry.",
     "network": "the download servers couldn't be reached. Check the app's network egress, "
     "then Retry.",
     "checksum": "a download failed its checksum check and was discarded. Retry; if it "

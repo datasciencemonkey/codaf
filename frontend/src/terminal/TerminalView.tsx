@@ -484,7 +484,12 @@ export function TerminalView({
 
       {terminalOff && (
         <p className="codaf-terminal-off" data-testid="terminal-disabled">
-          {TERMINAL_DISABLED_TEXT}
+          {TERMINAL_DISABLED_TEXT.split("enable_terminal").map((part, i) => (
+            <span key={i}>
+              {i > 0 && <code>enable_terminal</code>}
+              {part}
+            </span>
+          ))}
         </p>
       )}
 
