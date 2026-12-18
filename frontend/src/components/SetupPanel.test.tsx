@@ -122,7 +122,7 @@ describe("SetupPanel unattended terminal auth prerequisites (#127)", () => {
     expect(text).not.toMatch(/night[\s_-]?owl/i);
   });
 
-  it("marks what a Marketplace build is missing without contacting the IdP", () => {
+  it("calls a Marketplace build 'Dev deploys only' instead of warning that it is unhealthy", () => {
     render(
       <SetupPanel
         devMode={false}
@@ -139,11 +139,57 @@ describe("SetupPanel unattended terminal auth prerequisites (#127)", () => {
         omnigent={omnigent}
       />
     );
-    for (const name of ["build_variant", "auth_plugin_paths", "enable_offline_oauth", "oauth_client_id"]) {
+    const text = card().textContent ?? "";
+    expect(text).toContain("Dev deploys only");
+    expect(text).not.toMatch(/\bMissing\b|missing|Checked at login/);
+    expect(card().querySelector(".codaf-pill.is-warn")).toBeNull();
+    expect(text).toContain("build_variant=dev"); // the full list stays visible
+  });
+
+  it("counts an installed plugin as satisfying auth_plugin_paths", () => {
+    render(
+      <SetupPanel
+        devMode={false}
+        setup={{
+          ...base,
+          unattended_auth: {
+            build_variant: "dev",
+            plugin_paths: [],
+            plugin_mode_loaded: true,
+            offline_oauth_enabled: true,
+            oauth_client_configured: true,
+          },
+        }}
+        omnigent={omnigent}
+      />
+    );
+    expect(row("auth_plugin_paths").textContent).toContain("Set");
+    expect(row("oauth_app").textContent).toContain("Checked at login");
+    expect(card().textContent).toContain("Ready in Terminal");
+  });
+
+  it("marks what a dev build is missing without contacting the IdP", () => {
+    render(
+      <SetupPanel
+        devMode={false}
+        setup={{
+          ...base,
+          unattended_auth: {
+            build_variant: "dev",
+            plugin_paths: [],
+            plugin_mode_loaded: false,
+            offline_oauth_enabled: false,
+            oauth_client_configured: false,
+          },
+        }}
+        omnigent={omnigent}
+      />
+    );
+    for (const name of ["auth_plugin_paths", "enable_offline_oauth", "oauth_client_id"]) {
       expect(row(name).textContent).toContain("Missing");
     }
-    expect(row("oauth_app").textContent).toContain("Checked at login");
-    expect(card().textContent).toContain("4 missing");
+    expect(row("build_variant").textContent).toContain("Set");
+    expect(card().textContent).toContain("3 missing");
   });
 
   it("names only the missing var on a half-configured dev deploy and shows configured paths", () => {
@@ -214,10 +260,12 @@ describe("SetupPanel unattended terminal auth prerequisites (#127)", () => {
     expect(card().textContent).toContain("app logs");
   });
 
-  it("points the Databricks card at the prerequisites instead of a bare env var", () => {
+  it("keeps the offline OAuth pointer for factory runs and points terminal agents below", () => {
     render(<SetupPanel devMode={false} setup={base} omnigent={omnigent} />);
     const db = screen.getByTestId("setup-databricks-card").textContent ?? "";
     expect(db).not.toContain("CODAF_ENABLE_OFFLINE_OAUTH");
+    expect(db).toContain("enable_offline_oauth=true");
+    expect(db).toContain("oauth_client_id");
     expect(db).toContain("Unattended Terminal Auth");
   });
 });

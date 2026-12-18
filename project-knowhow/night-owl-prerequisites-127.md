@@ -20,6 +20,13 @@ description: Night Owl prerequisites in the product (#127) - which prerequisites
   reads `GET /api/setup/status` -> `unattended_auth` {`build_variant`, `plugin_paths`,
   `plugin_mode_loaded`, `offline_oauth_enabled`, `oauth_client_configured`} (client id as a
   yes/no only). Core stays neutral: the block names config, never the plugin.
+- Marketplace builds (`build_variant=marketplace`) can never load the plugin, so the card shows a
+  neutral "Dev deploys only" pill and no Set/Missing or "Checked at login" marks.
+- `auth_plugin_paths` counts as set when `plugin_mode_loaded`: an installed entry-point plugin
+  loads with no path (`registry.load_auth_plugins`).
+- The Databricks card keeps pointing overnight *factory* runs at core offline OAuth
+  (`enable_offline_oauth` + `oauth_client_id`, no plugin needed); only terminal agents need the
+  plugin.
 - IdP only: device code on the custom app, and its scopes. Setup & Auth labels them
   "Checked at login"; the sign-in error copy tells the owner which one failed.
 
@@ -35,7 +42,11 @@ description: Night Owl prerequisites in the product (#127) - which prerequisites
   assert it never reaches the 409 detail or the knob status.
 - Start failures also set the mode's `error`, so a reload still shows the next step.
 - `slow_down` is a pending state: the poll interval grows by 5 s and the enabling `detail` says
-  so. It becomes the error only if the code then expires.
+  so. It becomes the error only if the *latest* reply was `slow_down` when the code expired; one
+  early `slow_down` followed by no approval reads as a plain expiry.
+- `httpx.TransportError` maps to "Couldn't reach Databricks", not to config-fix copy.
+- Core OIDC exception messages embed the IdP `error` only if it matches `[a-z_]{1,40}`. Core's
+  legacy `/api/auth/device-code/start` returns `str(exc)` to the browser.
 - The browser logs each 409 from a refused ON as a console "Failed to load resource" error.
   That is expected; a CUJ that asserts zero console errors must not drive the start-error states.
 

@@ -36,7 +36,7 @@ variables:
     description: "Opt in to the device-code offline OAuth broker ('true' needs oauth_client_id)"
     default: "false"
   oauth_client_id:
-    description: "Registered custom OAuth app client ID for device-code offline OAuth (Databricks support must enable device code for the app; scopes model-serving ai-gateway genie files offline_access; sessions end after 24 h); 'unconfigured' disables it"
+    description: "Registered custom OAuth app client ID for device-code offline OAuth (for unattended terminal auth on a dev deploy, Databricks support must enable device code for the app and it needs scopes model-serving ai-gateway genie files offline_access; sessions end after 24 h); 'unconfigured' disables it"
     default: unconfigured
   orchestrator_model:
     description: "Unity AI Gateway 3-part UC model service name for Plan Coding orchestrator"
