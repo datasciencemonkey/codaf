@@ -23,7 +23,12 @@ from codaf.terminal.bearer_source import (
     Bearer,
     TerminalBearerSource,
 )
-from codaf.terminal.setup_errors import SetupStepError, combine, friendly_setup_error
+from codaf.terminal.setup_errors import (
+    SetupStepError,
+    combine,
+    configure_failure_line,
+    friendly_setup_error,
+)
 from codaf.terminal.tool_install import (
     Downloader,
     TextFetcher,
@@ -706,6 +711,16 @@ class UgTerminalProvisioner:
             ug_bin=ug_bin,
         )
 
+    async def _served_by_browser_session(self) -> bool:
+        """True when the terminal bearer is the owner's OBO token (a reload can re-consent)."""
+        seam = self._bearer_source
+        if seam is None:
+            return True
+        if seam.mode != OBO_MODE:
+            return False
+        serving = await seam()
+        return serving is None or serving.origin == "obo"
+
     async def configure_system_ai(self, *, ug_bin: str | None = None) -> None:
         """Run headless `ug configure` (bearer via DATABRICKS_BEARER_COMMAND, never a PAT)."""
         binary = ug_bin or self.find_ug_binary()
@@ -724,11 +739,14 @@ class UgTerminalProvisioner:
             "--verbose",
             "low",
         ]
-        rc, _out, err = await self._runner(argv, self._subprocess_env(), 300.0)
+        rc, out, err = await self._runner(argv, self._subprocess_env(), 300.0)
         if rc != 0:
+            # Raw ug text goes to the logs only; the bar gets one next step (#131).
             logger.warning("ug configure exited %s: %s", rc, _log_detail(err))
             raise RuntimeError(
-                "Couldn't connect coding agents to Databricks (ug configure failed)."
+                configure_failure_line(
+                    f"{err}\n{out}", browser_session=await self._served_by_browser_session()
+                )
             )
         self._write_fallback_configs(binary)
         self._configured = True

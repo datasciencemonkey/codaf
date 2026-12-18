@@ -7,6 +7,7 @@ Raw stderr and errno text only ever reach the server logs.
 from __future__ import annotations
 
 import errno
+import re
 import socket
 import ssl
 from collections.abc import Iterator
@@ -179,6 +180,54 @@ def combine(errors: list[SetupStepError]) -> SetupStepError:
     if len({e.reason for e in errors}) == 1:
         return SetupStepError(what, errors[0].reason)
     return SetupStepError(what, None)  # different causes: name both, details in the logs
+
+
+CONFIGURE_FAILED = "Couldn't connect coding agents to Databricks (ug configure failed)."
+# #131: the session's OAuth token lacks a scope `ug configure` needs. A new `user_api_scopes`
+# entry takes effect only once the owner approves it in Databricks, which a reload of the app
+# prompts for. No ASCII hyphens: the bar is plain text and Chrome may wrap after one.
+MISSING_UNITY_CATALOG_SCOPE = (
+    "Your Databricks session is missing the new Unity Catalog permission. Reload the app to "
+    "approve it, then Retry."
+)
+MISSING_SCOPE = (
+    "Your Databricks session is missing a permission coding agents need. Reload the app to "
+    "approve it, then Retry."
+)
+# An offline (refresh-token) session carries the custom OAuth app's scopes, so reloading the app
+# can't add one; the app's scope list needs it and the owner signs in again.
+OFFLINE_MISSING_UNITY_CATALOG_SCOPE = (
+    "Your offline Databricks session is missing the Unity Catalog permission. Add it to the "
+    "custom OAuth app's scopes, then sign in again."
+)
+OFFLINE_MISSING_SCOPE = (
+    "Your offline Databricks session is missing a permission coding agents need. Add it to the "
+    "custom OAuth app's scopes, then sign in again."
+)
+_SCOPE_FAILURE_MARKERS = (
+    "missing an oauth scope",
+    "does not have required scopes",
+)
+_REQUIRED_SCOPES = re.compile(r"required scopes?:\s*([a-z0-9_.:-]+(?:\s*,\s*[a-z0-9_.:-]+)*)")
+
+
+def configure_failure_line(output: str, *, browser_session: bool = True) -> str:
+    """The bar line for a failed `ug configure`, from its raw stdout/stderr (logged separately).
+
+    ug 0.2.5 reports a token without a needed OAuth scope as "missing an OAuth scope ... (HTTP
+    403 ...: Provided OAuth token does not have required scopes: unity-catalog)". Rich may wrap
+    that at the console width, so whitespace is collapsed before matching. ``browser_session``
+    is False when the bearer came from an offline session rather than the app's OBO token.
+    """
+    text = " ".join((output or "").split()).lower()
+    if "403" not in text or not any(m in text for m in _SCOPE_FAILURE_MARKERS):
+        return CONFIGURE_FAILED
+    match = _REQUIRED_SCOPES.search(text)
+    scopes = {s.strip() for s in match.group(1).split(",")} if match else set()
+    unity_catalog = "unity-catalog" in scopes
+    if not browser_session:
+        return OFFLINE_MISSING_UNITY_CATALOG_SCOPE if unity_catalog else OFFLINE_MISSING_SCOPE
+    return MISSING_UNITY_CATALOG_SCOPE if unity_catalog else MISSING_SCOPE
 
 
 def friendly_setup_error(exc: BaseException) -> str:

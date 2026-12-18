@@ -24,10 +24,18 @@ def _exe(path: Path, body: str = "#!/bin/sh\n") -> None:
 
 
 class _Runner:
-    def __init__(self, *, uv_missing: bool = False, uv_stderr: str = "", npm_stderr: str = ""):
+    def __init__(
+        self,
+        *,
+        uv_missing: bool = False,
+        uv_stderr: str = "",
+        npm_stderr: str = "",
+        configure_stderr: str = "",
+    ):
         self.uv_missing = uv_missing
         self.uv_stderr = uv_stderr
         self.npm_stderr = npm_stderr
+        self.configure_stderr = configure_stderr
 
     async def __call__(
         self, argv: list[str], env: dict[str, str], _timeout: float
@@ -42,6 +50,8 @@ class _Runner:
             return (0, "Databricks CLI v1.31.0" if name == "databricks" else "0.2.5", "")
         if name == "npm" and self.npm_stderr:
             return (1, "", self.npm_stderr)
+        if len(argv) > 1 and argv[1] == "configure" and self.configure_stderr:
+            return (1, "", self.configure_stderr)
         return (0, "", "")
 
 
@@ -224,3 +234,102 @@ def test_long_tool_names_never_push_the_next_action_off_the_line() -> None:
 
     line = str(SetupStepError("the coding agent tools", "tool:" + "x" * 60))
     assert len(line) <= 160 and line.endswith("then Retry.")
+
+
+# ug 0.2.5 `_raise_unity_gateway_scope_failure` (ucode/databricks.py), as seen live on 9cefok.
+UC_SCOPE_403 = (
+    "ERROR The access token for https://ws-128.cloud.databricks.com is missing an OAuth scope "
+    "required by the Unity Gateway APIs (HTTP 403 Forbidden: {\"error_code\":403,\"message\":"
+    "\"Provided OAuth token does not have required scopes: unity-catalog\"}). Re-authenticate "
+    "to mint a token with the needed scopes:\n  databricks auth login --host "
+    "https://ws-128.cloud.databricks.com\n"
+)
+CONFIGURE_RAW = ("403", "unity-catalog", "required scopes", "databricks auth login", "error_code")
+
+
+def _assert_no_raw_configure_text(err: str) -> None:
+    for marker in CONFIGURE_RAW:
+        assert marker not in err, (marker, err)
+
+
+async def test_unity_catalog_scope_403_says_reload_and_approve(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING)
+    err = await _error(_prov(tmp_path, _Runner(configure_stderr=UC_SCOPE_403)))
+    assert "Unity Catalog" in err and "Reload the app" in err and err.endswith("then Retry.")
+    _assert_no_raw_configure_text(err)
+    # The raw ug text is only in the server logs.
+    assert "required scopes: unity-catalog" in caplog.text
+
+
+async def test_scope_403_wrapped_across_lines_is_still_recognised(tmp_path: Path) -> None:
+    # Rich may wrap ug's error at the console width; matching must not depend on line breaks.
+    wrapped = UC_SCOPE_403.replace("required scopes: ", "required\nscopes: ")
+    err = await _error(_prov(tmp_path, _Runner(configure_stderr=wrapped)))
+    assert "Unity Catalog" in err
+
+
+async def test_other_missing_scope_403_gets_the_generic_permission_line(tmp_path: Path) -> None:
+    other = UC_SCOPE_403.replace("required scopes: unity-catalog", "required scopes: sql")
+    err = await _error(_prov(tmp_path, _Runner(configure_stderr=other)))
+    assert "Unity Catalog" not in err
+    assert "permission" in err and "Reload the app" in err and "Retry" in err
+    _assert_no_raw_configure_text(err)
+    assert "sql" not in err
+
+
+async def test_non_scope_configure_failure_keeps_the_generic_line(tmp_path: Path) -> None:
+    grants = (
+        "ERROR Databricks Unity Gateway model service access could not be verified on "
+        "https://ws-128.cloud.databricks.com (HTTP 403 Forbidden: PERMISSION_DENIED). Listing "
+        "Unity Catalog model services requires USE CATALOG on `system`.\n"
+    )
+    err = await _error(_prov(tmp_path, _Runner(configure_stderr=grants)))
+    assert err == "Couldn't connect coding agents to Databricks (ug configure failed)."
+
+
+def test_configure_lines_fit_whole_in_one_bar_line() -> None:
+    from codaf.terminal.setup_errors import (
+        CONFIGURE_FAILED,
+        MAX_ERROR_CHARS,
+        MISSING_SCOPE,
+        MISSING_UNITY_CATALOG_SCOPE,
+    )
+
+    for line in (CONFIGURE_FAILED, MISSING_SCOPE, MISSING_UNITY_CATALOG_SCOPE):
+        assert len(line) <= MAX_ERROR_CHARS and line.endswith(".") and "\n" not in line, line
+        # Plain-text bar copy: no ASCII hyphen a browser could wrap at (#127 trap).
+        assert "-" not in line, line
+
+
+async def test_scope_403_on_an_offline_session_says_fix_the_oauth_app_not_reload(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A plugin-provided (offline) bearer carries the custom OAuth app's scopes: reloading the app
+    # can't add a scope to it, so the next step is the app's scope list plus a new sign-in.
+    import time
+
+    from codaf.terminal.bearer_source import Bearer, TerminalBearerSource
+
+    async def _offline() -> Bearer:
+        return Bearer(token="offline-tok", expires_on=int(time.time()) + 600, origin="offline")
+
+    seam = TerminalBearerSource(_offline, mode="Unattended", scopes=("ai-gateway",))
+    prov = _prov(tmp_path, _Runner(configure_stderr=UC_SCOPE_403))
+    prov._bearer_source = seam
+    err = await _error(prov)
+    assert "Unity Catalog" in err and "OAuth app" in err and "sign in again" in err
+    assert "Reload" not in err
+    _assert_no_raw_configure_text(err)
+
+
+def test_offline_configure_lines_fit_whole_in_one_bar_line() -> None:
+    from codaf.terminal.setup_errors import (
+        MAX_ERROR_CHARS,
+        OFFLINE_MISSING_SCOPE,
+        OFFLINE_MISSING_UNITY_CATALOG_SCOPE,
+    )
+
+    for line in (OFFLINE_MISSING_SCOPE, OFFLINE_MISSING_UNITY_CATALOG_SCOPE):
+        assert len(line) <= MAX_ERROR_CHARS and line.endswith(".") and "-" not in line, line
