@@ -294,7 +294,7 @@ Hooks are defense-in-depth, not a security boundary: the spike showed a command 
 The default image gives `sandbox-agent` passwordless sudo (`/etc/sudoers.d/sandbox-agent`) and membership of the **root** and **docker** groups. Either is a path back to root, so hardening removes all three before the agent starts.
 
 **One root bootstrap script** (`/opt/partyfact/bootstrap.sh`, uploaded by the dispatcher). Because `execute_command_sync` stops at ~45 s, the dispatcher starts it with `nohup sudo …` and polls for its sentinel. In order, it:
-1. Installs everything the run needs: system packages declared by the run plan, skills, settings, hook scripts. After hand-off nothing can be installed.
+1. Installs **only PartyFact's own fixed files**: skills, settings, hook scripts, rules. **No input from the run plan, the repo, or the agent ever runs as root** (an apt postinst or pip setup step run as root could leave a setuid binary or root service that preflight would not catch). Repo dependencies are installed later by the agent as `sandbox-agent` in user space (uv, npm, pip `--user`); system (apt) packages are not available to v1 runs.
 2. Writes the Claude drop-in `/etc/claude-code/managed-settings.d/50-partyfact.json` (hooks, `"allowManagedHooksOnly": true`, and the OTel env from §9.4). Use a drop-in, not `managed-settings.json`: the image's `claude` shim rewrites `managed-settings.json` on launch. *(Verified.)*
 3. Writes the hook scripts to `/opt/partyfact/hooks/` and the attempt's approved-command allowlist (§9.5) to `/opt/partyfact/approved.json`, read by `pf-guard` for both Claude and Codex.
 4. Writes Codex enforcement to root-owned paths: `/etc/codex/requirements.toml` (hooks) and `/etc/codex/rules/partyfact.rules` (execpolicy). *Unverified:* that Codex 0.178 reads rules from `/etc/codex/rules/`; the spike tested only `$CODEX_HOME/rules/`. If Codex reads rules only from `$CODEX_HOME`, then `CODEX_HOME=/opt/partyfact/codex-home` becomes a **root-owned** directory whose `rules/` is root-owned and whose writable state dirs (`sessions/`, `log/`) are owned by `sandbox-agent`. The agent cannot rename entries in a directory it does not own.
@@ -312,7 +312,7 @@ The default image gives `sandbox-agent` passwordless sudo (`/etc/sudoers.d/sandb
 
 ### 9.1 Claude destructive-action hooks (Verified on Claude Code 2.1.348, `-p` + `bypassPermissions`)
 Two `PreToolUse` layers, in this order:
-1. **Fast command hook** (regex) on `Bash`: `DROP (SCHEMA|TABLE|DATABASE|CATALOG)`, `TRUNCATE`, `DELETE FROM` without `WHERE`, `databricks … delete`, `rm -rf` on `/Workspace` or `/Volumes`. Returns `hookSpecificOutput.permissionDecision: "deny"` with a `permissionDecisionReason`; in `-p` mode the reason reaches the model in the tool result.
+1. **Fast command hook** (regex) on `Bash`: `DROP (SCHEMA|TABLE|DATABASE|CATALOG)`, `TRUNCATE`, `DELETE FROM` without `WHERE`, `databricks … delete`, `rm -rf` on `/Workspace` or `/Volumes`. **Mandatory self-protection set** (never approvable in v1): `databricks apps …` and `databricks secrets …`, any call to `/api/2.0/apps` or `/api/2.0/secrets`, and writes to the PartyFact app's source path. Workers hold all-apis as the app's owner, so without this a prompt-injected worker could redeploy a backdoored PartyFact or read its secret scope (and with it the refresh token and GitHub token). The judge prompt names the same paths. *Residual risk* (stated in the install doc): a script can still make these calls; the judge layer and platform audit (§9.4) are the cover. Returns `hookSpecificOutput.permissionDecision: "deny"` with a `permissionDecisionReason`; in `-p` mode the reason reaches the model in the tool result.
 2. **Model judge** on `Bash`, `Write` and `Edit`, using a small model via `/ai-gateway` (e.g. `system.ai.claude-haiku-5-5`). It catches obfuscated and script-based variants (base64 command, heredoc script) that the regex misses. *(Director's call:)* layers 1 and 2 ship as **one command hook script** (`/opt/partyfact/hooks/pf-guard`) that checks, in order, the attempt's approved allowlist (§9.5), then the regex, then the model. The spike verified the judge as a `type: "prompt"` hook; a separate prompt hook would still deny an owner-approved command, because the most restrictive hook decision wins. The script's judge latency is *Unverified* (the prompt hook ran in ~15 s per run). Set `continueOnBlock: true` so a denial lets the agent carry on with other work.
 - **Bash, not just Write:** the spike's model wrote a script through a Bash heredoc, so the judge must cover `Bash` as well as `Write`/`Edit`.
 - **False positives:** the judge also denied a harmless inspection command. A denial is **final within the attempt**. The owner can approve the command for a **new attempt** (§9.5).
@@ -470,20 +470,52 @@ This extends the CoDAF spec's Claude-only `ask_human` resume (§5.4) to Codex an
 | File | Owner issue |
 |---|---|
 | `backend/codaf/worker/loop.py` | 5 |
-| `backend/codaf/runtime.py` | 8 (others add wiring via a one-line registration hook from issue 0) |
+| `backend/codaf/runtime.py` | 0 adds a component-registration hook (`register_component(name, factory)`) in `runtime.py`; issues 4, 5, 6 register through it and never edit `runtime.py` otherwise. 8 owns the rest. |
 | `backend/codaf/config.py` | 3 |
 | `backend/codaf/db/migrations.py` | 0 owns the file. `VERSIONED_MIGRATIONS` has versions 1–5 today; the runner applies every unapplied version in tuple order. Issue N appends versions in its own block `100+N*10+1 … 100+N*10+9` (issue 3 → 131…139), keeps the tuple sorted, never renumbers, and never depends on another open issue's migration. |
 
 | # | Issue | File scope |
 |---|---|---|
-| 0 | Interfaces: `CredentialProvider` (OBO vs secure-code, §6.4), `SandboxClient` (create/exec/upload/download/delete, with a fake), `MainAgent` (§5.1) | new `backend/codaf/interfaces/**`, `db/migrations.py` reservation scheme |
+| 0 | Interfaces: `CredentialProvider` (OBO vs secure-code, §6.4), `SandboxClient` (create/exec/upload/download/delete, with a fake), `MainAgent` (§5.1), and `prepare_worker(sandbox_client, attempt) -> PreparedWorker` (bootstrap + preflight contract, §9.0) | new `backend/codaf/interfaces/**`, the `runtime.py` registration hook, `db/migrations.py` reservation scheme |
 | 1 | Targets and packaging: scopes, terminal off, `app.yaml` resources, tag-tree audit, release-tag job with `frontend/dist`, retire `extras/codaf_night_owl/` | `databricks.yml`, `app.yaml`, `scripts/audit_marketplace_build.py`, `.github/workflows/**`, `extras/**` |
 | 2 | Remove passkeys | `auth/webauthn.py`, `api/webauthn.py`, `db/webauthn_store.py`, WebAuthn parts of `auth/middleware.py`, frontend passkey UI |
 | 3 | Runtime owner binding (§4) | `config.py`, `auth/middleware.py` (owner compare), `codaf.install_owner` migration, frontend claim screen |
 | 4 | Secure-code sign-in and key bootstrap (§6.2, §6.5) | new `auth/secure_code.py`, `api/auth.py`, `auth/broker.py` (reuse), `auth/cred_store.py`, header button and states |
-| 5 | SDK Sandbox dispatcher, background-identity rules, reaper, private-repo bundle (§6.4, §7, §8) | `execution/sandbox.py`, `worker/loop.py`, new `github/fetch.py` |
-| 6 | Worker bootstrap, hardening, hooks, judge, raw-binary launch (§9.0–9.3) | new `execution/worker_bootstrap/**`, `execution/codaf_wrapper.py` |
+| 5 | SDK Sandbox dispatcher, background-identity rules, reaper, private-repo bundle (§6.4, §7, §8). **Calls** `prepare_worker`; does not implement hardening. | `execution/sandbox.py`, `worker/loop.py`, new `github/fetch.py` |
+| 6 | **Implements** `prepare_worker`: bootstrap upload, `nohup sudo` + sentinel, preflight; hooks, judge, raw-binary launch (§9.0–9.3). Also verifies: `continueOnBlock` is a real hook field (else a plain deny), group removal takes effect for later exec calls, Codex reads `/etc/codex/rules/`, Codex `[otel]`. | new `execution/worker_bootstrap/**`, `execution/codaf_wrapper.py` |
 | 7 | Approvals and resume (§9.5) | `api/attention.py`, the approvals migration, frontend Attention Queue, resume path in `execution/` |
 | 8 | Embed the MainAgent, retire the orchestrator (§5.1) | new `backend/codaf/agent/**`, `llm/orchestrator.py` (removal), `api/registry.py`, `runtime.py` |
 | 9 | Partner skills, UC publish, `validate_pwaf`, evidence pack (§10) | `skills/partner/**`, new `backend/codaf/skills/**`, new `backend/codaf/evidence/**` |
 | 10 | Tracing and run page (§9.4) | OTel entries in issue 6's drop-in template (via a follow-up PR), frontend run view |
+
+---
+
+## 19. v1 Cut: First Functioning Version *(Owner direction 2026-12-18: ship a working loop, bank the rest)*
+
+**The loop:** sign in with secure code → chat with the agent → approve a run → the run executes in a guarded Sandbox → results shown.
+
+| In v1 | Scope |
+|---|---|
+| Issue 0 | `CredentialProvider` (secure-code path only), `SandboxClient` + fake, `prepare_worker`, the `runtime.py` registration hook |
+| Issue 4 | Secure-code sign-in on `DatabricksCredentialBroker`, using the `codaf-cred-key` resource the DAB already binds (`databricks.yml:116,123`). No secret-scope creation in v1 |
+| Issue 5 | SDK dispatcher, run-folder poll + download, delete, reaper (`pf-run-*`). Public repos only |
+| Issue 6 | Bootstrap (§9.0 with the fixed-files-only rule), hardening, preflight, `pf-guard` (allowlist → regex incl. self-protection set → judge), `ai_decide` judge, raw-binary launch |
+| Issue 1, first slice | Terminal flag and `in_app` off on all targets |
+
+- **Deploy target:** the Labs DAB (owner and JWKS from DAB variables; passkeys already opt-in off, `databricks.yml:20-22`).
+- **Chat:** the existing orchestrator (`draft_tickets`, then the Gate) stays for v1; the Agent Bricks MainAgent (issue 8) follows.
+- **Runs require secure-code sign-in in v1.** The signed-out OBO run path (§6.4) is deferred, which also sidesteps open item O2.
+- **Deferred to after v1:** issues 2, 3, 7, 8, 9, 10; the rest of issue 1; §6.5 secret-scope bootstrap; private-repo bundle (§8); signed-out OBO runs (§6.4). In v1 a hook denial is final for the run (no approve-and-resume until issue 7).
+
+## 20. Banked for Later *(fix the spec text before cutting that issue)*
+
+1. **Issue 3, owner match:** the Apps proxy sends `X-Forwarded-User` as `<scim_id>@<ws_id>` (`config.py:212-214`) while the Apps API `creator` is a username, and JWKS checks `sub == userName` (`jwks.py:197`); `config.py:269-272` fails closed without `CODAF_JWKS_URL`, which `app.yaml` does not set. Bind both id and username; default JWKS to `auto`.
+2. **Issue 7, forged approval hash:** `approval_requests.jsonl` is agent-writable. The app must recompute `sha256` from the command text it displays and never trust a supplied hash.
+3. **Issue 7, Codex approvals:** execpolicy `forbidden` rules (§9.3) still block an owner-approved command; generate rules per attempt with approved commands left out.
+4. **Issue 2 scope:** removing WebAuthn also touches `config.py`, `runtime.py`, `api/attention.py`, `api/auth.py`, `app.py`, `server.py`, `protocols.py`. Re-split or sequence it after 3, 4, 7, 8.
+5. **Tag-tree audit (§11):** today's `audit_marketplace_build.py` rules fail on any `extras/`, `docs/`, `tests/` path and on Night Owl text in `.md` files, all present in a tag tree. Say which rules change.
+6. **§6.5 claim is wrong:** losing `CODAF_CRED_KEY` loses more than the secure-code credential; it also derives HMAC keys for Genie approvals and the terminal auth mode (`runtime.py:282,371,442`). Correct before cutting the key-bootstrap work.
+7. **Signed-out runs (§6.4):** "create inside the approving request" changes the approval route (`attention.py:306`) and the Gate path; assign it to issues 5 and 7 explicitly.
+8. **Cross-run forgery:** a worker can write other runs' folders under the same user and forge their `result.json`. Mitigated by BundleChecker and no auto-merge; consider per-run signed results.
+9. **Unverified items** now owned by issue 6 (see §18): group removal, Codex `/etc/codex/rules/`, Codex `[otel]`, `continueOnBlock`.
+
