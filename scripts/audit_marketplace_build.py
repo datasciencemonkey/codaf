@@ -21,6 +21,13 @@ FORBIDDEN_CORE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("forbidden_databricks_cli_client", re.compile(r"\bdatabricks-cli\b", re.IGNORECASE)),
 )
 
+# #136 / PartyFact §6, §19: secure-code sign-in (`databricks-cli` public client, `all-apis
+# offline_access`) lives in ONE identity module; only there may those two strings appear.
+SECURE_CODE_MODULE = "backend/codaf/auth/secure_code.py"
+SECURE_CODE_ALLOWED_LABELS = frozenset(
+    {"forbidden_all_apis_scope", "forbidden_databricks_cli_client"}
+)
+
 FORBIDDEN_STAGED_HOST_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("internal_proxy_host", re.compile(r"(?:pypi|npm)-proxy\.cloud\.databricks\.com", re.I)),
     ("internal_fevm_host", re.compile(r"fevm-serverless-[a-z0-9]+\.cloud\.databricks\.com", re.I)),
@@ -40,9 +47,75 @@ STAGED_TEXT_SUFFIXES = frozenset(
 )
 
 
-MARKETPLACE_OPT_IN_VARIABLES = ("enable_terminal", "auto_install_ug")
+# enable_terminal is covered by OFF_ON_EVERY_TARGET below.
+MARKETPLACE_OPT_IN_VARIABLES = ("auto_install_ug",)
 # #122: a Marketplace install never loads codaf.auth_plugins (e.g. Night Owl).
 MARKETPLACE_PINNED_VARIABLES = {"build_variant": "marketplace", "auth_plugin_paths": "none"}
+# #136 / PartyFact §11, §12, §19: these stay "false" on EVERY target (default and overrides),
+# each wired to the app env var it controls so the app never falls back to code defaults.
+OFF_ON_EVERY_TARGET = {
+    "enable_terminal": "CODAF_ENABLE_TERMINAL",
+    "enable_in_app": "CODAF_ENABLE_IN_APP",
+    "require_passkey": "CODAF_REQUIRE_WEBAUTHN",
+}
+
+
+def _audit_off_on_every_target(dab: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    if "include" in dab:
+        errors.append(
+            "databricks.yml must not use include: (the audit reads databricks.yml only)"
+        )
+    variables = dab.get("variables") or {}
+    targets = dab.get("targets") or {}
+    for var_name in OFF_ON_EVERY_TARGET:
+        spec = variables.get(var_name)
+        default = spec.get("default") if isinstance(spec, dict) else None
+        if str(default).strip().lower() != "false":
+            errors.append(f'databricks.yml variables.{var_name}.default must be "false"')
+        for target_name, target in targets.items():
+            overrides = (target or {}).get("variables") or {}
+            if var_name in overrides and str(overrides[var_name]).strip().lower() != "false":
+                errors.append(
+                    f'databricks.yml targets.{target_name}.variables.{var_name} must be "false"'
+                )
+
+    # Each app env carries each wiring line exactly once, bound to its variable.
+    for app_name, app in ((dab.get("resources") or {}).get("apps") or {}).items():
+        env = [e for e in ((app or {}).get("config") or {}).get("env") or [] if isinstance(e, dict)]
+        for var_name, env_name in OFF_ON_EVERY_TARGET.items():
+            entries = [e for e in env if e.get("name") == env_name]
+            if len(entries) != 1 or entries[0].get("value") != f"${{var.{var_name}}}":
+                errors.append(
+                    f"databricks.yml resources.apps.{app_name}.config.env must set {env_name} "
+                    f"exactly once, to ${{var.{var_name}}}"
+                )
+
+    # A target-level env list (or a whole config map) can replace the base one and drop or
+    # re-declare the wiring, so targets may not override app config at all.
+    for target_name, target in targets.items():
+        target_apps = (((target or {}).get("resources") or {}).get("apps")) or {}
+        for app_name, app in target_apps.items():
+            if "config" in (app or {}):
+                errors.append(
+                    f"databricks.yml targets.{target_name}.resources.apps.{app_name} "
+                    "must not override config (it carries the flag env wiring)"
+                )
+    return errors
+
+
+def _audit_app_yaml_flags(app_yaml: dict[str, Any]) -> list[str]:
+    """app.yaml boots a Marketplace listing directly; no DAB variable reaches it."""
+    errors: list[str] = []
+    env = [e for e in app_yaml.get("env") or [] if isinstance(e, dict)]
+    for env_name in OFF_ON_EVERY_TARGET.values():
+        for e in env:
+            if e.get("name") == env_name and str(e.get("value")).strip().lower() != "false":
+                errors.append(f'app.yaml env {env_name} must be "false" when set')
+    variants = [e for e in env if e.get("name") == "CODAF_BUILD_VARIANT"]
+    if len(variants) != 1 or str(variants[0].get("value")).strip().lower() != "marketplace":
+        errors.append('app.yaml env must set CODAF_BUILD_VARIANT exactly once, to "marketplace"')
+    return errors
 
 
 def _matches_any(rel_posix: str, patterns: list[str]) -> bool:
@@ -115,6 +188,8 @@ def audit_repo(root: Path) -> list[str]:
                     f'databricks.yml targets.marketplace.variables.{var_name} must be "{pinned}"'
                 )
 
+        errors.extend(_audit_off_on_every_target(dab))
+
         apps = (dab.get("resources") or {}).get("apps") or {}
         if not apps:
             errors.append("databricks.yml must declare resources.apps")
@@ -126,16 +201,25 @@ def audit_repo(root: Path) -> list[str]:
         app_yaml = yaml.safe_load(app_yaml_path.read_text(encoding="utf-8")) or {}
         if "user_api_scopes" in app_yaml:
             errors.append("user_api_scopes belongs in databricks.yml, not app.yaml")
+        errors.extend(_audit_app_yaml_flags(app_yaml))
 
-    # 2. Verify zero Night Owl / PAT-rotation files or symbols under backend/codaf/
+    # 2. Verify zero Night Owl / PAT-rotation files or symbols in ANY file under backend/codaf/
     core_dir = root / "backend" / "codaf"
     if core_dir.exists():
-        for path in sorted(core_dir.rglob("*.py")):
+        for path in sorted(core_dir.rglob("*")):
             rel = path.relative_to(root).as_posix()
+            if path.is_symlink():
+                # The secure-code allowlist is keyed on a path, so core paths must be real.
+                errors.append(f"Forbidden symlink in core package: {rel}")
+                continue
+            if not path.is_file() or "__pycache__" in path.parts or path.suffix == ".pyc":
+                continue
             if FORBIDDEN_CORE_PATTERNS[0][1].search(rel) or "pat_rotat" in rel.lower():
                 errors.append(f"Forbidden Night Owl/PAT filename in core package: {rel}")
             text = path.read_text(encoding="utf-8", errors="replace")
             for label, pattern in FORBIDDEN_CORE_PATTERNS:
+                if rel == SECURE_CODE_MODULE and label in SECURE_CODE_ALLOWED_LABELS:
+                    continue
                 if pattern.search(text):
                     errors.append(f"Forbidden pattern '{label}' found in core file: {rel}")
 

@@ -8,14 +8,16 @@ from pathlib import Path
 from scripts.audit_marketplace_build import audit_repo
 from scripts.rewrite_lockfiles import rewrite_lockfiles
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
 
 def _copy_minimal_repo(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
     (root / "backend" / "codaf").mkdir(parents=True)
     (root / "backend" / "codaf" / "__init__.py").write_text('__version__ = "0.1.0"\n')
     (root / "frontend").mkdir(parents=True)
-    shutil.copy(Path("databricks.yml"), root / "databricks.yml")
-    shutil.copy(Path("app.yaml"), root / "app.yaml")
+    shutil.copy(REPO_ROOT / "databricks.yml", root / "databricks.yml")
+    shutil.copy(REPO_ROOT / "app.yaml", root / "app.yaml")
     (root / "uv.lock").write_text(
         'url = "https://files.pythonhosted.org/packages/x/foo-1.0.whl"\n'
     )
@@ -144,7 +146,7 @@ def test_audit_pins_marketplace_to_no_auth_plugins(tmp_path: Path) -> None:
 def test_dab_wires_the_opt_in_knobs_with_unchanged_defaults() -> None:
     import yaml
 
-    dab = yaml.safe_load(Path("databricks.yml").read_text())
+    dab = yaml.safe_load((REPO_ROOT / "databricks.yml").read_text())
     variables = dab["variables"]
     assert variables["build_variant"]["default"] == "marketplace"
     assert variables["auth_plugin_paths"]["default"] == "none"
@@ -167,3 +169,320 @@ def test_audit_scans_every_staged_non_doc_file_for_the_plugin_name(tmp_path: Pat
     (root / "skills" / "manifest.json").write_text('{"label": "Night Owl"}\n')
     errors = audit_repo(root)
     assert any("skills/manifest.json" in e for e in errors), errors
+
+
+def test_audit_allows_secure_code_strings_only_in_the_secure_code_module(
+    tmp_path: Path,
+) -> None:
+    """#136 / PartyFact §6, §19: the secure-code sign-in module is the one allowlisted home."""
+    root = _copy_minimal_repo(tmp_path)
+    auth = root / "backend" / "codaf" / "auth"
+    auth.mkdir()
+    (auth / "secure_code.py").write_text(
+        'CLIENT_ID = "databricks-cli"\nSCOPES = "all-apis offline_access"\n'
+    )
+    assert audit_repo(root) == []
+
+
+def test_audit_still_bans_secure_code_strings_outside_the_allowlisted_file(
+    tmp_path: Path,
+) -> None:
+    """Neighbours, look-alike names and nested copies of secure_code.py are not allowlisted."""
+    root = _copy_minimal_repo(tmp_path)
+    leak = 'CLIENT_ID = "databricks-cli"\nSCOPES = "all-apis offline_access"\n'
+    for rel in (
+        "auth/broker.py",
+        "auth/secure_code_helpers.py",
+        "auth/Secure_Code.py",
+        "terminal/auth/secure_code.py",
+        "secure_code.py",
+    ):
+        path = root / "backend" / "codaf" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(leak)
+    errors = audit_repo(root)
+    for rel in (
+        "auth/broker.py",
+        "auth/secure_code_helpers.py",
+        "auth/Secure_Code.py",
+        "terminal/auth/secure_code.py",
+        "secure_code.py",
+    ):
+        core_rel = f"backend/codaf/{rel}"
+        assert any("all_apis" in e and e.endswith(core_rel) for e in errors), (rel, errors)
+        assert any("databricks_cli" in e and e.endswith(core_rel) for e in errors), (rel, errors)
+
+
+def test_secure_code_allowlist_does_not_exempt_other_core_bans(tmp_path: Path) -> None:
+    """The allowlist covers only the two secure-code strings, never Night Owl or PAT minting."""
+    root = _copy_minimal_repo(tmp_path)
+    auth = root / "backend" / "codaf" / "auth"
+    auth.mkdir()
+    (auth / "secure_code.py").write_text(
+        'CLIENT_ID = "databricks-cli"\nLABEL = "Night Owl"\nURL = "/api/2.0/token/create"\n'
+    )
+    errors = audit_repo(root)
+    rel = "backend/codaf/auth/secure_code.py"
+    assert any("night_owl" in e and e.endswith(rel) for e in errors), errors
+    assert any("token_create_api" in e and e.endswith(rel) for e in errors), errors
+    assert not any("databricks_cli" in e for e in errors), errors
+
+
+# --- #136 / PartyFact §11, §12, §19: terminal, in_app and passkey are OFF on every target ---
+
+OFF_EVERYWHERE = {
+    "enable_terminal": "CODAF_ENABLE_TERMINAL",
+    "enable_in_app": "CODAF_ENABLE_IN_APP",
+    "require_passkey": "CODAF_REQUIRE_WEBAUTHN",
+}
+
+
+def _effective_vars(dab: dict, target: str) -> dict[str, str]:
+    values = {name: str(spec.get("default")) for name, spec in dab["variables"].items()}
+    overrides = (dab["targets"][target] or {}).get("variables") or {}
+    values.update({name: str(value) for name, value in overrides.items()})
+    return values
+
+
+def _target_app_env(dab: dict, target: str) -> dict[str, str]:
+    """Resolve the app env a target deploys, with stand-ins for workspace placeholders."""
+    import re
+
+    values = _effective_vars(dab, target)
+    base_env = dab["resources"]["apps"]["codaf_app"]["config"]["env"]
+    target_app = ((dab["targets"][target] or {}).get("resources") or {}).get("apps", {})
+    target_env = ((target_app.get("codaf_app") or {}).get("config") or {}).get("env")
+    env: dict[str, str] = {}
+    for item in target_env if target_env is not None else base_env:
+        if "value" not in item:
+            continue  # value_from secrets resolve at runtime
+        resolved = re.sub(r"\$\{var\.(\w+)\}", lambda m: values[m.group(1)], str(item["value"]))
+        env[item["name"]] = (
+            resolved.replace("${workspace.current_user.id}", "4242")
+            .replace("${workspace.current_user.userName}", "owner@example.com")
+            .replace("${workspace.current_user.domain_friendly_name}", "owner")
+        )
+    return env
+
+
+def test_every_target_keeps_terminal_in_app_and_passkey_off() -> None:
+    import yaml
+
+    dab = yaml.safe_load((REPO_ROOT / "databricks.yml").read_text())
+    assert dab["targets"]
+    app_env = {
+        e["name"]: e.get("value") for e in dab["resources"]["apps"]["codaf_app"]["config"]["env"]
+    }
+    for var_name, env_name in OFF_EVERYWHERE.items():
+        assert dab["variables"][var_name]["default"] == "false", var_name
+        assert app_env[env_name] == f"${{var.{var_name}}}", env_name
+        for target in dab["targets"]:
+            assert _effective_vars(dab, target)[var_name] == "false", (target, var_name)
+
+
+def test_every_target_boots_with_terminal_in_app_and_passkey_off() -> None:
+    """The env each target deploys, read by the real settings loader, keeps all three off.
+
+    Also forced to the dev build variant, where terminal and in_app default ON when their
+    env line is missing, so a dropped wiring line cannot hide behind the marketplace default.
+    """
+    import yaml
+
+    from codaf.config import load_settings
+
+    dab = yaml.safe_load((REPO_ROOT / "databricks.yml").read_text())
+    runtime = {
+        "DATABRICKS_APP_NAME": "codaf",
+        "DATABRICKS_APP_PORT": "8000",
+        "DATABRICKS_APP_URL": "https://codaf-1234567890123456.aws.databricksapps.com",
+        "DATABRICKS_HOST": "https://ws.cloud.databricks.com",
+        "DATABRICKS_WORKSPACE_ID": "1234567890123456",
+    }
+    for target in dab["targets"]:
+        for variant in (None, "dev"):
+            env = {**_target_app_env(dab, target), **runtime}
+            if variant:
+                env["CODAF_BUILD_VARIANT"] = variant
+            settings = load_settings(env)
+            assert settings.enable_terminal is False, (target, variant)
+            assert settings.enable_in_app is False, (target, variant)
+            assert settings.require_webauthn is False, (target, variant)
+
+
+def _rewrite_dab(root: Path, mutate) -> None:
+    import yaml
+
+    dab_path = root / "databricks.yml"
+    dab = yaml.safe_load(dab_path.read_text())
+    mutate(dab)
+    dab_path.write_text(yaml.safe_dump(dab, sort_keys=False))
+
+
+def test_audit_fails_when_any_target_turns_terminal_in_app_or_passkey_on(
+    tmp_path: Path,
+) -> None:
+    root = _copy_minimal_repo(tmp_path)
+    original = (root / "databricks.yml").read_text()
+    assert audit_repo(root) == []
+
+    cases = {
+        "default enable_terminal": (
+            "enable_terminal",
+            lambda d: d["variables"]["enable_terminal"].update(default="true"),
+        ),
+        "dev enable_in_app": (
+            "enable_in_app",
+            lambda d: d["targets"]["dev"].setdefault("variables", {}).update(enable_in_app="true"),
+        ),
+        "marketplace require_passkey": (
+            "require_passkey",
+            lambda d: d["targets"]["marketplace"]["variables"].update(require_passkey="true"),
+        ),
+        "new target enable_terminal": (
+            "enable_terminal",
+            lambda d: d["targets"].update(staging={"variables": {"enable_terminal": "TRUE"}}),
+        ),
+        "missing enable_in_app variable": (
+            "enable_in_app",
+            lambda d: d["variables"].pop("enable_in_app"),
+        ),
+    }
+    for case, (var_name, mutate) in cases.items():
+        (root / "databricks.yml").write_text(original)
+        _rewrite_dab(root, mutate)
+        errors = audit_repo(root)
+        assert any(var_name in e for e in errors), (case, errors)
+
+
+def test_audit_fails_when_app_env_drops_or_hardcodes_the_off_flags(tmp_path: Path) -> None:
+    """Without the env wiring the app falls back to code defaults (passkey on, in_app on in dev)."""
+    root = _copy_minimal_repo(tmp_path)
+    original = (root / "databricks.yml").read_text()
+
+    def _app_env(d: dict) -> list:
+        return d["resources"]["apps"]["codaf_app"]["config"]["env"]
+
+    def _drop_in_app(d: dict) -> None:
+        env = _app_env(d)
+        env[:] = [e for e in env if e["name"] != "CODAF_ENABLE_IN_APP"]
+
+    def _hardcode_terminal(d: dict) -> None:
+        for e in _app_env(d):
+            if e["name"] == "CODAF_ENABLE_TERMINAL":
+                e["value"] = "true"
+
+    for env_name, mutate in (
+        ("CODAF_ENABLE_IN_APP", _drop_in_app),
+        ("CODAF_ENABLE_TERMINAL", _hardcode_terminal),
+    ):
+        (root / "databricks.yml").write_text(original)
+        _rewrite_dab(root, mutate)
+        errors = audit_repo(root)
+        assert any(env_name in e for e in errors), (env_name, errors)
+
+
+# --- #136 review fixes: no way to turn the flags back on that the audit cannot see ---
+
+
+def test_audit_rejects_any_target_level_app_env_override(tmp_path: Path) -> None:
+    """A target env list can replace the base one and silently drop all three wiring lines."""
+    root = _copy_minimal_repo(tmp_path)
+
+    def _dev_env_without_wiring(d: dict) -> None:
+        base = d["resources"]["apps"]["codaf_app"]["config"]["env"]
+        kept = [e for e in base if e["name"] not in OFF_EVERYWHERE.values()]
+        d["targets"]["dev"]["resources"] = {"apps": {"codaf_app": {"config": {"env": kept}}}}
+
+    def _dev_env_turns_passkey_on(d: dict) -> None:
+        env = [{"name": "CODAF_REQUIRE_WEBAUTHN", "value": "true"}]
+        d["targets"]["dev"]["resources"] = {"apps": {"codaf_app": {"config": {"env": env}}}}
+
+    original = (root / "databricks.yml").read_text()
+    for mutate in (_dev_env_without_wiring, _dev_env_turns_passkey_on):
+        (root / "databricks.yml").write_text(original)
+        _rewrite_dab(root, mutate)
+        errors = audit_repo(root)
+        assert any("targets.dev.resources.apps.codaf_app" in e for e in errors), errors
+
+
+def test_audit_requires_each_wiring_line_exactly_once(tmp_path: Path) -> None:
+    root = _copy_minimal_repo(tmp_path)
+
+    def _duplicate_terminal(d: dict) -> None:
+        env = d["resources"]["apps"]["codaf_app"]["config"]["env"]
+        env.insert(0, {"name": "CODAF_ENABLE_TERMINAL", "value": "true"})
+
+    _rewrite_dab(root, _duplicate_terminal)
+    errors = audit_repo(root)
+    assert any("CODAF_ENABLE_TERMINAL" in e for e in errors), errors
+
+
+def test_audit_rejects_bundle_include(tmp_path: Path) -> None:
+    """`include:` merges other YAML files the audit does not read."""
+    root = _copy_minimal_repo(tmp_path)
+    _rewrite_dab(root, lambda d: d.update(include=["targets/*.yml"]))
+    errors = audit_repo(root)
+    assert any("include" in e for e in errors), errors
+
+
+def test_audit_fails_when_app_yaml_turns_a_flag_on(tmp_path: Path) -> None:
+    """A Marketplace listing boots from app.yaml, which no DAB target variable reaches."""
+    import yaml
+
+    root = _copy_minimal_repo(tmp_path)
+    original = (root / "app.yaml").read_text()
+    for env_name in OFF_EVERYWHERE.values():
+        app = yaml.safe_load(original)
+        app["env"].append({"name": env_name, "value": "true"})
+        (root / "app.yaml").write_text(yaml.safe_dump(app, sort_keys=False))
+        errors = audit_repo(root)
+        assert any(env_name in e and "app.yaml" in e for e in errors), (env_name, errors)
+
+
+def test_audit_bans_secure_code_strings_in_non_python_core_files(tmp_path: Path) -> None:
+    root = _copy_minimal_repo(tmp_path)
+    auth = root / "backend" / "codaf" / "auth"
+    auth.mkdir()
+    (auth / "secure_code.txt").write_text("all-apis\n")
+    (auth / "broker.pyi").write_text('CLIENT: str = "databricks-cli"\n')
+    (root / "backend" / "codaf" / "defaults.json").write_text('{"client": "databricks-cli"}\n')
+    errors = audit_repo(root)
+    for rel, label in (
+        ("backend/codaf/auth/secure_code.txt", "all_apis"),
+        ("backend/codaf/auth/broker.pyi", "databricks_cli"),
+        ("backend/codaf/defaults.json", "databricks_cli"),
+    ):
+        assert any(label in e and e.endswith(rel) for e in errors), (rel, errors)
+
+
+def test_audit_rejects_symlinks_in_core(tmp_path: Path) -> None:
+    """The allowlist is keyed on a path, so that path must be a real file."""
+    root = _copy_minimal_repo(tmp_path)
+    auth = root / "backend" / "codaf" / "auth"
+    auth.mkdir()
+    (root / "elsewhere.py").write_text('SCOPES = "all-apis"\n')
+    (auth / "secure_code.py").symlink_to(root / "elsewhere.py")
+    errors = audit_repo(root)
+    assert any("symlink" in e and "secure_code.py" in e for e in errors), errors
+
+
+def test_audit_pins_app_yaml_to_the_marketplace_build_variant(tmp_path: Path) -> None:
+    """Outside the marketplace variant, terminal and in_app default ON when their env is unset."""
+    root = _copy_minimal_repo(tmp_path)
+    app = root / "app.yaml"
+    app.write_text(app.read_text().replace("value: marketplace", "value: dev"))
+    errors = audit_repo(root)
+    assert any("CODAF_BUILD_VARIANT" in e and "app.yaml" in e for e in errors), errors
+
+
+def test_audit_rejects_target_level_app_config_without_env(tmp_path: Path) -> None:
+    """If a target's config map replaced the base one, the env wiring would vanish with it."""
+    root = _copy_minimal_repo(tmp_path)
+    _rewrite_dab(
+        root,
+        lambda d: d["targets"]["dev"].update(
+            resources={"apps": {"codaf_app": {"config": {"command": ["python", "-m", "x"]}}}}
+        ),
+    )
+    errors = audit_repo(root)
+    assert any("targets.dev.resources.apps.codaf_app" in e for e in errors), errors
