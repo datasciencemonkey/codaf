@@ -20,6 +20,23 @@ class ConfigureSetupRequest(BaseModel):
     mcp_services: list[str] = Field(default_factory=lambda: ["system.ai.genie_one_mcp"])
 
 
+def _unattended_auth(app: Any) -> dict[str, Any]:
+    """Locally checkable prerequisites for unattended terminal auth (#127): config only.
+
+    Setup & Auth names the missing DAB var from this; what only the IdP knows (device code on
+    the custom OAuth app, its scopes) is reported by the sign-in itself.
+    """
+    settings = app.state.settings
+    modes = getattr(app.state, "terminal_auth_modes", None)
+    return {
+        "build_variant": settings.build_variant,
+        "plugin_paths": list(settings.auth_plugin_paths),
+        "plugin_mode_loaded": bool(getattr(modes, "has_modes", False)),
+        "offline_oauth_enabled": bool(settings.enable_offline_oauth),
+        "oauth_client_configured": bool(settings.oauth_client_id),
+    }
+
+
 @router.get("/status")
 async def setup_status(request: Request) -> dict[str, Any]:
     vault = getattr(request.app.state, "github_vault", None)
@@ -31,6 +48,7 @@ async def setup_status(request: Request) -> dict[str, Any]:
         "databricks_auth_state": broker_state,
         "github_authenticated": bool(gh_status.get("authenticated", False)),
         "github_login": gh_status.get("login"),
+        "unattended_auth": _unattended_auth(request.app),
     }
 
 
