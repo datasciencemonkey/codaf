@@ -6,13 +6,9 @@ import logging
 from typing import Any
 
 from codaf_night_owl.mode import NightOwlMode
+from codaf_night_owl.prerequisites import missing_dab_vars, unavailable_hint
 
 logger = logging.getLogger(__name__)
-
-OFFLINE_OAUTH_HINT = (
-    "Night Owl needs offline OAuth: set CODAF_ENABLE_OFFLINE_OAUTH=true and "
-    "CODAF_OAUTH_CLIENT_ID on the app, then redeploy."
-)
 
 
 class NightOwlAuthPlugin:
@@ -35,7 +31,7 @@ class NightOwlAuthPlugin:
             or device_client is None
             or not callable(getattr(broker, "get_access_bearer", None))
         ):
-            reason = OFFLINE_OAUTH_HINT
+            reason = unavailable_hint(missing_dab_vars(ctx.settings))
         self.mode = NightOwlMode(
             broker=None if reason else broker,
             device_client=None if reason else device_client,

@@ -28,7 +28,8 @@ from codaf_night_owl.mode import (  # noqa: E402
     NightOwlMode,
     NightOwlState,
 )
-from codaf_night_owl.plugin import OFFLINE_OAUTH_HINT, NightOwlAuthPlugin  # noqa: E402
+from codaf_night_owl.plugin import NightOwlAuthPlugin  # noqa: E402
+from codaf_night_owl.prerequisites import unavailable_hint  # noqa: E402
 
 from codaf.auth.broker import CREDENTIAL_ROW_KEY, DatabricksCredentialBroker  # noqa: E402
 from codaf.auth.cred_store import EncryptedCredentialStore, derive_keyring  # noqa: E402
@@ -359,7 +360,9 @@ async def test_plugin_registers_unavailable_without_offline_oauth() -> None:
     assert knob is not None
     owl = knob["options"][1]
     assert owl["label"] == "Night Owl" and owl["state"] == "unavailable"
-    assert owl["detail"] == OFFLINE_OAUTH_HINT
+    assert owl["detail"] == unavailable_hint(
+        ["enable_offline_oauth=true", "oauth_client_id=CLIENT_ID"]
+    )
     with pytest.raises(TerminalAuthModeError):
         await modes.select(MODE_ID)
     assert seam.mode == OBO_MODE

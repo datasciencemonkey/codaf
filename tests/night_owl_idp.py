@@ -40,6 +40,11 @@ class MockIdP:
         self.deny = False
         self.revoked = False
         self.slow_down_once = False
+        # #127 error switches: (status, OAuth error body) for the device start or every poll.
+        self.start_error: tuple[int, dict] | None = None
+        self.poll_error: tuple[int, dict] | None = None
+        self.slow_down_always = False
+        self.advertise_device_code = True
         self._seq = itertools.count(1)
         self._device_codes: dict[str, int] = {}
         self.valid_refresh: set[str] = set()
@@ -78,6 +83,12 @@ class MockIdP:
                 return 404, {"error_code": "NOT_FOUND"}
             self.requests.append((path, {k: v for k, v in form.items() if k == "grant_type"}))
             if method == "GET" and path.endswith("/oidc/.well-known/oauth-authorization-server"):
+                if not self.advertise_device_code:
+                    return 200, {
+                        "issuer": f"{self.base}/oidc",
+                        "token_endpoint": f"{self.base}/oidc/v1/token",
+                        "grant_types_supported": ["refresh_token"],
+                    }
                 return 200, {
                     "issuer": f"{self.base}/oidc",
                     "token_endpoint": f"{self.base}/oidc/v1/token",
@@ -88,6 +99,8 @@ class MockIdP:
                     ],
                 }
             if method == "POST" and path.endswith("/oidc/v1/device/code"):
+                if self.start_error is not None:
+                    return self.start_error
                 n = next(self._seq)
                 code = f"device-code-{n}-SERVER-ONLY"
                 self._device_codes[code] = 0
@@ -125,6 +138,10 @@ class MockIdP:
                 return 400, {"error": "invalid_grant"}
             if self.deny:
                 return 400, {"error": "access_denied"}
+            if self.poll_error is not None:
+                return self.poll_error
+            if self.slow_down_always:
+                return 400, {"error": "slow_down"}
             if self.slow_down_once:
                 self.slow_down_once = False
                 return 400, {"error": "slow_down"}

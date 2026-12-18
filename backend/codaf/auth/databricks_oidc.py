@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import re
 import shutil
 import tempfile
 import time
@@ -27,7 +28,43 @@ _DISALLOWED_PUBLIC_CLI_CLIENT = "databricks" + "-cli"
 
 
 class DatabricksOIDCError(RuntimeError):
-    """Raised on Databricks OIDC discovery or device-code login failures."""
+    """Raised on Databricks OIDC discovery or device-code login failures.
+
+    `error` is the IdP's RFC 6749/8628 code (e.g. `invalid_scope`) so callers can show next-step
+    copy; `error_description` is raw IdP text, meant for logs only.
+    """
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        error: str | None = None,
+        error_description: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.error = error
+        self.error_description = error_description
+
+
+_PLAIN_OAUTH_CODE = re.compile(r"[a-z_]{1,40}")
+
+
+def _code_for_message(err: str | None) -> str:
+    """Only a plain RFC 6749 code may appear in an exception message (core may show it)."""
+    return err if err and _PLAIN_OAUTH_CODE.fullmatch(err) else "unknown"
+
+
+def _oauth_error(resp: httpx.Response) -> tuple[str | None, str | None]:
+    """The `error` / `error_description` of an OAuth error reply, if it is JSON."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return None, None
+    if not isinstance(body, dict):
+        return None, None
+    err = str(body.get("error") or "").strip() or None
+    desc = str(body.get("error_description") or body.get("message") or "").strip() or None
+    return err, desc
 
 
 class DeviceCodeUnsupportedError(DatabricksOIDCError):
@@ -216,9 +253,12 @@ class DatabricksDeviceCodeClient:
                 data={"client_id": self._client_id, "scope": " ".join(validated_scopes)},
             )
         if resp.status_code >= 400:
+            err, desc = _oauth_error(resp)
             raise DatabricksOIDCError(
-                f"Device-code start failed ({resp.status_code}); "
-                "verify Workspace Device Code Authorization preview is enabled"
+                f"Device-code start failed ({resp.status_code}, {_code_for_message(err)}); "
+                "check the OAuth app's device-code authorization and scopes",
+                error=err,
+                error_description=desc,
             )
         data = resp.json()
         return {
@@ -248,13 +288,15 @@ class DatabricksDeviceCodeClient:
                     "device_code": device_code,
                 },
             )
-        if resp.status_code == 400:
-            err = str(resp.json().get("error") or "")
-            if err in {"authorization_pending", "slow_down"}:
-                return {"status": "pending", "error": err}
-            raise DatabricksOIDCError(f"Device-code poll error: {err}")
         if resp.status_code >= 400:
-            raise DatabricksOIDCError(f"Device-code poll failed ({resp.status_code}): {resp.text}")
+            err, desc = _oauth_error(resp)
+            if resp.status_code == 400 and err in {"authorization_pending", "slow_down"}:
+                return {"status": "pending", "error": err}
+            raise DatabricksOIDCError(
+                f"Device-code poll error ({resp.status_code}): {_code_for_message(err)}",
+                error=err,
+                error_description=desc,
+            )
 
         data = resp.json()
         now = self._clock()
