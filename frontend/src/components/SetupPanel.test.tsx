@@ -115,7 +115,9 @@ describe("SetupPanel unattended terminal auth prerequisites (#127)", () => {
     const scopes = Array.from(card().querySelectorAll("[data-testid=unattended-scopes] code")).map(
       (c) => c.textContent
     );
-    expect(scopes.join(" ")).toBe("model-serving ai-gateway genie files offline_access");
+    expect(scopes.join(" ")).toBe(
+      "model-serving ai-gateway unity-catalog genie files offline_access"
+    );
     // Without status data nothing claims Set or Missing.
     expect(text).not.toMatch(/\bMissing\b|\bSet\b/);
     // Core SPA never names the plugin (Marketplace audit).

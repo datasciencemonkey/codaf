@@ -24,9 +24,17 @@ if TYPE_CHECKING:
     from codaf.terminal.bearer_sidecar import OboTokenCache
 
 OBO_MODE = "OBO"
-# Mirrors `resources.apps.codaf_app.user_api_scopes` in databricks.yml (parity-tested): an OBO
-# bearer can only do what these scopes allow.
-OBO_USER_API_SCOPES: tuple[str, ...] = ("model-serving", "ai-gateway", "genie", "files")
+# Mirrors the dev target's `user_api_scopes` in databricks.yml (parity-tested,
+# tests/test_scope_lists_agree_131.py): an OBO bearer can only do what these scopes allow. The
+# terminal only runs on dev deploys. `unity-catalog` is what `ug configure` needs to list system.ai
+# model services (#131).
+OBO_USER_API_SCOPES: tuple[str, ...] = (
+    "model-serving",
+    "ai-gateway",
+    "unity-catalog",
+    "genie",
+    "files",
+)
 # Never advertise a lease longer than this, so long-lived SDK clients come back for the freshest
 # OBO token instead of caching one until its real expiry.
 DEFAULT_MAX_LEASE_SECONDS = 600

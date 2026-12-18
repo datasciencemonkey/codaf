@@ -43,6 +43,9 @@ STAGED_TEXT_SUFFIXES = frozenset(
 MARKETPLACE_OPT_IN_VARIABLES = ("enable_terminal", "auto_install_ug")
 # #122: a Marketplace install never loads codaf.auth_plugins (e.g. Night Owl).
 MARKETPLACE_PINNED_VARIABLES = {"build_variant": "marketplace", "auth_plugin_paths": "none"}
+# #131: scopes only the Browser Terminal needs (`ug configure` lists system.ai model services via
+# the Unity Catalog API). The terminal is off for Marketplace, so these stay out of it.
+TERMINAL_ONLY_SCOPES = ("unity-catalog",)
 
 
 def _matches_any(rel_posix: str, patterns: list[str]) -> bool:
@@ -76,6 +79,33 @@ def stage_marketplace_files(root: Path, dab: dict[str, Any]) -> list[Path]:
             continue
         staged.append(path)
     return staged
+
+
+def _audit_user_api_scopes(apps: dict[str, Any], mp: dict[str, Any]) -> list[str]:
+    """Marketplace gets its own least-privilege `user_api_scopes` list (#131)."""
+    errors: list[str] = []
+    for name, app in apps.items():
+        if isinstance(app, dict) and "user_api_scopes" in app:
+            errors.append(
+                f"databricks.yml resources.apps.{name}.user_api_scopes must be set per target "
+                "(a shared list is concatenated into the Marketplace target)"
+            )
+    mp_apps = ((mp.get("resources") or {}).get("apps")) or {}
+    for name in apps:
+        scopes = (mp_apps.get(name) or {}).get("user_api_scopes")
+        if not scopes:
+            errors.append(
+                f"databricks.yml targets.marketplace.resources.apps.{name}.user_api_scopes "
+                "must be set"
+            )
+            continue
+        for scope in TERMINAL_ONLY_SCOPES:
+            if scope in scopes:
+                errors.append(
+                    f"databricks.yml targets.marketplace must not request the terminal-only "
+                    f"scope '{scope}'"
+                )
+    return errors
 
 
 def audit_repo(root: Path) -> list[str]:
@@ -118,6 +148,7 @@ def audit_repo(root: Path) -> list[str]:
         apps = (dab.get("resources") or {}).get("apps") or {}
         if not apps:
             errors.append("databricks.yml must declare resources.apps")
+        errors.extend(_audit_user_api_scopes(apps, mp))
 
     app_yaml_path = root / "app.yaml"
     if not app_yaml_path.exists():

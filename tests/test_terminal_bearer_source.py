@@ -136,7 +136,8 @@ def test_obo_scopes_match_databricks_yml_user_api_scopes() -> None:
     dab = yaml.safe_load(
         (Path(__file__).resolve().parents[1] / "databricks.yml").read_text(encoding="utf-8")
     )
-    scopes = dab["resources"]["apps"]["codaf_app"]["user_api_scopes"]
+    # The terminal runs only on dev deploys, so the dev target's list is the one OBO bearers get.
+    scopes = dab["targets"]["dev"]["resources"]["apps"]["codaf_app"]["user_api_scopes"]
     assert tuple(scopes) == OBO_USER_API_SCOPES
 
 

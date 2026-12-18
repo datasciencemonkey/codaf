@@ -36,7 +36,7 @@ variables:
     description: "Opt in to the device-code offline OAuth broker ('true' needs oauth_client_id)"
     default: "false"
   oauth_client_id:
-    description: "Registered custom OAuth app client ID for device-code offline OAuth (for unattended terminal auth on a dev deploy, Databricks support must enable device code for the app and it needs scopes model-serving ai-gateway genie files offline_access; sessions end after 24 h); 'unconfigured' disables it"
+    description: "Registered custom OAuth app client ID for device-code offline OAuth (for unattended terminal auth on a dev deploy, Databricks support must enable device code for the app and it needs scopes model-serving ai-gateway unity-catalog genie files offline_access; sessions end after 24 h); 'unconfigured' disables it"
     default: unconfigured
   orchestrator_model:
     description: "Unity AI Gateway 3-part UC model service name for Plan Coding orchestrator"
@@ -115,11 +115,8 @@ resources:
             value_from: codaf-cred-key
           - name: CODAF_WEBAUTHN_SETUP_CODE
             value_from: codaf-webauthn-setup-code
-      user_api_scopes:
-        - model-serving
-        - ai-gateway
-        - genie
-        - files
+      # user_api_scopes are set per target below. On merge a target's list is appended to this
+      # resource's, so a list here would stop Marketplace from dropping a scope (#131).
       resources:
         - name: codaf-cred-key
           secret:
@@ -140,6 +137,17 @@ resources:
 targets:
   dev:
     mode: development
+    resources:
+      apps:
+        codaf_app:
+          # unity-catalog: `ug configure` lists system.ai model services via
+          # /api/2.1/unity-catalog/model-services (#131). Only the Browser Terminal needs it.
+          user_api_scopes:
+            - model-serving
+            - ai-gateway
+            - unity-catalog
+            - genie
+            - files
     sync:
       include:
         - frontend/dist/**
@@ -163,6 +171,15 @@ targets:
       auto_install_ug: "false"
       build_variant: "marketplace"
       auth_plugin_paths: "none"
+    resources:
+      apps:
+        codaf_app:
+          # No unity-catalog: the terminal is off here and nothing else calls UC APIs (#131).
+          user_api_scopes:
+            - model-serving
+            - ai-gateway
+            - genie
+            - files
     sync:
       include:
         - app.yaml

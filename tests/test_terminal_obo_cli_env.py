@@ -147,7 +147,7 @@ async def test_status_reports_obo_auth_mode_scopes_and_readiness(tmp_path: Path)
     assert status["auth"] == {
         "mode": "OBO",
         "cli_auth": "metadata-service",
-        "scopes": ["model-serving", "ai-gateway", "genie", "files"],
+        "scopes": ["model-serving", "ai-gateway", "unity-catalog", "genie", "files"],
         "ready": False,
         "paused": False,
         "origin": None,

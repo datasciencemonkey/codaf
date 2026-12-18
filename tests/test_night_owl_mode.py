@@ -174,7 +174,9 @@ async def test_device_code_flow_keeps_the_code_server_side_and_activates_on_appr
     assert st["user_code"] == "OWL-0001" and st["verification_uri"] == f"{WS}/oidc/device"
     assert st["flow_id"] and len(st["flow_id"]) >= 12
     assert "SERVER-ONLY" not in json.dumps(await rig.modes.knob())  # device_code never leaks
-    assert idp.device_scopes == ["model-serving ai-gateway genie files offline_access"]
+    assert idp.device_scopes == [
+        "model-serving ai-gateway unity-catalog genie files offline_access"
+    ]
     assert rig.seam.mode == OBO_MODE and (await rig.seam()).token == "obo-tok"  # type: ignore[union-attr]
 
     # Pending polls change nothing; a slow_down backs the interval off by 5s.

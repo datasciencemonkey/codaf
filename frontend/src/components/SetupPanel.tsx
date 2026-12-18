@@ -22,7 +22,15 @@ export interface UnattendedAuthStatus {
   oauth_client_configured: boolean;
 }
 
-const UNATTENDED_SCOPES = ["model-serving", "ai-gateway", "genie", "files", "offline_access"];
+// Parity-tested against databricks.yml (tests/test_scope_lists_agree_131.py).
+const UNATTENDED_SCOPES = [
+  "model-serving",
+  "ai-gateway",
+  "unity-catalog",
+  "genie",
+  "files",
+  "offline_access",
+];
 const SESSION_CAP_HOURS = 24;
 
 interface DabVarRow {

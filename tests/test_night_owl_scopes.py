@@ -23,9 +23,11 @@ from codaf.auth.databricks_oidc import ALLOWED_DEVICE_SCOPES  # noqa: E402
 
 
 def test_default_scopes_are_minimal_and_include_ai_gateway_for_ug_claude_codex() -> None:
-    assert NIGHT_OWL_SCOPES == ("model-serving", "ai-gateway", "genie", "files", "offline_access")
+    assert NIGHT_OWL_SCOPES == (
+        "model-serving", "ai-gateway", "unity-catalog", "genie", "files", "offline_access"
+    )
     assert ALLOWED_NIGHT_OWL_SCOPES == {
-        "model-serving", "genie", "files", "offline_access", "ai-gateway"
+        "model-serving", "genie", "files", "offline_access", "ai-gateway", "unity-catalog"
     }
     # Every scope we ask for is also one the core device-code client accepts.
     assert set(NIGHT_OWL_SCOPES) <= ALLOWED_DEVICE_SCOPES

@@ -1,8 +1,10 @@
-"""Night Owl OAuth scopes: the allowed offline set plus `ai-gateway` (#122).
+"""Night Owl OAuth scopes: the app's OBO scopes plus `offline_access` (#122, #131).
 
 `offline_access` is what makes the IdP issue a refresh token. `ai-gateway` is required by `ug`,
-Claude Code and Codex for `/ai-gateway/*`. Nothing broader (`all-apis`, `sql`, `sandbox`, ...) is
-ever requested, and the public CLI client is never impersonated.
+Claude Code and Codex for `/ai-gateway/*`. `unity-catalog` is required by `ug configure`, which
+lists system.ai model services via `/api/2.1/unity-catalog/model-services`. Nothing broader
+(`all-apis`, `sql`, `sandbox`, ...) is ever requested, and the public CLI client is never
+impersonated.
 """
 
 from __future__ import annotations
@@ -10,13 +12,12 @@ from __future__ import annotations
 NIGHT_OWL_SCOPES: tuple[str, ...] = (
     "model-serving",
     "ai-gateway",
+    "unity-catalog",
     "genie",
     "files",
     "offline_access",
 )
-ALLOWED_NIGHT_OWL_SCOPES: frozenset[str] = frozenset(
-    {"model-serving", "genie", "files", "offline_access", "ai-gateway"}
-)
+ALLOWED_NIGHT_OWL_SCOPES: frozenset[str] = frozenset(NIGHT_OWL_SCOPES)
 # What the terminal bar shows the served token can do (offline_access is not an API scope).
 SERVED_SCOPES: tuple[str, ...] = tuple(s for s in NIGHT_OWL_SCOPES if s != "offline_access")
 

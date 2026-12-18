@@ -219,9 +219,13 @@ def test_databricks_yml_scopes_trimmed_and_marketplace_audit_blocks_all_apis_and
     tmp_path: Path,
 ) -> None:
     dab = yaml.safe_load((REPO_ROOT / "databricks.yml").read_text(encoding="utf-8"))
-    scopes = dab["resources"]["apps"]["codaf_app"]["user_api_scopes"]
+    targets = dab["targets"]
+    scopes = targets["marketplace"]["resources"]["apps"]["codaf_app"]["user_api_scopes"]
     assert set(scopes) == {"model-serving", "ai-gateway", "genie", "files"}
     assert "vector-search" not in scopes
+    # unity-catalog is a dev-only, terminal-only scope (#131).
+    dev_scopes = targets["dev"]["resources"]["apps"]["codaf_app"]["user_api_scopes"]
+    assert set(dev_scopes) == {"model-serving", "ai-gateway", "unity-catalog", "genie", "files"}
 
     # Real repo passes Marketplace audit
     assert audit_repo(REPO_ROOT) == []

@@ -95,7 +95,8 @@ class MockIdP:
                     "device_authorization_endpoint": f"{self.base}/oidc/v1/device/code",
                     "grant_types_supported": ["refresh_token", DEVICE_GRANT],
                     "scopes_supported": [
-                        "model-serving", "ai-gateway", "genie", "files", "offline_access"
+                        "model-serving", "ai-gateway", "unity-catalog", "genie", "files",
+                        "offline_access",
                     ],
                 }
             if method == "POST" and path.endswith("/oidc/v1/device/code"):

@@ -171,7 +171,7 @@ def test_night_owl_knob_device_code_rotation_pause_and_off_in_real_chrome(
                 ctx.close()
                 _shoot("enabling", "enabling")
                 assert idp.device_scopes == [
-                    "model-serving ai-gateway genie files offline_access"
+                    "model-serving ai-gateway unity-catalog genie files offline_access"
                 ]
 
                 # 3. The owner approves on the IdP; the page flips to ACTIVE by itself.

@@ -167,3 +167,30 @@ def test_audit_scans_every_staged_non_doc_file_for_the_plugin_name(tmp_path: Pat
     (root / "skills" / "manifest.json").write_text('{"label": "Night Owl"}\n')
     errors = audit_repo(root)
     assert any("skills/manifest.json" in e for e in errors), errors
+
+
+def test_audit_keeps_terminal_only_scopes_out_of_marketplace(tmp_path: Path) -> None:
+    """#131: `unity-catalog` is for `ug configure` in the Browser Terminal, which is off here."""
+    import yaml
+
+    root = _copy_minimal_repo(tmp_path)
+    dab_path = root / "databricks.yml"
+    clean = yaml.safe_load(dab_path.read_text())
+
+    leaked = yaml.safe_load(dab_path.read_text())
+    leaked["targets"]["marketplace"]["resources"]["apps"]["codaf_app"]["user_api_scopes"].append(
+        "unity-catalog"
+    )
+    dab_path.write_text(yaml.safe_dump(leaked))
+    assert any("unity-catalog" in e for e in audit_repo(root))
+
+    # A list on the shared resource is concatenated into every target, Marketplace included.
+    shared = yaml.safe_load(yaml.safe_dump(clean))
+    shared["resources"]["apps"]["codaf_app"]["user_api_scopes"] = ["model-serving"]
+    dab_path.write_text(yaml.safe_dump(shared))
+    assert any("resources.apps.codaf_app.user_api_scopes" in e for e in audit_repo(root))
+
+    missing = yaml.safe_load(yaml.safe_dump(clean))
+    del missing["targets"]["marketplace"]["resources"]
+    dab_path.write_text(yaml.safe_dump(missing))
+    assert any("targets.marketplace" in e and "user_api_scopes" in e for e in audit_repo(root))

@@ -29,7 +29,7 @@ from codaf_night_owl.scopes import NIGHT_OWL_SCOPES  # noqa: E402
 from codaf.terminal.auth_modes import TerminalAuthModeError, TerminalAuthModes  # noqa: E402
 from codaf.terminal.bearer_source import Bearer, TerminalBearerSource  # noqa: E402
 
-SCOPES = "model-serving ai-gateway genie files offline_access"
+SCOPES = "model-serving ai-gateway unity-catalog genie files offline_access"
 # The knob renders plain text, and real Chrome breaks after an ASCII hyphen ("ai-|gateway" on an
 # iPhone). Knob copy shows scopes with U+2011 (non-breaking hyphen) and points at Setup & Auth,
 # whose ASCII chips are the copy-safe source.
