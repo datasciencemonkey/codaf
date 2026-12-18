@@ -294,3 +294,87 @@ def test_every_target_boots_with_terminal_in_app_and_passkey_off() -> None:
         assert settings.enable_terminal is False, target
         assert settings.enable_in_app is False, target
         assert settings.require_webauthn is False, target
+
+
+def _rewrite_dab(root: Path, mutate) -> None:
+    import yaml
+
+    dab_path = root / "databricks.yml"
+    dab = yaml.safe_load(dab_path.read_text())
+    mutate(dab)
+    dab_path.write_text(yaml.safe_dump(dab, sort_keys=False))
+
+
+def test_audit_fails_when_any_target_turns_terminal_in_app_or_passkey_on(
+    tmp_path: Path,
+) -> None:
+    root = _copy_minimal_repo(tmp_path)
+    original = (root / "databricks.yml").read_text()
+    assert audit_repo(root) == []
+
+    cases = {
+        "default enable_terminal": (
+            "enable_terminal",
+            lambda d: d["variables"]["enable_terminal"].update(default="true"),
+        ),
+        "dev enable_in_app": (
+            "enable_in_app",
+            lambda d: d["targets"]["dev"].setdefault("variables", {}).update(
+                enable_in_app="true"
+            ),
+        ),
+        "marketplace require_passkey": (
+            "require_passkey",
+            lambda d: d["targets"]["marketplace"]["variables"].update(require_passkey="true"),
+        ),
+        "new target enable_terminal": (
+            "enable_terminal",
+            lambda d: d["targets"].update(staging={"variables": {"enable_terminal": "TRUE"}}),
+        ),
+        "missing enable_in_app variable": (
+            "enable_in_app",
+            lambda d: d["variables"].pop("enable_in_app"),
+        ),
+    }
+    for case, (var_name, mutate) in cases.items():
+        (root / "databricks.yml").write_text(original)
+        _rewrite_dab(root, mutate)
+        errors = audit_repo(root)
+        assert any(var_name in e for e in errors), (case, errors)
+
+
+def test_audit_fails_when_app_env_drops_or_hardcodes_the_off_flags(tmp_path: Path) -> None:
+    """Without the env wiring the app falls back to code defaults (passkey on, in_app on in dev)."""
+    root = _copy_minimal_repo(tmp_path)
+    original = (root / "databricks.yml").read_text()
+
+    def _app_env(d: dict) -> list:
+        return d["resources"]["apps"]["codaf_app"]["config"]["env"]
+
+    def _drop_in_app(d: dict) -> None:
+        env = _app_env(d)
+        env[:] = [e for e in env if e["name"] != "CODAF_ENABLE_IN_APP"]
+
+    def _hardcode_terminal(d: dict) -> None:
+        for e in _app_env(d):
+            if e["name"] == "CODAF_ENABLE_TERMINAL":
+                e["value"] = "true"
+
+    def _target_env_override(d: dict) -> None:
+        d["targets"]["dev"]["resources"] = {
+            "apps": {
+                "codaf_app": {
+                    "config": {"env": [{"name": "CODAF_REQUIRE_WEBAUTHN", "value": "true"}]}
+                }
+            }
+        }
+
+    for env_name, mutate in (
+        ("CODAF_ENABLE_IN_APP", _drop_in_app),
+        ("CODAF_ENABLE_TERMINAL", _hardcode_terminal),
+        ("CODAF_REQUIRE_WEBAUTHN", _target_env_override),
+    ):
+        (root / "databricks.yml").write_text(original)
+        _rewrite_dab(root, mutate)
+        errors = audit_repo(root)
+        assert any(env_name in e for e in errors), (env_name, errors)

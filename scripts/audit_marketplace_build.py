@@ -50,6 +50,56 @@ STAGED_TEXT_SUFFIXES = frozenset(
 MARKETPLACE_OPT_IN_VARIABLES = ("enable_terminal", "auto_install_ug")
 # #122: a Marketplace install never loads codaf.auth_plugins (e.g. Night Owl).
 MARKETPLACE_PINNED_VARIABLES = {"build_variant": "marketplace", "auth_plugin_paths": "none"}
+# #136 / PartyFact §11, §12, §19: these stay "false" on EVERY target (default and overrides),
+# each wired to the app env var it controls so the app never falls back to code defaults.
+OFF_ON_EVERY_TARGET = {
+    "enable_terminal": "CODAF_ENABLE_TERMINAL",
+    "enable_in_app": "CODAF_ENABLE_IN_APP",
+    "require_passkey": "CODAF_REQUIRE_WEBAUTHN",
+}
+
+
+def _audit_off_on_every_target(dab: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    variables = dab.get("variables") or {}
+    targets = dab.get("targets") or {}
+    for var_name in OFF_ON_EVERY_TARGET:
+        spec = variables.get(var_name)
+        default = spec.get("default") if isinstance(spec, dict) else None
+        if str(default).strip().lower() != "false":
+            errors.append(f'databricks.yml variables.{var_name}.default must be "false"')
+        for target_name, target in targets.items():
+            overrides = (target or {}).get("variables") or {}
+            if var_name in overrides and str(overrides[var_name]).strip().lower() != "false":
+                errors.append(
+                    f'databricks.yml targets.{target_name}.variables.{var_name} must be "false"'
+                )
+
+    for app_name, app in ((dab.get("resources") or {}).get("apps") or {}).items():
+        env = {
+            str(e.get("name")): e.get("value")
+            for e in ((app or {}).get("config") or {}).get("env") or []
+            if isinstance(e, dict)
+        }
+        for var_name, env_name in OFF_ON_EVERY_TARGET.items():
+            if env.get(env_name) != f"${{var.{var_name}}}":
+                errors.append(
+                    f"databricks.yml resources.apps.{app_name}.config.env.{env_name} "
+                    f"must be ${{var.{var_name}}}"
+                )
+
+    # A target may not re-declare these env vars and bypass the variable.
+    for target_name, target in targets.items():
+        target_apps = (((target or {}).get("resources") or {}).get("apps")) or {}
+        for app_name, app in target_apps.items():
+            for e in ((app or {}).get("config") or {}).get("env") or []:
+                name = e.get("name") if isinstance(e, dict) else None
+                if name in OFF_ON_EVERY_TARGET.values():
+                    errors.append(
+                        f"databricks.yml targets.{target_name}.resources.apps.{app_name} "
+                        f"must not override {name}"
+                    )
+    return errors
 
 
 def _matches_any(rel_posix: str, patterns: list[str]) -> bool:
@@ -121,6 +171,8 @@ def audit_repo(root: Path) -> list[str]:
                 errors.append(
                     f'databricks.yml targets.marketplace.variables.{var_name} must be "{pinned}"'
                 )
+
+        errors.extend(_audit_off_on_every_target(dab))
 
         apps = (dab.get("resources") or {}).get("apps") or {}
         if not apps:
