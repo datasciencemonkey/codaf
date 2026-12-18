@@ -87,8 +87,10 @@ class DatabricksCredentialBroker:
         transport: httpx.AsyncBaseTransport | httpx.BaseTransport | None = None,
         clock: Callable[[], float] | None = None,
         invalid_grant_backoff_seconds: float = 0.5,
+        credential_key: str = CREDENTIAL_ROW_KEY,
     ) -> None:
         self._conn = conn
+        self._credential_key = credential_key
         self._store = cred_store
         self._token_endpoint = token_endpoint
         self._client_id = client_id
@@ -112,7 +114,7 @@ class DatabricksCredentialBroker:
             return 0
         if self._paused_due_to_error:
             return 0
-        raw, _ = await self._store.load(CREDENTIAL_ROW_KEY)
+        raw, _ = await self._store.load(self._credential_key)
         bundle = OAuthTokenBundle.from_dict(raw) if raw is not None else self._in_memory_bundle
         if bundle is None:
             return 0
@@ -127,7 +129,7 @@ class DatabricksCredentialBroker:
             )
         if self._paused_due_to_error:
             return AuthState.PAUSED_AUTH.value
-        raw, _ = await self._store.load(CREDENTIAL_ROW_KEY)
+        raw, _ = await self._store.load(self._credential_key)
         has_session = raw is not None or self._in_memory_bundle is not None
         ttl = await self.remaining_ttl_seconds()
         return compute_auth_state(
@@ -157,12 +159,26 @@ class DatabricksCredentialBroker:
     async def forget_session(self) -> bool:
         """Wipe the stored refresh-token row and every in-memory copy. True if a row existed."""
         async with self._local_lock:
-            deleted = await self._store.delete(CREDENTIAL_ROW_KEY)
+            deleted = await self._store.delete(self._credential_key)
             self._unpersisted = None
             self._in_memory_bundle = None
             self._model_serving_token = None
             self._paused_due_to_error = False
             return deleted
+
+    async def adopt_session(self, bundle: OAuthTokenBundle) -> int:
+        """Store a freshly issued session (a new sign-in), replacing any earlier one.
+
+        The row is saved before the broker hands out the new access token, and a PAUSED_AUTH left
+        by the previous session is cleared. Returns the stored row version.
+        """
+        async with self._local_lock:
+            version = await self._store.save(self._credential_key, bundle.to_dict())
+            self._unpersisted = None
+            self._model_serving_token = None
+            self._in_memory_bundle = bundle
+            self._paused_due_to_error = False
+            return version
 
     async def _valid_bundle(self, min_valid_seconds: float) -> OAuthTokenBundle:
         if not self._enable_offline_oauth:
@@ -176,7 +192,7 @@ class DatabricksCredentialBroker:
                 load_kwargs: dict[str, Any] = {"for_update": True}
                 if tx_conn is not self._conn:
                     load_kwargs["conn"] = tx_conn
-                raw, version = await self._store.load(CREDENTIAL_ROW_KEY, **load_kwargs)
+                raw, version = await self._store.load(self._credential_key, **load_kwargs)
                 if raw is None and self._in_memory_bundle is None:
                     raise RuntimeError("No Databricks OAuth session configured (UNAUTHENTICATED)")
                 bundle = (
@@ -222,7 +238,7 @@ class DatabricksCredentialBroker:
 
             # Backoff & re-read after invalid_grant before marking PAUSED_AUTH
             await asyncio.sleep(self._invalid_grant_backoff)
-            reread, _ = await self._store.load(CREDENTIAL_ROW_KEY)
+            reread, _ = await self._store.load(self._credential_key)
             if reread is not None:
                 candidate = OAuthTokenBundle.from_dict(reread)
                 if candidate.access_expires_at > self._clock() + min_valid:
@@ -250,7 +266,7 @@ class DatabricksCredentialBroker:
                 load_kwargs: dict[str, Any] = {"for_update": True}
                 if tx_conn is not self._conn:
                     load_kwargs["conn"] = tx_conn
-                raw, version = await self._store.load(CREDENTIAL_ROW_KEY, **load_kwargs)
+                raw, version = await self._store.load(self._credential_key, **load_kwargs)
                 if raw is None and self._in_memory_bundle is None:
                     raise RuntimeError("No Databricks OAuth session configured (UNAUTHENTICATED)")
                 bundle = (
@@ -327,13 +343,13 @@ class DatabricksCredentialBroker:
             try:
                 if conn is not None and conn is not self._conn:
                     return await self._store.save(
-                        CREDENTIAL_ROW_KEY,
+                        self._credential_key,
                         bundle.to_dict(),
                         expected_version=expected_version,
                         conn=conn,
                     )
                 return await self._store.save(
-                    CREDENTIAL_ROW_KEY,
+                    self._credential_key,
                     bundle.to_dict(),
                     expected_version=expected_version,
                 )
