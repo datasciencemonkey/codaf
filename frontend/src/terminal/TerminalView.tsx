@@ -405,8 +405,12 @@ export function TerminalView({
   const toolsInstalled = (["ug", "databricks_cli", "claude", "codex"] as const).every((k) =>
     Boolean(ugStatus?.components?.[k]?.ready)
   );
+  // A setup error stays visible (with Retry) even while a paused mode owns the pill
+  const setupFailed =
+    ugPhase === "error" || (ugPhase === "paused_auth" && Boolean(ugStatus?.error));
   // Set up is offered whenever tools are missing and nothing is running (incl. while paused)
-  const offerSetup = ugPhase === "idle" || (ugPhase === "paused_auth" && !toolsInstalled);
+  const offerSetup =
+    ugPhase === "idle" || (ugPhase === "paused_auth" && !toolsInstalled && !setupFailed);
   const terminalOff = ugPhase === "disabled";
   const launchDisabled = atCapacity && !active;
   const auth = ugStatus?.auth ?? null;
@@ -510,7 +514,7 @@ export function TerminalView({
                 Hosted models: <code>{claudeModel}</code> <code>{codexModel}</code>
               </span>
             </div>
-            {onSetupUg && ugPhase === "error" && (
+            {onSetupUg && setupFailed && (
               <button
                 type="button"
                 data-testid="terminal-ug-retry-btn"
@@ -606,7 +610,7 @@ export function TerminalView({
               onForget={onForgetAuthMode}
             />
           )}
-          {ugPhase === "error" && (
+          {setupFailed && (
             <p className="codaf-ug-error" role="alert" data-testid="terminal-ug-error">
               {friendlyError(ugStatus?.error ?? ugStatus?.last_error)}
             </p>

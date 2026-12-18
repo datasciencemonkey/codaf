@@ -95,6 +95,27 @@ describe("terminal truthful readiness in the app shell (#126, #128)", () => {
     );
   });
 
+  it("keeps re-reading status when the first read failed, so 'Checking terminal' never sticks", async () => {
+    let fail = true;
+    const base = globalThis.fetch as unknown as (i: RequestInfo | URL, n?: RequestInit) => unknown;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input) === "/api/terminal/ug/status" && fail) {
+          statusCalls += 1;
+          return respond({ detail: "boom" }, 502);
+        }
+        return base(input, init);
+      })
+    );
+    render(<App />);
+    await advance(50);
+    expect(gatewayDetail()).toBe("Checking terminal");
+    fail = false;
+    await advance(15_500);
+    expect(gatewayDetail()).toBe("Ready · system.ai");
+  });
+
   it("the topology's Unity Gateway node reads the terminal, not 'Connected (SSO OBO)'", async () => {
     ugStatus = { phase: "idle", installed: false, configured: false, components: {} };
     render(<App />);

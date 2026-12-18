@@ -740,7 +740,11 @@ export function App({
   // `null` until the first status read, so the topology says "Checking terminal", not a guess
   const terminalPhase = ugStatus ? derivePhase(ugStatus, ugSettingUp) : null;
   const terminalOff = terminalPhase === "disabled";
-  const ugPollMs = statusPollMs(terminalPhase ?? derivePhase(null, ugSettingUp), knobState);
+  // Unknown (the first read failed): keep trying gently rather than going quiet forever
+  const ugPollMs =
+    terminalPhase === null && !ugSettingUp
+      ? 15000
+      : statusPollMs(terminalPhase ?? "provisioning", knobState);
   useEffect(() => {
     if (!isLiveMode || !ugPollMs) return;
     let cancelled = false;

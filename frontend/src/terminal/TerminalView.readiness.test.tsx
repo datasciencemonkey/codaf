@@ -98,6 +98,25 @@ describe("one truthful readiness signal (#126)", () => {
     expect(screen.queryByTestId("terminal-ug-setup-btn")).toBeNull();
   });
 
+  it("paused with a stored setup error: pill reads Paused, the error and Retry stay visible", () => {
+    const onSetupUg = vi.fn();
+    render(
+      <TerminalView
+        onSetupUg={onSetupUg}
+        ugStatus={{
+          ...READY,
+          phase: "paused_auth",
+          error: "Couldn't install Codex. Retry; details are in the app logs.",
+          auth: { ...READY.auth!, ready: false, paused: true },
+        }}
+      />
+    );
+    expect(pill()).toBe("Paused · Sign in again");
+    expect(screen.getByTestId("terminal-ug-error").textContent).toContain("Couldn't install Codex");
+    screen.getByTestId("terminal-ug-retry-btn").click();
+    expect(onSetupUg).toHaveBeenCalledTimes(1);
+  });
+
   it("Ready only with a served bearer: pill and auth line agree", () => {
     render(<TerminalView ugStatus={READY} />);
     expect(pill()).toBe("Ready · system.ai");
