@@ -17,7 +17,12 @@ from typing import Any
 from codaf.security.child_env import build_child_env
 from codaf.terminal.auth_modes import TerminalAuthModes
 from codaf.terminal.bearer_sidecar import OboTokenCache
-from codaf.terminal.bearer_source import OBO_MODE, OBO_USER_API_SCOPES, TerminalBearerSource
+from codaf.terminal.bearer_source import (
+    OBO_MODE,
+    OBO_USER_API_SCOPES,
+    Bearer,
+    TerminalBearerSource,
+)
 from codaf.terminal.tool_install import (
     Downloader,
     TextFetcher,
@@ -272,6 +277,18 @@ BearerProbe = Callable[[], Awaitable[bool]]
 _MAX_ERROR_CHARS = 160
 
 
+def _selected_mode_paused(knob: Mapping[str, Any] | None) -> bool:
+    """The knob's selected plugin mode reports `paused_auth` (its session needs a re-login)."""
+    if not knob:
+        return False
+    selected = knob.get("selected")
+    return any(
+        o.get("id") == selected and o.get("state") == "paused_auth"
+        for o in knob.get("options") or []
+        if isinstance(o, Mapping)
+    )
+
+
 def _log_detail(text: str) -> str:
     return " | ".join(line.strip() for line in (text or "").splitlines() if line.strip())[-500:]
 
@@ -411,7 +428,15 @@ class UgTerminalProvisioner:
             self._cli_probed = cli_bin  # probe each binary once, not on every 3s poll
             self._cli_version = self._format_semver(await self._probe_version(cli_bin))
         agents = self._detect_agents()
-        bearer_ready = await self._bearer_ready()
+        # The selected mode's seam is the truth: Ready means a bearer is being served right now.
+        serving: Bearer | None = None
+        if self._bearer_source is not None:
+            serving = await self._bearer_source()
+            bearer_ready = serving is not None
+        else:
+            bearer_ready = await self._bearer_ready()
+        knob = await self.auth_modes.knob() if self.auth_modes is not None else None
+        paused = not bearer_ready and _selected_mode_paused(knob)
         components = {
             "ug": {"ready": ug_bin is not None, "version": self._ug_version if ug_bin else None},
             "databricks_cli": {
@@ -429,8 +454,10 @@ class UgTerminalProvisioner:
             phase = "provisioning"
         elif self._last_error:
             phase = "error"
+        elif paused and (all_ready or self._awaiting_bearer):
+            phase = "paused_auth"  # the selected unattended mode needs one re-login
         elif all_ready:
-            phase = "ready"
+            phase = "ready" if bearer_ready else "awaiting_session"
         elif self._awaiting_bearer:
             phase = "awaiting_bearer"
         else:
@@ -453,22 +480,27 @@ class UgTerminalProvisioner:
             "agents_detected": agents,
             "installing": self._installing,
             "last_error": self._last_error,
-            "auth": await self._auth_status(bearer_ready),
+            "auth": self._auth_status(
+                bearer_ready, serving=serving, knob=knob, paused=paused
+            ),
         }
 
-    async def _auth_status(self, bearer_ready: bool) -> dict[str, Any] | None:
+    def _auth_status(
+        self,
+        bearer_ready: bool,
+        *,
+        serving: Bearer | None,
+        knob: dict[str, Any] | None,
+        paused: bool,
+    ) -> dict[str, Any] | None:
         """Terminal auth indicator: active bearer mode, origin, scope limits (#121). No secrets."""
         if not self._metadata_service_url or not self._workspace_url:
             return None
         seam = self._bearer_source
         mode = seam.mode if seam is not None else OBO_MODE
         scopes = list(seam.scopes if seam is not None else OBO_USER_API_SCOPES)
-        origin: str | None = None
+        origin = serving.origin if serving is not None else None
         ready = bearer_ready
-        if seam is not None:
-            bearer = await seam()
-            ready = bearer is not None
-            origin = bearer.origin if bearer is not None else None
         if mode == OBO_MODE and origin == "broker":
             scopes = []  # the owner's offline session token, not limited to user_api_scopes
         return {
@@ -476,10 +508,12 @@ class UgTerminalProvisioner:
             "cli_auth": METADATA_SERVICE_AUTH_TYPE,
             "scopes": scopes,
             "ready": ready,
+            # The selected plugin mode's session ended and it serves nothing until a re-login.
+            "paused": paused,
             "origin": origin,
             "conflict": self._cli_profile_conflict(),
             # The OBO <-> plugin-mode knob (#122); None when no auth plugin added a mode.
-            "knob": await self.auth_modes.knob() if self.auth_modes is not None else None,
+            "knob": knob,
         }
 
     def _cli_profile_conflict(self) -> str | None:

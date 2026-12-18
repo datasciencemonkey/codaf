@@ -1,0 +1,152 @@
+"""TDD: one truthful Browser Terminal readiness signal (#126) and the disabled terminal (#128)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from codaf.terminal.auth_modes import InMemoryTerminalAuthModeStore, TerminalAuthModes
+from codaf.terminal.bearer_source import Bearer, TerminalBearerSource
+from codaf.terminal.ug_wiring import UgTerminalProvisioner
+
+WS = "https://ws-126.cloud.databricks.com"
+
+
+def _exe(path: Path, body: str = "#!/bin/sh\n") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+
+
+class _Runner:
+    async def __call__(
+        self, argv: list[str], env: dict[str, str], _timeout: float
+    ) -> tuple[int, str, str]:
+        if argv[-1] == "--version":
+            return (0, "Databricks CLI v1.31.0" if "databricks" in argv[0] else "0.2.5", "")
+        return (0, "", "")
+
+
+class _Switch:
+    """A bearer source the test turns on and off."""
+
+    def __init__(self, serving: bool = True) -> None:
+        self.serving = serving
+
+    async def __call__(self) -> Bearer | None:
+        if not self.serving:
+            return None
+        return Bearer(token="fake-126", expires_on=2_000_000_000, origin="obo")
+
+
+class _Mode:
+    """A plugin-style unattended mode whose knob state the test sets."""
+
+    mode_id = "unattended"
+    label = "Unattended"
+
+    def __init__(self) -> None:
+        self.state = "off"
+        self.badge = "Off · agents use your browser session"
+
+    def bind(self, controller: TerminalAuthModes) -> None:
+        self.controller = controller
+
+    async def knob_status(self) -> dict[str, Any]:
+        return {"state": self.state, "badge": self.badge}
+
+    async def turn_on(self) -> None: ...
+
+    async def turn_off(self) -> None: ...
+
+    async def forget(self) -> None: ...
+
+    async def resume(self) -> None: ...
+
+
+async def _never() -> Bearer | None:
+    return None
+
+
+def _prov(
+    tmp_path: Path,
+    *,
+    agents: tuple[str, ...] = ("claude", "codex"),
+    serving: bool = True,
+    with_mode: bool = False,
+) -> tuple[UgTerminalProvisioner, _Switch, Any]:
+    home = tmp_path / "home"
+    sys_dir = tmp_path / "sys"
+    _exe(home / ".local" / "bin" / "ug")
+    _exe(sys_dir / "databricks")
+    for name in agents:
+        _exe(sys_dir / name)
+    switch = _Switch(serving)
+    seam = TerminalBearerSource(switch)
+    modes = None
+    mode = None
+    if with_mode:
+        modes = TerminalAuthModes(
+            seam, obo_source=switch, store=InMemoryTerminalAuthModeStore(), owner_user="o"
+        )
+        mode = _Mode()
+        modes.register(mode)
+    prov = UgTerminalProvisioner(
+        workspace_host=WS,
+        home_dir=home,
+        metadata_service_url="http://127.0.0.1:9/fake-path",
+        bearer_source=seam,
+        auth_modes=modes,
+        search_path=str(sys_dir),
+        runner=_Runner(),
+        agent_fallbacks={},
+        bearer_probe=lambda: _probe(switch),
+    )
+    prov._configured = True  # `ug configure` already ran in an earlier session
+    return prov, switch, (modes, mode, seam)
+
+
+async def _probe(switch: _Switch) -> bool:
+    return (await switch()) is not None
+
+
+async def test_ready_only_while_the_selected_mode_serves_a_bearer(tmp_path: Path) -> None:
+    prov, switch, _ = _prov(tmp_path)
+    st = await prov.status()
+    assert st["phase"] == "ready"
+    assert st["auth"]["ready"] is True
+
+    switch.serving = False  # e.g. the OBO token aged out with nobody at the browser
+    st = await prov.status()
+    assert st["phase"] == "awaiting_session"
+    assert st["auth"]["ready"] is False
+    assert st["bearer_ready"] is False
+    assert st["auth"]["paused"] is False
+
+
+async def test_paused_plugin_mode_reads_paused_not_waiting(tmp_path: Path) -> None:
+    prov, switch, (modes, mode, seam) = _prov(tmp_path, with_mode=True)
+    # The plugin mode is selected, its session ended: it serves nothing until a re-login
+    await modes.activate("unattended", _never, scopes=())
+    mode.state = "paused_auth"
+    st = await prov.status()
+    assert st["phase"] == "paused_auth"
+    assert st["auth"]["paused"] is True
+    assert st["auth"]["ready"] is False
+
+    # A plugin mode that is merely off never claims paused
+    mode.state = "off"
+    await modes.revert_to_obo()
+    switch.serving = False
+    st = await prov.status()
+    assert st["phase"] == "awaiting_session"
+    assert st["auth"]["paused"] is False
+
+
+async def test_paused_wins_over_a_deferred_configure(tmp_path: Path) -> None:
+    prov, _switch, (modes, mode, _seam) = _prov(tmp_path, with_mode=True)
+    prov._configured = False
+    prov._awaiting_bearer = True
+    await modes.activate("unattended", _never, scopes=())
+    mode.state = "paused_auth"
+    assert (await prov.status())["phase"] == "paused_auth"
