@@ -112,10 +112,17 @@ class PtySessionManager:
             except ChildProcessError:
                 return True
 
+        def _signal_group(sig: signal.Signals) -> None:
+            # Only the child's own session group: right after fork, before the child's setsid(),
+            # getpgid(pid) is still the server's group, and killpg on it would kill CoDAF itself.
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                pgid = os.getpgid(pid)
+                if pgid == pid and pgid != os.getpgrp():
+                    os.killpg(pgid, sig)
+
         if _reaped_now():
             return
-        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-            os.killpg(os.getpgid(pid), signal.SIGTERM)
+        _signal_group(signal.SIGTERM)
         with contextlib.suppress(ProcessLookupError):
             os.kill(pid, signal.SIGTERM)
 
@@ -125,8 +132,7 @@ class PtySessionManager:
                 return
             await asyncio.sleep(0.025)
 
-        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-            os.killpg(os.getpgid(pid), signal.SIGKILL)
+        _signal_group(signal.SIGKILL)
         with contextlib.suppress(ProcessLookupError):
             os.kill(pid, signal.SIGKILL)
 
