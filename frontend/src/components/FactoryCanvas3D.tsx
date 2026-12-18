@@ -16,6 +16,7 @@ import {
   type TopologyRun,
 } from "./factoryTopology";
 import { ChevronIcon } from "./Icons";
+import type { UgPhase } from "../terminal/readiness";
 
 export interface FactoryCanvas3DProps {
   workerPaused: boolean;
@@ -24,6 +25,8 @@ export interface FactoryCanvas3DProps {
   authState: string;
   githubLogin: string | null;
   runs: readonly TopologyRun[];
+  /** Browser Terminal readiness for the Unity Gateway node (#126); `null` while unknown. */
+  terminalPhase?: UgPhase | null;
   collapsed?: boolean;
   onToggleCollapsed?: () => void;
   /** Hold the scene on its last frame, e.g. while a modal scrim covers the workbench. */
@@ -138,6 +141,7 @@ export function FactoryCanvas3D({
   authState,
   githubLogin,
   runs,
+  terminalPhase,
   collapsed = false,
   onToggleCollapsed,
   suspended = false,
@@ -185,10 +189,11 @@ export function FactoryCanvas3D({
         authState,
         githubLogin,
         runs,
+        terminalPhase,
         maxRuns: runCapacity(stageWidth),
       }),
     // `runsKey` stands in for `runs`, whose array identity changes on every live refresh
-    [workerPaused, workerOnline, authState, githubLogin, runsKey, stageWidth]
+    [workerPaused, workerOnline, authState, githubLogin, runsKey, terminalPhase, stageWidth]
   );
   const placed = useMemo(
     () => layoutTopology(topology, stageWidth, FABRIC_HEIGHT),

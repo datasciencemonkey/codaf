@@ -96,6 +96,45 @@ describe("buildTopology", () => {
     expect(loading.upstream[0]).toMatchObject({ tone: "idle", linked: false, detail: "Checking session" });
   });
 
+  it("drives the Unity Gateway node from terminal readiness, not the app session (#126)", () => {
+    const gateway = (terminalPhase: Parameters<typeof buildTopology>[0]["terminalPhase"]) =>
+      buildTopology({ ...healthy, authState: "INTERACTIVE_OBO_ONLY", terminalPhase }).upstream[1];
+
+    expect(gateway("ready")).toMatchObject({
+      label: "Unity Gateway",
+      detail: "Ready · system.ai",
+      tone: "ok",
+      linked: true,
+      flowing: true,
+    });
+    // Genie still follows the app session; only the gateway node reads the terminal
+    expect(
+      buildTopology({ ...healthy, authState: "INTERACTIVE_OBO_ONLY", terminalPhase: "idle" })
+        .upstream[0].detail
+    ).toBe("Connected (SSO OBO)");
+    expect(gateway("idle")).toMatchObject({
+      detail: "Coding agents not set up",
+      tone: "warn",
+      linked: false,
+    });
+    expect(gateway("awaiting_session")).toMatchObject({
+      detail: "Waiting for your session",
+      linked: false,
+    });
+    expect(gateway("paused_auth")).toMatchObject({
+      detail: "Paused · Sign in again",
+      tone: "warn",
+      linked: false,
+    });
+    expect(gateway("provisioning")).toMatchObject({ tone: "idle", linked: false });
+    expect(gateway("error")).toMatchObject({ detail: "Setup needs attention", tone: "err" });
+    expect(gateway("disabled")).toMatchObject({ detail: "Terminal off", tone: "idle", linked: false });
+    expect(gateway(null)).toMatchObject({ detail: "Checking terminal", tone: "idle", linked: false });
+
+    const summary = buildTopology({ ...healthy, terminalPhase: "idle" }).summary;
+    expect(summary.endsWith("2 of 3 services connected")).toBe(true);
+  });
+
   it("drops settled runs, tones the rest by state, and only flows executing ones", () => {
     const topo = buildTopology({
       ...healthy,
