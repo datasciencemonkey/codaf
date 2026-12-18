@@ -18,11 +18,14 @@ variables:
     description: "Expected Databricks OIDC JWT sub claim for the single app owner"
     default: ${workspace.current_user.userName}
   require_passkey:
-    description: "Require Passkey (WebAuthn Touch ID) step-up on high-stakes actions ('false' = opt-in via Setup & Auth; 'true' = admin-enforced)"
+    description: "Passkey (WebAuthn) step-up is dropped for PartyFact v1 and stays 'false' on every target (PartyFact §12)"
     default: "false"
   enable_terminal:
-    description: "Enable browser PTY terminal ('true' for dev; 'false' in Marketplace builds)"
-    default: "true"
+    description: "In-app browser PTY terminal; kept behind this flag and 'false' on every target (PartyFact §11)"
+    default: "false"
+  enable_in_app:
+    description: "In-app worktree execution target; kept behind this flag and 'false' on every target (PartyFact §11)"
+    default: "false"
   auto_install_ug:
     description: "Zero-click boot install of ug, Databricks CLI, Claude Code & Codex (rootless, checksum-verified) wired to system.ai for Browser Terminal ('true' for dev; 'false' in Marketplace, where the owner opts in via the passkey-guarded Set up button)"
     default: "true"
@@ -105,6 +108,8 @@ resources:
             value: ${var.require_passkey}
           - name: CODAF_ENABLE_TERMINAL
             value: ${var.enable_terminal}
+          - name: CODAF_ENABLE_IN_APP
+            value: ${var.enable_in_app}
           - name: CODAF_AUTO_INSTALL_UG
             value: ${var.auto_install_ug}
           - name: CODAF_ORCHESTRATOR_MODEL
@@ -158,8 +163,9 @@ targets:
     mode: production
     variables:
       app_name: codaf
-      require_passkey: "true"
+      require_passkey: "false"
       enable_terminal: "false"
+      enable_in_app: "false"
       auto_install_ug: "false"
       build_variant: "marketplace"
       auth_plugin_paths: "none"

@@ -224,3 +224,73 @@ def test_secure_code_allowlist_does_not_exempt_other_core_bans(tmp_path: Path) -
     assert any("night_owl" in e and e.endswith(rel) for e in errors), errors
     assert any("token_create_api" in e and e.endswith(rel) for e in errors), errors
     assert not any("databricks_cli" in e for e in errors), errors
+
+
+# --- #136 / PartyFact §11, §12, §19: terminal, in_app and passkey are OFF on every target ---
+
+OFF_EVERYWHERE = {
+    "enable_terminal": "CODAF_ENABLE_TERMINAL",
+    "enable_in_app": "CODAF_ENABLE_IN_APP",
+    "require_passkey": "CODAF_REQUIRE_WEBAUTHN",
+}
+
+
+def _effective_vars(dab: dict, target: str) -> dict[str, str]:
+    values = {name: str(spec.get("default")) for name, spec in dab["variables"].items()}
+    overrides = (dab["targets"][target] or {}).get("variables") or {}
+    values.update({name: str(value) for name, value in overrides.items()})
+    return values
+
+
+def _target_app_env(dab: dict, target: str) -> dict[str, str]:
+    """Resolve the app env a target deploys, with stand-ins for workspace placeholders."""
+    import re
+
+    values = _effective_vars(dab, target)
+    env: dict[str, str] = {}
+    for item in dab["resources"]["apps"]["codaf_app"]["config"]["env"]:
+        if "value" not in item:
+            continue  # value_from secrets resolve at runtime
+        resolved = re.sub(r"\$\{var\.(\w+)\}", lambda m: values[m.group(1)], str(item["value"]))
+        env[item["name"]] = (
+            resolved.replace("${workspace.current_user.id}", "4242")
+            .replace("${workspace.current_user.userName}", "owner@example.com")
+            .replace("${workspace.current_user.domain_friendly_name}", "owner")
+        )
+    return env
+
+
+def test_every_target_keeps_terminal_in_app_and_passkey_off() -> None:
+    import yaml
+
+    dab = yaml.safe_load(Path("databricks.yml").read_text())
+    assert set(dab["targets"]) == {"dev", "marketplace"}
+    app_env = {
+        e["name"]: e.get("value") for e in dab["resources"]["apps"]["codaf_app"]["config"]["env"]
+    }
+    for var_name, env_name in OFF_EVERYWHERE.items():
+        assert dab["variables"][var_name]["default"] == "false", var_name
+        assert app_env[env_name] == f"${{var.{var_name}}}", env_name
+        for target in dab["targets"]:
+            assert _effective_vars(dab, target)[var_name] == "false", (target, var_name)
+
+
+def test_every_target_boots_with_terminal_in_app_and_passkey_off() -> None:
+    """The env each target deploys, read by the real settings loader, keeps all three off."""
+    import yaml
+
+    from codaf.config import load_settings
+
+    dab = yaml.safe_load(Path("databricks.yml").read_text())
+    runtime = {
+        "DATABRICKS_APP_NAME": "codaf",
+        "DATABRICKS_APP_PORT": "8000",
+        "DATABRICKS_APP_URL": "https://codaf-1234567890123456.aws.databricksapps.com",
+        "DATABRICKS_HOST": "https://ws.cloud.databricks.com",
+        "DATABRICKS_WORKSPACE_ID": "1234567890123456",
+    }
+    for target in dab["targets"]:
+        settings = load_settings({**_target_app_env(dab, target), **runtime})
+        assert settings.enable_terminal is False, target
+        assert settings.enable_in_app is False, target
+        assert settings.require_webauthn is False, target
