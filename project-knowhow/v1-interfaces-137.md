@@ -12,6 +12,7 @@ and the pitfalls found while building them.
   - `codaf.auth.secure_code` (issue 4): `broker`
   - `codaf.execution.sandbox` (issue 5): `sandbox_client`, `target_resolver`
   - `codaf.execution.worker_bootstrap` (issue 6, a package): `prepare_worker`
+  - `codaf.publisher.run_publisher` (#145): `publisher` (built last; gets `ctx.github_vault`)
 - A listed module that does not exist yet is skipped (`ModuleNotFoundError.name` equals the module
   or a parent package). If the provider's **own** imports fail, the error propagates, so a broken
   provider never quietly falls back to the default.

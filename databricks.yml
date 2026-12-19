@@ -56,6 +56,9 @@ variables:
   webauthn_setup_code_secret_key:
     description: "Databricks secret key name for one-time TOFU CODAF_WEBAUTHN_SETUP_CODE"
     default: webauthn_setup_code
+  app_source_path:
+    description: "Workspace path of the deployed app source; pf-guard denies every worker write or CLI call aimed at it (wired as CODAF_APP_SOURCE_PATH, PartyFact §9.1). The DAB deploys the source to the bundle file path; do not override per target"
+    default: ${workspace.file_path}
   lakebase_project_id:
     description: "Lakebase Autoscaling Postgres project ID"
     default: codaf-db
@@ -116,6 +119,8 @@ resources:
             value: ${var.orchestrator_model}
           - name: CODAF_GITHUB_CLIENT_ID
             value: ${var.github_client_id}
+          - name: CODAF_APP_SOURCE_PATH
+            value: ${var.app_source_path}
           - name: CODAF_CRED_KEY
             value_from: codaf-cred-key
           - name: CODAF_WEBAUTHN_SETUP_CODE

@@ -52,7 +52,7 @@ backend/codaf/          # Python >=3.11,<3.13 FastAPI app, domain modules, CLI
   llm/                  # Shared Unity Gateway LLMClient + mock test adapter
   memory/               # Anti-injection PreferenceStore (partial-unique active, 800-token cap)
   omnigent/             # Opt-in advisory-locked omni host supervisor (spike-gated)
-  publisher/            # Hardened bare-repo BundleChecker & idempotent in-process GitHubPublisher
+  publisher/            # Hardened bare-repo BundleChecker, in-process GitHubPublisher, `publisher` slot (RunPublisher)
   terminal/             # Deny-by-default PTY env builder, cgroup guard, WS PTY manager
   worker/               # Single-writer fenced advisory-locked background loop
 extras/codaf_night_owl/ # Legacy plugin, retired by PartyFact (do not extend); ships in the tag tree, so the audit scans it

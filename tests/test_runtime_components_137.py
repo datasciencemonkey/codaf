@@ -29,6 +29,7 @@ from codaf.interfaces.components import (
 )
 from codaf.interfaces.fake_sandbox import InMemorySandboxClient
 from codaf.protocols import FakeCredentialBroker
+from codaf.publisher.run_publisher import RunPublisher
 
 WS = "https://ws-137.cloud.databricks.com"
 
@@ -114,11 +115,12 @@ def test_default_target_resolver_factory_matches_build_default_target_resolver(
     assert resolver("in_app", cfg) is None and before("in_app", cfg) is None
 
 
-def test_default_sandbox_client_and_prepare_worker_slots_are_empty() -> None:
+def test_default_sandbox_client_prepare_worker_and_publisher_slots_are_empty() -> None:
     reg = runtime.build_component_registry()
     ctx = _ctx(SimpleNamespace(), broker=FakeCredentialBroker())
     assert reg.build("sandbox_client", ctx) is None
     assert reg.build("prepare_worker", ctx) is None
+    assert reg.build("publisher", ctx) is None
 
 
 def test_module_registry_covers_every_slot_and_starts_unoverridden() -> None:
@@ -202,6 +204,9 @@ async def test_bootstrap_with_default_slots_wires_the_sdk_dispatcher(
         assert isinstance(target, SandboxTarget)
         assert target._owner == "owner-137@example.com"
         assert target._credentials._broker is rt.broker
+        # #145: codaf.publisher.run_publisher fills the publisher slot over the token vault.
+        assert isinstance(rt.worker._publisher, RunPublisher)
+        assert rt.worker._publisher.vault is rt.github_vault
     assert rt.sandbox_client.closed
 
 
@@ -229,6 +234,14 @@ async def test_bootstrap_builds_registered_slots_in_order_with_context(
     runtime.register_component("sandbox_client", lambda ctx: client)
     runtime.register_component("prepare_worker", lambda ctx: prepare)
     runtime.register_component("target_resolver", target_factory)
+    publisher = SimpleNamespace(publish_run=lambda **kw: None)
+    publisher_ctx: dict[str, ComponentContext] = {}
+
+    def publisher_factory(ctx: ComponentContext) -> Any:
+        publisher_ctx["ctx"] = ctx
+        return publisher
+
+    runtime.register_component("publisher", publisher_factory)
 
     await _fresh_schema(pg_dsn)
     async with runtime.bootstrap_runtime(
@@ -246,6 +259,9 @@ async def test_bootstrap_builds_registered_slots_in_order_with_context(
         assert ctx.workspace_host == WS
         assert ctx.owner_workspace_user == "owner-137@example.com"
         assert client.closed is False
+        assert rt.worker._publisher is publisher
+        assert publisher_ctx["ctx"].github_vault is rt.github_vault
+        assert publisher_ctx["ctx"].broker is broker
     assert client.closed is True  # runtime shutdown closes the registered SandboxClient
 
 

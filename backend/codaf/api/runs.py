@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from codaf.auth.secure_code import secure_code_credential_provider
 from codaf.db.pool import request_db_connection
 from codaf.execution.artifacts import ArtifactSecurityError, safe_iter_event_lines
 
@@ -29,6 +30,107 @@ class RunInputRequest(BaseModel):
 
 def _iso(value: Any) -> str | None:
     return value.isoformat() if value is not None else None
+
+
+# --- Run results (#145) --------------------------------------------------------------------
+# The newest `run_results` event (source run_folder, joined as `rr`) holds what the worker read
+# from the run folder: untrusted, so every field is re-checked here, and the view labels it
+# convenience.
+# Runs whose progress needs the secure-code credential: the dispatcher polls the run folder
+# with it, so while signed out a live run cannot finish (it would wait until its budget ends).
+_NEEDS_SIGN_IN_STATES = frozenset({"dispatched", "running"})
+_IN_PROGRESS_STATES = frozenset({"dispatched", "running", "publishing", "paused_auth"})
+_HARDENING_MARKERS = ("hardening_failed", "hardening_unavailable")
+_MAX_LISTED = 20
+
+
+async def _secure_code_signed_out(request: Request) -> bool:
+    """True only when the secure-code provider exists and reports signed out."""
+    try:
+        provider = secure_code_credential_provider(getattr(request.app.state, "broker", None))
+        return provider is not None and not await provider.is_available()
+    except Exception:
+        return False
+
+
+def _str(value: object, limit: int) -> str | None:
+    return value[:limit] if isinstance(value, str) and value.strip() else None
+
+
+def _count(value: object, fallback: int) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else fallback
+
+
+def _listed(value: object, keys: tuple[str, ...]) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in value[:_MAX_LISTED]:
+        if not isinstance(item, dict):
+            continue
+        row: dict[str, Any] = {}
+        for key in keys:
+            v = item.get(key)
+            if key == "probability":
+                ok = isinstance(v, int | float) and not isinstance(v, bool) and 0 <= v <= 1
+                row[key] = float(v) if ok else None
+            elif key == "blocked":
+                row[key] = v is True
+            else:
+                row[key] = _str(v, 300)
+        out.append(row)
+    return out
+
+
+def _run_results(
+    *,
+    state: str,
+    target: str,
+    worker_summary: str | None,
+    pr_url: str | None,
+    data: Any,
+    signed_out: bool,
+) -> dict[str, Any]:
+    """``worker_summary`` is ``runs.summary`` only (worker-written): agent report text never
+    picks the outcome or shows as the reason."""
+    summary = worker_summary if isinstance(worker_summary, str) and worker_summary else None
+    rr = data if isinstance(data, dict) else {}
+    denials = _listed(rr.get("hook_denials"), ("tool", "layer", "reason", "command"))
+    flags = _listed(rr.get("judge_flags"), ("tool", "probability", "blocked"))
+    stopped = state in {"failed", "needs_human"}
+    failure_reason = _str(rr.get("failure_reason"), 200)
+    hardening = stopped and any(
+        m in (summary or "") or m == failure_reason for m in _HARDENING_MARKERS
+    )
+    sign_in = signed_out and target == "sandbox" and state in _NEEDS_SIGN_IN_STATES
+    if sign_in:
+        outcome = "sign_in_required"
+    elif state in {"in_review", "done"} and pr_url:
+        outcome = "pr_opened"
+    elif state == "needs_human" and (summary or "").startswith("No changes:"):
+        outcome = "no_changes"
+    elif hardening:
+        outcome = "hardening_failed"
+    elif state == "queued":
+        outcome = "queued"
+    elif state in _IN_PROGRESS_STATES:
+        outcome = "in_progress"
+    else:
+        outcome = state
+    return {
+        "outcome": outcome,
+        "recorded": bool(rr),
+        "result_status": _str(rr.get("result_status"), 64),
+        "summary": _str(rr.get("summary"), 2000),
+        "reason": summary if stopped else None,
+        "failure_reason": failure_reason,
+        "hook_denials": denials,
+        "hook_denials_total": max(_count(rr.get("hook_denials_total"), 0), len(denials)),
+        "judge_flags": flags,
+        "judge_flags_total": max(_count(rr.get("judge_flags_total"), 0), len(flags)),
+        "sign_in_required": sign_in,
+        "convenience_only": True,
+    }
 
 
 # Both run getters add the self-explaining triage columns (#101) as plain SQL literals:
@@ -50,17 +152,25 @@ async def list_runs(request: Request) -> dict[str, Any]:
                    r.state, r.pr_url, r.report_json,
                    COALESCE(NULLIF(r.summary, ''), NULLIF(r.report_json ->> 'summary', '')),
                    t.title,
-                   GREATEST(r.last_event_at, ev.newest_at)
+                   GREATEST(r.last_event_at, ev.newest_at),
+                   rr.data,
+                   r.summary
             FROM recent r
             LEFT JOIN codaf.tickets t
               ON t.factory_id = r.factory_id AND t.issue_number = r.issue_number
             LEFT JOIN LATERAL (
                 SELECT MAX(e.at) AS newest_at FROM codaf.events e WHERE e.run_id = r.run_id
             ) ev ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT e.data FROM codaf.events e
+                WHERE e.run_id = r.run_id AND e.type = 'run_results'
+                ORDER BY e.event_id DESC LIMIT 1
+            ) rr ON TRUE
             ORDER BY r.started_at DESC
             """
         )
         rows = await cur.fetchall()
+    signed_out = await _secure_code_signed_out(request)
     return {
         "runs": [
             {
@@ -77,6 +187,14 @@ async def list_runs(request: Request) -> dict[str, Any]:
                 "summary": r[9],
                 "title": r[10],
                 "last_event_at": _iso(r[11]),
+                "results": _run_results(
+                    state=str(r[6]),
+                    target=str(r[4]),
+                    worker_summary=r[13],
+                    pr_url=r[7],
+                    data=r[12],
+                    signed_out=signed_out,
+                ),
             }
             for r in rows
         ]
@@ -94,13 +212,20 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
                    r.report_json,
                    COALESCE(NULLIF(r.summary, ''), NULLIF(r.report_json ->> 'summary', '')),
                    t.title,
-                   GREATEST(r.last_event_at, ev.newest_at)
+                   GREATEST(r.last_event_at, ev.newest_at),
+                   rr.data,
+                   r.summary
             FROM codaf.runs r
             LEFT JOIN codaf.tickets t
               ON t.factory_id = r.factory_id AND t.issue_number = r.issue_number
             LEFT JOIN LATERAL (
                 SELECT MAX(e.at) AS newest_at FROM codaf.events e WHERE e.run_id = r.run_id
             ) ev ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT e.data FROM codaf.events e
+                WHERE e.run_id = r.run_id AND e.type = 'run_results'
+                ORDER BY e.event_id DESC LIMIT 1
+            ) rr ON TRUE
             WHERE r.run_id = %s
             """,
             (run_id,),
@@ -125,6 +250,14 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
         "ssh_command": f"databricks sandbox ssh {r[6]}" if r[6] else None,
         "title": r[14],
         "last_event_at": _iso(r[15]),
+        "results": _run_results(
+            state=str(r[7]),
+            target=str(r[4]),
+            worker_summary=r[17],
+            pr_url=r[9],
+            data=r[16],
+            signed_out=await _secure_code_signed_out(request),
+        ),
     }
 
 

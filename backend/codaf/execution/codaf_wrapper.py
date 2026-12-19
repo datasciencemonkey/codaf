@@ -91,7 +91,7 @@ def build_harness_argv(manifest: dict[str, Any], instructions_text: str) -> list
     """Construct concrete CLI invocation passing the compiled instructions prompt."""
     override = manifest.get("harness_argv")
     if isinstance(override, list) and override:
-        return ensure_codex_can_write([str(x) for x in override])
+        return [str(x) for x in override]
     if manifest.get("harness") == "codex":
         model = manifest.get("model")
         if not isinstance(model, str) or not _MODEL_RE.match(model):
@@ -121,25 +121,6 @@ def build_harness_argv(manifest: dict[str, Any], instructions_text: str) -> list
         "--permission-mode",
         "bypassPermissions",
     ]
-
-
-_CODEX_SANDBOX_FLAGS = frozenset(
-    {"-s", "--sandbox", "--full-auto", "--dangerously-bypass-approvals-and-sandbox"}
-)
-
-
-def ensure_codex_can_write(argv: list[str]) -> list[str]:
-    """Add ``-s danger-full-access`` to a raw ``codex exec`` that names no sandbox mode.
-
-    ``codex exec`` defaults to a read-only sandbox, so the agent cannot edit or commit (verified
-    live, #140). The dispatcher (#139) builds the argv; this keeps runs working either way.
-    """
-    if not argv or argv[0] != CODEX_BINARY or "exec" not in argv:
-        return argv
-    if any(a in _CODEX_SANDBOX_FLAGS or a.startswith("--sandbox=") for a in argv):
-        return argv
-    at = argv.index("exec") + 1
-    return [*argv[:at], "-s", "danger-full-access", *argv[at:]]
 
 
 def _real_home() -> str:
@@ -199,6 +180,46 @@ def hardening_present(paths: tuple[str, ...] | None = None) -> bool:
     if not all(_root_locked(path) for path in checked):
         return False
     return INSTALLED_MANIFEST not in checked or installed_files_intact(INSTALLED_MANIFEST)
+
+
+SUMMARY_MAX_CHARS = 2000
+_SUMMARY_TAIL_BYTES = 256 * 1024
+
+
+def _message_text(record: dict[str, Any]) -> str | None:
+    """The final-message text of one agent event, if it is one (Claude or Codex JSON)."""
+    if record.get("type") == "result" and isinstance(record.get("result"), str):
+        return record["result"]  # Claude stream-json: the run's final answer
+    item = record.get("item")
+    if (
+        record.get("type") == "item.completed"
+        and isinstance(item, dict)
+        and item.get("type") == "agent_message"
+        and isinstance(item.get("text"), str)
+    ):
+        return item["text"]  # Codex --json
+    return None
+
+
+def extract_summary(events_path: Path) -> str | None:
+    """The agent's last message from the tail of ``events.jsonl`` (#145), capped."""
+    try:
+        with events_path.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - _SUMMARY_TAIL_BYTES))
+            tail = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in reversed(tail.splitlines()):
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(record, dict):
+            text = _message_text(record)
+            if text and text.strip():
+                return text.strip()[:SUMMARY_MAX_CHARS]
+    return None
 
 
 def _write_result(run_folder: Path, payload: dict[str, Any]) -> None:
@@ -312,6 +333,9 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None) -> int:
     else:
         payload["status"] = "failed"
 
+    summary = extract_summary(events_path)
+    if summary:
+        payload["summary"] = summary
     _write_result(run_folder, payload)
     return exit_code
 
