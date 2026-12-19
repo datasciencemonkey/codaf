@@ -75,8 +75,8 @@ Launch section of `home.css`, the `#launch` branch in `Root.tsx` and one hand-of
 - The hand-off survives a failure: if the turn is not accepted (no conversation was opened), the
   request is put back in the composer. If the workstation never loads and the owner returns to
   Launch, Launch takes the parked request back into its field.
-- The readout (§7.3) is a real `<table>` captioned "This install". `/api/setup/status` reports no
-  Sandboxes, judge or tracing state today, so those rows are left out. Never show sample values.
+- The readout (§7.3) is a real `<table>` captioned "This install". Never show sample values. The
+  Sandboxes, judge and tracing rows came with #163: see `launch-readout-163.md`.
 
 ## CSS and real-Chrome findings
 - Keyframe steps (`to`, `50%`) are not selectors. `homeStyles.test.ts` now drops `@keyframes`
