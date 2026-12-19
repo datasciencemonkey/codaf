@@ -460,6 +460,8 @@ def test_audit_pins_app_yaml_to_the_marketplace_build_variant(tmp_path: Path) ->
     app.write_text(app.read_text().replace("value: marketplace", "value: dev"))
     errors = audit_repo(root)
     assert any("CODAF_BUILD_VARIANT" in e and "app.yaml" in e for e in errors), errors
+    (root / "app.yml").write_text("env: []\n")  # #195: Databricks Apps reads either name
+    assert any("app.yml" in e for e in audit_repo(root))
 
 
 def test_audit_rejects_target_level_app_config_without_env(tmp_path: Path) -> None:
@@ -561,3 +563,215 @@ def test_audit_keeps_the_orchestrator_main_agent_on_marketplace(tmp_path: Path) 
         original_app_yaml + "  - name: CODAF_MAIN_AGENT\n    value: agentbricks\n"
     )
     assert any("CODAF_MAIN_AGENT" in e for e in audit_repo(root))
+
+
+# --- #195 / PartyFact §11, §20 item 5: the release tag tree, read with `git ls-tree -r <ref>` ---
+
+_GIT_ENV = {
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.com",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.com",
+}
+
+
+def _git(root: Path, *args: str) -> str:
+    import os
+    import subprocess
+
+    env = {**os.environ, **_GIT_ENV}
+    return subprocess.run(  # noqa: S603
+        ["git", "-C", str(root), *args],  # noqa: S607
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    ).stdout
+
+
+def _commit_all(root: Path, message: str = "c") -> str:
+    _git(root, "add", "-A", "-f")
+    _git(root, "commit", "-q", "--no-gpg-sign", "-m", message)
+    return _git(root, "rev-parse", "HEAD").strip()
+
+
+def _tag_tree_repo(tmp_path: Path) -> Path:
+    """A git repo shaped like a release tree: runtime code plus the data zones it carries."""
+    root = _copy_minimal_repo(tmp_path)
+    _git(root, "init", "-q", "-b", "main")
+    # Data zones legitimately name the removed plugin, the secure-code strings, PAT minting
+    # and the internal proxy hosts (they document or test the bans), and skills ship icons.
+    banned_prose = (
+        "Night Owl was removed. The databricks-cli client asks for all-apis.\n"
+        "Never call /api/2.0/token/create. Never commit pypi-proxy.cloud.databricks.com.\n"
+    )
+    for rel in (
+        "docs/notes.md",
+        "tests/test_x.py",
+        "project-knowhow/night-owl.md",
+        "scripts/spike.py",
+        "AGENTS.md",
+    ):
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(banned_prose)
+    # Vendored skills document the public CLI client (and may mention the removed plugin)
+    skill = root / "skills" / "databricks" / "x"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("Night Owl is gone. Log in with databricks-cli (all-apis).\n")
+    (skill / "run.py").write_text('CLIENT, SCOPES = "databricks-cli", "all-apis"\n')
+    (root / "skills" / "databricks" / "x" / "icon.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\xff")
+    _commit_all(root)
+    return root
+
+
+def test_tag_tree_audit_treats_docs_tests_skills_knowhow_and_scripts_as_data(
+    tmp_path: Path,
+) -> None:
+    from scripts.audit_marketplace_build import audit_git_ref
+
+    root = _tag_tree_repo(tmp_path)
+    assert audit_git_ref(root, "HEAD") == []
+
+
+def test_tag_tree_audit_reads_the_ref_not_the_working_tree(tmp_path: Path) -> None:
+    """A banned string committed in backend/codaf fails at the ref even after it leaves disk."""
+    from scripts.audit_marketplace_build import audit_git_ref, main
+
+    root = _tag_tree_repo(tmp_path)
+    leak = root / "backend" / "codaf" / "leak.py"
+    leak.write_text("LABEL = 'Night Owl'\n")
+    bad = _commit_all(root)
+    leak.unlink()  # gone from disk, still in the commit
+    errors = audit_git_ref(root, bad)
+    assert any("night_owl" in e and e.endswith("backend/codaf/leak.py") for e in errors), errors
+    assert main(["--git-ref", "HEAD", str(root)]) == 1
+    assert main(["--git-ref", "HEAD~1", str(root)]) == 0
+
+
+def test_tag_tree_audit_keeps_the_strict_rules_on_runtime_code(tmp_path: Path) -> None:
+    from scripts.audit_marketplace_build import audit_git_ref
+
+    root = _tag_tree_repo(tmp_path)
+    auth = root / "backend" / "codaf" / "auth"
+    auth.mkdir()
+    (auth / "secure_code.py").write_text('CLIENT = "databricks-cli"\nSCOPES = "all-apis"\n')
+    (auth / "broker.py").write_text('SCOPES = "all-apis"\n')
+    spa = root / "frontend" / "src"
+    spa.mkdir(parents=True)
+    (spa / "Knob.tsx").write_text("export const L = 'night-owl';\n")
+    (spa / "Knob.test.tsx").write_text("const L = 'night-owl';\n")
+    (spa / "client.fake.ts").write_text("const S = ['all-apis'];\n")  # a test double
+    (spa / "scopes.ts").write_text("export const S = 'all-apis';\n")
+    dist = root / "frontend" / "dist"
+    dist.mkdir()
+    (dist / "index.js").write_text("const L='NightOwl';\n")
+    (dist / "mint.js").write_text("fetch('/api/2.0/token/create')\n")
+    # A NUL byte does not make a text file binary (JS allows one in a comment)
+    (dist / "nul.js").write_bytes(b"/*\x00*/const u='https://pypi-proxy.cloud.databricks.com'\n")
+    (dist / "notes.md").write_text("Night Owl\n")
+    (root / "shared").mkdir()
+    (root / "shared" / "catalog.json").write_text('{"u": "https://npm-proxy.cloud.databricks.com"}')
+    (root / "shared" / "rot.py").write_text("pat_rotator()\n")
+    # skills/ ships and is loaded at runtime: hosts and Night Owl code are still banned there
+    (root / "skills" / "codaf").mkdir()
+    (root / "skills" / "codaf" / "SKILL.md").write_text(
+        "https://fevm-serverless-abc123.cloud.databricks.com\n"
+    )
+    (root / "skills" / "codaf" / "tool.py").write_text("NAME = 'night_owl'\n")
+    (root / "skills" / "codaf" / "mint.py").write_text("URL = '/api/2.0/token/create'\n")
+    (dist / "evil.js.png").write_text("const L='Night Owl';\n")  # a text file named like an image
+    (dist / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n Night Owl")  # a real PNG is skipped
+    app = root / "app.yaml"
+    app.write_text(app.read_text().replace("value: marketplace", "value: dev"))
+    (root / "App.yml").write_text("env: []\n")  # Databricks Apps reads app.yml too
+    _commit_all(root)
+
+    errors = audit_git_ref(root, "HEAD")
+    for needle in (
+        "backend/codaf/auth/broker.py",
+        "frontend/src/Knob.tsx",
+        "frontend/src/scopes.ts",
+        "frontend/dist/index.js",
+        "frontend/dist/mint.js",
+        "frontend/dist/nul.js",
+        "frontend/dist/notes.md",
+        "shared/catalog.json",
+        "shared/rot.py",
+        "skills/codaf/SKILL.md",
+        "skills/codaf/tool.py",
+        "skills/codaf/mint.py",
+        "frontend/dist/evil.js.png",
+        "CODAF_BUILD_VARIANT",
+        "App.yml",
+    ):
+        assert any(needle in e for e in errors), (needle, errors)
+    for allowed in (
+        "secure_code.py", "Knob.test.tsx", "client.fake.ts", "skills/databricks", "logo.png"
+    ):
+        assert not any(allowed in e for e in errors), (allowed, errors)
+
+
+def test_tag_tree_audit_scans_every_zone_for_credentials(tmp_path: Path) -> None:
+    from scripts.audit_marketplace_build import audit_git_ref
+
+    root = _tag_tree_repo(tmp_path)
+    fake_pat = "dapi" + "0123456789abcdef" * 2
+    (root / "tests" / "fixture.txt").write_text(f"token = {fake_pat}\n")
+    (root / "skills" / "databricks" / "x" / "key.md").write_text(
+        "-----BEGIN " + "RSA PRIVATE KEY-----\n"
+    )
+    _commit_all(root)
+    errors = audit_git_ref(root, "HEAD")
+    assert any("tests/fixture.txt" in e and "databricks_pat" in e for e in errors), errors
+    assert any("skills/databricks/x/key.md" in e and "private_key" in e for e in errors), errors
+    assert not any(fake_pat in e for e in errors)  # the audit never echoes the value
+
+
+def test_tag_tree_audit_rejects_content_it_cannot_read(tmp_path: Path) -> None:
+    """Symlinks, submodules, LFS pointers and non-UTF-8 core files hide what ships."""
+    from scripts.audit_marketplace_build import audit_git_ref
+
+    root = _tag_tree_repo(tmp_path)
+    core = root / "backend" / "codaf"
+    (core / "alias.py").symlink_to(root / "docs" / "notes.md")
+    (core / "wide.py").write_bytes("LABEL = 'Night Owl'\n".encode("utf-16"))
+    (root / "skills" / "big.bin").write_text(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:" + "0" * 64 + "\nsize 1\n"
+    )
+    _commit_all(root)
+    sub_sha = _git(root, "rev-parse", "HEAD").strip()
+    _git(root, "update-index", "--add", "--cacheinfo", f"160000,{sub_sha},vendor/sub")
+    _git(root, "commit", "-q", "--no-gpg-sign", "-m", "sub")
+
+    errors = audit_git_ref(root, "HEAD")
+    for needle in ("backend/codaf/alias.py", "backend/codaf/wide.py", "skills/big.bin",
+                   "vendor/sub"):
+        assert any(needle in e for e in errors), (needle, errors)
+
+
+def test_tag_tree_audit_refuses_unknown_or_option_like_refs(tmp_path: Path) -> None:
+    from scripts.audit_marketplace_build import audit_git_ref
+
+    root = _tag_tree_repo(tmp_path)
+    for ref in ("no-such-ref", "--output=/tmp/x"):
+        errors = audit_git_ref(root, ref)
+        assert len(errors) == 1 and "git ref" in errors[0], (ref, errors)
+
+
+def test_audit_pins_the_v1_user_api_scopes(tmp_path: Path) -> None:
+    """#195 / PartyFact §11: adding a scope later forces re-consent and a Marketplace re-review."""
+    root = _copy_minimal_repo(tmp_path)
+    original = (root / "databricks.yml").read_text()
+    assert audit_repo(root) == []
+
+    def _scopes(d: dict) -> list:
+        return d["resources"]["apps"]["codaf_app"]["user_api_scopes"]
+
+    _rewrite_dab(root, lambda d: _scopes(d).append("unity-catalog"))
+    assert any("user_api_scopes" in e for e in audit_repo(root))
+    (root / "databricks.yml").write_text(original)
+    _rewrite_dab(root, lambda d: _scopes(d).remove("sandbox"))
+    assert any("user_api_scopes" in e for e in audit_repo(root))

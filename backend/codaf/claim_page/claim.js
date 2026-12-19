@@ -132,8 +132,8 @@
         children: [
           el("p", {
             text:
-              "The app couldn't find out who created it, so it stays locked. Nobody can open " +
-              "it until this is fixed.",
+              "Something the app needs isn't set up, so it stays locked. Nobody can open it " +
+              "until this is fixed.",
           }),
           el("section", { class: "claim-admin", "aria-labelledby": "claim-admin-h" }, [
             el("h2", { id: "claim-admin-h", text: "For your workspace admin" }),

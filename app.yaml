@@ -1,3 +1,7 @@
+# A Marketplace or Labs install boots from this file alone (PartyFact §11): no DAB variable
+# reaches it, and no resource is required. The owner is bound at runtime (the app's creator
+# claims it), and the credential-encryption key is created by the app service principal in its
+# own secret scope, or read from a secret resource an admin binds as `codaf-cred-key` (§6.5).
 command:
   - python
   - -m
@@ -12,5 +16,3 @@ env:
     value: allow_cidrs
   - name: CODAF_ALLOWED_PEER_CIDRS
     value: 127.0.0.1/32,::1/128
-  - name: CODAF_CRED_KEY
-    valueFrom: codaf-cred-key

@@ -26,7 +26,14 @@ if TYPE_CHECKING:
 OBO_MODE = "OBO"
 # Mirrors `resources.apps.codaf_app.user_api_scopes` in databricks.yml (parity-tested): an OBO
 # bearer can only do what these scopes allow.
-OBO_USER_API_SCOPES: tuple[str, ...] = ("model-serving", "ai-gateway", "genie", "files")
+OBO_USER_API_SCOPES: tuple[str, ...] = (
+    "ai-gateway",
+    "genie",
+    "sandbox",
+    "workspace.workspace",
+    "files",
+    "sql",
+)
 # Never advertise a lease longer than this, so long-lived SDK clients come back for the freshest
 # OBO token instead of caching one until its real expiry.
 DEFAULT_MAX_LEASE_SECONDS = 600

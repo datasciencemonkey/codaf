@@ -6,7 +6,6 @@ import asyncio
 import contextlib
 import logging
 import os
-import secrets
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -18,12 +17,23 @@ from psycopg_pool import AsyncConnectionPool
 
 from codaf.a2ui.engine import A2UIEngine
 from codaf.auth.broker import DatabricksCredentialBroker
+from codaf.auth.cred_key import (
+    SdkSecretsBackend,
+    SecretsBackend,
+    postgres_advisory_lock,
+    resolve_cred_key,
+    verify_key_checks,
+)
 from codaf.auth.cred_store import (
     EncryptedCredentialStore,
     derive_keyring,
     derive_legacy_sha256_keys,
 )
-from codaf.auth.install_owner import CreatorLookup, InstallOwnerBinding
+from codaf.auth.install_owner import (
+    CreatorLookup,
+    InstallOwnerBinding,
+    app_service_principal_client,
+)
 from codaf.config import ConfigurationError, Settings
 from codaf.db.lakebase import (
     LakebaseOAuthCredentialProvider,
@@ -307,25 +317,24 @@ async def bootstrap_runtime(
     broker_override: CredentialBroker | None = None,
     orchestrator_transport: httpx2.AsyncBaseTransport | None = None,
     creator_lookup: CreatorLookup | None = None,
+    secrets_backend: SecretsBackend | None = None,
 ) -> AsyncIterator[BootstrappedRuntime]:
-    """Connect AsyncConnectionPool to Postgres, run migrations, and yield BootstrappedRuntime."""
+    """Connect AsyncConnectionPool to Postgres, run migrations, and yield BootstrappedRuntime.
+
+    Raises ``codaf.auth.cred_key.CredKeyUnavailableError`` before anything is served when no
+    credential-encryption key can be found or created (#195); ``codaf.server`` then boots locked.
+    """
     ws_host = (
         workspace_host or os.environ.get("DATABRICKS_HOST") or f"https://{settings.app_host}"
     ).strip().rstrip("/")
     if ws_host and not ws_host.startswith(("http://", "https://")):
         ws_host = f"https://{ws_host}"
-    raw_key = (
-        cred_key
-        or os.environ.get("CODAF_CRED_KEY")
-        or (secrets.token_hex(32) if settings.dev_mode else "")
-    )
-    if not raw_key:
-        raise ValueError("CODAF_CRED_KEY must be set in production for codaf.credentials")
-
     gh_client_id = (github_client_id or os.environ.get("CODAF_GITHUB_CLIENT_ID") or "").strip()
-    active_key_id, aead_keys, hmac_keys = derive_keyring(raw_key)
-    legacy_aead_keys = derive_legacy_sha256_keys(raw_key)
-    row_hmac_key = hmac_keys[active_key_id]
+    app_name = (os.environ.get("DATABRICKS_APP_NAME") or "").strip()
+    if secrets_backend is None and app_name:
+        sp_client = app_service_principal_client()
+        if sp_client is not None:
+            secrets_backend = SdkSecretsBackend(sp_client, app_name)
     effective_dsn = enforce_tls_conninfo(dsn, dev_mode=settings.dev_mode)
 
     # Optional short-lived App SP OAuth credential refresh for Lakebase Autoscaling Postgres
@@ -372,12 +381,29 @@ async def bootstrap_runtime(
             "production to enforce Lakebase app-SP-only grants."
         )
     async with pool:
+        # #195 / §6.5: the key lives in a secret scope (or the env), never in Lakebase; the pool
+        # only serialises its first-boot creation across instances.
+        resolved_key = await resolve_cred_key(
+            app_name=app_name,
+            backend=secrets_backend,
+            explicit=cred_key,
+            dev_mode=settings.dev_mode,
+            lock=lambda: postgres_advisory_lock(pool),
+        )
+        raw_key = resolved_key.spec
+        active_key_id, aead_keys, hmac_keys = derive_keyring(raw_key)
+        legacy_aead_keys = derive_legacy_sha256_keys(raw_key)
+        row_hmac_key = hmac_keys[active_key_id]
+        logger.info("Credential-encryption key source: %s", resolved_key.source)
         async with pool.connection() as mig_conn:
             await run_migrations(
                 mig_conn,
                 app_sp_role=app_sp_role if not settings.dev_mode else None,
                 hmac_backfill=(active_key_id, row_hmac_key),
             )
+            if resolved_key.source != "dev":  # a dev key is new on every start
+                # A key that cannot open the sealed rows locks the install (raises before serving)
+                await verify_key_checks(mig_conn, raw_key)
         cred_store = EncryptedCredentialStore(
             pool,
             active_key_id=active_key_id,

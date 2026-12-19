@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # The release workflow (release.yml) runs this whole CI on the commit it releases.
+  workflow_call:
   workflow_dispatch:
     inputs:
       run_live_evals:
@@ -25,6 +27,8 @@ jobs:
       - run: uv sync --python 3.11 --dev --frozen
       - run: uv run ruff check backend scripts tests
       - run: uv run python scripts/audit_marketplace_build.py
+      # #195: the tree a listing ships (git ls-tree -r), as the release job audits it
+      - run: uv run python scripts/audit_marketplace_build.py --git-ref HEAD
       # Fast suite: pyproject addopts = -m "not chrome and not terminal" -n 4 (pytest-xdist).
       - run: uv run pytest -v
 

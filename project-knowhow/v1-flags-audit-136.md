@@ -13,7 +13,7 @@
 - `all-apis` / `databricks-cli` may appear **only** in `backend/codaf/auth/secure_code.py`. The match is an exact repo-relative path, so these all still fail: `auth/secure_code_helpers.py`, `auth/Secure_Code.py`, a nested `*/auth/secure_code.py`, `backend/codaf/secure_code.py`, and non-Python files such as `secure_code.txt`.
 - The core scan covers **every** file under `backend/codaf` (not only `*.py`; `bootstrap/tools.json` is the only tracked non-Python file today), skipping `__pycache__` and `.pyc`. Symlinks under `backend/codaf` are rejected, so the path-keyed allowlist cannot be pointed at another file.
 - The allowlist skips only the labels `forbidden_all_apis_scope` and `forbidden_databricks_cli_client`. Night Owl, `pat_rotator` and `/api/2.0/token/create` stay banned in that file.
-- The audit still scans the DAB-synced file set, not the release tag tree. Scanning the tag tree (`git ls-tree -r <tag>`, PartyFact §11) is the rest of issue 1.
+- The default mode scans the DAB-synced file set; `--git-ref <ref>` scans the release tag tree (#195, `release-packaging-195.md`).
 
 ## Local verification
 - `databricks bundle validate` is **not offline** on Arca. `/usr/local/bin/databricks` is a `dbexec` wrapper that downloads the CLI and needs `dbcert`, so under `env -i HOME=<tmp>` it fails before it reads the bundle. Rely on the audit, the tests and CI.

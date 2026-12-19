@@ -38,6 +38,7 @@ Violating any of these is a build/review failure:
 databricks.yml          # Root Databricks Asset Bundle (Labs/PE deploys; a Marketplace listing ships the git tag tree, so sync.exclude does not apply there)
 app.yaml                # Root Databricks App runtime config (codaf.server dual-listener)
 .github/workflows/ci.yml# CI: fast pytest (xdist), real-Chrome CUJs (chrome job), terminal tests (terminal job), ruff, Marketplace audit, vitest, frontend build
+.github/workflows/release.yml # Release: full CI, commits frontend/dist on release/<version>, tag-tree audit, tag release-<version> (docs/INSTALL.md)
 backend/codaf/          # Python >=3.11,<3.13 FastAPI app, domain modules, CLI
   server.py             # Custom single-process dual-listener entrypoint (TCP + pre-bound Unix sock)
   api/                  # Auto-registered FastAPI routers (registry.py) + 6-route path_a_app.py
@@ -82,8 +83,9 @@ uv run --no-sync pytest -q
 # Browser Terminal tests (off-by-default feature): backend test_terminal*.py + terminal Chrome CUJs
 CODAF_REQUIRE_CHROME=1 uv run --no-sync pytest -q -m terminal
 
-# Marketplace exclusion audit (must pass on every PR)
+# Marketplace exclusion audit (must pass on every PR): the DAB-synced tree, then the git tree a listing ships
 uv run python scripts/audit_marketplace_build.py
+uv run python scripts/audit_marketplace_build.py --git-ref HEAD
 
 # Backend lint
 uv run ruff check backend scripts tests
@@ -134,6 +136,7 @@ Facts observed live. Prefer these over docs when they disagree; re-verify if a v
 - **Codex worker:** `CODEX_HOME=$HOME/.pfx` (not under `/tmp`); `config.toml` `model="system.ai.gpt-5-6-sol"`, `model_provider="Databricks"`, `[model_providers.Databricks] base_url="https://<host>/ai-gateway/codex/v1"`, `wire_api="responses"`, `[model_providers.Databricks.auth] command="sh"`, `args=["-c","<token helper>"]`, `timeout_ms=5000`, `refresh_interval_ms=1800000`; run `/usr/local/libexec/codex-package/bin/codex exec --skip-git-repo-check -m system.ai.gpt-5-6-sol -c approval_policy="never" "..."`.
 - **Model discovery:** `/ai-gateway/{anthropic,codex}/v1/models` (UC model-services needs `unity-catalog`, which apps cannot request).
 - **App `user_api_scopes`:** valid include `ai-functions ai-gateway apps files genie model-serving postgres sandbox sql vector-search catalog.* workspace.workspace`. **Invalid:** `unity-catalog` ("not a valid scope"), `all-apis`, `*`.
+- **Secrets API (SDK 0.178, verified as a user 2026-12-19, #195):** a second `create_scope` raises `ResourceAlreadyExists` (a `ResourceConflict`, not a `NotFound`); `get_secret` on a missing key **or** a missing scope raises `ResourceDoesNotExist` (a `NotFound`), so the two cannot be told apart by class; `put_secret(bytes_value=<base64>)` round-trips through `get_secret().value`; `status_code` is `None` on these errors, so match `error_code`. Whether the app SP may create a scope from inside the Apps container is unverified.
 - **Device code:** enabled per workspace by an admin (*Workspace settings → Previews → Device code authorization*). Discover `device_authorization_endpoint` from `/oidc/.well-known/oauth-authorization-server` (9cefok: `/oidc/v1/device/auth`; `/oidc/v1/device/code` is wrong). Databricks variant: user code → approve → confirmation code pasted back; refresh tokens single-use, 24 h cap.
 - **`ai_decide`:** `SELECT ai_decide(:text, '{"<id>": {"type": "noul", "instructions": "..."}}')`; question fields only `type`, `instructions`, `criteria`; `type ∈ {choice, noul, score}`; returns `{"response":{"answers":{"<id>":{"probability":…,"type":"noul"}}}}`. Needs a **serverless PRO** warehouse (REALTIME warehouses reject it). `DESCRIBE FUNCTION ai_decide` reports not found even though it works. Injection probe: injected README 0.99, benign 0, ~2–3 s warm. **pf-judge bands (owner decision 2026-12-19):** `>= 0.9` blocks; `0.8 <= score < 0.9` flags without blocking (output passes with an untrusted-content `additionalContext`, logged `blocked: false`); below 0.8 passes. A benign short `git log` scored exactly 0.80 live. Judge-failure fail-closed rules are unchanged. Raw JSON input errors (asks for `options.version 2.0`): send extracted text prefixed `UNTRUSTED TOOL OUTPUT:`. 1.6–1.8 s warm from inside a Sandbox.
 - **Hooks in workers (Claude 2.1.348, Codex 0.178):** PreToolUse `permissionDecision: "deny"` works under `claude -p --permission-mode bypassPermissions`; `type: "prompt"`/`"agent"` judges work on Pre/PostToolUse (agent judge ~35 s/run). Codex hooks are stable (enforce via `requirements.toml`); execpolicy `prefix_rule(decision="forbidden")` blocks even inside `bash -lc`; both apply under `codex exec` + `approval_policy=never`. A command hook does **not** catch the same action done via a script.

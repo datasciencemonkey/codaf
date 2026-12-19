@@ -105,11 +105,14 @@ resources:
             value: ${var.app_source_path}
           - name: CODAF_CRED_KEY
             value_from: codaf-cred-key
+      # v1 OBO scopes (PartyFact §11), pinned by scripts/audit_marketplace_build.py.
       user_api_scopes:
-        - model-serving
         - ai-gateway
         - genie
+        - sandbox
+        - workspace.workspace
         - files
+        - sql
       resources:
         - name: codaf-cred-key
           secret:
