@@ -29,6 +29,7 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
         "a2ui_surfaces",
         "llm_calls",
         "terminal_auth_mode",
+        "install_owner",
     }
 )
 
@@ -524,6 +525,28 @@ MIGRATION_V151_SQL: tuple[str, ...] = (
     """,
 )
 
+# --- PartyFact build-plan issue 3 (runtime owner binding, #189): versions 131–139 ------------
+MIGRATION_V131_SQL: tuple[str, ...] = (
+    # #189: who claimed this install (PartyFact spec §4). One row, ever: the primary key plus
+    # CHECK (id = 1) let the database pick exactly one winner among concurrent claims. Both
+    # identities are stored trimmed and lowercased (the CHECKs refuse anything else):
+    # `proxy_user` is what the Apps proxy sends in X-Forwarded-User (`<scim_id>@<ws_id>`) and
+    # `user_name` is the JWT `sub` (the workspace userName, which the Apps API reports as the
+    # app's `creator`). An install-level record like codaf.leader, so no team/factory columns.
+    # Nothing in the app updates or deletes it (no unclaim or transfer route).
+    """
+    CREATE TABLE IF NOT EXISTS codaf.install_owner (
+        id SMALLINT PRIMARY KEY CHECK (id = 1),
+        proxy_user TEXT NOT NULL
+            CHECK (proxy_user <> '' AND proxy_user = lower(btrim(proxy_user))),
+        user_name TEXT NOT NULL
+            CHECK (user_name <> '' AND user_name = lower(btrim(user_name))),
+        creator TEXT NOT NULL,
+        claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+)
+
 # --- PartyFact build-plan issue 7 (Attention Queue, `api/attention.py`): versions 171–179 -----
 MIGRATION_V171_SQL: tuple[str, ...] = (
     # #175: every per-run read of codaf.events (run list and run getters, the SSE tail,
@@ -608,6 +631,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (4, "conversation_genie_id_and_surface_metadata", MIGRATION_V4_SQL),
     (5, "terminal_auth_mode", MIGRATION_V5_SQL),
     # PartyFact blocks go below, in ascending order (see the numbering rules above).
+    (131, "install_owner", MIGRATION_V131_SQL),
     (151, "sandbox_attempts", MIGRATION_V151_SQL),
     (171, "events_run_indexes", MIGRATION_V171_SQL),
     (181, "mcp_write_approval_service", MIGRATION_V181_SQL),
