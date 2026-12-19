@@ -206,6 +206,8 @@ def test_each_provider_module_owns_only_its_slots(
     for slot, factory_name in owned.items():
         assert reg.factory_for(slot) is getattr(mod, factory_name)
     mod.register_components(reg)  # the same factories again are a no-op
+    assert {s for s in COMPONENT_SLOTS if reg.is_overridden(s)} == set(owned)
+    assert all(reg.factory_for(slot) is getattr(mod, name) for slot, name in owned.items())
 
     if keeps_override:
         mine = ComponentRegistry(_defaults())

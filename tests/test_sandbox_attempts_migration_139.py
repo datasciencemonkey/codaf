@@ -5,13 +5,14 @@ from __future__ import annotations
 import psycopg
 import pytest
 
-from codaf.db.migrations import VERSIONED_MIGRATIONS
+from codaf.db.migrations import VERSIONED_MIGRATIONS, migration_block_owner
 
 
 async def test_sandbox_attempts_table_shape(db_conn: psycopg.AsyncConnection) -> None:
     # Applied migrations are never renumbered. That 151 sits in a valid block is
     # test_migration_blocks_137::test_current_versioned_migrations_follow_the_scheme.
     assert {v: name for v, name, _ in VERSIONED_MIGRATIONS}[151] == "sandbox_attempts"
+    assert migration_block_owner(151) == 5  # build-plan issue 5 (#139)
     cur = await db_conn.execute(
         """
         SELECT column_name FROM information_schema.columns

@@ -54,6 +54,12 @@ re-checked on main f87d13f before acting on it.
 - `test_backend_cycle5b_supervision_and_readiness` also seeds a 10-minute heartbeat. It was left
   alone (cycle5b is on the do-not-touch list).
 
+## Known gap (left alone: `test_marketplace_exclusion` is do-not-touch)
+- The audit's `rotate_pat` alternative (`\bpat_rotator\b|\brotate_pat\b`) has no test that writes
+  `rotate_pat`; only `pat_rotator` is exercised. The deleted interfaces grep never tested the audit's
+  regex either. Add `rotate_pat` to the leak file in
+  `test_audit_fails_when_night_owl_or_pat_rotator_leaks_into_core` when that file is next opened.
+
 ## How to find the next duplicate
 - grep for the asserted constant or call (`is_overridden`, `STALE_HEARTBEAT_SECONDS`, the literal
   path). Then read the product code to see whether two tests run **different branches**. Similar
