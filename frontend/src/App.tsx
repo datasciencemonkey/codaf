@@ -52,6 +52,7 @@ import {
   useNotificationPreference,
 } from "./hooks/useAttentionNotifications";
 import { countUrgentAttention, useAttentionTitle } from "./hooks/useAttentionTitle";
+import { launchPrompt, peekChatHandoff, takeChatHandoff } from "./home/handoff";
 import { useLiveRefresh } from "./hooks/useLiveRefresh";
 import { loadGsap } from "./motion/gsapMotion";
 import { useNavIndicator, useViewReveal } from "./motion/useMotion";
@@ -409,7 +410,10 @@ export function App({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
-  const [mode, setMode] = useState<PromptMode>("ask_genie");
+  // A request handed over by the Launch page (design spec §7.4). Launch and App are never
+  // mounted together, so it waits outside React; peek here, take it once it is sent below.
+  const [launchTurn] = useState(() => (isLiveMode ? peekChatHandoff() : null));
+  const [mode, setMode] = useState<PromptMode>(launchTurn ? "plan_coding" : "ask_genie");
   const [prompt, setPrompt] = useState("");
   const [liveTurn, setLiveTurnState] = useState<LiveTurn | null>(null);
   const submittingTurn = liveTurn !== null;
@@ -417,6 +421,8 @@ export function App({
   const [selectedFactoryId, setSelectedFactoryId] = useState<string>("");
   const [turnError, setTurnError] = useState<string | null>(null);
   const [shown, setShownState] = useState<ShownThread>(() => {
+    // A launched request opens its own thread, not the one the owner had open last
+    if (launchTurn) return { conversationId: null, view: 0 };
     let stored: string | null = null;
     try {
       stored = window.localStorage.getItem("codaf-active-conversation");
@@ -525,7 +531,8 @@ export function App({
   const sseRef = useRef<EventSource | null>(null);
   const activeTurnEsRef = useRef<EventSource | null>(null);
   const ghPollTimerRef = useRef<number | null>(null);
-  const restoredConvRef = useRef(false);
+  const restoredConvRef = useRef(launchTurn !== null);
+  const launchSentRef = useRef(false);
   const bannerTimerRef = useRef<number | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
   const navPillRef = useRef<HTMLSpanElement | null>(null);
@@ -1050,6 +1057,14 @@ export function App({
       void loadConversationDetail(conversationId);
     }
   }, [isLiveMode, loadState, conversationId, turns.length, loadConversationDetail]);
+
+  // Send the Launch request through the one chat submit path, once the session is ready
+  useEffect(() => {
+    if (!launchTurn || launchSentRef.current || loadState !== "ready" || !csrfToken) return;
+    launchSentRef.current = true;
+    takeChatHandoff();
+    void runGuarded(() => handleSubmitPrompt(launchPrompt(launchTurn), "plan_coding"));
+  });
 
   const handleTogglePause = useCallback(async () => {
     const nextPaused = !paused;
