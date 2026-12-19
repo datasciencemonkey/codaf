@@ -518,3 +518,32 @@ async def test_a2ui_sse_envelope_seq_conflict_and_llm_suggested_preference(
         assert pref_ev.status_code == 200
         assert pref_ev.json()["preference"]["status"] == "quarantined"
         assert pref_ev.json()["preference"]["source_type"] == "llm_suggested"
+
+
+async def test_the_read_allowlist_covers_only_genie_one_and_never_cancel(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """#182 review: an allowlisted name on another MCP service, or a cancel, waits for approval."""
+
+    def _no_network(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"unapproved MCP call reached the network: {request.url}")
+
+    client = GenieOneClient(
+        conn=db_conn,
+        workspace_host="https://ws.cloud.databricks.com",
+        transport=httpx.MockTransport(_no_network),
+    )
+    for tool_name, service in (
+        ("genie_ask", "system.ai.some_other_service"),
+        ("genie_cancel_response", "system.ai.genie_one_mcp"),
+    ):
+        res = await client.invoke_tool(
+            tool_name=tool_name,
+            arguments={"conversation_id": "c1"},
+            team_id="t1",
+            owner_user="owner-42",
+            factory_id="f1",
+            obo_token="obo-1",
+            mcp_service=service,
+        )
+        assert res["status"] == "approval_required", (tool_name, service)
