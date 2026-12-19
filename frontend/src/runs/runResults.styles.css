@@ -173,6 +173,50 @@
   overflow-wrap: anywhere;
 }
 
+/* Judge flags: a block and a flag that let the output through must never look alike */
+.codaf-rr-counts {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--ink-secondary);
+}
+
+.codaf-rr-judge {
+  --rr-judge-tone: var(--warn);
+  --rr-judge-tint: var(--warn-tint);
+  --rr-judge-border: var(--warn-border);
+  border-left: 3px solid var(--rr-judge-tone);
+}
+
+.codaf-rr-judge.is-blocked {
+  --rr-judge-tone: var(--err);
+  --rr-judge-tint: var(--err-tint);
+  --rr-judge-border: var(--err-border);
+}
+
+.codaf-rr-judge-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.codaf-rr-pill {
+  padding: 1px 8px;
+  border: 1px solid var(--rr-judge-border);
+  border-radius: 999px;
+  background: var(--rr-judge-tint);
+  font-size: 0.75rem;
+  font-weight: 650;
+  color: var(--rr-judge-tone);
+  white-space: nowrap;
+}
+
+.codaf-rr-judge-note {
+  font-size: 0.8125rem;
+  color: var(--ink-secondary);
+}
+
 .codaf-rr-more {
   margin: 0;
   font-size: 0.75rem;

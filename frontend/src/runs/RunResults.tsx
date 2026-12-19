@@ -8,6 +8,10 @@ import "./runResults.styles.css";
  * agent-writable run folder (result.json summary, hook logs), so every string is rendered as a
  * React text node (no HTML, no Markdown), the PR link must pass the open-URL allowlist, and the
  * guardrail lists are labelled as a convenience copy, not an audit record.
+ *
+ * Judge flags come in two kinds (owner decision 2026-12-19): **blocked** (score >= 0.9, or a
+ * judge failure that failed closed) and **flagged, not blocked** (0.8 <= score < 0.9: the output
+ * reached the agent with an untrusted-content warning). Each item carries its own pill.
  */
 
 export interface HookDenial {
@@ -20,6 +24,7 @@ export interface HookDenial {
 export interface JudgeFlag {
   tool: string | null;
   probability: number | null;
+  /** true: the judge blocked the output. false: it flagged it and let it through. */
   blocked: boolean;
 }
 
@@ -34,6 +39,8 @@ export interface RunResultsData {
   hook_denials_total: number;
   judge_flags: JudgeFlag[];
   judge_flags_total: number;
+  /** How many of `judge_flags_total` blocked; the rest were flagged and not blocked. */
+  judge_blocked_total: number;
   sign_in_required: boolean;
   convenience_only: boolean;
 }
@@ -76,6 +83,13 @@ export function parseRunResults(raw: unknown): RunResultsData | null {
           : null,
       blocked: f.blocked === true,
     }));
+  const flagsTotal = count(raw.judge_flags_total, flags.length);
+  const listedBlocked = flags.filter((f) => f.blocked).length;
+  // At least the listed blocks, at most the total minus the listed flags that did not block.
+  const blockedTotal = Math.min(
+    Math.max(count(raw.judge_blocked_total, listedBlocked), listedBlocked),
+    flagsTotal - (flags.length - listedBlocked)
+  );
   return {
     outcome: raw.outcome,
     recorded: raw.recorded === true,
@@ -86,7 +100,8 @@ export function parseRunResults(raw: unknown): RunResultsData | null {
     hook_denials: denials,
     hook_denials_total: count(raw.hook_denials_total, denials.length),
     judge_flags: flags,
-    judge_flags_total: count(raw.judge_flags_total, flags.length),
+    judge_flags_total: flagsTotal,
+    judge_blocked_total: blockedTotal,
     sign_in_required: raw.sign_in_required === true,
     convenience_only: raw.convenience_only !== false,
   };
@@ -128,6 +143,14 @@ function outcomeView(outcome: string, state: string, target?: string): OutcomeVi
     default:
       return { label: outcome.replace(/_/g, " "), tone: "neutral" };
   }
+}
+
+function judgeCounts(blocked: number, total: number): string {
+  const flaggedOnly = total - blocked;
+  const parts: string[] = [];
+  if (blocked > 0) parts.push(`${blocked} blocked`);
+  if (flaggedOnly > 0) parts.push(`${flaggedOnly} flagged, not blocked`);
+  return parts.join(" · ");
 }
 
 function prNumber(url: string): string | null {
@@ -249,13 +272,29 @@ export function RunResults({
           {results.judge_flags_total > 0 && (
             <div className="codaf-rr-list-wrap">
               <span className="codaf-rr-label">Judge flags ({results.judge_flags_total})</span>
+              <p className="codaf-rr-counts">
+                {judgeCounts(results.judge_blocked_total, results.judge_flags_total)}
+              </p>
               <ul className="codaf-rr-list">
                 {results.judge_flags.map((f, i) => (
-                  <li key={i} className="codaf-rr-item">
-                    <span className="codaf-rr-item-meta">
-                      {f.tool ?? "tool"}
-                      {f.probability !== null ? ` · score ${f.probability.toFixed(2)}` : ""}
-                      {f.blocked ? " · blocked" : ""}
+                  <li
+                    key={i}
+                    className={`codaf-rr-item codaf-rr-judge ${f.blocked ? "is-blocked" : "is-flagged"}`}
+                    data-testid="judge-flag"
+                  >
+                    <span className="codaf-rr-judge-row">
+                      <span className="codaf-rr-pill">
+                        {f.blocked ? "Blocked" : "Flagged, not blocked"}
+                      </span>
+                      <span className="codaf-rr-item-meta">
+                        {f.tool ?? "tool"}
+                        {f.probability !== null ? ` · score ${f.probability.toFixed(2)}` : ""}
+                      </span>
+                    </span>
+                    <span className="codaf-rr-judge-note">
+                      {f.blocked
+                        ? "The agent was stopped from acting on this output."
+                        : "The output reached the agent with a warning not to act on it."}
                     </span>
                   </li>
                 ))}
