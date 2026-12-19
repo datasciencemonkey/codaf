@@ -3,8 +3,8 @@ terminal + friendly setup errors (#128). FAKE tokens only, offline installers.
 
 A real `UgTerminalProvisioner` (fake runner / installers, a real `TerminalBearerSource` seam)
 sits behind the live DualListenerServer + Postgres 16.2. Each scenario is swapped in on the server
-loop, then real headless Chrome checks the pill, auth line and the topology's Unity Gateway node
-agree, at 1280x840 and 390x844, light and dark.
+loop, then real headless Chrome checks the pill and the auth line agree, at 1280x840 and 390x844,
+light and dark. (The topology's Unity Gateway node went with the strip in #169.)
 """
 
 from __future__ import annotations
@@ -233,7 +233,7 @@ def test_terminal_truthful_readiness_and_disabled_in_real_chrome(
                 executable_path=CHROME_PATH, headless=True, args=["--no-sandbox"]
             )
 
-            def _shoot(name: str, phase: str, *, topology: bool = False) -> None:
+            def _shoot(name: str, phase: str) -> None:
                 for view, viewport in views(VIEWS):
                     for theme in THEMES:
                         ctx = browser.new_context(viewport=viewport, device_scale_factor=2)
@@ -262,41 +262,31 @@ def test_terminal_truthful_readiness_and_disabled_in_real_chrome(
                         assert page.evaluate(_SPLIT_TOKENS_JS) == [], f"mid-token wrap in {where}"
                         text = page.locator('section[aria-label="Browser Terminal"]').inner_text()
                         assert "[Errno" not in text and "Traceback" not in text, where
-                        gateway = page.evaluate(
-                            "() => [...document.querySelectorAll('.codaf-fabric-label')]"
-                            ".find((e) => (e.textContent || '').includes('Unity Gateway'))"
-                            "?.querySelector('.codaf-fabric-label-detail')?.textContent ?? null"
-                        )
                         seen[where] = {
                             "pill": page.locator('[data-testid="terminal-ug-status-pill"]')
                             .all_inner_texts()[0]
                             if phase != "disabled"
                             else "",
                             "text": text,
-                            "gateway": gateway or "",
                         }
                         page.locator('section[aria-label="Browser Terminal"]').screenshot(
                             path=str(shots / f"126-{name}-{view}-{theme}.png")
                         )
-                        if topology:
-                            page.get_by_test_id("factory-topology").screenshot(
-                                path=str(shots / f"126-topology-{name}-{view}-{theme}.png")
-                            )
                         ctx.close()
 
             root = tmp_path / "scenarios"
             # 1. Ready: the selected mode (OBO) serves a bearer
             _use(_scenario(root, "ready"))
-            _shoot("ready", "ready", topology=True)
+            _shoot("ready", "ready")
             # 2. Configured, but no bearer served: never Ready beside "Waiting"
             _use(_scenario(root, "waiting", serving=False))
-            _shoot("waiting", "awaiting_session", topology=True)
-            # 3. Nothing set up yet: the gateway node says so
+            _shoot("waiting", "awaiting_session")
+            # 3. Nothing set up yet: the pill says so
             _use(_scenario(root, "no-agents", agents=(), configured=False))
-            _shoot("no-agents", "idle", topology=True)
+            _shoot("no-agents", "idle")
             # 4. Terminal disabled (Marketplace default): one line, no dead buttons
             _use(_scenario(root, "disabled"), enabled=False)
-            _shoot("disabled", "disabled", topology=True)
+            _shoot("disabled", "disabled")
 
             # 5. Each friendly setup error (raw errno / stderr only in the server log)
             tls = _chained(
@@ -345,20 +335,17 @@ def test_terminal_truthful_readiness_and_disabled_in_real_chrome(
         for where, got in seen.items():
             name = where.split(" ")[0]
             expect = {
-                "ready": ("Ready · system.ai", "databricks runs as you", "Ready · system.ai"),
-                "waiting": ("Waiting for your session", "Waiting for your session", "Waiting"),
+                "ready": ("Ready · system.ai", "databricks runs as you"),
+                "waiting": ("Waiting for your session", "Waiting for your session"),
             }.get(name)
             if expect:
-                pill, line, gateway = expect
+                pill, line = expect
                 assert got["pill"] == pill, (where, got)
                 assert line in got["text"], (where, got)
-                assert got["gateway"].startswith(gateway) or not got["gateway"], (where, got)
                 assert ("Ready" in got["text"]) == (name == "ready"), (where, got)
         disabled = seen["disabled desktop light"]["text"]
         assert "enable_terminal" in disabled and "New Terminal Tab" not in disabled
-        assert seen["disabled desktop light"]["gateway"] == "Terminal off"
-        assert seen["ready desktop light"]["gateway"] == "Ready · system.ai"
-        assert seen["no-agents desktop light"]["gateway"] == "Coding agents not set up"
+        assert seen["no-agents desktop light"]["pill"] == "Coding agents not set up"
         for name, needle in {
             "err-uv": "uv isn't installed",
             "err-npm": "npm",
