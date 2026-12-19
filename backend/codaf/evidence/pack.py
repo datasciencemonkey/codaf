@@ -49,11 +49,12 @@ class EvidencePack:
     summary: dict[str, Any]
 
     def event_data(self) -> dict[str, Any]:
-        """The ``codaf.events`` ``evidence_pack`` payload: the summary, the file list with
-        sha256s, and the contents (base64, same order). ``/api/runs`` lists it without
-        ``contents``; downloads serve the contents after re-checking each sha256."""
+        """The ``evidence_pack`` event: the summary and the file list with sha256s, plus
+        ``contents`` (base64, same order), which the worker stores in a separate
+        ``evidence_files`` event so lists and event tails never carry the bytes."""
         return {
             **self.summary,
+            "status": "built",
             "files": [
                 {
                     "name": f.name,
@@ -158,6 +159,26 @@ def _overview_md(
     return ("\n".join(lines) + "\n").encode()
 
 
+def _fail_if_incomplete(pwaf: dict[str, Any], tree: HeadTree) -> dict[str, Any]:
+    """Fail closed when validate_pwaf did not see every file it would have read.
+
+    A commit over the file-count or size caps could otherwise push a hard-coded token out of the
+    checked tree and get a PASS for the rest.
+    """
+    if not tree.incomplete:
+        return pwaf
+    check = {
+        "status": "FAIL",
+        "item": "evidence-tree-complete",
+        "detail": f"{tree.incomplete} file(s) were over the evidence size or count caps, so "
+        "validate_pwaf could not check the whole commit",
+    }
+    checks = [*pwaf.get("checks", []), check]
+    summary = {k: sum(1 for c in checks if c.get("status") == k)
+               for k in ("PASS", "FAIL", "WARN", "SKIP")}
+    return {**pwaf, "overall": "FAIL", "checks": checks, "summary": summary}
+
+
 def build_evidence_pack(
     *,
     track: Track,
@@ -172,7 +193,7 @@ def build_evidence_pack(
     template = TEMPLATES[Track(track)]
     partner = partner_name or repo.split("/")[0]
     names = evidence_file_names(template, partner=partner, tps=tps_ticket)
-    pwaf = run_validate_pwaf(tree.root)
+    pwaf = _fail_if_incomplete(run_validate_pwaf(tree.root), tree)
     proof = user_agent_proof(tree.root)
     report_path = _find_build_report(tree.root)
     report = report_path.read_bytes() if report_path is not None else None
@@ -213,7 +234,7 @@ def build_evidence_pack(
         EvidenceKind.OVERVIEW: _overview_md(
             template=template, names=names, summary=summary, pwaf=pwaf, included=included
         ),
-        EvidenceKind.PWAF: (json.dumps(pwaf_doc, indent=2, ensure_ascii=False) + "\n").encode(),
+        EvidenceKind.PWAF: (json.dumps(pwaf_doc, indent=2, ensure_ascii=True) + "\n").encode(),
         EvidenceKind.USER_AGENT: _user_agent_md(template.title, proof),
     }
     if report is not None:

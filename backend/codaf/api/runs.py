@@ -130,7 +130,8 @@ def judge_flags_and_totals(data: Any) -> tuple[list[dict[str, Any]], int, int]:
 
 # --- Evidence pack (#181) ------------------------------------------------------------------
 # The newest `evidence_pack` event (source worker, app-built after the bundle check) is joined
-# as `ep` without its `contents`; `codaf.evidence.store` validates it and serves the downloads.
+# as `ep` (it holds no file contents: those are in `evidence_files`, which no list or tail
+# reads); `codaf.evidence.store` validates it and serves the downloads.
 
 
 def _run_results(
@@ -223,7 +224,7 @@ async def list_runs(request: Request) -> dict[str, Any]:
                 ORDER BY e.event_id DESC LIMIT 1
             ) rr ON TRUE
             LEFT JOIN LATERAL (
-                SELECT e.data - 'contents' AS data FROM codaf.events e
+                SELECT e.data FROM codaf.events e
                 WHERE e.run_id = r.run_id AND e.type = 'evidence_pack' AND e.source = 'worker'
                 ORDER BY e.event_id DESC LIMIT 1
             ) ep ON TRUE
@@ -291,7 +292,7 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
                 ORDER BY e.event_id DESC LIMIT 1
             ) rr ON TRUE
             LEFT JOIN LATERAL (
-                SELECT e.data - 'contents' AS data FROM codaf.events e
+                SELECT e.data FROM codaf.events e
                 WHERE e.run_id = r.run_id AND e.type = 'evidence_pack' AND e.source = 'worker'
                 ORDER BY e.event_id DESC LIMIT 1
             ) ep ON TRUE
@@ -362,7 +363,9 @@ async def download_evidence_pack(run_id: str, request: Request) -> Response:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for name, _media, blob in files.values():
-            zf.writestr(zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0)), blob)
+            info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            zf.writestr(info, blob)
     return _attachment(f"evidence-{run_id}.zip", "application/zip", buf.getvalue())
 
 
@@ -438,7 +441,7 @@ async def stream_run_events(run_id: str, request: Request) -> StreamingResponse:
                         """
                         SELECT event_id, at, source, type, data
                         FROM codaf.events
-                        WHERE run_id = %s AND event_id > %s
+                        WHERE run_id = %s AND event_id > %s AND type <> 'evidence_files'
                         ORDER BY event_id ASC
                         LIMIT 101
                         """,

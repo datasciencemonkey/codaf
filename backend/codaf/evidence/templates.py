@@ -85,7 +85,7 @@ TEMPLATES: dict[Track, EvidenceTemplate] = {
 }
 
 _PARTNER_DROP = re.compile(r"[^A-Za-z0-9 ._&()+-]")
-TPS_RE = re.compile(r"^TPS-[0-9]{1,8}$")
+TPS_RE = re.compile(r"TPS-[0-9]{1,8}")
 
 
 def clean_partner(name: str | None) -> str:
@@ -97,7 +97,7 @@ def clean_partner(name: str | None) -> str:
 def evidence_file_names(
     template: EvidenceTemplate, *, partner: str | None, tps: str | None
 ) -> dict[EvidenceKind, str]:
-    tps_part = f" — {tps}" if tps and TPS_RE.match(tps) else ""
+    tps_part = f" — {tps}" if tps and TPS_RE.fullmatch(tps) else ""
     who = clean_partner(partner)
     return {kind: pattern.format(partner=who, tps=tps_part) for kind, pattern in
             template.names.items()}

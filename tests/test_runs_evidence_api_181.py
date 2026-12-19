@@ -34,12 +34,24 @@ def _pack_data(tmp_path: Path) -> tuple[dict[str, Any], list[tuple[str, bytes]]]
 
 
 async def _event(db: psycopg.AsyncConnection, data: dict[str, Any], source: str = "worker") -> None:
-    await db.execute(
+    """Both rows the worker writes: the summary and, pointing at it, the contents."""
+    summary = {k: v for k, v in data.items() if k != "contents"}
+    cur = await db.execute(
         """
         INSERT INTO codaf.events (team_id, launched_by, factory_id, run_id, source, type, data)
         VALUES ('t1', 'owner-42', 'f1', 'r_ev', %s, 'evidence_pack', %s::jsonb)
+        RETURNING event_id
         """,
-        (source, json.dumps(data)),
+        (source, json.dumps(summary)),
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    await db.execute(
+        """
+        INSERT INTO codaf.events (team_id, launched_by, factory_id, run_id, source, type, data)
+        VALUES ('t1', 'owner-42', 'f1', 'r_ev', %s, 'evidence_files', %s::jsonb)
+        """,
+        (source, json.dumps({"pack_event_id": str(row[0]), "contents": data["contents"]})),
     )
 
 
@@ -51,10 +63,13 @@ async def test_run_results_carry_the_evidence_summary_and_links_not_the_contents
     data["files"].insert(0, {"name": "../../etc/passwd", "kind": "overview", "size": 1})
     data["contents"].insert(0, "")
     await _event(db_conn, data)
+    # A malformed listing is never served, even partly (whole pack or nothing).
+    assert (await _get(db_conn, "/api/runs/r_ev/evidence/2")).status_code == 404
     body = (await _get(db_conn, "/api/runs")).json()
     [run] = body["runs"]
     ev = run["results"]["evidence"]
     assert "contents" not in json.dumps(body)
+    assert ev["status"] == "built" and ev["reason"] is None
     assert ev["title"] == "Connected ISV evidence pack (PIRR)" and ev["programme"] == "PIRR"
     assert ev["pwaf"] == {"overall": "PASS", "summary": {"PASS": 12, "FAIL": 0, "WARN": 0,
                                                          "SKIP": 0}}
@@ -125,3 +140,33 @@ async def test_load_evidence_summary_reads_only_this_runs_worker_pack(
     assert summary is not None and [f["name"] for f in summary["files"]] == [n for n, _ in files]
     assert "contents" not in summary
     assert await load_evidence_summary(db_conn, "other") is None
+
+
+async def test_the_event_tail_never_carries_the_pack_contents(
+    db_conn: psycopg.AsyncConnection, tmp_path: Path
+) -> None:
+    await _insert_run(db_conn, "r_ev", state="in_review", pr_url=PR)
+    data, _ = _pack_data(tmp_path)
+    await _event(db_conn, data)
+    body = (await _get(db_conn, "/api/runs/r_ev/stream")).text
+    assert "evidence_pack" in body
+    assert "evidence_files" not in body and data["contents"][0] not in body
+
+
+async def test_a_failed_build_shows_its_reason_and_has_nothing_to_download(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    await _insert_run(db_conn, "r_ev", state="in_review", pr_url=PR)
+    await db_conn.execute(
+        """
+        INSERT INTO codaf.events (team_id, launched_by, factory_id, run_id, source, type, data)
+        VALUES ('t1', 'owner-42', 'f1', 'r_ev', 'worker', 'evidence_pack', %s::jsonb)
+        """,
+        (json.dumps({"status": "failed", "reason": "evidence build timed out after 120 s",
+                     "title": "MCPM evidence pack", "files": [{"name": "x", "kind": "overview",
+                                                                "sha256": "0" * 64}]}),),
+    )
+    ev = (await _get(db_conn, "/api/runs/r_ev")).json()["results"]["evidence"]
+    assert ev["status"] == "failed" and ev["reason"] == "evidence build timed out after 120 s"
+    assert ev["files"] == [] and ev["zip_url"] is None
+    assert (await _get(db_conn, "/api/runs/r_ev/evidence.zip")).status_code == 404

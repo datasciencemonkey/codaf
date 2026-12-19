@@ -40,6 +40,9 @@ export interface EvidenceFileLink {
 }
 
 export interface EvidencePackData {
+  /** "failed": the app could not build the pack; `reason` says why and there is nothing to download. */
+  status: "built" | "failed";
+  reason: string | null;
   title: string | null;
   programme: string | null;
   pr_url: string | null;
@@ -114,7 +117,10 @@ export function parseEvidence(raw: unknown, runId: string | null = null): Eviden
     if (name && url) files.push({ name, kind: str(f.kind) ?? "", size: count(f.size, 0), url });
   }
   const overall = typeof pwaf.overall === "string" && OVERALL.has(pwaf.overall) ? pwaf.overall : null;
+  const failed = raw.status === "failed";
   return {
+    status: failed ? "failed" : "built",
+    reason: failed ? str(raw.reason) : null,
     title: str(raw.title),
     programme: str(raw.programme),
     pr_url: str(raw.pr_url),
@@ -129,8 +135,8 @@ export function parseEvidence(raw: unknown, runId: string | null = null): Eviden
     },
     user_agent: { found: ua.found === true, hits_total: count(ua.hits_total, 0) },
     build_report: raw.build_report === "found" ? "found" : "missing",
-    files,
-    zip_url: evidenceUrl(raw.zip_url, runId, true),
+    files: failed ? [] : files,
+    zip_url: failed ? null : evidenceUrl(raw.zip_url, runId, true),
     stored_in: str(raw.stored_in),
   };
 }
@@ -258,18 +264,24 @@ function EvidencePack({ runId, pack }: { runId: string; pack: EvidencePackData }
         )}
       </div>
       {pack.title && <p className="codaf-rr-evidence-title">{pack.title}</p>}
-      <div className="codaf-rr-evidence-facts">
-        <span className={`codaf-rr-pwaf is-${tone}`} data-testid="evidence-pwaf">
-          validate_pwaf: {pack.pwaf.overall ?? "not run"}
-        </span>
-        <span>{`${PASS} pass · ${WARN} warn · ${FAIL} fail`}</span>
-        <span>
-          {pack.user_agent.found ? "User-Agent found" : "User-Agent not found"}
-        </span>
-        <span>
-          {pack.build_report === "found" ? "Build report found" : "Build report missing"}
-        </span>
-      </div>
+      {pack.status === "failed" ? (
+        <p className="codaf-rr-text" data-testid="evidence-failed">
+          The evidence pack could not be built{pack.reason ? `: ${pack.reason}` : "."}
+        </p>
+      ) : (
+        <div className="codaf-rr-evidence-facts">
+          <span className={`codaf-rr-pwaf is-${tone}`} data-testid="evidence-pwaf">
+            validate_pwaf: {pack.pwaf.overall ?? "not run"}
+          </span>
+          <span>{`${PASS} pass · ${WARN} warn · ${FAIL} fail`}</span>
+          <span>
+            {pack.user_agent.found ? "User-Agent found" : "User-Agent not found"}
+          </span>
+          <span>
+            {pack.build_report === "found" ? "Build report found" : "Build report missing"}
+          </span>
+        </div>
+      )}
       {pack.files.length > 0 && (
         <ul className="codaf-rr-evidence-files">
           {pack.files.map((f) => (

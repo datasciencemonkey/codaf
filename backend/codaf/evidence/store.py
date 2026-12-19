@@ -1,11 +1,13 @@
 """Read a run's recorded evidence pack back out of Lakebase (issue #181).
 
-The worker records one ``codaf.events`` row per pack (``source='worker'``,
-``type='evidence_pack'``; ``EvidencePack.event_data``). This module is the one reader:
+The worker records two ``codaf.events`` rows per pack (``source='worker'``): ``evidence_pack``
+holds the summary and the file list with sha256s (or ``status: failed`` and a reason), and
+``evidence_files`` holds the base64 contents plus ``pack_event_id``. Lists and the event tails
+never read ``evidence_files``. This module is the one reader:
 ``/api/runs`` and its downloads use it, and so can the main agent's ``read_evidence`` tool (A2):
 
-* ``await load_evidence_summary(conn, run_id)`` -> the re-validated summary (no file contents)
-  or None;
+* ``await load_evidence_summary(conn, run_id)`` -> the re-validated summary (no file contents),
+  ``status`` ``built`` or ``failed`` (with ``reason``), or None;
 * ``await load_evidence_files(conn, run_id)`` -> ``{index: (name, media type, bytes)}``, only if
   every listed file passes its sha256 check (a pack is served whole or not at all).
 
@@ -29,15 +31,15 @@ _EVIDENCE_NAME = re.compile(r"[^/\\\x00-\x1f\x7f]{1,200}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _KINDS = frozenset(k.value for k in EvidenceKind)
 
-# The newest worker-recorded pack of a run, without the contents.
-SUMMARY_SQL = """
-    SELECT e.data - 'contents' FROM codaf.events e
+_SUMMARY_SQL = """
+    SELECT e.event_id, e.data FROM codaf.events e
     WHERE e.run_id = %s AND e.type = 'evidence_pack' AND e.source = 'worker'
     ORDER BY e.event_id DESC LIMIT 1
 """
-_FULL_SQL = """
-    SELECT e.data FROM codaf.events e
-    WHERE e.run_id = %s AND e.type = 'evidence_pack' AND e.source = 'worker'
+_CONTENTS_SQL = """
+    SELECT e.data -> 'contents' FROM codaf.events e
+    WHERE e.run_id = %s AND e.type = 'evidence_files' AND e.source = 'worker'
+      AND e.data ->> 'pack_event_id' = %s
     ORDER BY e.event_id DESC LIMIT 1
 """
 
@@ -74,12 +76,15 @@ def evidence_summary(run_id: str, data: Any) -> dict[str, Any] | None:
     """The stored payload re-validated for display, with this run's download URLs."""
     if not isinstance(data, dict):
         return None
+    failed = data.get("status") == "failed"
     pwaf = data.get("pwaf") if isinstance(data.get("pwaf"), dict) else {}
     counts = pwaf.get("summary") if isinstance(pwaf.get("summary"), dict) else {}
     ua = data.get("user_agent") if isinstance(data.get("user_agent"), dict) else {}
     pr_url = _str(data.get("pr_url"), 300)
     base = f"/api/runs/{quote(run_id, safe='')}/evidence"
     return {
+        "status": "failed" if failed else "built",
+        "reason": _str(data.get("reason"), 300) if failed else None,
         "title": _str(data.get("title"), 120),
         "track": _str(data.get("track"), 32),
         "programme": _str(data.get("programme"), 16),
@@ -96,32 +101,42 @@ def evidence_summary(run_id: str, data: Any) -> dict[str, Any] | None:
         "files": [
             {"name": f["name"], "kind": f["kind"], "size": _count(f.get("size")),
              "url": f"{base}/{i}"}
-            for i, f in listed_files(data)
+            for i, f in ([] if failed else listed_files(data))
         ],
-        "zip_url": f"{base}.zip",
+        "zip_url": None if failed else f"{base}.zip",
         "stored_in": _str(data.get("stored_in"), 400),
     }
 
 
-async def _fetch(conn: Any, sql: str, run_id: str) -> Any:
-    cur = await conn.execute(sql, (run_id,))
+async def _newest_pack(conn: Any, run_id: str) -> tuple[int, Any] | None:
+    cur = await conn.execute(_SUMMARY_SQL, (run_id,))
     row = await cur.fetchone()
-    return row[0] if row is not None else None
+    return (int(row[0]), row[1]) if row is not None else None
 
 
 async def load_evidence_summary(conn: Any, run_id: str) -> dict[str, Any] | None:
     """The run's newest evidence pack summary (``evidence_summary``), or None."""
-    return evidence_summary(run_id, await _fetch(conn, SUMMARY_SQL, run_id))
+    pack = await _newest_pack(conn, run_id)
+    return evidence_summary(run_id, pack[1]) if pack is not None else None
 
 
 async def load_evidence_files(conn: Any, run_id: str) -> dict[int, tuple[str, str, bytes]]:
     """Every listed file of the run's newest pack, each checked against its sha256."""
-    data = await _fetch(conn, _FULL_SQL, run_id)
-    contents = data.get("contents") if isinstance(data, dict) else None
+    pack = await _newest_pack(conn, run_id)
+    data = pack[1] if pack is not None else None
+    if pack is None or not isinstance(data, dict) or data.get("status") == "failed":
+        raise EvidenceUnavailableError("No evidence pack for this run")
+    files = data.get("files")
+    listed = listed_files(data)
+    if not isinstance(files, list) or len(listed) != len(files):
+        raise EvidenceUnavailableError("The evidence pack failed its check")
+    cur = await conn.execute(_CONTENTS_SQL, (run_id, str(pack[0])))
+    row = await cur.fetchone()
+    contents = row[0] if row is not None else None
     if not isinstance(contents, list):
         raise EvidenceUnavailableError("No evidence pack for this run")
     out: dict[int, tuple[str, str, bytes]] = {}
-    for i, f in listed_files(data):
+    for i, f in listed:
         raw = contents[i] if i < len(contents) else None
         try:
             blob = base64.b64decode(raw, validate=True) if isinstance(raw, str) else None

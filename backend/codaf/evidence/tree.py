@@ -47,6 +47,9 @@ class TreeLimits:
     max_files: int = 5000
     max_file_bytes: int = 1024 * 1024
     max_total_bytes: int = 32 * 1024 * 1024
+    # Every ls-tree entry is parsed (and skipped ones counted), so a tree with millions of tiny
+    # entries is refused before parsing.
+    max_entries: int = 50_000
     git_timeout_seconds: float = 30.0
 
 
@@ -61,6 +64,9 @@ class HeadTree:
     skipped: tuple[tuple[str, str], ...]
     skipped_total: int
     truncated: bool
+    # Files left out that validate_pwaf would have read (over the size or count caps): the result
+    # cannot speak for the whole commit, so the pack fails closed (``codaf.evidence.pack``).
+    incomplete: int = 0
 
 
 def _git(cwd: Path, home: Path, *args: str, timeout: float, stdin: bytes | None = None) -> bytes:
@@ -185,10 +191,15 @@ def materialize_head_tree(
         head = _git(bare, home, "rev-parse", "refs/evidence/head^{commit}",
                     timeout=timeout).decode().strip()
         _git(bare, home, "merge-base", "--is-ancestor", base_sha, head, timeout=timeout)
-        entries = _parse_ls_tree(
-            _git(bare, home, "ls-tree", "-r", "-z", "--long", "--full-tree", head, timeout=timeout)
-        )
+        listing = _git(bare, home, "ls-tree", "-r", "-z", "--long", "--full-tree", head,
+                       timeout=timeout)
+        if listing.count(b"\0") > cfg.max_entries:
+            raise EvidenceTreeError(f"the commit has more than {cfg.max_entries} tree entries")
+        entries = _parse_ls_tree(listing)
+        del listing
         skipped: list[tuple[str, str]] = []
+        skipped_total = 0
+        incomplete = 0
         chosen: list[tuple[str, str, int]] = []
         total = 0
         truncated = False
@@ -204,7 +215,11 @@ def materialize_head_tree(
                 truncated = True
                 reason = "over the evidence tree cap"
             if reason is not None:
-                skipped.append((path, reason))
+                skipped_total += 1
+                if reason.startswith(("larger than", "over the evidence tree cap")):
+                    incomplete += 1
+                if len(skipped) < _MAX_SKIPPED_LISTED:
+                    skipped.append((path, reason))
                 continue
             chosen.append((path, sha, size))
             total += size
@@ -224,7 +239,8 @@ def materialize_head_tree(
         root=dest,
         files=len(chosen),
         total_bytes=total,
-        skipped=tuple(skipped[:_MAX_SKIPPED_LISTED]),
-        skipped_total=len(skipped),
+        skipped=tuple(skipped),
+        skipped_total=skipped_total,
         truncated=truncated,
+        incomplete=incomplete,
     )

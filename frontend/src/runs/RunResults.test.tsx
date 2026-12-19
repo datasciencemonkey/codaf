@@ -27,6 +27,8 @@ const BASE: RunResultsData = {
 };
 
 const EVIDENCE: EvidencePackData = {
+  status: "built",
+  reason: null,
   title: "Connected ISV evidence pack (PIRR)",
   programme: "PIRR",
   pr_url: PR,
@@ -296,6 +298,24 @@ describe("RunResults", () => {
     expect(within(item).getByText("WebFetch")).toBeTruthy();
     expect(within(item).getByText("Blocked")).toBeTruthy();
     expect(screen.getByText("1 blocked")).toBeTruthy();
+  });
+
+  it("says why the evidence pack could not be built, with nothing to download", () => {
+    renderResults({
+      evidence: {
+        ...EVIDENCE,
+        status: "failed",
+        reason: "evidence build timed out after 120 s",
+        files: [],
+        zip_url: null,
+      },
+    });
+    const pack = screen.getByTestId("run-evidence-run_1");
+    expect(within(pack).getByTestId("evidence-failed").textContent).toBe(
+      "The evidence pack could not be built: evidence build timed out after 120 s"
+    );
+    expect(within(pack).queryAllByRole("link")).toEqual([]);
+    expect(within(pack).queryByTestId("evidence-pwaf")).toBeNull();
   });
 
   it("shows no evidence block for a run without a pack", () => {

@@ -22,7 +22,11 @@ from codaf.evidence import (
     run_validate_pwaf,
     user_agent_proof,
 )
-from codaf.evidence.runner import EvidenceSpec, build_evidence_in_subprocess, child_env
+from codaf.evidence.runner import (
+    EvidenceSpec,
+    build_evidence_in_subprocess,
+    child_env,
+)
 from codaf.evidence.templates import TEMPLATES, evidence_file_names
 from codaf.skills.partner import Track
 
@@ -257,16 +261,26 @@ def _spec(repo: _Repo, bundle: Path, sha: str, work: Path) -> EvidenceSpec:
     )
 
 
-def test_the_pack_is_built_in_a_child_process_with_a_clean_env(
+def test_the_pack_is_built_in_an_isolated_child_that_imports_nothing_planted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("CODAF_CRED_KEY", "v1:must-not-reach-the-child")
-    repo = _Repo(tmp_path, {"README.md": "base\n"})
-    bundle, sha = repo.bundle({k: v for k, v in GOOD_CONNECTOR.items()})
+    import codaf.evidence.runner as runner
+
+    # Make the child's cwd a directory with a planted json.py: without -I, `python -m` would
+    # import it from there (sys.path[0] is the cwd).
+    planted = tmp_path / "cwd"
+    planted.mkdir()
+    marker = tmp_path / "planted-ran"
+    (planted / "json.py").write_text(f"open({str(marker)!r}, 'w').write('x')\n")
+    monkeypatch.setattr(runner.tempfile, "mkdtemp", lambda prefix="": str(planted))
+    (tmp_path / "r").mkdir()
+    repo = _Repo(tmp_path / "r", {"README.md": "base\n"})
+    bundle, sha = repo.bundle(dict(GOOD_CONNECTOR))
     data = build_evidence_in_subprocess(_spec(repo, bundle, sha, tmp_path / "w"), timeout=60)
     assert data["pwaf"]["overall"] == "PASS" and data["track"] == "mcpm"
     assert [f["name"] for f in data["files"]][0] == "mcpm-evidence-overview.md"
-    assert set(child_env()) == {"PATH", "PYTHONPATH", "LANG"}
+    assert not marker.exists()
+    assert set(child_env()) == {"PATH", "LANG"}
 
 
 def test_a_repo_that_stalls_validate_pwaf_is_cut_off(tmp_path: Path) -> None:
@@ -277,3 +291,33 @@ def test_a_repo_that_stalls_validate_pwaf_is_cut_off(tmp_path: Path) -> None:
     bundle, sha = repo.bundle({"c.py": slow})
     with pytest.raises(EvidenceTreeError, match="timed out"):
         build_evidence_in_subprocess(_spec(repo, bundle, sha, tmp_path / "w"), timeout=2)
+
+
+def test_a_commit_over_the_caps_fails_closed_instead_of_passing_the_rest(tmp_path: Path) -> None:
+    # Pushing a hard-coded token past the file cap must not leave a PASS for the files checked.
+    repo = _Repo(tmp_path, dict(GOOD_CONNECTOR))
+    bundle, sha = repo.bundle({"zz_hardcoded.py": 'TOKEN = "' + "dapi" + "0" * 32 + '"\n'})
+    tree = repo.tree(bundle, sha, tmp_path / "tree", limits=TreeLimits(max_files=4))
+    assert tree.incomplete == 1
+    pack = build_evidence_pack(track=Track.MCPM, tree=tree, run_id="r", repo="acme/c",
+                               base_sha=repo.base, pr_url=None)
+    pwaf = json.loads(pack.files[1].data)
+    assert pwaf["overall"] == "FAIL" and pack.summary["pwaf"]["overall"] == "FAIL"
+    assert pwaf["checks"][-1]["item"] == "evidence-tree-complete"
+
+
+def test_a_tree_with_too_many_entries_is_refused(tmp_path: Path) -> None:
+    repo = _Repo(tmp_path, {f"f{i}.txt": "x" for i in range(6)})
+    bundle, sha = repo.bundle({"g.txt": "g"})
+    with pytest.raises(EvidenceTreeError, match="more than 5 tree entries"):
+        repo.tree(bundle, sha, tmp_path / "tree", limits=TreeLimits(max_entries=5))
+
+
+def test_a_repo_that_crashes_validate_pwaf_gets_a_fail_not_silence(tmp_path: Path) -> None:
+    (tmp_path / "run_tests.sh").mkdir()  # upstream read_text()s it after exists()
+    result = run_validate_pwaf(tmp_path)
+    assert result["overall"] == "FAIL"
+    assert result["checks"] == [{
+        "status": "FAIL", "item": "validate-pwaf-error",
+        "detail": "validate_pwaf could not check this commit (IsADirectoryError)",
+    }]

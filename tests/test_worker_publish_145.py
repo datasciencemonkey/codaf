@@ -273,7 +273,14 @@ async def test_a_tracked_run_records_its_evidence_pack_and_stores_it_in_the_run_
     try:
         await _drive(worker)
         assert (await _run(db_conn))["state"] == "in_review"
+        await asyncio.gather(*worker._evidence_tasks)
         [pack] = await _evidence(db_conn)
+        assert "contents" not in pack and pack["status"] == "built"
+        cur = await db_conn.execute(
+            "SELECT data FROM codaf.events WHERE run_id='run_p1' AND type='evidence_files'"
+        )
+        [(files,)] = await cur.fetchall()
+        assert len(files["contents"]) == 3
         assert pack["track"] == "connected_isv" and pack["programme"] == "PIRR"
         assert pack["pr_url"] == f"https://github.com/{REPO}/pull/7"
         assert pack["pwaf"]["overall"] == "FAIL"  # src/app.py is not a PWAF connector
@@ -416,4 +423,37 @@ async def test_an_explicit_base_sha_is_kept(
         [res] = await _results(db_conn)
         assert res["result_status"] == "failed" and res["exit_code"] == 1
     finally:
+        await worker.stop()
+
+
+async def test_a_stalled_evidence_build_never_holds_up_reconcile_and_its_failure_is_shown(
+    pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Path, monkeypatch: Any
+) -> None:
+    import threading
+
+    import codaf.worker.loop as loop_mod
+    from codaf.evidence.tree import EvidenceTreeError
+
+    release = threading.Event()
+
+    def _stalled(*_a: object) -> dict[str, Any]:
+        release.wait(10)
+        raise EvidenceTreeError("evidence build timed out after 120 s")
+
+    monkeypatch.setattr(loop_mod, "_build_evidence_pack", _stalled)
+    await _seed(db_conn, track="mcpm")
+    rig = _Rig(tmp_path)
+    rig.agent = _committing_agent(rig)
+    worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
+    try:
+        await _drive(worker)  # returns while the build is still stuck
+        assert (await _run(db_conn))["state"] == "in_review"
+        assert await _evidence(db_conn) == [] and len(worker._evidence_tasks) == 1
+        release.set()
+        await asyncio.gather(*worker._evidence_tasks)
+        [pack] = await _evidence(db_conn)
+        assert pack["status"] == "failed" and "timed out" in pack["reason"]
+        assert rig.folder.written == {}
+    finally:
+        release.set()
         await worker.stop()

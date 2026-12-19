@@ -3,20 +3,26 @@
 The tree rebuild, ``validate_pwaf`` and the User-Agent scan read repo content. Upstream's
 regexes can be driven quadratic (its hard-coded-URL lookahead ``(?![>\\s]*["']?\\s*#)`` took
 45 s on a 128 Ki-space line in one file), and a thread cannot be stopped. So the worker runs the
-whole build in ``python -m codaf.evidence.runner``, in its own session, with a minimal
-environment (no app secrets) and a wall-clock limit, and kills the process group on expiry.
+whole build in an isolated child (``python -I``: no ``PYTHON*`` env, no user site, no cwd or
+script dir on ``sys.path``, run from a fresh private cwd), in its own session, with a minimal
+environment (no app secrets), a 2 GiB address-space limit and a wall-clock limit, and kills the
+process group on expiry. The child still runs as the app's uid, so this bounds time and memory
+and keeps repo content from steering imports; it is not a privilege boundary.
 
-Protocol: one JSON ``EvidenceSpec`` on stdin; the ``evidence_pack`` event payload as JSON on
-stdout (exit 0), or a one-line error on stderr (exit 1).
+Protocol (``child_argv``): one JSON ``EvidenceSpec`` on stdin; the ``evidence_pack`` event
+payload as JSON on stdout (exit 0), or a one-line error on stderr (exit 1).
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -28,6 +34,7 @@ from codaf.skills.partner import Track
 
 EVIDENCE_TIMEOUT_SECONDS = 120.0
 MAX_RESULT_BYTES = 16 * 1024 * 1024
+CHILD_ADDRESS_SPACE_BYTES = 2 * 1024 * 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,8 +90,17 @@ def build_evidence(spec: EvidenceSpec) -> dict[str, Any]:
 
 def child_env() -> dict[str, str]:
     """Only what the child needs: no token, key or app setting is inherited."""
+    return {"PATH": "/usr/bin:/bin:/usr/local/bin", "LANG": "C.UTF-8"}
+
+
+def child_argv() -> list[str]:
+    """``python -I -c``: the app's own ``backend`` dir is the only path added to ``sys.path``."""
     backend = str(Path(codaf.__file__).resolve().parents[1])
-    return {"PATH": "/usr/bin:/bin:/usr/local/bin", "PYTHONPATH": backend, "LANG": "C.UTF-8"}
+    code = (
+        f"import sys; sys.path.insert(0, {backend!r}); "
+        "from codaf.evidence.runner import main; raise SystemExit(main())"
+    )
+    return [sys.executable, "-I", "-c", code]
 
 
 def build_evidence_in_subprocess(
@@ -92,21 +108,26 @@ def build_evidence_in_subprocess(
 ) -> dict[str, Any]:
     """Run ``build_evidence`` in a child; raise ``EvidenceTreeError`` on failure or timeout."""
     spec.work_dir.mkdir(mode=0o700)
-    proc = subprocess.Popen(  # noqa: S603 - fixed argv; the spec travels on stdin
-        [sys.executable, "-s", "-m", "codaf.evidence.runner"],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=child_env(),
-        cwd=spec.work_dir,
-        start_new_session=True,
-    )
+    cwd = tempfile.mkdtemp(prefix="codaf_evidence_cwd_")
     try:
-        out, err = proc.communicate(spec.to_json().encode(), timeout=timeout)
-    except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-        proc.communicate()
-        raise EvidenceTreeError(f"evidence build timed out after {timeout:.0f} s") from None
+        proc = subprocess.Popen(  # noqa: S603 - fixed argv; the spec travels on stdin
+            child_argv(),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=child_env(),
+            cwd=cwd,
+            start_new_session=True,
+        )
+        try:
+            out, err = proc.communicate(spec.to_json().encode(), timeout=timeout)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            raise EvidenceTreeError(f"evidence build timed out after {timeout:.0f} s") from None
+    finally:
+        shutil.rmtree(cwd, ignore_errors=True)
     if proc.returncode != 0:
         detail = err.decode(errors="replace").strip().splitlines()[-1:] or ["no output"]
         raise EvidenceTreeError(f"evidence build failed: {detail[0][:300]}")
@@ -119,6 +140,10 @@ def build_evidence_in_subprocess(
 
 
 def main() -> int:
+    import resource
+
+    limit = CHILD_ADDRESS_SPACE_BYTES
+    resource.setrlimit(resource.RLIMIT_AS, (limit, limit))  # inherited by its git children
     try:
         data = build_evidence(EvidenceSpec.from_json(sys.stdin.read()))
     except Exception as exc:  # noqa: BLE001 - one token-free line for the parent's log
@@ -128,5 +153,3 @@ def main() -> int:
     return 0
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())

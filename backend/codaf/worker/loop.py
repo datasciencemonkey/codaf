@@ -30,6 +30,8 @@ from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, fenced_tx
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.db.repos import FactoryConfig, FactoryRepo, IntakeRepo
 from codaf.evidence.runner import EvidenceSpec, build_evidence_in_subprocess
+from codaf.evidence.templates import TEMPLATES
+from codaf.evidence.tree import EvidenceTreeError
 from codaf.execution.artifacts import safe_read_run_report
 from codaf.execution.base import ExecutionTarget, TargetHandle
 from codaf.execution.compiler import RunBundleCompiler
@@ -59,6 +61,28 @@ OriginRepoResolver = Callable[[str, dict[str, Any]], Path | None]
 
 logger = logging.getLogger(__name__)
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+
+# #181: the pack summary and its contents in one fenced statement. `evidence_files` points at
+# its pack and is never read by lists or the event tails.
+_INSERT_EVIDENCE_SQL = """
+WITH pack AS (
+  INSERT INTO codaf.events (team_id, launched_by, factory_id, run_id, source, type, data)
+  SELECT %s, %s, %s, %s, 'worker', 'evidence_pack', %s::jsonb
+  FROM codaf.leader l
+  WHERE l.id = 1 AND l.epoch = %s
+  RETURNING event_id, team_id, launched_by, factory_id, run_id
+)
+INSERT INTO codaf.events (team_id, launched_by, factory_id, run_id, source, type, data)
+SELECT team_id, launched_by, factory_id, run_id, 'worker', 'evidence_files',
+       jsonb_build_object('pack_event_id', event_id::text, 'contents', %s::jsonb)
+FROM pack
+"""
+_INSERT_EVIDENCE_FAILED_SQL = """
+INSERT INTO codaf.events (team_id, launched_by, factory_id, run_id, source, type, data)
+SELECT %s, %s, %s, %s, 'worker', 'evidence_pack', %s::jsonb
+FROM codaf.leader l
+WHERE l.id = 1 AND l.epoch = %s
+"""
 
 _UPSERT_ATTEMPT_SQL = """
 INSERT INTO codaf.sandbox_attempts
@@ -150,6 +174,8 @@ class FactoryWorker:
         self._reap_interval = reap_interval_seconds
         self._monotonic = monotonic
         self._last_reap: float | None = None
+        # Evidence packs build in the background (#181) so a slow repo never holds up reconcile.
+        self._evidence_tasks: set[asyncio.Task[None]] = set()
 
     def wake(self) -> None:
         """Immediately wake the worker loop after intake, approval, or input events."""
@@ -186,6 +212,10 @@ class FactoryWorker:
         return self._epoch
 
     async def stop(self) -> None:
+        for task in list(self._evidence_tasks):
+            task.cancel()
+        if self._evidence_tasks:
+            await asyncio.gather(*self._evidence_tasks, return_exceptions=True)
         for active in list(self._active.values()):
             active.task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -917,32 +947,53 @@ class FactoryWorker:
     ) -> None:
         """Build the run's evidence pack in the app and record it (#181, spec §14 step 6).
 
-        Only after the bundle check passed and the PR opened, and only for a factory with a
-        track. ``validate_pwaf`` runs in the app on a tree rebuilt from the bundle without a
-        checkout (``codaf.evidence.tree``), inside a killable child with a wall-clock limit
-        (``codaf.evidence.runner``), never in the Sandbox. The pack is copied into the run folder
-        and recorded as one ``evidence_pack`` event (source ``worker``), which the view and the
-        downloads read. A failure is logged and never changes the run's outcome.
+        A background task, started after the bundle check passed and the PR opened, for a
+        factory with a track. ``validate_pwaf`` runs in the app on a tree rebuilt from the bundle
+        without a checkout (``codaf.evidence.tree``), inside a killable child with a wall-clock
+        limit (``codaf.evidence.runner``), never in the Sandbox. A build that fails or times out
+        is recorded as ``status: failed`` with its reason, so a repo cannot hide its evidence by
+        breaking the build. Every write (the run-folder copy, the events) needs the live lease.
+        The run's outcome never changes.
         """
-        if active.track is None or not await self._require_live_lease():
-            return
+        assert active.track is not None
+        template = TEMPLATES[active.track]
+        data: dict[str, Any]
+        contents: list[str] | None = None
         try:
             origin = origin_bare
             if origin is None:
                 origin_for = getattr(self._publisher, "origin_for", None)
                 if origin_for is None:
-                    return
+                    raise EvidenceTreeError("the publisher cannot provide the origin")
                 origin = await origin_for(active.repo, active.base_sha)
             data = await asyncio.to_thread(
                 _build_evidence_pack, active, origin, bundle_path, expected_sha, pr_url
             )
-            files = [
-                (str(f["name"]), base64.b64decode(c))
-                for f, c in zip(data["files"], data["contents"], strict=True)
-            ]
+            contents = data.pop("contents")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Could not build the evidence pack of %s: %s", active.run_id, exc)
+            reason = str(exc) if isinstance(exc, EvidenceTreeError) else type(exc).__name__
+            data = {
+                "version": 1,
+                "status": "failed",
+                "reason": reason[:300],
+                "track": template.track.value,
+                "title": template.title,
+                "programme": template.programme,
+                "run_id": active.run_id,
+                "repo": active.repo,
+                "pr_url": pr_url,
+            }
+        try:
             stored: str | None = None
             store = getattr(active.target, "store_evidence", None)
-            if store is not None:
+            if contents is not None and store is not None and await self._require_live_lease():
+                files = [
+                    (str(f["name"]), base64.b64decode(c))
+                    for f, c in zip(data["files"], contents, strict=True)
+                ]
                 try:
                     stored = await store(active.handle, files)
                 except Exception as exc:  # the Lakebase copy is the one the app serves
@@ -950,26 +1001,19 @@ class FactoryWorker:
             data["stored_in"] = stored
             if not await self._require_live_lease():
                 return
+            row = (active.team_id, active.launched_by, active.factory_id, active.run_id)
             async with acquire_connection(self._conn) as db:
-                await db.execute(
-                    """
-                    INSERT INTO codaf.events
-                      (team_id, launched_by, factory_id, run_id, source, type, data)
-                    SELECT %s, %s, %s, %s, 'worker', 'evidence_pack', %s::jsonb
-                    FROM codaf.leader l
-                    WHERE l.id = 1 AND l.epoch = %s
-                    """,
-                    (
-                        active.team_id,
-                        active.launched_by,
-                        active.factory_id,
-                        active.run_id,
-                        json.dumps(data, ensure_ascii=True),
-                        self._epoch,
-                    ),
-                )
+                if contents is None:
+                    await db.execute(_INSERT_EVIDENCE_FAILED_SQL,
+                                     (*row, json.dumps(data, ensure_ascii=True), self._epoch))
+                else:
+                    await db.execute(
+                        _INSERT_EVIDENCE_SQL,
+                        (*row, json.dumps(data, ensure_ascii=True), self._epoch,
+                         json.dumps(contents)),
+                    )
         except Exception:
-            logger.exception("Could not build the evidence pack of %s", active.run_id)
+            logger.exception("Could not record the evidence pack of %s", active.run_id)
 
     async def _touch_running(self, run_id: str) -> None:
         if not await self._require_live_lease():
@@ -1110,13 +1154,19 @@ class FactoryWorker:
                 pr_url=outcome.pr_url,
                 summary=f"Opened PR #{outcome.pr_number}",
             )
-            await self._record_evidence_pack(
-                active,
-                bundle_path=bundle_path,
-                expected_sha=expected_sha,
-                origin_bare=origin_bare,
-                pr_url=outcome.pr_url,
-            )
+            if active.track is not None:
+                task = asyncio.create_task(
+                    self._record_evidence_pack(
+                        active,
+                        bundle_path=bundle_path,
+                        expected_sha=expected_sha,
+                        origin_bare=origin_bare,
+                        pr_url=outcome.pr_url,
+                    ),
+                    name=f"codaf-evidence-{active.run_id}",
+                )
+                self._evidence_tasks.add(task)
+                task.add_done_callback(self._evidence_tasks.discard)
             return {
                 "run_id": active.run_id,
                 "state": "in_review",
