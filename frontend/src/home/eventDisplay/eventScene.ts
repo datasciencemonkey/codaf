@@ -526,7 +526,8 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
       scene.add(highlightMesh);
     }
     marks = buildMarks(model);
-    scene.add(...marks.objects);
+    // An empty model (Launch) has no marks, and three logs an error for add() with no object
+    if (marks.objects.length > 0) scene.add(...marks.objects);
     applyColours();
     applyLineScale();
   }
