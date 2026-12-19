@@ -141,7 +141,7 @@ export function useSignIn(client: SecureCodeClient, onSignedIn?: () => void): Si
     const from = viewRef.current;
     if (from.kind !== "signed_in" || from.busy) return;
     const gen = ++generation.current;
-    setView({ ...from, busy: true });
+    setView({ ...from, busy: true, note: null });
     void client.signOut().then((result) => {
       if (gen !== generation.current) return;
       setView(result.ok ? fromStatus(result.value) : { ...from, busy: false, note: result.error.message });
@@ -306,6 +306,8 @@ export function SignInStep({ signIn, buttonRef }: SignInStepProps) {
   const stepRef = useRef<HTMLElement | null>(null);
   const done = view.kind === "signed_in";
   const name = stateName(view);
+  // A busy button is disabled under focus and the state name does not change, so key on busy too
+  const busy = "busy" in view && view.busy;
   // When a step change takes focus away (the panel unmounts, a busy button is disabled), give it
   // to the step's control, or to the reason when there is no usable control
   useEffect(() => {
@@ -315,7 +317,7 @@ export function SignInStep({ signIn, buttonRef }: SignInStepProps) {
       !active || active === document.body || !active.isConnected || (active as HTMLButtonElement).disabled;
     if (!lost) return;
     stepRef.current?.querySelector<HTMLElement>("button:not(:disabled), .pf-note")?.focus();
-  }, [name]);
+  }, [name, busy]);
 
   let body: ReactNode = null;
   switch (view.kind) {
