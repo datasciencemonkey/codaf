@@ -100,10 +100,11 @@ def _run_results(
     flags_total = max(_count(rr.get("judge_flags_total"), 0), len(flags))
     listed_blocked = sum(1 for f in flags if f["blocked"])
     # Bounded by what is listed: at least the listed blocks, at most the total minus the listed
-    # flags that did not block. Events recorded before the field fall back to the listed count.
+    # flags that did not block. Events recorded before the field (before the 2026-12-19 bands,
+    # when every judge flag was a block) take the upper bound.
+    blocked_max = flags_total - (len(flags) - listed_blocked)
     blocked_total = min(
-        max(_count(rr.get("judge_blocked_total"), listed_blocked), listed_blocked),
-        flags_total - (len(flags) - listed_blocked),
+        max(_count(rr.get("judge_blocked_total"), blocked_max), listed_blocked), blocked_max
     )
     stopped = state in {"failed", "needs_human"}
     failure_reason = _str(rr.get("failure_reason"), 200)

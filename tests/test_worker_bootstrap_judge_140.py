@@ -237,6 +237,48 @@ def test_score_bands(tmp_path: Path, score: float, band: str) -> None:
         assert out is not None and out["decision"] == "block"
 
 
+@pytest.mark.parametrize(
+    ("raw", "logged", "flag"),
+    [
+        # Compared and logged at 4 decimals, the same value the results view shows, so a flag
+        # never displays as "score 0.90" and a float32-widened 0.9 still blocks.
+        (0.89996, 0.9, "injection_blocked"),
+        (0.8999999761581421, 0.9, "injection_blocked"),
+        (0.89994, 0.8999, "injection_flagged"),
+        (0.79996, 0.8, "injection_flagged"),
+        (0.79994, 0.7999, "judged_clean"),
+    ],
+)
+def test_score_is_rounded_once_before_the_bands(
+    tmp_path: Path, raw: float, logged: float, flag: str
+) -> None:
+    payload = _post("WebFetch", {"url": "https://x"}, {"result": PROSE})
+    outcome, _ = _decide(tmp_path, payload, raw)
+    assert (outcome.probability, outcome.flag) == (logged, flag)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"injection_block_threshold": "0.5", "injection_flag_threshold": "0.1"},
+        {"injection_block_threshold": True, "injection_flag_threshold": False},
+        {"injection_block_threshold": 0, "injection_flag_threshold": -1},
+        {"injection_block_threshold": 1.5, "injection_flag_threshold": float("nan")},
+        # A flag threshold above the block threshold is a broken pair: both use the defaults.
+        {"injection_block_threshold": 0.5, "injection_flag_threshold": 0.7},
+    ],
+)
+def test_invalid_thresholds_use_the_owner_decision(
+    tmp_path: Path, overrides: dict[str, object]
+) -> None:
+    cfg = guard_config(tmp_path, **overrides)
+    payload = _post("WebFetch", {"url": "https://x"}, {"result": PROSE})
+    assert judge.evaluate(payload, cfg, lambda _c, _t: 0.79).flag == "judged_clean"
+    assert judge.evaluate(payload, cfg, lambda _c, _t: 0.8).flag == "injection_flagged"
+    assert judge.evaluate(payload, cfg, lambda _c, _t: 0.89).flag == "injection_flagged"
+    assert judge.evaluate(payload, cfg, lambda _c, _t: 0.9).flag == "injection_blocked"
+
+
 def test_bands_default_to_the_owner_decision_without_config_keys(tmp_path: Path) -> None:
     cfg = guard_config(tmp_path)
     cfg.pop("injection_block_threshold")

@@ -91,7 +91,9 @@ record), `api/runs.py` (`results`), `frontend/src/runs/RunResults.tsx`.
   (error tone) or "Flagged, not blocked" (warning tone), plus a line on what happened to the
   output. The header counts both kinds ("1 blocked · 1 flagged, not blocked") from
   `judge_blocked_total`, which `/api/runs` and `parseRunResults` bound by the listed flags.
-  Events from before the field count only the listed blocks.
+  Events from before the field take the upper bound: every judge flag was a block back then.
+  A record with `outcome: injection_blocked` counts as blocked whatever its `blocked` says, so a
+  forged record cannot present a block as a flag. Scores are shown truncated, never rounded up.
 
 ## DAB: `CODAF_APP_SOURCE_PATH`
 - Variable `app_source_path` (default `${workspace.file_path}`, the bundle file path the app is

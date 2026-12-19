@@ -86,10 +86,12 @@ export function parseRunResults(raw: unknown): RunResultsData | null {
   const flagsTotal = count(raw.judge_flags_total, flags.length);
   const listedBlocked = flags.filter((f) => f.blocked).length;
   // At least the listed blocks, at most the total minus the listed flags that did not block.
-  const blockedTotal = Math.min(
-    Math.max(count(raw.judge_blocked_total, listedBlocked), listedBlocked),
-    flagsTotal - (flags.length - listedBlocked)
-  );
+  // Events from before the field (every judge flag was then a block) take the upper bound.
+  const blockedMax = flagsTotal - (flags.length - listedBlocked);
+  const rawBlocked = raw.judge_blocked_total;
+  const stated =
+    typeof rawBlocked === "number" && Number.isInteger(rawBlocked) ? rawBlocked : blockedMax;
+  const blockedTotal = Math.min(Math.max(stated, listedBlocked), blockedMax);
   return {
     outcome: raw.outcome,
     recorded: raw.recorded === true,
@@ -143,6 +145,11 @@ function outcomeView(outcome: string, state: string, target?: string): OutcomeVi
     default:
       return { label: outcome.replace(/_/g, " "), tone: "neutral" };
   }
+}
+
+/** Two decimals, truncated: a 0.8999 flag must never read as a blocking "0.90". */
+function judgeScore(p: number): string {
+  return (Math.floor(p * 100 + 1e-6) / 100).toFixed(2);
 }
 
 function judgeCounts(blocked: number, total: number): string {
@@ -288,13 +295,13 @@ export function RunResults({
                       </span>
                       <span className="codaf-rr-item-meta">
                         {f.tool ?? "tool"}
-                        {f.probability !== null ? ` · score ${f.probability.toFixed(2)}` : ""}
+                        {f.probability !== null ? ` · score ${judgeScore(f.probability)}` : ""}
                       </span>
                     </span>
                     <span className="codaf-rr-judge-note">
                       {f.blocked
-                        ? "The agent was stopped from acting on this output."
-                        : "The output reached the agent with a warning not to act on it."}
+                        ? "The output was blocked and the agent was told not to act on it."
+                        : "Not blocked: the output reached the agent with an untrusted-content warning."}
                     </span>
                   </li>
                 ))}

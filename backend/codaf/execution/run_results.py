@@ -116,7 +116,8 @@ def summarize_run_folder(
             {
                 "tool": _text(r.get("tool"), NAME_CHARS) or "unknown",
                 "probability": _probability(r.get("probability")),
-                "blocked": r.get("blocked") is True,
+                # A forged injection_blocked record never presents a block as a flag.
+                "blocked": r.get("blocked") is True or r.get("outcome") == "injection_blocked",
             }
         )
 

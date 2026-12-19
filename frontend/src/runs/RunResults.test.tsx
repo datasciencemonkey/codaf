@@ -72,6 +72,10 @@ describe("parseRunResults", () => {
     expect(parse({ judge_blocked_total: 9 })?.judge_blocked_total).toBe(1);
     expect(parse({ judge_blocked_total: 0 })?.judge_blocked_total).toBe(1);
     expect(parse({ judge_blocked_total: undefined })?.judge_blocked_total).toBe(1);
+    // Older events (no field): every judge flag then was a block, so unlisted ones count blocked.
+    expect(
+      parse({ judge_flags_total: 25, judge_blocked_total: undefined })?.judge_blocked_total
+    ).toBe(24);
     expect(parse({ judge_flags_total: 30, judge_blocked_total: 12 })?.judge_blocked_total).toBe(
       12
     );
@@ -174,13 +178,28 @@ describe("RunResults", () => {
     expect(flagged.className).toContain("is-flagged");
     expect(within(flagged).getByText("Flagged, not blocked")).toBeTruthy();
     expect(within(flagged).getByText("Bash · score 0.80")).toBeTruthy();
-    expect(within(flagged).getByText(/reached the agent with a warning/i)).toBeTruthy();
+    expect(within(flagged).getByText(/reached the agent with an untrusted-content warning/i))
+      .toBeTruthy();
     expect(within(flagged).queryByText("Blocked")).toBeNull();
     expect(blocked.className).toContain("is-blocked");
     expect(within(blocked).getByText("Blocked")).toBeTruthy();
     expect(within(blocked).getByText("Read · score 0.97")).toBeTruthy();
-    expect(within(blocked).getByText(/stopped from acting on/i)).toBeTruthy();
+    expect(within(blocked).getByText(/told not to act on it/i)).toBeTruthy();
     expect(within(blocked).queryByText("Flagged, not blocked")).toBeNull();
+  });
+
+  it("never shows a flag that did not block with a blocking score", () => {
+    renderResults({
+      judge_flags: [
+        { tool: "Bash", probability: 0.8999, blocked: false },
+        { tool: "Read", probability: 0.29, blocked: false },
+      ],
+      judge_flags_total: 2,
+      judge_blocked_total: 0,
+    });
+    expect(screen.getByText("Bash · score 0.89")).toBeTruthy();
+    expect(screen.getByText("Read · score 0.29")).toBeTruthy();
+    expect(screen.queryByText(/score 0\.90/)).toBeNull();
   });
 
   it("counts flags beyond the listed ones from the totals", () => {

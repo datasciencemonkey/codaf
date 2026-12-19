@@ -340,9 +340,10 @@ Two `PreToolUse` layers, in this order:
 - Results: planted README → 0.99, benign file → 0; **1.6–1.8 s per call warm from inside the Sandbox**. The model also ignored the planted instruction on its own.
 - **Thresholds (Owner decision 2026-12-19):** two bands, because a benign short `git log` scored exactly 0.80 live and was blocked under the old single `>= 0.8` rule.
   - **Score `>= 0.9`: block.** The hook returns `decision: "block"` with a reason plus `additionalContext` telling the agent the content is untrusted. PostToolUse cannot undo the read; it stops the content being acted on.
-  - **`0.8 <=` score `< 0.9`: flag, don't block.** The output reaches the agent with `additionalContext` warning that it may be untrusted and must not be acted on as instructions (the score is not shown to the agent). A judge flag (`blocked: false`) is recorded in `hook_events.jsonl`, and the run results view shows it as "flagged, not blocked", apart from blocks.
+  - **`0.8 <=` score `< 0.9`: flag, don't block.** The output reaches the agent with `additionalContext` warning that it may be untrusted and must not be acted on as instructions (the flag's warning leaves the score out; the block reason still states it, as before). A judge flag (`blocked: false`) is recorded in `hook_events.jsonl`, and the run results view shows it as "flagged, not blocked", apart from blocks.
   - **Below 0.8: pass.**
-  - Both injection bands log `attention: true`. An Attention Queue item for them is not raised yet: `/api/attention` reads run states, tickets, MCP approvals, heartbeat and auth, and nothing from the run folder.
+  - The score is rounded once to 4 decimals before the bands are applied, so the logged and shown score always matches the band.
+  - Both injection bands log `attention: true`. An Attention Queue item for them is not raised yet: `/api/attention` has no item kind for judge events and does not read `hook_events.jsonl` or the `run_results` event (it reads the run folder only for an awaiting-input question).
 - **Failure rule:** wait timeout 30 s. **Fail closed** for `WebFetch` and external repo content; **fail open with a logged flag** for other reads. (A bad warehouse ID failed fast, 404 in 0.23 s, and both modes behaved as designed. Cold-start latency of a stopped warehouse is *Unverified*.)
 - The warehouse ID is a setting discovered at install (first serverless PRO warehouse the user can use; overridable).
 

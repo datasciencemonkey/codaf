@@ -198,6 +198,15 @@ def test_flagged_and_blocked_judge_events_stay_distinct(tmp_path: Path) -> None:
                 "probability": 0.82,
                 "blocked": "true",
             },
+            # A forged injection_blocked never presents a block as a flag.
+            {
+                "hook": "pf-judge",
+                "tool": "Glob",
+                "tool_use_id": "t_forged",
+                "outcome": "injection_blocked",
+                "probability": 0.95,
+                "blocked": False,
+            },
             {"hook": "pf-judge", "tool": "Bash", "outcome": "judged_clean", "probability": 0.79},
         ],
     )
@@ -207,9 +216,10 @@ def test_flagged_and_blocked_judge_events_stay_distinct(tmp_path: Path) -> None:
         {"tool": "Read", "probability": 0.97, "blocked": True},
         {"tool": "WebFetch", "probability": 0.85, "blocked": True},
         {"tool": "Grep", "probability": 0.82, "blocked": False},
+        {"tool": "Glob", "probability": 0.95, "blocked": True},
     ]
-    assert out["judge_flags_total"] == 4
-    assert out["judge_blocked_total"] == 2
+    assert out["judge_flags_total"] == 5
+    assert out["judge_blocked_total"] == 3
 
 
 def test_judge_blocked_total_counts_past_the_list_cap(tmp_path: Path) -> None:

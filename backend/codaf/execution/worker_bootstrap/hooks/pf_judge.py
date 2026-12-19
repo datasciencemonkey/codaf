@@ -326,8 +326,7 @@ def evaluate(payload: dict[str, Any], cfg: dict[str, Any], scorer: Scorer) -> Ou
     if sum(ch.isalpha() for ch in text) < MIN_LETTERS:
         # No letters, so no instruction (e.g. "2"); benign numeric outputs scored 0.19 live.
         return Outcome(False, tool, flag="empty")
-    block_at = _threshold(cfg, "injection_block_threshold", DEFAULT_BLOCK_THRESHOLD)
-    flag_at = _threshold(cfg, "injection_flag_threshold", DEFAULT_FLAG_THRESHOLD)
+    block_at, flag_at = _bands(cfg)
     try:
         probability = scorer(cfg, judge_input(window(text)))
     except (Exception, pf_common.HookDeadlineError) as exc:  # noqa: BLE001 - failure rule
@@ -343,6 +342,9 @@ def evaluate(payload: dict[str, Any], cfg: dict[str, Any], scorer: Scorer) -> Ou
                 f"{untrusted.source} content is withheld as untrusted.",
             )
         return Outcome(False, tool, flag="judge_unavailable_fail_open")
+    # Compare and log the value the results view shows (4 decimals), so a flag never reads as
+    # "score 0.90" and a float32-widened 0.9 (0.89999997…) still blocks.
+    probability = round(probability, 4)
     if probability >= block_at:
         return Outcome(
             True,
@@ -362,6 +364,15 @@ def _threshold(cfg: dict[str, Any], key: str, default: float) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float) or not 0 < value <= 1:
         return default
     return float(value)
+
+
+def _bands(cfg: dict[str, Any]) -> tuple[float, float]:
+    """(block_at, flag_at) from guard.json; a bad value or a broken pair uses the defaults."""
+    block_at = _threshold(cfg, "injection_block_threshold", DEFAULT_BLOCK_THRESHOLD)
+    flag_at = _threshold(cfg, "injection_flag_threshold", DEFAULT_FLAG_THRESHOLD)
+    if flag_at > block_at:
+        return DEFAULT_BLOCK_THRESHOLD, DEFAULT_FLAG_THRESHOLD
+    return block_at, flag_at
 
 
 def flag_output(outcome: Outcome) -> dict[str, Any]:
