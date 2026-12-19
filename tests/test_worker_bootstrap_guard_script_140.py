@@ -41,7 +41,11 @@ def _setup(tmp_path: Path, gateway: FakeGateway, **overrides: object) -> tuple[P
 
 
 def _bash(command: str) -> dict[str, object]:
-    return {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command}}
+    return {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+    }
 
 
 def test_destructive_command_prints_a_claude_deny_and_records_an_approval_request(
@@ -144,6 +148,10 @@ def test_approved_hash_for_another_attempt_is_ignored(
 
 def test_read_only_tool_needs_no_network(tmp_path: Path, gateway: FakeGateway) -> None:
     config, approved, _ = _setup(tmp_path, gateway)
-    payload = {"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": "/x"}}
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Read",
+        "tool_input": {"file_path": "/x"},
+    }
     assert run_hook("pf_guard", payload, config, approved)[1] == ""
     assert gateway.requests == []
