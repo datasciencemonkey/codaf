@@ -223,6 +223,7 @@ async def test_genie_read_only_allowlist_and_hash_bound_fresh_obo_write_approval
         await client.approve_and_execute_write(
             approval_id=approval_id,
             expected_args_sha256="0" * 64,
+            expected_mcp_service="system.ai.genie_one_mcp",
             approver="owner-42",
             fresh_obo_token="obo-fresh-2",
         )
@@ -231,6 +232,7 @@ async def test_genie_read_only_allowlist_and_hash_bound_fresh_obo_write_approval
     done = await client.approve_and_execute_write(
         approval_id=approval_id,
         expected_args_sha256=expected_hash,
+        expected_mcp_service="system.ai.genie_one_mcp",
         approver="owner-42",
         fresh_obo_token="obo-fresh-2",
     )
@@ -246,6 +248,7 @@ async def test_genie_read_only_allowlist_and_hash_bound_fresh_obo_write_approval
         await client.approve_and_execute_write(
             approval_id=approval_id,
             expected_args_sha256=expected_hash,
+            expected_mcp_service="system.ai.genie_one_mcp",
             approver="owner-42",
             fresh_obo_token="obo-fresh-3",
         )
@@ -299,7 +302,10 @@ async def test_genie_read_only_allowlist_and_hash_bound_fresh_obo_write_approval
         # Missing fresh OBO token -> 401
         no_obo = await hc.post(
             f"/api/mcp-approvals/{w2['approval_id']}/approve",
-            json={"expected_args_sha256": w2["args_sha256"]},
+            json={
+                "expected_args_sha256": w2["args_sha256"],
+                "expected_mcp_service": w2["mcp_service"],
+            },
             headers=hdrs,
         )
         assert no_obo.status_code == 401
@@ -307,7 +313,7 @@ async def test_genie_read_only_allowlist_and_hash_bound_fresh_obo_write_approval
         # Wrong hash -> 409
         bad_hash = await hc.post(
             f"/api/mcp-approvals/{w2['approval_id']}/approve",
-            json={"expected_args_sha256": "f" * 64},
+            json={"expected_args_sha256": "f" * 64, "expected_mcp_service": w2["mcp_service"]},
             headers={**hdrs, "X-Forwarded-Access-Token": "obo-fresh-http"},
         )
         assert bad_hash.status_code == 409
@@ -315,7 +321,10 @@ async def test_genie_read_only_allowlist_and_hash_bound_fresh_obo_write_approval
         # Correct hash + fresh OBO -> 200 and executes
         ok_http = await hc.post(
             f"/api/mcp-approvals/{w2['approval_id']}/approve",
-            json={"expected_args_sha256": w2["args_sha256"]},
+            json={
+                "expected_args_sha256": w2["args_sha256"],
+                "expected_mcp_service": w2["mcp_service"],
+            },
             headers={**hdrs, "X-Forwarded-Access-Token": "obo-fresh-http"},
         )
         assert ok_http.status_code == 200

@@ -290,7 +290,7 @@ async def backfill_row_hmacs(
     """Backfill row_hmac on pre-upgrade NULL rows under the migration advisory lock (#41)."""
     from codaf.auth.cred_store import compute_row_hmac_ring
     from codaf.db.webauthn_store import WEBAUTHN_HMAC_DOMAIN, cred_hmac_fields
-    from codaf.genie.client import MCP_APPROVAL_HMAC_DOMAIN
+    from codaf.genie.client import MCP_APPROVAL_HMAC_DOMAIN, mcp_approval_hmac_fields
 
     wa_cur = await conn.execute(
         """
@@ -315,18 +315,18 @@ async def backfill_row_hmacs(
 
     mcp_cur = await conn.execute(
         """
-        SELECT approval_id, tool_name, args_sha256, launched_by
+        SELECT approval_id, tool_name, args_sha256, launched_by, mcp_service
         FROM codaf.mcp_write_approvals
         WHERE row_hmac IS NULL
         """
     )
     mcp_rows = await mcp_cur.fetchall()
-    for aid, tool, sha, launcher in mcp_rows:
+    for aid, tool, sha, launcher, service in mcp_rows:
         mac = compute_row_hmac_ring(
             active_key_id,
             hmac_key,
             MCP_APPROVAL_HMAC_DOMAIN,
-            (str(aid), str(tool), str(sha), str(launcher)),
+            mcp_approval_hmac_fields(str(aid), str(tool), str(sha), str(launcher), service),
         )
         await conn.execute(
             "UPDATE codaf.mcp_write_approvals SET row_hmac = %s "
@@ -536,6 +536,13 @@ MIGRATION_V171_SQL: tuple[str, ...] = (
     """,
 )
 
+# --- PartyFact build-plan issue 8 (embed the MainAgent, #182/#184): versions 181–189 ---------
+MIGRATION_V181_SQL: tuple[str, ...] = (
+    # #184: the MCP service a write was queued for. Approval executes on exactly this service
+    # (bound into the row HMAC); rows queued before it stay NULL and can only be rejected.
+    "ALTER TABLE codaf.mcp_write_approvals ADD COLUMN IF NOT EXISTS mcp_service TEXT",
+)
+
 # --- Migration numbering (PartyFact spec §18, #137) -------------------------------------------
 # Versions 1..LEGACY_MAX_VERSION predate PartyFact and are frozen: never add another one there.
 # PartyFact build-plan issue N (the §18 build-plan number, NOT the GitHub issue number) appends
@@ -601,6 +608,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     # PartyFact blocks go below, in ascending order (see the numbering rules above).
     (151, "sandbox_attempts", MIGRATION_V151_SQL),
     (171, "events_run_indexes", MIGRATION_V171_SQL),
+    (181, "mcp_write_approval_service", MIGRATION_V181_SQL),
 )
 
 

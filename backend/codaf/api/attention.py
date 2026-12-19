@@ -110,7 +110,8 @@ class ApproveTicketRequest(BaseModel):
 
 class ApproveMcpWriteRequest(BaseModel):
     expected_args_sha256: str = Field(min_length=1)
-    mcp_service: str = "system.ai.genie_one_mcp"
+    # The service shown on the card (#184). Required: there is no default service
+    expected_mcp_service: str = Field(min_length=1)
 
 
 @router.get("/api/attention")
@@ -147,7 +148,7 @@ async def attention_queue(request: Request) -> dict[str, Any]:
 
         cur_mcp = await conn.execute(
             """
-            SELECT approval_id, factory_id, tool_name, args_json, args_sha256
+            SELECT approval_id, factory_id, tool_name, args_json, args_sha256, mcp_service
             FROM codaf.mcp_write_approvals
             WHERE status = 'pending'
             ORDER BY created_at DESC
@@ -265,7 +266,7 @@ async def attention_queue(request: Request) -> dict[str, Any]:
             }
         )
 
-    for approval_id, factory_id, tool_name, args_json, args_sha256 in mcp_rows:
+    for approval_id, factory_id, tool_name, args_json, args_sha256, mcp_service in mcp_rows:
         items.append(
             {
                 "id": approval_id,
@@ -275,6 +276,8 @@ async def attention_queue(request: Request) -> dict[str, Any]:
                 "tool_name": tool_name,
                 "args_json": dict(args_json or {}),
                 "args_sha256": args_sha256,
+                # None for a row queued before #184: it can only be rejected
+                "mcp_service": mcp_service,
             }
         )
 
@@ -490,7 +493,7 @@ async def approve_mcp_write(
     payload: ApproveMcpWriteRequest,
     request: Request,
 ) -> dict[str, Any]:
-    """WebAuthn-guarded hash-bound execution of a queued MCP write strictly with fresh OBO."""
+    """Execute a queued MCP write, bound to its args hash and MCP service, with fresh OBO."""
     genie: GenieOneClient | None = getattr(request.app.state, "genie_client", None)
     if genie is None:
         raise HTTPException(status_code=503, detail="Genie One client not configured")
@@ -520,9 +523,9 @@ async def approve_mcp_write(
         res = await genie.approve_and_execute_write(
             approval_id=approval_id,
             expected_args_sha256=payload.expected_args_sha256,
+            expected_mcp_service=payload.expected_mcp_service,
             approver=owner,
             fresh_obo_token=fresh_obo,
-            mcp_service=payload.mcp_service,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
