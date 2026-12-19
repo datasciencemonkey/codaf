@@ -44,7 +44,10 @@ the SDK), `backend/codaf/execution/sandbox.py` (dispatcher, target, reaper, comp
 - `exec` caps at ~45 s, so the launcher starts with
   `sh -c 'log=$1; shift; nohup "$@" >"$log" 2>&1 </dev/null & echo $!' pf-launch <log> sh launch.sh …`
   and the dispatcher polls `result.json` plus `kill -0 <pid>` (verified live: 0 while running,
-  1 after exit).
+  1 after exit). **Done = result.json present AND the launcher exited** (the wrapper writes it
+  last, then exits): an agent cannot end its own run early by writing result.json.
+- The prompt travels as one argv item; Linux caps one at 128 KiB, so prompts over 96 KiB fail
+  the launch (`MAX_PROMPT_BYTES`).
 - `LAUNCH_SCRIPT` takes every value positionally, clones the public repo with
   `GIT_CONFIG_GLOBAL=/dev/null`, `core.hooksPath=/dev/null`, checks out `-b <branch> <base_sha>`,
   then `exec python3 codaf_wrapper.py --manifest … --work-dir …`. Clone/checkout failures write a
@@ -63,14 +66,26 @@ the SDK), `backend/codaf/execution/sandbox.py` (dispatcher, target, reaper, comp
   `hardening_failed`, deletes the Sandbox at once and fails the run (`hardening_failed: …`).
 - A secure-code sign-out mid-run does not fail the attempt: polling waits (the agent runs on the
   Sandbox's own credential) until the wall-clock deadline.
-- The worker touches `runs.last_event_at` while a Sandbox poll task is alive, so the 1 h stall
-  detector does not kill a 4 h run; the dispatcher's own deadline (wall clock + 10 min) bounds it.
+- One budget, set at create (wall clock + 10 min), bounds prepare_worker, launch and polling
+  (`asyncio.wait_for` per phase). The worker touches `runs.last_event_at` only for a LAUNCHED
+  attempt whose poll task is alive, so the 1 h stall detector does not kill a 4 h run.
+- `poll()` says alive until `start()` has returned. Reporting "ended" as soon as the state is
+  terminal let the worker reconcile a hardening failure while its delete was still in flight,
+  misfiling it as "no result.json". A failing delete is logged; the original error wins.
+- `SdkSandboxClient.create` deletes the new Sandbox if the RUNNING poll fails: an id that is
+  never returned can never be recorded or reaped.
+- result.json is hostile: only a JSON object counts, exit codes go through `_safe_int`, deep
+  nesting (`RecursionError`) is caught, and any per-run reconcile error moves that run to
+  `needs_human` instead of aborting the tick.
 
 ## Reaper and recording
 - `codaf.sandbox_attempts` (migration 151) gets one fenced upsert per Sandbox right after create
-  and on every reconcile; `deleted_at` after cleanup, cancel, stop or reap.
+  and on every reconcile; `deleted_at` after cleanup, cancel, stop or reap. If the first upsert
+  does not land (DB error, stale epoch) the Sandbox is deleted and the launch fails.
 - Every 15 min (`REAPER_INTERVAL_SECONDS`, first tick included) the worker passes undeleted rows
-  whose run is not active on this worker, or older than 24 h, to `SandboxDispatcher.reap`, which
+  whose run is neither active on this worker nor `dispatched`/`running`/`publishing` in
+  `codaf.runs` (a restarted worker must not kill a live run), or older than 24 h, to
+  `SandboxDispatcher.reap`, which
   re-gets each id and deletes only `pf-run-*` names, only on the secure-code credential.
   Unrecorded Sandboxes (other installs, `pe-runner`, `omni-box`, …) are never even looked up.
 
@@ -84,3 +99,5 @@ the SDK), `backend/codaf/execution/sandbox.py` (dispatcher, target, reaper, comp
 - A fake `sleep` in polling tests must `await asyncio.sleep(0)`: `InMemorySandboxClient` never
   suspends, so a non-yielding poll loop starves the event loop.
 - The image still has passwordless sudo before `prepare_worker` (`sudo -n true` → 0 live).
+- Not done in v1 (follow-ups): a secure-code sign-out mid-run makes polling wait silently until
+  the budget ends; `in_app` runs get no target (v1 turns `in_app` off) and stay queued.
