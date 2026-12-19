@@ -122,3 +122,54 @@ def test_only_unapprovable_denials_let_the_attempt_finish(
     assert rc == 0
     assert json.loads((run / "result.json").read_text())["status"] == "ok"
     assert not (run / "input_request.json").exists()
+
+
+# --- the next attempt: restore the session, else restart --------------------------------------
+
+
+def _resume_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resume: dict[str, object]
+) -> str:
+    home = tmp_path / "home"
+    monkeypatch.setattr(codaf_wrapper, "_real_home", lambda: str(home))
+    monkeypatch.setenv(codaf_wrapper.ALLOW_UNHARDENED_ENV, "1")
+    monkeypatch.setenv("CODAF_RUN_FOLDER", str(tmp_path / "run"))
+    work = tmp_path / "work dir"
+    work.mkdir()
+    slug = "".join(c if c.isalnum() else "-" for c in str(work.resolve()))
+    expected = home / ".claude" / "projects" / slug / f"{SID}.jsonl"
+    check = (
+        f"import pathlib; print('RESUMED' if pathlib.Path({str(expected)!r}).exists() else 'NO')"
+    )
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    manifest = {
+        "base_sha": "0" * 40,
+        "branch": "b",
+        "harness": "claude",
+        "harness_argv": [sys.executable, "-c", check],
+        "fallback_argv": [sys.executable, "-c", "print('RESTARTED')"],
+        "resume": resume,
+    }
+    (bundle / "manifest.json").write_text(json.dumps(manifest))
+    codaf_wrapper.run_manifest(bundle / "manifest.json", work_dir=work)
+    return (tmp_path / "run" / "events.jsonl").read_text().strip()
+
+
+def test_claude_resumes_from_the_restored_session_of_the_new_work_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snapshot = tmp_path / "session.jsonl"
+    snapshot.write_text('{"type":"user"}\n')
+    resume = {"harness": "claude", "session_id": SID, "session_file": str(snapshot),
+              "relative_path": f"-old-dir/{SID}.jsonl"}
+    assert _resume_run(tmp_path, monkeypatch, resume) == "RESUMED"
+
+
+def test_a_session_that_cannot_be_restored_restarts_with_the_full_instructions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resume = {"harness": "claude", "session_id": SID,
+              "session_file": str(tmp_path / "missing.jsonl"),
+              "relative_path": f"-old-dir/{SID}.jsonl"}
+    assert _resume_run(tmp_path, monkeypatch, resume) == "RESTARTED"

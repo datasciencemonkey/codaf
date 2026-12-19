@@ -321,6 +321,56 @@ def snapshot_session(run_folder: Path, harness: str, session_id: str, home: str)
     return False
 
 
+_CLAUDE_REL_RE = re.compile(r"^[A-Za-z0-9_.-]{1,255}/[0-9a-fA-F-]{36}\.jsonl$")
+_CODEX_REL_RE = re.compile(r"^[0-9]{4}/[0-9]{2}/[0-9]{2}/rollout-[A-Za-z0-9T:._-]{1,200}\.jsonl$")
+
+
+def claude_project_dir(cwd: Path) -> str:
+    """Claude Code's per-project session directory name: the real cwd, every character that
+    is not a letter or digit replaced by ``-``."""
+    return re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(cwd))
+
+
+def _place(dest: Path, data: bytes) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+
+
+def restore_session(resume: dict[str, Any], repo_dir: Path, harness: str, home: str) -> bool:
+    """Put the previous attempt's session file where the agent's ``resume`` looks (§9.5).
+
+    Claude keys sessions by project directory (the cwd), which differs per run, so the file is
+    placed under the new cwd's directory. Codex keys them by date path under
+    ``$CODEX_HOME/sessions``. Any problem returns False and the attempt restarts instead.
+    """
+    sid = resume.get("session_id")
+    rel = resume.get("relative_path")
+    src = resume.get("session_file")
+    if resume.get("harness") != harness or not isinstance(sid, str) or not isinstance(rel, str):
+        return False
+    if not _SESSION_ID_RE.match(sid) or sid not in rel or not isinstance(src, str):
+        return False
+    try:
+        st = os.lstat(src)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > SESSION_MAX_BYTES:
+            return False
+        data = Path(src).read_bytes()
+        root = _session_root(home, harness)
+        if harness == "codex":
+            if not _CODEX_REL_RE.match(rel):
+                return False
+            _place(root / rel, data)
+        else:
+            if not _CLAUDE_REL_RE.match(rel):
+                return False
+            _place(root / claude_project_dir(repo_dir) / f"{sid}.jsonl", data)
+    except OSError:
+        return False
+    return True
+
+
 def _commit_wip(repo_dir: Path) -> None:
     """Keep uncommitted work: one WIP commit, so wip.bundle carries it to the next attempt."""
     git_bin = shutil.which("git") or "/usr/bin/git"
@@ -370,6 +420,15 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None) -> int:
     base_sha = str(manifest["base_sha"])
     branch = str(manifest["branch"])
     wall_clock = int(manifest.get("wall_clock_limit_seconds") or 14400)
+    resume = manifest.get("resume")
+    if isinstance(resume, dict) and not restore_session(
+        resume, repo_dir, str(manifest.get("harness") or "claude"), _real_home()
+    ):
+        # #191: no session to resume, so restart with the full instructions (they carry the
+        # prior attempt's summary and the owner's decisions) on top of wip.bundle.
+        fallback = manifest.get("fallback_argv")
+        if isinstance(fallback, list) and fallback:
+            manifest["harness_argv"] = fallback
     argv = build_harness_argv(manifest, instructions)
     raw_launch = argv[0] in {CLAUDE_BINARY, CODEX_BINARY} or os.path.basename(argv[0]) in {
         "claude",
