@@ -1,0 +1,81 @@
+# PartyFact v1 Secure-Code Sign-In (#138)
+
+"Sign in with secure code" (PartyFact spec §6.2) lives in `backend/codaf/auth/secure_code.py`, the
+only file under `backend/codaf` allowed to name the public client and the full-workspace scope (the
+audit enforces this). Routes are in `api/auth.py`; the header control is
+`frontend/src/auth/SecureCodeSignIn.tsx`.
+
+## Wiring
+- `register_components(registry)` registers `build_secure_code_broker` for the `broker` slot. The
+  factory builds `DatabricksCredentialBroker` directly (public client, `enable_offline_oauth=True`,
+  `credential_key="secure_code_user"`, token endpoint `<host>/oidc/v1/token`) and never reads
+  `settings.oauth_client_id` / `settings.enable_offline_oauth`. So every broker consumer (worker
+  loop, Genie, orchestrator, terminal bearer source) now sees the secure-code session. They all
+  prefer the request OBO token first, so in-browser behaviour is unchanged.
+- The sign-in service is found from the broker: `sign_in_for(request.app.state.broker)` reads a
+  `WeakKeyDictionary` that `SecureCodeSignIn.__init__` fills. That keeps `runtime.py` untouched
+  (`attach_to` only sets `app.state.broker`). A `broker_override` (tests) has no service, so the
+  routes answer 503 `unavailable`.
+- `secure_code_credential_provider(broker)` returns the `SECURE_CODE` `BrokerCredentialProvider`
+  (or None for a foreign broker). Signed out, `access_token()` raises `CredentialUnavailableError`.
+- No migration: `codaf.credentials` already holds one row per key. Versions 141–149 stay unused.
+
+## Broker seams added (`auth/broker.py`)
+- `credential_key=` (default `"databricks_oauth"`, unchanged for old callers) keeps the session in
+  its own row; every load/save/delete uses it.
+- `adopt_session(bundle)` saves a fresh sign-in **before** setting the in-memory copy, and clears
+  `_paused_due_to_error`. Without it, a broker paused by an expired session stays `PAUSED_AUTH`
+  after a new sign-in until restart.
+
+## IdP flow facts the code relies on
+- Discovery: `device_authorization_endpoint` from `/oidc/.well-known/oauth-authorization-server`.
+  Missing means "not enabled" even when `grant_types_supported` lists the device grant. The old
+  `discover_oidc_capabilities` helper **guesses** `/oidc/v1/device/code` in that case, so do not use
+  it for this flow.
+- Discovered device/token endpoints must share the workspace origin (scheme + host + port), or the
+  start is refused. `verification_uri` falls back to `<host>/device/verification` when off-origin.
+- One token request: `grant_type=device_code`, `client_id`, `device_code`, `confirmation_code`.
+  `invalid_request` + "Invalid confirmation code" uses one of 3 tries; + "Invalid device code" ends
+  the flow. `authorization_pending` does not use a try. A reply without `refresh_token` is refused
+  (no offline access, so nothing can be kept).
+- Session cap: `session_expires_at = signed_in_at + 24 h`; after it the broker reports
+  `PAUSED_AUTH` and the API reports `sign_in_again`. Sign out = `forget_session()`, which deletes
+  only the `secure_code_user` row.
+- One pending flow per process (single owner); a new start replaces it. The device code never
+  leaves the process; the browser gets only an opaque `flow_id`.
+
+## API shapes (`/api/auth/secure-code…`)
+- `GET` → `{state: signed_out|signed_in|sign_in_again, renews_until, scopes}`.
+- `POST /start` → `{state: "code_shown", flow_id, user_code, verification_uri, expires_in, tries_left}`.
+- `POST /confirm {flow_id, confirmation_code}` (extra fields rejected, code `[A-Za-z0-9-\s]{1,64}`).
+- `POST /sign-out`.
+- Errors are `JSONResponse({"error": {code, message, tries_left, restart}})`, not `HTTPException`:
+  `register_error_handlers` would `json.dumps` a dict detail into a string. Messages are fixed copy,
+  never IdP text.
+
+## Frontend pitfalls
+- `styles.test.ts` fails on any `codaf-*` class missing from `styles.css`. It now also reads
+  component sheets, but **name them `*.styles.css`**: `vite.config` `css.include` is
+  `/styles\.css/`, and vitest serves every other stylesheet (even with `?raw`) as empty.
+- Many App tests stub `fetch` with `json({})` for unknown URLs. The control validates the status
+  shape and hides itself on anything else, so those tests are unaffected.
+- `App.notifications.test.tsx` asserts a hidden tab makes no requests; the 60 s status re-check
+  skips hidden tabs and refreshes on `visibilitychange`.
+- At 390 px the top bar overflows with the full label. Phones show "Sign in" / "Signed in" and keep
+  the full accessible name in `aria-label`; the panel is `position: fixed` full width.
+
+## Real-Chrome CUJ
+- `tests/test_e2e_secure_code_cuj_138.py` runs the real `bootstrap_runtime` (provider loaded) and
+  `DualListenerServer` against `tests/secure_code_idp.py` served on loopback
+  (`workspace_host=http://127.0.0.1:<port>`, so the same-origin check passes). Install Playwright
+  first (see `playwright-cuj-testing.md`), build `frontend/dist`, then
+  `CODAF_CUJ_SCREENSHOT_DIR=.factory/code-a-f/cuj-screenshots/138 uv run --no-sync pytest tests/test_e2e_secure_code_cuj_138.py`.
+- "Sign in again" is shown by saving an already-expired bundle into the row from the server loop
+  (`asyncio.run_coroutine_threadsafe(rt.cred_store.save(...), loop)`).
+
+## Tests that had to change
+- `tests/test_interfaces_components_137.py`: "providers register nothing" became "the secure-code
+  provider owns the broker slot".
+- `tests/test_runtime_components_137.py`: tests that register their own broker before
+  `bootstrap_runtime` now stub `codaf.auth.secure_code` in `sys.modules`; otherwise the real
+  provider's registration raises `ComponentConflictError` (one owner per slot).
