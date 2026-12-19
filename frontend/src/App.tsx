@@ -25,6 +25,7 @@ import {
   AlertIcon,
   BellIcon,
   BellOffIcon,
+  BookIcon,
   InboxIcon,
   LayersIcon,
   PauseIcon,
@@ -57,10 +58,11 @@ import { launchPrompt, peekChatHandoff, takeChatHandoff } from "./home/handoff";
 import { useLiveRefresh } from "./hooks/useLiveRefresh";
 import { loadGsap } from "./motion/gsapMotion";
 import { useNavIndicator, useViewReveal } from "./motion/useMotion";
+import { SkillsView, type SkillsApi } from "./skills/SkillsView";
 import { TerminalView, type TerminalTab, type UgTerminalStatus } from "./terminal/TerminalView";
 import { derivePhase, statusPollMs } from "./terminal/readiness";
 
-type TabId = "attention" | "workspace" | "factories" | "terminal" | "settings";
+type TabId = "attention" | "workspace" | "factories" | "skills" | "terminal" | "settings";
 type SettingsSection = "connections" | "preferences";
 type PromptMode = "ask_genie" | "plan_coding";
 type LoadState = "loading" | "ready" | "error";
@@ -72,6 +74,7 @@ const VALID_TABS: readonly TabId[] = [
   "attention",
   "workspace",
   "factories",
+  "skills",
   "terminal",
   "settings",
 ];
@@ -80,6 +83,7 @@ const TAB_TITLES: Record<TabId, string> = {
   attention: "Attention Queue",
   workspace: "Chat",
   factories: "Factories & Runs",
+  skills: "Skills",
   terminal: "Browser Terminal",
   settings: "Settings",
 };
@@ -708,6 +712,19 @@ export function App({
       return base;
     },
     [csrfToken, devMode, webauthnActive]
+  );
+
+  // #187: the Skills view does its own reads and sends writes with the same CSRF headers.
+  const skillsApi = useMemo<SkillsApi>(
+    () => ({
+      get: (path) => fetchWithTimeout(path, 30_000),
+      send: async (method, path, body) => {
+        const raw = body === undefined ? "" : JSON.stringify(body);
+        const headers = await mutatingHeaders(method, path, raw, "Skills");
+        return fetch(path, { method, headers, body: raw || undefined });
+      },
+    }),
+    [mutatingHeaders]
   );
 
   const runGuarded = useCallback(async (fn: () => Promise<void>) => {
@@ -2284,6 +2301,17 @@ export function App({
             </button>
             <button
               type="button"
+              title="Skills"
+              className={`codaf-nav-btn ${tab === "skills" ? "is-active" : ""}`}
+              onClick={() => setTab("skills")}
+            >
+              <span className="codaf-nav-left">
+                <BookIcon size={15} />
+                <span className="codaf-rail-label">Skills</span>
+              </span>
+            </button>
+            <button
+              type="button"
               title="Browser Terminal"
               className={`codaf-nav-btn ${tab === "terminal" ? "is-active" : ""}`}
               onClick={() => setTab("terminal")}
@@ -2868,6 +2896,8 @@ export function App({
               )}
             </section>
           )}
+
+          {tab === "skills" && <SkillsView api={skillsApi} />}
 
           {tab === "terminal" && (
             <TerminalView

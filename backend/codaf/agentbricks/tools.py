@@ -7,8 +7,8 @@
   write-approval queue). Parity is by construction; their rules are tested in
   ``tests/test_orchestrator*.py`` and ``tests/test_genie_and_a2ui.py``.
 * **New tools**: ``dispatch_run`` (records a pending launch only; never approves, launches, or
-  changes a Gate input), ``run_status`` (read-only), ``read_evidence`` (stub until #181 lands the
-  evidence pack).
+  changes a Gate input), ``run_status`` (read-only), ``read_evidence`` (the stored evidence
+  pack summary, #187), and the read-only Skills MCP tools (#187, ``build_skills_tools``).
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import httpx
 from agents import FunctionTool, RunContextWrapper
 
 from codaf.db.pool import DbTarget, acquire_connection
@@ -27,7 +28,9 @@ from codaf.db.repos import (
     FactoryRepo,
     IntakeRepo,
 )
+from codaf.evidence.store import load_evidence_summary
 from codaf.llm.orchestrator import cap_tool_result
+from codaf.skills.mcp import skills_tool_call
 
 DISPATCH_SOURCE = MAIN_AGENT_INTAKE_SOURCE
 MAX_DISPATCH_ISSUES = MAX_PROPOSAL_ISSUES
@@ -226,13 +229,72 @@ async def run_status(conn: DbTarget, *, run_id: str) -> dict[str, Any]:
     }
 
 
-def read_evidence(*, run_id: str) -> dict[str, Any]:
-    """Stub until #181 lands the evidence pack: never reads run folders or agent output."""
-    return {
-        "status": "not_available",
-        "run_id": (run_id or "").strip(),
-        "reason": "Run evidence packs are not available yet (PartyFact #181).",
-    }
+async def read_evidence(conn: DbTarget, *, run_id: str) -> dict[str, Any]:
+    """A run's evidence pack summary (#187): ``load_evidence_summary``, never the file bytes.
+
+    Reads only the worker-recorded Lakebase rows (never the agent-writable run folder).
+    """
+    rid = (run_id or "").strip()
+    async with acquire_connection(conn) as db:
+        summary = await load_evidence_summary(db, rid)
+    if summary is None:
+        return {"status": "not_found", "run_id": rid, "reason": "No evidence pack for this run."}
+    return {"run_id": rid, **summary}
+
+
+def build_skills_tools(
+    conn: DbTarget,
+    *,
+    owner_user: str,
+    token: str,
+    workspace_host: str,
+    transport: httpx.AsyncBaseTransport | None = None,
+    secrets: tuple[str, ...] = (),
+) -> list[FunctionTool]:
+    """#187: ``list_skills`` / ``load_skill`` / ``read_skill_files`` over the Skills MCP.
+
+    Read-only and pinned to the owner's UC skills schema (``codaf.skills.mcp``).
+    """
+
+    def _tool(name: str) -> Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]:
+        async def _run(args: dict[str, Any]) -> dict[str, Any]:
+            return await skills_tool_call(
+                conn, owner_user=owner_user, token=token, workspace_host=workspace_host,
+                transport=transport, tool=name, args=args,
+            )
+
+        return _run
+
+    name_prop = {"name": {"type": "string", "description": "Skill name from list_skills."}}
+    return [
+        _json_tool(
+            "list_skills",
+            "List the skills in the owner's PartyFact skills schema (name and description).",
+            {},
+            [],
+            _tool("list_skills"),
+            secrets,
+        ),
+        _json_tool(
+            "load_skill",
+            "Load one skill's SKILL.md. Use it when a skill's description matches the task.",
+            name_prop,
+            ["name"],
+            _tool("load_skill"),
+            secrets,
+        ),
+        _json_tool(
+            "read_skill_files",
+            "Read files a loaded SKILL.md refers to (paths relative to the skill, at most 10).",
+            {
+                **name_prop,
+                "paths": {"type": "array", "items": {"type": "string"}, "maxItems": 10},
+            },
+            ["name", "paths"],
+            _tool("read_skill_files"),
+            secrets,
+        ),
+    ]
 
 
 def build_new_tools(
@@ -250,7 +312,7 @@ def build_new_tools(
         return await run_status(conn, run_id=str(args.get("run_id") or ""))
 
     async def _evidence(args: dict[str, Any]) -> dict[str, Any]:
-        return read_evidence(run_id=str(args.get("run_id") or ""))
+        return await read_evidence(conn, run_id=str(args.get("run_id") or ""))
 
     run_id_prop = {"run_id": {"type": "string", "description": "Exact CoDAF run id (run_...)."}}
     return [
@@ -281,7 +343,8 @@ def build_new_tools(
         ),
         _json_tool(
             "read_evidence",
-            "Read a run's evidence pack (not available yet; returns not_available).",
+            "Read a run's evidence pack summary: validate_pwaf result, URL scan, User-Agent proof, "
+            "build report and file list (no file contents). not_found when the run has none.",
             run_id_prop,
             ["run_id"],
             _evidence,

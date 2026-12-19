@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import logging
 import posixpath
 import re
 import time
@@ -61,7 +62,9 @@ from codaf.interfaces.worker import (
     WorkerAttempt,
     ensure_preflight_passed,
 )
-from codaf.skills.archive import SkillsArchive, build_worker_skills_archive
+from codaf.skills.archive import AddedSkill, SkillsArchive, build_worker_skills_archive
+
+logger = logging.getLogger(__name__)
 
 EXEC_TIMEOUT_SECONDS = 30
 
@@ -187,6 +190,9 @@ class SandboxWorkerPreparer:
         self._sleep = sleep
         self._clock = clock
         self._warehouses: dict[str, str] = {}
+        # #187: the owner's published added skills (Lakebase), read at each attempt so a skill
+        # approved now reaches the next run. None = vendored skills only.
+        self.added_skills: Callable[[], Awaitable[list[AddedSkill]]] | None = None
 
     async def __call__(
         self, sandbox_client: SandboxClient, attempt: WorkerAttempt
@@ -312,7 +318,13 @@ class SandboxWorkerPreparer:
             self._fail(attempt, f"worker work dir is not writable by the agent: {_short(out)}")
 
     async def _install_skills(self, client: SandboxClient, attempt: WorkerAttempt) -> None:
-        archive = build_worker_skills_archive(attempt.track)
+        extra: tuple[AddedSkill, ...] = ()
+        if self.added_skills is not None:
+            try:
+                extra = tuple(await self.added_skills())
+            except Exception as exc:  # the run still gets every vendored skill
+                logger.warning("Added skills not loaded for the worker (%s)", type(exc).__name__)
+        archive = build_worker_skills_archive(attempt.track, extra)
         staged = skills_staging_path(attempt.attempt_id)
         await client.upload(attempt.sandbox_id, staged, archive.data, mode=0o600)
         argv = ("/bin/sh", "-c", SKILLS_SH, "pf-skills", archive.sha256, staged, *archive.skills)

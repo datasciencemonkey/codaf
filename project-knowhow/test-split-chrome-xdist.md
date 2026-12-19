@@ -36,3 +36,4 @@ Test-suite PR 1 (2026-12-19). The rule itself is AGENTS.md §5 rule 10 (testing 
 - Every one-off action inside a loop is guarded by `view == "desktop" and theme == "light"`, and desktop is the first viewport in every `VIEWS`. Later steps therefore never depend on a phone or dark pass.
 - Assertions inside those loops are unchanged. Phone-only and dark-only checks, such as the Home shell's `phone=True` layout probes and `GROUND["dark"]`, now run only in the matrix. Run the matrix for visual and responsive work.
 - `tests/test_e2e_playwright_cuj.py` has no viewport x theme matrix. Its dark toggle and its 1440/1024 overflow sweep are CUJ steps, so they always run.
+- **Long test ids hang CI `-v` (#187):** a `bytes` parametrize value becomes the node id; a 32 MiB one hung the backend job for an hour on the log pipe. Use explicit `ids=` for large or binary inputs (`project-knowhow/skills-mcp-187.md`).

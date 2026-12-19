@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import psycopg
@@ -109,7 +110,7 @@ async def test_dispatch_run_takes_only_real_issue_numbers(
             await dispatch_run(factory, owner_user=OWNER, factory_id="codaf-live", issues=issues)
 
 
-async def test_run_status_is_read_only_and_read_evidence_is_a_stub(
+async def test_run_status_is_read_only(
     factory: psycopg.AsyncConnection,
 ) -> None:
     launch = await enqueue_approved_ticket_run(
@@ -118,4 +119,18 @@ async def test_run_status_is_read_only_and_read_evidence_is_a_stub(
     status = await run_status(factory, run_id=launch.run_id or "")
     assert (status["state"], status["issue_number"], status["attempt"]) == ("queued", 7, 1)
     assert "error" in await run_status(factory, run_id="run_missing")
-    assert read_evidence(run_id=launch.run_id or "")["status"] == "not_available"
+
+
+async def test_read_evidence_returns_the_stored_summary_without_contents(
+    db_conn: psycopg.AsyncConnection, tmp_path: Path
+) -> None:
+    """#187: the #183 stub now reads ``load_evidence_summary`` (summary only, no file bytes)."""
+    from test_runs_evidence_api_181 import _event, _pack_data
+
+    assert (await read_evidence(db_conn, run_id="r_ev"))["status"] == "not_found"
+    data, _files = _pack_data(tmp_path)
+    await _event(db_conn, data)
+    result = await read_evidence(db_conn, run_id=" r_ev ")
+    assert result["status"] == "built" and result["run_id"] == "r_ev"
+    assert result["pwaf"]["overall"] == "PASS"
+    assert "contents" not in json.dumps(result)

@@ -568,6 +568,57 @@ MIGRATION_V181_SQL: tuple[str, ...] = (
     "ALTER TABLE codaf.mcp_write_approvals ADD COLUMN IF NOT EXISTS mcp_service TEXT",
 )
 
+# --- PartyFact build-plan issue 9 (partner skills, UC publish; #181/#187): versions 191–199 ----
+MIGRATION_V191_SQL: tuple[str, ...] = (
+    # #187: the owner's UC skills location (catalog chosen at first run; schema
+    # partyfact_<user_short>) and the last vendored-skills publish outcome.
+    """
+    CREATE TABLE IF NOT EXISTS codaf.skills_settings (
+        owner_user TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        factory_id TEXT,
+        catalog TEXT NOT NULL,
+        schema_name TEXT NOT NULL,
+        vendored_status TEXT CHECK (vendored_status IN ('published', 'failed')),
+        vendored_detail TEXT,
+        vendored_at TIMESTAMPTZ,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    # #187: skills the owner added (upload, git URL, UC name). The validated bundle waits here
+    # for the owner's approval, bound to its sha256, then is published to the UC schema. The
+    # contents (base64 per path) are read only to preview, publish and build worker archives.
+    """
+    CREATE TABLE IF NOT EXISTS codaf.skill_additions (
+        addition_id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        factory_id TEXT,
+        source_kind TEXT NOT NULL CHECK (source_kind IN ('upload', 'git', 'uc')),
+        source_ref TEXT NOT NULL,
+        skill_name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        bundle_sha256 TEXT NOT NULL,
+        files JSONB NOT NULL,
+        contents JSONB NOT NULL,
+        status TEXT NOT NULL CHECK (status IN
+            ('pending', 'publishing', 'published', 'rejected', 'failed', 'removed',
+             'superseded')),
+        failure_reason TEXT,
+        published_name TEXT,
+        approved_by TEXT,
+        approved_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS skill_additions_owner_idx
+    ON codaf.skill_additions (launched_by, created_at DESC)
+    """,
+)
+
 # --- Migration numbering (PartyFact spec §18, #137) -------------------------------------------
 # Versions 1..LEGACY_MAX_VERSION predate PartyFact and are frozen: never add another one there.
 # PartyFact build-plan issue N (the §18 build-plan number, NOT the GitHub issue number) appends
@@ -635,6 +686,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (151, "sandbox_attempts", MIGRATION_V151_SQL),
     (171, "events_run_indexes", MIGRATION_V171_SQL),
     (181, "mcp_write_approval_service", MIGRATION_V181_SQL),
+    (191, "skills_settings_and_additions", MIGRATION_V191_SQL),
 )
 
 

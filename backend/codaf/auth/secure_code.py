@@ -199,6 +199,11 @@ class SecureCodeSignIn:
     def broker(self) -> DatabricksCredentialBroker:
         return self._broker
 
+    @property
+    def workspace_host(self) -> str:
+        """The workspace this sign-in is for (the Skills view's UC calls go there, #187)."""
+        return self._host
+
     # ------------------------------------------------------------------ discovery
     def _same_origin(self, url: str) -> bool:
         return bool(url) and _origin(url) == _origin(self._host)

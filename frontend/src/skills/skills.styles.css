@@ -1,0 +1,171 @@
+/* Skills view (#187). Self-contained: only existing tokens and the shared item/untrusted cards. */
+
+.codaf-skills {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.codaf-skills .codaf-section-head > .codaf-item-copy {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.codaf-skills .codaf-item-copy p,
+.codaf-skills h3 {
+  margin: 0;
+}
+
+.codaf-skills h3 {
+  font-size: 0.875rem;
+  font-weight: 650;
+  color: var(--ink-secondary);
+}
+
+.codaf-skills-readonly {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--info-border);
+  background: var(--info-tint);
+  color: var(--ink);
+  font-weight: 550;
+}
+
+.codaf-skills-notice {
+  margin: 0;
+  color: var(--ok);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.codaf-skills-notice.is-err {
+  color: var(--err);
+}
+
+.codaf-skills-field {
+  align-self: flex-end;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 280px;
+  min-width: 0;
+  font-size: 0.75rem;
+  color: var(--ink-secondary);
+}
+
+/* The global input rule asks for 190px and a 200px flex-basis; in this column that basis would
+   be the height, and inside a narrow phone card the field must shrink. */
+.codaf-skills-field > input {
+  flex: 0 0 auto;
+  min-width: 0;
+  width: 100%;
+}
+
+.codaf-skills-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.codaf-skill-desc {
+  margin: 0;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.codaf-skill-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 0.8125rem;
+}
+
+.codaf-skill-facts dt {
+  color: var(--ink-muted);
+}
+
+.codaf-skill-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.codaf-skill-files,
+.codaf-skills-published {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8125rem;
+}
+
+.codaf-skill-files li,
+.codaf-skills-published li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.codaf-skills-published li {
+  padding: 8px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--surface);
+  justify-content: flex-start;
+}
+
+.codaf-skills-published li > .codaf-mono {
+  flex: 0 0 auto;
+  font-weight: 550;
+}
+
+/* A long description reads as two lines; the full text is in the row's title. */
+.codaf-skills-published li > .codaf-muted {
+  flex: 1 1 240px;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+/* SKILL.md as plain text: no wrapping surprises, scrolls inside the card. */
+.codaf-skill-md {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 0.78125rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Each other text file of a pending skill, collapsed until the owner opens it. */
+.codaf-skill-file {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.codaf-skill-file > summary {
+  cursor: pointer;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}

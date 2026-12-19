@@ -84,6 +84,7 @@ def evidence_summary(run_id: str, data: Any) -> dict[str, Any] | None:
     pwaf = data.get("pwaf") if isinstance(data.get("pwaf"), dict) else {}
     counts = pwaf.get("summary") if isinstance(pwaf.get("summary"), dict) else {}
     ua = data.get("user_agent") if isinstance(data.get("user_agent"), dict) else {}
+    urls = data.get("url_scan") if isinstance(data.get("url_scan"), dict) else {}
     pr_url = _str(data.get("pr_url"), 300)
     base = f"/api/runs/{quote(run_id, safe='')}/evidence"
     return {
@@ -103,6 +104,12 @@ def evidence_summary(run_id: str, data: Any) -> dict[str, Any] | None:
         "user_agent": {
             "found": ua.get("found") is True,
             "hits_total": _count(ua.get("hits_total")),
+        },
+        # #187: PartyFact's URL/warehouse scan (also a check inside ``pwaf``); packs from before
+        # it have none, which reads as not found
+        "url_scan": {
+            "found": urls.get("found") is True,
+            "hits_total": _count(urls.get("hits_total")),
         },
         "build_report": "found" if data.get("build_report") == "found" else "missing",
         "files": [

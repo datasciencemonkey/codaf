@@ -232,6 +232,22 @@ async def test_track_skills_land_in_both_skill_dirs_as_the_agent_after_preflight
     assert skills_call.argv[:4] == ("/bin/sh", "-c", preparer.SKILLS_SH, "pf-skills")
 
 
+async def test_owner_added_skills_reach_the_next_worker() -> None:
+    """#187: skills the owner approved and published are in the next run's archive."""
+    client, image, attempt = await _setup()
+    md = b"---\nname: pf-hello\ndescription: Hi.\n---\nHi\n"
+
+    async def added() -> list[tuple[str, dict[str, bytes]]]:
+        return [("pf-hello", {"SKILL.md": md}), ("databricks-apps", {"SKILL.md": md})]
+
+    prep = _preparer()
+    prep.added_skills = added
+    await prep(client, attempt)
+    assert image.skills[".claude/skills/pf-hello/SKILL.md"] == md
+    assert {k.split("/")[2] for k in image.skills} == {*ALL_DATABRICKS_SKILLS, "pf-hello"}
+    assert image.skills[".claude/skills/databricks-apps/SKILL.md"] != md  # vendored wins
+
+
 async def test_attempt_without_a_track_gets_only_the_databricks_skills() -> None:
     client, image, attempt = await _setup()
     await _preparer()(client, attempt)

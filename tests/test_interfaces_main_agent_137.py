@@ -33,6 +33,10 @@ def test_tool_allowlist_is_exactly_spec_5_1() -> None:
             "run_status",
             "read_evidence",
             "validate_pwaf",
+            # #187: skills through the Unity Gateway Skills MCP (read-only)
+            "list_skills",
+            "load_skill",
+            "read_skill_files",
         }
     )
 
