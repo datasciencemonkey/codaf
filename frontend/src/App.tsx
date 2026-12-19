@@ -1326,16 +1326,20 @@ export function App({
 
   const handleApproveMcp = async (item: AttentionItem) => {
     const approvalId = item.approval_id ?? item.id;
-    if (!isLiveMode || !csrfToken || !item.args_sha256) return;
+    // No service, no approval (#184): the backend never falls back to a default service
+    if (!isLiveMode || !csrfToken || !item.args_sha256 || !item.mcp_service) return;
     const path = `/api/mcp-approvals/${encodeURIComponent(approvalId)}/approve`;
-    const rawBody = JSON.stringify({ expected_args_sha256: item.args_sha256 });
+    const rawBody = JSON.stringify({
+      expected_args_sha256: item.args_sha256,
+      expected_mcp_service: item.mcp_service,
+    });
     const resp = await fetch(path, {
       method: "POST",
       headers: await mutatingHeaders(
         "POST",
         path,
         rawBody,
-        `Execute MCP tool ${item.tool_name ?? approvalId}`
+        `Execute MCP tool ${item.tool_name ?? approvalId} on ${item.mcp_service}`
       ),
       body: rawBody,
     });

@@ -49,6 +49,8 @@ export interface AttentionItem {
   tool_name?: string;
   args_json?: Record<string, unknown>;
   args_sha256?: string;
+  /** The MCP service the write runs on (#184); null for a write queued before it (reject only) */
+  mcp_service?: string | null;
   auth_state?: string;
   pr_url?: string | null;
   /** Built server-side from the owner-registered factory repo, never from ticket text */
@@ -385,6 +387,7 @@ export function AttentionQueue({
                     <button
                       type="button"
                       className="btn-primary"
+                      disabled={!item.mcp_service}
                       onClick={() => onApproveMcp?.(item)}
                     >
                       Approve &amp; Execute{stepUp}
@@ -395,13 +398,22 @@ export function AttentionQueue({
                     </button>
                   </div>
                 </div>
-                {item.args_sha256 && (
-                  <div className="codaf-meta-strip">
+                <div className="codaf-meta-strip">
+                  {item.mcp_service ? (
+                    <span className="codaf-pill codaf-mono" data-testid="mcp-service">
+                      Runs on {item.mcp_service}
+                    </span>
+                  ) : (
+                    <span className="codaf-pill is-warn" data-testid="mcp-service">
+                      No MCP service recorded: reject it and ask again
+                    </span>
+                  )}
+                  {item.args_sha256 && (
                     <span className="codaf-pill codaf-mono" title={item.args_sha256}>
                       sha256 {item.args_sha256.slice(0, 14)}…
                     </span>
-                  </div>
-                )}
+                  )}
+                </div>
                 {item.args_json && (
                   <details className="codaf-details">
                     <summary>Inspect tool arguments</summary>
