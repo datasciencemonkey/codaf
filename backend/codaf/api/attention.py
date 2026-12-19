@@ -24,10 +24,12 @@ from codaf.db.idempotency import (
 )
 from codaf.db.pool import request_db_connection
 from codaf.db.repos import MAIN_AGENT_INTAKE_SOURCE, MAX_PENDING_PROPOSALS, MAX_PROPOSAL_ISSUES
+from codaf.execution import approvals
 from codaf.execution.artifacts import safe_read_input_question
 from codaf.genie.client import GenieAuthRequiredError, GenieOneClient
 from codaf.github.links import trusted_issue_url
 from codaf.github.vault import DEFAULT_GITHUB_HOST
+from codaf.interfaces.credentials import BrokerCredentialProvider
 from codaf.worker.launch import enqueue_approved_ticket_run, wake_worker
 
 router = APIRouter(tags=["attention"])
@@ -143,6 +145,16 @@ class ApproveProposalRequest(BaseModel):
     tickets: list[ProposalTicketApproval] = Field(min_length=1, max_length=MAX_PROPOSAL_ISSUES)
 
 
+class ApproveCommandRequest(BaseModel):
+    """The sha256 the browser computed over the command text it displayed (#191)."""
+
+    expected_command_sha256: str = Field(min_length=64, max_length=64)
+
+
+class RejectCommandRequest(BaseModel):
+    note: str = Field(default="", max_length=approvals.MAX_NOTE_CHARS)
+
+
 class ApproveMcpWriteRequest(BaseModel):
     expected_args_sha256: str = Field(min_length=1)
     # The service shown on the card (#184). Required: there is no default service
@@ -226,6 +238,37 @@ async def attention_queue(request: Request) -> dict[str, Any]:
             )
             proposal_tickets = {(str(r[0]), int(r[1])): r for r in await cur_pt.fetchall()}
 
+        # #191: pf-guard denials waiting for the owner, per awaiting_input run
+        awaiting = [str(r[0]) for r in run_rows if r[3] == "awaiting_input"]
+        approval_rows: dict[str, list[dict[str, Any]]] = {}
+        if awaiting:
+            cur_appr = await conn.execute(
+                """
+                SELECT request_id, run_id, tool, command, reason, approvable,
+                       not_approvable_reason, status, decision_note
+                FROM codaf.run_approval_requests
+                WHERE run_id = ANY(%s::text[])
+                ORDER BY request_id
+                """,
+                (awaiting,),
+            )
+            for row in await cur_appr.fetchall():
+                approval_rows.setdefault(str(row[1]), []).append(
+                    {
+                        "request_id": int(row[0]),
+                        "tool": row[2],
+                        # Agent-written text, shown verbatim as plain text
+                        "command": row[3],
+                        # The app's own hash of that text, never one the agent supplied
+                        "command_sha256": approvals.command_sha256(str(row[3])),
+                        "reason": row[4],
+                        "approvable": bool(row[5]),
+                        "not_approvable_reason": row[6],
+                        "status": row[7],
+                        "decision_note": row[8],
+                    }
+                )
+
         heartbeat = await latest_worker_heartbeat(conn)
 
         # The latest attempt per ticket only: a newer attempt in any state supersedes a failure
@@ -276,6 +319,12 @@ async def attention_queue(request: Request) -> dict[str, Any]:
         fac_row = await cur_fac.fetchone()
         has_factories = bool(fac_row and fac_row[0])
 
+    # A new attempt after the owner's decisions needs the secure-code sign-in (spec §6.4)
+    signed_in = (
+        await BrokerCredentialProvider(request.app.state.broker).is_available()
+        if approval_rows
+        else True
+    )
     for (
         run_id,
         factory_id,
@@ -295,18 +344,20 @@ async def attention_queue(request: Request) -> dict[str, Any]:
                 )
             if not question:
                 question = summary or ""
-        items.append(
-            {
-                "id": run_id,
-                "kind": state,
-                "run_id": run_id,
-                "factory_id": factory_id,
-                "issue_number": int(issue_num),
-                "summary": summary or "",
-                "question": question,
-                "pr_url": pr_url,
-            }
-        )
+        item: dict[str, Any] = {
+            "id": run_id,
+            "kind": state,
+            "run_id": run_id,
+            "factory_id": factory_id,
+            "issue_number": int(issue_num),
+            "summary": summary or "",
+            "question": question,
+            "pr_url": pr_url,
+        }
+        if run_id in approval_rows:
+            item["approvals"] = approval_rows[run_id]
+            item["sign_in_required"] = not signed_in
+        items.append(item)
 
     vault = getattr(request.app.state, "github_vault", None)
     github_host = str(getattr(vault, "host", None) or DEFAULT_GITHUB_HOST)
@@ -745,6 +796,130 @@ async def dismiss_proposal(intake_id: int, request: Request) -> dict[str, Any]:
                 (str(row[0]), owner, str(row[1]), json.dumps({"intake_id": intake_id})),
             )
     return {"intake_id": intake_id, "state": "rejected"}
+
+
+def _approval_rules(request: Request) -> dict[str, list[str]]:
+    """The guard rules the Sandbox gets (the ``prepare_worker`` slot's settings)."""
+    worker = getattr(request.app.state, "worker", None)
+    resolver = getattr(worker, "_target_resolver", None)
+    return approvals.rules_for(
+        getattr(request.app.state, "prepare_worker", None),
+        str(getattr(resolver, "owner_workspace_user", "") or ""),
+    )
+
+
+async def _locked_request(
+    conn: psycopg.AsyncConnection, run_id: str, request_id: int
+) -> tuple[Any, ...]:
+    """The run (awaiting input) and its pending request, both locked for this decision."""
+    cur = await conn.execute(
+        """
+        SELECT team_id, factory_id FROM codaf.runs
+        WHERE run_id = %s AND state = 'awaiting_input'
+        FOR UPDATE
+        """,
+        (run_id,),
+    )
+    run = await cur.fetchone()
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not awaiting a decision")
+    cur = await conn.execute(
+        """
+        SELECT tool, command, command_sha256, approvable, status
+        FROM codaf.run_approval_requests
+        WHERE run_id = %s AND request_id = %s
+        FOR UPDATE
+        """,
+        (run_id, request_id),
+    )
+    row = await cur.fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Approval request not found")
+    if row[4] != "pending":
+        raise HTTPException(status_code=409, detail=f"Already decided ({row[4]})")
+    return (*run, *row)
+
+
+@router.post("/api/runs/{run_id}/approvals/{request_id}/approve")
+async def approve_blocked_command(
+    run_id: str, request_id: int, payload: ApproveCommandRequest, request: Request
+) -> dict[str, Any]:
+    """Approve one blocked call for the run's next attempt only (spec §9.5 step 3).
+
+    The stored hash is the app's sha256 of the stored command text. It must equal the hash the
+    browser computed over the text it displayed, and the text must still pass ``assess`` with
+    the install's guard rules: the self-protection set is never approvable.
+    """
+    owner = str(request.scope["state"]["owner_user"])
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        async with conn.transaction():
+            team_id, factory_id, tool, command, stored_sha, approvable, _ = await _locked_request(
+                conn, run_id, request_id
+            )
+            sha = approvals.command_sha256(str(command))
+            if sha != stored_sha or payload.expected_command_sha256 != sha:
+                raise HTTPException(
+                    status_code=409,
+                    detail="The command changed since you reviewed it: refresh and re-inspect",
+                )
+            ok, why = approvals.assess(str(tool), str(command), _approval_rules(request))
+            if not (ok and approvable):
+                raise HTTPException(status_code=409, detail=why or "This call is not approvable")
+            await conn.execute(
+                """
+                UPDATE codaf.run_approval_requests
+                SET status = 'approved', decided_by = %s, decided_at = NOW()
+                WHERE request_id = %s AND status = 'pending'
+                """,
+                (owner, request_id),
+            )
+            await conn.execute(
+                """
+                INSERT INTO codaf.events
+                  (team_id, launched_by, factory_id, run_id, source, type, data)
+                VALUES (%s, %s, %s, %s, 'human', 'blocked_call_approved', %s::jsonb)
+                """,
+                (team_id, owner, factory_id, run_id,
+                 json.dumps({"request_id": request_id, "command_sha256": sha, "tool": tool})),
+            )
+    wake_worker(getattr(request.app.state, "worker", None))
+    return {"run_id": run_id, "request_id": request_id, "status": "approved",
+            "command_sha256": sha}
+
+
+@router.post("/api/runs/{run_id}/approvals/{request_id}/reject")
+async def reject_blocked_command(
+    run_id: str, request_id: int, payload: RejectCommandRequest, request: Request
+) -> dict[str, Any]:
+    """Reject one blocked call; the note goes to the next attempt's prompt (spec §9.5)."""
+    owner = str(request.scope["state"]["owner_user"])
+    note = payload.note.strip() or None
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        async with conn.transaction():
+            team_id, factory_id, tool, _command, sha, _approvable, _ = await _locked_request(
+                conn, run_id, request_id
+            )
+            await conn.execute(
+                """
+                UPDATE codaf.run_approval_requests
+                SET status = 'rejected', decision_note = %s, decided_by = %s, decided_at = NOW()
+                WHERE request_id = %s AND status = 'pending'
+                """,
+                (note, owner, request_id),
+            )
+            await conn.execute(
+                """
+                INSERT INTO codaf.events
+                  (team_id, launched_by, factory_id, run_id, source, type, data)
+                VALUES (%s, %s, %s, %s, 'human', 'blocked_call_rejected', %s::jsonb)
+                """,
+                (team_id, owner, factory_id, run_id,
+                 json.dumps({"request_id": request_id, "command_sha256": sha, "tool": tool})),
+            )
+    wake_worker(getattr(request.app.state, "worker", None))
+    return {"run_id": run_id, "request_id": request_id, "status": "rejected"}
 
 
 @router.post("/api/mcp-approvals/{approval_id}/approve")

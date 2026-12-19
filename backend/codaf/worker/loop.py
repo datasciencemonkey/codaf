@@ -32,6 +32,7 @@ from codaf.db.repos import FactoryConfig, FactoryRepo, IntakeRepo
 from codaf.evidence.runner import EvidenceSpec, build_evidence_in_subprocess
 from codaf.evidence.templates import TEMPLATES
 from codaf.evidence.tree import EvidenceTreeError
+from codaf.execution import approvals
 from codaf.execution.artifacts import safe_read_run_report
 from codaf.execution.base import ExecutionTarget, TargetHandle
 from codaf.execution.compiler import RunBundleCompiler
@@ -101,6 +102,17 @@ SET state = EXCLUDED.state,
     ended_at = COALESCE(EXCLUDED.ended_at, codaf.sandbox_attempts.ended_at),
     deleted_at = COALESCE(EXCLUDED.deleted_at, codaf.sandbox_attempts.deleted_at),
     updated_at = NOW()
+"""
+
+
+_INSERT_APPROVAL_REQUEST_SQL = """
+INSERT INTO codaf.run_approval_requests
+  (run_id, team_id, launched_by, factory_id, tool, command, command_sha256, reason, approvable,
+   not_approvable_reason)
+SELECT %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+FROM codaf.leader l
+WHERE l.id = 1 AND l.epoch = %s
+ON CONFLICT (run_id, command_sha256) DO NOTHING
 """
 
 
@@ -317,6 +329,9 @@ class FactoryWorker:
                       SELECT 1 FROM codaf.runs child
                       WHERE child.parent_run_id = r.run_id
                   )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM codaf.run_approval_requests a WHERE a.run_id = r.run_id
+                  )
                 """
             )
             rows = await cur.fetchall()
@@ -358,6 +373,172 @@ class FactoryWorker:
                     )
                 resumed.append(new_id)
         return resumed
+
+    async def _new_attempts_allowed(self) -> bool:
+        """Spec §6.4: a new attempt needs the secure-code credential, now. Signed out (an
+        OBO-started run, or the 24 h session ended) the run waits in awaiting_input."""
+        creds = getattr(self._target_resolver, "credentials", None)
+        policy = getattr(creds, "policy", None)
+        if creds is None or not getattr(policy, "new_attempts_allowed", False):
+            return False
+        return bool(await creds.is_available())
+
+    async def resume_decided_runs(self) -> list[str]:
+        """Queue attempt+1 for awaiting_input runs whose every approval request is decided
+        (spec §9.5). The decisions reach exactly that child: ``consumed_by_run_id``."""
+        if not await self._require_live_lease():
+            return []
+        async with acquire_connection(self._conn) as db:
+            cur = await db.execute(
+                """
+                SELECT r.run_id, r.team_id, r.launched_by, r.factory_id, r.issue_number,
+                       r.attempt, r.target, r.base_sha, r.harness
+                FROM codaf.runs r
+                WHERE r.state = 'awaiting_input'
+                  AND EXISTS (
+                      SELECT 1 FROM codaf.run_approval_requests a WHERE a.run_id = r.run_id
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM codaf.run_approval_requests a
+                      WHERE a.run_id = r.run_id AND a.status = 'pending'
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM codaf.runs child WHERE child.parent_run_id = r.run_id
+                  )
+                ORDER BY r.last_event_at
+                LIMIT 10
+                """
+            )
+            rows = await cur.fetchall()
+        if not rows or not await self._new_attempts_allowed():
+            return []
+        resumed: list[str] = []
+        async with acquire_connection(self._conn) as db:
+            for r in rows:
+                new_id = f"run_{uuid.uuid4().hex[:12]}"
+                next_attempt = int(r[5]) + 1
+                async with fenced_tx(db, expected_epoch=self._epoch) as tx:
+                    upd = await tx.execute(
+                        """
+                        UPDATE codaf.runs
+                        SET state = 'cancelled', ended_at = NOW(), last_event_at = NOW(),
+                            fencing_epoch = %s, summary = %s
+                        WHERE run_id = %s AND state = 'awaiting_input'
+                        RETURNING run_id
+                        """,
+                        (
+                            self._epoch,
+                            f"Continued as attempt {next_attempt} ({new_id}) after the owner's "
+                            "decision on the blocked calls",
+                            r[0],
+                        ),
+                    )
+                    if await upd.fetchone() is None:
+                        continue
+                    await tx.execute(
+                        """
+                        INSERT INTO codaf.runs
+                          (run_id, team_id, launched_by, factory_id, issue_number, attempt,
+                           parent_run_id, target, base_sha, harness, state, fencing_epoch)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'queued', %s)
+                        """,
+                        (new_id, r[1], r[2], r[3], int(r[4]), next_attempt, r[0], r[6], r[7],
+                         r[8], self._epoch),
+                    )
+                    await tx.execute(
+                        """
+                        UPDATE codaf.run_approval_requests
+                        SET consumed_by_run_id = %s
+                        WHERE run_id = %s AND consumed_by_run_id IS NULL AND status <> 'pending'
+                        """,
+                        (new_id, r[0]),
+                    )
+                    await tx.execute(
+                        """
+                        INSERT INTO codaf.events
+                          (team_id, launched_by, factory_id, run_id, source, type, data)
+                        VALUES (%s, %s, %s, %s, 'worker', 'approvals_resumed', %s::jsonb)
+                        """,
+                        (r[1], r[2], r[3], r[0],
+                         json.dumps({"child_run_id": new_id, "attempt": next_attempt})),
+                    )
+                resumed.append(new_id)
+        return resumed
+
+    async def _resume_plan(
+        self, db: Any, *, run_id: str, parent_run_id: str, issue_number: int
+    ) -> approvals.ResumePlan | None:
+        """The owner's decisions this attempt received from its parent, re-assessed now."""
+        cur = await db.execute(
+            """
+            SELECT a.tool, a.command, a.command_sha256, a.status, a.decision_note, p.session_id
+            FROM codaf.run_approval_requests a
+            JOIN codaf.runs p ON p.run_id = a.run_id
+            WHERE a.run_id = %s AND a.consumed_by_run_id = %s AND a.status <> 'pending'
+            ORDER BY a.request_id
+            """,
+            (parent_run_id, run_id),
+        )
+        rows = await cur.fetchall()
+        if not rows:
+            return None
+        rules = approvals.rules_for(
+            getattr(self._target_resolver, "prepare_worker", None),
+            str(getattr(self._target_resolver, "owner_workspace_user", "") or ""),
+        )
+        decisions: list[approvals.Decision] = []
+        for tool, command, sha, status, note, _sid in rows:
+            approved = (
+                status == "approved"
+                and approvals.command_sha256(str(command)) == sha
+                and approvals.assess(str(tool), str(command), rules)[0]
+            )
+            decisions.append(
+                approvals.Decision(str(tool), str(command), approved, note and str(note))
+            )
+        sid = rows[0][5]
+        return approvals.ResumePlan(
+            parent_run_id=parent_run_id,
+            parent_branch=f"codaf/{issue_number}-{parent_run_id}",
+            session_id=str(sid) if sid and approvals.SESSION_ID_RE.match(str(sid)) else None,
+            decisions=tuple(decisions),
+        )
+
+    async def _record_approval_requests(
+        self, active: _ActiveExecution, artifacts: Any, result: dict[str, Any]
+    ) -> None:
+        """Copy the attempt's pf-guard denials into Lakebase (§9.5 step 3), with the app's own
+        hash and assessment. Only when one of them could be approved: otherwise there is
+        nothing to decide and an agent question keeps its answer box."""
+        rules = approvals.rules_for(
+            getattr(self._target_resolver, "prepare_worker", None),
+            str(getattr(self._target_resolver, "owner_workspace_user", "") or ""),
+        )
+        requests = await asyncio.to_thread(
+            approvals.parse_approval_requests,
+            getattr(artifacts, "approval_requests_path", None),
+            rules,
+        )
+        if not any(r.approvable for r in requests):
+            requests = []
+        sid = result.get("session_id")
+        session_id = sid if isinstance(sid, str) and approvals.SESSION_ID_RE.match(sid) else None
+        if not requests and session_id is None:
+            return
+        async with acquire_connection(self._conn) as db:
+            async with fenced_tx(db, expected_epoch=self._epoch) as tx:
+                for req in requests:
+                    await tx.execute(
+                        _INSERT_APPROVAL_REQUEST_SQL,
+                        (active.run_id, active.team_id, active.launched_by, active.factory_id,
+                         req.tool, req.command, req.sha256, req.reason, req.approvable,
+                         req.not_approvable_reason, self._epoch),
+                    )
+                if session_id is not None:
+                    await tx.execute(
+                        "UPDATE codaf.runs SET session_id = %s WHERE run_id = %s",
+                        (session_id, active.run_id),
+                    )
 
     async def dispatch_queued_runs(self) -> list[str]:
         """Evaluate the 6-check Gate on queued runs and launch approved executions."""
@@ -568,6 +749,14 @@ class FactoryWorker:
                 p_row = await p_cur.fetchone()
                 parent_run_id = str(p_row[0]) if p_row and p_row[0] else None
                 prev_ctx: dict[str, Any] | None = None
+                resume_plan = (
+                    await self._resume_plan(
+                        db, run_id=run_id, parent_run_id=parent_run_id,
+                        issue_number=int(issue_num),
+                    )
+                    if parent_run_id
+                    else None
+                )
                 if parent_run_id:
                     pr_cur = await db.execute(
                         """
@@ -586,6 +775,10 @@ class FactoryWorker:
                             "bundle_check": pr_row[3],
                             "report": pr_row[4],
                         }
+                        if resume_plan is not None:
+                            # The restart fallback's summary of the prior attempt (§9.5): the
+                            # agent's own last message, from the worker-recorded results.
+                            prev_ctx["agent_summary"] = await _agent_summary(db, parent_run_id)
 
             self._compiler.compile(
                 dest_dir=bundle_dir,
@@ -601,7 +794,13 @@ class FactoryWorker:
                 workspace_host=self._workspace_host,
                 parent_run_id=parent_run_id,
                 previous_attempt_context=prev_ctx,
+                owner_decisions=(
+                    approvals.decisions_text(resume_plan) if resume_plan is not None else None
+                ),
             )
+            set_resume = getattr(target, "set_resume", None)
+            if resume_plan is not None and set_resume is not None:
+                set_resume(resume_plan)
 
             try:
                 handle = await target.create(
@@ -791,6 +990,7 @@ class FactoryWorker:
                         )
 
                 if status_str == "awaiting_input":
+                    await self._record_approval_requests(active, artifacts, res_data)
                     question = str(res_data.get("question") or "Agent requested human input")
                     await self._fenced_transition(
                         run_id,
@@ -1284,7 +1484,7 @@ class FactoryWorker:
             return {"status": "paused", "epoch": self._epoch}
         claimed = await self.claim_intake_items()
         reconciled = await self.reconcile_active_runs()
-        resumed = await self.resume_answered_runs()
+        resumed = await self.resume_answered_runs() + await self.resume_decided_runs()
         dispatched = await self.dispatch_queued_runs()
         stalled = await self.detect_stalls()
         reaped: list[str] = []
@@ -1355,6 +1555,19 @@ def _failed_evidence(
         "pr_url": pr_url,
         "stored_in": None,
     }
+
+
+async def _agent_summary(db: Any, run_id: str) -> str | None:
+    cur = await db.execute(
+        """
+        SELECT data ->> 'summary' FROM codaf.events
+        WHERE run_id = %s AND type = 'run_results' AND source = 'run_folder'
+        ORDER BY event_id DESC LIMIT 1
+        """,
+        (run_id,),
+    )
+    row = await cur.fetchone()
+    return str(row[0])[:2000] if row and row[0] else None
 
 
 def _launch_failure_summary(exc: BaseException) -> str:

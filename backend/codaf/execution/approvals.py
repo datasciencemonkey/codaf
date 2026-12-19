@@ -182,3 +182,83 @@ def parse_approval_requests(
             not_approvable_reason=why,
         )
     return list(out.values())
+
+
+SESSION_ID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+
+
+def rules_for(prepare_worker: Any, owner_workspace_user: str = "") -> dict[str, list[str]]:
+    """The guard rules the Sandbox gets: the ``prepare_worker`` slot's own settings, else the
+    same settings the slot factory would read from the app env."""
+    from codaf.execution.worker_bootstrap.settings import WorkerGuardSettings
+
+    settings = getattr(prepare_worker, "settings", None)
+    if not isinstance(settings, WorkerGuardSettings):
+        settings = WorkerGuardSettings.from_env(
+            os.environ, owner_workspace_user=owner_workspace_user
+        )
+    return guard_rules_from(settings)
+
+
+@dataclass(frozen=True, slots=True)
+class Decision:
+    """The owner's decision on one request, as the next attempt receives it."""
+
+    tool: str
+    command: str
+    approved: bool
+    note: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ResumePlan:
+    """What the attempt after an owner decision gets (spec §9.5 step 4).
+
+    ``approved_commands`` are only those the owner approved on ``parent_run_id`` and that still
+    pass ``assess``; ``decisions`` lists every decision for the prompt.
+    """
+
+    parent_run_id: str
+    parent_branch: str
+    session_id: str | None
+    decisions: tuple[Decision, ...]
+
+    @property
+    def approved_commands(self) -> tuple[Any, ...]:
+        from codaf.interfaces.worker import ApprovedCommand
+
+        return tuple(ApprovedCommand(d.tool, d.command) for d in self.decisions if d.approved)
+
+
+_PROMPT_COMMAND_CHARS = 4000
+
+
+def _shown(command: str) -> str:
+    if len(command) <= _PROMPT_COMMAND_CHARS:
+        return command
+    return command[:_PROMPT_COMMAND_CHARS] + f"\n... [{len(command)} characters; truncated here]"
+
+
+def decisions_text(plan: ResumePlan) -> str:
+    """The owner's decisions in plain text, for the resume prompt and the restart prompt."""
+    lines = [
+        "## Owner decisions on calls PartyFact's guard blocked in the previous attempt",
+        "Approved calls are allowed in this attempt only, and only if you make them exactly as "
+        "shown, byte for byte. Anything else is checked as before. Rejected calls stay blocked: "
+        "do not retry them; follow the owner's note.",
+    ]
+    for n, d in enumerate(plan.decisions, 1):
+        verdict = "APPROVED" if d.approved else "REJECTED"
+        lines += ["", f"{n}. {verdict} ({d.tool}):", "```", _shown(d.command), "```"]
+        if d.note:
+            lines.append(f"Owner's note: {d.note[:MAX_NOTE_CHARS]}")
+    return "\n".join(lines)
+
+
+def resume_prompt(plan: ResumePlan) -> str:
+    return (
+        "The owner has reviewed the calls that were blocked. Continue the task from where you "
+        "stopped.\n\n" + decisions_text(plan)
+    )
