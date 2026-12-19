@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { StrictMode } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
@@ -140,7 +141,12 @@ describe("Launch → Chat hand-off across the remount (design spec §7.4)", () =
     window.localStorage.setItem("codaf-active-conversation", "conv_old");
     saveLaunchDraft({ text: "Validate github.com/acme/connector", track: "connected_isv" });
     go("#launch");
-    const { container, unmount } = render(<Root launch={launch} />);
+    // StrictMode, as main.tsx mounts it: double initializers and effects must not double-send
+    const { container, unmount } = render(
+      <StrictMode>
+        <Root launch={launch} />
+      </StrictMode>
+    );
     const vertex = await screen.findByRole("button", { name: "Launch the agent" });
     fireEvent.click(vertex);
 
@@ -161,5 +167,27 @@ describe("Launch → Chat hand-off across the remount (design spec §7.4)", () =
     await screen.findByText("Chat", { selector: ".codaf-topbar-title" });
     await new Promise((r) => setTimeout(r, 30));
     expect(turns).toHaveLength(1);
+  });
+
+  it("keeps the request in the composer when the turn is not accepted", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const reply = (body: unknown, status = 200) =>
+          new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+        if (url === "/api/me") return Promise.resolve(reply({ csrf_token: "csrf-150", dev_mode: true }));
+        if (url === "/api/a2ui/turn" && init?.method === "POST") {
+          return Promise.resolve(reply({ detail: "Orchestrator unavailable" }, 503));
+        }
+        return Promise.resolve(reply({}));
+      })
+    );
+    saveLaunchDraft({ text: "Validate my share", track: "delta_sharing" });
+    go("#launch");
+    render(<Root launch={launch} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Launch the agent" }));
+    const composer = (await screen.findByLabelText("Unified CoDAF Prompt")) as HTMLTextAreaElement;
+    await waitFor(() => expect(composer.value).toBe("Track: Delta Sharing\nValidate my share"));
   });
 });

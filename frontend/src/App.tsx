@@ -1058,13 +1058,20 @@ export function App({
     }
   }, [isLiveMode, loadState, conversationId, turns.length, loadConversationDetail]);
 
-  // Send the Launch request through the one chat submit path, once the session is ready
+  // Send the Launch request through the one chat submit path, once the session is ready.
+  // handleSubmitPrompt is left out of the deps: it is rebuilt every render, and the ref guard
+  // makes this run once whatever the render that reaches "ready".
   useEffect(() => {
     if (!launchTurn || launchSentRef.current || loadState !== "ready" || !csrfToken) return;
     launchSentRef.current = true;
     takeChatHandoff();
-    void runGuarded(() => handleSubmitPrompt(launchPrompt(launchTurn), "plan_coding"));
-  });
+    const text = launchPrompt(launchTurn);
+    void runGuarded(async () => {
+      await handleSubmitPrompt(text, "plan_coding");
+      // Not accepted (no conversation was opened for it): keep the request in the composer
+      if (shownRef.current.conversationId === null) setPrompt((current) => current || text);
+    });
+  }, [launchTurn, loadState, csrfToken]);
 
   const handleTogglePause = useCallback(async () => {
     const nextPaused = !paused;

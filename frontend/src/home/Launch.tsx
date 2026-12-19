@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatRenewsUntil } from "../auth/SecureCodeSignIn";
 import { buildWebAuthnHeader } from "../auth/webauthn";
-import { handOffToChat, readLaunchDraft, saveLaunchDraft } from "./handoff";
+import {
+  handOffToChat,
+  peekChatHandoff,
+  readLaunchDraft,
+  saveLaunchDraft,
+  takeChatHandoff,
+} from "./handoff";
 import { EventDisplaySvg } from "./eventDisplay/EventDisplaySvg";
 import { EMPTY_EVENT } from "./eventDisplay/model";
 import { PageShell } from "./PageShell";
@@ -71,7 +77,8 @@ export interface LaunchProps {
 
 export function Launch({ client: given }: LaunchProps) {
   const client = useMemo(() => given ?? createSecureCodeClient(undefined, buildWebAuthnHeader), [given]);
-  const [initial] = useState(readLaunchDraft);
+  // A request handed to Chat that never went out (the workstation did not load) comes back here
+  const [initial] = useState(() => peekChatHandoff() ?? readLaunchDraft());
   const [text, setText] = useState(initial?.text ?? "");
   const [track, setTrack] = useState<Track | null>(initial ? initial.track : "connected_isv");
   const [owner, setOwner] = useState<string | null>(null);
@@ -79,6 +86,10 @@ export function Launch({ client: given }: LaunchProps) {
   const signInButtonRef = useRef<HTMLButtonElement | null>(null);
   const signIn = useSignIn(client, () => fieldRef.current?.focus());
   const { view } = signIn;
+
+  useEffect(() => {
+    takeChatHandoff();
+  }, []);
 
   useEffect(() => {
     let live = true;

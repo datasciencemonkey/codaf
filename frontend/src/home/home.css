@@ -736,7 +736,7 @@ a.pf-code-url:hover {
 }
 
 /* The field draws the focus ring around the whole line, so the input itself draws none */
-.pf-field:focus-within {
+.pf-field:has(:focus-visible) {
   outline: 2px solid var(--pf-ink);
   outline-offset: 3px;
 }
