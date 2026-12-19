@@ -222,8 +222,16 @@ Self-approval and replay were not found. These were found and fixed, each with a
   - Every positional argument of `databricks workspace|fs|repos` must start with `/` or
     `dbfs:/`.
   - `.git/` paths are protected words, because git hooks and config run code outside pf-guard.
-- **Still residual (§9.1):** copying judged content into other code-execution locations, such as
-  dotfiles other than `.bashrc`.
+- **Round 7: "Ready with follow-ups".** No approvable self-protection effect was found, single
+  or chained. Its two small items were fixed:
+  - the protected words gained a boundary, so `.git;ls` also matches;
+  - they now cover the code-execution locations it listed: `.githooks`, `.husky`, `.envrc`,
+    `.claude`, `.codex`, `.pfx`, `.profile`, `.zshrc`, `.bash_profile`, `.config` and
+    `.local`.
+- **Still residual:**
+  - A race between the hook's check and the command running, by a concurrent Sandbox process.
+  - The app-side `assess` does not resolve symlinks. A card can say approvable for a call the
+    hook then refuses: a mismatch, but not a bypass.
 - **Price: only plain destructive commands can be approved.** That means `databricks … delete`,
   `rm -rf`, `find … -delete`, and plain chains of them. A SQL `DROP`, a script run, anything
   with `$`, a glob, a redirection or an interpreter is judged every time. Widening the list

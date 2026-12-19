@@ -346,7 +346,10 @@ _APPROVABLE_CHARS = re.compile(r"^[A-Za-z0-9 \t\n._/:=,@%+~'\"&|;-]*$")
 _PROTECTED_WORDS = re.compile(
     r"apps|secrets|postgres|database|lakebase|psql|psycopg|asyncpg|libpq|pghost|5432"
     r"|managed.settings|partyfact|claude-code|/etc/codex|databrickscfg|bashrc|profile\.d"
-    r"|\.git(?:/|$|\s)",  # git hooks and config run code outside pf-guard
+    # Places whose files run or load code outside pf-guard (git hooks and config, shell and
+    # agent dotfiles, user bin dirs), with a boundary so `.git;ls` still matches
+    r"|\.(?:git|githooks|husky|envrc|claude|codex|pfx|profile|zshrc|zprofile|bash_profile"
+    r"|bash_login|config|local)(?![\w-])",
     _I,
 )
 # Programs that never run another program or read code: the destructive commands an owner is

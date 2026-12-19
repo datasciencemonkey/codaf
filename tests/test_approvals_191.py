@@ -96,11 +96,13 @@ RULES = {
         "cp -a /tmp/d2 /tmp/e2; rm -rf /tmp/e2/link/x",
         "databricks workspace delete .bundle --recursive",
         "cp /tmp/d2/x /home/sandbox-agent/repo/.git/hooks/post-commit",
+        "rm -rf /home/sandbox-agent/repo/.git;ls",
+        "cp /tmp/d2/x /home/sandbox-agent/.profile",
     ],
     ids=["cli", "folded", "lakebase", "py-c", "b64", "brace", "brace2", "xargs", "dotdot",
          "awk", "time-py", "printf", "sh", "path", "bundle", "api", "cd", "parent", "cli-parent",
          "find-root", "slash", "p-flag", "target-dir", "t-attached", "t-relative", "deref",
-         "same-cmd-link", "bare-name", "git-hook"],
+         "same-cmd-link", "bare-name", "git-hook", "git-semi", "dotfile"],
 )
 def test_the_self_protection_set_is_never_approvable(command: str) -> None:
     ok, why = approvals.assess("Bash", command, RULES)
