@@ -76,7 +76,7 @@ export function EventDisplaySvg({ model, className }: EventDisplaySvgProps) {
               className="pf-det-module"
               r={band.radius}
               strokeDasharray={band.dashArray.map(f).join(" ")}
-              transform={`rotate(${band.rotation})`}
+              strokeDashoffset={f(band.dashOffset)}
             />
             <circle
               className={n === 5 ? "pf-det-ring-strong" : "pf-det-ring"}

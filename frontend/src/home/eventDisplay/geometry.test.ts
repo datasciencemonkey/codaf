@@ -105,6 +105,9 @@ describe("detector structure (§8.1)", () => {
     const [on, off] = band.dashArray;
     expect(on / (on + off)).toBeCloseTo(0.78, 6);
     expect((on + off) * segments).toBeCloseTo(2 * Math.PI * (r + 10), 6);
+    // The turn is drawn as a dash offset of the same arc length, not a rotate() transform, so
+    // the band's bounding box stays its own circle (a rotated square's box is up to 41 % wider)
+    expect(band.dashOffset).toBeCloseTo((-turn / 360) * 2 * Math.PI * (r + 10), 6);
   });
 
   // The four validation tracks own the four quadrants (§3)

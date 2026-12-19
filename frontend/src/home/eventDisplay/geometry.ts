@@ -81,15 +81,28 @@ export interface Placement {
   rotation: number;
 }
 
-/** The segmented module band of ring n: a 13-unit stroke at radius + 10, 10 + 6n segments. */
+/**
+ * The segmented module band of ring n: a 13-unit stroke at radius + 10, dashed into 10 + 6n
+ * segments, turned 11n degrees. `dashOffset` is that turn as a stroke-dashoffset (the same
+ * picture as rotate(), but the circle's bounding box stays its own, so layout probes see the
+ * real extent rather than a rotated square's).
+ */
 export function moduleBand(n: RingNumber): {
   radius: number;
   dashArray: [number, number];
   rotation: number;
+  dashOffset: number;
 } {
   const radius = ringRadius(n) + 10;
-  const segment = (2 * Math.PI * radius) / (10 + 6 * n);
-  return { radius, dashArray: [segment * 0.78, segment * 0.22], rotation: 11 * n };
+  const circumference = 2 * Math.PI * radius;
+  const segment = circumference / (10 + 6 * n);
+  const rotation = 11 * n;
+  return {
+    radius,
+    dashArray: [segment * 0.78, segment * 0.22],
+    rotation,
+    dashOffset: (-rotation / 360) * circumference,
+  };
 }
 
 /** Where ring n's number sits: just right of the bottom of the ring. */
