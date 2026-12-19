@@ -19,13 +19,13 @@ import {
 } from "./components/RunsPanel";
 import { StatusPill } from "./components/StatusPill";
 import { StepUpSheet, type StepUpSheetState } from "./components/StepUpSheet";
+import { ThemeToggle } from "./components/ThemeToggle";
 import {
   AlertIcon,
   BellIcon,
   BellOffIcon,
   InboxIcon,
   LayersIcon,
-  MoonIcon,
   PauseIcon,
   PlayIcon,
   RefreshIcon,
@@ -33,7 +33,6 @@ import {
   ShieldIcon,
   SlidersIcon,
   SparkIcon,
-  SunIcon,
   TerminalIcon,
 } from "./components/Icons";
 import {
@@ -2182,12 +2181,12 @@ export function App({
         <div className="codaf-rail-top">
           <header className="codaf-brand">
             <div className="codaf-brand-row">
-              <div className="codaf-brand-ident">
+              <a className="codaf-brand-ident codaf-brand-home" href="#home" title="Home">
                 <span className="codaf-mark" aria-hidden="true">
                   CF
                 </span>
                 <h1 className="codaf-rail-label">CoDAF</h1>
-              </div>
+              </a>
               <button
                 type="button"
                 className="btn-icon codaf-rail-collapse-btn"
@@ -2326,16 +2325,10 @@ export function App({
               {paused ? <PlayIcon size={13} /> : <PauseIcon size={13} />}
               <span className="codaf-rail-label">{paused ? "Resume Worker" : "Pause Worker"}</span>
             </button>
-            <button
-              type="button"
-              className="btn-icon"
-              aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`}
-              title={`Switch to ${theme === "light" ? "dark" : "light"} theme`}
-              data-testid="theme-toggle"
-              onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
-            >
-              {theme === "light" ? <MoonIcon size={15} /> : <SunIcon size={15} />}
-            </button>
+            <ThemeToggle
+              theme={theme}
+              onToggle={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+            />
           </div>
         </div>
       </aside>

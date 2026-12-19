@@ -40,7 +40,11 @@ describe("CoDAF Control Plane SPA", () => {
     expect(screen.getByTestId("untrusted-agent-banner")).toBeTruthy();
     expect(screen.getByTestId("agent-question-text").textContent).toContain("<script>alert(1)</script>");
     expect(container.querySelector("script")).toBeNull();
-    expect(container.querySelector("a")).toBeNull();
+    expect(screen.getByTestId("untrusted-agent-banner").querySelector("a")).toBeNull();
+    // The only link on the page is the trusted product-name link back to Home (#147)
+    expect([...container.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual([
+      "#home",
+    ]);
 
     // Explicit mode toggle in Chat (renamed from A2UI Workspace) + History rail + safe New Thread
     fireEvent.click(screen.getByRole("button", { name: "Chat" }));

@@ -81,7 +81,8 @@ _LAYOUT_VIOLATIONS_JS = """() => {
     const out = [];
     const boxes = document.querySelectorAll(
         '.codaf-history-item, .codaf-history-rail, .codaf-nav-btn, .codaf-item, .codaf-card, '
-        + '.codaf-section, .codaf-untrusted, .codaf-check-step, .codaf-metric, .codaf-topbar');
+        + '.codaf-section, .codaf-untrusted, .codaf-check-step, .codaf-metric, .codaf-topbar, '
+        + '.pf-page, .pf-bar');
     for (const box of boxes) {
         const b = box.getBoundingClientRect();
         if (b.width === 0) continue;
@@ -356,8 +357,13 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             )
             page.on("pageerror", lambda err: page_errors.append(str(err)))
 
-            # 1. Load live Control Plane SPA served by FastAPI
+            # 1. The bare URL opens PartyFact Home outside the workstation (#147); the Control
+            # Plane SPA served by FastAPI is one hash away and opens exactly as before
             page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
+            page.wait_for_selector('.pf-page[data-page="home"]')
+            assert page.locator(".codaf-rail").count() == 0
+            _assert_contained(page, "Home")
+            page.goto(f"http://127.0.0.1:{port}/#attention", wait_until="networkidle")
             page.wait_for_selector('[data-testid="attention-awaiting_input"]')
             assert "Auth: RUNNING" in page.locator('[data-testid="status-bar"]').inner_text()
             assert (

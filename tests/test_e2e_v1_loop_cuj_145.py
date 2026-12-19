@@ -362,7 +362,7 @@ def test_v1_loop_sign_in_chat_approve_run_results_in_real_chrome(
                     executable_path=CHROME_PATH, headless=True, args=["--no-sandbox"]
                 )
 
-                def _open(view: str, theme: str, hash_: str = "") -> tuple[Any, Any]:
+                def _open(view: str, theme: str, hash_: str = "#attention") -> tuple[Any, Any]:
                     ctx = browser.new_context(viewport=VIEWS[view], device_scale_factor=1)
                     ctx.add_init_script(f"window.localStorage.setItem('codaf-theme', '{theme}')")
                     page = ctx.new_page()

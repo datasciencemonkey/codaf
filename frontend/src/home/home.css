@@ -1,0 +1,264 @@
+/*
+ * PartyFact Home and Launch pages.
+ * Design spec: docs/superpowers/specs/2026-12-18-partyfact-home-launch-design.md (§4 tokens,
+ * §5 shell, §6.1 top bar). The visual authority is docs/design/home-launch/reference.html.
+ *
+ * Everything here is scoped under .pf-page, the root PageShell renders. The --pf-* tokens are
+ * declared on .pf-page (light, the default) and :root[data-theme="dark"] .pf-page, so they never
+ * reach the workstation, which keeps its own palette until the re-skin (§14). Rules here read
+ * only --pf-* variables (homeStyles.test.ts enforces it).
+ */
+
+/* ---- Tokens (§4) ---- */
+
+.pf-page {
+  /* §4.1 colour, light theme (on Oat) */
+  --pf-ground: #F9F7F4;
+  --pf-panel: #FFFFFF;
+  --pf-fill: #EEEDE9;
+  --pf-ink: #0B2026;
+  --pf-ink-2: #303F47;
+  --pf-ink-3: #5A6F77;
+  --pf-ring: #BCC6CA;
+  --pf-ring-strong: #6B8088;
+  --pf-lava: #FF3621;
+  --pf-on-lava: #0B2026;
+  --pf-claude: #00875C;
+  --pf-codex: #2272B4;
+  --pf-deposit: #A86B00;
+  --pf-deposit-ink: #8A5800;
+  --pf-hit: #0B2026;
+  --pf-rule: rgba(107, 128, 136, 0.34);
+
+  /* §4.2 type */
+  --pf-sans: "DM Sans", system-ui, sans-serif;
+  --pf-mono: "DM Mono", ui-monospace, monospace;
+
+  /* §4.3 shape and space */
+  --pf-radius: 3px;
+  --pf-pad: clamp(20px, 3.9vw, 56px);
+  --pf-section-pad: clamp(72px, 9vw, 128px);
+  --pf-bar-height: 68px;
+
+  /* §9 one clock, one curve */
+  --pf-beat: 70ms;
+  --pf-ease: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-theme="dark"] .pf-page {
+  /* §4.1 colour, dark theme (on Navy) */
+  --pf-ground: #0B2026;
+  --pf-panel: #11292F;
+  --pf-fill: #1B3139;
+  --pf-ink: #F9F7F4;
+  --pf-ink-2: #C2CCD0;
+  --pf-ink-3: #8FA3AB;
+  --pf-ring: #3A535D;
+  --pf-ring-strong: #7C959D;
+  --pf-lava: #FF3621;
+  --pf-on-lava: #0B2026;
+  --pf-claude: #00A972;
+  --pf-codex: #4BA3E3;
+  --pf-deposit: #FFAB00;
+  --pf-deposit-ink: #FFAB00;
+  --pf-hit: #F9F7F4;
+  --pf-rule: rgba(124, 149, 157, 0.3);
+}
+
+/* ---- Page root ---- */
+
+.pf-page {
+  position: relative;
+  min-height: 100vh;
+  /* Fill the viewport even when the page is shorter than it, and never scroll sideways */
+  overflow-x: clip;
+  background: var(--pf-ground);
+  color: var(--pf-ink);
+  font-family: var(--pf-sans);
+  font-size: 17px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.pf-page ::selection {
+  background: var(--pf-rule);
+  color: var(--pf-ink);
+}
+
+.pf-page :focus-visible {
+  outline: 2px solid var(--pf-ink);
+  outline-offset: 3px;
+}
+
+/*
+ * Button reset (§12). styles.css gives every <button> a skin plus :hover, [aria-pressed] and
+ * :active states at up to (0,5,1) specificity. Here background, border and ink are routed through
+ * --pf-btn-bg / --pf-btn-border / --pf-btn-ink in every one of those states, so a page component
+ * restyles a button by setting the variables (on its class, its :hover, its [aria-pressed]) and
+ * never has to out-rank the workstation's selectors. The base rule is (0,1,0) via :where(), so
+ * any single component class written later in this file overrides layout and type.
+ */
+.pf-page :where(button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+  background: var(--pf-btn-bg, transparent);
+  border: 1px solid var(--pf-btn-border, transparent);
+  border-radius: var(--pf-radius);
+  color: var(--pf-btn-ink, inherit);
+  cursor: pointer;
+  transition: none;
+}
+
+.pf-page button:hover:not(:disabled),
+.pf-page button[aria-pressed="true"],
+.pf-page button[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--pf-btn-bg, transparent);
+  border-color: var(--pf-btn-border, transparent);
+  color: var(--pf-btn-ink, inherit);
+}
+
+.pf-page button:active:not(:disabled):not(.btn-ghost):not(.codaf-nav-btn):not(.codaf-palette-item) {
+  box-shadow: none;
+}
+
+/* (0,1,0), like the button reset, so a single class can still colour a link */
+.pf-page :where(a) {
+  color: inherit;
+}
+
+/* ---- Top bar (§6.1) ---- */
+
+.pf-bar {
+  position: absolute;
+  inset: 0 0 auto 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  height: var(--pf-bar-height);
+  padding: 0 var(--pf-pad);
+}
+
+.pf-mark {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  font-weight: 700;
+  font-size: 18px;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  color: var(--pf-ink);
+  text-decoration: none;
+}
+
+.pf-mark-icon {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  color: var(--pf-lava);
+}
+
+.pf-bar-nav {
+  display: flex;
+  gap: 26px;
+  margin-left: auto;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--pf-ink-2);
+}
+
+.pf-bar-nav a {
+  padding: 8px 0;
+  text-decoration: none;
+}
+
+.pf-bar-nav a:hover {
+  color: var(--pf-ink);
+}
+
+.pf-bar-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+}
+
+.pf-bar-ghost {
+  display: inline-flex;
+  align-items: center;
+  height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--pf-rule);
+  border-radius: var(--pf-radius);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--pf-ink);
+  text-decoration: none;
+}
+
+.pf-bar-ghost:hover {
+  border-color: var(--pf-ring-strong);
+}
+
+.pf-theme-toggle {
+  --pf-btn-border: var(--pf-rule);
+  --pf-btn-ink: var(--pf-ink-2);
+  width: 44px;
+  height: 44px;
+  flex: none;
+}
+
+.pf-theme-toggle:hover {
+  --pf-btn-border: var(--pf-ring-strong);
+  --pf-btn-ink: var(--pf-ink);
+}
+
+/* Page content sits under the absolutely positioned bar; the pages place their own stage */
+.pf-main {
+  display: block;
+}
+
+/*
+ * Home's five links need about 1040px next to the mark and the actions (the reference bar has
+ * no theme toggle and already overflows just above 900px), so they go first, below 1080px.
+ */
+@media (max-width: 1080px) {
+  .pf-page[data-page="home"] .pf-bar-nav {
+    display: none;
+  }
+
+  .pf-page[data-page="home"] .pf-bar-actions {
+    margin-left: auto;
+  }
+}
+
+/* Phone (§6.4): the in-page links go, "Open workstation" and the toggle stay */
+@media (max-width: 900px) {
+  .pf-bar {
+    gap: 12px;
+  }
+
+  .pf-bar-nav {
+    display: none;
+  }
+
+  .pf-bar-actions {
+    margin-left: auto;
+    gap: 8px;
+  }
+
+  .pf-bar-ghost {
+    padding: 0 12px;
+  }
+}
