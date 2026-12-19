@@ -2,9 +2,15 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { flushSync } from "react-dom";
 import { REDUCED_MOTION_QUERY } from "../../motion/gsapMotion";
 import { EventDisplaySvg } from "./EventDisplaySvg";
-import type { EventPalette, EventSceneHandle, LabelOffsets, MarkOpacity } from "./eventScene";
+import type {
+  EventPalette,
+  EventSceneHandle,
+  LabelOffsets,
+  MarkDraw,
+  MarkOpacity,
+} from "./eventScene";
 import type { Point } from "./geometry";
-import type { EventModel } from "./model";
+import type { EventModel, Track } from "./model";
 
 type Renderer = "svg" | "webgl";
 
@@ -99,12 +105,48 @@ function readMarkOpacity(svg: SVGSVGElement): Record<string, MarkOpacity> {
   return out;
 }
 
-/** Whether a mark's opacity is mid-animation (a ring pulse elsewhere in the SVG does not count). */
+const fraction = (value: string | undefined): number => {
+  const n = parseFloat(value ?? "");
+  return Number.isFinite(n) ? n : 1;
+};
+
+/**
+ * How far each mark is drawn on, while Home's collision plays (home/motion.ts writes `data-draw`
+ * and `data-land` on the group). A mark without them is drawn in full.
+ */
+function readMarkDraw(svg: SVGSVGElement): Record<string, MarkDraw> {
+  const out: Record<string, MarkDraw> = {};
+  svg.querySelectorAll<SVGGElement>("[data-mark][data-draw]").forEach((g) => {
+    out[g.dataset.mark!] = { line: fraction(g.dataset.draw), block: fraction(g.dataset.land) };
+  });
+  return out;
+}
+
+/** Each quadrant highlight's opacity as drawn, mid cross-fade included (home.css). */
+function readSectorOpacity(svg: SVGSVGElement): Partial<Record<Track, number>> {
+  const out: Partial<Record<Track, number>> = {};
+  svg.querySelectorAll<SVGPathElement>(".pf-det-quad[data-track]").forEach((quad) => {
+    out[quad.dataset.track as Track] = opacityOf(quad);
+  });
+  return out;
+}
+
+/**
+ * Whether a mark's or a quadrant's opacity is mid-animation (a ring pulse elsewhere in the SVG
+ * does not count).
+ */
 function marksAnimating(svg: SVGSVGElement): boolean {
   return (svg.getAnimations?.({ subtree: true }) ?? []).some((animation) => {
     const target = (animation.effect as KeyframeEffect | null)?.target;
-    return Boolean(target?.closest("[data-mark]"));
+    return Boolean(target?.closest("[data-mark], .pf-det-quad"));
   });
+}
+
+/** Everything the scene mirrors from the SVG: isolation, the draw-on and the quadrant fade. */
+function mirror(scene: EventSceneHandle | null, svg: SVGSVGElement): void {
+  scene?.setMarkOpacity(readMarkOpacity(svg));
+  scene?.setMarkDraw(readMarkDraw(svg));
+  scene?.setSectorOpacity(readSectorOpacity(svg));
 }
 
 export interface EventDisplayProps {
@@ -209,14 +251,15 @@ export function EventDisplay({ model, className }: EventDisplayProps) {
           : new ResizeObserver(() => scene?.setSize(box.clientWidth, box.clientHeight));
       const themeObserver = new MutationObserver(() => scene?.setPalette(readPalette(box)));
 
-      // Hover isolation lowers the SVG's [data-mark] groups; the scene mirrors their opacity.
+      // Hover isolation lowers the SVG's [data-mark] groups; the scene mirrors their opacity, as
+      // it does the collision's draw-on (data-draw) and a quadrant's cross-fade.
       // It is read on the next frame after anything that could change it (an attribute inside
       // the SVG, a transition starting, or pointer and focus moving anywhere, which covers an
       // isolation class set on an ancestor and an instant 0 ms fade-out), and then every frame
       // for as long as an animation is running on a mark.
       const readMarks = () => {
         markFrame = 0;
-        scene?.setMarkOpacity(readMarkOpacity(svg));
+        mirror(scene, svg);
         if (marksAnimating(svg)) markFrame = requestAnimationFrame(readMarks);
       };
       const scheduleMarks = () => {
@@ -253,7 +296,8 @@ export function EventDisplay({ model, className }: EventDisplayProps) {
             },
           });
           sceneRef.current = scene;
-          scene.setMarkOpacity(readMarkOpacity(svg));
+          // Before the scene's first frame, so it never shows a state the SVG is not in
+          mirror(scene, svg);
           themeObserver.observe(document.documentElement, {
             attributes: true,
             attributeFilter: ["data-theme"],

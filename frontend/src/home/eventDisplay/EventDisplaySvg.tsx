@@ -56,7 +56,8 @@ export interface EventDisplaySvgProps {
  * core, the run-folder band, the four track quadrants and, from the model, every run, stopped
  * action and landed result. Colours come from the --pf-* tokens, so both themes are the same
  * drawing. Each run's or stop's marks sit in one `g[data-mark=<id>][data-kind][data-agent]`,
- * which is what hover isolation and the readout rows target.
+ * which is what hover isolation and the readout rows target. Home's collision (home/motion.ts)
+ * draws a group on by writing `data-draw` / `data-land`, which `EventDisplay` passes to WebGL.
  */
 export function EventDisplaySvg({ model, className }: EventDisplaySvgProps) {
   // Two detectors can share a page (the stage and the guardrails section): keep path ids unique
@@ -75,7 +76,15 @@ export function EventDisplaySvg({ model, className }: EventDisplaySvgProps) {
         <path id={arcId.top} d={LABEL_ARCS.top} />
         <path id={arcId.bottom} d={LABEL_ARCS.bottom} />
       </defs>
-      {model.track && <path className="pf-det-sector-on" d={quadrantPath(model.track)} />}
+      {/* All four quadrants, so pressing a chip cross-fades the highlight (§9, home.css) */}
+      {TRACKS.map(({ id }) => (
+        <path
+          key={id}
+          className={id === model.track ? "pf-det-quad pf-det-sector-on" : "pf-det-quad"}
+          data-track={id}
+          d={quadrantPath(id)}
+        />
+      ))}
       {RINGS.map((n) => {
         const band = moduleBand(n);
         const [x, y] = ringNumberAt(n);
