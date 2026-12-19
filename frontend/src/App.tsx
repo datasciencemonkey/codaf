@@ -493,8 +493,6 @@ export function App({
   const [terminalTabs, setTerminalTabs] = useState<TerminalTab[]>([]);
   const [terminalMaxSessions, setTerminalMaxSessions] = useState<number>(2);
   const [ugStatus, setUgStatus] = useState<UgTerminalStatus | null>(null);
-  const [authModeBusy, setAuthModeBusy] = useState(false);
-  const [authModeError, setAuthModeError] = useState<string | null>(null);
   const [ugSettingUp, setUgSettingUp] = useState(false);
   const [setupStatus, setSetupStatus] = useState<SetupStatusData | null>(null);
   const [omnigentStatus, setOmnigentStatus] = useState<OmnigentStatusData | null>(null);
@@ -732,11 +730,8 @@ export function App({
   }, []);
 
   // #120: follow background coding-agent provisioning without a manual refresh (3 s), and
-  // waiting for the owner's session gently (15 s). #126: re-read every 60 s while Ready or
-  // paused, so a lapsed bearer never keeps reading Ready. #122: a plugin mode signing in polls
-  // briskly; an active one refreshes its freshness line. Off / idle / error: no requests.
-  const knobState =
-    ugStatus?.auth?.knob?.options?.find((o) => o.id !== "obo")?.state ?? null;
+  // waiting for the owner's session gently (15 s). #126: re-read every 60 s while Ready, so a
+  // lapsed bearer never keeps reading Ready. Off / idle / error: no requests.
   // `null` until the first status read, so the topology says "Checking terminal", not a guess
   const terminalPhase = ugStatus ? derivePhase(ugStatus, ugSettingUp) : null;
   const terminalOff = terminalPhase === "disabled";
@@ -744,7 +739,7 @@ export function App({
   const ugPollMs =
     terminalPhase === null && !ugSettingUp
       ? 15000
-      : statusPollMs(terminalPhase ?? "provisioning", knobState);
+      : statusPollMs(terminalPhase ?? "provisioning");
   useEffect(() => {
     if (!isLiveMode || !ugPollMs) return;
     let cancelled = false;
@@ -1496,54 +1491,6 @@ export function App({
       setUgSettingUp(false);
     }
   }, [isLiveMode, csrfToken, mutatingHeaders, showNotice]);
-
-  const postAuthMode = useCallback(
-    async (path: string, modeId: string, actionLabel: string) => {
-      if (!isLiveMode || !csrfToken) return;
-      const body = JSON.stringify({ mode: modeId });
-      setAuthModeBusy(true);
-      setAuthModeError(null);
-      try {
-        const resp = await fetch(path, {
-          method: "POST",
-          headers: await mutatingHeaders("POST", path, body, actionLabel),
-          body,
-        });
-        if (resp.ok) {
-          setUgStatus((await resp.json()) as UgTerminalStatus);
-        } else {
-          setAuthModeError(await readErrorDetail(resp));
-        }
-      } catch (err) {
-        if (!(err instanceof WebAuthnCancelledError)) {
-          setAuthModeError(err instanceof Error ? err.message : "Couldn't switch terminal auth.");
-        }
-      } finally {
-        setAuthModeBusy(false);
-      }
-    },
-    [isLiveMode, csrfToken, mutatingHeaders]
-  );
-
-  const handleSelectAuthMode = useCallback(
-    (modeId: string, label: string) =>
-      postAuthMode(
-        "/api/terminal/auth-mode",
-        modeId,
-        modeId === "obo" ? "Switch the terminal back to OBO" : `Turn on ${label} for the terminal`
-      ),
-    [postAuthMode]
-  );
-
-  const handleForgetAuthMode = useCallback(
-    (modeId: string, label: string) =>
-      postAuthMode(
-        "/api/terminal/auth-mode/forget",
-        modeId,
-        `Forget the stored ${label} credential`
-      ),
-    [postAuthMode]
-  );
 
   const handleCloseTerminal = async (sessionId: string) => {
     if (!isLiveMode || !csrfToken) return;
@@ -2857,10 +2804,6 @@ export function App({
               ugSettingUp={ugSettingUp}
               touchIdSuffix={touchIdSuffix}
               onSetupUg={() => void runGuarded(handleSetupUg)}
-              onSelectAuthMode={handleSelectAuthMode}
-              onForgetAuthMode={handleForgetAuthMode}
-              authModeBusy={authModeBusy}
-              authModeError={authModeError}
               onCreateSession={async (cmd) => {
                 try {
                   return await handleCreateTerminal(cmd);

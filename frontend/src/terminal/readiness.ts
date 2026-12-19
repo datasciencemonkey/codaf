@@ -8,7 +8,6 @@ export type UgPhase =
   | "provisioning"
   | "awaiting_bearer"
   | "awaiting_session"
-  | "paused_auth"
   | "ready"
   | "error"
   | "disabled";
@@ -30,7 +29,6 @@ export function derivePhase(status: PhaseInput | null, settingUp: boolean): UgPh
   return "idle";
 }
 
-export const PAUSED_LABEL = "Paused · Sign in again";
 export const WAITING_LABEL = "Waiting for your session";
 
 export function readinessLabel(phase: UgPhase, modelLocation = "system.ai"): string {
@@ -42,8 +40,6 @@ export function readinessLabel(phase: UgPhase, modelLocation = "system.ai"): str
       return `Ready · ${modelLocation}`;
     case "awaiting_session":
       return WAITING_LABEL;
-    case "paused_auth":
-      return PAUSED_LABEL;
     case "error":
       return "Setup needs attention";
     case "disabled":
@@ -57,9 +53,9 @@ export function readinessLabel(phase: UgPhase, modelLocation = "system.ai"): str
  * How often the SPA re-reads `/api/terminal/ug/status`: briskly while something is moving,
  * every 60 s while ready (so a lapsed session stops reading Ready), never when nothing can change.
  */
-export function statusPollMs(phase: UgPhase, knobState: string | null): number {
-  if (phase === "provisioning" || knobState === "enabling") return 3000;
+export function statusPollMs(phase: UgPhase): number {
+  if (phase === "provisioning") return 3000;
   if (phase === "awaiting_bearer" || phase === "awaiting_session") return 15000;
-  if (phase === "ready" || phase === "paused_auth" || knobState === "active") return 60000;
+  if (phase === "ready") return 60000;
   return 0;
 }

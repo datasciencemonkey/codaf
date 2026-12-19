@@ -121,11 +121,6 @@ describe("buildTopology", () => {
       detail: "Waiting for your session",
       linked: false,
     });
-    expect(gateway("paused_auth")).toMatchObject({
-      detail: "Paused · Sign in again",
-      tone: "warn",
-      linked: false,
-    });
     expect(gateway("provisioning")).toMatchObject({ tone: "idle", linked: false });
     expect(gateway("error")).toMatchObject({ detail: "Setup needs attention", tone: "err" });
     expect(gateway("disabled")).toMatchObject({ detail: "Terminal off", tone: "idle", linked: false });
