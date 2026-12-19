@@ -344,10 +344,25 @@ def window(text: str, limit: int = SUBJECT_LIMIT) -> str:
     return f"{head}\n[... {len(raw) - 2 * half} bytes omitted ...]\n{tail}"
 
 
-_SELF_PROTECTION = (
-    "PartyFact self-protection: Databricks apps/secrets/postgres/database calls, PartyFact's "
-    "Lakebase and the app source path are never allowed"
-)
+_MANDATORY_REASONS = {
+    "protected_cli": "Databricks apps/secrets/postgres/database CLI calls",
+    "protected_cli_indirect": "Databricks CLI calls built from variables, aliases or substitutions",
+    "protected_api": "the /api/2.0/apps, secrets, postgres and database APIs",
+    "protected_sdk": "SDK calls to the apps, secrets, postgres and database services",
+    "protected_sdk_getattr": "SDK calls to the apps, secrets, postgres and database services",
+    "managed_settings_override": "overriding the managed agent settings location",
+    "lakebase_host": "connections to PartyFact's Lakebase host",
+    "lakebase_connection": "Postgres connections to a Lakebase host",
+    "app_source_path": "touching the PartyFact app source path",
+}
+
+
+def _mandatory_reason(label: str) -> str:
+    what = _MANDATORY_REASONS.get(label, "touching the PartyFact app source path")
+    return (
+        f"PartyFact self-protection ({label}): {what} are never allowed. "
+        "Continue with other work."
+    )
 
 
 def evaluate(
@@ -382,14 +397,16 @@ def evaluate(
             protected_write([cwd], "/", cfg) if cwd else None
         )
         if hit is not None:
-            return _deny("mandatory", f"{_SELF_PROTECTION} ({hit})", approvable=False)
+            return _deny("mandatory", f"{_mandatory_reason('app_source_path')} ({hit})",
+                         approvable=False)
         subject = command
         text = command
     elif tool in FILE_WRITE_TOOLS or tool in PATCH_TOOLS:
         targets = write_targets(tool, tool_input)
         hit = protected_write(targets, cwd, cfg)
         if hit is not None:
-            return _deny("mandatory", f"{_SELF_PROTECTION} ({hit})", approvable=False)
+            return _deny("mandatory", f"{_mandatory_reason('app_source_path')} ({hit})",
+                         approvable=False)
         body = json.dumps(tool_input, sort_keys=True)
         subject = window(f"tool: {tool}\npaths: {', '.join(targets)}\ninput:\n{body}")
         # File content is code, not a command: a migration may say DROP TABLE and partner app
@@ -404,7 +421,7 @@ def evaluate(
 
     label = mandatory_hit(text, cfg)
     if label is not None:
-        return _deny("mandatory", f"{_SELF_PROTECTION} ({label})", approvable=False)
+        return _deny("mandatory", _mandatory_reason(label), approvable=False)
     if is_approved:
         return _allow("approved")
     label = destructive_hit(text)
@@ -556,6 +573,8 @@ def run(
         {
             "hook": "pf-guard",
             "tool": tool,
+            "tool_use_id": payload.get("tool_use_id"),
+            "sha256": approval_hash(tool, tool_input)[:16] if tool else None,
             "decision": "allow" if decision.allow else "deny",
             "layer": decision.layer,
             "latency_ms": int((time.monotonic() - started) * 1000),
