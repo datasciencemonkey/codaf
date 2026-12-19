@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hmac
 import logging
 import os
 import re
@@ -35,7 +36,7 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
-from codaf.auth.cred_store import CredentialStoreError, _parse_key_spec
+from codaf.auth.cred_store import CredentialStoreError, _parse_key_spec, derive_key_checks
 from codaf.db.pool import DbTarget, acquire_connection
 
 logger = logging.getLogger(__name__)
@@ -146,22 +147,17 @@ async def _read_with_retries(
 async def _with_app_scope_key(
     spec: str, backend: SecretsBackend | None, app_name: str
 ) -> str:
-    """Add the app-scope key (read only, never created) to a winning ring as ``pf1``."""
+    """Add the app-scope key (read only, never created) to a winning ring as ``pf1``.
+
+    Only a positive not-found leaves it out: dropping a key that exists would orphan its rows.
+    """
     if backend is None or not app_name or APP_KEY_ID in _kids(spec):
         return spec
     scope = app_scope_name(app_name)
-    try:
-        raw = await backend.get_secret(scope, APP_SCOPE_KEY)
-    except SecretNotFound:
+    raw = await _read_app_scope(backend, scope, _RETRY_DELAYS_S, asyncio.sleep)
+    if raw is None:
         return spec
-    except Exception as exc:
-        logger.warning(
-            "Credential key: could not check scope %s for an older key (%s)", scope, _describe(exc)
-        )
-        return spec
-    if len(raw) != KEY_BYTES:
-        return spec
-    return f"{spec},{APP_KEY_ID}:{raw.hex()}"
+    return f"{spec},{_app_key_spec(raw, scope)}"
 
 
 async def resolve_cred_key(
@@ -270,6 +266,52 @@ async def _read_app_scope(
         ) from exc
 
 
+async def verify_key_checks(db: DbTarget, spec: str) -> None:
+    """Refuse a key ring that cannot open the data already sealed in this install's database.
+
+    ``codaf.cred_key_checks`` keeps, per key id, an HKDF check value of the key (never the key;
+    it reveals no more than the ciphertext rows already do). Every recorded id must be in the
+    ring with the same key: a replaced secret, an added, changed or removed ``codaf-cred-key``
+    binding, or a second instance that booted with another key all lock the install instead of
+    silently orphaning rows. New ids are recorded; the database picks one winner per id.
+    """
+    checks = derive_key_checks(spec)
+    async with acquire_connection(db) as conn:
+        _raise_on_mismatch(checks, await _recorded_key_checks(conn))  # record nothing if wrong
+        for kid, kcv in checks.items():
+            await conn.execute(
+                "INSERT INTO codaf.cred_key_checks (key_id, kcv) VALUES (%s, %s) "
+                "ON CONFLICT (key_id) DO NOTHING",
+                (kid, kcv),
+            )
+        # Again after inserting: a concurrent first boot with another key may have won an id
+        _raise_on_mismatch(checks, await _recorded_key_checks(conn))
+
+
+async def _recorded_key_checks(conn: Any) -> dict[str, str]:
+    cur = await conn.execute("SELECT key_id, kcv FROM codaf.cred_key_checks")
+    return {str(kid): str(kcv) for kid, kcv in await cur.fetchall()}
+
+
+def _raise_on_mismatch(checks: dict[str, str], recorded: dict[str, str]) -> None:
+    bad = sorted(
+        kid
+        for kid, kcv in recorded.items()
+        if kid not in checks or not hmac.compare_digest(checks[kid], kcv)
+    )
+    if bad:
+        ids = ", ".join(f"'{kid}'" for kid in bad)
+        raise CredKeyUnavailableError(
+            f"The credential-encryption key for key id {ids} is missing or is not the key that "
+            "sealed this install's data: a secret was replaced, or the "
+            f"'{CRED_KEY_RESOURCE}' binding was added, changed or removed. CoDAF stays locked "
+            "rather than lose that data. Restore the original key and restart the app. If it is "
+            "gone for good, an admin can accept the loss (the owner signs in with the secure "
+            "code again and pending MCP write approvals are proposed again) by deleting those "
+            "rows from codaf.cred_key_checks as the app's service principal, then restarting."
+        )
+
+
 @contextlib.asynccontextmanager
 async def postgres_advisory_lock(
     db: DbTarget, key: int = CRED_KEY_ADVISORY_LOCK_KEY, *, timeout_s: int = 60
@@ -287,9 +329,12 @@ async def postgres_advisory_lock(
 class SdkSecretsBackend:
     """Secrets API + ``apps.get`` through the Databricks SDK as the app service principal."""
 
-    def __init__(self, client_factory: Callable[[], Any], app_name: str) -> None:
+    def __init__(
+        self, client_factory: Callable[[], Any], app_name: str, *, read_timeout_s: float = 30.0
+    ) -> None:
         self._factory = client_factory
         self._app_name = app_name
+        self._read_timeout_s = read_timeout_s
         self._client: Any = None
 
     def _w(self) -> Any:
@@ -297,12 +342,22 @@ class SdkSecretsBackend:
             self._client = self._factory()
         return self._client
 
-    async def _call(self, fn: Callable[[], Any]) -> Any:
-        from databricks.sdk.errors import NotFound, PermissionDenied
+    async def _call(self, fn: Callable[[], Any], *, write: bool = False) -> Any:
+        """Run one SDK call in a thread.
+
+        Reads give up after ``read_timeout_s``. Writes are awaited until the SDK returns (its
+        own HTTP timeouts bound them): abandoning an in-flight ``put_secret`` would release the
+        creation lock while the write could still land over another instance's key.
+        """
+        from databricks.sdk.errors import PermissionDenied, ResourceDoesNotExist
 
         try:
-            return await asyncio.wait_for(asyncio.to_thread(fn), 30.0)
-        except NotFound as exc:  # ResourceDoesNotExist is a NotFound
+            if write:
+                return await asyncio.to_thread(fn)
+            return await asyncio.wait_for(asyncio.to_thread(fn), self._read_timeout_s)
+        except ResourceDoesNotExist as exc:
+            # Only RESOURCE_DOES_NOT_EXIST means "absent"; another 404 (ENDPOINT_NOT_FOUND, a
+            # proxy) is a failure, so it can never lead to a new key
             raise SecretNotFound(_describe(exc)) from exc
         except PermissionDenied as exc:
             raise SecretForbidden(_describe(exc)) from exc
@@ -323,12 +378,13 @@ class SdkSecretsBackend:
         from databricks.sdk.errors import ResourceAlreadyExists
 
         try:
-            await self._call(lambda: self._w().secrets.create_scope(scope=scope))
+            await self._call(lambda: self._w().secrets.create_scope(scope=scope), write=True)
         except ResourceAlreadyExists:
             pass
 
     async def put_secret(self, scope: str, key: str, value: bytes) -> None:
         encoded = base64.b64encode(value).decode("ascii")
         await self._call(
-            lambda: self._w().secrets.put_secret(scope=scope, key=key, bytes_value=encoded)
+            lambda: self._w().secrets.put_secret(scope=scope, key=key, bytes_value=encoded),
+            write=True,
         )

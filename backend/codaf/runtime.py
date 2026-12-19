@@ -22,6 +22,7 @@ from codaf.auth.cred_key import (
     SecretsBackend,
     postgres_advisory_lock,
     resolve_cred_key,
+    verify_key_checks,
 )
 from codaf.auth.cred_store import (
     EncryptedCredentialStore,
@@ -400,6 +401,9 @@ async def bootstrap_runtime(
                 app_sp_role=app_sp_role if not settings.dev_mode else None,
                 hmac_backfill=(active_key_id, row_hmac_key),
             )
+            if resolved_key.source != "dev":  # a dev key is new on every start
+                # A key that cannot open the sealed rows locks the install (raises before serving)
+                await verify_key_checks(mig_conn, raw_key)
         cred_store = EncryptedCredentialStore(
             pool,
             active_key_id=active_key_id,

@@ -30,6 +30,7 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
         "llm_calls",
         "terminal_auth_mode",
         "install_owner",
+        "cred_key_checks",
     }
 )
 
@@ -505,6 +506,22 @@ MIGRATION_V151_SQL: tuple[str, ...] = (
     """,
 )
 
+# --- PartyFact build-plan issue 1 (release packaging, #195): versions 111–119 ---------------
+MIGRATION_V111_SQL: tuple[str, ...] = (
+    # #195: per credential-key id, an HKDF check value of the key (never the key, which lives
+    # only in a secret scope or the env, PartyFact §6.5). codaf.auth.cred_key.verify_key_checks
+    # locks the install when the ring no longer holds a recorded key, so a replaced or unbound
+    # key cannot silently orphan the rows it sealed. An install-level record, like
+    # codaf.install_owner, so no team/factory columns.
+    """
+    CREATE TABLE IF NOT EXISTS codaf.cred_key_checks (
+        key_id TEXT PRIMARY KEY CHECK (key_id <> ''),
+        kcv TEXT NOT NULL CHECK (kcv ~ '^[0-9a-f]{64}$'),
+        recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+)
+
 # --- PartyFact build-plan issue 3 (runtime owner binding, #189): versions 131–139 ------------
 MIGRATION_V131_SQL: tuple[str, ...] = (
     # #189: who claimed this install (PartyFact spec §4). One row, ever: the primary key plus
@@ -695,6 +712,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (4, "conversation_genie_id_and_surface_metadata", MIGRATION_V4_SQL),
     (5, "terminal_auth_mode", MIGRATION_V5_SQL),
     # PartyFact blocks go below, in ascending order (see the numbering rules above).
+    (111, "cred_key_checks", MIGRATION_V111_SQL),
     (131, "install_owner", MIGRATION_V131_SQL),
     (151, "sandbox_attempts", MIGRATION_V151_SQL),
     (171, "events_run_indexes", MIGRATION_V171_SQL),

@@ -245,6 +245,9 @@ async def test_app_yaml_alone_boots_to_the_claim_screen(
                     await db.execute(f'SELECT t::text FROM codaf."{table}" t')  # noqa: S608
                 ).fetchall()
                 assert not any(key_hex in r[0] for r in rows), table  # never in Lakebase
+            cur = await db.execute("SELECT key_id FROM codaf.cred_key_checks")
+            checked = await cur.fetchall()
+            assert checked == [("pf1",)]  # its check value is recorded, so a swap would lock
     finally:
         box[0].request_shutdown()
         await asyncio.wait_for(task, 15)

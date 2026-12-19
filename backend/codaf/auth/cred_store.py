@@ -20,6 +20,7 @@ _NONCE_LEN = 12
 _HKDF_SALT = b"codaf-lakebase-keyring-salt-v1"
 _AEAD_INFO = b"codaf-cred-aead-v1"
 _HMAC_INFO = b"codaf-row-hmac-v1"
+_KEY_CHECK_INFO = b"codaf-key-check-v1"
 
 
 class CredentialStoreError(ValueError):
@@ -70,6 +71,12 @@ def derive_keyring(raw_key_spec: str) -> tuple[str, dict[str, bytes], dict[str, 
     aead_keys = {kid: _hkdf_32(sec, info=_AEAD_INFO) for kid, sec in entries}
     hmac_keys = {kid: _hkdf_32(sec, info=_HMAC_INFO) for kid, sec in entries}
     return active_key_id, aead_keys, hmac_keys
+
+
+def derive_key_checks(raw_key_spec: str) -> dict[str, str]:
+    """Per key id, a hex HKDF check value that identifies the key without revealing it (#195)."""
+    entries = _parse_key_spec(raw_key_spec)
+    return {kid: _hkdf_32(sec, info=_KEY_CHECK_INFO).hex() for kid, sec in entries}
 
 
 def derive_legacy_sha256_keys(raw_key_spec: str) -> dict[str, bytes]:
