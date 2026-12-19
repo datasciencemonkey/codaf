@@ -26,6 +26,7 @@ APPROVED_COMMANDS_PATH = "/opt/partyfact/approved.json"
 HOOK_EVENTS_FILE = "hook_events.jsonl"
 APPROVAL_REQUESTS_FILE = "approval_requests.jsonl"
 MAX_STDIN_BYTES = 8 * 1024 * 1024
+TOKEN_TIMEOUT_SECONDS = 15.0
 
 
 class HookError(RuntimeError):
@@ -76,7 +77,7 @@ def _clean_env() -> dict[str, str]:
     return {"HOME": home, "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}
 
 
-def get_token(cfg: dict[str, Any], timeout: float = 15.0) -> str:
+def get_token(cfg: dict[str, Any], timeout: float = TOKEN_TIMEOUT_SECONDS) -> str:
     """The DEFAULT profile's token via ``databricks auth describe`` (AGENTS.md §6 helper)."""
     cli = str(cfg.get("databricks_cli") or "")
     if not cli.startswith("/"):

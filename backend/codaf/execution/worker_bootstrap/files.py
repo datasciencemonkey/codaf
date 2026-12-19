@@ -42,8 +42,10 @@ TOKEN_HELPER = (
 CODEX_HOME_RELATIVE = ".pfx"  # $HOME/.pfx: never under /tmp (AGENTS.md §6)
 
 INJECTION_THRESHOLD = 0.8
-GUARD_HOOK_TIMEOUT_SECONDS = 60
-JUDGE_HOOK_TIMEOUT_SECONDS = 60
+# Above each hook's worst case (token helper + its HTTP call): a hook that times out is a
+# non-blocking error, which would let the tool call through.
+GUARD_HOOK_TIMEOUT_SECONDS = 90
+JUDGE_HOOK_TIMEOUT_SECONDS = 90
 CONTINUE_ON_BLOCK = False
 
 # Paths whose content counts as downloaded or agent-controlled for the injection judge.

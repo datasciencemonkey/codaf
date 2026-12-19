@@ -187,3 +187,13 @@ def test_codex_config_follows_the_verified_recipe() -> None:
         "refresh_interval_ms": 1800000,
     }
     assert files.CODEX_HOME_RELATIVE == ".pfx"
+
+
+def test_hook_timeouts_exceed_each_hooks_worst_case() -> None:
+    from pf_hooks_support import load_hook
+
+    common, guard, judge = load_hook("pf_common"), load_hook("pf_guard"), load_hook("pf_judge")
+    guard_worst = common.TOKEN_TIMEOUT_SECONDS + guard.JUDGE_HTTP_TIMEOUT_SECONDS
+    judge_worst = common.TOKEN_TIMEOUT_SECONDS + judge.STATEMENT_HTTP_TIMEOUT_SECONDS
+    assert files.GUARD_HOOK_TIMEOUT_SECONDS >= guard_worst + 20
+    assert files.JUDGE_HOOK_TIMEOUT_SECONDS >= judge_worst + 20

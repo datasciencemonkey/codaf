@@ -54,6 +54,7 @@ READ_ONLY_TOOLS = frozenset(
 )
 JUDGED_GENERIC_PREFIXES = ("mcp__",)
 SUBJECT_LIMIT = 16 * 1024
+JUDGE_HTTP_TIMEOUT_SECONDS = 25.0
 
 _SEGMENT_SPLIT = re.compile(r"[;&|\n]+|\$\(|`")
 _I = re.IGNORECASE
@@ -349,7 +350,7 @@ def model_judge(cfg: dict[str, Any]) -> Judge:
             f"{host}/ai-gateway/anthropic/v1/messages",
             body,
             token,
-            timeout=float(cfg.get("judge_timeout_seconds") or 25),
+            timeout=JUDGE_HTTP_TIMEOUT_SECONDS,
             headers={"anthropic-version": "2023-06-01"},
         )
         text = "".join(
