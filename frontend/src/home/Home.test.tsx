@@ -143,12 +143,12 @@ describe("Home sections (§6.3, §11)", () => {
     );
   });
 
-  it("labels the three parts the running build does not ship yet (O-4)", () => {
+  it("labels the parts the running build does not ship yet (O-4; the evidence pack shipped, #181)", () => {
     render(<Home />);
     const labelled = screen
       .getAllByText("Not in this build yet")
       .map((el) => el.closest("[data-part]")!.getAttribute("data-part"));
-    expect(labelled.sort()).toEqual(["evidence-pack", "trace", "tracks"]);
+    expect(labelled.sort()).toEqual(["trace", "tracks"]);
   });
 
   it("states the judge bands from the owner decision, not the old 0.8 threshold", () => {

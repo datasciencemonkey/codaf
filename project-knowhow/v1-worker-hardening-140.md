@@ -27,7 +27,9 @@ live results.
    - The write probe must print `PF_OK`. It needs a *Permission denied* on `: >> file`, and no
      ancestor directory may be writable, because a writable ancestor lets the agent rename the
      file away.
-7. **Launch file:** `~/.claude/settings.json` or `~/.pfx/config.toml` is written as
+7. **Skills (#181):** the worker's skills archive is unpacked as `sandbox-agent`; see
+   `partner-skills-181.md`.
+8. **Launch file:** `~/.claude/settings.json` or `~/.pfx/config.toml` is written as
    `sandbox-agent` through argv plus base64. The shell never sees the content.
 
 Only two commands ever run as root: the install and the start. Both have fixed argv, and a test
