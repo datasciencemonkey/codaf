@@ -1,0 +1,135 @@
+"""The one root bootstrap script, ``/opt/partyfact/bootstrap.sh`` (spec §9.0 steps 1-7).
+
+The script is generated per attempt, but its only variable parts are the attempt ID (validated
+``[A-Za-z0-9_-]``) and base64 payloads that are decoded into files and never executed. It:
+
+1. creates PartyFact's directories ``0755 root:root``;
+2. writes each fixed file through a temp file in the same directory, ``chown root:root``,
+   ``chmod`` 0644 (scripts 0755), then an atomic ``mv``;
+3. removes ``sandbox-agent`` from every privileged group it is in (root, docker, sudo, admin,
+   wheel, disk, lxd, shadow) and deletes ``/etc/sudoers.d/sandbox-agent``;
+4. writes the sentinel ``/opt/partyfact/bootstrap.done`` (the attempt ID) last.
+
+Any failing command trips the ``ERR`` trap, which writes ``bootstrap.failed`` and stops before
+the sentinel. ``prefix`` and ``path_env`` exist so tests can execute the real script under a
+temp directory with stubbed ``chown``/``gpasswd``/``id``; production uses the defaults (sudo
+also resets the environment, so nothing from the caller reaches the script).
+"""
+
+from __future__ import annotations
+
+import base64
+import posixpath
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+from codaf.execution.worker_bootstrap.files import InstalledFile
+from codaf.interfaces.worker import (
+    BOOTSTRAP_SENTINEL_PATH,
+    HOOKS_DIR,
+    PARTYFACT_ROOT,
+    WORKER_USER,
+)
+
+BOOTSTRAP_LOG_PATH = f"{PARTYFACT_ROOT}/bootstrap.log"
+BOOTSTRAP_FAILED_PATH = f"{PARTYFACT_ROOT}/bootstrap.failed"
+SUDOERS_PATH = f"/etc/sudoers.d/{WORKER_USER}"
+DEFAULT_PATH_ENV = "/usr/sbin:/usr/bin:/sbin:/bin"
+PRIVILEGED_GROUPS = ("root", "docker", "sudo", "admin", "wheel", "disk", "lxd", "shadow")
+
+MANAGED_DIRS = (
+    PARTYFACT_ROOT,
+    HOOKS_DIR,
+    "/etc/claude-code",
+    "/etc/claude-code/managed-settings.d",
+    "/etc/codex",
+    "/etc/codex/rules",
+)
+_ALLOWED_MODES = frozenset({0o644, 0o755})
+_SAFE_PATH = re.compile(r"^/[A-Za-z0-9._/-]+$")
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
+
+
+@dataclass(frozen=True, slots=True)
+class BootstrapPlan:
+    """What the script installs. Every path must sit directly in one of ``MANAGED_DIRS``."""
+
+    attempt_id: str
+    files: tuple[InstalledFile, ...]
+
+    def __post_init__(self) -> None:
+        if not _ID_RE.match(self.attempt_id):
+            raise ValueError(f"unsafe attempt_id: {self.attempt_id!r}")
+        object.__setattr__(self, "files", tuple(self.files))
+        seen: set[str] = set()
+        for item in self.files:
+            if not _SAFE_PATH.match(item.path) or posixpath.normpath(item.path) != item.path:
+                raise ValueError(f"unsafe install path: {item.path!r}")
+            if posixpath.dirname(item.path) not in MANAGED_DIRS:
+                raise ValueError(f"install path outside PartyFact's directories: {item.path!r}")
+            if item.path in seen or item.path in {BOOTSTRAP_SENTINEL_PATH, BOOTSTRAP_FAILED_PATH}:
+                raise ValueError(f"duplicate or reserved install path: {item.path!r}")
+            if item.mode not in _ALLOWED_MODES:
+                raise ValueError(f"mode must be 0644 or 0755: {item.path} {oct(item.mode)}")
+            seen.add(item.path)
+
+
+def _q(value: str) -> str:
+    """Single-quote a value already restricted to characters with no shell meaning."""
+    if "'" in value or "\n" in value:
+        raise ValueError("value cannot be single-quoted safely")
+    return f"'{value}'"
+
+
+def _b64(data: bytes) -> str:
+    return base64.b64encode(data).decode("ascii")
+
+
+def _lines(plan: BootstrapPlan, prefix: str, path_env: str) -> Iterable[str]:
+    def p(path: str) -> str:
+        return _q(prefix + path)
+
+    yield "#!/bin/bash"
+    yield f"# PartyFact worker bootstrap, attempt {plan.attempt_id}. Generated; runs once as root."
+    yield "# Installs ONLY PartyFact's fixed files, then removes every path back to root."
+    yield "set -Eeuo pipefail"
+    yield "umask 022"
+    yield f"export PATH={_q(path_env)}"
+    yield 'if [ "$(id -u)" != 0 ]; then echo "bootstrap must run as root" >&2; exit 1; fi'
+    yield f"PF_FAILED={p(BOOTSTRAP_FAILED_PATH)}"
+    yield "pf_dir() {"
+    yield '  install -d -m 0755 "$1"'
+    yield '  chown root:root "$1"'
+    yield '  chmod 0755 "$1"'
+    yield "}"
+    yield "pf_file() {"
+    yield "  local tmp"
+    yield '  tmp="$(mktemp "$(dirname "$1")/.pf-XXXXXX")"'
+    yield "  printf '%s' \"$3\" | base64 -d > \"$tmp\""
+    yield '  chown root:root "$tmp"'
+    yield '  chmod "$2" "$tmp"'
+    yield '  mv -f "$tmp" "$1"'
+    yield "}"
+    yield f"pf_dir {p(PARTYFACT_ROOT)}"
+    yield f"exec > {p(BOOTSTRAP_LOG_PATH)} 2>&1"
+    yield "trap 'echo \"bootstrap failed at line $LINENO\" > \"$PF_FAILED\"' ERR"
+    yield f"rm -f {p(BOOTSTRAP_SENTINEL_PATH)} \"$PF_FAILED\""
+    for directory in MANAGED_DIRS:
+        yield f"pf_dir {p(directory)}"
+    for item in plan.files:
+        yield f"pf_file {p(item.path)} {item.mode:04o} {_q(_b64(item.content))}"
+    yield "# Remove privilege (spec §9.0 step 6); the preflight proves it took effect."
+    yield f"for g in {' '.join(PRIVILEGED_GROUPS)}; do"
+    yield f"  if id -nG {WORKER_USER} | tr ' ' '\\n' | grep -qx \"$g\"; then"
+    yield f'    gpasswd -d {WORKER_USER} "$g"'
+    yield "  fi"
+    yield "done"
+    yield f"rm -f {p(SUDOERS_PATH)}"
+    yield f"pf_file {p(BOOTSTRAP_SENTINEL_PATH)} 0644 {_q(_b64(plan.attempt_id.encode()))}"
+
+
+def render_bootstrap_script(
+    plan: BootstrapPlan, *, prefix: str = "", path_env: str = DEFAULT_PATH_ENV
+) -> str:
+    return "\n".join(_lines(plan, prefix, path_env)) + "\n"
