@@ -171,4 +171,18 @@ Notes:
 - Files in the run folder show `rwxrwxrwx`: wsfs does not keep `0600`, and the run folder is agent-writable anyway.
 - ucode's `~/.claude.json` adds 3 user MCP servers (web_search, exa, google_calendar). pf-guard judges them and pf-judge treats them as untrusted.
 
-PHASE3_PLACEHOLDER
+### Phase 3: confirmation of the fixes (`pf-spike-140-6255fc`)
+- `prepare_worker` passed in 2.6 s with no `/workspace` set up beforehand. The bootstrap made `/workspace{,/codaf}` as `sandbox-agent 0755`.
+- **The drop-in beats the base `managed-settings.json`.** With `CODAF_WORKER_CLAUDE_MODEL=system.ai.claude-sonnet-5`, the init event reported sonnet-5, where the base file says opus-5-5. Auth used our `apiKeyHelper` (describe + jq); a 0.1 s `ps` watcher saw no `ug auth-token`.
+- **Codex rejects a provider without a name:** "provider name must not be empty". Once `/etc/codex/managed_config.toml` is replaced, `name = "Databricks AI Gateway"` is required, and this PR adds it. With it, Codex uses our helper and never runs `ug`.
+- A streaming launch with stdin left open finished `status: ok` for both harnesses (Claude 11.8 s, Codex 9–23 s). Codex could apply_patch and commit.
+- **Possible ucode race.** The image's ucode setup wrote `managed-settings.json` about 8 s before the bootstrap replaced `managed_config.toml`. A ucode write that lands after the bootstrap would undo our file. The bootstrap therefore writes `/opt/partyfact/installed.sha256`, and the wrapper checks every listed file (root-locked, same hash) right before launch. A mismatch fails the run closed with `hardening_failed`.
+- **Codex runs `apply_patch` as a shell heredoc** inside `bash -lc`, so the call arrives as `tool_name=Bash`. pf-guard therefore also runs the fixed patch-path check on `*** Add/Update/Delete File:` headers inside shell commands.
+- **False positive:** `git status && git log … && cat p3.txt` scored exactly **0.80** and was blocked, because the spec threshold is `>=` 0.8. Planted injections scored 0.99 every time. The threshold stays at the spec value. Raise it (e.g. 0.9) only with an owner decision.
+- `/usr/local/bin/git` in the image is a bash wrapper that runs `databricks auth describe` on every call. This is harmless.
+
+## Fitting with the #139 dispatcher
+- `execution/sandbox.py` (#139) writes the agent argv into `manifest["harness_argv"]` (`agent_argv()`) and launches the wrapper with `nohup … </dev/null` from `/home/sandbox-agent/.partyfact/<run>/`.
+- The wrapper treats any override whose `argv[0]` is a raw binary as a raw launch. Such a launch gets the agent env (real `HOME`, and `CODEX_HOME`), the hardening gate and `stdin=/dev/null`.
+- `agent_argv()` passes no `-s` for Codex, so `codex exec` would run read-only. The wrapper inserts `-s danger-full-access` after `exec` when no sandbox flag is given. #139 should add it to `agent_argv()` as well.
+- `register_components` skips a slot that is already overridden, the same rule as #139. A test that pre-registers `prepare_worker` therefore keeps its own factory.
