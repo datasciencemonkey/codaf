@@ -255,7 +255,7 @@ _LAUNCH_ERRORS_JS = """
 def _launch_journey(
     browser: Any, port: int, idp: SecureCodeIdP, shots: Path, model_requests: list[dict[str, Any]]
 ) -> None:
-    """#150: Home -> Launch (text carried over) -> secure-code sign-in -> Chat with the turn sent."""
+    """#150: Home -> Launch (text carried over) -> secure-code sign-in -> Chat, turn sent."""
     ctx = browser.new_context(viewport={"width": 1440, "height": 900})
     ctx.add_init_script(_LAUNCH_ERRORS_JS)
     page = ctx.new_page()
