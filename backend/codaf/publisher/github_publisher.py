@@ -1,4 +1,9 @@
-"""Idempotent in-process GitHubPublisher pairing BundleChecker with GitHubClient Git Data API."""
+"""Idempotent in-process GitHubPublisher pairing BundleChecker with GitHubClient Git Data API.
+
+Outcomes (#145): ``in_review`` (PR opened), ``no_changes`` (the bundle holds no commits above
+``base_sha``: nothing to publish), or ``needs_human`` with plain, token-free reasons. Every
+GitHub failure becomes a reason instead of an exception, so the worker records why.
+"""
 
 from __future__ import annotations
 
@@ -6,15 +11,28 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from codaf.github.client import GitHubClient, SignedCommitRequiredError
+from codaf.github.errors import GitHubAPIError, GitHubRateLimitError, GitHubTransportError
+from codaf.github.vault import GitHubAuthError
 from codaf.publisher.bundle_checker import BundleChecker, BundleCheckPolicy
+
+ZERO_COMMITS_REASON = "Bundle contains zero commits above base_sha"
+GITHUB_NOT_CONNECTED_REASON = (
+    "GitHub is not connected, so the pull request was not opened. Connect GitHub in Settings, "
+    "then retry the run."
+)
+_MAX_REASON_CHARS = 500
 
 
 @dataclass(frozen=True, slots=True)
 class PublishOutcome:
-    status: str  # "in_review" | "needs_human"
+    status: str  # "in_review" | "no_changes" | "needs_human"
     pr_number: int | None = None
     pr_url: str | None = None
     reasons: tuple[str, ...] = ()
+
+
+def _needs_human(reason: str) -> PublishOutcome:
+    return PublishOutcome(status="needs_human", reasons=(reason[:_MAX_REASON_CHARS],))
 
 
 class GitHubPublisher:
@@ -29,6 +47,13 @@ class GitHubPublisher:
         self._gh = gh
         self._checker = checker or BundleChecker()
 
+    async def _origin_for(self, repo: str, base_sha: str) -> Path:
+        """The local bare origin holding ``base_sha``. Subclasses fetch it (``RunPublisher``)."""
+        raise LookupError("no origin bare repository was given")
+
+    def _github_connected(self) -> bool:
+        return True
+
     async def publish_run(
         self,
         *,
@@ -40,13 +65,19 @@ class GitHubPublisher:
         run_id: str,
         pr_title: str,
         pr_summary: str,
-        origin_bare_path: Path,
         bundle_path: Path,
         expected_bundle_sha256: str,
         ticket_paths: list[str],
         factory_allowed_paths: list[str],
+        origin_bare_path: Path | None = None,
         policy: BundleCheckPolicy | None = None,
     ) -> PublishOutcome:
+        if origin_bare_path is None:
+            try:
+                origin_bare_path = await self._origin_for(repo, base_sha)
+            except Exception as exc:  # noqa: BLE001 - the reason is recorded, never raised
+                return _needs_human(f"Could not fetch {repo} to check the bundle: {exc}")
+
         checked = await self._checker.check_bundle_async(
             origin_bare_path=origin_bare_path,
             bundle_path=bundle_path,
@@ -58,7 +89,14 @@ class GitHubPublisher:
             policy=policy,
         )
         if not checked.passed:
-            return PublishOutcome(status="needs_human", reasons=tuple(checked.reasons))
+            if list(checked.reasons) == [ZERO_COMMITS_REASON]:
+                return PublishOutcome(status="no_changes")
+            return PublishOutcome(
+                status="needs_human",
+                reasons=tuple(r[:_MAX_REASON_CHARS] for r in checked.reasons),
+            )
+        if not self._github_connected():
+            return _needs_human(GITHUB_NOT_CONNECTED_REASON)
 
         try:
             await self._gh.push_changes_via_git_data_api(
@@ -76,10 +114,20 @@ class GitHubPublisher:
                 body=f"{pr_summary}\n\nCloses #{issue_number}\nCoDAF-Run: {run_id}\n",
             )
         except SignedCommitRequiredError as exc:
-            return PublishOutcome(
-                status="needs_human",
-                reasons=(f"Repository requires signed commits; Git Data API push rejected: {exc}",),
+            return _needs_human(
+                f"Repository requires signed commits; Git Data API push rejected: {exc}"
             )
+        except GitHubAuthError:
+            return _needs_human(GITHUB_NOT_CONNECTED_REASON)
+        except GitHubRateLimitError:
+            return _needs_human("GitHub rate limit reached while opening the pull request; retry")
+        except GitHubAPIError as exc:
+            # GitHubAPIError messages are token-free (safe_upstream_message).
+            return _needs_human(
+                f"GitHub rejected the publish (HTTP {exc.status_code}): {exc.message}"
+            )
+        except GitHubTransportError as exc:
+            return _needs_human(f"Could not reach GitHub to open the pull request ({exc})")
 
         return PublishOutcome(
             status="in_review",
