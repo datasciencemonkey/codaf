@@ -31,6 +31,13 @@ pytestmark = pytest.mark.chrome
 
 CHROME_PATH = shutil.which("google-chrome") or "/usr/bin/google-chrome"
 FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+# #182: CODAF_MAIN_AGENT=agentbricks runs the chat leg through the embedded Agent Bricks main agent
+# (a fake Unity Gateway model) instead of the Anthropic orchestrator; the UI must not change.
+MAIN_AGENT = (os.environ.get("CODAF_MAIN_AGENT") or "orchestrator").strip().lower()
+REPLY_VIA = (
+    "via Agent Bricks DurableAgentServer" if MAIN_AGENT == "agentbricks"
+    else "via Anthropic Tool Runner"
+)
 
 
 _MOTION_SETTLED_JS = """() => {
@@ -245,7 +252,8 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                 broker=broker,
             )
 
-            # Wire real Anthropic SDK Tool Runner Orchestrator into POST /api/a2ui/turn
+            # Wire real Anthropic SDK Tool Runner Orchestrator into POST /api/a2ui/turn (or,
+            # with CODAF_MAIN_AGENT=agentbricks, the embedded Agent Bricks main agent, #182)
             orch_turns: list[dict] = []
 
             def _anthropic_mock(request: httpx2.Request) -> httpx2.Response:
@@ -286,7 +294,7 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                             {
                                 "type": "text",
                                 "text": (
-                                    "## Active Factories (via Anthropic Tool Runner)\n"
+                                    f"## Active Factories ({REPLY_VIA})\n"
                                     "CoDAF Demo Factory (datasciencemonkey/codaf) is active "
                                     "and verified from PostgreSQL 16.2."
                                 ),
@@ -312,14 +320,46 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                 broker=broker,
                 transport=httpx2.MockTransport(_anthropic_mock),
             )
-            server_holder["orch_turns"] = orch_turns
+            main_agent = None
+            if MAIN_AGENT == "agentbricks":
+                from tests.agentbricks_support import FakeGateway, text, tool_call
+
+                from codaf.agentbricks.agent import AgentBricksMainAgent
+                from codaf.agentbricks.store import AGENTBRICKS_SCHEMA, build_engine
+
+                await conn.execute(f"DROP SCHEMA IF EXISTS {AGENTBRICKS_SCHEMA} CASCADE")
+                gateway = FakeGateway(
+                    [
+                        tool_call("list_factories"),
+                        text(
+                            f"## Active Factories ({REPLY_VIA})\n"
+                            "CoDAF Demo Factory (datasciencemonkey/codaf) is active "
+                            "and verified from PostgreSQL 16.2."
+                        ),
+                    ]
+                )
+                main_agent = AgentBricksMainAgent(
+                    conn=conn,
+                    orchestrator=srv.main_app.state.orchestrator,
+                    a2ui_engine=a2ui_engine,
+                    workspace_host="https://ws.cloud.databricks.com",
+                    engine=build_engine(pg_dsn),
+                    transport=gateway.transport,
+                )
+                srv.main_app.state.main_agent = main_agent
+                server_holder["gateway"] = gateway
+            server_holder["orch_turns"] = gateway.requests if main_agent else orch_turns
             server_holder["server"] = srv
             server_holder["loop"] = asyncio.get_running_loop()
 
             serve_task = asyncio.create_task(srv.serve())
             await asyncio.wait_for(srv.ready.wait(), timeout=5.0)
             started.set()
-            await serve_task
+            try:
+                await serve_task
+            finally:
+                if main_agent is not None:
+                    await main_agent.aclose()
 
     thread = threading.Thread(target=lambda: asyncio.run(_run_server()), daemon=True)
     thread.start()
@@ -412,7 +452,8 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                 "?.textContent || '').includes('run-ask-cuj')"
             )
 
-            # 3. Chat CUJ -> live POST /api/a2ui/turn -> Anthropic SDK Tool Runner!
+            # 3. Chat CUJ -> live POST /api/a2ui/turn -> Anthropic SDK Tool Runner (or the
+            # Agent Bricks main agent with CODAF_MAIN_AGENT=agentbricks)
             long_prompt = (
                 "Summarize active Databricks factories and every Lakebase autoscaling signal "
                 "you can find for the Marketplace listing review"
@@ -429,13 +470,17 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             # turn streams; wait for the finished card before reading it (CI race, PR #178).
             page.wait_for_function(
                 "() => (document.querySelector('[data-testid=\"a2ui-surface\"]')"
-                "?.textContent || '').includes('via Anthropic Tool Runner')",
+                f"?.textContent || '').includes('{REPLY_VIA}')",
                 timeout=15000,
             )
             a2ui_text = page.locator('[data-testid="a2ui-surface"]').inner_text()
-            assert "via Anthropic Tool Runner" in a2ui_text
+            assert REPLY_VIA in a2ui_text
             assert "CoDAF Demo Factory (datasciencemonkey/codaf)" in a2ui_text
             assert len(server_holder["orch_turns"]) == 2  # type: ignore[arg-type]
+            if MAIN_AGENT == "agentbricks":
+                # The real list_factories tool result (PostgreSQL) reached the second model call
+                gateway = server_holder["gateway"]
+                assert "datasciencemonkey/codaf" in gateway.messages_dump(1)  # type: ignore[attr-defined]
 
             # Lakebase History rail: a long title is ellipsized INSIDE its card (regression for
             # the global `button { align-items: center }` rule blowing titles out both sides)
