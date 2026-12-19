@@ -10,7 +10,6 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
-from codaf.auth.databricks_oidc import validate_oauth_client_and_scopes
 from codaf.auth.jwks import CachedJwksVerifier
 from codaf.config import load_settings
 from codaf.db.lakebase import LakebaseOAuthCredentialProvider
@@ -80,7 +79,7 @@ async def test_cached_jwks_verifier_resolves_oidc_discovery_regional_jwks_uri() 
     ]
 
 
-def test_databricks_app_url_fallback_and_verified_live_oauth_scopes() -> None:
+def test_databricks_app_url_fallback_and_lakebase_scope() -> None:
     cfg = load_settings(
         {
             "DATABRICKS_HOST": "ws.cloud.databricks.com",
@@ -102,12 +101,6 @@ def test_databricks_app_url_fallback_and_verified_live_oauth_scopes() -> None:
     assert cfg.jwks_audience == "7474645105283837"
     assert cfg.jwks_subject == "owner@databricks.com"
     assert cfg.allowed_origins == ("https://codaf-7474645105283837.aws.databricksapps.com",)
-
-    cid, scopes = validate_oauth_client_and_scopes(
-        "codaf-custom-app", "model-serving ai-gateway genie sandbox files offline_access"
-    )
-    assert cid == "codaf-custom-app"
-    assert "sandbox" in scopes and "ai-gateway" in scopes
 
     prov = LakebaseOAuthCredentialProvider(
         workspace_host="https://ws.cloud.databricks.com",

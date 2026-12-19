@@ -149,8 +149,8 @@ def secure_code_credential_provider(broker: Any) -> CredentialProvider | None:
 def build_secure_code_broker(ctx: ComponentContext) -> DatabricksCredentialBroker:
     """``broker`` slot factory: the secure-code broker plus its sign-in service.
 
-    Built directly with the public client and offline OAuth on; it never reads
-    ``settings.oauth_client_id`` or ``settings.enable_offline_oauth`` (spec §19, issue 4).
+    Built directly with the public client and offline OAuth on; no setting configures it
+    (the legacy custom-app device-code path was removed in #193).
     """
     host = _normalize_host(ctx.workspace_host)
     broker = DatabricksCredentialBroker(

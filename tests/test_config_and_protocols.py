@@ -48,12 +48,6 @@ def test_marketplace_env_boots_with_runtime_owner_binding_and_jwks_auto() -> Non
     assert (dab.jwks_issuer, dab.jwks_audience) == ("https://issuer.example/oidc", "codaf")
 
 
-def test_unconfigured_oauth_client_id_is_treated_as_absent() -> None:
-    base = {"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "o"}
-    cfg = load_settings({**base, "CODAF_OAUTH_CLIENT_ID": "unconfigured"})
-    assert cfg.oauth_client_id is None and cfg.enable_offline_oauth is False
-
-
 def test_dev_mode_refused_when_databricks_app_env_present() -> None:
     with pytest.raises(ConfigurationError, match="DATABRICKS_APP"):
         load_settings(

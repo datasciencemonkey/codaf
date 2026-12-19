@@ -142,19 +142,15 @@ def test_audit_pins_the_marketplace_build_variant(tmp_path: Path) -> None:
     assert any("build_variant" in e for e in audit_repo(root))
 
 
-def test_dab_wires_the_opt_in_knobs_with_unchanged_defaults() -> None:
+def test_dab_wires_the_build_variant_with_its_default() -> None:
     import yaml
 
     dab = yaml.safe_load((REPO_ROOT / "databricks.yml").read_text())
     variables = dab["variables"]
     assert variables["build_variant"]["default"] == "marketplace"
-    assert variables["enable_offline_oauth"]["default"] == "false"
-    assert variables["oauth_client_id"]["default"] == "unconfigured"
     app_env = dab["resources"]["apps"]["codaf_app"]["config"]["env"]
     env = {e["name"]: e.get("value") for e in app_env}
     assert env["CODAF_BUILD_VARIANT"] == "${var.build_variant}"
-    assert env["CODAF_ENABLE_OFFLINE_OAUTH"] == "${var.enable_offline_oauth}"
-    assert env["CODAF_OAUTH_CLIENT_ID"] == "${var.oauth_client_id}"
 
 
 def test_audit_scans_every_staged_non_doc_file_for_night_owl(tmp_path: Path) -> None:

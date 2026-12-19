@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import os
-import stat
 from pathlib import Path
 
 import httpx
 import pytest
 
 from codaf.app import create_main_app
-from codaf.auth.databricks_oidc import ephemeral_cli_env
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.execution.in_app import InAppDisabledError, InAppWorktreeTarget
@@ -44,37 +42,6 @@ def test_build_child_env_strips_all_process_secrets_and_credential_urls() -> Non
         "HTTPS_PROXY",
     ):
         assert forbidden not in clean
-
-
-def test_ephemeral_cli_env_uses_0600_config_file_without_token_in_environ() -> None:
-    dirty = {
-        "PATH": "/usr/bin:/bin",
-        "DATABRICKS_CLIENT_SECRET": "sp-secret",
-        "CODAF_CRED_KEY": "cred-secret",
-        "CODAF_CSRF_SECRET": "csrf-secret",
-        "GH_TOKEN": "gho-secret",
-    }
-    cfg_path: Path | None = None
-    with ephemeral_cli_env(
-        workspace_host="https://ws.cloud.databricks.com/",
-        access_token="short-lived-token-123",
-        base_env=dirty,
-    ) as env:
-        assert "DATABRICKS_TOKEN" not in env
-        assert "DATABRICKS_CLIENT_SECRET" not in env
-        assert "CODAF_CRED_KEY" not in env
-        assert "CODAF_CSRF_SECRET" not in env
-        assert "GH_TOKEN" not in env
-        cfg_path = Path(env["DATABRICKS_CONFIG_FILE"])
-        assert cfg_path.exists()
-        assert stat.S_IMODE(cfg_path.stat().st_mode) == 0o600
-        assert stat.S_IMODE(cfg_path.parent.stat().st_mode) == 0o700
-        text = cfg_path.read_text(encoding="utf-8")
-        assert "https://ws.cloud.databricks.com" in text
-        assert "short-lived-token-123" in text
-
-    assert cfg_path is not None and not cfg_path.exists()
-    assert not cfg_path.parent.exists()
 
 
 async def test_omnigent_supervisor_passes_scrubbed_child_env_to_spawned_process(

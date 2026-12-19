@@ -23,7 +23,6 @@ from codaf.auth.cred_store import (
     derive_keyring,
     derive_legacy_sha256_keys,
 )
-from codaf.auth.databricks_oidc import DatabricksDeviceCodeClient
 from codaf.auth.install_owner import CreatorLookup, InstallOwnerBinding
 from codaf.config import ConfigurationError, Settings
 from codaf.db.lakebase import (
@@ -103,9 +102,10 @@ def _default_broker(ctx: ComponentContext) -> CredentialBroker:
         conn=ctx.pool,
         cred_store=ctx.cred_store,
         token_endpoint=f"{ctx.workspace_host}/oidc/v1/token",
-        client_id=ctx.settings.oauth_client_id or "",
+        client_id="",
         obo_available=True,
-        enable_offline_oauth=ctx.settings.enable_offline_oauth,
+        # OBO only: the `broker` provider (auth/secure_code.py) is the offline session
+        enable_offline_oauth=False,
     )
 
 
@@ -168,7 +168,6 @@ class BootstrappedRuntime:
     orchestrator: AnthropicOrchestrator
     worker: FactoryWorker
     omnigent_supervisor: OmnigentHostSupervisor | None
-    oidc_client: DatabricksDeviceCodeClient | None = None
     obo_token_cache: OboTokenCache | None = None
     bearer_sidecar: TerminalBearerSidecar | None = None
     terminal_bearer_source: TerminalBearerSource | None = None
@@ -190,7 +189,6 @@ class BootstrappedRuntime:
         main_app.state.github_vault = self.github_vault
         main_app.state.worker = self.worker
         main_app.state.omnigent_supervisor = self.omnigent_supervisor
-        main_app.state.oidc_client = self.oidc_client
         # Read by /api/setup/status for the Launch readout (#163)
         main_app.state.sandbox_client = self.sandbox_client
         main_app.state.prepare_worker = self.prepare_worker
@@ -412,15 +410,6 @@ async def bootstrap_runtime(
             SLOT_BROKER, component_ctx
         )
         component_ctx = replace(component_ctx, broker=broker)
-        oidc_client = (
-            DatabricksDeviceCodeClient(
-                workspace_host=ws_host,
-                cred_store=cred_store,
-                client_id=settings.oauth_client_id,
-            )
-            if settings.enable_offline_oauth and settings.oauth_client_id
-            else None
-        )
         github_vault = GitHubTokenVault(client_id=gh_client_id)
         component_ctx = replace(component_ctx, github_vault=github_vault)
         a2ui_engine = A2UIEngine(workspace_host=settings.app_host, db=pool)
@@ -550,7 +539,6 @@ async def bootstrap_runtime(
                 orchestrator=orchestrator,
                 worker=worker,
                 omnigent_supervisor=omni_sup,
-                oidc_client=oidc_client,
                 obo_token_cache=obo_token_cache,
                 bearer_sidecar=bearer_sidecar,
                 terminal_bearer_source=terminal_bearer,
