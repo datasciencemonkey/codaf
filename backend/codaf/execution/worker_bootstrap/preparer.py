@@ -162,7 +162,10 @@ class SandboxWorkerPreparer:
             await self._write_launch_file(sandbox_client, attempt)
         except HardeningFailedError:
             raise
-        except (SandboxClientError, ValueError) as exc:
+        except Exception as exc:  # noqa: BLE001 - every failure is hardening_failed
+            if not isinstance(exc, SandboxClientError | ValueError):
+                detail = f"unexpected {type(exc).__name__}"
+                raise HardeningFailedError(attempt.attempt_id, checks, detail) from exc
             raise HardeningFailedError(
                 attempt.attempt_id, checks, f"{type(exc).__name__}: {_short(str(exc))}"
             ) from exc

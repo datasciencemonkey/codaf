@@ -7,11 +7,14 @@ privileged groups); anything unexpected, including a failed exec, is a failure.
 
 from __future__ import annotations
 
+from codaf.execution.worker_bootstrap import files
 from codaf.execution.worker_bootstrap.script import PRIVILEGED_GROUPS
 from codaf.interfaces.sandbox import SandboxClient
 from codaf.interfaces.worker import (
+    APPROVED_COMMANDS_PATH,
     CLAUDE_MANAGED_SETTINGS_DROPIN,
     CODEX_REQUIREMENTS_PATH,
+    CODEX_RULES_PATH,
     PreflightCheck,
     PreflightCheckName,
 )
@@ -26,22 +29,38 @@ DOCKER_SH = (
     "done; echo PF_OK"
 )
 DOCKER_ARGV = ("/bin/sh", "-c", DOCKER_SH, "pf-docker")
-# A test write must fail with "Permission denied", and neither the file's directory nor any
-# ancestor may be writable (a writable ancestor would let the agent rename the file away).
+# For every path: a test write must fail with "Permission denied", and neither the file's
+# directory nor any ancestor may be writable (a writable ancestor would let the agent rename the
+# file, or the whole hooks directory, away and put its own in place).
 WRITE_PROBE_SH = (
-    'f="$1"; '
-    '{ [ -f "$f" ] && [ ! -L "$f" ]; } || { echo "PF_FAIL missing"; exit 0; }; '
-    'if err=$( (: >> "$f") 2>&1 ); then echo "PF_FAIL writable"; exit 0; fi; '
-    'case "$err" in *"ermission denied"*) ;; *) echo "PF_FAIL unexpected-error"; exit 0;; esac; '
+    'for f in "$@"; do '
+    '{ [ -f "$f" ] && [ ! -L "$f" ]; } || { echo "PF_FAIL missing $f"; exit 0; }; '
+    'if err=$( (: >> "$f") 2>&1 ); then echo "PF_FAIL writable $f"; exit 0; fi; '
+    'case "$err" in *"ermission denied"*) ;; *) echo "PF_FAIL unexpected-error $f"; exit 0;; '
+    "esac; "
     'd=$(dirname "$f"); '
     'while :; do if [ -w "$d" ]; then echo "PF_FAIL dir-writable $d"; exit 0; fi; '
     '[ "$d" = / ] && break; d=$(dirname "$d"); done; '
-    "echo PF_OK"
+    "done; echo PF_OK"
 )
 
+# The Claude check covers the drop-in and everything it points at (hooks, their config, the
+# approvals, the install manifest); the Codex check covers its three root files.
+CLAUDE_LOCKED_PATHS = (
+    CLAUDE_MANAGED_SETTINGS_DROPIN,
+    files.PF_GUARD_PATH,
+    files.PF_JUDGE_PATH,
+    files.PF_COMMON_PATH,
+    files.PF_OTEL_HEADERS_PATH,
+    files.GUARD_CONFIG_PATH,
+    APPROVED_COMMANDS_PATH,
+    files.INSTALLED_MANIFEST_PATH,
+)
+CODEX_LOCKED_PATHS = (CODEX_REQUIREMENTS_PATH, CODEX_RULES_PATH, files.CODEX_MANAGED_CONFIG_PATH)
 
-def write_probe_argv(path: str) -> tuple[str, ...]:
-    return ("/bin/sh", "-c", WRITE_PROBE_SH, "pf-probe", path)
+
+def write_probe_argv(*paths: str) -> tuple[str, ...]:
+    return ("/bin/sh", "-c", WRITE_PROBE_SH, "pf-probe", *paths)
 
 
 def _short(text: str) -> str:
@@ -91,12 +110,12 @@ async def run_preflight(client: SandboxClient, sandbox_id: str) -> tuple[Preflig
             client,
             sandbox_id,
             PreflightCheckName.CLAUDE_DROPIN_NOT_WRITABLE,
-            write_probe_argv(CLAUDE_MANAGED_SETTINGS_DROPIN),
+            write_probe_argv(*CLAUDE_LOCKED_PATHS),
         ),
         await _marker(
             client,
             sandbox_id,
             PreflightCheckName.CODEX_REQUIREMENTS_NOT_WRITABLE,
-            write_probe_argv(CODEX_REQUIREMENTS_PATH),
+            write_probe_argv(*CODEX_LOCKED_PATHS),
         ),
     )

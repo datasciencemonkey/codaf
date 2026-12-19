@@ -171,3 +171,13 @@ def test_dispatcher_raw_argv_still_gets_the_agent_env_and_hardening_gate(
     raw = [codaf_wrapper.CLAUDE_BINARY, "-p", "x"]
     rc = codaf_wrapper.run_manifest(_manifest(tmp_path, harness_argv=raw), work_dir=tmp_path / "r")
     assert rc == codaf_wrapper.HARDENING_MISSING_EXIT_CODE
+
+
+@pytest.mark.parametrize("program", ["/usr/local/bin/claude", "codex", "/usr/local/bin/ug"])
+def test_any_agent_program_is_gated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, program: str
+) -> None:
+    monkeypatch.setattr(codaf_wrapper, "HARDENING_FILES", (str(tmp_path / "missing"),))
+    monkeypatch.setenv("CODAF_RUN_FOLDER", str(tmp_path / "run"))
+    manifest = _manifest(tmp_path, harness_argv=[program, "-p", "x"])
+    assert codaf_wrapper.run_manifest(manifest, work_dir=tmp_path / "r") == 3

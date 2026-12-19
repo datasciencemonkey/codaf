@@ -108,8 +108,9 @@ class SimImage:
             out = "PF_OK\n" if self.docker_ok else "PF_FAIL /var/run/docker.sock\n"
             return ExecResult(0, out, "")
         if tag == "pf-probe":
+            first = argv[argv.index("pf-probe") + 1]
             writable = (
-                self.dropin_writable if "claude-code" in argv[-1] else self.requirements_writable
+                self.dropin_writable if "claude-code" in first else self.requirements_writable
             )
             return ExecResult(0, "PF_FAIL writable\n" if writable else "PF_OK\n", "")
         if tag == "pf-workdir":
@@ -289,16 +290,43 @@ def _sh(argv: tuple[str, ...]) -> str:
     ).stdout.strip()
 
 
+def test_preflight_probes_the_hooks_and_their_config_too() -> None:
+    assert "/opt/partyfact/hooks/pf-guard" in preflight.CLAUDE_LOCKED_PATHS
+    assert "/opt/partyfact/guard.json" in preflight.CLAUDE_LOCKED_PATHS
+    assert "/etc/codex/managed_config.toml" in preflight.CODEX_LOCKED_PATHS
+
+
+def test_write_probe_fails_if_any_path_fails(tmp_path: Path) -> None:
+    writable = tmp_path / "w"
+    writable.write_text("x")
+    out = _sh(preflight.write_probe_argv("/etc/hostname", str(writable)))
+    assert out.startswith("PF_FAIL")
+
+
+async def test_unexpected_errors_become_hardening_failures() -> None:
+    client, image, attempt = await _setup()
+
+    def boom(call: ExecCall) -> ExecResult | None:
+        if "pf-poll" in call.argv:
+            raise KeyError("surprise")
+        return None
+
+    client._handlers.insert(0, boom)
+    with pytest.raises(HardeningFailedError) as exc:
+        await _preparer()(client, attempt)
+    assert "unexpected KeyError" in str(exc.value)
+
+
 def test_write_probe_detects_writable_files_and_dirs(tmp_path: Path) -> None:
     f = tmp_path / "f.json"
     f.write_text("{}")
-    assert _sh(preflight.write_probe_argv(str(f))) == "PF_FAIL writable"
+    assert _sh(preflight.write_probe_argv(str(f))) == f"PF_FAIL writable {f}"
     f.chmod(0o444)
     assert _sh(preflight.write_probe_argv(str(f))).startswith("PF_FAIL dir-writable")
-    assert _sh(preflight.write_probe_argv(str(tmp_path / "missing"))) == "PF_FAIL missing"
+    assert _sh(preflight.write_probe_argv(str(tmp_path / "missing"))).startswith("PF_FAIL missing")
     link = tmp_path / "link"
     link.symlink_to(f)
-    assert _sh(preflight.write_probe_argv(str(link))) == "PF_FAIL missing"
+    assert _sh(preflight.write_probe_argv(str(link))).startswith("PF_FAIL missing")
 
 
 @pytest.mark.skipif(

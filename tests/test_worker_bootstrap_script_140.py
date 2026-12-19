@@ -146,6 +146,8 @@ def test_bootstrap_installs_files_drops_privilege_and_writes_the_sentinel(tmp_pa
     assert "gpasswd -d sandbox-agent sudo" not in calls  # not a member in this stub
     assert "chown root:root" in calls
     assert f"install -d -o sandbox-agent -g sandbox-agent -m 0755 {root}/workspace/codaf" in calls
+    text_again = script.render_bootstrap_script(plan, prefix=str(root))
+    assert f"[ -e '{root}/workspace' ] || install -d" in text_again
     assert (root / "workspace/codaf").is_dir()
     assert calls.index("workspace/codaf") < calls.index("gpasswd -d sandbox-agent root")
     assert not (root / "opt/partyfact/bootstrap.failed").exists()

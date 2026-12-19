@@ -10,8 +10,11 @@ PartyFact (#140, spec §7.3): the agents are the **raw binaries** (never the ima
 ``ug``), launched with the verified recipes. Their config comes from files ``prepare_worker``
 wrote: ``~/.claude/settings.json`` (gateway env + ``apiKeyHelper``) and ``$HOME/.pfx/config.toml``
 for Codex, so the agent keeps the real ``$HOME``. A raw launch refuses to start unless the
-root-owned hardening files exist (``prepare_worker`` ran), so an unhardened Sandbox never runs
-an agent even if a caller skips ``prepare_worker``.
+root-owned hardening files exist and every installed file still matches its sha256
+(``prepare_worker`` ran), so an unhardened Sandbox never runs an agent even if a caller skips
+``prepare_worker``. The gate applies to any argv whose program is an agent (raw binary, shim,
+``ug``/``ucode``); a ``harness_argv`` with another program (tests, the in-app target) is not
+gated.
 """
 
 from __future__ import annotations
@@ -230,7 +233,13 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None) -> int:
     branch = str(manifest["branch"])
     wall_clock = int(manifest.get("wall_clock_limit_seconds") or 14400)
     argv = build_harness_argv(manifest, instructions)
-    raw_launch = argv[0] in {CLAUDE_BINARY, CODEX_BINARY}
+    # Gate anything that is an agent (raw binary, shim or ug wrapper), however it was supplied.
+    raw_launch = argv[0] in {CLAUDE_BINARY, CODEX_BINARY} or os.path.basename(argv[0]) in {
+        "claude",
+        "codex",
+        "ug",
+        "ucode",
+    }
     if raw_launch and not hardening_present():
         _write_result(
             run_folder,

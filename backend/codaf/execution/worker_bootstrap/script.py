@@ -124,7 +124,11 @@ def _lines(plan: BootstrapPlan, prefix: str, path_env: str) -> Iterable[str]:
     for item in plan.files:
         yield f"pf_file {p(item.path)} {item.mode:04o} {_q(_b64(item.content))}"
     for directory in WORKER_WORK_DIRS:
-        yield f"install -d -o {WORKER_USER} -g {WORKER_USER} -m 0755 {p(directory)}"
+        # Only create: never re-own a directory that already exists (it may hold root files).
+        yield (
+            f"[ -e {p(directory)} ] || "
+            f"install -d -o {WORKER_USER} -g {WORKER_USER} -m 0755 {p(directory)}"
+        )
     yield "# Remove privilege (spec §9.0 step 6); the preflight proves it took effect."
     yield f"for g in {' '.join(PRIVILEGED_GROUPS)}; do"
     yield f"  if id -nG {WORKER_USER} | tr ' ' '\\n' | grep -qx \"$g\"; then"
