@@ -172,7 +172,7 @@ def test_sandbox_provider_registers_only_its_two_slots() -> None:
 
 
 def test_secure_code_provider_owns_the_broker_slot() -> None:
-    # #138: codaf.auth.secure_code owns the broker slot (#139 owns sandbox_client/target_resolver; #140 prepare_worker).
+    # #138: secure_code owns the broker slot (#139: sandbox_client/target_resolver).
     from codaf.auth.secure_code import build_secure_code_broker
 
     reg = ComponentRegistry(_defaults())
