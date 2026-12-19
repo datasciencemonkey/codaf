@@ -13,6 +13,7 @@ from codaf.interfaces.components import (
     COMPONENT_PROVIDER_MODULES,
     COMPONENT_SLOTS,
     SLOT_BROKER,
+    SLOT_PREPARE_WORKER,
     ComponentConflictError,
     ComponentContext,
     ComponentRegistry,
@@ -178,6 +179,16 @@ def test_secure_code_provider_owns_the_broker_slot() -> None:
     reg = ComponentRegistry(_defaults())
     reg.load_providers()
     assert reg.factory_for(SLOT_BROKER) is build_secure_code_broker
+
+
+def test_worker_bootstrap_provider_registers_only_prepare_worker() -> None:
+    # #140: codaf.execution.worker_bootstrap owns prepare_worker; nothing else.
+    from codaf.execution.worker_bootstrap import build_prepare_worker
+
+    reg = ComponentRegistry(_defaults())
+    reg.load_providers(("codaf.execution.worker_bootstrap",))
+    assert {s for s in COMPONENT_SLOTS if reg.is_overridden(s)} == {SLOT_PREPARE_WORKER}
+    assert reg.factory_for(SLOT_PREPARE_WORKER) is build_prepare_worker
 
 
 def test_a_hook_that_fails_partway_is_retried_on_the_next_load(

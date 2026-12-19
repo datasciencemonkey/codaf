@@ -20,6 +20,7 @@ from codaf.execution.sandbox import (
     build_default_target_resolver,
 )
 from codaf.execution.sandbox_sdk import SdkSandboxClient
+from codaf.execution.worker_bootstrap import SandboxWorkerPreparer
 from codaf.interfaces.components import (
     COMPONENT_SLOTS,
     ComponentConflictError,
@@ -177,8 +178,8 @@ async def _fresh_schema(pg_dsn: str) -> None:
 async def test_bootstrap_with_default_slots_wires_the_sdk_dispatcher(
     pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Only codaf.execution.sandbox (#139) exists among the providers here, so the broker and
-    # prepare_worker slots keep their defaults while sandbox_client/target_resolver are its own.
+    # codaf.execution.sandbox (#139) owns sandbox_client/target_resolver and
+    # codaf.execution.worker_bootstrap (#140) owns prepare_worker; the broker keeps its default.
     monkeypatch.setattr(runtime, "COMPONENTS", runtime.build_component_registry())
     await _fresh_schema(pg_dsn)
     async with runtime.bootstrap_runtime(
@@ -191,6 +192,8 @@ async def test_bootstrap_with_default_slots_wires_the_sdk_dispatcher(
         assert rt.worker.broker is rt.broker
         assert isinstance(rt.sandbox_client, SdkSandboxClient)
         assert rt.sandbox_client._provider._broker is rt.broker
+        # #140: codaf.execution.worker_bootstrap fills the prepare_worker slot.
+        assert isinstance(rt.prepare_worker, SandboxWorkerPreparer)
         resolver = rt.worker._target_resolver
         assert isinstance(resolver, SandboxDispatcher)
         assert resolver.client is rt.sandbox_client
