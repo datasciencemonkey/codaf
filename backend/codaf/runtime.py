@@ -24,6 +24,7 @@ from codaf.auth.cred_store import (
     derive_legacy_sha256_keys,
 )
 from codaf.auth.databricks_oidc import DatabricksDeviceCodeClient
+from codaf.auth.install_owner import CreatorLookup, InstallOwnerBinding
 from codaf.config import ConfigurationError, Settings
 from codaf.db.lakebase import (
     LakebaseOAuthCredentialProvider,
@@ -157,6 +158,7 @@ class BootstrappedRuntime:
     dsn: str = field(repr=False)
     redacted_dsn: str
     pool: AsyncConnectionPool
+    install_owner: InstallOwnerBinding
     webauthn_store: PostgresWebAuthnStore
     cred_store: EncryptedCredentialStore
     broker: CredentialBroker
@@ -308,6 +310,7 @@ async def bootstrap_runtime(
     enable_omnigent_host: bool = False,
     broker_override: CredentialBroker | None = None,
     orchestrator_transport: httpx2.AsyncBaseTransport | None = None,
+    creator_lookup: CreatorLookup | None = None,
 ) -> AsyncIterator[BootstrappedRuntime]:
     """Connect AsyncConnectionPool to Postgres, run migrations, and yield BootstrappedRuntime."""
     ws_host = (
@@ -390,9 +393,12 @@ async def bootstrap_runtime(
             keys=aead_keys,
             legacy_keys=legacy_aead_keys,
         )
-        owner_ws_user = (
-            (settings.jwks_subject or settings.owner_user or "owner").strip()
+        # #189: the configured owner, else the stored claim, else the Apps API creator (the
+        # only identity that can claim).
+        install_owner = await InstallOwnerBinding.boot(
+            settings, db=pool, creator_lookup=creator_lookup
         )
+        owner_ws_user = install_owner.workspace_user or "owner"
         components = COMPONENTS
         components.load_providers()
         component_ctx = ComponentContext(
@@ -534,6 +540,7 @@ async def bootstrap_runtime(
                 dsn=effective_dsn,
                 redacted_dsn=redact_dsn(effective_dsn),
                 pool=pool,
+                install_owner=install_owner,
                 webauthn_store=webauthn_store,
                 cred_store=cred_store,
                 broker=broker,

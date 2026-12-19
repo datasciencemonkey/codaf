@@ -73,7 +73,7 @@ async def test_cached_jwks_verifier_resolves_oidc_discovery_regional_jwks_uri() 
         transport=httpx.MockTransport(handler),
         clock=lambda: now,
     )
-    assert await verifier(jwt_tok) is True
+    assert await verifier(jwt_tok) is not None
     assert seen_urls == [
         "https://ws.cloud.databricks.com/oidc/.well-known/oauth-authorization-server",
         "https://nvirginia.cloud.databricks.com/oidc/jwks.json",

@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import re
+from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import psycopg
 import pytest
 from databricks.sdk.errors import DatabricksError, NotFound, PermissionDenied
 
+import codaf.runtime as runtime
+from codaf.api.path_a_app import PATH_A_ROUTES, create_path_a_app
+from codaf.app import create_main_app
 from codaf.auth.install_owner import (
     CreatorLookup,
     CreatorLookupError,
@@ -16,8 +23,17 @@ from codaf.auth.install_owner import (
     apps_api_creator_lookup,
     normalize_identity,
 )
+from codaf.auth.middleware import (
+    CLAIM_API_ROUTES,
+    CLAIM_PAGE_ROUTES,
+    issue_claim_csrf_token,
+    issue_csrf_token,
+)
 from codaf.config import Settings, load_settings
 from codaf.db.migrations import VERSIONED_MIGRATIONS, migration_block_owner
+from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+from codaf.server import DualListenerServer
+from test_app_and_route_audit import _iter_routes
 
 
 async def test_install_owner_table_holds_at_most_one_normalised_row(
@@ -231,7 +247,8 @@ async def test_configured_owner_wins_and_cannot_be_claimed_over(
     owner = await binding.owner()
     assert binding.state == "config"
     assert owner is not None
-    assert (owner.proxy_user, owner.user_name) == ("42", "owner@example.com")
+    assert (owner.proxy_user, owner.user_name) == ("42", "Owner@Example.com")
+    assert owner.matches_subject(" owner@EXAMPLE.com") and not owner.matches_subject("other")
     assert binding.workspace_user == "Owner@Example.com"
     result = await binding.claim(forwarded_user=f"1@{WS_ID}", verified_sub=CREATOR)
     assert result.outcome == "owner_fixed"
@@ -275,3 +292,194 @@ async def test_apps_api_lookup_reads_the_creator_and_names_failures_without_thei
         await apps_api_creator_lookup({})()
     with pytest.raises(CreatorLookupError, match="DATABRICKS_CLIENT_ID"):
         await apps_api_creator_lookup(env)()
+
+
+# --- Over HTTP: nothing before the claim, the claim screen, Path A ---------------------------
+
+APP = f"https://codaf-{WS_ID}.aws.databricksapps.com"
+CREATOR_PROXY = f"5584783103064141@{WS_ID}"
+
+
+async def _claims_for(token: str) -> dict[str, object] | None:
+    """The fake JWKS verifier: `tok:<sub>` is a verified token for <sub>; anything else fails."""
+    return {"sub": token[4:]} if token.startswith("tok:") else None
+
+
+def _as(user: str, sub: str | None = None, **extra: str) -> dict[str, str]:
+    headers = {"X-Forwarded-User": user, "Origin": APP, **extra}
+    if sub is not None:
+        headers["X-Forwarded-Access-Token"] = f"tok:{sub}"
+    return headers
+
+
+@contextlib.asynccontextmanager
+async def _apps(binding: InstallOwnerBinding, **extra: str):
+    settings = _runtime_settings(
+        CODAF_CSRF_SECRET="csrf-secret-189", CODAF_ALLOW_IN_MEMORY_WEBAUTHN="true", **extra
+    )
+    main = create_main_app(
+        settings=settings,
+        webauthn_store=InMemoryWebAuthnStore(),
+        broker=FakeCredentialBroker(),
+        jwks_verifier=_claims_for,
+        install_owner=binding,
+    )
+    path_a = create_path_a_app(settings, broker=FakeCredentialBroker(), install_owner=binding)
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=main, client=("203.0.113.5", 4444)), base_url=APP
+        ) as client,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=path_a), base_url="http://path-a.local"
+        ) as local,
+    ):
+        yield main, client, local
+
+
+async def test_before_the_claim_every_route_but_health_and_the_claim_screen_is_403(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    binding = await _boot(db_conn)
+    async with _apps(binding) as (main, client, local):
+        open_routes = {
+            ("GET", "/api/health"),
+            ("GET", "/api/health/ready"),
+            *CLAIM_PAGE_ROUTES,
+            *CLAIM_API_ROUTES,
+        }
+        checked = 0
+        for path, methods in _iter_routes(main.routes):
+            concrete = re.sub(r"\{[^}]+\}", "x1", path).replace(":path", "")
+            for method in methods - {"HEAD"}:
+                if (method, path) in open_routes:
+                    continue
+                # Even the creator, verified, with a valid owner CSRF token for its own id
+                csrf = issue_csrf_token("csrf-secret-189", CREATOR_PROXY)
+                resp = await client.request(
+                    method, concrete, headers=_as(CREATOR_PROXY, CREATOR, **{"X-CoDAF-CSRF": csrf})
+                )
+                assert resp.status_code == 403, (method, path, resp.status_code)
+                checked += 1
+        assert checked > 50
+        # The SPA entry answers 403 too, with the claim screen as its body
+        root = await client.get("/", headers=_as(CREATOR_PROXY, CREATOR))
+        assert root.status_code == 403 and "text/html" in root.headers["content-type"]
+        assert '<script src="/claim/claim.js"' in root.text
+        assert (await client.get("/api/health")).status_code == 200
+        for method, path in CLAIM_PAGE_ROUTES:
+            assert (await client.request(method, path)).status_code == 200, path
+        # Path A (the loopback socket) is closed too
+        for method, path in PATH_A_ROUTES:
+            concrete = path.replace("{run_id}", "r1")
+            body = {"factory_id": "f", "prompt": "p", "query": "q", "issues": [1]}
+            resp = await local.request(method, concrete, json=body if method == "POST" else None)
+            assert resp.status_code == 403, (method, path, resp.status_code)
+
+
+async def test_the_creator_claims_over_http_and_only_the_owner_gets_in_afterwards(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    binding = await _boot(db_conn)
+    mallory = f"999@{WS_ID}"
+    async with _apps(binding) as (_main, client, local):
+        # A visitor who is not the creator sees who is, and gets no claim token
+        status = (await client.get("/api/install/status", headers=_as(mallory, "m@x.com"))).json()
+        assert status["state"] == "not_your_install" and status["csrf_token"] is None
+        assert status["creator"] == CREATOR
+        # The creator gets one, scoped to the claim (not an owner CSRF token)
+        mine = await client.get("/api/install/status", headers=_as(CREATOR_PROXY, CREATOR))
+        token = mine.json()["csrf_token"]
+        assert mine.json()["state"] == "claimable" and mine.json()["you"] == CREATOR.lower()
+        assert token != issue_csrf_token("csrf-secret-189", CREATOR_PROXY)
+        assert token == issue_claim_csrf_token("csrf-secret-189", CREATOR_PROXY)
+
+        claim = "/api/install/claim"
+        csrf = {"X-CoDAF-CSRF": token}
+        # CSRF, Origin and a verified token are all still required
+        assert (await client.post(claim, headers=_as(CREATOR_PROXY, CREATOR))).status_code == 403
+        bad_origin = {**_as(CREATOR_PROXY, CREATOR, **csrf), "Origin": "https://evil.example"}
+        assert (await client.post(claim, headers=bad_origin)).status_code == 403
+        assert (await client.post(claim, headers=_as(CREATOR_PROXY, None, **csrf))).status_code == (
+            403
+        )
+        # Someone else, with their own valid claim token
+        theirs = {"X-CoDAF-CSRF": issue_claim_csrf_token("csrf-secret-189", mallory)}
+        refused = await client.post(claim, headers=_as(mallory, "m@x.com", **theirs))
+        assert refused.status_code == 403
+        assert refused.json()["error"]["code"] == "not_your_install"
+        # A spoofed header naming the creator's proxy id, with someone else's verified token
+        spoofed = await client.post(claim, headers=_as(CREATOR_PROXY, "m@x.com", **csrf))
+        assert spoofed.status_code == 403
+        assert await binding.owner() is None
+
+        won = await client.post(claim, headers=_as(CREATOR_PROXY, CREATOR, **csrf))
+        assert won.status_code == 200 and won.json()["state"] == "yours"
+
+        me = await client.get("/api/me", headers=_as(CREATOR_PROXY, CREATOR))
+        assert me.status_code == 200 and me.json()["owner_user"] == CREATOR_PROXY
+        for headers in (
+            _as(mallory, "m@x.com"),  # another user
+            _as(CREATOR_PROXY, "m@x.com"),  # the owner's proxy id spoofed with another token
+            _as(mallory, CREATOR),  # the owner's token replayed under another proxy id
+            _as(CREATOR_PROXY, None),  # no token at all
+        ):
+            assert (await client.get("/api/me", headers=headers)).status_code == 403, headers
+        after = await client.get("/api/install/status", headers=_as(mallory, "m@x.com"))
+        assert after.json()["state"] == "not_your_install"
+        assert after.json()["owner"] == CREATOR.lower()
+        assert (await client.get("/", headers=_as(mallory, "m@x.com"))).status_code == 403
+
+        # Path A now acts for the bound owner
+        factories = await local.get("/path-a/factories")
+        assert factories.status_code == 200 and factories.json()["principal"] == "loopback_cli"
+
+
+async def test_claim_api_reports_an_unclaimable_install_and_a_fixed_owner(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    async def broken() -> str:
+        raise CreatorLookupError("The Apps API answered 403 PERMISSION_DENIED.")
+
+    async with _apps(await _boot(db_conn, broken)) as (_main, client, _local):
+        status = (await client.get("/api/install/status", headers=_as(CREATOR_PROXY, CREATOR)))
+        assert status.json()["state"] == "unavailable"
+        assert "PERMISSION_DENIED" in status.json()["reason"]
+        headers = _as(
+            CREATOR_PROXY,
+            CREATOR,
+            **{"X-CoDAF-CSRF": issue_claim_csrf_token("csrf-secret-189", CREATOR_PROXY)},
+        )
+        resp = await client.post("/api/install/claim", headers=headers)
+        assert resp.status_code == 503 and resp.json()["error"]["code"] == "unavailable"
+
+    fixed = InstallOwnerBinding.from_settings(_runtime_settings(CODAF_OWNER_USER="42"))
+    async with _apps(fixed, CODAF_OWNER_USER="42") as (_main, client, _local):
+        mine = (await client.get("/api/install/status", headers=_as("42", "42"))).json()
+        assert mine["state"] == "yours" and mine["csrf_token"] is None
+        token = issue_claim_csrf_token("csrf-secret-189", "42")
+        headers = _as("42", "42", **{"X-CoDAF-CSRF": token})
+        resp = await client.post("/api/install/claim", headers=headers)
+        assert resp.status_code == 409 and resp.json()["error"]["code"] == "owner_fixed"
+
+
+async def test_boot_binds_the_runtime_and_sandbox_runs_to_the_creator(
+    pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The creator is the only possible owner, so run folders live under their workspace user."""
+    monkeypatch.setattr(runtime, "COMPONENTS", runtime.build_component_registry())
+    async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as prep:
+        await prep.execute("DROP SCHEMA IF EXISTS codaf CASCADE")
+    settings = _runtime_settings(CODAF_PATH_A_SOCKET=str(tmp_path / "s" / "a.sock"))
+    async with runtime.bootstrap_runtime(
+        settings,
+        dsn=pg_dsn,
+        workspace_host="https://ws.example.com",
+        cred_key="v1:test-key-189",
+        creator_lookup=_lookup(),
+    ) as rt:
+        assert rt.install_owner.state == "unclaimed"
+        assert rt.worker._target_resolver("sandbox", {})._owner == CREATOR
+        server = DualListenerServer(
+            settings=settings, webauthn_store=rt.webauthn_store, install_owner=rt.install_owner
+        )
+        assert server.main_app.state.install_owner is rt.install_owner

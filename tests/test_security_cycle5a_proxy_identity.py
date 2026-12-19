@@ -49,11 +49,15 @@ def _make_rs256_jwk_and_jwt(
         "n": _int_b64u(pub_nums.n),
         "e": _int_b64u(pub_nums.e),
     }
+    return jwk, _rs256_jwt(priv, kid=kid, claims=claims), priv
+
+
+def _rs256_jwt(priv: rsa.RSAPrivateKey, *, kid: str, claims: dict[str, Any]) -> str:
     hdr = _b64u(json.dumps({"alg": "RS256", "typ": "JWT", "kid": kid}).encode("utf-8"))
     pld = _b64u(json.dumps(claims).encode("utf-8"))
     signing_input = f"{hdr}.{pld}".encode("ascii")
     sig = priv.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
-    return jwk, f"{hdr}.{pld}.{_b64u(sig)}", priv
+    return f"{hdr}.{pld}.{_b64u(sig)}"
 
 
 def _make_es256_jwk_and_jwt(
@@ -90,7 +94,9 @@ async def test_cached_jwks_verifier_validates_rs256_es256_claims_and_rotates_kid
         "exp": int(now + 300),
         "iat": int(now - 5),
     }
-    jwk1, jwt1, _ = _make_rs256_jwk_and_jwt(kid="kid-1", claims=base_claims)
+    jwk1, jwt1, priv1 = _make_rs256_jwk_and_jwt(kid="kid-1", claims=base_claims)
+    # Validly signed by a trusted key, for another subject
+    other_sub_jwt = _rs256_jwt(priv1, kid="kid-1", claims={**base_claims, "sub": "attacker"})
     jwk2, jwt2 = _make_es256_jwk_and_jwt(kid="kid-2", claims=base_claims)
     _, wrong_sub_jwt = _make_es256_jwk_and_jwt(
         kid="kid-2", claims={**base_claims, "sub": "attacker"}
@@ -122,26 +128,39 @@ async def test_cached_jwks_verifier_validates_rs256_es256_claims_and_rotates_kid
         clock=lambda: now,
     )
 
-    # First RS256 check fetches JWKS once and caches it
-    assert await verifier(jwt1) is True
-    assert await verifier(jwt1) is True
+    # First RS256 check fetches JWKS once and caches it; a pass returns the verified claims
+    assert await verifier(jwt1) == base_claims
+    assert await verifier(jwt1) is not None
     assert jwks_fetches == 1
 
     # Tampered payload fails closed
     hdr, pld, sig = jwt1.split(".")
-    assert await verifier(f"{hdr}.{pld}x.{sig}") is False
+    assert await verifier(f"{hdr}.{pld}x.{sig}") is None
 
     # Key rotation: unknown kid triggers refresh and accepts ES256 jwt2
     active_keys.append(jwk2)
-    assert await verifier(jwt2) is True
+    assert await verifier(jwt2) is not None
     assert jwks_fetches == 2
 
     # Claim mismatches & expiry all fail closed
-    assert await verifier(wrong_sub_jwt) is False
-    assert await verifier(expired_jwt) is False
-    assert await verifier(wrong_iss_jwt) is False
-    assert await verifier(wrong_aud_jwt) is False
-    assert await verifier("not.a.valid.jwt") is False
+    assert await verifier(wrong_sub_jwt) is None
+    assert await verifier(other_sub_jwt) is None
+    assert await verifier(expired_jwt) is None
+    assert await verifier(wrong_iss_jwt) is None
+    assert await verifier(wrong_aud_jwt) is None
+    assert await verifier("not.a.valid.jwt") is None
+
+    # #189: without expected_sub every claim but `sub` is checked; the caller compares `sub`
+    # with the bound owner (codaf.auth.install_owner)
+    any_sub = CachedJwksVerifier(
+        jwks_url="https://ws.cloud.databricks.com/oidc/v1/keys",
+        expected_iss="https://ws.cloud.databricks.com/oidc",
+        expected_aud="codaf-app",
+        transport=httpx.MockTransport(handler),
+        clock=lambda: now,
+    )
+    assert (await any_sub(other_sub_jwt) or {}).get("sub") == "attacker"
+    assert await any_sub(wrong_aud_jwt) is None
 
 
 async def test_duplicate_forwarded_headers_rejected_with_400() -> None:

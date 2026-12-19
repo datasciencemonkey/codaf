@@ -136,8 +136,8 @@ class InstallOwnerBinding:
         if not settings.owner_user:
             return None
         return BoundOwner(
-            proxy_user=normalize_identity(settings.owner_user),
-            user_name=normalize_identity(settings.jwks_subject or settings.owner_user),
+            proxy_user=settings.owner_user.strip(),
+            user_name=(settings.jwks_subject or settings.owner_user).strip(),
             source="config",
         )
 
@@ -244,7 +244,7 @@ class InstallOwnerBinding:
 
     # --- claim ---------------------------------------------------------------------------------
 
-    def _claimant(self, forwarded_user: str, verified_sub: str | None) -> tuple[str, str] | None:
+    def claimant(self, forwarded_user: str, verified_sub: str | None) -> tuple[str, str] | None:
         """``(proxy_user, user_name)`` when this request proves it is the creator, else None."""
         creator = normalize_identity(self._creator)
         header = normalize_identity(forwarded_user)
@@ -274,7 +274,7 @@ class InstallOwnerBinding:
         existing = await self.owner()
         if self.state == "unavailable" or self._db is None:
             return ClaimResult("unavailable")
-        claimant = self._claimant(forwarded_user, verified_sub)
+        claimant = self.claimant(forwarded_user, verified_sub)
         if claimant is None:
             return ClaimResult("not_your_install", existing)
         proxy_user, user_name = claimant

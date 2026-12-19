@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Claim this install · PartyFact</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/claim/claim.css" />
+    <script src="/claim/claim.js" defer></script>
+  </head>
+  <body>
+    <header class="claim-bar">
+      <span class="claim-mark">
+        <svg class="claim-mark-icon" viewBox="0 0 22 22" fill="none" stroke="currentColor"
+          stroke-width="1.5" aria-hidden="true" focusable="false">
+          <circle cx="11" cy="11" r="10" />
+          <circle cx="11" cy="11" r="5.5" />
+          <circle cx="11" cy="11" r="1.8" fill="currentColor" stroke="none" />
+        </svg>
+        PartyFact
+      </span>
+    </header>
+    <main class="claim" id="claim" data-state="loading">
+      <p class="claim-eyebrow" id="claim-eyebrow">Install</p>
+      <h1 id="claim-title" tabindex="-1">Checking this install…</h1>
+      <div id="claim-body" aria-live="polite"></div>
+      <noscript>
+        <p>This page needs JavaScript to check who owns this install.</p>
+      </noscript>
+    </main>
+  </body>
+</html>

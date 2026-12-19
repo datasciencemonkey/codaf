@@ -81,13 +81,17 @@ def _verify_signature(
 
 
 class CachedJwksVerifier:
-    """Fail-closed JWT verifier with TTL-cached JWKS and key-rotation refresh."""
+    """Fail-closed JWT verifier with TTL-cached JWKS and key-rotation refresh.
+
+    Calling it returns the verified claims, or None. With ``expected_sub`` unset (#189, the app
+    wiring) ``sub`` is left to the caller, which compares it with the bound install owner.
+    """
 
     def __init__(
         self,
         *,
         jwks_url: str,
-        expected_sub: str,
+        expected_sub: str | None = None,
         expected_iss: str | None = None,
         expected_aud: str | None = None,
         ttl_seconds: float = DEFAULT_JWKS_TTL_SECONDS,
@@ -160,43 +164,46 @@ class CachedJwksVerifier:
                 self._all_keys = all_keys
                 self._fetched_at = self._clock()
 
-    async def __call__(self, token: str) -> bool:
-        """Verify JWT signature, exp, iss, aud, and sub == expected_sub (fail-closed)."""
+    async def __call__(self, token: str) -> dict[str, Any] | None:
+        """Verify signature, exp, iss, aud (and sub == expected_sub if set): claims, or None."""
         parts = token.strip().split(".")
         if len(parts) != 3:
-            return False
+            return None
         hdr_b64, pld_b64, sig_b64 = parts
         try:
             header = json.loads(_b64u_decode(hdr_b64).decode("utf-8"))
             claims = json.loads(_b64u_decode(pld_b64).decode("utf-8"))
             signature = _b64u_decode(sig_b64)
         except Exception:
-            return False
+            return None
 
         if not isinstance(header, dict) or not isinstance(claims, dict):
-            return False
+            return None
 
         alg = str(header.get("alg") or "")
         if alg not in {"RS256", "ES256"}:
             logger.warning("JWKS reject: unsupported alg=%r", alg)
-            return False
+            return None
 
         # Validate standard claims BEFORE/ALONGSIDE cryptographic verification
         now = self._clock()
         exp = claims.get("exp")
         if not isinstance(exp, int | float) or now > float(exp) + self._skew:
             logger.warning("JWKS reject: token expired")
-            return False
+            return None
 
         nbf = claims.get("nbf")
         if isinstance(nbf, int | float) and now + self._skew < float(nbf):
             logger.warning("JWKS reject: token not yet valid")
-            return False
+            return None
 
         sub = claims.get("sub")
-        if not isinstance(sub, str) or not hmac.compare_digest(sub, self.expected_sub):
-            logger.warning("JWKS reject: sub mismatch (got_type=%s)", type(sub).__name__)
-            return False
+        if not isinstance(sub, str) or not sub.strip():
+            logger.warning("JWKS reject: no sub (got_type=%s)", type(sub).__name__)
+            return None
+        if self.expected_sub is not None and not hmac.compare_digest(sub, self.expected_sub):
+            logger.warning("JWKS reject: sub mismatch")
+            return None
 
         if self.expected_iss is not None:
             iss = claims.get("iss")
@@ -206,7 +213,7 @@ class CachedJwksVerifier:
                 logger.warning(
                     "JWKS reject: iss mismatch (got=%r expected=%r)", iss, self.expected_iss
                 )
-                return False
+                return None
 
         if self.expected_aud is not None:
             aud = claims.get("aud")
@@ -222,14 +229,14 @@ class CachedJwksVerifier:
                 logger.warning(
                     "JWKS reject: aud mismatch (got=%r expected=%r)", aud, self.expected_aud
                 )
-                return False
+                return None
 
         kid = header.get("kid")
         try:
             await self._ensure_keys(force_refresh=False)
         except Exception as exc:
             logger.warning("JWKS reject: fetch failed (%s)", type(exc).__name__)
-            return False
+            return None
 
         candidates: list[rsa.RSAPublicKey | ec.EllipticCurvePublicKey] = []
         if isinstance(kid, str) and kid.strip():
@@ -239,7 +246,7 @@ class CachedJwksVerifier:
                     await self._ensure_keys(force_refresh=True)
                 except Exception as exc:
                     logger.warning("JWKS reject: refresh failed (%s)", type(exc).__name__)
-                    return False
+                    return None
                 key = self._keys_by_kid.get(kid.strip())
             if key is not None:
                 candidates.append(key)
@@ -252,7 +259,7 @@ class CachedJwksVerifier:
                 kid,
                 sorted(self._keys_by_kid.keys()),
             )
-            return False
+            return None
 
         signing_input = f"{hdr_b64}.{pld_b64}".encode("ascii")
         verified = any(
@@ -266,4 +273,5 @@ class CachedJwksVerifier:
         )
         if not verified:
             logger.warning("JWKS reject: invalid signature for kid=%r", kid)
-        return verified
+            return None
+        return claims

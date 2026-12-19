@@ -1,0 +1,235 @@
+/* The install claim screen (#189). PartyFact tokens (frontend/src/home/home.css §4), system
+   fonts: nothing here loads before the install is claimed except this page and its script. */
+
+:root {
+  --pf-ground: #F9F7F4;
+  --pf-panel: #FFFFFF;
+  --pf-fill: #EEEDE9;
+  --pf-ink: #0B2026;
+  --pf-ink-2: #303F47;
+  --pf-ink-3: #5A6F77;
+  --pf-ring: #BCC6CA;
+  --pf-lava: #FF3621;
+  --pf-on-lava: #0B2026;
+  --pf-claude: #00875C;
+  --pf-deposit-ink: #8A5800;
+  --pf-rule: rgba(107, 128, 136, 0.34);
+  --pf-sans: "DM Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --pf-mono: "DM Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --pf-radius: 3px;
+  --pf-pad: clamp(20px, 3.9vw, 56px);
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --pf-ground: #0B2026;
+  --pf-panel: #11292F;
+  --pf-fill: #1B3139;
+  --pf-ink: #F9F7F4;
+  --pf-ink-2: #C2CCD0;
+  --pf-ink-3: #8FA3AB;
+  --pf-ring: #3A535D;
+  --pf-claude: #00A972;
+  --pf-deposit-ink: #FFAB00;
+  --pf-rule: rgba(124, 149, 157, 0.3);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--pf-ground);
+  color: var(--pf-ink);
+  font-family: var(--pf-sans);
+  font-size: 17px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+.claim-bar {
+  display: flex;
+  align-items: center;
+  height: 68px;
+  padding: 0 var(--pf-pad);
+  border-bottom: 1px solid var(--pf-rule);
+}
+
+.claim-mark {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 700;
+  font-size: 18px;
+  line-height: 1;
+  letter-spacing: -0.01em;
+}
+
+.claim-mark-icon {
+  width: 22px;
+  height: 22px;
+  color: var(--pf-lava);
+}
+
+.claim {
+  width: min(100%, 560px + 2 * var(--pf-pad));
+  margin: 0 auto;
+  padding: clamp(48px, 10vh, 112px) var(--pf-pad) 64px;
+}
+
+.claim-eyebrow {
+  margin: 0 0 14px;
+  font-family: var(--pf-mono);
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--pf-ink-3);
+}
+
+.claim[data-state="yours"] .claim-eyebrow {
+  color: var(--pf-claude);
+}
+
+.claim[data-state="not_your_install"] .claim-eyebrow,
+.claim[data-state="unavailable"] .claim-eyebrow,
+.claim[data-state="error"] .claim-eyebrow {
+  color: var(--pf-deposit-ink);
+}
+
+h1 {
+  margin: 0 0 20px;
+  font-size: clamp(30px, 4.2vw, 40px);
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+  font-weight: 700;
+  outline: none;
+}
+
+.claim p {
+  margin: 0 0 16px;
+  color: var(--pf-ink-2);
+}
+
+.claim-who {
+  margin: 28px 0;
+  padding: 0;
+  border-top: 1px solid var(--pf-rule);
+}
+
+.claim-who div {
+  display: grid;
+  grid-template-columns: 9.5em 1fr;
+  gap: 4px 16px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--pf-rule);
+}
+
+.claim-who dt {
+  font-family: var(--pf-mono);
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--pf-ink-3);
+  padding-top: 2px;
+}
+
+.claim-who dd {
+  margin: 0;
+  font-family: var(--pf-mono);
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.claim-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  margin-top: 28px;
+}
+
+.claim-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 0 26px;
+  border: 1px solid var(--pf-lava);
+  border-radius: var(--pf-radius);
+  background: var(--pf-lava);
+  color: var(--pf-on-lava);
+  font: 600 16px/1 var(--pf-sans);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.claim-button:hover:not(:disabled) {
+  background: #FF5F4D;
+}
+
+.claim-button:disabled {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+.claim-button:focus-visible,
+.claim a:focus-visible {
+  outline: 2px solid var(--pf-ink);
+  outline-offset: 3px;
+}
+
+.claim-note {
+  font-size: 15px;
+  color: var(--pf-ink-3);
+}
+
+.claim .claim-note {
+  margin: 0;
+  color: var(--pf-ink-3);
+}
+
+.claim-admin {
+  margin: 28px 0 0;
+  padding: 18px 20px;
+  border: 1px solid var(--pf-ring);
+  border-left: 3px solid var(--pf-deposit-ink);
+  border-radius: var(--pf-radius);
+  background: var(--pf-panel);
+}
+
+.claim-admin h2 {
+  margin: 0 0 8px;
+  font-family: var(--pf-mono);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--pf-ink-3);
+}
+
+.claim .claim-admin p {
+  margin: 0;
+  color: var(--pf-ink);
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.claim-error {
+  margin-top: 16px;
+  color: var(--pf-deposit-ink);
+  font-size: 15px;
+}
+
+@media (max-width: 480px) {
+  .claim-who div {
+    grid-template-columns: 1fr;
+  }
+
+  .claim-button {
+    width: 100%;
+  }
+}
