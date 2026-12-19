@@ -1,4 +1,10 @@
-"""TDD (#137): prepare_worker bootstrap + preflight contract (spec §9.0). Issue 6 implements."""
+"""TDD (#137): prepare_worker bootstrap + preflight contract (spec §9.0). Issue 6 implements.
+
+Covered elsewhere, not repeated here: the raw agent binary paths
+(test_codaf_wrapper_raw_binaries_140), a real prepare_worker end to end
+(test_worker_bootstrap_preparer_140), and the empty slot failing closed
+(test_sandbox_dispatcher_139::test_create_fails_closed_without_prepare_worker_before_any_sandbox).
+"""
 
 from __future__ import annotations
 
@@ -6,8 +12,6 @@ import hashlib
 
 import pytest
 
-from codaf.interfaces.fake_sandbox import InMemorySandboxClient
-from codaf.interfaces.sandbox import ExecResult, SandboxClient, SandboxSpec
 from codaf.interfaces.worker import (
     AGENT_BINARIES,
     BOOTSTRAP_SCRIPT_PATH,
@@ -21,11 +25,8 @@ from codaf.interfaces.worker import (
     PreflightCheck,
     PreflightCheckName,
     PreparedWorker,
-    PrepareWorker,
     WorkerAttempt,
-    WorkerHardeningUnavailableError,
     ensure_preflight_passed,
-    require_prepare_worker,
     run_folder_path,
 )
 
@@ -53,13 +54,6 @@ def test_fixed_paths_match_spec_9_0() -> None:
     assert CLAUDE_MANAGED_SETTINGS_DROPIN == "/etc/claude-code/managed-settings.d/50-partyfact.json"
     assert CODEX_REQUIREMENTS_PATH == "/etc/codex/requirements.toml"
     assert WORKER_USER == "sandbox-agent"
-
-
-def test_raw_agent_binaries_match_spec_7_3() -> None:
-    assert AGENT_BINARIES == {
-        AgentHarness.CLAUDE: "/usr/local/libexec/claude",
-        AgentHarness.CODEX: "/usr/local/libexec/codex-package/bin/codex",
-    }
 
 
 def test_required_preflight_checks_cover_every_spec_bullet() -> None:
@@ -152,30 +146,6 @@ def test_ensure_preflight_passed_raises_hardening_failed_with_the_checks() -> No
         ensure_preflight_passed(attempt, _all_passed()[1:])
 
 
-async def test_a_conforming_prepare_worker_runs_against_the_fake_client() -> None:
-    async def prepare(sandbox_client: SandboxClient, attempt: WorkerAttempt) -> PreparedWorker:
-        await sandbox_client.upload(attempt.sandbox_id, BOOTSTRAP_SCRIPT_PATH, b"#!/bin/sh\n")
-        res = await sandbox_client.exec(attempt.sandbox_id, ["sudo", "-n", "true"])
-        checks = tuple(
-            PreflightCheck(n, passed=(res.exit_code != 0) if n == "sudo_denied" else True)
-            for n in PreflightCheckName
-        )
-        return PreparedWorker(
-            attempt=attempt,
-            preflight=ensure_preflight_passed(attempt, checks),
-            agent_binary=AGENT_BINARIES[attempt.harness],
-        )
-
-    fn: PrepareWorker = prepare
-    client = InMemorySandboxClient()
-    info = await client.create(SandboxSpec(name="pf-run-r1", idle_timeout_seconds=600))
-    with pytest.raises(HardeningFailedError):  # fake sudo succeeds by default → not hardened
-        await fn(client, _attempt(sandbox_id=info.sandbox_id))
-    client.add_exec_handler(lambda c: ExecResult(1, "", "password required"))
-    worker = await fn(client, _attempt(sandbox_id=info.sandbox_id))
-    assert worker.agent_binary == "/usr/local/libexec/claude"
-
-
 @pytest.mark.parametrize(
     "folder",
     [
@@ -199,13 +169,3 @@ def test_attempt_and_prepared_worker_freeze_collections() -> None:
         attempt=attempt, preflight=list(_all_passed()), agent_binary=AGENT_BINARIES["claude"]
     )
     assert isinstance(worker.preflight, tuple)
-
-
-def test_require_prepare_worker_fails_closed_when_the_slot_is_empty() -> None:
-    with pytest.raises(WorkerHardeningUnavailableError):
-        require_prepare_worker(None)
-
-    async def prepare(sandbox_client: SandboxClient, attempt: WorkerAttempt) -> PreparedWorker:
-        raise AssertionError
-
-    assert require_prepare_worker(prepare) is prepare
