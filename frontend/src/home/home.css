@@ -1069,6 +1069,13 @@ a.pf-code-url:hover {
     font-size: clamp(12.5px, calc(6.17px + 0.833vh), 14.5px);
   }
 
+  /* Pushed down on a short or narrow window, the rows can sit over the detector's rings and
+     labels: the readout is opaque, as the vertex label is */
+  .pf-readout-launch,
+  .pf-readout-launch caption {
+    background: var(--pf-ground);
+  }
+
   .pf-readout-launch td {
     padding-block: clamp(2px, calc(2.083vh - 13.83px), 7px);
   }

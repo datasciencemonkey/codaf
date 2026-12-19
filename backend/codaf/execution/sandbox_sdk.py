@@ -263,6 +263,10 @@ class SdkSandboxClient:
             return SandboxReachability(
                 state="unreachable", checked_at=time.time(), error="CredentialUnavailableError"
             )
+        except Exception as exc:  # noqa: BLE001 - a stale read never awaits this task
+            return SandboxReachability(
+                state="unreachable", checked_at=time.time(), error=type(exc).__name__
+            )
 
         def run() -> None:
             # One page of one Sandbox: a read, never a create

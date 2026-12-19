@@ -42,7 +42,10 @@ the readout in `Launch.tsx` and the `.pf-stage-launch` / `.pf-readout-launch` ru
 - The probe is `next(iter(api.list_sandboxes(page_size=1)), None)`: a single
   `GET /api/2.0/sandboxes?page_size=1` (the SDK generator fetches page 2 only if iterated). It is
   single-flight: concurrent callers share one task. Any list failure records `unreachable` with
-  the error type.
+  the error type (failing to list is "could not list", whatever the reason). Any token failure is
+  returned rather than raised, because a stale read never awaits the task.
+- A stale answer can be of any age on the first read after a quiet spell. It carries
+  `checked_at`, and the reaper's 15-minute SDK calls keep it recent in practice.
 - **Never put a deadline around `access_token()`.** It may run a single-use refresh at the IdP;
   cancelling it mid-POST loses the rotated token and pauses the sign-in (review finding). The
   probe fetches the token unbounded and bounds only the list call.
@@ -86,8 +89,11 @@ the readout in `Launch.tsx` and the `.pf-stage-launch` / `.pf-readout-launch` ru
 - At 901–1100px wide the chips wrap to two or three lines (main's three-row readout already
   overlapped them at about 760px tall). There `.pf-stage-launch` is `overflow: clip visible`, so the
   stage clips only sideways: the readout runs below the stage and the page scrolls to it (37px at
-  1024×760, 12px at 1024×1000). The detector is at most 66vw there, so at most a sliver of its
-  bottom ring shows below the stage. The last grid track is `minmax(0, 34px)`.
+  1024×760, 12px at 1024×1000). Pushed down, the rows can sit over the detector's rings and its
+  rotated BUILT-ON label (1024×760), so on desktop the Launch readout and its caption have an
+  opaque `--pf-ground` background. The CUJ's hit test cannot see a drawing behind text, so check
+  a capture. The last grid track is `minmax(0, 34px)`. This scroll is a deliberate departure from
+  §7.1's "no content below the stage", only in that band.
 - Scanned 901–1920px wide × 760–1000px tall (throwaway script): every readout cell is visible
   after scrolling to it, the chips-to-caption gap is 10px, and nothing scrolls sideways. The
   Launch CUJ checks visibility at 1024×760.
