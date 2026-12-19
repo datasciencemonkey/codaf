@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import sys
 import types
 from dataclasses import replace
@@ -173,33 +174,51 @@ def test_load_providers_surfaces_broken_imports_inside_a_provider(
         reg.load_providers(("codaf_test_broken_137",))
 
 
-def test_sandbox_provider_registers_only_its_two_slots() -> None:
-    # #139: codaf.execution.sandbox owns sandbox_client and target_resolver; nothing else.
+# The one slot-ownership table: each provider module, the slots it owns (slot -> factory name),
+# and whether its hook leaves a slot someone (e.g. a test) already overrode alone.
+SLOT_OWNERS = (
+    ("codaf.auth.secure_code", {SLOT_BROKER: "build_secure_code_broker"}, False),
+    (
+        "codaf.execution.sandbox",
+        {"sandbox_client": "build_sandbox_client", "target_resolver": "build_target_resolver"},
+        True,
+    ),
+    ("codaf.execution.worker_bootstrap", {SLOT_PREPARE_WORKER: "build_prepare_worker"}, True),
+    ("codaf.publisher.run_publisher", {"publisher": "build_run_publisher"}, True),
+)
+
+
+def test_the_ownership_table_lists_every_provider_module_in_load_order() -> None:
+    assert tuple(module for module, _, _ in SLOT_OWNERS) == COMPONENT_PROVIDER_MODULES
     reg = ComponentRegistry(_defaults())
-    reg.load_providers(("codaf.execution.sandbox",))
-    assert {s for s in COMPONENT_SLOTS if reg.is_overridden(s)} == {
-        "sandbox_client",
-        "target_resolver",
-    }
+    assert reg.load_providers() == list(COMPONENT_PROVIDER_MODULES)
+    assert all(reg.is_overridden(s) for s in COMPONENT_SLOTS)
 
 
-def test_secure_code_provider_owns_the_broker_slot() -> None:
-    # #138: secure_code owns the broker slot (#139: sandbox_client/target_resolver).
-    from codaf.auth.secure_code import build_secure_code_broker
-
+@pytest.mark.parametrize(("module", "owned", "keeps_override"), SLOT_OWNERS)
+def test_each_provider_module_owns_only_its_slots(
+    module: str, owned: dict[str, str], keeps_override: bool
+) -> None:
+    mod = importlib.import_module(module)
     reg = ComponentRegistry(_defaults())
-    reg.load_providers()
-    assert reg.factory_for(SLOT_BROKER) is build_secure_code_broker
+    assert reg.load_providers((module,)) == [module]
+    assert {s for s in COMPONENT_SLOTS if reg.is_overridden(s)} == set(owned)
+    for slot, factory_name in owned.items():
+        assert reg.factory_for(slot) is getattr(mod, factory_name)
+    mod.register_components(reg)  # the same factories again are a no-op
+    assert {s for s in COMPONENT_SLOTS if reg.is_overridden(s)} == set(owned)
+    assert all(reg.factory_for(slot) is getattr(mod, name) for slot, name in owned.items())
 
+    if keeps_override:
+        mine = ComponentRegistry(_defaults())
 
-def test_worker_bootstrap_provider_registers_only_prepare_worker() -> None:
-    # #140: codaf.execution.worker_bootstrap owns prepare_worker; nothing else.
-    from codaf.execution.worker_bootstrap import build_prepare_worker
+        def override(ctx: ComponentContext) -> None:
+            return None
 
-    reg = ComponentRegistry(_defaults())
-    reg.load_providers(("codaf.execution.worker_bootstrap",))
-    assert {s for s in COMPONENT_SLOTS if reg.is_overridden(s)} == {SLOT_PREPARE_WORKER}
-    assert reg.factory_for(SLOT_PREPARE_WORKER) is build_prepare_worker
+        for slot in owned:
+            mine.register(slot, override)
+        mod.register_components(mine)
+        assert all(mine.factory_for(slot) is override for slot in owned)
 
 
 def test_a_hook_that_fails_partway_is_retried_on_the_next_load(
@@ -245,12 +264,3 @@ def test_context_carries_the_github_vault_for_the_publisher() -> None:
     vault = object()
     assert _ctx().github_vault is None
     assert replace(_ctx(), github_vault=vault).github_vault is vault
-
-
-def test_run_publisher_provider_registers_only_the_publisher_slot() -> None:
-    from codaf.publisher.run_publisher import build_run_publisher
-
-    reg = ComponentRegistry(_defaults())
-    reg.load_providers(("codaf.publisher.run_publisher",))
-    assert {s for s in COMPONENT_SLOTS if reg.is_overridden(s)} == {"publisher"}
-    assert reg.factory_for("publisher") is build_run_publisher

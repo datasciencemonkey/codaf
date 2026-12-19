@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -71,29 +72,6 @@ async def _seed_heartbeat(
 # --- /api/worker/status reports heartbeat age and online ------------------------------------
 
 
-async def test_nine_minute_old_heartbeat_reports_the_worker_offline(
-    db_conn: psycopg.AsyncConnection,
-) -> None:
-    await _seed_heartbeat(db_conn, "9 minutes")
-
-    status = await _status(db_conn)
-
-    assert status["online"] is False
-    assert isinstance(status["heartbeat_age_seconds"], int)
-    assert 540 <= status["heartbeat_age_seconds"] < 560
-
-
-async def test_fresh_heartbeat_reports_the_worker_online(
-    db_conn: psycopg.AsyncConnection,
-) -> None:
-    await _seed_heartbeat(db_conn, "20 seconds")
-
-    status = await _status(db_conn)
-
-    assert status["online"] is True
-    assert 20 <= status["heartbeat_age_seconds"] < 40
-
-
 async def test_no_heartbeat_row_is_unknown_not_a_false_offline_alarm(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
@@ -139,21 +117,34 @@ async def test_newest_heartbeat_wins_when_an_old_worker_id_lingers(
 
 
 def test_the_stale_threshold_is_three_whole_minutes() -> None:
+    # The one place the threshold value and its edge are asserted (lowest layer). Whole seconds,
+    # so the reported age and the online verdict can never disagree at the edge.
     assert attention_api.STALE_HEARTBEAT_SECONDS == 180
-    # Whole seconds, so the reported age and the online verdict can never disagree at the edge
     assert isinstance(attention_api.STALE_HEARTBEAT_SECONDS, int)
 
+    def beat(age: int) -> attention_api.WorkerHeartbeat:
+        return attention_api.WorkerHeartbeat("w", 1, datetime.now(UTC), age_seconds=age)
 
-@pytest.mark.parametrize("age", ["15 seconds", "170 seconds", "190 seconds", "9 minutes", "3 days"])
+    assert beat(180).online is True
+    assert beat(181).online is False
+
+
+@pytest.mark.parametrize(
+    ("age", "online", "low", "high"),
+    [("20 seconds", True, 20, 40), ("9 minutes", False, 540, 560)],
+)
 async def test_worker_status_matches_the_attention_stale_heartbeat_item(
-    db_conn: psycopg.AsyncConnection, age: str
+    db_conn: psycopg.AsyncConnection, age: str, online: bool, low: int, high: int
 ) -> None:
     await _seed_heartbeat(db_conn, age)
 
     status = await _status(db_conn)
     stale = await _stale_items(db_conn)
 
-    assert status["online"] is (not stale)
+    assert isinstance(status["heartbeat_age_seconds"], int)
+    assert low <= status["heartbeat_age_seconds"] < high
+    assert status["online"] is online
+    assert bool(stale) is (not online)
     if stale:
         assert abs(stale[0]["age_seconds"] - status["heartbeat_age_seconds"]) <= 1
 

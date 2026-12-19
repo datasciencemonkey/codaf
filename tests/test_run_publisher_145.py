@@ -17,7 +17,7 @@ import httpx
 import pytest
 
 from codaf.github.vault import GitHubTokenVault
-from codaf.interfaces.components import SLOT_PUBLISHER, ComponentContext, ComponentRegistry
+from codaf.interfaces.components import ComponentContext
 from codaf.publisher.bundle_checker import BundleCheckResult
 from codaf.publisher.run_publisher import (
     OriginRepoCache,
@@ -25,7 +25,6 @@ from codaf.publisher.run_publisher import (
     OriginUnreachableError,
     RunPublisher,
     build_run_publisher,
-    register_components,
 )
 
 REPO = "acme/connector"
@@ -304,25 +303,6 @@ def test_the_slot_factory_builds_a_publisher_over_the_boot_vault() -> None:
     assert isinstance(pub, RunPublisher) and pub.vault is vault
     with pytest.raises(ValueError, match="github_vault"):
         build_run_publisher(_ctx())
-
-
-def test_register_components_keeps_a_test_override() -> None:
-    reg = ComponentRegistry(
-        {
-            "broker": lambda c: None,
-            "sandbox_client": lambda c: None,
-            "prepare_worker": lambda c: None,
-            "target_resolver": lambda c: None,
-            "publisher": lambda c: None,
-        }
-    )
-
-    def mine(ctx: ComponentContext) -> None:
-        return None
-
-    reg.register(SLOT_PUBLISHER, mine)
-    register_components(reg)
-    assert reg.factory_for(SLOT_PUBLISHER) is mine
 
 
 async def test_pin_errors_say_whether_a_retry_can_help(tmp_path: Path) -> None:

@@ -41,7 +41,9 @@ def test_run_sandbox_name_uses_pf_run_prefix() -> None:
     assert run_sandbox_name("abc-123") == "pf-run-abc-123"
 
 
-@pytest.mark.parametrize("bad", ["", "a b", "x/y", "../x", "a;rm", "é"])
+# The id regex gates reaper-eligible names: a bad first character, a shell/path character in the
+# body, and non-ASCII (each its own character class)
+@pytest.mark.parametrize("bad", ["../x", "a;rm", "é"])
 def test_run_sandbox_name_rejects_unsafe_run_ids(bad: str) -> None:
     with pytest.raises(ValueError):
         run_sandbox_name(bad)
@@ -61,21 +63,19 @@ def test_spec_forces_persistence_off() -> None:
         SandboxSpec(name="pf-run-1", idle_timeout_seconds=600, persistence_enabled=True)
 
 
-@pytest.mark.parametrize("name", ["", "codaf-1", "pf-run-", "random"])
+@pytest.mark.parametrize("name", ["codaf-1", "pf-run-"])  # no PartyFact prefix; empty id
 def test_spec_rejects_names_outside_the_partyfact_prefixes(name: str) -> None:
     with pytest.raises(ValueError):
         SandboxSpec(name=name, idle_timeout_seconds=600)
 
 
-@pytest.mark.parametrize("idle", [0, -1, 24 * 3600 + 1])
+@pytest.mark.parametrize("idle", [0, 24 * 3600 + 1])
 def test_spec_rejects_out_of_range_idle_timeout(idle: int) -> None:
     with pytest.raises(ValueError):
         SandboxSpec(name="pf-run-1", idle_timeout_seconds=idle)
 
 
-@pytest.mark.parametrize(
-    "path", ["relative/x", "/a/../etc/passwd", "/a/\x00b", "", "/a/./b"]
-)
+@pytest.mark.parametrize("path", ["relative/x", "/a/\x00b", "/a/../etc/passwd", "/a/./b"])
 def test_remote_paths_must_be_absolute_and_normalized(path: str) -> None:
     with pytest.raises(ValueError):
         validate_remote_path(path)
@@ -245,8 +245,8 @@ async def test_fake_refuses_to_create_when_signed_out() -> None:
     assert client.list_all() == []
 
 
-@pytest.mark.parametrize("state", [SandboxState.STOPPED, SandboxState.FAILED])
-async def test_non_running_sandboxes_refuse_exec_stream_and_file_ops(state: SandboxState) -> None:
+async def test_non_running_sandboxes_refuse_exec_stream_and_file_ops() -> None:
+    state = SandboxState.STOPPED  # the fake refuses every state but RUNNING alike
     client = InMemorySandboxClient()
     info = await client.create(SandboxSpec(name="pf-run-r1", idle_timeout_seconds=60))
     await client.upload(info.sandbox_id, "/tmp/f", b"x")

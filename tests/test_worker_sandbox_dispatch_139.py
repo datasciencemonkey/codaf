@@ -1,6 +1,9 @@
 """TDD (#139): FactoryWorker drives the SDK dispatcher, records attempts, and reaps.
 
 Real embedded Postgres (``db_conn``) + ``InMemorySandboxClient``: no live Sandboxes.
+
+A missing prepare_worker takes the same failed-launch path as signed-out (below); the dispatcher
+refusing it before any Sandbox exists is test_sandbox_dispatcher_139.
 """
 
 from __future__ import annotations
@@ -235,21 +238,6 @@ async def test_signed_out_launch_fails_cleanly_with_the_sign_in_reason(
         assert "Sign in with secure code" in summary
         assert sandbox_id is None
         assert rig.client.list_all() == [] and await _attempts(db_conn) == []
-    finally:
-        await worker.stop()
-
-
-async def test_missing_prepare_worker_fails_closed_without_a_sandbox(
-    pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any
-) -> None:
-    await _seed(db_conn)
-    rig = _Rig(prepare=None, result={"status": "ok"})
-    worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
-    try:
-        await worker.tick()
-        state, summary, _, _ = await _run(db_conn)
-        assert state == "failed" and "prepare_worker" in summary
-        assert rig.client.list_all() == []
     finally:
         await worker.stop()
 

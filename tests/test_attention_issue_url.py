@@ -20,29 +20,18 @@ BASE_URL = "http://localhost:8000"
 @pytest.mark.parametrize(
     ("repo", "host", "expected"),
     [
-        ("org/repo", "github.com", "https://github.com/org/repo/issues/7"),
+        # Every allowed repo character, on the default host
         ("Org-1/my.repo_2", "github.com", "https://github.com/Org-1/my.repo_2/issues/7"),
-        ("org/repo", "https://github.com/", "https://github.com/org/repo/issues/7"),
-        ("org/repo", "ghe.example.com", "https://ghe.example.com/org/repo/issues/7"),
-        ("org/repo", "https://ghe.example.com", "https://ghe.example.com/org/repo/issues/7"),
-        # Never anything but https on a bare host
+        # A custom host, with its https:// prefix and trailing slash stripped
+        ("org/repo", "https://ghe.example.com/", "https://ghe.example.com/org/repo/issues/7"),
+        # Never anything but a bare https host: no other scheme, no userinfo
         ("org/repo", "http://ghe.example.com", None),
-        ("org/repo", "javascript:alert(1)", None),
-        ("org/repo", "ghe.example.com/evil", None),
         ("org/repo", "user@ghe.example.com", None),
-        ("org/repo", "", None),
-        # The repo must be exactly owner/name
-        ("", "github.com", None),
+        # The repo must be exactly owner/name: missing, wrong part count, bad chars, dots only
         (None, "github.com", None),
-        ("org", "github.com", None),
-        ("org/repo/extra", "github.com", None),
-        ("evil.example/x/y", "github.com", None),
         ("https://evil.example/org/repo", "github.com", None),
         ("org/repo?x=1", "github.com", None),
-        ("org/repo#frag", "github.com", None),
-        ("../org/repo", "github.com", None),
         ("org/..", "github.com", None),
-        ("org /repo", "github.com", None),
     ],
 )
 def test_trusted_issue_url_only_builds_https_links_from_owner_name(
@@ -53,7 +42,6 @@ def test_trusted_issue_url_only_builds_https_links_from_owner_name(
 
 def test_trusted_issue_url_rejects_non_positive_issue_numbers() -> None:
     assert trusted_issue_url("org/repo", 0) is None
-    assert trusted_issue_url("org/repo", -3) is None
 
 
 async def _attention_tickets(

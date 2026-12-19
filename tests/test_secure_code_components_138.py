@@ -17,12 +17,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 import codaf.auth.secure_code as secure_code
 from codaf.auth.broker import DatabricksCredentialBroker
 from codaf.auth.cred_store import EncryptedCredentialStore
-from codaf.interfaces.components import (
-    COMPONENT_PROVIDER_MODULES,
-    SLOT_BROKER,
-    ComponentContext,
-    ComponentRegistry,
-)
+from codaf.interfaces.components import SLOT_BROKER, ComponentContext
 from codaf.interfaces.credentials import CredentialKind, CredentialUnavailableError
 from codaf.runtime import build_component_registry
 from secure_code_idp import SecureCodeIdP
@@ -51,17 +46,7 @@ def _ctx(conn: object) -> ComponentContext:
     )
 
 
-def test_module_is_the_listed_broker_provider() -> None:
-    assert "codaf.auth.secure_code" in COMPONENT_PROVIDER_MODULES
-
-
-def test_register_components_claims_only_the_broker_slot() -> None:
-    registry: ComponentRegistry = build_component_registry()
-    registry.load_providers(["codaf.auth.secure_code"])
-    assert registry.is_overridden(SLOT_BROKER)
-    assert registry.factory_for(SLOT_BROKER) is secure_code.build_secure_code_broker
-    for slot in ("sandbox_client", "prepare_worker", "target_resolver"):
-        assert not registry.is_overridden(slot)
+# Slot ownership (this module owns only `broker`) is the table in test_interfaces_components_137.
 
 
 async def test_factory_builds_the_secure_code_broker_without_reading_oauth_settings(

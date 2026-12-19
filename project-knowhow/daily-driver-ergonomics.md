@@ -5,7 +5,7 @@ description: Daily-driver ergonomics (#108). Runs above the fold with the Regist
 # Daily-Driver Ergonomics Know-How
 
 Verified while building issue #108 (`frontend/src/App.tsx`, `components/CommandPalette.tsx`,
-`styles.css`) with `App.dailyDriver.test.tsx`, `styles.dailyDriver.test.ts`, the extended
+`styles.css`) with `App.dailyDriver.test.tsx`, `styles.test.ts` (was `styles.dailyDriver.test.ts`), the extended
 `tests/test_e2e_playwright_cuj.py`, and three live `DualListenerServer` + pgserver harnesses
 (2 factories + GitHub, 0 factories, 2 factories signed out) in headless Chrome at 1440×900 and
 1280×800, light and dark.

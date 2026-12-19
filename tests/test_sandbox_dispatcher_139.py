@@ -314,7 +314,9 @@ async def test_create_fails_closed_without_prepare_worker_before_any_sandbox() -
         workspace_host=HOST,
         owner_workspace_user=OWNER,
     )
-    with pytest.raises(WorkerHardeningUnavailableError):
+    # The reason names the slot; the worker writes it into the failed run's summary (the
+    # signed-out launch test in test_worker_sandbox_dispatch_139 drives that path)
+    with pytest.raises(WorkerHardeningUnavailableError, match="prepare_worker"):
         await _target(dispatcher).create(run_id=RUN, factory_id="f", base_sha=BASE)
     assert client.list_all() == []
 

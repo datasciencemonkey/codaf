@@ -88,6 +88,8 @@ async def _seed_heartbeat(db_conn: psycopg.AsyncConnection, age: str) -> None:
 
 
 # --- stale_heartbeat: say plainly that the worker is offline -------------------------------
+# The threshold itself (and that a fresh heartbeat raises no item) is
+# test_worker_status_truth::test_the_stale_threshold_is_three_whole_minutes and its agreement table.
 
 
 async def test_stale_heartbeat_explains_the_offline_worker_in_plain_english(
@@ -140,14 +142,6 @@ async def test_worker_offline_leads_the_queue_because_it_blocks_every_queued_run
     assert {i["kind"] for i in items[1:]} == {"needs_human", "ticket_approval", "failed"}
 
 
-async def test_fresh_heartbeat_raises_no_worker_offline_item(
-    db_conn: psycopg.AsyncConnection,
-) -> None:
-    await _seed_factory(db_conn)
-    await _seed_heartbeat(db_conn, "30 seconds")
-    assert _of_kind(await _attention(db_conn), "stale_heartbeat") == []
-
-
 # --- failed: surface the latest un-superseded failed attempt -------------------------------
 
 
@@ -161,9 +155,11 @@ async def test_failed_run_surfaces_with_run_identity_attempt_and_summary(
         issue_number=6,
         summary="Bundle checker rejected .github/workflows/ci.yml change",
     )
+    await _seed_run(db_conn, "run-quiet", issue_number=7, summary=None, age="10 minutes")
 
-    [failed] = _of_kind(await _attention(db_conn), "failed")
+    failed, quiet = _of_kind(await _attention(db_conn), "failed")
 
+    assert quiet["run_id"] == "run-quiet" and quiet["summary"] == ""  # no summary -> ""
     assert failed == {
         "id": "run-failed-1",
         "kind": "failed",
@@ -236,15 +232,6 @@ async def test_failed_runs_are_capped_and_newest_first(
     assert len(failed) == 50
     assert failed[0]["run_id"] == "run-01"
     assert failed[-1]["run_id"] == "run-50"
-
-
-async def test_failed_run_without_summary_carries_an_empty_string(
-    db_conn: psycopg.AsyncConnection,
-) -> None:
-    await _seed_factory(db_conn)
-    await _seed_run(db_conn, "run-quiet", summary=None)
-    [failed] = _of_kind(await _attention(db_conn), "failed")
-    assert failed["summary"] == ""
 
 
 # --- getting_started: a brand-new workstation is never a dead end ---------------------------

@@ -8,13 +8,11 @@ import pytest
 from codaf.db.migrations import VERSIONED_MIGRATIONS, migration_block_owner
 
 
-def test_sandbox_attempts_migration_sits_in_the_issue_5_block() -> None:
-    versions = {v: name for v, name, _ in VERSIONED_MIGRATIONS}
-    assert versions[151] == "sandbox_attempts"
-    assert migration_block_owner(151) == 5
-
-
 async def test_sandbox_attempts_table_shape(db_conn: psycopg.AsyncConnection) -> None:
+    # Applied migrations are never renumbered. That 151 sits in a valid block is
+    # test_migration_blocks_137::test_current_versioned_migrations_follow_the_scheme.
+    assert {v: name for v, name, _ in VERSIONED_MIGRATIONS}[151] == "sandbox_attempts"
+    assert migration_block_owner(151) == 5  # build-plan issue 5 (#139)
     cur = await db_conn.execute(
         """
         SELECT column_name FROM information_schema.columns
