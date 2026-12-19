@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import "./secureCodeSignIn.css";
+import "./secureCodeSignIn.styles.css";
 
 /**
  * "Sign in with secure code" header control (PartyFact spec §6.2, #138).
@@ -77,6 +77,20 @@ export function formatRenewsUntil(epochSeconds: number, now: Date): string {
   return `${time} on ${month} ${at.getDate()}`;
 }
 
+const SESSION_STATES: ReadonlySet<string> = new Set(["signed_out", "signed_in", "sign_in_again"]);
+
+/** A secure-code status, or null when the reply is anything else (the control stays hidden). */
+function asStatus(body: unknown): SessionStatus | null {
+  if (!body || typeof body !== "object") return null;
+  const b = body as Record<string, unknown>;
+  if (typeof b.state !== "string" || !SESSION_STATES.has(b.state)) return null;
+  return {
+    state: b.state as SessionState,
+    renews_until: typeof b.renews_until === "number" ? b.renews_until : null,
+    scopes: Array.isArray(b.scopes) ? b.scopes.map(String) : [],
+  };
+}
+
 async function readFlowError(resp: Response): Promise<FlowError> {
   try {
     const body = await resp.json();
@@ -148,8 +162,7 @@ export function SecureCodeSignIn({
         setStatus(null);
         return;
       }
-      const body = (await resp.json()) as SessionStatus;
-      setStatus(body);
+      setStatus(asStatus(await resp.json()));
     } catch {
       setStatus(null);
     }
@@ -157,8 +170,18 @@ export function SecureCodeSignIn({
 
   useEffect(() => {
     void refresh();
-    const timer = window.setInterval(() => void refresh(), STATUS_REFRESH_MS);
-    return () => window.clearInterval(timer);
+    // Re-check now and then so the 24 h end shows "Sign in again"; never while the tab is hidden.
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "hidden") void refresh();
+    }, STATUS_REFRESH_MS);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [refresh]);
 
   const close = useCallback(() => {
@@ -235,7 +258,7 @@ export function SecureCodeSignIn({
           }
           return;
         }
-        setStatus((await resp.json()) as SessionStatus);
+        setStatus(asStatus(await resp.json()));
         setCode("");
         setPanel({ kind: "closed" });
       } catch {
@@ -250,7 +273,7 @@ export function SecureCodeSignIn({
     try {
       const resp = await post(SIGN_OUT_PATH, undefined, "Sign out of secure code");
       if (resp.ok) {
-        setStatus((await resp.json()) as SessionStatus);
+        setStatus(asStatus(await resp.json()));
         setPanel({ kind: "closed" });
         return;
       }

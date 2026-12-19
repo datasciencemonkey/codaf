@@ -5,6 +5,7 @@ import {
   registerPasskey,
   WebAuthnCancelledError,
 } from "./auth/webauthn";
+import { SecureCodeSignIn } from "./auth/SecureCodeSignIn";
 import { AttentionQueue, type AttentionItem } from "./components/AttentionQueue";
 import { ChatStarterChips } from "./components/ChatStarterChips";
 import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
@@ -2383,6 +2384,7 @@ export function App({
                 Dev bypass
               </span>
             )}
+            {isLiveMode && <SecureCodeSignIn mutatingHeaders={mutatingHeaders} />}
             <button
               type="button"
               className="codaf-cmd-trigger"
