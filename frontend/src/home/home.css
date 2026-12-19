@@ -1389,10 +1389,6 @@ a.pf-code-url:hover {
     font-size: clamp(40px, 11.5vw, 56px);
   }
 
-  /* The lede keeps its measure but uses the column, not 34 % of a phone */
-  .pf-copy .pf-lede {
-    max-width: 44ch;
-  }
 
   .pf-section-head,
   .pf-layers {
