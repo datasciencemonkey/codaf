@@ -312,7 +312,7 @@ def audit_repo(root: Path) -> list[str]:
     errors, dab = _audit_config(
         _read_optional(root / "databricks.yml"), _read_optional(root / "app.yaml")
     )
-    if (root / "app.yml").exists():
+    if any(p.name.lower() == "app.yml" for p in root.iterdir() if p.is_file()):
         errors.append("Forbidden app.yml: Databricks Apps reads it too; use app.yaml only")
 
     # 2. Verify zero Night Owl / PAT-rotation files or symbols in ANY file under backend/codaf/
@@ -393,17 +393,35 @@ def audit_repo(root: Path) -> list[str]:
 #           the committed dist/, .github/)
 #   skills  skills/**           vendored, but loaded at runtime: hosts, and Night Owl in non-.md
 #                               files (as the working-tree audit); the skills document the public
-#                               CLI client, so `all-apis` / `databricks-cli` are allowed
+#                               CLI client, so `all-apis` / `databricks-cli` are allowed (PAT
+#                               minting and pat_rotator are not)
 #   data    DATA_PREFIXES, root prose, frontend test files and test doubles (*.test.*, *.fake.*):
 #                               the credential scan only (they record the bans)
 # Every zone gets the credential scan; nothing may be a symlink, submodule or LFS pointer, because
 # the audit cannot see what those ship, and a root app.yml (Databricks Apps reads it too) is
-# refused. Only BINARY_SUFFIXES skip the text rules; a NUL byte does not make a file binary.
+# refused. Only real images and fonts (BINARY_MAGIC) skip the text rules; a NUL byte does not.
 DATA_PREFIXES = ("docs/", "tests/", "project-knowhow/", "scripts/")
 SKILLS_PREFIX = "skills/"
-BINARY_SUFFIXES = frozenset(
-    {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".woff", ".woff2", ".ttf", ".otf", ".eot"}
-)
+# An image or font is skipped only when its bytes start like one, so `evil.js.png` holding text is
+# still read as text.
+BINARY_MAGIC: dict[str, tuple[bytes, ...]] = {
+    ".png": (b"\x89PNG\r\n\x1a\n",),
+    ".jpg": (b"\xff\xd8\xff",),
+    ".jpeg": (b"\xff\xd8\xff",),
+    ".gif": (b"GIF87a", b"GIF89a"),
+    ".webp": (b"RIFF",),
+    ".ico": (b"\x00\x00\x01\x00",),
+    ".woff": (b"wOFF",),
+    ".woff2": (b"wOF2",),
+    ".ttf": (b"\x00\x01\x00\x00", b"true"),
+    ".otf": (b"OTTO",),
+}
+# Banned in skills/ too: the vendored skills may document the public CLI client, never PAT minting
+SKILLS_BANNED_LABELS = frozenset({"pat_rotator", "token_create_api"})
+
+
+def _is_binary_asset(rel: str, data: bytes) -> bool:
+    return data.startswith(BINARY_MAGIC.get(Path(rel).suffix.lower(), (b"\x00\x00\x00\x00\x00",)))
 ROOT_PROSE = frozenset({"LICENSE"})
 CORE_PREFIX = "backend/codaf/"
 
@@ -507,8 +525,8 @@ def audit_git_ref(root: Path, ref: str) -> list[str]:
         if mode == "120000":
             errors.append(f"Forbidden symlink in release tree: {rel}")
             continue
-        if rel == "app.yml":
-            errors.append("Forbidden app.yml in release tree: the app config is app.yaml only")
+        if rel.lower() == "app.yml":
+            errors.append(f"Forbidden {rel} in release tree: the app config is app.yaml only")
         data = blobs[sha]
         if data.startswith(_LFS_POINTER):
             errors.append(f"Forbidden Git LFS pointer in release tree (content not audited): {rel}")
@@ -527,7 +545,7 @@ def audit_git_ref(root: Path, ref: str) -> list[str]:
                 data.decode("utf-8")
             except UnicodeDecodeError:
                 errors.append(f"Core file is not UTF-8, so the audit cannot read it: {rel}")
-        elif Path(rel).suffix.lower() in BINARY_SUFFIXES:
+        elif _is_binary_asset(rel, data):
             continue  # images and fonts; core files are always read as text
         if zone in ("core", "runtime"):
             for label, pattern in FORBIDDEN_CORE_PATTERNS:
@@ -535,8 +553,12 @@ def audit_git_ref(root: Path, ref: str) -> list[str]:
                     continue
                 if pattern.search(text):
                     errors.append(f"Forbidden pattern '{label}' found in {zone} file: {rel}")
-        elif not rel.endswith(".md") and night_owl.search(text):  # skills
-            errors.append(f"Forbidden pattern 'night_owl' found in skills file: {rel}")
+        else:  # skills
+            if not rel.endswith(".md") and night_owl.search(text):
+                errors.append(f"Forbidden pattern 'night_owl' found in skills file: {rel}")
+            for label, pattern in FORBIDDEN_CORE_PATTERNS:
+                if label in SKILLS_BANNED_LABELS and pattern.search(text):
+                    errors.append(f"Forbidden pattern '{label}' found in skills file: {rel}")
         for label, pattern in FORBIDDEN_STAGED_HOST_PATTERNS:
             if pattern.search(text):
                 errors.append(f"Forbidden host pattern '{label}' found in release tree: {rel}")

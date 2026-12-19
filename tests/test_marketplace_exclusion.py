@@ -681,9 +681,12 @@ def test_tag_tree_audit_keeps_the_strict_rules_on_runtime_code(tmp_path: Path) -
         "https://fevm-serverless-abc123.cloud.databricks.com\n"
     )
     (root / "skills" / "codaf" / "tool.py").write_text("NAME = 'night_owl'\n")
+    (root / "skills" / "codaf" / "mint.py").write_text("URL = '/api/2.0/token/create'\n")
+    (dist / "evil.js.png").write_text("const L='Night Owl';\n")  # a text file named like an image
+    (dist / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n Night Owl")  # a real PNG is skipped
     app = root / "app.yaml"
     app.write_text(app.read_text().replace("value: marketplace", "value: dev"))
-    (root / "app.yml").write_text("env: []\n")  # Databricks Apps reads either name
+    (root / "App.yml").write_text("env: []\n")  # Databricks Apps reads app.yml too
     _commit_all(root)
 
     errors = audit_git_ref(root, "HEAD")
@@ -699,11 +702,15 @@ def test_tag_tree_audit_keeps_the_strict_rules_on_runtime_code(tmp_path: Path) -
         "shared/rot.py",
         "skills/codaf/SKILL.md",
         "skills/codaf/tool.py",
+        "skills/codaf/mint.py",
+        "frontend/dist/evil.js.png",
         "CODAF_BUILD_VARIANT",
-        "app.yml",
+        "App.yml",
     ):
         assert any(needle in e for e in errors), (needle, errors)
-    for allowed in ("secure_code.py", "Knob.test.tsx", "client.fake.ts", "skills/databricks"):
+    for allowed in (
+        "secure_code.py", "Knob.test.tsx", "client.fake.ts", "skills/databricks", "logo.png"
+    ):
         assert not any(allowed in e for e in errors), (allowed, errors)
 
 

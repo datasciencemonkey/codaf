@@ -66,8 +66,10 @@ variable, no `sync.exclude`, no required resource. Code: `backend/codaf/auth/cre
   JWTs); errors name the label and path, never the match.
 - Tree-wide rejects: symlinks (`120000`), submodules (`160000`), LFS pointers (the audit cannot
   see what they ship) and a root `app.yml` (Databricks Apps reads it too; also refused in the
-  working-tree mode). Only image and font suffixes skip the text rules: a NUL byte does not
-  (JS allows one in a comment; review finding).
+  working-tree mode, any case). Only real images and fonts skip the text rules, by suffix **and**
+  magic bytes (`BINARY_MAGIC`), so `evil.js.png` holding text is read; a NUL byte never makes a
+  file binary (JS allows one in a comment; review findings). `skills/` also bans PAT minting and
+  `pat_rotator`.
 - Review findings fixed here: runtime files used to get only the Night Owl and host rules, so
   `/api/2.0/token/create` or `all-apis` in `frontend/dist` passed; `skills/` was plain data, which
   dropped the host ban the working-tree audit applies to it.
@@ -108,6 +110,15 @@ variable, no `sync.exclude`, no required resource. Code: `backend/codaf/auth/cre
 - Dry run (no push): a clone with the built dist committed (32 files) passes `--git-ref HEAD`.
 
 ## Follow-ups
+- Narrow race left (second review): the SDK's client-side HTTP timeout can fire while the server
+  still applies a `put_secret`; another instance could then create its key and the late write
+  replace it. The key checks catch it (locked boot), but rows sealed in between are lost. A fix is
+  a unique secret name per write (`cred-key-<uuid>`) picked deterministically via `list_secrets`.
+- The first boot after upgrading records whatever key it has. An existing install whose first
+  post-upgrade boot already has a wrong key would record it. A check that opens one
+  `codaf.credentials` row before the first record would close that.
+- A `*.fake.*` file imported by production code is treated as data; its strings would still be
+  caught in the committed `dist/` at release.
 - Live-check from inside an app that the SP may create a scope and read a secret back.
 - Connect GitHub needs `CODAF_GITHUB_CLIENT_ID`, which a listing cannot pass; a listing ships
   with GitHub unconfigured until that has a runtime setting.
