@@ -11,7 +11,7 @@ import {
 } from "./handoff";
 import { EventDisplay } from "./eventDisplay/EventDisplay";
 import { EMPTY_EVENT } from "./eventDisplay/model";
-import { clearArrival, fireVertex, flashSignIn, peekArrival, PF_EASE } from "./motion";
+import { clearArrival, fireVertex, peekArrival, PF_EASE, SIGNIN_FLASH_MS } from "./motion";
 import { MotionSlot } from "./MotionSlot";
 import { PageShell } from "./PageShell";
 import { createSecureCodeClient, type SecureCodeClient } from "./secureCodeClient";
@@ -95,8 +95,16 @@ export function Launch({ client: given }: LaunchProps) {
   const copyScope = useMotionScope(stageRef);
   // How Home handed over (§9), read once: StrictMode's effect replay plays the same arrival
   const [arrival] = useState(peekArrival);
-  const prevKind = useRef(view.kind);
   const submitTimer = useRef(0);
+  // §9: a sign-in that succeeds here (code → signed in, never a status read on load) fills the
+  // step circle and flashes the rings. Derived during render, so data-flash lands in the same
+  // commit as the filled circle and its 300 ms transition has a change to run on.
+  const [seenKind, setSeenKind] = useState(view.kind);
+  const [flash, setFlash] = useState(0);
+  if (seenKind !== view.kind) {
+    setSeenKind(view.kind);
+    if (view.kind === "signed_in" && seenKind === "code") setFlash((n) => n + 1);
+  }
 
   // Arriving from Home's vertex: the ring expands, and without a view transition (which
   // cross-fades the whole page) the copy around the fixed stage fades in
@@ -119,11 +127,11 @@ export function Launch({ client: given }: LaunchProps) {
     return () => copyScope.dispose();
   }, [arrival, copyScope]);
 
-  // §9: a sign-in that succeeds here fills the step circle and flashes the rings, in order
-  useLayoutEffect(() => {
-    if (view.kind === "signed_in" && prevKind.current === "code") flashSignIn(stageRef.current);
-    prevKind.current = view.kind;
-  }, [view.kind]);
+  useEffect(() => {
+    if (!flash) return;
+    const timer = window.setTimeout(() => setFlash(0), SIGNIN_FLASH_MS);
+    return () => window.clearTimeout(timer);
+  }, [flash]);
 
   useEffect(() => () => window.clearTimeout(submitTimer.current), []);
 
@@ -161,7 +169,7 @@ export function Launch({ client: given }: LaunchProps) {
 
   return (
     <PageShell page="launch">
-      <div ref={stageRef} className="pf-stage">
+      <div ref={stageRef} className="pf-stage" data-flash={flash ? "signin" : undefined}>
         <div className="pf-steps">
           <SignInStep signIn={signIn} buttonRef={signInButtonRef} />
         </div>

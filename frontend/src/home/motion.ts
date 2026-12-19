@@ -65,6 +65,8 @@ export const COLLISION = {
 } as const;
 
 const PLAYED_KEY = "pf-collision-played";
+/** If GSAP has not arrived by then, show the finished picture and skip the sequence. */
+const GSAP_DEADLINE_MS = 1500;
 
 function collisionPlayed(): boolean {
   try {
@@ -105,7 +107,10 @@ function paintMark(group: SVGGElement, line: number, block: number): void {
   group.dataset.land = round(block);
   const path = group.querySelector<SVGPathElement>(".pf-det-run");
   const length = path ? pathLength(path) : 0;
-  if (path && length > 0) {
+  if (path?.classList.contains("pf-det-run-drafted")) {
+    // A drafted run keeps its own dashes, so it fades in rather than drawing on
+    path.style.strokeOpacity = round(line);
+  } else if (path && length > 0) {
     // A gap of twice the length keeps the next dash off the path; +1 hides the round start cap
     path.style.strokeDasharray = `${round(length)} ${round(2 * length)}`;
     path.style.strokeDashoffset = round((length + 1) * (1 - line));
@@ -121,6 +126,7 @@ function clearMark(group: SVGGElement): void {
   for (const el of group.querySelectorAll<SVGElement>(".pf-det-run, .pf-det-hit, .pf-det-dep")) {
     el.style.removeProperty("stroke-dasharray");
     el.style.removeProperty("stroke-dashoffset");
+    el.style.removeProperty("stroke-opacity");
     el.style.removeProperty("fill-opacity");
     if (el.getAttribute("style") === "") el.removeAttribute("style");
   }
@@ -144,8 +150,8 @@ const motionAllowed = () => hasMotionRuntime() && !prefersReducedMotion();
 
 /**
  * Home's focal sequence: plays once per session, from the first paint. The runs are hidden in a
- * layout effect (before that paint) and drawn when GSAP arrives; if it never does, or motion is
- * off, the finished picture is shown. `data-collision="playing"` sits on the root meanwhile.
+ * layout effect (before that paint) and drawn when GSAP arrives; if it fails, has not arrived
+ * within 1.5 s, or motion is off, the finished picture is shown. `data-collision="playing"` sits on the root meanwhile.
  * It also starts loading GSAP for the rest of Home and Launch's motion.
  */
 export function useCollision(rootRef: RefObject<HTMLElement | null>): void {
@@ -172,8 +178,14 @@ export function useCollision(rootRef: RefObject<HTMLElement | null>): void {
     groups.forEach((g) => paintMark(g, 0, 0));
     root.dataset.collision = "playing";
 
+    // A chunk that never arrives (a stalled request) must not leave the runs hidden
+    const deadline = window.setTimeout(() => {
+      live = false;
+      settle();
+    }, GSAP_DEADLINE_MS);
     void loadGsap().then(() => {
       if (!live) return;
+      window.clearTimeout(deadline);
       const playing = scope.play((gsap) => {
         const tl = collisionTimeline(gsap, groups);
         tl.eventCallback("onComplete", settle);
@@ -184,6 +196,7 @@ export function useCollision(rootRef: RefObject<HTMLElement | null>): void {
     });
     return () => {
       live = false;
+      window.clearTimeout(deadline);
       scope.dispose();
       settle();
     };
@@ -276,19 +289,14 @@ export function launchFromHome(go: () => void, fromStage: boolean): void {
 }
 
 /* ------------------------------------------------------------------ */
-/* Launch: sign-in flash; Home: the guardrail rows                     */
+/* Launch: sign-in flash timing; Home: the guardrail rows             */
 /* ------------------------------------------------------------------ */
 
-/** The step circle fills and rings 1–5 flash one beat apart, then settle (home.css). */
+/**
+ * How long Launch's stage carries `data-flash="signin"`: the step circle fills and rings 1–5
+ * flash one beat apart, then settle (home.css).
+ */
 export const SIGNIN_FLASH_MS = 5 * BEAT_MS + 300;
-
-export function flashSignIn(stage: HTMLElement | null): void {
-  if (!stage) return;
-  stage.removeAttribute("data-flash");
-  void stage.offsetWidth;
-  stage.setAttribute("data-flash", "signin");
-  window.setTimeout(() => stage.removeAttribute("data-flash"), SIGNIN_FLASH_MS);
-}
 
 /**
  * Calls `onActive` with the index of the row crossing the middle of the viewport, or null when

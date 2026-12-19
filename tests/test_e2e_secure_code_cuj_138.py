@@ -259,6 +259,12 @@ _LAUNCH_ERRORS_JS = """
         if (value !== null) window.__motion.push([m.attributeName, value, performance.now()]);
     })).observe(document, {attributes: true, subtree: true,
         attributeFilter: ['data-flash', 'data-fire']});
+    // The step circle's Lava fill really transitions (not just a rule that exists)
+    document.addEventListener('transitionrun', (e) => {
+        if (e.target.classList?.contains('pf-step-n')) {
+            window.__motion.push(['seal', e.propertyName, performance.now()]);
+        }
+    });
 """
 
 
@@ -283,8 +289,8 @@ def _launch_journey(
 
     page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
     page.locator('.pf-page[data-page="home"]').wait_for()
-    # Home's vertex button calls handoff.goToLaunch(); Home's request field is package 3, so the
-    # journey performs the same hand-off Home will: the draft in sessionStorage, then #launch.
+    # Home's vertex press is driven in tests/test_e2e_home_shell_147.py; this journey starts from
+    # the same hand-off it performs: the draft in sessionStorage, then #launch.
     request = "Validate github.com/acme/mcp-server before the MCPM review"
     page.evaluate(
         """(text) => {
@@ -331,8 +337,12 @@ def _launch_journey(
         "() => document.querySelector('.pf-step')?.dataset.state === 'signed-in'"
     )
     assert step.get_attribute("data-done") == "true"
-    # §9: the step circle fills with Lava, and rings 1 to 5 flash one beat apart
-    assert [m[:2] for m in page.evaluate("window.__motion")] == [["data-flash", "signin"]]
+    # §9: the step circle fills with Lava (a 300 ms transition that ran), and rings 1 to 5 flash
+    # one beat apart
+    page.wait_for_function("() => window.__motion.some((m) => m[0] === 'seal')")
+    motion = [m[:2] for m in page.evaluate("window.__motion")]
+    assert motion[0] == ["data-flash", "signin"], motion
+    assert ["seal", "background-color"] in motion, motion
     # It is over in 650 ms; set it again to read the rules it applies without racing them
     page.wait_for_function("() => !document.querySelector('[data-flash]')")
     flash = page.evaluate(
@@ -342,15 +352,11 @@ def _launch_journey(
             const rings = [...stage.querySelectorAll('.pf-det > g')].slice(0, 5)
                 .map((g) => getComputedStyle(g.lastElementChild.previousElementSibling))
                 .map((cs) => `${cs.animationName} ${cs.animationDelay} ${cs.animationDuration}`);
-            const seal = getComputedStyle(stage.querySelector('.pf-step-n')).transitionDuration;
             delete stage.dataset.flash;
-            return [rings, seal];
+            return rings;
         }"""
     )
-    assert flash == [
-        [f"pf-ring-flash {d}s 0.37s" for d in ("0", "0.07", "0.14", "0.21", "0.28")],
-        "0.3s, 0.3s, 0.3s",
-    ], flash
+    assert flash == [f"pf-ring-flash {d}s 0.37s" for d in ("0", "0.07", "0.14", "0.21", "0.28")]
     assert "Signed in as you · all-apis · renews until" in (step.text_content() or "")
     _no_secrets("Launch signed in")
     _assert_contained(page, "Launch signed in")

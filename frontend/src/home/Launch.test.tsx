@@ -25,6 +25,9 @@ const confirmBox = () => screen.getByLabelText(/confirmation code/i);
 async function mount(fake: FakeSecureCodeClient) {
   const view = render(<Launch client={fake} />);
   await waitFor(() => expect(step().dataset.state).not.toBe("loading"));
+  // The first settled status moves focus (§7.4) in a passive effect, which can run after the DOM
+  // shows the state; wait for it, so a test's own focus is never overtaken by it
+  await waitFor(() => expect(document.activeElement).not.toBe(document.body));
   return view;
 }
 

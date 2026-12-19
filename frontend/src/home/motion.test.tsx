@@ -134,6 +134,28 @@ describe("the collision sequence (§9)", () => {
     expect(again.container.querySelector("[data-draw]")).toBeNull();
   });
 
+  it("shows the finished picture if GSAP's chunk has not arrived within 1.5 s", async () => {
+    stubMatchMedia();
+    vi.resetModules();
+    vi.doMock("../motion/gsapMotion", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../motion/gsapMotion")>()),
+      loadGsap: () => new Promise(() => undefined),
+    }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { Home } = await import("./Home");
+      const { container } = render(<Home />);
+      const stage = container.querySelector<HTMLElement>(".pf-stage-detector")!;
+      expect(stage.dataset.collision).toBe("playing");
+      vi.advanceTimersByTime(1500);
+      expect(stage.hasAttribute("data-collision")).toBe(false);
+      expect(container.querySelector("[data-draw]")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      vi.doUnmock("../motion/gsapMotion");
+    }
+  });
+
   it("shows the finished picture at once under reduced motion", async () => {
     reduce = true;
     stubMatchMedia();
