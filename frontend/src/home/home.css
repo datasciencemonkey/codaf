@@ -729,9 +729,14 @@ a.pf-code-url:hover {
   color: var(--pf-ink-3);
 }
 
+/* The field draws the focus ring around the whole line, so the input itself draws none */
 .pf-field:focus-within {
   outline: 2px solid var(--pf-ink);
   outline-offset: 3px;
+}
+
+.pf-field .pf-field-input:focus-visible {
+  outline: none;
 }
 
 .pf-vertex {

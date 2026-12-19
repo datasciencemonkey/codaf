@@ -4,17 +4,23 @@ The real runtime (``bootstrap_runtime``) loads ``codaf.auth.secure_code`` into t
 and talks to a loopback mock two-code IdP. Real headless Chrome drives the header control at
 desktop and 390×844, light and dark: signed out -> code shown -> confirm (wrong code, tries left)
 -> signed in -> sign out -> not enabled -> error -> sign in again (24 h session ended).
+
+Then the PartyFact launch journey (#150): Home -> Launch with the request carried over -> the
+Launch page's own secure-code sign-in against the same mock IdP -> workstation Chat with the
+turn sent to the (mocked) orchestrator, with zero console errors and zero CSP violations.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
+import httpx2
 import psycopg
 import pytest
 
@@ -59,6 +65,24 @@ def test_secure_code_sign_in_states_in_real_chrome(
     shots.mkdir(parents=True, exist_ok=True)
     started = threading.Event()
     holder: dict[str, Any] = {}
+    model_requests: list[dict[str, Any]] = []
+
+    def _model(request: httpx2.Request) -> httpx2.Response:
+        """The orchestrator's model call: record the request, answer with plain text."""
+        model_requests.append(json.loads(request.content.decode("utf-8")))
+        return httpx2.Response(
+            200,
+            json={
+                "id": "msg_cuj_150",
+                "type": "message",
+                "role": "assistant",
+                "model": "system.ai.claude-opus-5-5",
+                "content": [{"type": "text", "text": "Launch request received by the planner."}],
+                "stop_reason": "end_turn",
+                "stop_sequence": None,
+                "usage": {"input_tokens": 50, "output_tokens": 9},
+            },
+        )
 
     with serve_http(idp) as ws:
 
@@ -77,7 +101,11 @@ def test_secure_code_sign_in_states_in_real_chrome(
                 }
             )
             async with bootstrap_runtime(
-                settings, dsn=pg_dsn, workspace_host=ws, cred_key="v1:cuj-138-key"
+                settings,
+                dsn=pg_dsn,
+                workspace_host=ws,
+                cred_key="v1:cuj-138-key",
+                orchestrator_transport=httpx2.MockTransport(_model),
             ) as rt:
                 srv = DualListenerServer(
                     settings=settings, webauthn_store=rt.webauthn_store, broker=rt.broker
@@ -199,6 +227,8 @@ def test_secure_code_sign_in_states_in_real_chrome(
                         _shoot(page, "sign-in-again", view, theme)
                         _on_server(rt.cred_store.delete(SECURE_CODE_ROW_KEY))
                         ctx.close()
+
+                _launch_journey(browser, port, idp, shots, model_requests)
                 browser.close()
         finally:
             srv = holder.get("srv")
@@ -213,3 +243,105 @@ def test_secure_code_sign_in_states_in_real_chrome(
         s == {"client_id": "databricks-cli", "scope": "all-apis offline_access"}
         for s in idp.device_starts
     )
+
+
+_LAUNCH_ERRORS_JS = """
+    window.__cspViolations = [];
+    document.addEventListener('securitypolicyviolation',
+        (e) => window.__cspViolations.push(`${e.violatedDirective} ${e.blockedURI}`));
+"""
+
+
+def _launch_journey(
+    browser: Any, port: int, idp: SecureCodeIdP, shots: Path, model_requests: list[dict[str, Any]]
+) -> None:
+    """#150: Home -> Launch (text carried over) -> secure-code sign-in -> Chat with the turn sent."""
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    ctx.add_init_script(_LAUNCH_ERRORS_JS)
+    page = ctx.new_page()
+    errors: list[tuple[str, str]] = []
+    page.on(
+        "console",
+        lambda m: errors.append((m.text, m.location.get("url", ""))) if m.type == "error" else None,
+    )
+    page.on("pageerror", lambda e: errors.append((str(e), "")))
+
+    def _no_secrets(where: str) -> None:
+        html = page.content()
+        for secret in [*idp.issued, *idp.devices.keys(), "SERVER-ONLY"]:
+            assert secret not in html, f"secret leaked into the page ({where})"
+
+    page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
+    page.locator('.pf-page[data-page="home"]').wait_for()
+    # Home's vertex button calls handoff.goToLaunch(); Home's request field is package 3, so the
+    # journey performs the same hand-off Home will: the draft in sessionStorage, then #launch.
+    request = "Validate github.com/acme/mcp-server before the MCPM review"
+    page.evaluate(
+        """(text) => {
+            sessionStorage.setItem('pf-launch-draft', JSON.stringify({text, track: 'mcpm'}));
+            location.hash = '#launch';
+        }""",
+        request,
+    )
+    page.locator('.pf-page[data-page="launch"]').wait_for()
+    field = page.get_by_label("What do you want validated?")
+    assert field.input_value() == request
+    assert page.get_by_role("button", name="MCPM").get_attribute("aria-pressed") == "true"
+    step = page.get_by_role("region", name="Sign in")
+    page.wait_for_function(
+        "() => document.activeElement?.textContent === 'Sign in with secure code'"
+    )
+    assert step.get_attribute("data-state") == "signed-out"
+    _assert_contained(page, "Launch signed out")
+
+    page.get_by_role("button", name="Sign in with secure code").click()
+    user_code = page.get_by_test_id("launch-user-code")
+    user_code.wait_for()
+    code_text = (user_code.text_content() or "").strip()
+    assert page.locator(".pf-detector").get_attribute("data-pulse") == "ring-1"
+    box = page.get_by_label("Confirmation code")
+    page.wait_for_function("() => document.activeElement?.ariaLabel === 'Confirmation code'")
+    _no_secrets("Launch code issued")
+    _assert_contained(page, "Launch code issued")
+
+    box.fill("WRONG1")
+    page.get_by_role("button", name="Finish sign-in").click()
+    step.get_by_text("That code didn't match. 2 tries left.").wait_for()
+    box.fill(idp.confirmation_code_for(code_text))
+    page.get_by_role("button", name="Finish sign-in").click()
+    page.wait_for_function(
+        "() => document.querySelector('.pf-step')?.dataset.state === 'signed-in'"
+    )
+    assert step.get_attribute("data-done") == "true"
+    assert "Signed in as you · all-apis · renews until" in (step.text_content() or "")
+    _no_secrets("Launch signed in")
+    _assert_contained(page, "Launch signed in")
+    page.screenshot(path=str(shots / "150-cuj-launch-signed-in.png"))
+
+    page.get_by_role("button", name="Launch the agent").click()
+    page.locator(".codaf-shell").wait_for()
+    page.wait_for_function(
+        "() => (document.querySelector('[data-testid=\"a2ui-surface\"]')?.textContent || '')"
+        ".includes('Launch request received by the planner.')"
+    )
+    assert page.locator(".codaf-topbar-title").inner_text() == "Chat"
+    prompts = [json.dumps(r.get("messages", [])) for r in model_requests]
+    assert any(json.dumps(f"Track: MCPM\n{request}")[1:-1] in p for p in prompts), prompts
+    assert "acme" not in page.url
+    _no_secrets("Chat")
+    page.screenshot(path=str(shots / "150-cuj-chat-turn-sent.png"))
+
+    # Chrome logs every non-2xx fetch; the only one is the 400 for the deliberate wrong code
+    wrong_code = [
+        e for e in errors
+        if "status of 400" in e[0] and e[1].endswith("/api/auth/secure-code/confirm")
+    ]
+    assert len(wrong_code) == 1 and errors == wrong_code, f"console errors: {errors}"
+    assert page.evaluate("() => window.__cspViolations") == []
+    # The listener is live: a remote image is blocked and recorded
+    page.evaluate(
+        "() => { const i = document.createElement('img');"
+        " i.src = 'https://evil.example/p.gif'; document.body.appendChild(i); }"
+    )
+    page.wait_for_function("() => window.__cspViolations.length === 1")
+    ctx.close()
