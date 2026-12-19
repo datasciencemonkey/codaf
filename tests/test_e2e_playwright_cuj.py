@@ -80,7 +80,9 @@ _LAYOUT_VIOLATIONS_JS = """() => {
         if (b.width === 0) continue;
         for (const el of box.querySelectorAll('*')) {
             const r = el.getBoundingClientRect();
-            if (r.width === 0 || el.closest('.codaf-table-wrap, pre, .codaf-xterm-host')) continue;
+            // Scrolling and clipping boxes own their overflow (.pf-wedge: Home's half-detector)
+            if (r.width === 0
+                || el.closest('.codaf-table-wrap, pre, .codaf-xterm-host, .pf-wedge')) continue;
             if (r.left < b.left - 1 || r.right > b.right + 1) {
                 out.push(`${el.className || el.tagName} spills out of ${box.className}: `
                     + `${(el.textContent || '').trim().slice(0, 50)}`);
