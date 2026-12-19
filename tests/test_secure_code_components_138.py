@@ -1,8 +1,8 @@
 """TDD (#138): the secure-code module owns the ``broker`` slot (PartyFact spec §19 issue 4).
 
 The factory builds ``DatabricksCredentialBroker(client_id="databricks-cli",
-enable_offline_oauth=True, …)`` directly and never reads ``settings.oauth_client_id`` or
-``settings.enable_offline_oauth``. The ``SECURE_CODE`` CredentialProvider never falls back to OBO.
+enable_offline_oauth=True, …)`` directly and reads no setting. The ``SECURE_CODE``
+CredentialProvider never falls back to OBO.
 """
 
 from __future__ import annotations
@@ -25,20 +25,18 @@ from secure_code_idp import SecureCodeIdP
 HOST = "https://ws-138.cloud.databricks.com"
 
 
-class _NoOAuthSettings:
-    """Settings stand-in that fails loudly if the factory reads the old OAuth knobs."""
+class _UnreadSettings:
+    """Settings stand-in that fails loudly if the factory reads any setting."""
 
     def __getattr__(self, name: str) -> object:
-        if name in {"oauth_client_id", "enable_offline_oauth", "oauth_scopes"}:
-            raise AssertionError(f"secure-code broker factory must not read settings.{name}")
-        raise AttributeError(name)
+        raise AssertionError(f"secure-code broker factory must not read settings.{name}")
 
 
 def _ctx(conn: object) -> ComponentContext:
     key = AESGCM.generate_key(bit_length=256)
     store = EncryptedCredentialStore(conn, active_key_id="k1", keys={"k1": key})  # type: ignore[arg-type]
     return ComponentContext(
-        settings=_NoOAuthSettings(),
+        settings=_UnreadSettings(),
         workspace_host=HOST,
         pool=conn,
         cred_store=store,
@@ -49,7 +47,7 @@ def _ctx(conn: object) -> ComponentContext:
 # Slot ownership (this module owns only `broker`) is the table in test_interfaces_components_137.
 
 
-async def test_factory_builds_the_secure_code_broker_without_reading_oauth_settings(
+async def test_factory_builds_the_secure_code_broker_without_reading_settings(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
     registry = build_component_registry()

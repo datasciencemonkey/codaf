@@ -2,14 +2,6 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { TerminalView } from "./TerminalView";
 
-vi.mock("../auth/webauthn", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../auth/webauthn")>();
-  return {
-    ...actual,
-    mintTerminalWsTicket: vi.fn().mockResolvedValue("ticket-1"),
-  };
-});
-
 describe("TerminalView", () => {
   it("renders SSH deep-link command, opens tabs up to capacity, and closes optimistically (A2/A3)", () => {
     render(
@@ -38,43 +30,6 @@ describe("TerminalView", () => {
     expect(screen.queryByRole("tab", { name: "term_2" })).toBeNull();
   });
 
-  it("never mints a WebAuthn WS ticket when wsTicketRequired is false (C1)", async () => {
-    const { mintTerminalWsTicket } = await import("../auth/webauthn");
-    vi.mocked(mintTerminalWsTicket).mockClear();
-
-    const openedUrls: string[] = [];
-    class FakeWS {
-      static OPEN = 1;
-      readyState = 1;
-      onopen: (() => void) | null = null;
-      onmessage: ((e: { data: string }) => void) | null = null;
-      onclose: ((e: { code: number }) => void) | null = null;
-      onerror: (() => void) | null = null;
-      constructor(url: string) {
-        openedUrls.push(url);
-      }
-      send() {}
-      close() {}
-    }
-    vi.stubGlobal("WebSocket", FakeWS);
-    try {
-      render(
-        <TerminalView
-          liveWebSocket
-          devMode={false}
-          wsTicketRequired={false}
-          csrfToken="csrf-tok"
-          initialTabs={[{ session_id: "term_abcdef1234" }]}
-        />
-      );
-      await waitFor(() => expect(openedUrls.length).toBe(1));
-      expect(mintTerminalWsTicket).not.toHaveBeenCalled();
-      expect(openedUrls[0]).not.toContain("ws_ticket");
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
   it("ready bar shows Ready + quick-launch chips that type plain claude / codex / ug status", async () => {
     const onSetupUg = vi.fn();
     const sent: string[] = [];
@@ -95,8 +50,6 @@ describe("TerminalView", () => {
       render(
         <TerminalView
           liveWebSocket
-          wsTicketRequired={false}
-          csrfToken="csrf-tok"
           initialTabs={[{ session_id: "term_ug1" }]}
           ugStatus={{ ...READY }}
           onSetupUg={onSetupUg}
@@ -158,7 +111,6 @@ describe("TerminalView", () => {
       <TerminalView
         ugStatus={{ ...READY, phase: "awaiting_bearer", configured: false }}
         onSetupUg={onSetupUg}
-        touchIdSuffix=" (Touch ID)"
       />
     );
     expect(screen.getByTestId("terminal-ug-status-pill").textContent).toContain(
@@ -178,7 +130,6 @@ describe("TerminalView", () => {
       <TerminalView
         ugStatus={{ ...READY, phase: "error", configured: false, error: wall, last_error: wall }}
         onSetupUg={onSetupUg}
-        touchIdSuffix=" (Touch ID)"
       />
     );
     const err = screen.getByTestId("terminal-ug-error");

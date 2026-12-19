@@ -20,7 +20,6 @@ from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
 from codaf.db.repos import FactoryConfig, FactoryRepo, IntakeRepo
-from codaf.db.webauthn_store import PostgresWebAuthnStore
 from codaf.protocols import FakeCredentialBroker
 from codaf.worker.loop import FactoryWorker
 
@@ -66,7 +65,6 @@ def _app(db_conn: psycopg.AsyncConnection) -> tuple[Any, dict[str, str]]:
     settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER})
     app = create_main_app(
         settings=settings,
-        webauthn_store=PostgresWebAuthnStore(db_conn),
         broker=FakeCredentialBroker(),
     )
     app.state.db_conn = db_conn

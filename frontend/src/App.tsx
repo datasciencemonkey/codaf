@@ -1,10 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { A2UISurface, type A2UIEnvelope } from "./a2ui/A2UISurface";
-import {
-  buildWebAuthnHeader,
-  registerPasskey,
-  WebAuthnCancelledError,
-} from "./auth/webauthn";
 import { SecureCodeSignIn } from "./auth/SecureCodeSignIn";
 import { AttentionQueue, type AttentionItem, type BlockedCall } from "./components/AttentionQueue";
 import { ChatStarterChips } from "./components/ChatStarterChips";
@@ -19,7 +14,6 @@ import {
   type RunFocusRequest,
 } from "./components/RunsPanel";
 import { StatusPill } from "./components/StatusPill";
-import { StepUpSheet, type StepUpSheetState } from "./components/StepUpSheet";
 import { ThemeToggle } from "./components/ThemeToggle";
 import {
   AlertIcon,
@@ -271,16 +265,6 @@ async function readErrorDetail(resp: Response): Promise<string> {
 
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 
-/** Passkey sheet label for Approve & Launch: the ticket plus its estimated spend and path scope. */
-function approveTicketLabel(item: AttentionItem): string {
-  const paths = item.paths ?? [];
-  const details = [
-    ...(typeof item.est_usd === "number" ? [`$${item.est_usd.toFixed(2)}`] : []),
-    `${paths.length} ${plural(paths.length, "path", "paths")}`,
-  ];
-  return `Approve & launch ticket ${item.factory_id} #${item.issue_number} (${details.join(", ")})`;
-}
-
 type NoticeTone = "ok" | "warn" | "err";
 
 interface Notice {
@@ -485,16 +469,9 @@ export function App({
   };
   const workerPillState = workerPill(workerTruth);
   const [devMode, setDevMode] = useState(true);
-  const [requireWebAuthn, setRequireWebAuthn] = useState(false);
-  const [webauthnActive, setWebauthnActive] = useState(false);
-  const [wsTicketRequired, setWsTicketRequired] = useState(false);
-  const [offlineOAuthEnabled, setOfflineOAuthEnabled] = useState(false);
   const [githubConfigured, setGithubConfigured] = useState(true);
   const [githubDeviceFlow, setGithubDeviceFlow] = useState<GitHubDeviceFlowState | null>(null);
   const [ownerUser, setOwnerUser] = useState("owner");
-  const [passkeyCount, setPasskeyCount] = useState(0);
-  const [passkeyIds, setPasskeyIds] = useState<string[]>([]);
-  const [stepUpState, setStepUpState] = useState<StepUpSheetState | null>(null);
   const [csrfToken, setCsrfToken] = useState<string>("");
   const [authState, setAuthState] = useState<string>(
     initialAuthState ?? (isLiveMode ? "LOADING" : "RUNNING")
@@ -669,56 +646,13 @@ export function App({
     };
   }, []);
 
+  // Every mutating request carries the CSRF token; the server also checks owner, JWKS and Origin.
   const mutatingHeaders = useCallback(
-    async (
-      method: string,
-      pathWithQuery: string,
-      rawBody: string,
-      /** What the passkey sheet says is being authorized: action + target (+ cost/paths) */
-      actionLabel: string
-    ): Promise<Record<string, string>> => {
-      const base: Record<string, string> = {
-        "Content-Type": "application/json",
-        ...(csrfToken ? { "X-CoDAF-CSRF": csrfToken } : {}),
-      };
-      const exemptPaths = new Set([
-        "/api/a2ui/turn",
-        "/api/a2ui/event",
-        "/api/preferences/suggest",
-        "/api/tickets/draft",
-        "/api/github/auth/poll",
-      ]);
-      const cleanPath = pathWithQuery.split("?")[0];
-      if (!devMode && webauthnActive && pathWithQuery && csrfToken && !exemptPaths.has(cleanPath)) {
-        setStepUpState({ status: "waiting", actionLabel });
-        try {
-          base["X-CoDAF-WebAuthn"] = await buildWebAuthnHeader({
-            method,
-            pathWithQuery,
-            rawBody,
-            csrfToken,
-          });
-          setStepUpState(null);
-        } catch (err) {
-          if (err instanceof WebAuthnCancelledError) {
-            setStepUpState({
-              status: "cancelled",
-              actionLabel,
-              message: err.message,
-            });
-          } else {
-            setStepUpState({
-              status: "error",
-              actionLabel,
-              message: err instanceof Error ? err.message : "Passkey verification failed",
-            });
-          }
-          throw err;
-        }
-      }
-      return base;
-    },
-    [csrfToken, devMode, webauthnActive]
+    (): Record<string, string> => ({
+      "Content-Type": "application/json",
+      ...(csrfToken ? { "X-CoDAF-CSRF": csrfToken } : {}),
+    }),
+    [csrfToken]
   );
 
   // #187: the Skills view does its own reads and sends writes with the same CSRF headers.
@@ -727,7 +661,7 @@ export function App({
       get: (path) => fetchWithTimeout(path, 30_000),
       send: async (method, path, body) => {
         const raw = body === undefined ? "" : JSON.stringify(body);
-        const headers = await mutatingHeaders(method, path, raw, "Skills");
+        const headers = mutatingHeaders();
         return fetch(path, { method, headers, body: raw || undefined });
       },
     }),
@@ -738,7 +672,6 @@ export function App({
     try {
       await fn();
     } catch (err) {
-      if (err instanceof WebAuthnCancelledError) return;
       showNotice(err instanceof Error ? err.message : "Action failed", "err");
     }
   }, [showNotice]);
@@ -893,7 +826,6 @@ export function App({
         fetchWithTimeout("/api/setup/status"),
         fetchWithTimeout("/api/omnigent/status"),
         fetchWithTimeout("/api/worker/status"),
-        fetchWithTimeout("/api/auth/webauthn/credentials"),
         fetchWithTimeout("/api/a2ui/conversations"),
         fetchWithTimeout("/api/terminal/ug/status"),
       ]);
@@ -916,32 +848,13 @@ export function App({
       const me = await meOutcome.value.json();
       setCsrfToken(String(me.csrf_token ?? ""));
       setDevMode(Boolean(me.dev_mode));
-      setRequireWebAuthn(Boolean(me.require_webauthn ?? false));
-      const waActive = Boolean(me.webauthn_active ?? !me.dev_mode);
-      setWebauthnActive(waActive);
-      setWsTicketRequired(Boolean(me.ws_ticket_required ?? waActive));
       if (me.owner_user) setOwnerUser(String(me.owner_user));
       if (me.app_host) setWorkspaceHost(String(me.app_host));
-
-      const credR = okResp(11);
-      if (credR) {
-        const cr = await credR.json();
-        const credsList = Array.isArray(cr.credentials) ? cr.credentials : [];
-        setPasskeyCount(Number(cr.count ?? credsList.length));
-        setPasskeyIds(
-          credsList
-            .map((c: { credential_id?: string }) => String(c.credential_id ?? ""))
-            .filter(Boolean)
-        );
-      }
 
       const authR = okResp(1);
       if (authR) {
         const a = await authR.json();
         if (a.auth_state) setAuthState(String(a.auth_state));
-        if (typeof a.offline_oauth_enabled === "boolean") {
-          setOfflineOAuthEnabled(a.offline_oauth_enabled);
-        }
       }
       const ghR = okResp(2);
       if (ghR) {
@@ -998,12 +911,12 @@ export function App({
       if (omniR) {
         setOmnigentStatus((await omniR.json()) as OmnigentStatusData);
       }
-      const convR = okResp(12);
+      const convR = okResp(11);
       if (convR) {
         const cv = await convR.json();
         setConversations(Array.isArray(cv.conversations) ? cv.conversations : []);
       }
-      const ugR = okResp(13);
+      const ugR = okResp(12);
       if (ugR) {
         setUgStatus((await ugR.json()) as UgTerminalStatus);
       }
@@ -1102,12 +1015,7 @@ export function App({
       const endpoint = nextPaused ? "/api/worker/pause" : "/api/worker/resume";
       const resp = await fetch(endpoint, {
         method: "POST",
-        headers: await mutatingHeaders(
-          "POST",
-          endpoint,
-          "",
-          nextPaused ? "Pause the factory worker" : "Resume the factory worker"
-        ),
+        headers: mutatingHeaders(),
       });
       if (resp.ok) {
         const data = await resp.json();
@@ -1141,12 +1049,7 @@ export function App({
       });
       const resp = await fetch("/api/factories", {
         method: "POST",
-        headers: await mutatingHeaders(
-          "POST",
-          "/api/factories",
-          rawBody,
-          `Create factory ${newFacId.trim()} (${newFacRepo.trim()})`
-        ),
+        headers: mutatingHeaders(),
         body: rawBody,
       });
       if (resp.ok) {
@@ -1230,7 +1133,7 @@ export function App({
     const path = `/api/runs/${encodeURIComponent(runId)}/cancel`;
     const resp = await fetch(path, {
       method: "POST",
-      headers: await mutatingHeaders("POST", path, "", `Cancel run ${runId}`),
+      headers: mutatingHeaders(),
     });
     if (resp.ok) {
       showNotice(`Cancelled run ${runId}`);
@@ -1245,7 +1148,7 @@ export function App({
     const path = `/api/runs/${encodeURIComponent(runId)}/retry`;
     const resp = await fetch(path, {
       method: "POST",
-      headers: await mutatingHeaders("POST", path, "", `Retry run ${runId}`),
+      headers: mutatingHeaders(),
     });
     if (resp.ok) {
       const data = await resp.json();
@@ -1270,7 +1173,7 @@ export function App({
       });
       const resp = await fetch(path, {
         method: "POST",
-        headers: await mutatingHeaders("POST", path, rawBody, approveTicketLabel(item)),
+        headers: mutatingHeaders(),
         body: rawBody,
       });
       if (resp.ok) {
@@ -1299,12 +1202,7 @@ export function App({
     try {
       const resp = await fetch(path, {
         method: "POST",
-        headers: await mutatingHeaders(
-          "POST",
-          path,
-          "",
-          `Sync GitHub issues for ${factory.factory_id} (${factory.config.repo})`
-        ),
+        headers: mutatingHeaders(),
       });
       if (!resp.ok) {
         showNotice(await readErrorDetail(resp), "err");
@@ -1336,7 +1234,7 @@ export function App({
       const rawBody = JSON.stringify({ answer });
       const resp = await fetch(path, {
         method: "POST",
-        headers: await mutatingHeaders("POST", path, rawBody, `Answer agent question on ${runId}`),
+        headers: mutatingHeaders(),
         body: rawBody,
       });
       if (resp.ok) {
@@ -1359,12 +1257,7 @@ export function App({
     });
     const resp = await fetch(path, {
       method: "POST",
-      headers: await mutatingHeaders(
-        "POST",
-        path,
-        rawBody,
-        `Execute MCP tool ${item.tool_name ?? approvalId} on ${item.mcp_service}`
-      ),
+      headers: mutatingHeaders(),
       body: rawBody,
     });
     if (resp.ok) {
@@ -1388,12 +1281,9 @@ export function App({
         expected_depends_on: t.depends_on,
       })),
     });
-    const label =
-      `Approve & launch proposal for ${item.factory_id}: ` +
-      tickets.map((t) => `#${t.issue_number}`).join(", ");
     const resp = await fetch(path, {
       method: "POST",
-      headers: await mutatingHeaders("POST", path, rawBody, label),
+      headers: mutatingHeaders(),
       body: rawBody,
     });
     if (resp.ok) {
@@ -1417,7 +1307,7 @@ export function App({
     const path = `/api/proposals/${item.intake_id}/dismiss`;
     const resp = await fetch(path, {
       method: "POST",
-      headers: await mutatingHeaders("POST", path, "", `Dismiss proposal for ${item.factory_id}`),
+      headers: mutatingHeaders(),
     });
     if (resp.ok) {
       showNotice(`Dismissed the proposed run for ${item.factory_id}`);
@@ -1433,12 +1323,7 @@ export function App({
     const path = `/api/mcp-approvals/${encodeURIComponent(approvalId)}/reject`;
     const resp = await fetch(path, {
       method: "POST",
-      headers: await mutatingHeaders(
-        "POST",
-        path,
-        "",
-        `Reject MCP write ${item.tool_name ?? approvalId}`
-      ),
+      headers: mutatingHeaders(),
     });
     if (resp.ok) {
       showNotice(`Rejected MCP write ${approvalId}`);
@@ -1462,7 +1347,7 @@ export function App({
     const rawBody = JSON.stringify({ expected_command_sha256: shown });
     const resp = await fetch(path, {
       method: "POST",
-      headers: await mutatingHeaders("POST", path, rawBody, `Approve a blocked call on ${runId}`),
+      headers: mutatingHeaders(),
       body: rawBody,
     });
     if (resp.ok) {
@@ -1480,7 +1365,7 @@ export function App({
     const rawBody = JSON.stringify({ note });
     const resp = await fetch(path, {
       method: "POST",
-      headers: await mutatingHeaders("POST", path, rawBody, `Reject a blocked call on ${runId}`),
+      headers: mutatingHeaders(),
       body: rawBody,
     });
     if (resp.ok) {
@@ -1496,7 +1381,7 @@ export function App({
       const path = `/api/preferences/${encodeURIComponent(prefId)}/activate`;
       const resp = await fetch(path, {
         method: "POST",
-        headers: await mutatingHeaders("POST", path, "", `Activate preference ${prefId}`),
+        headers: mutatingHeaders(),
       });
       if (resp.ok) {
         showNotice(`Activated preference ${prefId}`);
@@ -1512,12 +1397,7 @@ export function App({
       const path = `/api/preferences/${encodeURIComponent(prefId)}/promote`;
       const resp = await fetch(path, {
         method: "POST",
-        headers: await mutatingHeaders(
-          "POST",
-          path,
-          "",
-          `Promote preference ${prefId} to every factory (global)`
-        ),
+        headers: mutatingHeaders(),
       });
       if (resp.ok) {
         showNotice(`Promoted preference ${prefId} to global`);
@@ -1533,7 +1413,7 @@ export function App({
       const path = `/api/preferences/${encodeURIComponent(prefId)}`;
       const resp = await fetch(path, {
         method: "DELETE",
-        headers: await mutatingHeaders("DELETE", path, "", `Remove preference ${prefId}`),
+        headers: mutatingHeaders(),
       });
       if (resp.ok) {
         showNotice(`Removed preference ${prefId}`);
@@ -1557,12 +1437,7 @@ export function App({
       });
       const resp = await fetch(path, {
         method: "POST",
-        headers: await mutatingHeaders(
-          "POST",
-          path,
-          rawBody,
-          `Suggest preference "${input.pref_key}" for ${input.factory_id}`
-        ),
+        headers: mutatingHeaders(),
         body: rawBody,
       });
       if (resp.ok) {
@@ -1580,14 +1455,7 @@ export function App({
         const rawBody = JSON.stringify({ ssh_command: sshCommand ?? null });
         const resp = await fetch("/api/terminal/sessions", {
           method: "POST",
-          headers: await mutatingHeaders(
-            "POST",
-            "/api/terminal/sessions",
-            rawBody,
-            sshCommand
-              ? `Open browser terminal session for ${sshCommand}`
-              : "Open browser terminal session"
-          ),
+          headers: mutatingHeaders(),
           body: rawBody,
         });
         if (resp.ok) {
@@ -1613,12 +1481,7 @@ export function App({
       const path = "/api/terminal/ug/setup";
       const resp = await fetch(path, {
         method: "POST",
-        headers: await mutatingHeaders(
-          "POST",
-          path,
-          "{}",
-          "Set up Claude Code & Codex for Databricks system.ai"
-        ),
+        headers: mutatingHeaders(),
         body: "{}",
       });
       if (resp.ok) {
@@ -1647,7 +1510,7 @@ export function App({
     const path = `/api/terminal/sessions/${encodeURIComponent(sessionId)}`;
     const resp = await fetch(path, {
       method: "DELETE",
-      headers: await mutatingHeaders("DELETE", path, "", `Close browser terminal ${sessionId}`),
+      headers: mutatingHeaders(),
     });
     if (resp.ok) {
       showNotice(`Closed terminal ${sessionId}`);
@@ -1665,29 +1528,13 @@ export function App({
     setGithubDeviceFlow(null);
   }, []);
 
-  const handleStartDeviceCode = async () => {
-    if (isLiveMode && csrfToken) {
-      const path = "/api/auth/device-code/start";
-      const resp = await fetch(path, {
-        method: "POST",
-        headers: await mutatingHeaders("POST", path, "", "Start Databricks Device-Code login"),
-      });
-      if (resp.ok) {
-        showNotice("Databricks Device-Code login ready");
-        await refreshLiveState();
-      } else {
-        showNotice(await readErrorDetail(resp), "err");
-      }
-    }
-  };
-
   const handleStartGitHubLogin = async () => {
     if (!isLiveMode || !csrfToken) return;
     handleCancelGitHubFlow();
     const path = "/api/github/auth/start";
     const resp = await fetch(path, {
       method: "POST",
-      headers: await mutatingHeaders("POST", path, "", "Start GitHub sign-in (device flow)"),
+      headers: mutatingHeaders(),
     });
     if (!resp.ok) {
       showNotice(await readErrorDetail(resp), "err");
@@ -1714,12 +1561,7 @@ export function App({
         const pollBody = JSON.stringify({ flow_id: data.flow_id });
         const pr = await fetch("/api/github/auth/poll", {
           method: "POST",
-          headers: await mutatingHeaders(
-            "POST",
-            "/api/github/auth/poll",
-            pollBody,
-            "Check GitHub sign-in status"
-          ),
+          headers: mutatingHeaders(),
           body: pollBody,
         });
         if (!pr.ok) {
@@ -1771,54 +1613,13 @@ export function App({
       const path = "/api/github/auth/logout";
       const resp = await fetch(path, {
         method: "POST",
-        headers: await mutatingHeaders("POST", path, "", "Clear GitHub session"),
+        headers: mutatingHeaders(),
       });
       if (resp.ok) {
         showNotice("Cleared in-memory GitHub session");
         await refreshLiveState();
       } else {
         showNotice(await readErrorDetail(resp), "err");
-      }
-    }
-  };
-
-  const handleRevokePasskey = async (credId: string) => {
-    if (!isLiveMode || !csrfToken) return;
-    const path = `/api/auth/webauthn/credentials/${encodeURIComponent(credId)}`;
-    const resp = await fetch(path, {
-      method: "DELETE",
-      headers: await mutatingHeaders("DELETE", path, "", `Remove passkey ${credId.slice(0, 8)}…`),
-    });
-    if (resp.ok) {
-      showNotice("Passkey removed");
-      await refreshLiveState();
-    } else {
-      showNotice(await readErrorDetail(resp), "err");
-    }
-  };
-
-  const handleEnrollPasskey = async (setupCode?: string) => {
-    if (!isLiveMode || !csrfToken) return;
-    setStepUpState({ status: "waiting", actionLabel: "Enroll Passkey" });
-    try {
-      const res = await registerPasskey({
-        ownerUser,
-        rpId: workspaceHost,
-        csrfToken,
-        setupCode,
-      });
-      setStepUpState(null);
-      showNotice(`Enrolled passkey ${res.credential_id.slice(0, 12)}…`);
-      await refreshLiveState();
-    } catch (err) {
-      if (err instanceof WebAuthnCancelledError) {
-        setStepUpState({ status: "cancelled", actionLabel: "Enroll Passkey", message: err.message });
-      } else {
-        setStepUpState({
-          status: "error",
-          actionLabel: "Enroll Passkey",
-          message: err instanceof Error ? err.message : "Passkey enrollment failed",
-        });
       }
     }
   };
@@ -1894,12 +1695,7 @@ export function App({
         });
         const resp = await fetch("/api/a2ui/turn", {
           method: "POST",
-          headers: await mutatingHeaders(
-            "POST",
-            "/api/a2ui/turn",
-            rawBody,
-            `Send ${MODE_LABELS[activeMode]} message`
-          ),
+          headers: mutatingHeaders(),
           body: rawBody,
         });
         if (!resp.ok) {
@@ -2036,7 +1832,7 @@ export function App({
       }
     }
     if (action === "sync_factory_issues") {
-      // Client-side only: the WebAuthn-guarded sync route, never the exempt /api/a2ui/event
+      // Client-side only: the sync route, never /api/a2ui/event
       const factory =
         factories.find((f) => f.factory_id === payload.factory_id) ??
         factories.find((f) => f.factory_id === selectedFactoryId) ??
@@ -2061,7 +1857,7 @@ export function App({
     });
     const resp = await fetch(path, {
       method: "POST",
-      headers: await mutatingHeaders("POST", path, rawBody, `Run workspace action ${action}`),
+      headers: mutatingHeaders(),
       body: rawBody,
     });
     if (resp.ok) {
@@ -2257,9 +2053,6 @@ export function App({
   const activeSurfaceStreaming = Boolean(
     liveTurn?.surfaceId && turns.some((t) => t.id === liveTurn.surfaceId)
   );
-  // Badge buttons with "(Touch ID)" only when mutatingHeaders will really ask for a passkey
-  const stepUpEnforced = webauthnActive && !devMode;
-  const touchIdSuffix = stepUpEnforced ? " (Touch ID)" : "";
   // First run (zero factories) keeps the form open; it waits for the first load to decide
   const factoryFormShown =
     factoryFormOpen || (factories.length === 0 && loadState !== "loading");
@@ -2477,7 +2270,7 @@ export function App({
               <span
                 className="codaf-pill is-warn"
                 data-testid="dev-mode-chip"
-                title="CODAF_DEV_MODE=true bypasses WebAuthn step-up locally"
+                title="CODAF_DEV_MODE=true: local owner, no JWKS check"
               >
                 Dev bypass
               </span>
@@ -2563,7 +2356,6 @@ export function App({
               items={attention}
               workspaceHost={workspaceHost}
               loading={loadState === "loading"}
-              showTouchIdBadge={stepUpEnforced}
               onApproveTicket={(item) => void runGuarded(() => handleApproveTicket(item))}
               onReplyInput={(item, answer) => void runGuarded(() => handleReplyInput(item, answer))}
               onApproveMcp={(item) => void runGuarded(() => handleApproveMcp(item))}
@@ -2868,7 +2660,7 @@ export function App({
                       <option value="in_app">in_app</option>
                     </select>
                     <button type="submit" className="btn-primary">
-                      Create Factory{touchIdSuffix}
+                      Create Factory
                     </button>
                   </div>
                 </form>
@@ -2880,7 +2672,6 @@ export function App({
                 workspaceHost={workspaceHost}
                 transcript={runTranscript}
                 focusRequest={runFocus}
-                actionSuffix={touchIdSuffix}
                 onViewTranscript={(runId) => void runGuarded(() => handleStreamRun(runId))}
                 onHideTranscript={handleHideTranscript}
                 onCancelRun={(runId) => void runGuarded(() => handleCancelRun(runId))}
@@ -2930,7 +2721,7 @@ export function App({
                           <span>
                             {syncingFactoryId === f.factory_id
                               ? "Syncing…"
-                              : `Sync GitHub Issues${touchIdSuffix}`}
+                              : "Sync GitHub Issues"}
                           </span>
                         </button>
                         {syncBlockedReason && (
@@ -2960,18 +2751,13 @@ export function App({
               initialTabs={terminalTabs}
               maxSessions={terminalMaxSessions}
               liveWebSocket={isLiveMode}
-              csrfToken={csrfToken}
-              devMode={devMode}
-              wsTicketRequired={wsTicketRequired}
               ugStatus={ugStatus}
               ugSettingUp={ugSettingUp}
-              touchIdSuffix={touchIdSuffix}
               onSetupUg={() => void runGuarded(handleSetupUg)}
               onCreateSession={async (cmd) => {
                 try {
                   return await handleCreateTerminal(cmd);
                 } catch (err) {
-                  if (err instanceof WebAuthnCancelledError) return undefined;
                   showNotice(err instanceof Error ? err.message : "Action failed", "err");
                   return undefined;
                 }
@@ -3017,25 +2803,16 @@ export function App({
                   setup={setupStatus}
                   omnigent={omnigentStatus}
                   devMode={devMode}
-                  offlineOAuthEnabled={offlineOAuthEnabled}
                   githubConfigured={githubConfigured}
                   githubDeviceFlow={githubDeviceFlow}
-                  requireWebAuthn={requireWebAuthn}
-                  webauthnActive={webauthnActive}
                   factoryCount={factories.length}
-                  passkeyCount={passkeyCount}
-                  passkeyIds={passkeyIds}
-                  onStartDeviceCode={() => void runGuarded(() => handleStartDeviceCode())}
                   onStartGitHubLogin={() => void runGuarded(() => handleStartGitHubLogin())}
                   onCancelGitHubFlow={handleCancelGitHubFlow}
                   onLogoutGitHub={() => void runGuarded(() => handleLogoutGitHub())}
-                  onEnrollPasskey={(code) => void handleEnrollPasskey(code)}
-                  onRevokePasskey={(id) => void runGuarded(() => handleRevokePasskey(id))}
                 />
               ) : (
                 <PreferencesPanel
                   preferences={preferences}
-                  showTouchIdBadge={stepUpEnforced}
                   factoryIds={factories.map((f) => f.factory_id)}
                   onConfirm={(id) => void runGuarded(() => handleConfirmPreference(id))}
                   onPromoteGlobal={(id) => void runGuarded(() => handlePromotePreference(id))}
@@ -3061,7 +2838,6 @@ export function App({
         onClose={() => setPaletteOpen(false)}
         commands={paletteCommands}
       />
-      <StepUpSheet state={stepUpState} onDismiss={() => setStepUpState(null)} />
     </div>
   );
 }

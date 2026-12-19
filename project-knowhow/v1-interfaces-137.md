@@ -46,7 +46,7 @@ and the pitfalls found while building them.
 
 ## Default factories (no behaviour change)
 - `broker`: the old `DatabricksCredentialBroker(conn=pool, cred_store, token_endpoint=<host>/oidc/v1/token,
-  client_id=settings.oauth_client_id or "", obo_available=True, enable_offline_oauth=settings.enable_offline_oauth)`.
+  client_id="", obo_available=True, enable_offline_oauth=False)` (OBO only since #193 removed the offline-OAuth settings; the secure-code provider owns the slot in practice).
 - `target_resolver`: `build_default_target_resolver(workspace_host, broker, owner_workspace_user)`.
 - `sandbox_client` and `prepare_worker`: None.
 - `tests/test_runtime_components_137.py` compares the slot-built objects field by field against

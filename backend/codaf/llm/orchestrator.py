@@ -697,7 +697,7 @@ class AnthropicOrchestrator:
             """Invoke a Unity Gateway MCP tool under CoDAF's read-allowlist / write-approval policy.
 
             Read-only allowlisted tools run immediately; side-effecting write tools are queued
-            in codaf.mcp_write_approvals for WebAuthn human confirmation.
+            in codaf.mcp_write_approvals for the owner's confirmation.
 
             Args:
                 tool_name: Exact MCP tool name.

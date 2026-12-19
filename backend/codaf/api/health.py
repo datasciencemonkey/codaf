@@ -75,18 +75,11 @@ async def me(request: Request) -> dict[str, object]:
     settings: Settings = request.app.state.settings
     owner_user = str(request.scope["state"]["owner_user"])
     principal = str(request.scope["state"]["principal"])
-    webauthn = getattr(request.app.state, "webauthn", None)
-    creds = await webauthn.store.list_credentials(owner_user) if webauthn is not None else []
-    webauthn_active = (not settings.dev_mode) and (settings.require_webauthn or len(creds) > 0)
     return {
         "owner_user": owner_user,
         "principal": principal,
         "csrf_token": issue_csrf_token(settings.csrf_secret, owner_user),
         "build_variant": settings.build_variant,
         "dev_mode": settings.dev_mode,
-        "require_webauthn": settings.require_webauthn,
-        "webauthn_active": webauthn_active,
-        "ws_ticket_required": webauthn_active,
-        "passkey_count": len(creds),
         "app_host": settings.app_host,
     }

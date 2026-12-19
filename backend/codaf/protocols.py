@@ -2,18 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
-
-
-@dataclass(frozen=True, slots=True)
-class WebAuthnCredential:
-    """Registered owner WebAuthn credential (passkey public key + sign counter)."""
-
-    cred_id: str
-    owner_user: str
-    public_key_pem: bytes
-    sign_count: int = 0
 
 
 @runtime_checkable
@@ -38,21 +27,6 @@ class LeaderLease(Protocol):
     async def current_epoch(self) -> int: ...
 
     async def release(self) -> None: ...
-
-
-@runtime_checkable
-class WebAuthnCredentialStore(Protocol):
-    """Persistence contract for owner WebAuthn passkey public keys."""
-
-    async def list_credentials(self, owner_user: str) -> list[WebAuthnCredential]: ...
-
-    async def get_credential(self, cred_id: str) -> WebAuthnCredential | None: ...
-
-    async def save_credential(self, cred: WebAuthnCredential) -> None: ...
-
-    async def update_sign_count(self, cred_id: str, new_sign_count: int) -> None: ...
-
-    async def delete_credential(self, owner_user: str, cred_id: str) -> bool: ...
 
 
 class FakeCredentialBroker:
@@ -102,35 +76,3 @@ class FakeLeaderLease:
 
     async def release(self) -> None:
         self._alive = False
-
-
-class InMemoryWebAuthnStore:
-    """In-memory WebAuthn store (dev/test ONLY; refused in production)."""
-
-    def __init__(self) -> None:
-        self._creds: dict[str, WebAuthnCredential] = {}
-
-    async def list_credentials(self, owner_user: str) -> list[WebAuthnCredential]:
-        return [c for c in self._creds.values() if c.owner_user == owner_user]
-
-    async def get_credential(self, cred_id: str) -> WebAuthnCredential | None:
-        return self._creds.get(cred_id)
-
-    async def save_credential(self, cred: WebAuthnCredential) -> None:
-        self._creds[cred.cred_id] = cred
-
-    async def update_sign_count(self, cred_id: str, new_sign_count: int) -> None:
-        existing = self._creds[cred_id]
-        self._creds[cred_id] = WebAuthnCredential(
-            cred_id=existing.cred_id,
-            owner_user=existing.owner_user,
-            public_key_pem=existing.public_key_pem,
-            sign_count=new_sign_count,
-        )
-
-    async def delete_credential(self, owner_user: str, cred_id: str) -> bool:
-        existing = self._creds.get(cred_id)
-        if existing is None or existing.owner_user != owner_user:
-            return False
-        self._creds.pop(cred_id, None)
-        return True

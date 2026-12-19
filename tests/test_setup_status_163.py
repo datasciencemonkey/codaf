@@ -24,7 +24,7 @@ from codaf.interfaces.credentials import (
     CredentialUnavailableError,
 )
 from codaf.interfaces.sandbox import SandboxClientError
-from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+from codaf.protocols import FakeCredentialBroker
 
 HOST = "https://ws-163.cloud.databricks.com"
 TOKEN = "tok-163-short-lived"  # noqa: S105
@@ -181,7 +181,7 @@ async def _status(app: Any) -> dict[str, Any]:
 def _app() -> Any:
     settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-163"})
     return create_main_app(
-        settings=settings, webauthn_store=InMemoryWebAuthnStore(), broker=FakeCredentialBroker()
+        settings=settings, broker=FakeCredentialBroker()
     )
 
 

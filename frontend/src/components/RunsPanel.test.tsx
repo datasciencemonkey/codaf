@@ -173,11 +173,11 @@ describe("RunsPanel run cards (#101)", () => {
   });
 
   it("keeps the cancel, retry and sandbox SSH actions per state", () => {
-    const { props } = renderPanel({ actionSuffix: " (Touch ID)" });
-    fireEvent.click(within(card(FAILED.run_id)).getByRole("button", { name: "Retry Run (Touch ID)" }));
+    const { props } = renderPanel();
+    fireEvent.click(within(card(FAILED.run_id)).getByRole("button", { name: "Retry Run" }));
     expect(props.onRetryRun).toHaveBeenCalledWith(FAILED.run_id);
     fireEvent.click(
-      within(card(RUNNING.run_id)).getByRole("button", { name: "Cancel Run (Touch ID)" })
+      within(card(RUNNING.run_id)).getByRole("button", { name: "Cancel Run" })
     );
     expect(props.onCancelRun).toHaveBeenCalledWith(RUNNING.run_id);
     fireEvent.click(within(card(REVIEW.run_id)).getByRole("button", { name: "Open Sandbox SSH" }));

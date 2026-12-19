@@ -18,7 +18,7 @@ from codaf.config import load_settings
 from codaf.db.migrations import run_migrations
 from codaf.db.repos import FactoryConfig, FactoryRepo, RunEventRepo
 from codaf.llm.client import MockLLMClient
-from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+from codaf.protocols import FakeCredentialBroker
 from codaf.server import DualListenerServer
 
 
@@ -184,7 +184,6 @@ async def test_path_a_follow_long_polls_codaf_events_with_cursor_and_cli_handles
         )
         srv = DualListenerServer(
             settings=settings,
-            webauthn_store=InMemoryWebAuthnStore(),
             broker=FakeCredentialBroker(),
         )
         srv.path_a_app.state.db_pool = pool

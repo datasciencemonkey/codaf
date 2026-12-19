@@ -208,7 +208,7 @@ class GitHubTokenVault:
         """Poll a server-initiated GitHub device flow by opaque flow_id (no session swap)."""
         if self._token is not None:
             raise GitHubAuthError(
-                "GitHub session is already authenticated; logout with WebAuthn step-up first"
+                "GitHub session is already authenticated; clear it first"
             )
         self._prune_flows()
         pending = self._pending_flows.get(flow_id)

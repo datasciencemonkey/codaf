@@ -17,7 +17,6 @@ import psycopg
 import pytest
 
 from codaf.config import load_settings
-from codaf.db.webauthn_store import PostgresWebAuthnStore
 from codaf.protocols import FakeCredentialBroker
 from codaf.server import DualListenerServer
 from codaf.terminal.bearer_sidecar import OboTokenCache
@@ -138,7 +137,6 @@ def test_terminal_agents_bar_provisioning_ready_error_in_real_chrome(
             )
             srv = DualListenerServer(
                 settings=settings,
-                webauthn_store=PostgresWebAuthnStore(conn),
                 broker=FakeCredentialBroker(state="RUNNING", remaining_ttl_seconds=22000),
             )
             gate = asyncio.Event()

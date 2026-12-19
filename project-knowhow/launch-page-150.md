@@ -66,12 +66,9 @@ Launch section of `home.css`, the `#launch` branch in `Root.tsx` and one hand-of
   is disabled), `SignInStep` gives it to the step's first enabled button, or to the reason
   (`.pf-note`, `tabIndex=-1`) when the only button is disabled (not enabled). jsdom's
   `fireEvent.click` does not focus the button, so tests `.focus()` it first.
-- **Passkey step-up.** Passkeys are off in v1, but `DefaultDenyWebAuthnMiddleware` still requires
-  `X-CoDAF-WebAuthn` on these POSTs for an owner who enrolled one (`webauthn_active` in `/api/me`).
-  The workstation gets it from `mutatingHeaders`; Launch passes `buildWebAuthnHeader` to the client,
-  which hashes the exact raw body it sends. A 401/403 outside the `{error}` envelope (the
-  owner/Origin/CSRF/passkey middleware or the proxy) says so; it is not shown as a network failure.
-  The dev-mode CUJ bypasses that middleware, so only the unit test covers it.
+- **Middleware refusals.** These POSTs carry only the CSRF header (passkey step-up was removed in
+  #193). A 401/403 outside the `{error}` envelope (the owner/JWKS/Origin/CSRF middleware or the
+  proxy) says so; it is not shown as a network failure.
 - The hand-off survives a failure: if the turn is not accepted (no conversation was opened), the
   request is put back in the composer. If the workstation never loads and the owner returns to
   Launch, Launch takes the parked request back into its field.

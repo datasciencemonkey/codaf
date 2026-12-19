@@ -33,7 +33,7 @@ from codaf.llm.orchestrator import (
     AnthropicOrchestrator,
 )
 from codaf.llm.plan_handoff import build_plan_handoff_blocks
-from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+from codaf.protocols import FakeCredentialBroker
 
 OWNER = "owner-42"
 FID = "f-plan"
@@ -491,7 +491,6 @@ def _build_app(db_conn: psycopg.AsyncConnection) -> FastAPI:
     settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER})
     app = create_main_app(
         settings=settings,
-        webauthn_store=InMemoryWebAuthnStore(),
         broker=FakeCredentialBroker(),
     )
     engine = A2UIEngine(workspace_host=WS_HOST, db=db_conn)
@@ -546,7 +545,7 @@ async def test_async_plan_coding_persists_one_surface_per_prompt_with_the_handof
             assert len(_buttons(section, "openUrl")) == 2
             assert len(_sync_buttons(_root(turn["envelope"]))) == 1
 
-        # The WebAuthn-exempt event route never syncs GitHub for this action: the browser
+        # The event route never syncs GitHub for this action: the browser
         # handles it client-side through the guarded sync route.
         last_sid = turns[-1]["surface_id"]
         surf = app.state.a2ui_engine.get_surface(last_sid)

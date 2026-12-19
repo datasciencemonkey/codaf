@@ -77,23 +77,17 @@ def _ctx(settings: Any, **overrides: Any) -> ComponentContext:
 # --- Default factories == the code they replaced ----------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "settings",
-    [
-        SimpleNamespace(oauth_client_id=None, enable_offline_oauth=False),
-        SimpleNamespace(oauth_client_id="custom-app-client", enable_offline_oauth=True),
-    ],
-)
-def test_default_broker_factory_builds_the_same_broker_as_before(settings: Any) -> None:
-    ctx = _ctx(settings)
+def test_default_broker_factory_builds_an_obo_only_broker() -> None:
+    """Without the secure-code provider the broker slot is OBO only (#193: no offline knob)."""
+    ctx = _ctx(SimpleNamespace())
     built = runtime.build_component_registry().build("broker", ctx)
     before = DatabricksCredentialBroker(
         conn=ctx.pool,
         cred_store=ctx.cred_store,
         token_endpoint=f"{WS}/oidc/v1/token",
-        client_id=settings.oauth_client_id or "",
+        client_id="",
         obo_available=True,
-        enable_offline_oauth=settings.enable_offline_oauth,
+        enable_offline_oauth=False,
     )
     assert type(built) is DatabricksCredentialBroker
     assert _broker_fields(built) == _broker_fields(before)

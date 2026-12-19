@@ -32,42 +32,25 @@ interface Props {
   setup: SetupStatusData | null;
   omnigent: OmnigentStatusData | null;
   devMode: boolean;
-  offlineOAuthEnabled?: boolean;
   githubConfigured?: boolean;
   githubDeviceFlow?: GitHubDeviceFlowState | null;
-  requireWebAuthn?: boolean;
-  webauthnActive?: boolean;
   factoryCount?: number;
-  passkeyCount?: number;
-  passkeyIds?: string[];
-  onStartDeviceCode?: () => void;
   onStartGitHubLogin?: () => void;
   onCancelGitHubFlow?: () => void;
   onLogoutGitHub?: () => void;
-  onEnrollPasskey?: (setupCode?: string) => void;
-  onRevokePasskey?: (credId: string) => void;
 }
 
 export function SetupPanel({
   setup,
   omnigent,
   devMode,
-  offlineOAuthEnabled = false,
   githubConfigured = true,
   githubDeviceFlow = null,
-  requireWebAuthn = false,
-  webauthnActive = false,
   factoryCount = 0,
-  passkeyCount = 0,
-  passkeyIds = [],
-  onStartDeviceCode,
   onStartGitHubLogin,
   onCancelGitHubFlow,
   onLogoutGitHub,
-  onEnrollPasskey,
-  onRevokePasskey,
 }: Props) {
-  const [setupCode, setSetupCode] = useState("");
   const [copiedCode, setCopiedCode] = useState(false);
   const toolEntries = Object.entries(setup?.tools ?? {});
   const requiredTools = toolEntries.filter(([, meta]) => meta.required);
@@ -94,13 +77,7 @@ export function SetupPanel({
         <span className={devMode ? "codaf-pill is-warn" : "codaf-pill is-ok"}>
           <ShieldIcon size={13} />
           <span>
-            {devMode
-              ? "Dev mode (WebAuthn bypass)"
-              : requireWebAuthn
-                ? "Production (Passkey enforced by admin)"
-                : webauthnActive
-                  ? "Production (Passkey active — opt-in)"
-                  : "Production (SSO + OIDC active; Passkey off)"}
+            {devMode ? "Dev mode (local owner)" : "Production (SSO + signed OIDC token)"}
           </span>
         </span>
       </div>
@@ -124,96 +101,16 @@ export function SetupPanel({
         </div>
       </article>
 
-      <article className="codaf-item" data-testid="setup-passkey-card">
-        <div className="codaf-item-row">
-          <div className="codaf-item-copy">
-            <strong>
-              {requireWebAuthn
-                ? "Passkey Protection (Touch ID Step-Up)"
-                : "Passkey Protection (Optional Touch ID Step-Up)"}
-            </strong>
-            <div className="codaf-muted">
-              {passkeyCount > 0
-                ? `${passkeyCount} passkey${passkeyCount === 1 ? "" : "s"} active — Touch ID is required for high-stakes actions (ticket approvals, MCP writes, factory creation, preference promotion, run cancel/retry, GitHub auth, and terminal sessions). Ask Genie & Plan Coding chat never require Touch ID.`
-                : requireWebAuthn
-                  ? "Admin-enforced: enroll your first passkey below to authorize high-stakes actions. Ask Genie & Plan Coding chat work without Touch ID."
-                  : "Off by default — your Databricks SSO + signed OIDC token already protect every request. Enroll a passkey below anytime to add Touch ID confirmation on high-stakes actions (ticket approvals, MCP writes, factory creation, preference promotion, run cancel/retry, GitHub auth, and terminal sessions)."}
-            </div>
-          </div>
-          <span className={webauthnActive ? "codaf-pill is-ok" : "codaf-pill"}>
-            {requireWebAuthn
-              ? passkeyCount > 0
-                ? `Enforced (${passkeyCount})`
-                : "Enforced — enroll"
-              : passkeyCount > 0
-                ? `On (${passkeyCount})`
-                : "Off (Opt-In)"}
-          </span>
-        </div>
-        {onEnrollPasskey && (
-          <form
-            className="codaf-input-row"
-            onSubmit={(e) => {
-              e.preventDefault();
-              onEnrollPasskey(setupCode);
-              setSetupCode("");
-            }}
-          >
-            <input
-              aria-label="Startup Setup Code"
-              placeholder="Startup setup code (required for first passkey)"
-              value={setupCode}
-              onChange={(e) => setSetupCode(e.target.value)}
-            />
-            <button type="submit" className="btn-primary">
-              <ShieldIcon size={14} />
-              <span>{passkeyCount > 0 ? "Add Backup Passkey" : "Turn On Passkey"}</span>
-            </button>
-          </form>
-        )}
-        {onRevokePasskey && passkeyIds.length > 0 && (!requireWebAuthn || passkeyIds.length > 1) && (
-          <div className="codaf-input-row">
-            {passkeyIds.map((cid) => (
-              <button
-                key={cid}
-                type="button"
-                onClick={() => onRevokePasskey(cid)}
-              >
-                {passkeyIds.length === 1 && !requireWebAuthn
-                  ? "Turn Off Passkey Protection (Touch ID)"
-                  : `Remove Passkey (${cid.slice(0, 8)}…)`}
-              </button>
-            ))}
-          </div>
-        )}
-      </article>
-
       <article className="codaf-item" data-testid="setup-databricks-card">
         <div className="codaf-item-row">
           <div className="codaf-item-copy">
             <strong>Databricks Workspace Session</strong>
             <div className="codaf-muted">
-              {offlineOAuthEnabled ? (
-                <>
-                  Offline OAuth enabled · State: <code>{setup?.databricks_auth_state ?? "loading"}</code>{" "}
-                  · CLI floor: <code>{setup?.min_databricks_cli ?? "1.31.0"}</code>
-                </>
-              ) : (
-                <>
-                  Signed in via Databricks SSO (interactive OBO). Overnight factory runs need
-                  offline OAuth (<code className="codaf-prereq-cmd">enable_offline_oauth=true</code>{" "}
-                  + <code className="codaf-prereq-cmd">oauth_client_id</code>).
-                </>
-              )}
+              Signed in via Databricks SSO (interactive OBO). Background runs use{" "}
+              <strong>Sign in with secure code</strong> in the header.
             </div>
           </div>
-          {offlineOAuthEnabled ? (
-            <button type="button" className="btn-primary" onClick={() => onStartDeviceCode?.()}>
-              Start Device-Code Login
-            </button>
-          ) : (
-            <span className="codaf-pill is-ok">Connected (SSO)</span>
-          )}
+          <span className="codaf-pill is-ok">Connected (SSO)</span>
         </div>
       </article>
 

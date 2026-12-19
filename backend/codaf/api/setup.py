@@ -67,7 +67,7 @@ async def setup_status(request: Request) -> dict[str, Any]:
 
 @router.post("/configure")
 async def configure_setup(payload: ConfigureSetupRequest, request: Request) -> dict[str, Any]:
-    """WebAuthn-guarded (default-deny) harness setup preview/apply."""
+    """Owner-guarded harness setup preview/apply."""
     adapter = AgentSetupAdapter(
         broker=request.app.state.broker,
         workspace_host=payload.workspace_host,

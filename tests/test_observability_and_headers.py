@@ -1,4 +1,4 @@
-"""TDD tests for X-Request-ID, security headers, ErrorEnvelope & WebAuthn bounds (#43, #62)."""
+"""TDD tests for X-Request-ID, security headers and the ErrorEnvelope (#43, #62)."""
 
 from __future__ import annotations
 
@@ -6,10 +6,8 @@ import httpx
 import psycopg
 
 from codaf.app import create_main_app
-from codaf.auth.webauthn import MAX_LIVE_CHALLENGES, WebAuthnService
 from codaf.config import load_settings
-from codaf.db.webauthn_store import PostgresWebAuthnStore
-from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+from codaf.protocols import FakeCredentialBroker
 
 
 async def test_security_headers_request_id_and_uniform_error_envelope_on_200_403_and_404(
@@ -24,7 +22,6 @@ async def test_security_headers_request_id_and_uniform_error_envelope_on_200_403
     )
     app = create_main_app(
         settings=settings,
-        webauthn_store=PostgresWebAuthnStore(db_conn),
         broker=FakeCredentialBroker(),
     )
 
@@ -58,16 +55,3 @@ async def test_security_headers_request_id_and_uniform_error_envelope_on_200_403
         assert body["error"]["code"] == "SERVICE_UNAVAILABLE"
         assert body["error"]["request_id"] == missing.headers["x-request-id"]
         assert body["detail"] == body["error"]["message"]
-
-
-def test_webauthn_challenge_map_is_bounded_against_memory_exhaustion() -> None:
-    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
-    svc = WebAuthnService(settings=settings, store=InMemoryWebAuthnStore())
-    for i in range(MAX_LIVE_CHALLENGES + 25):
-        svc.issue_challenge(
-            owner_user="owner-42",
-            method="POST",
-            path_with_query=f"/api/test/{i}",
-            body_sha256="a" * 64,
-        )
-    assert len(svc._challenges) <= MAX_LIVE_CHALLENGES

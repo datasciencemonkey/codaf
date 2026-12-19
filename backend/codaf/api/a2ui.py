@@ -560,7 +560,7 @@ async def stream_a2ui_surface(surface_id: str, request: Request) -> StreamingRes
 
 @router.post("/event")
 async def handle_a2ui_event(payload: A2UIEventRequest, request: Request) -> dict[str, Any]:
-    """Exempt non-privileged A2UI action handler with monotonic expected_seq conflict guard."""
+    """Non-privileged A2UI action handler with monotonic expected_seq conflict guard."""
     if payload.action not in ALLOWED_ACTIONS:
         raise HTTPException(
             status_code=403,

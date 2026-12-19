@@ -36,7 +36,7 @@ function setup(routes: Record<string, Reply[]>) {
     if (!queue || queue.length === 0) throw new Error(`unexpected fetch ${url}`);
     return json(queue.length > 1 ? queue.shift()! : queue[0]);
   });
-  const mutatingHeaders = vi.fn(async () => ({
+  const mutatingHeaders = vi.fn(() => ({
     "Content-Type": "application/json",
     "X-CoDAF-CSRF": "csrf-1",
   }));
@@ -302,7 +302,7 @@ describe("SecureCodeSignIn review fixes (#138)", () => {
     render(
       <SecureCodeSignIn
         fetchImpl={fetchImpl as unknown as typeof fetch}
-        mutatingHeaders={async () => ({})}
+        mutatingHeaders={() => ({})}
         now={() => NOW}
       />
     );

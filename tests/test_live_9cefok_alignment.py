@@ -10,7 +10,6 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
-from codaf.auth.databricks_oidc import validate_oauth_client_and_scopes
 from codaf.auth.jwks import CachedJwksVerifier
 from codaf.config import load_settings
 from codaf.db.lakebase import LakebaseOAuthCredentialProvider
@@ -80,7 +79,7 @@ async def test_cached_jwks_verifier_resolves_oidc_discovery_regional_jwks_uri() 
     ]
 
 
-def test_databricks_app_url_fallback_and_verified_live_oauth_scopes() -> None:
+def test_databricks_app_url_fallback_and_lakebase_scope() -> None:
     cfg = load_settings(
         {
             "DATABRICKS_HOST": "ws.cloud.databricks.com",
@@ -102,12 +101,6 @@ def test_databricks_app_url_fallback_and_verified_live_oauth_scopes() -> None:
     assert cfg.jwks_audience == "7474645105283837"
     assert cfg.jwks_subject == "owner@databricks.com"
     assert cfg.allowed_origins == ("https://codaf-7474645105283837.aws.databricksapps.com",)
-
-    cid, scopes = validate_oauth_client_and_scopes(
-        "codaf-custom-app", "model-serving ai-gateway genie sandbox files offline_access"
-    )
-    assert cid == "codaf-custom-app"
-    assert "sandbox" in scopes and "ai-gateway" in scopes
 
     prov = LakebaseOAuthCredentialProvider(
         workspace_host="https://ws.cloud.databricks.com",
@@ -157,72 +150,12 @@ def test_grant_app_sp_only_sql_accepts_digit_leading_uuid_sp_role() -> None:
     assert '"8ec8d4fe-66d5-4d91-a816-8cf36232e68a"' in sql
 
 
-async def test_opt_in_passkey_mode_allows_when_zero_keys_and_enforces_once_enrolled() -> None:
-    """CODAF_REQUIRE_WEBAUTHN=false starts off (SSO+OIDC only), activates when enrolled."""
-    from codaf.app import create_main_app
-    from codaf.auth.middleware import issue_csrf_token
-    from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore, WebAuthnCredential
-
-    cfg = load_settings(
-        {
-            "CODAF_DEV_MODE": "false",
-            "CODAF_OWNER_USER": "owner-42",
-            "CODAF_APP_HOST": "codaf.cloud.databricksapps.com",
-            "CODAF_PEER_POLICY": "off",
-            "CODAF_ALLOW_IN_MEMORY_WEBAUTHN": "true",
-            "CODAF_REQUIRE_WEBAUTHN": "false",
-        }
-    )
-    store = InMemoryWebAuthnStore()
-    app = create_main_app(settings=cfg, webauthn_store=store, broker=FakeCredentialBroker())
-    csrf = issue_csrf_token(cfg.csrf_secret, "owner-42")
-    hdrs = {
-        "X-Forwarded-User": "owner-42",
-        "Origin": "https://codaf.cloud.databricksapps.com",
-        "X-CoDAF-CSRF": csrf,
-    }
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app, client=("203.0.113.5", 44444)),
-        base_url="https://codaf.cloud.databricksapps.com",
-    ) as client:
-        # 0 passkeys enrolled -> webauthn_active=False and high-stakes route works via SSO+CSRF
-        me0 = await client.get("/api/me", headers=hdrs)
-        assert me0.status_code == 200
-        assert me0.json()["webauthn_active"] is False
-        r_pause = await client.post("/api/worker/pause", headers=hdrs)
-        assert r_pause.status_code == 200
-
-        # Enroll 1 passkey -> webauthn_active=True and high-stakes route requires Touch ID (403)
-        from cryptography.hazmat.primitives import serialization
-        from cryptography.hazmat.primitives.asymmetric import ec
-
-        priv = ec.generate_private_key(ec.SECP256R1())
-        pem = priv.public_key().public_bytes(
-            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
-        )
-        await store.save_credential(
-            WebAuthnCredential(cred_id="pk-optin-1", owner_user="owner-42", public_key_pem=pem)
-        )
-        me1 = await client.get("/api/me", headers=hdrs)
-        assert me1.json()["webauthn_active"] is True
-        r_blocked = await client.post("/api/worker/pause", headers=hdrs)
-        assert r_blocked.status_code == 403
-
-        # Ask Genie (/api/a2ui/turn) remains Touch-ID-free even when passkey is active!
-        r_turn = await client.post(
-            "/api/a2ui/turn",
-            json={"mode": "ask_genie", "prompt": "Hello"},
-            headers=hdrs,
-        )
-        assert r_turn.status_code in {200, 202}
-
-
 async def test_ask_genie_calls_genie_one_directly_without_claude_orchestrator() -> None:
     """ask_genie routes straight to GenieOneClient (response_id schema) with zero LLM detour."""
     from codaf.app import create_main_app
     from codaf.auth.middleware import issue_csrf_token
     from codaf.genie.client import GenieOneClient
-    from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+    from codaf.protocols import FakeCredentialBroker
 
     called_methods: list[str] = []
 
@@ -279,7 +212,6 @@ async def test_ask_genie_calls_genie_one_directly_without_claude_orchestrator() 
     cfg = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=cfg,
-        webauthn_store=InMemoryWebAuthnStore(),
         broker=FakeCredentialBroker(),
     )
     app.state.genie_client = GenieOneClient(

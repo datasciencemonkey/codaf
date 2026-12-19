@@ -4,11 +4,6 @@ import { TerminalView, friendlyError, type UgTerminalStatus } from "./TerminalVi
 
 // #126: one truthful readiness signal. #128: no dead buttons when the terminal is off.
 
-vi.mock("../auth/webauthn", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../auth/webauthn")>();
-  return { ...actual, mintTerminalWsTicket: vi.fn().mockResolvedValue("ticket-1") };
-});
-
 const SCOPES = ["model-serving", "ai-gateway", "genie", "files"];
 const READY: UgTerminalStatus = {
   phase: "ready",

@@ -18,7 +18,6 @@ from codaf.auth.cred_store import RowIntegrityError
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.db.migrations import VERSIONED_MIGRATIONS, backfill_row_hmacs
-from codaf.db.webauthn_store import PostgresWebAuthnStore
 from codaf.genie.client import GenieOneClient, _validate_mcp_service
 from codaf.protocols import FakeCredentialBroker
 
@@ -162,7 +161,6 @@ async def test_the_card_shows_the_service_and_approval_must_name_it(
     settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER})
     app = create_main_app(
         settings=settings,
-        webauthn_store=PostgresWebAuthnStore(db_conn),
         broker=FakeCredentialBroker(),
     )
     app.state.db_conn = db_conn

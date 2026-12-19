@@ -17,35 +17,7 @@ from codaf.config import load_settings
 from codaf.genie.client import GenieOneClient, build_genie_a2ui_blocks
 from codaf.github.vault import GitHubTokenVault
 from codaf.llm.orchestrator import STATIC_ORCHESTRATOR_SYSTEM_PROMPT, AnthropicOrchestrator
-from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
-
-
-async def test_me_returns_ws_ticket_required_matching_passkey_state() -> None:
-    """C1: /api/me exposes ws_ticket_required=False when opt-in passkey has 0 enrolled keys."""
-    cfg = load_settings(
-        {
-            "CODAF_DEV_MODE": "false",
-            "CODAF_OWNER_USER": "owner-42",
-            "CODAF_APP_HOST": "codaf.cloud.databricksapps.com",
-            "CODAF_REQUIRE_WEBAUTHN": "false",
-            "CODAF_ALLOW_IN_MEMORY_WEBAUTHN": "true",
-            "CODAF_PEER_POLICY": "off",
-        }
-    )
-    app = create_main_app(
-        settings=cfg,
-        webauthn_store=InMemoryWebAuthnStore(),
-        broker=FakeCredentialBroker(),
-    )
-    transport = httpx.ASGITransport(app=app, client=("203.0.113.5", 44444))
-    async with httpx.AsyncClient(
-        transport=transport, base_url="https://codaf.cloud.databricksapps.com"
-    ) as client:
-        r = await client.get("/api/me", headers={"X-Forwarded-User": "owner-42"})
-        assert r.status_code == 200
-        data = r.json()
-        assert data["webauthn_active"] is False
-        assert data["ws_ticket_required"] is False
+from codaf.protocols import FakeCredentialBroker
 
 
 async def test_github_status_reports_unconfigured_and_start_fails_closed_503() -> None:
@@ -64,7 +36,6 @@ async def test_github_status_reports_unconfigured_and_start_fails_closed_503() -
     cfg = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=cfg,
-        webauthn_store=InMemoryWebAuthnStore(),
         broker=FakeCredentialBroker(),
     )
     app.state.github_vault = vault
@@ -161,7 +132,6 @@ async def test_genie_turn_persists_conversation_history_maps_genie_id_and_uses_i
     cfg = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=cfg,
-        webauthn_store=InMemoryWebAuthnStore(),
         broker=FakeCredentialBroker(),
     )
     app.state.db_conn = db_conn

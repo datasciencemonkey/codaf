@@ -35,7 +35,7 @@ headless Chrome at 1440x900 and 1024x768 in light and dark. `App.tsx` was not ch
 - Each item lands in exactly one filter bucket (`bucketOf`), so the counts always add up to All.
   Worker, failed, first-run and unknown kinds go to **Runs & Auth**.
 - `failed` reuses the `needs_human` card: error pill, `factory #issue (run)`, an attempt pill, Inspect
-  Stream, and Retry Run plus the Touch ID suffix. The summary is a React text node, and when it is
+  Stream, and Retry Run. The summary is a React text node, and when it is
   empty the card explains why instead of staying blank.
 - The Get started card uses plain `<a href="#workspace|#factories|#settings">` links. App's existing
   `hashchange` listener (`readHashRoute`) switches the tab, so no `App.tsx` change was needed.

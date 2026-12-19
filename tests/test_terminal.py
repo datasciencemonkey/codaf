@@ -10,7 +10,7 @@ import pytest
 from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
-from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+from codaf.protocols import FakeCredentialBroker
 from codaf.terminal.capacity import (
     CapacityExceededError,
     CapacityGuard,
@@ -84,7 +84,6 @@ async def test_pty_session_manager_and_rest_api_lifecycle() -> None:
     settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=settings,
-        webauthn_store=InMemoryWebAuthnStore(),
         broker=FakeCredentialBroker(),
     )
     app.state.terminal_manager = mgr
@@ -161,7 +160,6 @@ def test_close_session_detaches_ws_with_4410_and_never_touches_reused_fd() -> No
     settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=settings,
-        webauthn_store=InMemoryWebAuthnStore(),
         broker=FakeCredentialBroker(),
     )
     app.state.terminal_manager = mgr

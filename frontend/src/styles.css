@@ -2672,37 +2672,6 @@ code {
   color: var(--ink-muted);
 }
 
-.codaf-stepup-card {
-  width: min(440px, 92vw);
-  background: var(--surface);
-  border: 1px solid var(--rule-strong);
-  border-radius: 11px;
-  padding: 18px 20px;
-  box-shadow: var(--shadow-lg), var(--edge-light);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  transform-origin: 50% 0;
-}
-
-.codaf-stepup-body {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.codaf-stepup-body p {
-  margin: 0;
-}
-
-/* The exact action being authorized; long factory and run ids wrap inside the sheet */
-.codaf-stepup-action {
-  color: var(--ink);
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-
 /* Live event display (components/LiveEventStrip.tsx, #169): the detector beside its text list */
 .codaf-live {
   position: relative;

@@ -290,30 +290,10 @@ async def backfill_row_hmacs(
 ) -> dict[str, int]:
     """Backfill row_hmac on pre-upgrade NULL rows under the migration advisory lock (#41)."""
     from codaf.auth.cred_store import compute_row_hmac_ring
-    from codaf.db.webauthn_store import WEBAUTHN_HMAC_DOMAIN, cred_hmac_fields
     from codaf.genie.client import MCP_APPROVAL_HMAC_DOMAIN, mcp_approval_hmac_fields
 
-    wa_cur = await conn.execute(
-        """
-        SELECT cred_id, owner_user, public_key
-        FROM codaf.webauthn_credentials
-        WHERE row_hmac IS NULL
-        """
-    )
-    wa_rows = await wa_cur.fetchall()
-    for cid, owner, pub in wa_rows:
-        mac = compute_row_hmac_ring(
-            active_key_id,
-            hmac_key,
-            WEBAUTHN_HMAC_DOMAIN,
-            cred_hmac_fields(str(cid), str(owner), bytes(pub)),
-        )
-        await conn.execute(
-            "UPDATE codaf.webauthn_credentials SET row_hmac = %s "
-            "WHERE cred_id = %s AND row_hmac IS NULL",
-            (mac, str(cid)),
-        )
-
+    # codaf.webauthn_credentials stays (#193: no destructive migration) but has no reader,
+    # so its rows are no longer signed.
     mcp_cur = await conn.execute(
         """
         SELECT approval_id, tool_name, args_sha256, launched_by
@@ -337,7 +317,7 @@ async def backfill_row_hmacs(
             (mac, str(aid)),
         )
 
-    return {"webauthn_backfilled": len(wa_rows), "mcp_approvals_backfilled": len(mcp_rows)}
+    return {"mcp_approvals_backfilled": len(mcp_rows)}
 
 
 MIGRATION_V2_SQL: tuple[str, ...] = (

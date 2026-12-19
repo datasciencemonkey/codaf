@@ -20,7 +20,6 @@ from codaf.auth.jwks import CachedJwksVerifier
 from codaf.auth.middleware import TrustBoundaryMiddleware
 from codaf.auth.peer import PeerPolicyMiddleware
 from codaf.config import ConfigurationError, load_settings
-from codaf.protocols import InMemoryWebAuthnStore
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -170,7 +169,6 @@ async def test_duplicate_forwarded_headers_rejected_with_400() -> None:
             "CODAF_OWNER_USER": "uid-42",
             "CODAF_APP_HOST": "codaf.cloud.databricksapps.com",
             "CODAF_PEER_POLICY": "off",
-            "CODAF_ALLOW_IN_MEMORY_WEBAUTHN": "true",
         }
     )
     app = FastAPI()
@@ -292,10 +290,9 @@ def test_databricks_apps_prod_requires_jwks_url_and_wires_verifier() -> None:
             "CODAF_JWKS_URL": "https://ws.cloud.databricks.com/oidc/v1/keys",
             "CODAF_JWKS_ISSUER": "https://ws.cloud.databricks.com/oidc",
             "CODAF_JWKS_AUDIENCE": "codaf",
-            "CODAF_ALLOW_IN_MEMORY_WEBAUTHN": "true",
         }
     )
-    app = create_main_app(settings=cfg, webauthn_store=InMemoryWebAuthnStore())
+    app = create_main_app(settings=cfg)
     assert app.state.jwks_verifier is not None
     assert isinstance(app.state.jwks_verifier, CachedJwksVerifier)
     assert app.state.jwks_verifier.expected_iss == "https://ws.cloud.databricks.com/oidc"

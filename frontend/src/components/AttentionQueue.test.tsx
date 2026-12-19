@@ -49,27 +49,14 @@ describe("AttentionQueue informed approvals (#95/#97)", () => {
     }
   });
 
-  it("labels the primary ticket action Approve & Launch and drops the fake (WebAuthn) suffix", () => {
+  it("labels the primary ticket action Approve & Launch", () => {
     const onApprove = vi.fn();
-    const { container } = render(
-      <AttentionQueue items={[ticket, ...others]} onApproveTicket={onApprove} />
-    );
+    render(<AttentionQueue items={[ticket, ...others]} onApproveTicket={onApprove} />);
     fireEvent.click(screen.getByRole("button", { name: "Approve & Launch" }));
     expect(onApprove).toHaveBeenCalledWith(ticket);
     expect(screen.getByRole("button", { name: "Send Answer" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Approve & Execute" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry Run" })).toBeTruthy();
-    expect(container.textContent).not.toContain("WebAuthn");
-    expect(container.textContent).not.toContain("Touch ID");
-  });
-
-  it("appends (Touch ID) only when step-up is actually enforced", () => {
-    const { container } = render(<AttentionQueue items={[ticket, ...others]} showTouchIdBadge />);
-    expect(screen.getByRole("button", { name: "Approve & Launch (Touch ID)" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Send Answer (Touch ID)" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Approve & Execute (Touch ID)" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Retry Run (Touch ID)" })).toBeTruthy();
-    expect(container.textContent).not.toContain("WebAuthn");
   });
 });
 
@@ -148,11 +135,6 @@ describe("AttentionQueue truthfulness (#102)", () => {
     expect(onInspectRun).toHaveBeenCalledWith("run-5-failed");
     fireEvent.click(screen.getByRole("button", { name: "Retry Run" }));
     expect(onRetryRun).toHaveBeenCalledWith("run-5-failed");
-  });
-
-  it("marks the failed-run retry with (Touch ID) only when step-up is enforced", () => {
-    render(<AttentionQueue items={[failedRun]} showTouchIdBadge />);
-    expect(screen.getByRole("button", { name: "Retry Run (Touch ID)" })).toBeTruthy();
   });
 
   it("explains a failed run that has no summary instead of leaving the card bare", () => {

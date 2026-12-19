@@ -19,7 +19,6 @@ import pytest
 from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
-from codaf.db.webauthn_store import PostgresWebAuthnStore
 from codaf.interfaces.credentials import (
     SECURE_CODE_POLICY,
     CredentialKind,
@@ -61,7 +60,6 @@ class _Api:
         settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER})
         self.app = create_main_app(
             settings=settings,
-            webauthn_store=PostgresWebAuthnStore(db),
             broker=FakeCredentialBroker(),
         )
         self.app.state.db_conn = db

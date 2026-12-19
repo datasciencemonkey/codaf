@@ -48,8 +48,6 @@ export interface RunsPanelProps {
   workspaceHost: string;
   transcript: RunTranscript | null;
   focusRequest?: RunFocusRequest | null;
-  /** Appended to privileged action labels, e.g. " (Touch ID)". */
-  actionSuffix?: string;
   /** Clock for relative times; defaults to the render time. */
   now?: number;
   onViewTranscript: (runId: string) => void;
@@ -302,7 +300,6 @@ export function RunsPanel({
   workspaceHost,
   transcript,
   focusRequest,
-  actionSuffix = "",
   now,
   onViewTranscript,
   onHideTranscript,
@@ -458,12 +455,12 @@ export function RunsPanel({
               )}
               {CANCELLABLE.has(r.state) && (
                 <button type="button" onClick={() => onCancelRun(r.run_id)}>
-                  Cancel Run{actionSuffix}
+                  Cancel Run
                 </button>
               )}
               {EXPLAINED.has(r.state) && (
                 <button type="button" className="btn-primary" onClick={() => onRetryRun(r.run_id)}>
-                  Retry Run{actionSuffix}
+                  Retry Run
                 </button>
               )}
               {r.ssh_command && (

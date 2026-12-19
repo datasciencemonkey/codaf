@@ -70,7 +70,7 @@ description: Zero-click Browser Terminal coding agents (#120) - why ug failed in
   at most 160 chars, raw stderr only in server logs), and `auto_provision`. The legacy keys stay.
 - The bar shows "Setting up coding agents…" plus component dots while provisioning or awaiting a
   bearer, "Ready · system.ai" with chips that type `claude` / `codex` / `ug status`, and one error
-  line plus Retry (the WebAuthn-guarded `POST /api/terminal/ug/setup`) on failure. While only
+  line plus Retry (the owner-guarded `POST /api/terminal/ug/setup`) on failure. While only
   `awaiting_bearer`, a "Connect now" button (same endpoint) means it is never a dead end. The SPA
   polls every 3s while installing, every 15s while awaiting a bearer, and not at all otherwise.
 - The deferred configure retries even if an agent install failed (`_pending` ignores install
@@ -79,7 +79,7 @@ description: Zero-click Browser Terminal coding agents (#120) - why ug failed in
 ## Marketplace ruling
 - `dev`: `auto_install_ug: "true"`. `marketplace`: `enable_terminal` and `auto_install_ug` stay
   `"false"`, and `scripts/audit_marketplace_build.py` now fails if either flips. Fetching
-  third-party agent binaries at runtime needs the owner's explicit passkey-guarded "Set up coding
+  third-party agent binaries at runtime needs the owner's explicit "Set up coding
   agents" click on Marketplace installs.
 
 ## Fresh-container sim recipe (no network fakes)

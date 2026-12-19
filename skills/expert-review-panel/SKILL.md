@@ -10,7 +10,7 @@ Use this project skill whenever you want a deep, multi-perspective audit of CoDA
 ## Core Tenets (Non-Negotiable)
 1. **Style (Maximum Adoption Leverage):** Visual craft, ergonomics, clarity, responsive polish, and rich A2UI rendering (verified visually via real headless Google Chrome Playwright screenshots; pair with `frontend-design` and `impeccable`/`stageshow` when installed).
 2. **Function:** Seamless connection to **Omnigent** (`omni host` / Path A Unix socket), **Databricks Sandboxes** (git-bundle handoff), **Genie One + Unity Gateway MCPs**, and the **Anthropic SDK Tool Runner Orchestrator** (`claude-opus-5-5`).
-3. **Security:** Databricks Apps & Marketplace-acceptable posture (zero PATs by default, memory-only in-process GitHub API excluding `workflow` scope, default-deny WebAuthn step-up, strict CSP, bare-repo `BundleChecker`, quarantined preference learning).
+3. **Security:** Databricks Apps & Marketplace-acceptable posture (zero PATs by default, memory-only in-process GitHub API excluding `workflow` scope, owner + JWKS + Origin + CSRF on every mutating route, strict CSP, bare-repo `BundleChecker`, quarantined preference learning).
 
 ## Execution Steps
 
@@ -27,7 +27,7 @@ Dispatch ALL FOUR read-only subagents concurrently in one turn using `Agent(mode
 
 | Expert Slug | Persona & Scope | Key Files to Inspect |
 |---|---|---|
-| `security` | Databricks & Databricks Apps Security Expert — Marketplace compliance, trust boundaries, auth/WebAuthn/CSRF/CSP, secret handling, `BundleChecker`, Lakebase grants | `databricks.yml`, `app.yaml`, `backend/codaf/config.py`, `server.py`, `runtime.py`, `auth/`, `publisher/bundle_checker.py`, `github/`, `terminal/`, `a2ui/`, `genie/`, `memory/`, `scripts/audit_marketplace_build.py` |
+| `security` | Databricks & Databricks Apps Security Expert — Marketplace compliance, trust boundaries, auth/CSRF/CSP, secret handling, `BundleChecker`, Lakebase grants | `databricks.yml`, `app.yaml`, `backend/codaf/config.py`, `server.py`, `runtime.py`, `auth/`, `publisher/bundle_checker.py`, `github/`, `terminal/`, `a2ui/`, `genie/`, `memory/`, `scripts/audit_marketplace_build.py` |
 | `design-ui` | Staff Product Designer & UI Craft Expert — maximum adoption leverage, visual hierarchy, A2UI component richness, empty/loading/error states, terminal polish, accessibility (inspect live Chrome Playwright screenshots!) | `frontend/src/**`, `shared/a2ui-catalog.json`, `.factory/code-a-f/cuj-screenshots-v2/*.png` |
 | `backend-api` | Staff Backend & Databricks Apps FastAPI Architect — REST/SSE/WS contracts, psycopg connection pooling & concurrency, full worker dispatch loop, idempotency, Path A reliability | `backend/codaf/app.py`, `server.py`, `runtime.py`, `api/**`, `db/**`, `worker/`, `execution/`, `omnigent/` |
 | `ai-ml` | Principal Databricks AI/ML Product Architect — user interaction modality, feedback/preference loops, native Anthropic SDK Tool Runner (`claude-opus-5-5`, adaptive thinking, caching) vs. multi-call Genie One/MCP vs. Omnigent/Sandbox delegation, evals & cost | `backend/codaf/llm/`, `genie/`, `a2ui/`, `memory/`, `github/service.py`, `execution/compiler.py`, `skills/codaf/SKILL.md` |

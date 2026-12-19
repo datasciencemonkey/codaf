@@ -11,7 +11,6 @@ import psycopg
 from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
-from codaf.db.webauthn_store import PostgresWebAuthnStore
 from codaf.github.vault import GitHubTokenVault
 from codaf.protocols import FakeCredentialBroker
 
@@ -27,7 +26,6 @@ async def _attention(
     settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=settings,
-        webauthn_store=PostgresWebAuthnStore(db_conn),
         broker=FakeCredentialBroker(),
     )
     app.state.db_conn = db_conn

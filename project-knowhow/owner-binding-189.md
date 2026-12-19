@@ -59,7 +59,8 @@ app's creator then claims the install at first visit (PartyFact spec §4). Code:
   verified claims (or None); with no `expected_sub` it leaves `sub` to the middleware.
 - The claim CSRF token is `HMAC(secret, "codaf-csrf:install-claim:<forwarded user>")`, never
   valid as an owner token. `verify_csrf_token` compares bytes (a non-ASCII header no longer
-  raises `TypeError`). `POST /api/install/claim` is WebAuthn-exempt (no owner yet).
+  raises `TypeError`). `POST /api/install/claim` is the one mutating route that takes no owner (there is none yet);
+  `test_app_and_route_audit.py` checks its JWKS + Origin + claim-CSRF rules with the rest.
 - JWKS URL/issuer/audience default to `auto` when unset (app.yaml sets none); explicit values
   win. Boot still fails closed in Apps when JWKS cannot be resolved (no `DATABRICKS_HOST`).
 

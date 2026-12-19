@@ -24,7 +24,6 @@ from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
 from codaf.db.repos import FactoryConfig, FactoryRepo, RunEventRepo
-from codaf.db.webauthn_store import PostgresWebAuthnStore
 from codaf.execution.sandbox import SandboxDispatcher
 from codaf.execution.worker_bootstrap import files
 from codaf.execution.worker_bootstrap.settings import WorkerGuardSettings
@@ -204,7 +203,7 @@ async def _api(
 ) -> httpx.Response:
     settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER})
     app = create_main_app(
-        settings=settings, webauthn_store=PostgresWebAuthnStore(db), broker=rig.broker
+        settings=settings, broker=rig.broker
     )
     app.state.db_conn = db
     hdrs = {

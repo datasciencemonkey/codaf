@@ -9,24 +9,17 @@ from codaf.auth.install_owner import InstallOwnerBinding
 from codaf.auth.jwks import CachedJwksVerifier
 from codaf.auth.middleware import JwksVerifier, TrustBoundaryMiddleware
 from codaf.auth.peer import IPAddress, PeerPolicyMiddleware
-from codaf.auth.webauthn import DefaultDenyWebAuthnMiddleware, WebAuthnService
 from codaf.config import Settings, load_settings
 from codaf.observability import (
     SecurityHeadersAndRequestIdMiddleware,
     register_error_handlers,
 )
-from codaf.protocols import (
-    CredentialBroker,
-    FakeCredentialBroker,
-    InMemoryWebAuthnStore,
-    WebAuthnCredentialStore,
-)
+from codaf.protocols import CredentialBroker, FakeCredentialBroker
 
 
 def create_main_app(
     settings: Settings | None = None,
     *,
-    webauthn_store: WebAuthnCredentialStore | None = None,
     broker: CredentialBroker | None = None,
     local_ips: frozenset[IPAddress] | None = None,
     jwks_verifier: JwksVerifier | None = None,
@@ -35,8 +28,6 @@ def create_main_app(
     """Assemble the main TCP FastAPI app with layered security middleware and auto-routers."""
     cfg = load_settings() if settings is None else settings
     binding = install_owner or InstallOwnerBinding.from_settings(cfg)
-    store = InMemoryWebAuthnStore() if webauthn_store is None else webauthn_store
-    webauthn = WebAuthnService(settings=cfg, store=store)
 
     app = FastAPI(
         title="CoDAF (CoDA Factory)",
@@ -54,7 +45,6 @@ def create_main_app(
         )
 
     app.state.settings = cfg
-    app.state.webauthn = webauthn
     app.state.jwks_verifier = resolved_jwks
     app.state.install_owner = binding
     app.state.broker = broker or FakeCredentialBroker()
@@ -66,9 +56,8 @@ def create_main_app(
     # Middleware order (Starlette wraps outside-in: last added runs first):
     # 1. SecurityHeadersAndRequestIdMiddleware (outermost — headers + X-Request-ID even on 403)
     # 2. PeerPolicyMiddleware (rejects local peers before reading headers/body)
-    # 3. TrustBoundaryMiddleware (owner, JWKS, Origin, CSRF, raw body hash <= 1MB, CSP)
-    # 4. DefaultDenyWebAuthnMiddleware (innermost — verifies WebAuthn using body hash + owner)
-    app.add_middleware(DefaultDenyWebAuthnMiddleware, settings=cfg, webauthn=webauthn)
+    # 3. TrustBoundaryMiddleware (innermost — closed until claimed; owner, JWKS, Origin, CSRF,
+    #    raw body hash <= 1MB, CSP). This is the whole request boundary (PartyFact §12).
     app.add_middleware(
         TrustBoundaryMiddleware,
         settings=cfg,

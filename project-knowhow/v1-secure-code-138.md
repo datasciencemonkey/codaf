@@ -8,8 +8,8 @@ audit enforces this). Routes are in `api/auth.py`; the header control is
 ## Wiring
 - `register_components(registry)` registers `build_secure_code_broker` for the `broker` slot. The
   factory builds `DatabricksCredentialBroker` directly (public client, `enable_offline_oauth=True`,
-  `credential_key="secure_code_user"`, token endpoint `<host>/oidc/v1/token`) and never reads
-  `settings.oauth_client_id` / `settings.enable_offline_oauth`. So every broker consumer (worker
+  `credential_key="secure_code_user"`, token endpoint `<host>/oidc/v1/token`) and reads no
+  setting (the legacy offline-OAuth settings were removed in #193). So every broker consumer (worker
   loop, Genie, orchestrator, terminal bearer source) now sees the secure-code session. They all
   prefer the request OBO token first, so in-browser behaviour is unchanged.
 - The sign-in service is found from the broker: `sign_in_for(request.app.state.broker)` reads a
@@ -96,8 +96,8 @@ audit enforces this). Routes are in `api/auth.py`; the header control is
 ## Known follow-ups (not in #138)
 - Night Owl (incompatible with this broker: it wrote the old `databricks_oauth` row and its
   `forget()` would have deleted the secure-code row) was removed in #160.
-- The legacy `/api/auth/device-code/*` routes still write the old row, and `/api/auth/status`
-  still reports `offline_oauth_enabled` from settings. Both are inert in v1 and need cleanup.
+- The legacy `/api/auth/device-code/*` routes and `offline_oauth_enabled` were removed in #193
+  (`remove-passkeys-193.md`).
 - `broker.get_model_serving_token` rotates the single-use refresh token with `scope=model-serving`.
   On this broker that could narrow or kill the full-scope session. Only `execution/in_app.py` calls
   it, and in-app is off in v1. Guard it before enabling in-app.

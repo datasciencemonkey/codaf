@@ -1,7 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { CommandPalette, type PaletteCommand } from "../components/CommandPalette";
-import { StepUpSheet } from "../components/StepUpSheet";
 import { getGsap, loadGsap } from "./gsapMotion";
 
 let reduceMotion = false;
@@ -81,21 +80,6 @@ describe("overlay presence with a live motion runtime", () => {
     finishTweens(backdrop, panel, ...panel.querySelectorAll(".codaf-palette-item"));
     expect(screen.getByTestId("command-palette")).toBe(backdrop);
     expect(backdrop.style.opacity).toBe("");
-  });
-
-  it("holds the last passkey prompt on screen while the Step-Up sheet exits", () => {
-    const state = { status: "waiting" as const, actionLabel: "Approve ticket #1" };
-    const { rerender } = render(<StepUpSheet state={state} onDismiss={() => undefined} />);
-    const sheet = screen.getByTestId("stepup-sheet");
-    const card = sheet.querySelector(".codaf-stepup-card")!;
-    finishTweens(sheet, card);
-
-    rerender(<StepUpSheet state={null} onDismiss={() => undefined} />);
-    expect(screen.getByTestId("stepup-sheet").textContent).toContain("Approve ticket #1");
-    expect(sheet.hasAttribute("inert")).toBe(true);
-
-    finishTweens(sheet, card);
-    expect(screen.queryByTestId("stepup-sheet")).toBeNull();
   });
 
   it("closes overlays in the same render under prefers-reduced-motion", () => {

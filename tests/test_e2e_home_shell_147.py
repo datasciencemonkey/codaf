@@ -236,7 +236,7 @@ def test_home_and_launch_shell_in_real_chrome(
                 settings, dsn=pg_dsn, workspace_host=ws, cred_key="v1:cuj-147-key"
             ) as rt:
                 srv = DualListenerServer(
-                    settings=settings, webauthn_store=rt.webauthn_store, broker=rt.broker
+                    settings=settings, broker=rt.broker
                 )
                 rt.attach_to(srv.main_app, srv.path_a_app)
                 srv.main_app.state.frontend_dist_dir = REPO / "frontend" / "dist"

@@ -10,7 +10,6 @@ from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
 from codaf.db.repos import FactoryConfig, FactoryRepo, RunEventRepo
-from codaf.db.webauthn_store import PostgresWebAuthnStore
 from codaf.gate.evaluator import (
     GateContext,
     GateEvaluator,
@@ -174,7 +173,6 @@ async def test_fenced_worker_recovers_in_app_runs_suspends_stall_in_paused_auth_
         settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
         app = create_main_app(
             settings=settings,
-            webauthn_store=PostgresWebAuthnStore(db_conn),
             broker=worker.broker,
         )
         app.state.db_conn = db_conn

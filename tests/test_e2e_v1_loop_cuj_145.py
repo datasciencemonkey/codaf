@@ -361,7 +361,7 @@ def test_v1_loop_sign_in_chat_approve_run_results_in_real_chrome(
                 await _seed(pg_dsn)
                 rt.github_vault.set_token_for_testing("gho_cuj145_memory_only", scopes=("repo",))
                 srv = DualListenerServer(
-                    settings=settings, webauthn_store=rt.webauthn_store, broker=rt.broker
+                    settings=settings, broker=rt.broker
                 )
                 rt.attach_to(srv.main_app, srv.path_a_app)
                 srv.main_app.state.frontend_dist_dir = REPO_ROOT / "frontend" / "dist"

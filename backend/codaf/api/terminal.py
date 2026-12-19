@@ -94,7 +94,7 @@ async def get_terminal_ug_status(request: Request) -> dict[str, Any]:
 
 @router.post("/api/terminal/ug/setup")
 async def setup_terminal_ug(request: Request) -> dict[str, Any]:
-    """WebAuthn-guarded (default-deny) `ug` CLI install + `system.ai.*` agent wiring."""
+    """Owner-guarded `ug` CLI install + `system.ai.*` agent wiring."""
     _check_terminal_allowed(request.app)
     _record_obo_token(request)
     prov = _get_ug_provisioner(request.app)
@@ -109,7 +109,7 @@ async def create_terminal_session(
     payload: CreateTerminalRequest,
     request: Request,
 ) -> dict[str, Any]:
-    """WebAuthn-guarded (default-deny) PTY session creation."""
+    """Owner-guarded PTY session creation."""
     _check_terminal_allowed(request.app)
     _record_obo_token(request)
     prov = getattr(request.app.state, "ug_provisioner", None)
@@ -124,7 +124,7 @@ async def create_terminal_session(
 
 @router.delete("/api/terminal/sessions/{session_id}")
 async def delete_terminal_session(session_id: str, request: Request) -> dict[str, Any]:
-    """WebAuthn-guarded PTY teardown."""
+    """Owner-guarded PTY teardown."""
     closed = await _get_manager(request.app).close_session(session_id)
     if not closed:
         raise HTTPException(status_code=404, detail="Terminal session not found")
@@ -133,7 +133,7 @@ async def delete_terminal_session(session_id: str, request: Request) -> dict[str
 
 @router.websocket("/ws/terminal/{session_id}")
 async def terminal_websocket(websocket: WebSocket, session_id: str) -> None:
-    """WebSocket PTY bridge (Origin & single-use WebAuthn WS ticket verified by middleware)."""
+    """WebSocket PTY bridge (owner, JWKS and Origin verified by the trust-boundary middleware)."""
     try:
         _check_terminal_allowed(websocket.app)
     except HTTPException as exc:

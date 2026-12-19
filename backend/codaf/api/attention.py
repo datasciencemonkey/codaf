@@ -628,7 +628,7 @@ async def approve_ticket(
     payload: ApproveTicketRequest,
     request: Request,
 ) -> dict[str, Any]:
-    """WebAuthn-guarded TOCTOU-bound human ticket approval (binds body_hash, paths, depends_on)."""
+    """Owner-guarded TOCTOU-bound human ticket approval (binds body_hash, paths, depends_on)."""
     owner = str(request.scope["state"]["owner_user"])
     idem_key = extract_idempotency_key(request)
     body_sha = request_body_sha256(request)
@@ -986,7 +986,7 @@ async def approve_mcp_write(
 
 @router.post("/api/mcp-approvals/{approval_id}/reject")
 async def reject_mcp_write(approval_id: str, request: Request) -> dict[str, Any]:
-    """WebAuthn-guarded atomic rejection of a pending MCP write approval with audit event."""
+    """Owner-guarded atomic rejection of a pending MCP write approval with audit event."""
     owner = str(request.scope["state"]["owner_user"])
     async with request_db_connection(request) as conn:
         assert conn is not None
@@ -1021,7 +1021,7 @@ async def reject_mcp_write(approval_id: str, request: Request) -> dict[str, Any]
 
 @router.post("/api/runs/{run_id}/cancel")
 async def cancel_run(run_id: str, request: Request) -> dict[str, Any]:
-    """WebAuthn-guarded atomic CAS cancellation of active/non-terminal runs + target cancel."""
+    """Owner-guarded atomic CAS cancellation of active/non-terminal runs + target cancel."""
     owner = str(request.scope["state"]["owner_user"])
     idem_key = extract_idempotency_key(request)
     body_sha = request_body_sha256(request)
@@ -1079,7 +1079,7 @@ async def cancel_run(run_id: str, request: Request) -> dict[str, Any]:
 
 @router.post("/api/runs/{run_id}/retry")
 async def retry_run(run_id: str, request: Request) -> dict[str, Any]:
-    """WebAuthn-guarded atomic single-statement CAS retry creating at most ONE attempt+1 child."""
+    """Owner-guarded atomic single-statement CAS retry creating at most ONE attempt+1 child."""
     owner = str(request.scope["state"]["owner_user"])
     idem_key = extract_idempotency_key(request)
     body_sha = request_body_sha256(request)

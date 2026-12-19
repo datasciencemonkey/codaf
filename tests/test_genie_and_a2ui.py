@@ -10,7 +10,6 @@ from codaf.a2ui.engine import A2UIEngine, A2UIValidationError, validate_a2ui_mes
 from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
-from codaf.db.webauthn_store import PostgresWebAuthnStore
 from codaf.genie.client import (
     GenieAuthRequiredError,
     GenieOneClient,
@@ -277,7 +276,6 @@ async def test_genie_read_only_allowlist_and_hash_bound_fresh_obo_write_approval
     settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=settings,
-        webauthn_store=PostgresWebAuthnStore(db_conn),
         broker=FakeCredentialBroker(),
     )
     app.state.db_conn = db_conn
@@ -464,7 +462,6 @@ async def test_a2ui_sse_envelope_seq_conflict_and_llm_suggested_preference(
     )
     app = create_main_app(
         settings=settings,
-        webauthn_store=PostgresWebAuthnStore(db_conn),
         broker=FakeCredentialBroker(),
     )
     app.state.db_conn = db_conn

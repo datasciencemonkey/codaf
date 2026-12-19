@@ -111,7 +111,7 @@ def test_secure_code_sign_in_states_in_real_chrome(
                 orchestrator_transport=httpx2.MockTransport(_model),
             ) as rt:
                 srv = DualListenerServer(
-                    settings=settings, webauthn_store=rt.webauthn_store, broker=rt.broker
+                    settings=settings, broker=rt.broker
                 )
                 rt.attach_to(srv.main_app, srv.path_a_app)
                 srv.main_app.state.frontend_dist_dir = REPO / "frontend" / "dist"
@@ -468,7 +468,6 @@ class _InstallServer:
                     "CODAF_PORT": str(self.port),
                     "CODAF_PATH_A_SOCKET": str(self._tmp / f"s{self.port}" / "a.sock"),
                     "CODAF_PEER_POLICY": "off",
-                    "CODAF_REQUIRE_WEBAUTHN": "false",
                     "CODAF_ENABLE_TERMINAL": "false",
                 }
             )
@@ -481,7 +480,6 @@ class _InstallServer:
             ) as rt:
                 srv = DualListenerServer(
                     settings=settings,
-                    webauthn_store=rt.webauthn_store,
                     broker=rt.broker,
                     jwks_verifier=_fake_jwks,
                     install_owner=rt.install_owner,

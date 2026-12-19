@@ -33,8 +33,7 @@ Verified while building the shell that Home/Launch packages 2 to 6 build on. Des
   `--accent`, 22px; the old "CF" chip is gone). The composer's `aria-label` is "Unified PartyFact
   Prompt" and the desktop-notification titles start "PartyFact — ". Left on "CoDAF" on purpose,
   as backend-owned or identifiers: the A2UI card title "CoDAF Planner" (`a2ui/engine.py`,
-  `llm/orchestrator.py`, `App.tsx`'s local card), the WebAuthn `rp.name`, and the `X-CoDAF-*`
-  headers.
+  `llm/orchestrator.py`, `App.tsx`'s local card) and the `X-CoDAF-*` headers.
 
 ## PageShell API (`frontend/src/home/PageShell.tsx`)
 - `<PageShell page="home" | "launch">{children}</PageShell>` renders

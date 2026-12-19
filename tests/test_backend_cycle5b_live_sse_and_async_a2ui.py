@@ -16,9 +16,8 @@ from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.db.migrations import run_migrations
 from codaf.db.repos import RunEventRepo
-from codaf.db.webauthn_store import PostgresWebAuthnStore
 from codaf.execution.artifacts import safe_iter_event_lines
-from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+from codaf.protocols import FakeCredentialBroker
 
 BASE_URL = "http://localhost:8000"
 
@@ -75,7 +74,6 @@ async def test_runs_sse_tails_codaf_events_live_emits_keepalives_and_end_on_term
         settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
         app = create_main_app(
             settings=settings,
-            webauthn_store=PostgresWebAuthnStore(pool),
             broker=FakeCredentialBroker(),
         )
         app.state.db_pool = pool
@@ -171,7 +169,6 @@ async def test_a2ui_turn_returns_202_and_streams_live_envelopes_with_bounded_sur
     settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=settings,
-        webauthn_store=InMemoryWebAuthnStore(),
         broker=FakeCredentialBroker(),
     )
     app.state.db_conn = db_conn
