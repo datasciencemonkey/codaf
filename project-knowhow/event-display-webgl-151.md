@@ -101,7 +101,7 @@ Verified while building the three.js upgrade of the detector. Design spec:
   about 8.4k triangles and 2.9k fat-line segments in 18 draws, but the 60 fps budget was **not**
   measured on a GPU here.
 - LCP 80 ms (the pressed quadrant label, an SVG `text`). It does not wait for three.js.
-- Bundle against `9578f03`: main JS gzip 121.61 → 123.91 kB (+2.30), CSS gzip 13.52 → 13.60
+- Bundle against `9578f03`: main JS gzip 121.61 → 123.95 kB (+2.34), CSS gzip 13.52 → 13.60
   (+0.08). The lazy cost on first Home visit is `eventScene` 3.70 kB plus the shared `three`
   138.39 kB. `factoryScene` itself is now 3.09 kB.
 - Screenshots: `CODAF_CUJ_SCREENSHOT_DIR=.factory/code-a-f/cuj-screenshots/151 uv run --no-sync
