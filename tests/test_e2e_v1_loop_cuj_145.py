@@ -91,13 +91,24 @@ def _agent_handler(origin: _Origin, folder: _Folder, launches: list[str]) -> Any
             }
             hooks = [
                 {"hook": "pf-guard", "tool": "Bash", "decision": "deny", "layer": "mandatory"},
+                # Owner decision 2026-12-19: 0.8-0.9 flags (not blocked), >= 0.9 blocks.
+                {
+                    "hook": "pf-judge",
+                    "tool": "Bash",
+                    "tool_use_id": "t-6",
+                    "outcome": "injection_flagged",
+                    "probability": 0.8,
+                    "blocked": False,
+                    "attention": True,
+                },
                 {
                     "hook": "pf-judge",
                     "tool": "WebFetch",
                     "tool_use_id": "t-7",
-                    "outcome": "injection_flagged",
+                    "outcome": "injection_blocked",
                     "probability": 0.99,
                     "blocked": True,
+                    "attention": True,
                 },
             ]
             denial = {
@@ -443,7 +454,15 @@ def test_v1_loop_sign_in_chat_approve_run_results_in_real_chrome(
                 assert "Added src/health.py with a Lakebase health flag" in text
                 assert "not an audit record" in text
                 assert "databricks apps delete codaf" in text
-                assert "score 0.99 · blocked" in text
+                assert "Judge flags (2)" in text.replace("JUDGE FLAGS", "Judge flags")
+                assert "1 blocked · 1 flagged, not blocked" in text
+                flagged = results.locator(".codaf-rr-judge.is-flagged")
+                blocked = results.locator(".codaf-rr-judge.is-blocked")
+                assert flagged.count() == 1 and blocked.count() == 1
+                assert "Flagged, not blocked" in flagged.inner_text()
+                assert "Bash · score 0.80" in flagged.inner_text()
+                assert "Blocked" in blocked.inner_text()
+                assert "WebFetch · score 0.99" in blocked.inner_text()
                 assert launches == [origin.base]  # the 'HEAD' base was pinned before launch
                 assert ("POST", f"/repos/{REPO}/pulls") in gh.calls
                 assert all(c.list_all() == [] for c in clients)  # Sandbox deleted
