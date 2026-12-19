@@ -425,6 +425,13 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             page.get_by_label("Unified PartyFact Prompt").fill(long_prompt)
             page.get_by_role("button", name="Submit").click()
             page.wait_for_selector('[data-testid="a2ui-surface"]')
+            # The surface first renders an interim "Inspecting factories…" state while the
+            # turn streams; wait for the finished card before reading it (CI race, PR #178).
+            page.wait_for_function(
+                "() => (document.querySelector('[data-testid=\"a2ui-surface\"]')"
+                "?.textContent || '').includes('via Anthropic Tool Runner')",
+                timeout=15000,
+            )
             a2ui_text = page.locator('[data-testid="a2ui-surface"]').inner_text()
             assert "via Anthropic Tool Runner" in a2ui_text
             assert "CoDAF Demo Factory (datasciencemonkey/codaf)" in a2ui_text
