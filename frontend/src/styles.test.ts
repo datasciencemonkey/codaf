@@ -134,8 +134,8 @@ describe("workstation palette (#161)", () => {
   it("restates the Home --pf-* palette on the workstation's own root tokens", () => {
     // home.css scopes --pf-* to .pf-page (#147), so the values are restated, never referenced
     const pf = {
-      light: tokens(homeCss, ".pf-page"),
-      dark: tokens(homeCss, ':root[data-theme="dark"] .pf-page'),
+      light: tokens(homeCss, ".pf-page,\n.pf-tokens"),
+      dark: tokens(homeCss, ':root[data-theme="dark"] .pf-page,\n:root[data-theme="dark"] .pf-tokens'),
     };
     const mapped = {
       canvas: "ground", surface: "panel", ink: "ink", "ink-secondary": "ink-2", rule: "rule",

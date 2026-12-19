@@ -6,7 +6,7 @@
  * Units are the reference's SVG user units: viewBox -410 -410 820 820, centre 0,0, angles in
  * degrees with 0° pointing right and negative angles upward (SVG's y axis points down).
  */
-import type { EventModel, EventRun, EventStop, Track } from "./model";
+import type { EventFlag, EventModel, EventRun, EventStop, Track } from "./model";
 
 export type Point = [number, number];
 export type RingNumber = 1 | 2 | 3 | 4 | 5;
@@ -182,6 +182,8 @@ export interface RunMark extends EventRun {
   arc: Arc;
   /** The landed-result block, only once results have landed. */
   result: Placement | null;
+  /** The amber block in the same place, for a run that stopped in a problem state (#169). */
+  halt: Placement | null;
 }
 
 export interface StopMark extends EventStop {
@@ -192,33 +194,55 @@ export interface StopMark extends EventStop {
   keyAt: Point;
 }
 
+/** A judge flag (#169): placed exactly as a ring-3 stop, its bars drawn as outlines. */
+export interface FlagMark extends EventFlag {
+  arc: Arc;
+  bars: [Placement, Placement];
+  keyAt: Point;
+}
+
 export interface EventLayout {
   runs: RunMark[];
   stops: StopMark[];
+  flags: FlagMark[];
+}
+
+/** A branch to `layer`, with its two bars and its key's position. */
+function branchTo(heading: number, rho: number, layer: RingNumber) {
+  const ring = ringRadius(layer);
+  const arc = runArc(heading, rho, ring);
+  const bar = (y: number, width: number): Placement => ({
+    x: ring + 2,
+    y,
+    width,
+    height: 13,
+    rotation: arc.endAngle,
+  });
+  const [kx, ky] = polar(ring + 64, arc.endAngle);
+  return {
+    arc,
+    bars: [bar(-15, 44), bar(2, 27)] as [Placement, Placement],
+    keyAt: [kx, ky + 4] as Point,
+  };
 }
 
 /** Every mark of an event, placed. */
 export function layoutEvent(model: EventModel): EventLayout {
   const runs = model.runs.map((run): RunMark => {
     const arc = runArc(run.heading, run.rho, RUN_END_RADIUS);
-    const result =
-      run.state === "landed"
-        ? { x: RESULT_RADIUS, y: -9, width: 28, height: 18, rotation: arc.endAngle }
-        : null;
-    return { ...run, arc, result };
+    const block = { x: RESULT_RADIUS, y: -9, width: 28, height: 18, rotation: arc.endAngle };
+    return {
+      ...run,
+      arc,
+      result: run.state === "landed" ? block : null,
+      halt: run.state === "stopped" ? block : null,
+    };
   });
-  const stops = model.stops.map((stop): StopMark => {
-    const ring = ringRadius(stop.layer);
-    const arc = runArc(stop.heading, stop.rho, ring);
-    const bar = (y: number, width: number): Placement => ({
-      x: ring + 2,
-      y,
-      width,
-      height: 13,
-      rotation: arc.endAngle,
-    });
-    const [kx, ky] = polar(ring + 64, arc.endAngle);
-    return { ...stop, arc, bars: [bar(-15, 44), bar(2, 27)], keyAt: [kx, ky + 4] };
-  });
-  return { runs, stops };
+  const stops = model.stops.map(
+    (stop): StopMark => ({ ...stop, ...branchTo(stop.heading, stop.rho, stop.layer) }),
+  );
+  const flags = (model.flags ?? []).map(
+    (flag): FlagMark => ({ ...flag, ...branchTo(flag.heading, flag.rho, 3) }),
+  );
+  return { runs, stops, flags };
 }

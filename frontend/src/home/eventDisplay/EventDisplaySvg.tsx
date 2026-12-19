@@ -21,6 +21,14 @@ const RUN_CLASS: Record<Agent, string> = {
   claude: "pf-det-run pf-det-run-claude",
   codex: "pf-det-run pf-det-run-codex",
 };
+/**
+ * A judge flag's branch (#169). The WebGL scene does not draw flags, so their marks keep their own
+ * classes and stay painted over the canvas when the renderer switches (home.css).
+ */
+const FLAG_RUN_CLASS: Record<Agent, string> = {
+  claude: "pf-det-flag-run pf-det-run-claude",
+  codex: "pf-det-flag-run pf-det-run-codex",
+};
 
 const RINGS = RING_RADII.map((_, i) => (i + 1) as RingNumber);
 const f = (n: number) => n.toFixed(1);
@@ -54,7 +62,7 @@ export function EventDisplaySvg({ model, className }: EventDisplaySvgProps) {
   // Two detectors can share a page (the stage and the guardrails section): keep path ids unique
   const uid = useId();
   const arcId = { top: `${uid}-arc-top`, bottom: `${uid}-arc-bottom` };
-  const { runs, stops } = useMemo(() => layoutEvent(model), [model]);
+  const { runs, stops, flags } = useMemo(() => layoutEvent(model), [model]);
 
   return (
     <svg
@@ -123,6 +131,7 @@ export function EventDisplaySvg({ model, className }: EventDisplaySvgProps) {
             d={run.arc.d}
           />
           {run.result && <Block className="pf-det-hit" at={run.result} />}
+          {run.halt && <Block className="pf-det-halt" at={run.halt} />}
         </g>
       ))}
       {stops.map((stop) => (
@@ -138,6 +147,23 @@ export function EventDisplaySvg({ model, className }: EventDisplaySvgProps) {
           </text>
           {stop.bars.map((bar) => (
             <Block key={bar.y} className="pf-det-dep" at={bar} />
+          ))}
+        </g>
+      ))}
+      {/* After the stops: the scene moves the stops' keys by index and has none for flags */}
+      {flags.map((flag) => (
+        <g key={flag.id} data-mark={flag.id} data-kind="flag" data-agent={flag.agent}>
+          <path className={FLAG_RUN_CLASS[flag.agent]} d={flag.arc.d} />
+          <text
+            className="pf-det-key"
+            textAnchor="middle"
+            x={f(flag.keyAt[0])}
+            y={f(flag.keyAt[1])}
+          >
+            {flag.key}
+          </text>
+          {flag.bars.map((bar) => (
+            <Block key={bar.y} className="pf-det-flag" at={bar} />
           ))}
         </g>
       ))}
