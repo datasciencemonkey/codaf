@@ -98,7 +98,8 @@ MAIN_AGENT_SYSTEM_PROMPT = STATIC_ORCHESTRATOR_SYSTEM_PROMPT.replace(
     "`draft_tickets`, `render_surface`, `dispatch_run`, and `read_evidence`. `dispatch_run` "
     "ONLY records a pending launch: the owner still approves each ticket in the Attention Queue "
     "and the 6-check Gate runs after that, so never claim a dispatched run is approved, queued "
-    "or running. `read_evidence` reports when an evidence pack is not available yet.\n",
+    "or running. `read_evidence` returns a run's stored evidence pack summary (no file "
+    "contents).\n",
 )
 
 _TOOL_STATUS_LABELS: dict[str, str] = {
