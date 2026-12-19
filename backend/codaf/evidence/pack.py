@@ -23,6 +23,7 @@ from codaf.evidence.templates import (
     evidence_file_names,
 )
 from codaf.evidence.tree import HeadTree
+from codaf.evidence.url_scan import scan_workspace_urls, url_scan_check
 from codaf.evidence.user_agent import clean_text, user_agent_proof
 from codaf.evidence.validate import PWAF_SOURCE, run_validate_pwaf
 from codaf.skills.partner import Track
@@ -159,6 +160,15 @@ def _overview_md(
     return ("\n".join(lines) + "\n").encode()
 
 
+def _with_check(pwaf: dict[str, Any], check: dict[str, str]) -> dict[str, Any]:
+    """Append a PartyFact check to validate_pwaf's list and recount; any FAIL fails overall."""
+    checks = [*pwaf.get("checks", []), check]
+    summary = {k: sum(1 for c in checks if c.get("status") == k)
+               for k in ("PASS", "FAIL", "WARN", "SKIP")}
+    overall = "FAIL" if check["status"] == "FAIL" else pwaf.get("overall")
+    return {**pwaf, "overall": overall, "checks": checks, "summary": summary}
+
+
 def _fail_if_incomplete(pwaf: dict[str, Any], tree: HeadTree) -> dict[str, Any]:
     """Fail closed when validate_pwaf did not see every file it would have read.
 
@@ -174,10 +184,7 @@ def _fail_if_incomplete(pwaf: dict[str, Any], tree: HeadTree) -> dict[str, Any]:
         "count caps, or an unsafe or undecodable name), so validate_pwaf did not see the whole "
         "commit",
     }
-    checks = [*pwaf.get("checks", []), check]
-    summary = {k: sum(1 for c in checks if c.get("status") == k)
-               for k in ("PASS", "FAIL", "WARN", "SKIP")}
-    return {**pwaf, "overall": "FAIL", "checks": checks, "summary": summary}
+    return _with_check(pwaf, check)
 
 
 def build_evidence_pack(
@@ -194,7 +201,10 @@ def build_evidence_pack(
     template = TEMPLATES[Track(track)]
     partner = partner_name or repo.split("/")[0]
     names = evidence_file_names(template, partner=partner, tps=tps_ticket)
-    pwaf = _fail_if_incomplete(run_validate_pwaf(tree.root), tree)
+    # Upstream skips every line with "//", so our own URL/warehouse scan is a separate check (#187)
+    urls = scan_workspace_urls(tree.root)
+    pwaf = _with_check(run_validate_pwaf(tree.root), url_scan_check(urls))
+    pwaf = _fail_if_incomplete(pwaf, tree)
     proof = user_agent_proof(tree.root)
     report_path = _find_build_report(tree.root)
     report = report_path.read_bytes() if report_path is not None else None
@@ -212,6 +222,7 @@ def build_evidence_pack(
         "pr_url": pr_url,
         "pwaf": {"overall": pwaf.get("overall"), "summary": pwaf.get("summary", {})},
         "user_agent": {"found": proof["found"], "hits_total": proof["hits_total"]},
+        "url_scan": {"found": urls["found"], "hits_total": urls["hits_total"]},
         "build_report": "found" if report is not None else "missing",
         "tree": {
             "files": tree.files,

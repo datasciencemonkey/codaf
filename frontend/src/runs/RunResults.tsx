@@ -51,6 +51,8 @@ export interface EvidencePackData {
     summary: { PASS: number; FAIL: number; WARN: number; SKIP: number };
   };
   user_agent: { found: boolean; hits_total: number };
+  /** PartyFact's own hard-coded workspace URL / warehouse scan (#187); absent on older packs. */
+  url_scan: { found: boolean; hits_total: number };
   build_report: "found" | "missing";
   files: EvidenceFileLink[];
   zip_url: string | null;
@@ -109,6 +111,7 @@ export function parseEvidence(raw: unknown, runId: string | null = null): Eviden
   const pwaf = isObject(raw.pwaf) ? raw.pwaf : {};
   const sums = isObject(pwaf.summary) ? pwaf.summary : {};
   const ua = isObject(raw.user_agent) ? raw.user_agent : {};
+  const urls = isObject(raw.url_scan) ? raw.url_scan : {};
   const files: EvidenceFileLink[] = [];
   for (const f of Array.isArray(raw.files) ? raw.files : []) {
     if (!isObject(f)) continue;
@@ -134,6 +137,7 @@ export function parseEvidence(raw: unknown, runId: string | null = null): Eviden
       },
     },
     user_agent: { found: ua.found === true, hits_total: count(ua.hits_total, 0) },
+    url_scan: { found: urls.found === true, hits_total: count(urls.hits_total, 0) },
     build_report: raw.build_report === "found" ? "found" : "missing",
     files: failed ? [] : files,
     zip_url: failed ? null : evidenceUrl(raw.zip_url, runId, true),
@@ -277,6 +281,9 @@ function EvidencePack({ runId, pack }: { runId: string; pack: EvidencePackData }
           <span>
             {pack.user_agent.found ? "User-Agent found" : "User-Agent not found"}
           </span>
+          {pack.url_scan.found && (
+            <span>{`${pack.url_scan.hits_total} hard-coded URL or warehouse lines`}</span>
+          )}
           <span>
             {pack.build_report === "found" ? "Build report found" : "Build report missing"}
           </span>

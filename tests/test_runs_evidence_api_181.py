@@ -67,8 +67,9 @@ async def test_run_results_carry_the_evidence_summary_and_links_not_the_contents
     assert "contents" not in json.dumps(body)
     assert ev["status"] == "built" and ev["reason"] is None
     assert ev["title"] == "Connected ISV evidence pack (PIRR)" and ev["programme"] == "PIRR"
-    assert ev["pwaf"] == {"overall": "PASS", "summary": {"PASS": 12, "FAIL": 0, "WARN": 0,
+    assert ev["pwaf"] == {"overall": "PASS", "summary": {"PASS": 13, "FAIL": 0, "WARN": 0,
                                                          "SKIP": 0}}
+    assert ev["url_scan"] == {"found": False, "hits_total": 0}  # #187
     assert ev["user_agent"] == {"found": True, "hits_total": 1}
     assert ev["build_report"] == "found" and ev["pr_url"] == PR
     assert [f["name"] for f in ev["files"]] == [name for name, _ in files]

@@ -34,6 +34,7 @@ const EVIDENCE: EvidencePackData = {
   pr_url: PR,
   pwaf: { overall: "WARN", summary: { PASS: 10, FAIL: 0, WARN: 2, SKIP: 0 } },
   user_agent: { found: true, hits_total: 3 },
+  url_scan: { found: true, hits_total: 2 },
   build_report: "found",
   files: [
     {
@@ -158,6 +159,7 @@ describe("RunResults", () => {
     expect(within(pack).getByTestId("evidence-pwaf").textContent).toBe("validate_pwaf: WARN");
     expect(within(pack).getByText("10 pass · 2 warn · 0 fail")).toBeTruthy();
     expect(within(pack).getByText("User-Agent found")).toBeTruthy();
+    expect(within(pack).getByText("2 hard-coded URL or warehouse lines")).toBeTruthy();
     expect(within(pack).getByText("Build report found")).toBeTruthy();
     const links = within(pack).getAllByRole("link");
     expect(links.map((a) => [a.textContent, a.getAttribute("href")])).toEqual([
