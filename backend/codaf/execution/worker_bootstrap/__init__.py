@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 
+from codaf.db.pool import acquire_connection
 from codaf.execution.worker_bootstrap.preparer import SandboxWorkerPreparer
 from codaf.execution.worker_bootstrap.settings import WorkerGuardSettings
 from codaf.interfaces.components import (
@@ -24,6 +25,8 @@ from codaf.interfaces.components import (
     ComponentContext,
     ComponentRegistry,
 )
+from codaf.skills.archive import AddedSkill
+from codaf.skills.store import published_worker_skills
 
 __all__ = ["SandboxWorkerPreparer", "WorkerGuardSettings", "build_prepare_worker",
            "register_components"]
@@ -34,7 +37,17 @@ def build_prepare_worker(ctx: ComponentContext) -> SandboxWorkerPreparer:
     settings = WorkerGuardSettings.from_env(
         os.environ, owner_workspace_user=ctx.owner_workspace_user
     )
-    return SandboxWorkerPreparer(settings)
+    preparer = SandboxWorkerPreparer(settings)
+    pool = ctx.pool
+    if pool is not None:
+
+        async def _added_skills() -> list[AddedSkill]:
+            # #187: owner-approved skills published from the Skills view reach the next run
+            async with acquire_connection(pool) as conn:
+                return await published_worker_skills(conn)
+
+        preparer.added_skills = _added_skills
+    return preparer
 
 
 def register_components(registry: ComponentRegistry) -> None:

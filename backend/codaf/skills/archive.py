@@ -27,6 +27,8 @@ _SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _REL_PART_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
 SkillSource = tuple[Path, tuple[str, ...]]
+# #187: an owner-approved, published skill (validated by codaf.skills.bundle) from Lakebase.
+AddedSkill = tuple[str, dict[str, bytes]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,12 +88,31 @@ def _tarinfo(name: str, *, size: int = 0, is_dir: bool = False) -> tarfile.TarIn
     return info
 
 
-def build_skills_archive(sources: tuple[SkillSource, ...]) -> SkillsArchive:
-    """Pack ``sources`` into one flat tree of ``<skill>/…``.
+def _added_files(name: str, files: dict[str, bytes]) -> dict[str, bytes] | None:
+    """An added skill's ``<name>/<rel>`` files, or None if any part would be unsafe here."""
+    if not _SKILL_NAME_RE.match(name) or "SKILL.md" not in files:
+        return None
+    out: dict[str, bytes] = {}
+    for rel, data in files.items():
+        parts = rel.split("/")
+        if not all(_REL_PART_RE.match(p) and p not in {".", ".."} for p in parts):
+            return None
+        if len(data) > MAX_SKILL_FILE_BYTES:
+            return None
+        out[f"{name}/{rel}"] = data
+    return out
+
+
+def build_skills_archive(
+    sources: tuple[SkillSource, ...], extra: tuple[AddedSkill, ...] = ()
+) -> SkillsArchive:
+    """Pack ``sources`` (and the owner's ``extra`` added skills) into one tree of ``<skill>/…``.
 
     Raises ``ValueError`` for a symlink, a special file, an unsafe name, an oversized file or a
     skill name found in two sources: the vendored trees are fixed, so any of these means one was
-    tampered with (or a re-sync introduced a clash).
+    tampered with (or a re-sync introduced a clash). An added skill never fails the archive: one
+    whose name a vendored skill already uses, or that is unsafe or would pass the total cap, is
+    left out (the vendored skill wins).
     """
     files: dict[str, bytes] = {}
     names: list[str] = []
@@ -103,6 +124,15 @@ def build_skills_archive(sources: tuple[SkillSource, ...]) -> SkillsArchive:
             files.update(_skill_files(root, skill))
     if sum(len(v) for v in files.values()) > MAX_SKILLS_TOTAL_BYTES:
         raise ValueError(f"worker skills exceed {MAX_SKILLS_TOTAL_BYTES} bytes")
+    total = sum(len(v) for v in files.values())
+    for name, added in extra:
+        entry = None if name in names else _added_files(name, added)
+        size = sum(len(v) for v in entry.values()) if entry else 0
+        if entry is None or total + size > MAX_SKILLS_TOTAL_BYTES:
+            continue
+        names.append(name)
+        files.update(entry)
+        total += size
     dirs = sorted({"/".join(rel.split("/")[: i + 1]) for rel in files
                    for i in range(rel.count("/"))})
     buf = io.BytesIO()
@@ -115,5 +145,7 @@ def build_skills_archive(sources: tuple[SkillSource, ...]) -> SkillsArchive:
     return SkillsArchive(skills=tuple(names), data=data, files=files)
 
 
-def build_worker_skills_archive(track: Track | None) -> SkillsArchive:
-    return build_skills_archive(worker_skill_sources(track))
+def build_worker_skills_archive(
+    track: Track | None, extra: tuple[AddedSkill, ...] = ()
+) -> SkillsArchive:
+    return build_skills_archive(worker_skill_sources(track), extra)

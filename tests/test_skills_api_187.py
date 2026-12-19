@@ -26,6 +26,7 @@ from codaf.interfaces.credentials import (
     CredentialUnavailableError,
 )
 from codaf.protocols import FakeCredentialBroker
+from codaf.skills import store
 from codaf.skills.publish import vendored_bundles
 from codaf.skills.service import SIGN_IN_TO_ADD, SkillsAccess
 from skills_support import TOKEN, FakeUc
@@ -162,6 +163,9 @@ async def test_an_added_skill_is_published_only_after_the_owner_approves_that_bu
     assert fake.files[full] == {"SKILL.md": GOOD_MD, "ref.md": b"r\n"}
     page = (await api.call("GET", "/api/skills")).json()
     assert full in {s["full_name"] for s in page["published"]}
+    # ...and the next worker run gets it (prepare_worker's added_skills loader)
+    assert await store.published_worker_skills(db_conn) == [
+        ("pf-hello", {"SKILL.md": GOOD_MD, "ref.md": b"r\n"})]
     assert (await api.call("POST", path, {"expected_sha256": added["bundle_sha256"]})
             ).status_code == 409  # approve once
 
