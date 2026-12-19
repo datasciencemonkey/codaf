@@ -20,11 +20,16 @@ from typing import Any
 from agents import FunctionTool, RunContextWrapper
 
 from codaf.db.pool import DbTarget, acquire_connection
-from codaf.db.repos import FactoryRepo, IntakeRepo
+from codaf.db.repos import (
+    MAIN_AGENT_INTAKE_SOURCE,
+    MAX_PROPOSAL_ISSUES,
+    FactoryRepo,
+    IntakeRepo,
+)
 from codaf.llm.orchestrator import cap_tool_result
 
-DISPATCH_SOURCE = "main_agent"
-MAX_DISPATCH_ISSUES = 50
+DISPATCH_SOURCE = MAIN_AGENT_INTAKE_SOURCE
+MAX_DISPATCH_ISSUES = MAX_PROPOSAL_ISSUES
 
 
 REDACTED = "[REDACTED]"
@@ -173,8 +178,8 @@ async def dispatch_run(
         "unknown_issues": [n for n in wanted if n not in known],
         "note": (
             "Pending launch request recorded. Nothing has been approved or launched: the owner "
-            "approves each ticket with Approve & Launch in the Attention Queue, then the 6-check "
-            "Gate runs."
+            "approves or dismisses it as a Proposed run in the Attention Queue, and every "
+            "approved ticket still waits for the 6-check Gate."
         ),
     }
 
