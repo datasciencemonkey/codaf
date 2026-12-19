@@ -43,6 +43,7 @@ from codaf.genie.client import GenieOneClient
 from codaf.github.vault import GitHubTokenVault
 from codaf.interfaces.components import (
     SLOT_BROKER,
+    SLOT_MAIN_AGENT,
     SLOT_PREPARE_WORKER,
     SLOT_PUBLISHER,
     SLOT_SANDBOX_CLIENT,
@@ -51,6 +52,7 @@ from codaf.interfaces.components import (
     ComponentFactory,
     ComponentRegistry,
 )
+from codaf.interfaces.main_agent import MainAgent
 from codaf.interfaces.sandbox import SandboxClient
 from codaf.interfaces.worker import PrepareWorker
 from codaf.llm.orchestrator import AnthropicOrchestrator
@@ -129,6 +131,7 @@ def build_component_registry() -> ComponentRegistry:
             SLOT_PREPARE_WORKER: _no_component,
             SLOT_TARGET_RESOLVER: _default_target_resolver,
             SLOT_PUBLISHER: _no_component,
+            SLOT_MAIN_AGENT: _no_component,
         }
     )
 
@@ -138,7 +141,8 @@ COMPONENTS: ComponentRegistry = build_component_registry()
 
 def register_component(name: str, factory: ComponentFactory) -> None:
     """Register ``factory`` for slot ``name`` (``broker``, ``sandbox_client``, ``prepare_worker``,
-    ``target_resolver``, ``publisher``) in the process registry used by ``bootstrap_runtime``.
+    ``target_resolver``, ``publisher``, ``main_agent``) in the process registry used by
+    ``bootstrap_runtime``.
 
     Provider modules should prefer ``register_components(registry)`` (see
     ``codaf.interfaces.components``) so they never import this module.
@@ -171,6 +175,7 @@ class BootstrappedRuntime:
     terminal_manager: PtySessionManager | None = None
     sandbox_client: SandboxClient | None = None
     prepare_worker: PrepareWorker | None = None
+    main_agent: MainAgent | None = None
 
     def attach_to(self, main_app: Any, path_a_app: Any) -> None:
         """Attach all live services to both the main TCP app and Path A Unix-socket app."""
@@ -187,6 +192,8 @@ class BootstrappedRuntime:
         # Read by /api/setup/status for the Launch readout (#163)
         main_app.state.sandbox_client = self.sandbox_client
         main_app.state.prepare_worker = self.prepare_worker
+        # #182: the chat main agent serves the main TCP app only, never the Path A socket.
+        main_app.state.main_agent = self.main_agent
         if self.obo_token_cache is not None:
             main_app.state.obo_token_cache = self.obo_token_cache
         if self.bearer_sidecar is not None:
@@ -444,6 +451,10 @@ async def bootstrap_runtime(
             target_resolver=target_resolver,
             publisher=components.build(SLOT_PUBLISHER, component_ctx),
         )
+        main_agent = components.build(
+            SLOT_MAIN_AGENT,
+            replace(component_ctx, a2ui_engine=a2ui_engine, genie=genie, orchestrator=orchestrator),
+        )
         omni_enabled = bool(enable_omnigent_host or settings.enable_omnigent_host)
         omni_server_url = (
             os.environ.get("OMNIGENT_SERVER_URL")
@@ -541,8 +552,12 @@ async def bootstrap_runtime(
                 terminal_manager=terminal_manager,
                 sandbox_client=sandbox_client,
                 prepare_worker=prepare_worker,
+                main_agent=main_agent,
             )
         finally:
+            if main_agent is not None:
+                with contextlib.suppress(Exception):
+                    await main_agent.aclose()
             if ug_provisioner is not None:
                 await ug_provisioner.aclose()
             if metadata_service is not None:

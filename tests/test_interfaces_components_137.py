@@ -43,18 +43,20 @@ def _defaults() -> dict[str, Any]:
         "prepare_worker": lambda ctx: None,
         "target_resolver": lambda ctx: (lambda name, cfg: None),
         "publisher": lambda ctx: None,
+        "main_agent": lambda ctx: None,
     }
 
 
 def test_slots_and_build_order_match_the_spec() -> None:
     # broker first (everything needs it); target_resolver consumes the two before it; the
-    # publisher (#145) is built last.
+    # publisher (#145), then the main agent (#182) that builds on everything before it.
     assert COMPONENT_SLOTS == (
         "broker",
         "sandbox_client",
         "prepare_worker",
         "target_resolver",
         "publisher",
+        "main_agent",
     )
 
 
@@ -64,6 +66,7 @@ def test_provider_modules_are_the_owning_issue_files() -> None:
         "codaf.execution.sandbox",  # issue 5 (#139): sandbox_client, target_resolver
         "codaf.execution.worker_bootstrap",  # issue 6 (#140): prepare_worker
         "codaf.publisher.run_publisher",  # #145: publisher
+        "codaf.agentbricks",  # #182: main_agent
     )
 
 
@@ -132,6 +135,7 @@ def test_non_callable_factory_is_rejected() -> None:
         ("target_resolver", None),
         ("publisher", object()),
         ("publisher", "not a publisher"),
+        ("main_agent", object()),
     ],
 )
 def test_build_validates_what_each_slot_returns(slot: str, bad: object) -> None:
@@ -185,6 +189,7 @@ SLOT_OWNERS = (
     ),
     ("codaf.execution.worker_bootstrap", {SLOT_PREPARE_WORKER: "build_prepare_worker"}, True),
     ("codaf.publisher.run_publisher", {"publisher": "build_run_publisher"}, True),
+    ("codaf.agentbricks", {"main_agent": "build_main_agent"}, True),
 )
 
 

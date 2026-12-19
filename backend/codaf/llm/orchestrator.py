@@ -248,6 +248,11 @@ class AnthropicOrchestrator:
         self._shared_http_client: DefaultAsyncHttpxClient | None = None
         self._base_client: AsyncAnthropic | None = None
 
+    @property
+    def model(self) -> str:
+        """The pinned Unity Gateway model name (``CODAF_ORCHESTRATOR_MODEL``)."""
+        return self._model
+
     def _get_client(self, token: str) -> AsyncAnthropic:
         """Share one underlying httpx2 connection pool per process; override per-turn api_key."""
         if self._base_client is None:

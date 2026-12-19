@@ -121,6 +121,7 @@ def test_default_sandbox_client_prepare_worker_and_publisher_slots_are_empty() -
     assert reg.build("sandbox_client", ctx) is None
     assert reg.build("prepare_worker", ctx) is None
     assert reg.build("publisher", ctx) is None
+    assert reg.build("main_agent", ctx) is None
 
 
 def test_module_registry_covers_every_slot_and_starts_unoverridden() -> None:
