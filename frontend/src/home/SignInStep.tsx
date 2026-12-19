@@ -216,6 +216,7 @@ function CodePanel({
   inputRef: RefObject<HTMLInputElement | null>;
 }) {
   const [code, setCode] = useState("");
+  const inputId = useId();
   const { flow } = view;
   // The confirmation input takes focus as the panel appears and keeps it after a wrong code
   useEffect(() => {
@@ -253,18 +254,19 @@ function CodePanel({
             onConfirm(code);
           }}
         >
-          <label className="pf-code-row">
-            <span className="pf-code-key">3. Paste the confirmation code Databricks shows you</span>
-            <input
-              ref={inputRef}
-              className="pf-code-input"
-              aria-label="Confirmation code"
-              autoComplete="off"
-              spellCheck={false}
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-            />
+          <label className="pf-code-key" htmlFor={inputId}>
+            3. Paste the confirmation code Databricks shows you
           </label>
+          <input
+            ref={inputRef}
+            id={inputId}
+            className="pf-code-input"
+            aria-label="Confirmation code"
+            autoComplete="off"
+            spellCheck={false}
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+          />
           <button type="submit" className="pf-btn" disabled={view.busy} aria-busy={view.busy}>
             Finish sign-in
           </button>
@@ -286,6 +288,13 @@ export function SignInStep({ signIn, buttonRef }: SignInStepProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const titleId = useId();
   const done = view.kind === "signed_in";
+  // When the panel or Sign out goes away under the owner's focus, hand focus to the sign-in button
+  const previous = useRef(view.kind);
+  useEffect(() => {
+    const was = previous.current;
+    previous.current = view.kind;
+    if ((was === "code" || was === "signed_in") && view.kind === "signed_out") buttonRef?.current?.focus();
+  }, [view.kind, buttonRef]);
 
   let body: ReactNode = null;
   switch (view.kind) {

@@ -56,7 +56,8 @@ export function LaunchDetector({ track, pulse }: LaunchDetectorProps) {
         ))}
         {RINGS.slice(1).map((r, i) => {
           const n = i + 1;
-          const seg = (2 * Math.PI * (r + 10)) / (10 + n * 6);
+          const circumference = 2 * Math.PI * (r + 10);
+          const seg = circumference / (10 + n * 6);
           const [lx, ly] = at(r + 3, 90);
           return (
             <g key={r}>
@@ -64,7 +65,9 @@ export function LaunchDetector({ track, pulse }: LaunchDetectorProps) {
                 className="pf-det-module"
                 r={r + 10}
                 strokeDasharray={`${f(seg * 0.78)} ${f(seg * 0.22)}`}
-                transform={`rotate(${n * 11})`}
+                // The reference rotates the band 11n degrees; shifting the dashes instead keeps
+                // the circle's box square, so it never measures wider than the detector
+                strokeDashoffset={f((-n * 11 * circumference) / 360)}
               />
               <circle className={n === 5 ? "pf-det-ring is-strong" : n === 1 ? "pf-det-ring is-first" : "pf-det-ring"} r={r} />
               <text className="pf-det-ringno" x={f(lx + 5)} y={f(ly + 13)}>

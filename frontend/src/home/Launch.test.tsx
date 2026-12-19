@@ -126,6 +126,7 @@ const TABLE: Row[] = [
     button: { name: "Sign in with secure code", disabled: false },
     done: false,
     pulse: false,
+    focus: signInButton,
     readout: SIGNED_OUT_READOUT,
   },
   {
@@ -142,6 +143,7 @@ const TABLE: Row[] = [
     button: { name: "Sign in with secure code", disabled: false },
     done: false,
     pulse: false,
+    focus: signInButton,
     readout: SIGNED_OUT_READOUT,
   },
   {

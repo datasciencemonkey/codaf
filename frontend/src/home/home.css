@@ -537,6 +537,12 @@
   opacity: 0.5;
 }
 
+/* Starting and finishing keep the full Lava, with the spinner saying it is busy */
+.pf-btn[aria-busy="true"] {
+  cursor: progress;
+  opacity: 1;
+}
+
 .pf-btn-quiet {
   --pf-btn-border: var(--pf-rule);
   --pf-btn-ink: var(--pf-ink);
@@ -616,9 +622,10 @@
 .pf-code-url {
   display: block;
   font-family: var(--pf-mono);
-  font-size: 14px;
+  font-size: 13px;
   color: var(--pf-ink);
-  overflow-wrap: anywhere;
+  /* Fill each line: breaking only at the URL's hyphens and slashes costs the panel a line */
+  word-break: break-all;
   text-decoration: none;
 }
 
@@ -637,8 +644,13 @@ a.pf-code-url:hover {
 .pf-code-confirm {
   display: flex;
   flex: 1 1 100%;
+  flex-wrap: wrap;
   align-items: flex-end;
-  gap: 12px;
+  gap: 0 12px;
+}
+
+.pf-code-confirm .pf-code-key {
+  flex: 1 1 100%;
 }
 
 .pf-code-input {
@@ -771,6 +783,7 @@ a.pf-code-url:hover {
 
 .pf-vertex:disabled {
   cursor: default;
+  opacity: 0.5;
 }
 
 .pf-vertex-label {
@@ -977,16 +990,12 @@ a.pf-code-url:hover {
     flex-basis: 100%;
   }
 
-  .pf-code-confirm {
-    flex-wrap: wrap;
-  }
-
   .pf-code-input {
     width: 100%;
   }
 
   .pf-code-confirm .pf-btn {
-    margin-left: 0;
+    margin: 12px 0 0;
   }
 
   .pf-beam-cap {
