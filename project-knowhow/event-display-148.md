@@ -73,7 +73,7 @@ button (package 3) is laid over the core.
   `npx prettier --print-width 100`, which leaves existing files unchanged. `home.css` is not
   prettier-formatted (its hex tokens are upper case), so do not run prettier on it.
 
-## Mount (until package 3)
+## Mount (superseded by package 3: `Root` renders `<Home />`, see `home-page-149.md`)
 - `Root.tsx` renders Home as `PageShell page="home"` › `div.pf-stage` ›
   `div.pf-stage-detector` › `EventDisplaySvg model={ILLUSTRATIVE_EVENT}`. Package 3 replaces that
   branch with `<Home />` and can keep `.pf-stage` / `.pf-stage-detector`. Below 900px the stage is

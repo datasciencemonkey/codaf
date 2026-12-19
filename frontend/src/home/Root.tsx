@@ -1,9 +1,7 @@
 import { useSyncExternalStore, type ReactNode } from "react";
 import { App } from "../App";
-import { EventDisplaySvg } from "./eventDisplay/EventDisplaySvg";
-import { ILLUSTRATIVE_EVENT } from "./eventDisplay/model";
+import { Home } from "./Home";
 import { Launch } from "./Launch";
-import { PageShell } from "./PageShell";
 import { resolvePageRoute } from "./routes";
 
 function subscribe(onChange: () => void) {
@@ -28,17 +26,6 @@ interface RootProps {
 export function Root({ workstation = <App />, launch = <Launch /> }: RootProps) {
   const route = resolvePageRoute(useSyncExternalStore(subscribe, readHash, () => ""));
   if (route === "workstation") return <>{workstation}</>;
-  // Until package 3's Home page: the stage holds only the illustrative event display (#148)
-  if (route === "home") {
-    return (
-      <PageShell page="home">
-        <div className="pf-stage">
-          <div className="pf-stage-detector">
-            <EventDisplaySvg model={ILLUSTRATIVE_EVENT} />
-          </div>
-        </div>
-      </PageShell>
-    );
-  }
+  if (route === "home") return <Home />;
   return <>{launch}</>;
 }

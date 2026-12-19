@@ -49,7 +49,7 @@ What a neighbouring product cannot truthfully copy:
 
 Confirmed:
 - Workers: one ephemeral Sandbox per run attempt, named `pf-run-<run_id>`, persistence off, deleted when the run ends; a reaper sweeps orphans every 15 minutes.
-- Guardrails: locked managed hooks; the `pf-guard` destructive-action hook with an app self-protection set; an `ai_decide` prompt-injection judge (threshold 0.8); sudo and root/docker group removal before the agent starts, with a preflight check; Unity Gateway tracing. Hooks are defense-in-depth, not a security boundary; the spec says so plainly and the product must too.
+- Guardrails: locked managed hooks; the `pf-guard` destructive-action hook with an app self-protection set; an `ai_decide` prompt-injection judge (blocks at 0.9 or above, flags 0.8 to 0.9 without blocking); sudo and root/docker group removal before the agent starts, with a preflight check; Unity Gateway tracing. Hooks are defense-in-depth, not a security boundary; the spec says so plainly and the product must too.
 - Sandbox tokens cannot call PartyFact's own API (401).
 - Secure-code sign-in is a two-code device flow, valid for 24 hours. No token ever reaches the browser.
 - A run cannot skip the Gate: the agent only drafts; the owner approves in the UI.

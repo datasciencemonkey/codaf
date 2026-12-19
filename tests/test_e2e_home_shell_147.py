@@ -8,11 +8,14 @@ Serves the built SPA from the live ``DualListenerServer`` (real CSP) and drives 
 - The global workstation button skin does not leak into the shell's theme toggle on hover.
 - Home -> "Open workstation" -> the unchanged workstation (secure-code header included) ->
   product name -> Home, keeping the theme the owner picked.
+- Home (#149): the Tab order and the 2px focus outline (§15), isolate-on-hover from the
+  keyboard and the pointer, and the request carried to ``#launch``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import threading
 from pathlib import Path
@@ -44,7 +47,17 @@ _SHELL_VIOLATIONS_JS = """() => {
         for (const el of box.querySelectorAll('*')) {
             const r = el.getBoundingClientRect();
             if (r.width === 0 && r.height === 0) continue;
-            if (r.left < b.left - 1 || r.right > b.right + 1 || r.top < b.top - 1) {
+            // What an overflow-clipping ancestor (the guardrails half-detector) cuts off is not
+            // drawn, so only the visible part has to stay inside the box
+            let [left, right, top] = [r.left, r.right, r.top];
+            for (let a = el.parentElement; a && a !== box; a = a.parentElement) {
+                if (getComputedStyle(a).overflowX === 'visible') continue;
+                const c = a.getBoundingClientRect();
+                [left, right, top] = [Math.max(left, c.left), Math.min(right, c.right),
+                    Math.max(top, c.top)];
+            }
+            if (right <= left) continue;
+            if (left < b.left - 1 || right > b.right + 1 || top < b.top - 1) {
                 out.push(`${el.className?.baseVal ?? el.className ?? el.tagName} spills out of `
                     + `${box.className}: ${(el.textContent || '').trim().slice(0, 40)}`);
             }
@@ -66,6 +79,56 @@ _SHELL_VIOLATIONS_JS = """() => {
     }
     return out;
 }"""
+
+# Home's Tab order (§15): top bar, field, vertex, chips, readout rows, then the sections
+HOME_TAB_ORDER = [
+    "PartyFact",
+    "How a run goes",
+    "Guardrails",
+    "What comes back",
+    "Tracks",
+    "Before you start",
+    "Open workstation",
+    "Switch to dark theme",
+    "What do you want validated?",
+    "Launch the agent",
+    "Connected ISV",
+    "MCPM",
+    "Built-On",
+    "Delta Sharing",
+    "Claude Code",
+    "Codex",
+    "A DROP SCHEMA",
+    "B README, injection 0.99",
+    "Results landed",
+]
+
+# The focused element's name, and the outline drawn for it (the request field draws its ring
+# around the whole line, not on the input)
+_FOCUSED_JS = """() => {
+    const el = document.activeElement;
+    if (!el || el === document.body) return null;
+    const ring = el.closest('.pf-field') || el;
+    const cs = getComputedStyle(ring);
+    const name = el.getAttribute('aria-label')
+        || (el.tagName === 'TR' ? el.querySelector('th').textContent : el.textContent).trim();
+    return [name, `${cs.outlineStyle} ${cs.outlineWidth} ${cs.outlineOffset}`, cs.outlineColor];
+}"""
+
+# Opacity of the first drawn child of each stage mark group, after the 150 ms fade
+_MARK_OPACITY_JS = """() => Object.fromEntries([...document.querySelectorAll(
+    '.pf-stage-detector [data-mark]')].map((g) => [g.dataset.mark,
+    getComputedStyle(g.firstElementChild).opacity]))"""
+
+# A point on a run's line in viewport pixels, to hover the run itself
+_RUN_POINT_JS = """(id) => {
+    const path = document.querySelector(`.pf-stage-detector [data-mark="${id}"] path`);
+    const pt = path.getPointAtLength(path.getTotalLength() * 0.8);
+    const m = path.getScreenCTM();
+    return [pt.x * m.a + pt.y * m.c + m.e, pt.x * m.b + pt.y * m.d + m.f];
+}"""
+
+INK = {"light": "rgb(11, 32, 38)", "dark": "rgb(249, 247, 244)"}
 
 _CSP_PROBE = """
 window.__csp = [];
@@ -204,6 +267,74 @@ def test_home_and_launch_shell_in_real_chrome(
                     assert hovered == ["rgba(0, 0, 0, 0)", RING_STRONG[theme], "3px"], name
                     page.mouse.move(1, 400)
 
+                def _check_home(page: Any, theme: str) -> None:
+                    # Keyboard (§15): the Tab order, and the 2px ink outline at 3px offset on
+                    # every interactive element down to the close's vertex
+                    page.locator("body").focus()
+                    seen: list[str] = []
+                    while True:
+                        page.keyboard.press("Tab")
+                        focused = page.evaluate(_FOCUSED_JS)
+                        if focused is None or (seen and focused[0] == seen[0]):
+                            break
+                        assert focused[1:] == ["solid 2px 3px", INK[theme]], focused
+                        seen.append(focused[0])
+                        if len(seen) == len(HOME_TAB_ORDER):
+                            assert seen == HOME_TAB_ORDER
+                            # Focus on a readout row isolates its marks (Codex: runs 3 and 5)
+                            page.locator(".pf-readout-row").nth(1).focus()
+                            page.wait_for_timeout(250)
+                            opacity = page.evaluate(_MARK_OPACITY_JS)
+                            assert opacity == {
+                                "run-1": "0.25",
+                                "run-2": "0.25",
+                                "run-3": "1",
+                                "run-4": "0.25",
+                                "run-5": "1",
+                                "stop-a": "0.25",
+                                "stop-b": "0.25",
+                            }, opacity
+                            page.locator(".pf-readout-row").nth(4).focus()
+                    # The sections' track links, then the close's field and vertex
+                    assert seen[-6:] == [
+                        "Connected ISV",
+                        "MCPM",
+                        "Built-On",
+                        "Delta Sharing",
+                        "What do you want validated?",
+                        "Launch the agent",
+                    ], seen
+                    page.locator("body").focus()
+                    page.evaluate("window.scrollTo(0, 0)")
+                    # Leaving restores at once
+                    assert set(page.evaluate(_MARK_OPACITY_JS).values()) == {"1"}
+
+                    # Pointer: a hovered row isolates its marks; a hovered run lights its row
+                    page.locator(".pf-readout-row").nth(2).hover()
+                    page.wait_for_timeout(250)
+                    opacity = page.evaluate(_MARK_OPACITY_JS)
+                    assert [k for k, v in opacity.items() if v == "1"] == ["stop-a"], opacity
+                    x, y = page.evaluate(_RUN_POINT_JS, "run-1")
+                    page.mouse.move(x, y)
+                    on = page.locator(".pf-readout-row.is-on th")
+                    on.first.wait_for()
+                    assert on.all_inner_texts() == ["Claude Code"]
+                    page.mouse.move(1, 880)
+                    on.first.wait_for(state="detached")
+
+                    # Submit carries the typed text and the pressed track to Launch (#150 reads it)
+                    page.get_by_role("button", name="MCPM").click()
+                    field = page.get_by_role("textbox", name="What do you want validated?").first
+                    field.fill("Validate my MCP server for acme")
+                    field.press("Enter")
+                    page.wait_for_function("location.hash === '#launch'")
+                    page.locator('.pf-page[data-page="launch"]').wait_for()
+                    draft = page.evaluate("sessionStorage.getItem('pf-launch-draft')")
+                    assert json.loads(draft) == {
+                        "text": "Validate my MCP server for acme",
+                        "track": "mcpm",
+                    }
+
                 for page_id, path in (("home", "/"), ("launch", "/#launch")):
                     for view, size in views(VIEWS).items():
                         for theme in THEMES:
@@ -212,6 +343,12 @@ def test_home_and_launch_shell_in_real_chrome(
                             assert page.locator(".pf-page").get_attribute("data-page") == page_id
                             _check_shell(page, name, theme, phone=size[0] <= 900)
                             page.screenshot(path=str(shots / f"147-{name}.png"))
+                            if page_id == "home":
+                                page.screenshot(
+                                    path=str(shots / f"149-{name}-full.png"), full_page=True
+                                )
+                            if page_id == "home" and view == "1440x900" and theme == "light":
+                                _check_home(page, theme)
                             csp.extend(page.evaluate("window.__csp"))
                             ctx.close()
 
