@@ -51,12 +51,16 @@ older custom-app device-code path went too.
   Appended last means innermost, so every request still crosses `SecurityHeaders` → `PeerPolicy` →
   `TrustBoundary`, and a `{"reached": true}` reply means "got through" without running any route
   handler (no DB, no network, no side effects).
+- The open lists are pinned in the test (`OPEN_CLAIM_PAGE`, `OPEN_CLAIM_API`) and asserted equal
+  to the middleware's sets, so widening them fails (review finding: reading them from the code under
+  test would let a new "open" route pass).
+- Read routes on a claimed install: the owner reaches the sentinel; no / other user and no / forged
+  / other-`sub` token answer 403 (`/api/me` carries the CSRF token).
 - Mutating routes: the valid owner request reaches the sentinel; ten refusals each answer 403 (no
   or another `X-Forwarded-User`, no / forged / other-`sub` token, no or foreign `Origin`, no CSRF,
   CSRF for another user, CSRF from another secret). WebSocket upgrades: the same minus the CSRF
   cases (close 4403), driven through the ASGI stack with a hand-built `websocket` scope.
-- `POST /api/install/claim` is the one mutating route without an owner (`CLAIM_API_ROUTES`,
-  imported from the middleware, not a test-local list): it needs a verified token, `Origin` and the
+- `POST /api/install/claim` is the one mutating route without an owner: it needs a verified token, `Origin` and the
   claim-scoped CSRF token, and an owner CSRF token is refused.
 - Closed until claimed: an unclaimed install (real `InstallOwnerBinding.boot` on pgserver) answers
   403 on every route but health and the claim screen, even to the verified creator. That loop moved
@@ -76,11 +80,17 @@ older custom-app device-code path went too.
 ## Measured on the Arca (`-n 4`)
 | Run | Before (main 24939f8) | After |
 | --- | --- | --- |
-| default `pytest -q` | 1217 passed, 58.7 s | 1191 passed, 48.9 s |
-| `-m chrome` | 5 passed, 54.8 s | 5 passed, 53.3 s |
-| `-m terminal` | 106 passed, 27.5 s | 106 passed, 26.6 s |
-| `npm test -- --run` | 463 passed (59 files), 13.3 s | 449 passed (57 files), 12.9 s |
+| default `pytest -q` | 1217 passed, 58.7 s | 1192 passed, 47.2 s |
+| `-m chrome` | 5 passed, 54.8 s | 5 passed, 51.9 s |
+| `-m terminal` | 106 passed, 27.5 s | 106 passed, 28.2 s |
+| `npm test -- --run` | 463 passed (59 files), 13.3 s | 449 passed (57 files), 12.7 s |
 
-Default 1217 → 1191: WebAuthn, CBOR, opt-in passkey, legacy device-code, scope-validator and
-`ephemeral_cli_env` tests deleted; the route audit's two WebAuthn tests became two boundary tests;
+Default 1217 → 1192: WebAuthn, CBOR, opt-in passkey, legacy device-code, scope-validator and
+`ephemeral_cli_env` tests deleted; the route audit's two WebAuthn tests became two boundary tests plus the pinned-open-lists test;
 the closed-until-claimed loop moved files (same count).
+
+## Not done here (follow-ups)
+- The old custom-app path wrote `codaf.credentials` row `databricks_oauth`; nothing reads it now
+  (secure code uses `secure_code_user`). It is encrypted and its refresh token died within 24 h.
+  Deleting it on boot would be a data change, so it is left.
+- Delete the `webauthn_setup_code` secret from the deploy's secret scope by hand after this ships.

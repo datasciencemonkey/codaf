@@ -42,7 +42,7 @@ async def suggest_preference(
     payload: SuggestPreferenceRequest,
     request: Request,
 ) -> dict[str, Any]:
-    """Exempt non-privileged route: strictly creates a quarantined factory-scope suggestion."""
+    """Non-privileged route: strictly creates a quarantined factory-scope suggestion."""
     owner = str(request.scope["state"]["owner_user"])
     principal = str(request.scope["state"]["principal"])
     try:

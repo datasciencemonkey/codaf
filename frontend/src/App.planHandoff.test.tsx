@@ -5,7 +5,7 @@ import { ALLOWED_CATALOG_ACTIONS, isAllowedOpenUrl, type A2UIEnvelope } from "./
 
 // Issue #106: the server-built Plan Coding hand-off. "File on GitHub ↗" opens a prefilled
 // issues/new link, the canonical body is copyable, and "Sync issues into Attention Queue" runs
-// the guarded sync route client-side (never the exempt /api/a2ui/event) and opens the queue.
+// the guarded sync route client-side (never /api/a2ui/event) and opens the queue.
 
 const json = (body: unknown, status = 200): Promise<Response> =>
   Promise.resolve(

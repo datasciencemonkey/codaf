@@ -37,6 +37,11 @@ OWNER = "owner-42"
 OWNER_SUB = "owner@example.com"
 CSRF_SECRET = "secret-for-tests-only-32-bytes!!"
 HEALTH_ROUTES = frozenset({("GET", "/api/health"), ("GET", "/api/health/ready")})
+# Pinned here, not read from the code under test: widening the middleware's open lists must fail.
+OPEN_CLAIM_PAGE = frozenset(
+    {("GET", "/claim"), ("GET", "/claim/claim.js"), ("GET", "/claim/claim.css")}
+)
+OPEN_CLAIM_API = frozenset({("GET", "/api/install/status"), ("POST", "/api/install/claim")})
 WS_REFUSED = 4403  # TrustBoundaryMiddleware's close code
 WS_REACHED = 4999  # the sentinel's close code
 
@@ -200,8 +205,16 @@ async def test_health_and_me_return_the_owner_and_csrf_token() -> None:
         assert data["csrf_token"] == issue_csrf_token(settings.csrf_secret, OWNER)
 
 
+def test_the_middleware_opens_exactly_the_pinned_claim_routes() -> None:
+    assert CLAIM_PAGE_ROUTES == OPEN_CLAIM_PAGE
+    assert CLAIM_API_ROUTES == OPEN_CLAIM_API
+
+
 async def test_every_mutating_route_requires_owner_jwks_origin_and_csrf() -> None:
-    """The claimed-install boundary, for every registered mutating route and WS upgrade."""
+    """The claimed-install boundary, for every registered route and WS upgrade.
+
+    Mutating routes need owner + JWKS + Origin + CSRF; reads need owner + JWKS.
+    """
     app = _audited_app()
     owner_csrf = issue_csrf_token(CSRF_SECRET, OWNER)
     refusals = {
@@ -218,6 +231,8 @@ async def test_every_mutating_route_requires_owner_jwks_origin_and_csrf() -> Non
     }
     # A WebSocket cannot carry the CSRF header: owner, JWKS and Origin guard the upgrade.
     ws_refusals = {k: v for k, v in refusals.items() if "CSRF" not in k}
+    identity_refusals = [k for k in ws_refusals if "Origin" not in k]
+    reads: set[tuple[str, str]] = set()
     transport = httpx.ASGITransport(app=app, client=("203.0.113.5", 44444))
     checked: set[tuple[str, str]] = set()
     async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
@@ -230,10 +245,18 @@ async def test_every_mutating_route_requires_owner_jwks_origin_and_csrf() -> Non
                     assert code == WS_REFUSED, (case, path, code)
                 checked.add((method, path))
                 continue
-            if method not in MUTATING_METHODS:
-                continue
             url = _concrete(path)
-            if (method, path) in CLAIM_API_ROUTES:
+            if method not in MUTATING_METHODS:
+                if (method, path) in HEALTH_ROUTES | OPEN_CLAIM_PAGE | OPEN_CLAIM_API:
+                    continue
+                ok = await client.request(method, url, headers=_identity())
+                assert ok.json() == {"reached": True}, (method, path)
+                for case in identity_refusals:
+                    resp = await client.request(method, url, headers=refusals[case])
+                    assert resp.status_code == 403, (case, method, path, resp.status_code)
+                reads.add((method, path))
+                continue
+            if (method, path) in OPEN_CLAIM_API:
                 # The claim (#189) is the one mutating route that needs no owner yet: it still
                 # needs a verified token, Origin and the claim-scoped CSRF token, never the
                 # owner's. The route then lets only the creator claim.
@@ -267,6 +290,7 @@ async def test_every_mutating_route_requires_owner_jwks_origin_and_csrf() -> Non
     ):
         assert must in checked, must
     assert len(checked) > 40
+    assert {("GET", "/api/me"), ("GET", "/api/attention"), ("GET", "/api/runs")} <= reads
     # Nothing left from WebAuthn: no passkey route is registered
     assert not [p for _m, p in checked if "webauthn" in p or "device-code" in p]
 
@@ -290,7 +314,7 @@ async def test_before_the_claim_every_route_but_health_and_the_claim_screen_is_4
     binding = await InstallOwnerBinding.boot(settings, db=db_conn, creator_lookup=lookup)
     assert binding.state == "unclaimed"
     app = _audited_app(install_owner=binding)
-    open_routes = HEALTH_ROUTES | CLAIM_PAGE_ROUTES | CLAIM_API_ROUTES
+    open_routes = HEALTH_ROUTES | OPEN_CLAIM_PAGE | OPEN_CLAIM_API
     # Even the creator, verified, with an owner CSRF token for its own proxy id
     headers = _identity(
         user=creator_proxy,
@@ -309,7 +333,7 @@ async def test_before_the_claim_every_route_but_health_and_the_claim_screen_is_4
                 resp = await client.request(method, _concrete(path), headers=headers)
                 assert resp.status_code == 403, (method, path, resp.status_code)
             checked += 1
-        for method, path in sorted(HEALTH_ROUTES | CLAIM_PAGE_ROUTES):
+        for method, path in sorted(HEALTH_ROUTES | OPEN_CLAIM_PAGE):
             assert (await client.request(method, path)).json() == {"reached": True}, path
     assert checked > 50
 

@@ -97,7 +97,7 @@ async def github_auth_start(request: Request) -> dict[str, Any]:
 
 @router.post("/api/github/auth/poll")
 async def github_auth_poll(payload: DevicePollRequest, request: Request) -> dict[str, Any]:
-    """Exempt non-privileged poll of a server-initiated device flow by opaque flow_id."""
+    """Non-privileged poll of a server-initiated device flow by opaque flow_id."""
     try:
         return await _get_vault(request).poll_device_flow(payload.flow_id)
     except _RETRYABLE_GITHUB_ERRORS as exc:
@@ -115,7 +115,7 @@ async def github_auth_logout(request: Request) -> dict[str, Any]:
 
 @router.post("/api/tickets/draft")
 async def draft_tickets_preview(payload: DraftTicketsRequest, request: Request) -> dict[str, Any]:
-    """Exempt preview-only drafting: NEVER writes to GitHub or falls back to MockLLM in prod."""
+    """Preview-only drafting: NEVER writes to GitHub or falls back to MockLLM in prod."""
     owner = str(request.scope["state"]["owner_user"])
     obo = request.headers.get("x-forwarded-access-token")
     orchestrator = getattr(request.app.state, "orchestrator", None)
