@@ -50,52 +50,110 @@ asserts this.
   `/usr/sbin:/usr/bin:/sbin:/bin`, and `sudo` resets the environment anyway.
 
 ## pf-guard (PreToolUse, Claude and Codex)
-- Order: mandatory self-protection is checked first because it is never approvable, so an
-  approved hash cannot skip it. Then the approved allowlist (an exact `sha256` match for **this
-  attempt**, which skips the destructive regex and the judge). Then the destructive regex. Then
-  the judge. The result matches the spec's order (allowlist → regex → mandatory → judge) except
-  that the mandatory set cannot be approved.
-- **File writes** (Write/Edit/MultiEdit/NotebookEdit/apply_patch) get only the fixed path check
-  (normpath **and** realpath, case-insensitive, relative paths joined to `cwd`) plus the judge.
-  Content regexes on file bodies gave false positives: migrations say `DROP TABLE`, and partner
-  app code calls `w.apps`.
-- Shell commands get a path-*mention* check for protected paths, the
-  apps/secrets/postgres/database CLI groups (flags allowed in between), `/api/<v>/…` (also
-  `%2F`-encoded), SDK `.apps.x(` style calls, and Postgres client markers combined with a
-  Lakebase-style host.
-- Read-only tools return immediately without the judge. MCP tools get the regexes plus the judge.
-  WebFetch gets the regexes only.
-- **Judge failure denies (fail closed).** The agent can break the judge, for example by editing
-  `~/.databrickscfg` or planting a fake `databricks` on `PATH`. So the token helper runs the CLI
-  by **absolute path** with a clean env, and any error denies.
-- Hook command timeout is 90 s, above the worst case (15 s token + 25 s judge). A hook that times
-  out is a non-blocking error, which would let the call through.
-- Hooks run `#!/usr/bin/python3 -I` (isolated: ignores `PYTHON*` env and the user site) and
-  import `pf_common` only from their own root-owned directory. The config path is fixed and is
-  not an env override: a nested agent the worker starts could otherwise point its hooks at an
-  attacker config. A `--config/--approved` argv override exists for tests, and is safe because
-  the hook command line lives in root-owned settings.
-- Every deny appends `{tool, command, sha256, reason, layer, approvable}` to
-  `approval_requests.jsonl` in the run folder (untrusted text, §9.5). Decisions also go to
-  `hook_events.jsonl`, which is kept separate from `events.jsonl` because the wrapper streams
-  agent stdout into that file.
+- **Order:**
+  1. The **mandatory** set runs first. It is never approvable, so an approved hash cannot skip it.
+  2. The approved allowlist: an exact `sha256` match for *this attempt*. A match skips layers 3 and 4.
+  3. The destructive regex.
+  4. The judge.
+
+  This is the spec's order (allowlist → regex → mandatory → judge), except that the mandatory set
+  can never be approved.
+- **Size caps run before any regex.** Shell commands over **32 KiB** are denied ("write a script with
+  Write and run it"), and other tool inputs over 256 KiB are denied. The review measured the old lazy
+  `\bdatabricks\b[^;&|\n]*?…` regex as quadratic: a 330 KB command ran past the 90 s hook timeout.
+  A hook that times out is a *non-blocking error*, so the call went through.
+  - CLI checks are now linear token scans per segment.
+  - Each hook arms `SIGALRM` (70 s for the guard, 75 s for the judge), which denies before the
+    timeout.
+- **Matching runs on three variants** of the text:
+  - the raw text;
+  - a *shell-folded* form: backslash-newline joined, `$'..'` decoded, every `\`, `'` and `"`
+    removed, so `ap\ps`, `ap''ps`, `"ap""ps"`, `da''tabricks` and `DR\OP` all match;
+  - a *URL-folded* form: `%xx` decoded, `/./` and `//` collapsed.
+- **Indirection counts as a hit:**
+  - a `databricks` call whose subcommand is `$VAR` or a substitution;
+  - `$CLI`/`"$D"` in command position before a protected group word;
+  - `alias x=databricks`, or `X=...databricks`, together with a group word;
+  - `getattr(…, 'apps')`;
+  - any mention of `CLAUDE_CODE_MANAGED_SETTINGS`;
+  - a shell whose `cwd` is inside the app source path.
+- **Destructive additions:** `find … /Workspace|/Volumes … -delete`, `--request=DELETE`, and decoded
+  execution (`base64 -d | sh`, base64 into python/perl/node, `eval … base64`). These are approvable.
+- **File writes** (Write/Edit/MultiEdit/NotebookEdit/apply_patch, and apply_patch heredocs inside
+  Bash, which Codex really uses) get the fixed path check plus the judge. The path check uses
+  normpath **and** realpath, is case-insensitive, and joins relative paths to `cwd`. Content
+  regexes on file bodies gave false positives: migrations say `DROP TABLE`, and partner app code
+  calls `w.apps`.
+- **Every tool that is not read-only reaches the judge**, including unknown and future tools and
+  WebFetch. `write_stdin` (Codex) and `Monitor` (Claude) go through the shell pipeline.
+  - The judge receives the call as **one JSON object** (`{"tool", "call"}`), so text such as
+    `</tool_call>` cannot close a wrapper.
+  - It sees head+tail over 32 KiB.
+  - Its reason goes to `approval_requests.jsonl` (`detail`), never to the agent. Echoing it would
+    let the agent tune retries against the judge.
+- **A judge failure denies (fail closed).** The agent can break the judge, by editing
+  `~/.databrickscfg` or planting a fake `databricks` on `PATH`. So the token helper runs only a
+  root-owned, unwritable CLI (`/usr/local/bin/databricks`, `root:root 555`), and any error denies.
+- **Known residuals (accepted, spec §9.1):**
+  - a script the agent writes and then runs;
+  - Python string building such as `'data'+'bricks'`;
+  - `psql -h "$PGHOST"` with a host the hook cannot see;
+  - `rm -rf "$D/x"` through a variable;
+  - Bash relative writes after `cd` into a symlink of the app path;
+  - an injection in the middle of a large file write;
+  - project `.mcp.json` and git hooks, which run outside PreToolUse.
+
+  The judge and platform audit cover these.
+- **Hooks run under `#!/usr/bin/python3 -I`**, which ignores `PYTHON*` env and the user site. They
+  import `pf_common` only from their own root-owned directory.
+  - The config path is fixed, with no env override.
+  - A `--config/--approved` argv override exists for tests. It is safe because the hook command
+    line lives in root-owned settings.
+- **Every deny is appended** to `approval_requests.jsonl` as `{tool, command, sha256, reason, detail,
+  layer, approvable}`. These records are untrusted text (§9.5).
+- **Decisions are logged** to `hook_events.jsonl`, kept apart from `events.jsonl` because the wrapper
+  streams agent stdout there.
 
 ## pf-judge (PostToolUse `ai_decide`)
-- Untrusted output:
-  - fail closed: WebFetch/WebSearch, Read/Grep/Glob under the repo (`repo_roots` + `cwd`), and
-    shell output of `curl`/`wget`/`gh`/`git`;
-  - fail open with a `judge_unavailable_fail_open` event: other file reads under the untrusted
-    roots or any agent-writable file, MCP output, and `cat`/`head`/`tail`/`less`/`python`/`node`/
-    `grep`/`jq`/`sed`/`awk` output.
-  - Not judged: `python -m pytest|pip|…`, `make`, `npm test`, `ls`.
-- Text is the string leaves of `tool_response` (never raw JSON), prefixed
-  `UNTRUSTED TOOL OUTPUT:\n`. It is windowed to 64 KiB: the **first and last 32 KiB** (§17 left
-  the window to the builder). The middle of a huge file is not judged (residual risk).
-- `POST /api/2.0/sql/statements` with `parameters: [{name: tool_output, type: STRING}]`,
-  `wait_timeout: 30s`, `on_wait_timeout: CANCEL`. The SQL text is a constant and a test asserts
-  that the planted text is not in it.
-- A result ≥ 0.8 returns `decision: block` with a reason and `additionalContext`, and logs an
+- **Judged by default.** The judge looks at:
+  - all shell output (Bash, shell, exec_command, write_stdin, Monitor) **except** build/test
+    runners and commands that print nothing from files (`EXEMPT_PROGRAMS`, plus npm/yarn/pnpm/uv/pip
+    subcommands and `python -m pytest|pip|…`);
+  - WebFetch/WebSearch, MCP output, `ReadMcpResourceTool` and `BashOutput`;
+  - Read under the repo, untrusted roots or any agent-writable file;
+  - Grep/Glob from any root.
+
+  The review showed that an allowlist of "untrusted programs" misses `bash -c 'cat …'`,
+  `$(echo cat)`, `c=cat; $c`, `perl`, `base64` and `od`.
+- **Fail closed** when the content is web content, comes from `curl`/`wget`/`gh`/`git`, comes from
+  background output, comes from a shell whose **cwd is inside the repo**, names a repo path, or is a
+  file read under the repo (or a search root that contains it).
+  - **A missing token or the hook deadline always fails closed.** The agent can break the
+    credential, which would otherwise force fail-open.
+  - Other reads fail open with `judge_unavailable_fail_open`.
+- **Repo roots** are `repo_roots` in guard.json (`/home/sandbox-agent/.partyfact` for the #139
+  dispatcher, and `/workspace/codaf/repo`) plus the wrapper's `PF_REPO_DIR`. That env var can only
+  add a root.
+- **Input:** every string leaf of `tool_response` is joined (only Read's `filePath` is skipped;
+  `type`/`url` values are kept) and prefixed `UNTRUSTED TOOL OUTPUT:\n`. It is windowed to 64 KiB,
+  the **first and last 32 KiB** (§17 left the window to the builder). The middle of a huge output is
+  not judged, a residual risk.
+- **Request:** `POST /api/2.0/sql/statements` with
+  `parameters: [{name: tool_output, type: STRING}]`, `wait_timeout: 30s` and
+  `on_wait_timeout: CANCEL`. The SQL text is a constant, and a test asserts that the planted text is
+  not in it.
+- **A result ≥ 0.8** returns `decision: block` with a reason and `additionalContext`, and logs an
   `attention: true` event. The Attention Queue ingestion itself is issue 7.
+
+## Review (un-anchored reviewer, bypass harness)
+- The first review found 2 Critical issues: the regex time pushed the hook past its timeout, and
+  the judge saw only the first 16 KiB. It also found 12 Important ones: obfuscation bypasses of the
+  mandatory set, unknown or shell-capable tools skipping the judge, gaps in what pf-judge covers and
+  how it fails, agent-forced fail-open, skipped `type`/`url` leaves, judge-prompt steering, an
+  ungated `harness_argv` override, and preflight not probing the hook paths.
+- All of them have a fix and a regression test in `tests/test_worker_bootstrap_guard_140.py` and
+  `test_worker_bootstrap_judge_140.py`, except two that are only checked live: subagent hooks
+  (I11) and the `CLAUDE_CODE_MANAGED_SETTINGS_PATH` route (I10, which now has a literal deny).
 
 ## Marketplace audit
 - The audit scans every file under `backend/codaf`, including the hook scripts and rendered
