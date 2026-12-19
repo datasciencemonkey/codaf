@@ -305,6 +305,38 @@ describe("Launch sign-in states (design spec §7.2)", () => {
   });
 });
 
+describe("Launch install readout (design spec §7.3, #163)", () => {
+  afterEach(() => window.sessionStorage.clear());
+
+  it("adds the rows the backend reported and reads them again after sign-in", async () => {
+    const reads: number[] = [];
+    const installStatus = vi.fn(async () => {
+      reads.push(reads.length);
+      return {
+        sandboxes: reads.length === 1
+          ? { state: "needs_sign_in" as const, error: null }
+          : { state: "reachable" as const, error: null },
+        judge: { warehouseId: null, block: 0.9, flag: 0.8 },
+        tracing: { state: "unknown" as const },
+      };
+    });
+    const fake = createFakeSecureCodeClient({ renewsUntil: RENEWS });
+    render(<Launch client={fake} installStatus={installStatus} />);
+    await waitFor(() =>
+      expect(readoutRows().slice(3)).toEqual([
+        ["Sandboxes", "Need the secure-code sign-in"],
+        ["Injection judge", "Warehouse auto-discovered in the Sandbox · blocks ≥ 0.9, flags 0.8–0.9"],
+        ["Tracing", "Unknown: the app can't check it"],
+      ])
+    );
+    await openCode();
+    fireEvent.change(confirmBox(), { target: { value: fake.confirmationCode } });
+    fireEvent.click(screen.getByRole("button", { name: "Finish sign-in" }));
+    await waitFor(() => expect(readoutRows()[3]).toEqual(["Sandboxes", "Reachable"]));
+    expect(installStatus).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("Launch request (design spec §7.4)", () => {
   afterEach(() => {
     window.sessionStorage.clear();

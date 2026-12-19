@@ -11,6 +11,7 @@ import {
 } from "./handoff";
 import { EventDisplay } from "./eventDisplay/EventDisplay";
 import { EMPTY_EVENT } from "./eventDisplay/model";
+import { fetchInstallStatus, installRows, type InstallStatus } from "./installStatus";
 import { clearArrival, fireVertex, peekArrival, PF_EASE, SIGNIN_FLASH_MS } from "./motion";
 import { MotionSlot } from "./MotionSlot";
 import { PageShell } from "./PageShell";
@@ -76,15 +77,18 @@ const SIGNED_OUT_KINDS: ReadonlySet<SignInView["kind"]> = new Set([
 export interface LaunchProps {
   /** The secure-code endpoints. Tests pass the fake from secureCodeClient.fake.ts. */
   client?: SecureCodeClient;
+  /** `/api/setup/status`'s install fields (#163). Tests pass their own. */
+  installStatus?: () => Promise<InstallStatus | null>;
 }
 
-export function Launch({ client: given }: LaunchProps) {
+export function Launch({ client: given, installStatus = fetchInstallStatus }: LaunchProps) {
   const client = useMemo(() => given ?? createSecureCodeClient(undefined, buildWebAuthnHeader), [given]);
   // A request handed to Chat that never went out (the workstation did not load) comes back here
   const [initial] = useState(() => peekChatHandoff() ?? readLaunchDraft());
   const [text, setText] = useState(initial?.text ?? "");
   const [track, setTrack] = useState<Track | null>(initial ? initial.track : "connected_isv");
   const [owner, setOwner] = useState<string | null>(null);
+  const [install, setInstall] = useState<InstallStatus | null>(null);
   const fieldRef = useRef<HTMLInputElement | null>(null);
   const signInButtonRef = useRef<HTMLButtonElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -147,6 +151,19 @@ export function Launch({ client: given }: LaunchProps) {
     };
   }, [client]);
 
+  // §7.3: the Sandboxes row depends on the secure-code sign-in, so read the install status once
+  // the sign-in state is known and again whenever it flips
+  const signedInNow = view.kind === "signed_in";
+  const known = view.kind !== "loading";
+  useEffect(() => {
+    if (!known) return;
+    let live = true;
+    void installStatus().then((status) => live && setInstall(status));
+    return () => {
+      live = false;
+    };
+  }, [installStatus, known, signedInNow]);
+
   // §7.4: focus lands in the field when signed in and on the sign-in button when not, once the
   // status is known
   const settled = view.kind !== "loading";
@@ -165,7 +182,7 @@ export function Launch({ client: given }: LaunchProps) {
   const placeholder = trackInfo(track)?.placeholder ?? FIELD_NAME;
   const hasText = text.trim().length > 0;
   const signedOut = SIGNED_OUT_KINDS.has(view.kind);
-  const rows = readoutRows(owner, view);
+  const rows = [...readoutRows(owner, view), ...installRows(install)];
 
   return (
     <PageShell page="launch">
