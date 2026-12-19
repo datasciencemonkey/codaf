@@ -36,7 +36,12 @@ function selectors(): string[] {
 describe("styles.css", () => {
   it("styles every codaf-* class the components render", () => {
     // localStorage keys share the prefix but are not class names
-    const storageKeys = new Set(["codaf-theme", "codaf-sidebar-collapsed", "codaf-active-conversation"]);
+    const storageKeys = new Set([
+      "codaf-theme",
+      "codaf-sidebar-collapsed",
+      "codaf-active-conversation",
+      "codaf-live-event",
+    ]);
     const allCss = [css, ...Object.values(componentCss)].join("\n");
     const defined = new Set(allCss.match(/\.codaf-[a-z0-9-]+/g)?.map((c) => c.slice(1)));
     const missing = new Set<string>();

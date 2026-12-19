@@ -9,7 +9,7 @@ import { SecureCodeSignIn } from "./auth/SecureCodeSignIn";
 import { AttentionQueue, type AttentionItem } from "./components/AttentionQueue";
 import { ChatStarterChips } from "./components/ChatStarterChips";
 import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
-import { FactoryCanvas3D } from "./components/FactoryCanvas3D";
+import { LiveEventStrip } from "./components/LiveEventStrip";
 import { NoticeBanner } from "./components/NoticeBanner";
 import {
   RunsPanel,
@@ -111,6 +111,8 @@ interface FactorySummary {
     intent: string;
     repo: string;
     execution_target: string;
+    /** The agent the worker runs: the live event colours the factory's runs by it (#169). */
+    harness?: string;
     engine?: string;
     allowed_paths?: string[];
   };
@@ -235,10 +237,11 @@ function readInitialTheme(): ThemeMode {
   return "light";
 }
 
-function readInitialFabricCollapsed(): boolean {
+/** Whether the live event strip (#169) is folded away. */
+function readInitialLiveEventCollapsed(): boolean {
   if (typeof window === "undefined") return false;
   try {
-    return window.localStorage.getItem("codaf-fabric") === "collapsed";
+    return window.localStorage.getItem("codaf-live-event") === "collapsed";
   } catch {
     return false;
   }
@@ -384,8 +387,8 @@ export function App({
   );
   const [theme, setTheme] = useState<ThemeMode>(() => readInitialTheme());
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [fabricCollapsed, setFabricCollapsed] = useState<boolean>(() =>
-    readInitialFabricCollapsed()
+  const [liveEventCollapsed, setLiveEventCollapsed] = useState<boolean>(() =>
+    readInitialLiveEventCollapsed()
   );
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
@@ -617,15 +620,15 @@ export function App({
     }
   }, [theme]);
 
-  const toggleFabric = useCallback(() => setFabricCollapsed((prev) => !prev), []);
+  const toggleLiveEvent = useCallback(() => setLiveEventCollapsed((prev) => !prev), []);
 
   useEffect(() => {
     try {
-      window.localStorage.setItem("codaf-fabric", fabricCollapsed ? "collapsed" : "expanded");
+      window.localStorage.setItem("codaf-live-event", liveEventCollapsed ? "collapsed" : "expanded");
     } catch {
       // Ignore storage failures
     }
-  }, [fabricCollapsed]);
+  }, [liveEventCollapsed]);
 
   useEffect(() => {
     const onHashChange = () => {
@@ -739,7 +742,7 @@ export function App({
   // #120: follow background coding-agent provisioning without a manual refresh (3 s), and
   // waiting for the owner's session gently (15 s). #126: re-read every 60 s while Ready, so a
   // lapsed bearer never keeps reading Ready. Off / idle / error: no requests.
-  // `null` until the first status read, so the topology says "Checking terminal", not a guess
+  // `null` until the first status read: unknown, never a guess
   const terminalPhase = ugStatus ? derivePhase(ugStatus, ugSettingUp) : null;
   const terminalOff = terminalPhase === "disabled";
   // Unknown (the first read failed): keep trying gently rather than going quiet forever
@@ -837,7 +840,7 @@ export function App({
   // Bumped by every full refresh so a slower background poll never overwrites newer state
   const liveStateGenRef = useRef(0);
 
-  // One reading of /api/worker/status for the pill, the topology hub and launch notices (#107)
+  // One reading of /api/worker/status for the pill and launch notices (#107)
   const applyWorkerStatus = useCallback(
     (ws: { paused?: unknown; online?: unknown; heartbeat_age_seconds?: unknown }) => {
       if (typeof ws.paused === "boolean") setPaused(ws.paused);
@@ -2026,11 +2029,11 @@ export function App({
         run: () => void refreshLiveState(),
       },
       {
-        id: "act-fabric",
+        id: "act-live-event",
         group: "Action",
         // No "factory" in the label: typing it must still land on the first Factory entry
-        label: fabricCollapsed ? "Show Topology Map" : "Hide Topology Map",
-        run: toggleFabric,
+        label: liveEventCollapsed ? "Show Live Event" : "Hide Live Event",
+        run: toggleLiveEvent,
       },
       {
         id: "act-sidebar",
@@ -2095,7 +2098,7 @@ export function App({
     conversations,
     paused,
     theme,
-    fabricCollapsed,
+    liveEventCollapsed,
     sidebarCollapsed,
     syncingFactoryId,
     syncBlockedReason,
@@ -2113,7 +2116,7 @@ export function App({
     refreshLiveState,
     requestFocus,
     runGuarded,
-    toggleFabric,
+    toggleLiveEvent,
     toggleSidebar,
   ]);
 
@@ -2397,16 +2400,11 @@ export function App({
         </header>
 
         <main className="codaf-workbench" ref={workbenchRef}>
-          <FactoryCanvas3D
-            workerPaused={paused}
-            workerOnline={workerOnline}
-            authState={authState}
-            githubLogin={githubLogin}
+          <LiveEventStrip
             runs={runs}
-            terminalPhase={isLiveMode ? terminalPhase : undefined}
-            collapsed={fabricCollapsed}
-            onToggleCollapsed={toggleFabric}
-            suspended={paletteOpen || stepUpState !== null}
+            factories={factories}
+            collapsed={liveEventCollapsed}
+            onToggleCollapsed={toggleLiveEvent}
           />
 
           {loadState === "error" && (

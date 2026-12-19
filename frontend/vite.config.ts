@@ -5,8 +5,8 @@ export default defineConfig({
   plugins: [react()],
   build: {
     // The lazy `three` chunk carries the tree-shaken Three.js WebGL renderer (~555 kB). Only the
-    // two scene modules import it (`factoryScene`, `home/eventDisplay/eventScene`), each through
-    // a dynamic import(), so it is fetched when a WebGL view mounts and never with the entry.
+    // scene module imports it (`home/eventDisplay/eventScene`), through a dynamic import(), so it
+    // is fetched when a WebGL view mounts and never with the entry. The chunk keeps its name.
     chunkSizeWarningLimit: 600,
     rollupOptions: {
       output: {
