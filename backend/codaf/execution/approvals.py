@@ -120,7 +120,7 @@ def assess(tool: str, command: str, rules: dict[str, Any]) -> tuple[bool, str | 
         label = guard.mandatory_hit(command, rules)
         if label is not None:
             return False, _never(label)
-        why = guard.unapprovable(command)
+        why = guard.unapprovable(command, rules)
         if why is not None:
             return False, UNREADABLE.format(label=why)
         if any(not t.startswith("/") for t in targets):

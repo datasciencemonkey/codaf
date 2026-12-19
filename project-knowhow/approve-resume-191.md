@@ -190,6 +190,20 @@ Self-approval and replay were not found. These were found and fixed, each with a
 
     So `bundle`, `api`, `labs` and `sync` are never approvable.
   - `find` has no `-exec`, `-ok` or `-fprint*`.
+- **Round 4** found `cd /Workspace/Users/<owner> && rm -rf .bundle` and `rm -rf
+  /Workspace/Users/<owner>`: the mention check only matches the full protected prefix.
+  - Fix: `cd` is no longer allowlisted.
+  - Every path argument of `rm`, `rmdir`, `mv`, `cp`, `mkdir`, `touch` and `find` (its start
+    paths), and `databricks workspace|fs|repos` arguments that contain `/`, must be absolute and
+    plain: no trailing `/`, which follows a symlink, and no `.`, `..` or `//`.
+  - Each path argument must be clear of every protected path **and of its ancestors** (`/`,
+    `/Workspace`, `/Workspace/Users/<owner>`). The CLI's `/Users/…` form counts as
+    `/Workspace/Users/…`.
+  - Inside the Sandbox the hook also checks `realpath`, so a symlink planted earlier is
+    resolved.
+  - `find -L`, `-H` and `-follow` are refused.
+  - Residual: a symlink swapped in between the hook's check and the command running (a race
+    the agent would need a background job for).
 - **Price: only plain destructive commands can be approved.** That means `databricks … delete`,
   `rm -rf`, `find … -delete`, and plain chains of them. A SQL `DROP`, a script run, anything
   with `$`, a glob, a redirection or an interpreter is judged every time. Widening the list

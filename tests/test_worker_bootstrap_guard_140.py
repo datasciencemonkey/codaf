@@ -177,13 +177,22 @@ def test_an_approved_hash_never_lets_a_file_write_skip_the_judge(tmp_path: Path)
     assert not decision.allow and decision.layer == "judge" and decision.approvable is False
 
 
+def test_a_symlink_into_the_app_source_is_never_approvable(tmp_path: Path) -> None:
+    # #191 review round 4: the hook resolves path arguments inside the Sandbox.
+    link = tmp_path / "link"
+    link.symlink_to("/Workspace/Users/owner@example.com/.bundle")
+    command = f"rm -rf {link}"
+    assert guard.unapprovable(command, guard_config(tmp_path)) == "protected_path_or_ancestor"
+    assert guard.unapprovable(f"rm -rf {tmp_path / 'plain'}", guard_config(tmp_path)) is None
+
+
 def test_the_approvability_scan_is_linear_at_the_size_cap() -> None:
     import time
 
     for unit in ("|/x", "xxd ", "{a,", "python3 -", "$(x) ", "A=b ", "rm ;", "a" * 7 + " "):
         text = unit * (guard.MAX_SHELL_COMMAND_BYTES // len(unit))
         started = time.monotonic()
-        guard.unapprovable(text)
+        guard.unapprovable(text, {"protected_paths": ["/Workspace/Users/o/.bundle"]})
         assert time.monotonic() - started < 1.0, unit
 
 

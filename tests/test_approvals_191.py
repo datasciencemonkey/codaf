@@ -80,9 +80,16 @@ RULES = {
         "./x.sh",
         "databricks bundle deploy",
         "databricks api post /api/2.0/jobs/runs/submit --json @run.json",
+        # review round 4: relative paths after `cd`, and ancestors of the app source
+        "cd /Workspace/Users/owner@example.com && rm -rf .bundle",
+        "rm -rf /Workspace/Users/owner@example.com",
+        "databricks workspace delete /Users/owner@example.com --recursive",
+        "find /Workspace -delete",
+        "rm -rf /tmp/link/",
     ],
     ids=["cli", "folded", "lakebase", "py-c", "b64", "brace", "brace2", "xargs", "dotdot",
-         "awk", "time-py", "printf", "sh", "path", "bundle", "api"],
+         "awk", "time-py", "printf", "sh", "path", "bundle", "api", "cd", "parent", "cli-parent",
+         "find-root", "slash"],
 )
 def test_the_self_protection_set_is_never_approvable(command: str) -> None:
     ok, why = approvals.assess("Bash", command, RULES)
@@ -112,7 +119,7 @@ def test_an_ordinary_destructive_command_is_approvable() -> None:
     for command in (
         "databricks jobs delete 123",
         "databricks --profile DEFAULT workspace delete /Users/me/old --recursive",
-        "cd /tmp && rm -rf /Workspace/Users/me/old",
+        "rm -rf /Workspace/Users/me/old && ls /Workspace/Users/me",
         'echo "DROP TABLE pf_noop_191"',
     ):
         assert approvals.assess("Bash", command, RULES) == (True, None), command

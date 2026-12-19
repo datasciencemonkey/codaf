@@ -351,8 +351,13 @@ _PROTECTED_WORDS = re.compile(
 # Programs that never run another program or read code: the destructive commands an owner is
 # asked about, plus a few inspection commands they are chained with.
 _APPROVABLE_PROGRAMS = frozenset(
-    {"databricks", "rm", "rmdir", "find", "mv", "cp", "mkdir", "touch", "ls", "echo", "cd", "pwd"}
+    {"databricks", "rm", "rmdir", "find", "mv", "cp", "mkdir", "touch", "ls", "echo", "pwd"}
 )
+# Programs whose every non-flag argument is a path they change: each must be absolute, plain
+# and clear of the protected paths and their ancestors (no `cd`, so nothing is relative).
+_PATH_PROGRAMS = frozenset({"rm", "rmdir", "mv", "cp", "mkdir", "touch"})
+_DATABRICKS_PATH_GROUPS = frozenset({"workspace", "fs", "repos"})
+_WORKSPACE_RELATIVE = ("/users/", "/shared/", "/repos/")
 _DATABRICKS_GROUPS = frozenset(
     {"workspace", "jobs", "clusters", "pipelines", "catalogs", "schemas", "tables", "volumes",
      "fs", "warehouses", "repos", "serving-endpoints", "experiments", "registered-models",
@@ -361,8 +366,30 @@ _DATABRICKS_GROUPS = frozenset(
 )
 _DATABRICKS_VERBS = frozenset({"delete", "rm", "list", "get", "ls", "cat", "export", "mkdirs"})
 _FIND_RUNS_OR_WRITES = frozenset(
-    {"-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"}
+    {"-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls",
+     "-L", "-H", "-follow", "-files0-from"}
 )
+
+
+def _path_problem(path: str, protected: list[str]) -> str | None:
+    """Why a path argument of an approvable command is not acceptable (None if it is)."""
+    if not path.startswith(("/", "dbfs:/")):
+        return "relative_path"
+    if path.endswith("/") or "/../" in f"{path}/" or "/./" in f"{path}/" or "//" in path:
+        return "unplain_path"  # a trailing slash follows a symlink; dots and doubles hide
+    if path.startswith("dbfs:/"):
+        return None
+    low = path.lower()
+    if low.startswith(_WORKSPACE_RELATIVE):
+        low = "/workspace" + low  # the CLI's workspace paths drop the /Workspace prefix
+    # realpath: inside the Sandbox a symlink planted earlier resolves to what it points at
+    for form in {low, os.path.realpath(path).lower()}:
+        for prefix in protected:
+            if form == "/" or form == prefix or form.startswith(prefix + "/") or (
+                prefix.startswith(form + "/")
+            ):
+                return "protected_path_or_ancestor"
+    return None
 
 
 def _databricks_plain(words: list[str]) -> bool:
@@ -376,8 +403,9 @@ def _databricks_plain(words: list[str]) -> bool:
     return not any(w.startswith("@") for w in words)  # `--json @file` reads hidden content
 
 
-def unapprovable(text: str) -> str | None:
+def unapprovable(text: str, cfg: dict[str, Any]) -> str | None:
     """Why ``text`` may never be approved (None if it may). Linear in the text."""
+    protected = _norm_prefixes(cfg.get("protected_paths") or [])
     if not _APPROVABLE_CHARS.match(text):
         return "not_plain_text"
     for form in variants(text):
@@ -395,10 +423,32 @@ def unapprovable(text: str) -> str | None:
         program = words[0]
         if program not in _APPROVABLE_PROGRAMS:
             return "program_not_allowlisted"  # a path, an interpreter, a runner, an assignment
-        if program == "databricks" and not _databricks_plain(words):
-            return "databricks_command_not_allowlisted"
-        if program == "find" and any(w in _FIND_RUNS_OR_WRITES for w in words):
-            return "command_runner"
+        if program == "databricks":
+            if not _databricks_plain(words):
+                return "databricks_command_not_allowlisted"
+            group = next((w for w in words[1:] if not w.startswith("-")), "")
+            if group in _DATABRICKS_PATH_GROUPS:
+                paths = [w for w in words[3:] if "/" in w and not w.startswith("-")]
+                for path in paths:
+                    if (why := _path_problem(path, protected)) is not None:
+                        return why
+        if program == "find":
+            if any(w in _FIND_RUNS_OR_WRITES for w in words):
+                return "command_runner"
+            starts = []
+            for w in words[1:]:
+                if w.startswith("-"):
+                    break
+                starts.append(w)
+            if not starts:
+                return "relative_path"
+            for path in starts:
+                if (why := _path_problem(path, protected)) is not None:
+                    return why
+        if program in _PATH_PROGRAMS:
+            for path in (w for w in words[1:] if not w.startswith("-")):
+                if (why := _path_problem(path, protected)) is not None:
+                    return why
     return None
 
 
@@ -560,7 +610,7 @@ def evaluate(
         return _deny("mandatory", _mandatory_reason(label), approvable=False)
     # Only plainly readable shell commands may be approved (#191): anything else, file writes
     # and other tools included, is judged every time.
-    approvable = tool in SHELL_TOOLS and unapprovable(text) is None
+    approvable = tool in SHELL_TOOLS and unapprovable(text, cfg) is None
     if is_approved and approvable:
         return _allow("approved")
     label = destructive_hit(text)
