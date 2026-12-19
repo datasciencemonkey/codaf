@@ -27,8 +27,23 @@ DISPATCH_SOURCE = "main_agent"
 MAX_DISPATCH_ISSUES = 50
 
 
-def bridge_beta_tool(beta_tool: Any) -> FunctionTool:
-    """Expose an Anthropic ``@beta_async_tool`` closure as an Agents SDK ``FunctionTool``."""
+REDACTED = "[REDACTED]"
+
+
+def redact(text: str, secrets: tuple[str, ...]) -> str:
+    """Remove the turn's credentials from anything handed back to the model (and so stored)."""
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, REDACTED)
+    return text
+
+
+def bridge_beta_tool(beta_tool: Any, *, secrets: tuple[str, ...] = ()) -> FunctionTool:
+    """Expose an Anthropic ``@beta_async_tool`` closure as an Agents SDK ``FunctionTool``.
+
+    Results and errors are redacted of ``secrets`` (the turn's OBO/broker token), because an
+    upstream error can echo a bearer and tool output lands in the session store.
+    """
     spec = beta_tool.to_dict()
 
     async def _invoke(_ctx: RunContextWrapper[Any], raw_args: str) -> str:
@@ -41,8 +56,9 @@ def bridge_beta_tool(beta_tool: Any) -> FunctionTool:
         try:
             result = await beta_tool.call(args)
         except Exception as exc:  # same contract as the orchestrator loop: errors go to the model
-            return json.dumps({"error": str(exc)})
-        return result if isinstance(result, str) else json.dumps(result, default=str)
+            return redact(json.dumps({"error": str(exc)}), secrets)
+        text = result if isinstance(result, str) else json.dumps(result, default=str)
+        return redact(text, secrets)
 
     return FunctionTool(
         name=str(spec["name"]),
@@ -59,6 +75,7 @@ def _json_tool(
     properties: dict[str, Any],
     required: list[str],
     fn: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]],
+    secrets: tuple[str, ...] = (),
 ) -> FunctionTool:
     async def _invoke(_ctx: RunContextWrapper[Any], raw_args: str) -> str:
         try:
@@ -68,9 +85,11 @@ def _json_tool(
         if not isinstance(args, dict):
             return json.dumps({"error": "Tool arguments must be a JSON object"})
         try:
-            return cap_tool_result(json.dumps(await fn(args), default=str))
+            return redact(cap_tool_result(json.dumps(await fn(args), default=str)), secrets)
         except (TypeError, ValueError) as exc:
-            return json.dumps({"error": str(exc)})
+            return redact(json.dumps({"error": str(exc)}), secrets)
+        except Exception as exc:  # e.g. a database error: a type name only, never its text
+            return json.dumps({"error": f"{name} failed ({type(exc).__name__})"})
 
     return FunctionTool(
         name=name,
@@ -153,8 +172,9 @@ async def dispatch_run(
         ],
         "unknown_issues": [n for n in wanted if n not in known],
         "note": (
-            "Pending launch recorded. Nothing has been approved or launched: the owner approves "
-            "each ticket in the Attention Queue, then the 6-check Gate runs."
+            "Pending launch request recorded. Nothing has been approved or launched: the owner "
+            "approves each ticket with Approve & Launch in the Attention Queue, then the 6-check "
+            "Gate runs."
         ),
     }
 
@@ -193,7 +213,9 @@ def read_evidence(*, run_id: str) -> dict[str, Any]:
     }
 
 
-def build_new_tools(conn: DbTarget, *, owner_user: str) -> list[FunctionTool]:
+def build_new_tools(
+    conn: DbTarget, *, owner_user: str, secrets: tuple[str, ...] = ()
+) -> list[FunctionTool]:
     async def _dispatch(args: dict[str, Any]) -> dict[str, Any]:
         return await dispatch_run(
             conn,
@@ -212,8 +234,9 @@ def build_new_tools(conn: DbTarget, *, owner_user: str) -> list[FunctionTool]:
     return [
         _json_tool(
             "dispatch_run",
-            "Record a PENDING launch of existing GitHub tickets for the owner to approve in the "
-            "Attention Queue. It never approves, launches, or changes Gate inputs.",
+            "Record a PENDING launch request for existing GitHub tickets. It never approves, "
+            "launches, or changes Gate inputs: the owner still approves each ticket (Approve & "
+            "Launch in the Attention Queue) before the 6-check Gate runs.",
             {
                 "factory_id": {"type": "string", "description": "Factory id of the tickets."},
                 "issues": {
@@ -224,6 +247,7 @@ def build_new_tools(conn: DbTarget, *, owner_user: str) -> list[FunctionTool]:
             },
             ["factory_id", "issues"],
             _dispatch,
+            secrets,
         ),
         _json_tool(
             "run_status",
@@ -231,6 +255,7 @@ def build_new_tools(conn: DbTarget, *, owner_user: str) -> list[FunctionTool]:
             run_id_prop,
             ["run_id"],
             _status,
+            secrets,
         ),
         _json_tool(
             "read_evidence",
@@ -238,5 +263,6 @@ def build_new_tools(conn: DbTarget, *, owner_user: str) -> list[FunctionTool]:
             run_id_prop,
             ["run_id"],
             _evidence,
+            secrets,
         ),
     ]

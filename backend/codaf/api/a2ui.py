@@ -189,14 +189,16 @@ async def _drive_main_agent_turn(
     Progress cards are ephemeral; ``render_surface`` cards and the final card are persisted.
     Returns the DONE payload; an ERROR event raises so the route shows its safe error card.
     """
-    async for event in main_agent.stream_turn(turn):
-        if event.kind == MainAgentEventKind.SURFACE:
-            sink = push_ephemeral if event.payload.get("ephemeral") else push_live
-            await sink(dict(event.payload["envelope"]))
-        elif event.kind == MainAgentEventKind.DONE:
-            return dict(event.payload)
-        elif event.kind == MainAgentEventKind.ERROR:
-            raise RuntimeError(str(event.payload.get("message") or "main agent turn failed"))
+    # aclosing: a sink failure still closes the turn's stream (and its in-process requests).
+    async with contextlib.aclosing(main_agent.stream_turn(turn)) as events:
+        async for event in events:
+            if event.kind == MainAgentEventKind.SURFACE:
+                sink = push_ephemeral if event.payload.get("ephemeral") else push_live
+                await sink(dict(event.payload["envelope"]))
+            elif event.kind == MainAgentEventKind.DONE:
+                return dict(event.payload)
+            elif event.kind == MainAgentEventKind.ERROR:
+                raise RuntimeError(str(event.payload.get("message") or "main agent turn failed"))
     raise RuntimeError("main agent turn ended without DONE")
 
 

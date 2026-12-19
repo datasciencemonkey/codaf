@@ -127,6 +127,16 @@ _OUTCOME_TITLES = {
 ModelFactory = Callable[[str], Model]
 
 
+def strip_markdown_images(text: str) -> str:
+    """Model text may contain ``![..](..)``, which the A2UI validator rejects (images are off);
+    escaping the bang keeps the turn alive and still renders no image."""
+    return text.replace("![", "!\\[")
+
+
+def safe_markdown(text: str) -> str:
+    return escape_markdown_html(strip_markdown_images(text))
+
+
 @dataclass(slots=True)
 class _TurnState:
     """Per-turn, process-local state. Never serialized (the token is excluded from repr)."""
@@ -342,6 +352,7 @@ class AgentBricksMainAgent:
         }
         title = "CoDAF Planner" if turn.mode == "plan_coding" else "CoDAF Assistant"
         cards_sent = 0
+        finished: Any = None
         partial: list[str] = []
         last_push = 0.0
         unpushed = 0
@@ -379,12 +390,15 @@ class AgentBricksMainAgent:
                             yield _surface(card)
                         cards_sent = len(state.emitted)
                     elif kind == TURN_FINISHED:
+                        finished = data.get("result")
                         break
             status = await self._terminal_status(invocation_id)
         finally:
             self._admitted.pop(invocation_id, None)
 
         output = status.get("output") if status.get("status") == "completed" else None
+        if not isinstance(output, dict) and status.get("status") not in {"failed"}:
+            output = finished
         if not isinstance(output, dict):
             output = {"outcome": "upstream_error", "detail": "The agent runtime failed this turn."}
         outcome = str(output.get("outcome") or "upstream_error")
@@ -447,7 +461,7 @@ class AgentBricksMainAgent:
                 {
                     "id": "stream-md",
                     "component": "Markdown",
-                    "props": {"text": escape_markdown_html(text)},
+                    "props": {"text": safe_markdown(text)},
                 }
             )
         return self._a2ui.create_structured_surface(title=title, mode=turn.mode, blocks=blocks)
@@ -489,7 +503,7 @@ class AgentBricksMainAgent:
                     {
                         "id": "final-narration-md",
                         "component": "Markdown",
-                        "props": {"text": escape_markdown_html(final_text)},
+                        "props": {"text": safe_markdown(final_text)},
                     }
                 )
             return orch._final_surface(
@@ -507,13 +521,13 @@ class AgentBricksMainAgent:
                     {
                         "id": "answer-md",
                         "component": "Markdown",
-                        "props": {"text": escape_markdown_html(final_text)},
+                        "props": {"text": safe_markdown(final_text)},
                     }
                 ],
                 handoff=handoff,
             )
         return self._a2ui.create_turn_surface(
-            mode=turn.mode, prompt=turn.prompt, answer_text=final_text
+            mode=turn.mode, prompt=turn.prompt, answer_text=strip_markdown_images(final_text)
         )
 
     # --- DurableAgentServer handlers --------------------------------------------------------------
@@ -551,16 +565,18 @@ class AgentBricksMainAgent:
             emitted_envelopes=state.emitted,
             drafted=state.drafted,
         )
-        tools = [bridge_beta_tool(t) for t in beta_tools]
-        tools += build_new_tools(self._conn, owner_user=turn.owner_user)
+        secrets = tuple(t for t in {state.token, turn.obo_token or ""} if t)
+        tools = [bridge_beta_tool(t, secrets=secrets) for t in beta_tools]
+        tools += build_new_tools(self._conn, owner_user=turn.owner_user, secrets=secrets)
         if frozenset(t.name for t in tools) != self.tool_names:
             raise RuntimeError("main agent tool set drifted from MAIN_AGENT_TOOLS")
         return tools
 
     async def _handle_invocation(self, value: Any, context: InvocationContext) -> dict[str, Any]:
         result = await self._run_invocation(context)
-        # Wakes the adapter's stream now instead of at the runtime's next 1 s terminal poll.
-        await context.emit({"type": TURN_FINISHED})
+        # Wakes the adapter's stream now instead of at the runtime's next 1 s terminal poll, and
+        # carries the (token-free) result in case the stored status lags.
+        await context.emit({"type": TURN_FINISHED, "result": result})
         return result
 
     async def _run_invocation(self, context: InvocationContext) -> dict[str, Any]:
@@ -590,6 +606,7 @@ class AgentBricksMainAgent:
         )
         names: dict[str, str] = {}
         started = time.monotonic()
+        result: Any = None
         try:
             result = Runner.run_streamed(
                 agent,
@@ -616,21 +633,23 @@ class AgentBricksMainAgent:
                         )
                         await context.emit({"type": "tool_result", "name": names.get(call_id, "")})
         except MaxTurnsExceeded:
-            return self._failure(
+            outcome = self._failure(
                 "iteration_cap",
                 f"Reached max tool iterations ({self._max_turns}) before a final answer; "
                 "retry with a narrower prompt.",
             )
         except openai.RateLimitError:
-            return self._failure("rate_limited", "Unity AI Gateway rate limit exceeded (HTTP 429).")
+            outcome = self._failure(
+                "rate_limited", "Unity AI Gateway rate limit exceeded (HTTP 429)."
+            )
         except (openai.AuthenticationError, openai.PermissionDeniedError) as exc:
-            return self._failure(
+            outcome = self._failure(
                 "auth_required",
                 f"Unity AI Gateway authentication error (HTTP {exc.status_code}).",
             )
         except openai.APIError as exc:
             status = getattr(exc, "status_code", None)
-            return self._failure(
+            outcome = self._failure(
                 "upstream_error",
                 f"Unity AI Gateway upstream error ({type(exc).__name__}"
                 + (f", HTTP {status})." if status else ")."),
@@ -638,10 +657,18 @@ class AgentBricksMainAgent:
         except Exception as exc:
             # Never let an exception message (which could echo request data) reach the store.
             logger.exception("Agent Bricks invocation failed (mode=%s)", turn.mode)
-            return self._failure("upstream_error", f"Main agent error ({type(exc).__name__}).")
+            outcome = self._failure("upstream_error", f"Main agent error ({type(exc).__name__}).")
+        else:
+            outcome = {"outcome": "ok", "text": str(result.final_output or "")}
 
-        totals = await self._record_usage(state, result.raw_responses, time.monotonic() - started)
-        return {"outcome": "ok", "text": str(result.final_output or ""), **totals}
+        # Every completed (paid) model call counts toward Gate #5, even when the turn failed.
+        responses = list(getattr(result, "raw_responses", None) or [])
+        try:
+            totals = await self._record_usage(state, responses, time.monotonic() - started)
+        except Exception as exc:
+            logger.warning("Main agent usage not recorded (%s)", type(exc).__name__)
+            totals = {}
+        return {**outcome, **totals}
 
     async def _recover_invocation(self, value: Any, context: InvocationContext) -> dict[str, Any]:
         """A crashed turn's OBO token is gone: end it without re-running the model or tools."""

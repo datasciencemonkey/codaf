@@ -548,7 +548,7 @@ class GenieOneClient:
         obo_token: str | None = None,
         mcp_service: str = GENIE_ONE_MCP_SERVICE,
     ) -> dict[str, Any]:
-        """Execute allowlisted read-only Genie One tools now; queue every other call for approval."""
+        """Run allowlisted read-only Genie One tools now; queue every other call for approval."""
         service = _validate_mcp_service(mcp_service)
         if service != GENIE_ONE_MCP_SERVICE or tool_name not in self._read_allowlist:
             approval_id = f"mcp_{uuid.uuid4().hex[:14]}"

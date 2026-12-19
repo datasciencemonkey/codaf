@@ -11,6 +11,7 @@ import json
 from typing import Any
 
 import psycopg
+import pytest
 import pytest_asyncio
 from tests.agentbricks_support import MODEL, FakeGateway, text, tool_call
 
@@ -363,3 +364,59 @@ async def test_concurrent_turns_on_one_conversation_both_land_in_order(
     assert [second[-1].payload["outcome"], third[-1].payload["outcome"]] == ["ok", "ok"]
     cur = await seeded.execute("SELECT seq FROM codaf.turns ORDER BY seq")
     assert [r[0] for r in await cur.fetchall()] == [1, 2, 3, 4, 5, 6]
+
+
+@pytest.mark.parametrize("failure", ["iteration_cap", "rate_limited"])
+async def test_every_paid_model_call_is_recorded_even_when_the_turn_fails(
+    seeded: psycopg.AsyncConnection, ab_engine: Any, failure: str
+) -> None:
+    """Gate #5 reads chat spend from codaf.llm_calls: a failed turn's calls must count."""
+    if failure == "iteration_cap":
+        gateway = FakeGateway([tool_call("list_factories")])
+        agent = _agent(seeded, ab_engine, gateway, max_turns=2)
+    else:
+        gateway = FakeGateway([tool_call("list_factories")], status=429, fail_from=2)
+        agent = _agent(seeded, ab_engine, gateway)
+    try:
+        events = await _run(agent, _turn())
+    finally:
+        await agent.aclose()
+    assert events[-1].payload["outcome"] == failure
+    # Every 200 response was a paid call (the 429 retries were not).
+    paid = len(gateway.requests) if failure == "iteration_cap" else 1
+    assert paid >= 1
+    cur = await seeded.execute("SELECT count(*) FROM codaf.llm_calls")
+    assert await cur.fetchone() == (paid,)
+
+
+class _LeakyGenie:
+    async def ask_and_poll(self, **kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError(f"upstream said: bad bearer {kwargs['obo_token']}")
+
+
+async def test_a_tool_error_that_echoes_the_token_is_redacted(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    gateway = FakeGateway([tool_call("genie_ask", {"question": "q"}), text("Genie failed.")])
+    agent = _agent(seeded, ab_engine, gateway, genie=_LeakyGenie())
+    try:
+        await _run(agent, _turn())
+    finally:
+        await agent.aclose()
+    assert "upstream said" in gateway.messages_dump(1)
+    assert OBO not in gateway.messages_dump(1)
+    assert OBO not in await _agentbricks_dump(seeded)
+
+
+async def test_a_markdown_image_in_model_text_renders_no_image_and_keeps_the_turn(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    gateway = FakeGateway([text("Look ![pixel](https://evil.example/p.png) here")])
+    agent = _agent(seeded, ab_engine, gateway)
+    try:
+        events = await _run(agent, _turn())
+    finally:
+        await agent.aclose()
+    assert events[-1].payload["outcome"] == "ok"
+    final = json.dumps(_final(events))
+    assert "evil.example" in final and "![" not in final

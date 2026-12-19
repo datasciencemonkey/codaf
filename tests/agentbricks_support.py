@@ -83,13 +83,14 @@ class FakeGateway:
     steps: list[dict[str, Any]]
     requests: list[dict[str, Any]] = field(default_factory=list)
     status: int = 200
+    fail_from: int = 1  # with status != 200, the first failing call (1-based)
 
     def __call__(self, request: httpx2.Request) -> httpx2.Response:
         body = json.loads(request.content.decode("utf-8"))
         self.requests.append(
             {"url": str(request.url), "headers": dict(request.headers), "body": body}
         )
-        if self.status != 200:
+        if self.status != 200 and len(self.requests) >= self.fail_from:
             return httpx2.Response(
                 self.status,
                 json={"error": {"message": "slow down", "type": "rate_limit"}},
