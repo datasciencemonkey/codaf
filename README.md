@@ -22,7 +22,7 @@ Before deploying CoDAF into a Databricks workspace:
    - Python **`>=3.11,<3.13`** (matches verified `pgserver==0.1.4` dev wheels).
    - `ug` (Unity Gateway CLI) is **optional / dev-only**; the Marketplace build operates cleanly in zero-PAT mode without requiring `ug`.
 3. **Marketplace vs. Dev Build Variants:**
-   - Default **`marketplace` target** in `databricks.yml` excludes `docs/`, `tests/`, `scripts/` and `project-knowhow/` from the sync, enforced in CI by `scripts/audit_marketplace_build.py`.
+   - Default **`marketplace` target** in `databricks.yml` uses `sync.exclude` to keep `docs/`, `tests/`, `scripts/`, `project-knowhow/` and any `extras/` out of the synced app, enforced in CI by `scripts/audit_marketplace_build.py`.
    - **Night Owl** (the old unattended terminal-auth plugin) was removed (#160). "Sign in with secure code" replaces it, and the Browser Terminal, off by default, uses OBO only.
 4. **FEVM Arca IP Allowlist (Databricks-Internal Dev Only):**
    - FEVM workspaces block Arca egress IPs by default (`FEVM-514`). Never disable IP ACL or edit `fevm-managed-allowlist-DoNotModify`. Add a separate `/32` `ALLOW` list for Arca's 4 egress IPs from your laptop on VPN.
