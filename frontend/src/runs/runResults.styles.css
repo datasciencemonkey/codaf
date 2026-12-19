@@ -200,6 +200,12 @@
   color: var(--on-warn);
 }
 
+/* A flag listed inside a blocked Attention Queue card (#175) keeps the outline's amber text:
+   same specificity as the rule above and later, so the nearest judge wins */
+.codaf-rr-judge.is-flagged .codaf-rr-pill {
+  color: var(--rr-judge-tone);
+}
+
 .codaf-rr-judge-row {
   display: flex;
   flex-wrap: wrap;
