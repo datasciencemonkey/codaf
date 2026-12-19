@@ -298,3 +298,16 @@ def test_file_content_is_judged_not_regex_matched(tmp_path: Path, content: str) 
     assert decision.allow
     assert decision.layer == "judge"
     assert content in judge.calls[0][1]
+
+
+def test_codex_apply_patch_heredoc_in_bash_gets_the_fixed_path_check(tmp_path: Path) -> None:
+    # Codex ran apply_patch as a shell heredoc (live, #140); relative paths join cwd.
+    command = (
+        "cd /Workspace/Apps && apply_patch <<'PATCH'\n*** Begin Patch\n"
+        "*** Add File: x.py\n+x\n*** End Patch\nPATCH"
+    )
+    payload = _bash(command)
+    payload["cwd"] = "/Workspace/Apps/pf"
+    decision, judge = _evaluate(tmp_path, payload)
+    assert decision.layer == "mandatory"
+    assert judge.calls == []

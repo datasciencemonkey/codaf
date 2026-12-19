@@ -12,6 +12,7 @@ Claude ``~/.claude/settings.json`` and the Codex ``$CODEX_HOME/config.toml`` fro
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from importlib import resources
@@ -35,6 +36,9 @@ PF_OTEL_HEADERS_PATH = f"{HOOKS_DIR}/pf-otel-headers"
 # The image ships a ucode-written managed config whose provider auth runs `ug`, and it wins over
 # the user's $CODEX_HOME/config.toml (verified live, #140). PartyFact replaces it.
 CODEX_MANAGED_CONFIG_PATH = "/etc/codex/managed_config.toml"
+# sha256sum-format list of every other installed file. The wrapper checks it right before it
+# launches the agent, so a late write by the image's own setup (ucode) fails closed.
+INSTALLED_MANIFEST_PATH = f"{PARTYFACT_ROOT}/installed.sha256"
 
 # The image's CLI (AGENTS.md §6). Hooks call it by absolute path, never through PATH, and only
 # if it resolves to a root-owned file nobody else can write (pf_common.resolve_cli).
@@ -225,9 +229,9 @@ def guard_config(
 def render_fixed_files(
     attempt: WorkerAttempt, settings: WorkerGuardSettings, warehouse_id: str
 ) -> tuple[InstalledFile, ...]:
-    """Every root-owned file for this attempt, in install order."""
+    """Every root-owned file for this attempt, in install order (the manifest last)."""
     approved = {"attempt_id": attempt.attempt_id, "sha256": sorted(attempt.approved_command_hashes)}
-    return (
+    rendered = (
         InstalledFile(PF_COMMON_PATH, _hook_source("pf_common.py"), 0o644),
         InstalledFile(PF_GUARD_PATH, _hook_source("pf_guard.py"), 0o755),
         InstalledFile(PF_JUDGE_PATH, _hook_source("pf_judge.py"), 0o755),
@@ -247,6 +251,10 @@ def render_fixed_files(
             CODEX_MANAGED_CONFIG_PATH, codex_config(attempt, settings).encode("utf-8"), 0o644
         ),
     )
+    manifest = "".join(
+        f"{hashlib.sha256(f.content).hexdigest()}  {f.path}\n" for f in rendered
+    ).encode("ascii")
+    return (*rendered, InstalledFile(INSTALLED_MANIFEST_PATH, manifest, 0o644))
 
 
 def codex_config(attempt: WorkerAttempt, settings: WorkerGuardSettings) -> str:
@@ -259,6 +267,9 @@ def codex_config(attempt: WorkerAttempt, settings: WorkerGuardSettings) -> str:
             'model_provider = "Databricks"',
             "",
             "[model_providers.Databricks]",
+            # Required once the image's managed config is replaced: "provider name must not
+            # be empty" (Codex 0.178, verified live #140).
+            'name = "Databricks AI Gateway"',
             f"base_url = {_toml_str(host + '/ai-gateway/codex/v1')}",
             'wire_api = "responses"',
             "",

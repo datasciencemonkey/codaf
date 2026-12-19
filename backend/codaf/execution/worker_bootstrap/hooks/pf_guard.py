@@ -251,6 +251,16 @@ def evaluate(
         command = shell_command(tool_input)
         if command is None:
             return _deny("invalid", "pf-guard could not read the shell command", approvable=False)
+        # Codex also runs apply_patch as a shell heredoc (verified live, #140), so the fixed
+        # path check runs on any patch headers inside a shell command too.
+        hit = protected_write(_PATCH_PATHS.findall(command), cwd, cfg)
+        if hit is not None:
+            return _deny(
+                "mandatory",
+                f"PartyFact self-protection: writes to the app source path are never allowed "
+                f"({hit})",
+                approvable=False,
+            )
         subject = command
         text = command
     elif tool in FILE_WRITE_TOOLS or tool in PATCH_TOOLS:

@@ -25,8 +25,10 @@ def test_wrapper_constants_match_the_interfaces() -> None:
     # The wrapper is uploaded alone (stdlib only), so it repeats these values.
     assert codaf_wrapper.CLAUDE_BINARY == AGENT_BINARIES[AgentHarness.CLAUDE]
     assert codaf_wrapper.CODEX_BINARY == AGENT_BINARIES[AgentHarness.CODEX]
+    assert codaf_wrapper.INSTALLED_MANIFEST == files.INSTALLED_MANIFEST_PATH
     assert codaf_wrapper.HARDENING_FILES == (
         BOOTSTRAP_SENTINEL_PATH,
+        files.INSTALLED_MANIFEST_PATH,
         CLAUDE_MANAGED_SETTINGS_DROPIN,
         CODEX_REQUIREMENTS_PATH,
     )
@@ -129,3 +131,22 @@ def test_agent_stdin_is_closed_so_codex_exec_never_waits_on_it(tmp_path: Path) -
     finally:
         proc.kill()
     assert "stdin-closed" in (tmp_path / "run" / "events.jsonl").read_text()
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="needs a non-root test user")
+def test_installed_manifest_detects_tampering_and_non_root_files(tmp_path: Path) -> None:
+    import hashlib
+
+    good = hashlib.sha256(Path("/etc/hostname").read_bytes()).hexdigest()
+    manifest = tmp_path / "installed.sha256"
+    manifest.write_text(f"{good}  /etc/hostname\n")
+    assert codaf_wrapper.installed_files_intact(str(manifest)) is True
+    manifest.write_text(f"{'0' * 64}  /etc/hostname\n")
+    assert codaf_wrapper.installed_files_intact(str(manifest)) is False
+    mine = tmp_path / "mine"
+    mine.write_text("x")
+    digest = hashlib.sha256(b"x").hexdigest()
+    manifest.write_text(f"{digest}  {mine}\n")
+    assert codaf_wrapper.installed_files_intact(str(manifest)) is False
+    manifest.write_text("")
+    assert codaf_wrapper.installed_files_intact(str(manifest)) is False

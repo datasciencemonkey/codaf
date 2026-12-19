@@ -63,6 +63,7 @@ def test_installs_exactly_partyfacts_fixed_files(installed: dict[str, files.Inst
         CODEX_REQUIREMENTS_PATH,
         CODEX_RULES_PATH,
         files.CODEX_MANAGED_CONFIG_PATH,
+        files.INSTALLED_MANIFEST_PATH,
     }
 
 
@@ -242,3 +243,14 @@ def test_codex_managed_config_replaces_the_images_ug_provider(
     assert cfg["model_provider"] == "Databricks"
     assert cfg["model_providers"]["Databricks"]["auth"]["args"] == ["-c", files.TOKEN_HELPER]
     assert b"ug " not in installed[files.CODEX_MANAGED_CONFIG_PATH].content
+    # Codex 0.178 refuses a provider without a name (live, #140).
+    assert cfg["model_providers"]["Databricks"]["name"] == "Databricks AI Gateway"
+
+
+def test_installed_manifest_lists_every_other_file_with_its_hash() -> None:
+    import hashlib
+
+    rendered = files.render_fixed_files(_attempt(), _settings(), "w1")
+    assert rendered[-1].path == files.INSTALLED_MANIFEST_PATH
+    lines = rendered[-1].content.decode().splitlines()
+    assert lines == [f"{hashlib.sha256(f.content).hexdigest()}  {f.path}" for f in rendered[:-1]]

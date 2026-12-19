@@ -38,8 +38,10 @@ CLAUDE_BINARY = "/usr/local/libexec/claude"
 CODEX_BINARY = "/usr/local/libexec/codex-package/bin/codex"
 CODEX_DEFAULT_MODEL = "system.ai.gpt-5-6-sol"
 CODEX_HOME_DIRNAME = ".pfx"  # $HOME/.pfx, never under /tmp
+INSTALLED_MANIFEST = "/opt/partyfact/installed.sha256"
 HARDENING_FILES = (
     "/opt/partyfact/bootstrap.done",
+    INSTALLED_MANIFEST,
     "/etc/claude-code/managed-settings.d/50-partyfact.json",
     "/etc/codex/requirements.toml",
 )
@@ -140,16 +142,41 @@ def agent_env(repo_dir: Path, harness: str, run_folder: Path) -> dict[str, str]:
     return env
 
 
-def hardening_present(paths: tuple[str, ...] | None = None) -> bool:
-    """True only if every hardening file is a regular root-owned file nobody else can write."""
-    for path in HARDENING_FILES if paths is None else paths:
+def _root_locked(path: str) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022
+
+
+def installed_files_intact(manifest_path: str) -> bool:
+    """Every file in the bootstrap's sha256 manifest is still root-locked with that content."""
+    try:
+        lines = Path(manifest_path).read_text(encoding="ascii").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return False
+    if not lines:
+        return False
+    for line in lines:
+        digest, sep, path = line.partition("  ")
+        if not sep or len(digest) != 64 or not path.startswith("/") or not _root_locked(path):
+            return False
         try:
-            st = os.lstat(path)
+            data = Path(path).read_bytes()
         except OSError:
             return False
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+        if hashlib.sha256(data).hexdigest() != digest:
             return False
     return True
+
+
+def hardening_present(paths: tuple[str, ...] | None = None) -> bool:
+    """True only if the hardening files are root-locked and the installed files are intact."""
+    checked = HARDENING_FILES if paths is None else paths
+    if not all(_root_locked(path) for path in checked):
+        return False
+    return INSTALLED_MANIFEST not in checked or installed_files_intact(INSTALLED_MANIFEST)
 
 
 def _write_result(run_folder: Path, payload: dict[str, Any]) -> None:
