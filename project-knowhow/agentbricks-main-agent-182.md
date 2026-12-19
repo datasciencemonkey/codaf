@@ -72,7 +72,9 @@ Marketplace target) stays `orchestrator` (`llm/orchestrator.py`); the `dev` targ
   and the final-card merge reuse the orchestrator helpers, and usage goes to `codaf.llm_calls`
   (Gate #5 spend). Moving those helpers out of `orchestrator.py` is part of retiring it.
 - **New tools:** `dispatch_run` writes one `codaf.intake` row (`source='main_agent'`, reused when an
-  identical one is queued). It never touches tickets, runs, factory config or the worker.
+  identical one is queued). It never touches tickets, runs, factory config or the worker. Since
+  #184 the worker skips these rows and the owner approves or dismisses them as a Proposed run in
+  the Attention Queue (`agent-approvals-184.md`).
   `run_status` is read-only. `read_evidence` returns `not_available` until #181.
 - **Routes:** `api/agentbricks.py` (registry) forwards `GET .../invocations/{id}` and `.../events`
   (`Last-Event-ID` or `?after=`) behind the main-app owner boundary. The server's POST is not
@@ -96,7 +98,8 @@ Marketplace target) stays `orchestrator` (`llm/orchestrator.py`); the `dev` targ
 - **Token redaction:** an upstream error can echo the bearer, and tool output is stored in
   `agentbricks.agent_messages`; every bridged tool result is redacted of the turn's tokens.
 - **MCP read allowlist** (`genie/client.py`) applies to `system.ai.genie_one_mcp` only;
-  `genie_cancel_response` is not a read. Any other service waits for owner approval.
+  `genie_cancel_response` is not a read. Any other service waits for owner approval, and since
+  #184 the approval runs only on the service it was queued for (`agent-approvals-184.md`).
 - **800-token cap:** `estimate_tokens` was ~4 chars/token, up to 6.7x under real cl100k (emoji;
   random base62 2.8x, hex 2.3x). It is now the UTF-8 byte count: cl100k is byte-level BPE, so
   every token covers at least one byte and the cap is a hard bound (about three full 200-char
