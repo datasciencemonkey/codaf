@@ -8,7 +8,7 @@ import {
   saveLaunchDraft,
   takeChatHandoff,
 } from "./handoff";
-import { EventDisplaySvg } from "./eventDisplay/EventDisplaySvg";
+import { EventDisplay } from "./eventDisplay/EventDisplay";
 import { EMPTY_EVENT } from "./eventDisplay/model";
 import { PageShell } from "./PageShell";
 import { createSecureCodeClient, type SecureCodeClient } from "./secureCodeClient";
@@ -178,7 +178,7 @@ export function Launch({ client: given }: LaunchProps) {
           data-track={track ?? "none"}
           data-pulse={view.kind === "code" ? "ring-1" : undefined}
         >
-          <EventDisplaySvg model={model} />
+          <EventDisplay model={model} />
         </div>
 
         {rows.length > 0 && (
