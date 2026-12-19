@@ -97,6 +97,14 @@ def _run_results(
     rr = data if isinstance(data, dict) else {}
     denials = _listed(rr.get("hook_denials"), ("tool", "layer", "reason", "command"))
     flags = _listed(rr.get("judge_flags"), ("tool", "probability", "blocked"))
+    flags_total = max(_count(rr.get("judge_flags_total"), 0), len(flags))
+    listed_blocked = sum(1 for f in flags if f["blocked"])
+    # Bounded by what is listed: at least the listed blocks, at most the total minus the listed
+    # flags that did not block. Events recorded before the field fall back to the listed count.
+    blocked_total = min(
+        max(_count(rr.get("judge_blocked_total"), listed_blocked), listed_blocked),
+        flags_total - (len(flags) - listed_blocked),
+    )
     stopped = state in {"failed", "needs_human"}
     failure_reason = _str(rr.get("failure_reason"), 200)
     hardening = stopped and any(
@@ -127,7 +135,8 @@ def _run_results(
         "hook_denials": denials,
         "hook_denials_total": max(_count(rr.get("hook_denials_total"), 0), len(denials)),
         "judge_flags": flags,
-        "judge_flags_total": max(_count(rr.get("judge_flags_total"), 0), len(flags)),
+        "judge_flags_total": flags_total,
+        "judge_blocked_total": blocked_total,
         "sign_in_required": sign_in,
         "convenience_only": True,
     }

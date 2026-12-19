@@ -8,7 +8,10 @@ agent's user, so it is shown to the owner as a convenience, never as an audit re
 * hook denials: ``approval_requests.jsonl`` (pf-guard writes one per deny, with its fixed reason
   text), else pf-guard ``deny`` decisions from ``hook_events.jsonl`` / ``events.jsonl``.
 * judge flags: pf-judge records from ``hook_events.jsonl`` / ``events.jsonl`` that flagged an
-  injection or blocked the output. The judge's own ``detail`` text is never copied.
+  injection or blocked the output. Each keeps ``blocked`` (strictly ``true``), so the view can
+  tell a block (score >= 0.9, or a fail-closed judge failure) from a flag that let the output
+  through with a warning (0.8 <= score < 0.9, owner decision 2026-12-19). The judge's own
+  ``detail`` text is never copied.
 
 Values are type-checked, strings are capped, lists hold at most ``MAX_LISTED`` items (totals
 count everything), and a symlink or unreadable file is skipped.
@@ -23,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 MAX_LISTED = 20
+JUDGE_FLAG_OUTCOMES = frozenset({"injection_flagged", "injection_blocked"})
 MAX_LINES = 20_000
 SUMMARY_CHARS = 2000
 REASON_CHARS = 200
@@ -101,7 +105,7 @@ def summarize_run_folder(
     for r in hook_records:
         if r.get("hook") != "pf-judge":
             continue
-        if r.get("outcome") != "injection_flagged" and r.get("blocked") is not True:
+        if r.get("outcome") not in JUDGE_FLAG_OUTCOMES and r.get("blocked") is not True:
             continue
         use_id = _text(r.get("tool_use_id"), 128)
         if use_id is not None:
@@ -126,5 +130,6 @@ def summarize_run_folder(
         "hook_denials_total": len(denials),
         "judge_flags": flags[:MAX_LISTED],
         "judge_flags_total": len(flags),
+        "judge_blocked_total": sum(1 for f in flags if f["blocked"]),
         "convenience_only": True,
     }
