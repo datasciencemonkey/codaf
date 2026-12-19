@@ -56,7 +56,6 @@ from codaf.interfaces.worker import PrepareWorker
 from codaf.llm.orchestrator import AnthropicOrchestrator
 from codaf.omnigent.supervisor import OmnigentHostSupervisor
 from codaf.protocols import CredentialBroker
-from codaf.terminal.auth_modes import PostgresTerminalAuthModeStore, TerminalAuthModes
 from codaf.terminal.bearer_sidecar import OboTokenCache, TerminalBearerSidecar
 from codaf.terminal.bearer_source import TerminalBearerSource, obo_bearer_source
 from codaf.terminal.manager import PtySessionManager
@@ -170,7 +169,6 @@ class BootstrappedRuntime:
     metadata_service: TerminalMetadataService | None = None
     ug_provisioner: UgTerminalProvisioner | None = None
     terminal_manager: PtySessionManager | None = None
-    terminal_auth_modes: TerminalAuthModes | None = None
     sandbox_client: SandboxClient | None = None
     prepare_worker: PrepareWorker | None = None
 
@@ -198,9 +196,6 @@ class BootstrappedRuntime:
             main_app.state.ug_provisioner = self.ug_provisioner
         if self.terminal_manager is not None:
             main_app.state.terminal_manager = self.terminal_manager
-        if self.terminal_auth_modes is not None and self.terminal_auth_modes.has_modes:
-            # Only when a plugin contributed a mode: otherwise the knob routes stay 404.
-            main_app.state.terminal_auth_modes = self.terminal_auth_modes
 
     async def run_worker_loop(
         self,
@@ -474,7 +469,6 @@ async def bootstrap_runtime(
         metadata_service: TerminalMetadataService | None = None
         ug_provisioner: UgTerminalProvisioner | None = None
         terminal_manager: PtySessionManager | None = None
-        auth_modes: TerminalAuthModes | None = None
         if settings.enable_terminal:
             try:
                 # One bearer seam (#121) for both terminal auth paths: the 0600 socket behind
@@ -482,15 +476,6 @@ async def bootstrap_runtime(
                 # endpoint behind DATABRICKS_AUTH_TYPE=metadata-service (plain `databricks`, SDKs).
                 obo_source = obo_bearer_source(obo_token_cache, broker)
                 terminal_bearer = TerminalBearerSource(obo_source)
-                # The OBO <-> plugin-mode knob (#122). Plugins register their modes below.
-                auth_modes = TerminalAuthModes(
-                    terminal_bearer,
-                    obo_source=obo_source,
-                    store=PostgresTerminalAuthModeStore(
-                        pool, hmac_keys=hmac_keys, active_hmac_key_id=active_key_id
-                    ),
-                    owner_user=settings.owner_user,
-                )
                 bearer_sidecar = TerminalBearerSidecar(
                     obo_cache=obo_token_cache, broker=broker, bearer_source=terminal_bearer
                 )
@@ -510,7 +495,6 @@ async def bootstrap_runtime(
                     bearer_socket=sock_path,
                     metadata_service_url=metadata_url,
                     bearer_source=terminal_bearer,
-                    auth_modes=auth_modes,
                     obo_cache=obo_token_cache,
                     claude_model=orchestrator_model,
                     bearer_probe=bearer_sidecar.has_bearer,
@@ -552,7 +536,6 @@ async def bootstrap_runtime(
                 metadata_service=metadata_service,
                 ug_provisioner=ug_provisioner,
                 terminal_manager=terminal_manager,
-                terminal_auth_modes=auth_modes,
                 sandbox_client=sandbox_client,
                 prepare_worker=prepare_worker,
             )

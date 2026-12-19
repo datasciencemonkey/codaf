@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
-from codaf.terminal.auth_modes import InMemoryTerminalAuthModeStore, TerminalAuthModes
 from codaf.terminal.bearer_source import Bearer, TerminalBearerSource
 from codaf.terminal.ug_wiring import UgTerminalProvisioner
 
@@ -39,42 +37,12 @@ class _Switch:
         return Bearer(token="fake-126", expires_on=2_000_000_000, origin="obo")
 
 
-class _Mode:
-    """A plugin-style unattended mode whose knob state the test sets."""
-
-    mode_id = "unattended"
-    label = "Unattended"
-
-    def __init__(self) -> None:
-        self.state = "off"
-        self.badge = "Off · agents use your browser session"
-
-    def bind(self, controller: TerminalAuthModes) -> None:
-        self.controller = controller
-
-    async def knob_status(self) -> dict[str, Any]:
-        return {"state": self.state, "badge": self.badge}
-
-    async def turn_on(self) -> None: ...
-
-    async def turn_off(self) -> None: ...
-
-    async def forget(self) -> None: ...
-
-    async def resume(self) -> None: ...
-
-
-async def _never() -> Bearer | None:
-    return None
-
-
 def _prov(
     tmp_path: Path,
     *,
     agents: tuple[str, ...] = ("claude", "codex"),
     serving: bool = True,
-    with_mode: bool = False,
-) -> tuple[UgTerminalProvisioner, _Switch, Any]:
+) -> tuple[UgTerminalProvisioner, _Switch]:
     home = tmp_path / "home"
     sys_dir = tmp_path / "sys"
     _exe(home / ".local" / "bin" / "ug")
@@ -83,35 +51,26 @@ def _prov(
         _exe(sys_dir / name)
     switch = _Switch(serving)
     seam = TerminalBearerSource(switch)
-    modes = None
-    mode = None
-    if with_mode:
-        modes = TerminalAuthModes(
-            seam, obo_source=switch, store=InMemoryTerminalAuthModeStore(), owner_user="o"
-        )
-        mode = _Mode()
-        modes.register(mode)
     prov = UgTerminalProvisioner(
         workspace_host=WS,
         home_dir=home,
         metadata_service_url="http://127.0.0.1:9/fake-path",
         bearer_source=seam,
-        auth_modes=modes,
         search_path=str(sys_dir),
         runner=_Runner(),
         agent_fallbacks={},
         bearer_probe=lambda: _probe(switch),
     )
     prov._configured = True  # `ug configure` already ran in an earlier session
-    return prov, switch, (modes, mode, seam)
+    return prov, switch
 
 
 async def _probe(switch: _Switch) -> bool:
     return (await switch()) is not None
 
 
-async def test_ready_only_while_the_selected_mode_serves_a_bearer(tmp_path: Path) -> None:
-    prov, switch, _ = _prov(tmp_path)
+async def test_ready_only_while_the_seam_serves_a_bearer(tmp_path: Path) -> None:
+    prov, switch = _prov(tmp_path)
     st = await prov.status()
     assert st["phase"] == "ready"
     assert st["auth"]["ready"] is True
@@ -121,68 +80,6 @@ async def test_ready_only_while_the_selected_mode_serves_a_bearer(tmp_path: Path
     assert st["phase"] == "awaiting_session"
     assert st["auth"]["ready"] is False
     assert st["bearer_ready"] is False
-    assert st["auth"]["paused"] is False
-
-
-async def test_paused_plugin_mode_reads_paused_not_waiting(tmp_path: Path) -> None:
-    prov, switch, (modes, mode, seam) = _prov(tmp_path, with_mode=True)
-    # The plugin mode is selected, its session ended: it serves nothing until a re-login
-    await modes.activate("unattended", _never, scopes=())
-    mode.state = "paused_auth"
-    st = await prov.status()
-    assert st["phase"] == "paused_auth"
-    assert st["auth"]["paused"] is True
-    assert st["auth"]["ready"] is False
-
-    # A plugin mode that is merely off never claims paused
-    mode.state = "off"
-    await modes.revert_to_obo()
-    switch.serving = False
-    st = await prov.status()
-    assert st["phase"] == "awaiting_session"
-    assert st["auth"]["paused"] is False
-
-
-async def test_paused_wins_over_a_deferred_configure(tmp_path: Path) -> None:
-    prov, _switch, (modes, mode, _seam) = _prov(tmp_path, with_mode=True)
-    prov._configured = False
-    prov._awaiting_bearer = True
-    await modes.activate("unattended", _never, scopes=())
-    mode.state = "paused_auth"
-    assert (await prov.status())["phase"] == "paused_auth"
-
-
-def _alt_option(st: dict[str, Any]) -> dict[str, Any]:
-    return next(o for o in st["auth"]["knob"]["options"] if o["id"] != "obo")
-
-
-async def test_on_badge_claims_agents_only_when_an_agent_is_installed(tmp_path: Path) -> None:
-    prov, _switch, (_modes, mode, _seam) = _prov(tmp_path, agents=(), with_mode=True)
-    mode.state = "active"
-    mode.badge = "On · agents keep running while you're away"
-    badge = _alt_option(await prov.status())["badge"]
-    assert "agent" not in badge.lower()
-    assert badge.startswith("On · ")
-
-    mode.state = "off"
-    mode.badge = "Off · agents use your browser session"
-    badge = _alt_option(await prov.status())["badge"]
-    assert "agent" not in badge.lower()
-    assert badge.startswith("Off · ")
-
-    # Other states keep the plugin's own copy
-    mode.state = "paused_auth"
-    mode.badge = "Paused · Databricks needs you to sign in again"
-    assert _alt_option(await prov.status())["badge"] == mode.badge
-
-
-async def test_on_badge_keeps_plugin_copy_once_claude_or_codex_is_installed(
-    tmp_path: Path,
-) -> None:
-    prov, _switch, (_modes, mode, _seam) = _prov(tmp_path, agents=("codex",), with_mode=True)
-    mode.state = "active"
-    mode.badge = "On · agents keep running while you're away"
-    assert _alt_option(await prov.status())["badge"] == mode.badge
 
 
 async def test_disabled_terminal_reports_phase_disabled_without_probing(tmp_path: Path) -> None:
@@ -225,42 +122,3 @@ async def test_disabled_terminal_reports_phase_disabled_without_probing(tmp_path
         assert "enable_terminal" in detail and "CODAF_ENABLE_TERMINAL" not in detail
         res = await client.post("/api/terminal/sessions", json={}, headers=headers)
         assert res.status_code == 503
-
-
-async def test_paused_wins_over_idle_when_agents_were_never_set_up(tmp_path: Path) -> None:
-    prov, _switch, (modes, mode, _seam) = _prov(tmp_path, agents=(), with_mode=True)
-    prov._configured = False
-    await modes.activate("unattended", _never, scopes=())
-    mode.state = "paused_auth"
-    st = await prov.status()
-    assert st["phase"] == "paused_auth"
-    assert st["components"]["claude"]["ready"] is False  # the bar still offers Set up
-
-
-async def test_paused_outranks_a_stored_setup_error_so_pill_and_auth_line_agree(
-    tmp_path: Path,
-) -> None:
-    prov, _switch, (modes, mode, _seam) = _prov(tmp_path, with_mode=True)
-    prov._last_error = "Couldn't install Codex. Retry; details are in the app logs."
-    await modes.activate("unattended", _never, scopes=())
-    mode.state = "paused_auth"
-    st = await prov.status()
-    assert st["phase"] == "paused_auth" and st["auth"]["paused"] is True
-    assert st["error"]  # still reported, so the bar can show it next to Retry
-
-
-async def test_paused_error_copy_never_claims_agents_when_none_installed(tmp_path: Path) -> None:
-    prov, _switch, (_modes, mode, _seam) = _prov(tmp_path, agents=(), with_mode=True)
-    mode.state = "paused_auth"
-    mode.badge = "Paused · Databricks needs you to sign in again"
-
-    async def _status() -> dict[str, Any]:
-        return {
-            "state": "paused_auth",
-            "badge": mode.badge,
-            "error": "Databricks ended the session. Sign in again to keep agents going.",
-        }
-
-    mode.knob_status = _status  # type: ignore[method-assign]
-    opt = _alt_option(await prov.status())
-    assert "agent" not in opt["error"].lower() and "Sign in again" in opt["error"]

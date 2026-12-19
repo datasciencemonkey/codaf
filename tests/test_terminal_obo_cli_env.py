@@ -149,10 +149,8 @@ async def test_status_reports_obo_auth_mode_scopes_and_readiness(tmp_path: Path)
         "cli_auth": "metadata-service",
         "scopes": ["model-serving", "ai-gateway", "genie", "files"],
         "ready": False,
-        "paused": False,
         "origin": None,
         "conflict": None,
-        "knob": None,  # no auth plugin -> OBO is the only mode (#122)
     }
     bearer.append(Bearer(token="t", expires_on=int(time.time()) + 60))
     status = await prov.status()
