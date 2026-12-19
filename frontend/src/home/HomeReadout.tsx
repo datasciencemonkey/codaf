@@ -102,10 +102,13 @@ export function applyIsolation(root: Element | null, key: IsolateKey | null): vo
 export interface HomeReadoutProps {
   rows: ReadoutRow[];
   isolated: IsolateKey | null;
-  onIsolate: (key: IsolateKey | null) => void;
+  /** The row under the pointer, or null when it leaves. */
+  onHover: (key: IsolateKey | null) => void;
+  /** The row with keyboard focus, or null on blur. */
+  onFocus: (key: IsolateKey | null) => void;
 }
 
-export function HomeReadout({ rows, isolated, onIsolate }: HomeReadoutProps) {
+export function HomeReadout({ rows, isolated, onHover, onFocus }: HomeReadoutProps) {
   return (
     <table className="pf-readout pf-readout-home">
       {/* §3: the drawing is an illustration, and says so */}
@@ -119,10 +122,10 @@ export function HomeReadout({ rows, isolated, onIsolate }: HomeReadoutProps) {
             key={row.key}
             className={row.key === isolated ? "pf-readout-row is-on" : "pf-readout-row"}
             tabIndex={0}
-            onPointerEnter={() => onIsolate(row.key)}
-            onPointerLeave={() => onIsolate(null)}
-            onFocus={() => onIsolate(row.key)}
-            onBlur={() => onIsolate(null)}
+            onPointerEnter={() => onHover(row.key)}
+            onPointerLeave={() => onHover(null)}
+            onFocus={() => onFocus(row.key)}
+            onBlur={() => onFocus(null)}
           >
             <th scope="row">
               <i className={SWATCH[row.swatch]} aria-hidden="true" />

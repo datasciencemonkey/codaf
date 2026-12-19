@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { AGENT_LABEL, ILLUSTRATIVE_EVENT, summarizeEvent } from "./eventDisplay/model";
 import { Home } from "./Home";
 
-// Design spec §6 (Home), §11 (truthfulness), §15 (keyboard, readout). Copy is checked where it
-// carries a fact; the layout and the rest of the copy are compared against the shots in Chrome
+// Design spec §6 (Home), §11 (truthfulness), §15 (readout). Copy is checked where it carries a
+// fact. The layout, the Tab order and the focus outline are checked in real Chrome
 // (tests/test_e2e_home_shell_147.py).
 
 afterEach(() => {
@@ -65,6 +65,11 @@ describe("Home readout (§6.2)", () => {
     const landed = stage(container).querySelectorAll("[data-dim='line'] .pf-det-hit");
     expect(landed).toHaveLength(0);
     fireEvent.focus(rows()[4]);
+    expect(stage(container).querySelectorAll("[data-dim='line'] > .pf-det-hit")).toHaveLength(5);
+    // The pointer wins while it is over another row; leaving falls back to the focused row
+    fireEvent.pointerEnter(rows()[0]);
+    expect(lit(container)).toEqual(expected[0]);
+    fireEvent.pointerLeave(rows()[0]);
     expect(stage(container).querySelectorAll("[data-dim='line'] > .pf-det-hit")).toHaveLength(5);
   });
 
@@ -153,39 +158,5 @@ describe("Home sections (§6.3, §11)", () => {
       "At 0.9 or above the content is blocked and flagged to you. From 0.8 to 0.9 it is " +
         "flagged but not blocked.",
     );
-  });
-});
-
-describe("Home keyboard (§15)", () => {
-  it("tabs through the bar, the field, the vertex, the chips, the readout rows, then the sections", () => {
-    const { container } = render(<Home />);
-    const tabbable = [
-      ...container.querySelectorAll<HTMLElement>("a[href], button, input, [tabindex='0']"),
-    ].map((el) => el.getAttribute("aria-label") || el.textContent!.trim() || el.tagName);
-    expect(tabbable.slice(0, 18)).toEqual([
-      "PartyFact",
-      "How a run goes",
-      "Guardrails",
-      "What comes back",
-      "Tracks",
-      "Before you start",
-      "Open workstation",
-      "Switch to dark theme",
-      "What do you want validated?",
-      "Launch the agent",
-      "Connected ISV",
-      "MCPM",
-      "Built-On",
-      "Delta Sharing",
-      "Claude Code3 runs",
-      "Codex2 runs",
-      "A DROP SCHEMADenied at layer 2",
-      "B README, injection 0.99Blocked at layer 3",
-    ]);
-    expect(tabbable[18]).toBe("Results landed5");
-    // Nothing on the page takes a positive tabindex, so DOM order is the Tab order
-    expect(
-      container.querySelector("[tabindex]:not([tabindex='0']):not([tabindex='-1'])"),
-    ).toBeNull();
   });
 });

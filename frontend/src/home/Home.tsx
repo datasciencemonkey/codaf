@@ -20,7 +20,10 @@ import { TRACKS, trackInfo } from "./tracks";
 export function Home() {
   const [text, setText] = useState("");
   const [track, setTrack] = useState<Track>("connected_isv");
-  const [isolated, setIsolated] = useState<IsolateKey | null>(null);
+  // The pointer wins while it is over a row or a run; leaving falls back to the focused row
+  const [hovered, setHovered] = useState<IsolateKey | null>(null);
+  const [focused, setFocused] = useState<IsolateKey | null>(null);
+  const isolated = hovered ?? focused;
   const detectorRef = useRef<HTMLDivElement | null>(null);
 
   // Pressing a chip moves only the quadrant highlight; the illustrative runs stay as drawn
@@ -78,14 +81,14 @@ export function Home() {
           className="pf-stage-detector"
           onPointerOver={(e) => {
             const group = (e.target as Element).closest("[data-mark]");
-            setIsolated(group ? markKey(group) : null);
+            setHovered(group ? markKey(group) : null);
           }}
-          onPointerLeave={() => setIsolated(null)}
+          onPointerLeave={() => setHovered(null)}
         >
           <EventDisplaySvg model={model} />
         </div>
 
-        <HomeReadout rows={rows} isolated={isolated} onIsolate={setIsolated} />
+        <HomeReadout rows={rows} isolated={isolated} onHover={setHovered} onFocus={setFocused} />
       </div>
 
       <HomeSections onPickTrack={(picked) => goToLaunch({ text, track: picked })} close={beam} />
