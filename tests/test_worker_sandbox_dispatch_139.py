@@ -386,3 +386,30 @@ async def test_stop_deletes_live_sandboxes_and_records_it(
     assert rig.client.list_all() == []
     [row] = await _attempts(db_conn)
     assert row["deleted_at"] is not None
+
+
+async def test_a_polling_sandbox_run_is_not_flagged_as_stalled(
+    pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any
+) -> None:
+    # The dispatcher bounds the run with its own wall-clock deadline; while its poll task is
+    # alive the stall detector must not flip the run to needs_human under it.
+    await _seed(db_conn)
+    rig = _Rig()
+    rig.client.add_exec_handler(
+        lambda c: (
+            ExecResult(exit_code=0, stdout="5\n", stderr="") if "pf-launch" in c.argv else None
+        )
+    )
+    worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
+    try:
+        await worker.tick()
+        await db_conn.execute(
+            "UPDATE codaf.runs SET last_event_at = NOW() - interval '2 hours' "
+            "WHERE run_id = 'run_s1'"
+        )
+        t2 = await worker.tick()
+        assert t2["stalled_runs"] == []
+        state, _, _, _ = await _run(db_conn)
+        assert state == "running"
+    finally:
+        await worker.stop()

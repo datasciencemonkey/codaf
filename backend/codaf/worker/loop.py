@@ -612,7 +612,10 @@ class FactoryWorker:
 
         for run_id, active in list(self._active.items()):
             if not active.task.done():
-                await self._record_attempt(active.target, active=active)
+                if await self._record_attempt(active.target, active=active):
+                    # The dispatcher's own deadline bounds a live Sandbox attempt, so its run
+                    # is not stalled while the poll task is alive.
+                    await self._touch_running(run_id)
                 status = await active.target.poll(active.handle)
                 if status.alive:
                     continue
@@ -735,15 +738,18 @@ class FactoryWorker:
         team_id: str | None = None,
         launched_by: str | None = None,
         factory_id: str | None = None,
-    ) -> None:
-        """Upsert the target's Sandbox attempt into codaf.sandbox_attempts (fenced, best effort)."""
+    ) -> bool:
+        """Upsert the target's Sandbox attempt into codaf.sandbox_attempts (fenced, best effort).
+
+        Returns True when ``target`` carries a Sandbox attempt record.
+        """
         record = getattr(target, "attempt", None)
         if not isinstance(record, SandboxAttemptRecord):
-            return
+            return False
         if active is not None:
             team_id, launched_by, factory_id = active.team_id, active.launched_by, active.factory_id
         if not await self._require_live_lease():
-            return
+            return True
         try:
             async with acquire_connection(self._conn) as db:
                 await db.execute(
@@ -770,6 +776,21 @@ class FactoryWorker:
                 )
         except Exception:
             logger.exception("Could not record Sandbox attempt %s", record.sandbox_id)
+        return True
+
+    async def _touch_running(self, run_id: str) -> None:
+        if not await self._require_live_lease():
+            return
+        async with acquire_connection(self._conn) as db:
+            await db.execute(
+                """
+                UPDATE codaf.runs r
+                SET last_event_at = NOW()
+                FROM codaf.leader l
+                WHERE r.run_id = %s AND r.state = 'running' AND l.id = 1 AND l.epoch = %s
+                """,
+                (run_id, self._epoch),
+            )
 
     async def reap_sandboxes(self) -> list[str]:
         """Ask the dispatcher to delete recorded Sandboxes that no live run uses (§7.1).
