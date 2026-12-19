@@ -486,3 +486,49 @@ def test_audit_rejects_target_level_app_config_without_env(tmp_path: Path) -> No
     )
     errors = audit_repo(root)
     assert any("targets.dev.resources.apps.codaf_app" in e for e in errors), errors
+
+
+# --- #145: pf-guard's self-protection covers the deployed app source path ---
+
+
+def test_dab_wires_the_app_source_path_once_to_the_bundle_file_path() -> None:
+    import yaml
+
+    dab = yaml.safe_load((REPO_ROOT / "databricks.yml").read_text())
+    assert dab["variables"]["app_source_path"]["default"] == "${workspace.file_path}"
+    env = dab["resources"]["apps"]["codaf_app"]["config"]["env"]
+    wired = [e for e in env if e["name"] == "CODAF_APP_SOURCE_PATH"]
+    assert wired == [{"name": "CODAF_APP_SOURCE_PATH", "value": "${var.app_source_path}"}]
+    for target in dab["targets"]:
+        assert "app_source_path" not in ((dab["targets"][target] or {}).get("variables") or {})
+
+
+def test_audit_requires_the_app_source_path_wired_exactly_once(tmp_path: Path) -> None:
+    root = _copy_minimal_repo(tmp_path)
+    original = (root / "databricks.yml").read_text()
+
+    def _env(d: dict) -> list:
+        return d["resources"]["apps"]["codaf_app"]["config"]["env"]
+
+    def _drop(d: dict) -> None:
+        _env(d)[:] = [e for e in _env(d) if e["name"] != "CODAF_APP_SOURCE_PATH"]
+
+    def _duplicate(d: dict) -> None:
+        _env(d).insert(0, {"name": "CODAF_APP_SOURCE_PATH", "value": "/Workspace/x"})
+
+    def _hardcode(d: dict) -> None:
+        for e in _env(d):
+            if e["name"] == "CODAF_APP_SOURCE_PATH":
+                e["value"] = "/Workspace/Shared/elsewhere"
+
+    def _no_variable(d: dict) -> None:
+        d["variables"].pop("app_source_path")
+
+    for mutate in (_drop, _duplicate, _hardcode, _no_variable):
+        (root / "databricks.yml").write_text(original)
+        _rewrite_dab(root, mutate)
+        errors = audit_repo(root)
+        assert any("CODAF_APP_SOURCE_PATH" in e or "app_source_path" in e for e in errors), (
+            mutate.__name__,
+            errors,
+        )
