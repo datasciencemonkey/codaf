@@ -603,7 +603,8 @@ MIGRATION_V191_SQL: tuple[str, ...] = (
         files JSONB NOT NULL,
         contents JSONB NOT NULL,
         status TEXT NOT NULL CHECK (status IN
-            ('pending', 'publishing', 'published', 'rejected', 'failed', 'removed')),
+            ('pending', 'publishing', 'published', 'rejected', 'failed', 'removed',
+             'superseded')),
         failure_reason TEXT,
         published_name TEXT,
         approved_by TEXT,

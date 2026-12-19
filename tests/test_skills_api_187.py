@@ -261,6 +261,13 @@ async def test_a_published_skill_can_be_removed_everywhere(
     base = f"/api/skills/additions/{added['addition_id']}"
     await api.call("POST", f"{base}/approve", {"expected_sha256": added["bundle_sha256"]})
     assert f"main.{SCHEMA}.pf-hello" in fake.skills
-    resp = await api.call("POST", f"{base}/remove")
+    v2_md = GOOD_MD.replace(b"Says hello.", b"Says hello again.")
+    v2 = (await api.call("POST", "/api/skills/additions", _upload({"SKILL.md": v2_md}))
+          ).json()["addition"]
+    v2_base = f"/api/skills/additions/{v2['addition_id']}"
+    await api.call("POST", f"{v2_base}/approve", {"expected_sha256": v2["bundle_sha256"]})
+    assert (await api.call("GET", base)).json()["status"] == "superseded"
+    resp = await api.call("POST", f"{v2_base}/remove")
     assert resp.status_code == 200 and resp.json()["addition"]["status"] == "removed"
+    # v1 must not come back for workers once the name is removed (re-review)
     assert fake.skills == {} and await store.published_worker_skills(db_conn) == []

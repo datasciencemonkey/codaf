@@ -24,7 +24,7 @@ interface Addition {
   description: string;
   bundle_sha256: string;
   files: Array<{ path: string; size: number }>;
-  status: "pending" | "publishing" | "published" | "rejected" | "failed" | "removed";
+  status: "pending" | "publishing" | "published" | "rejected" | "failed" | "removed" | "superseded";
   failure_reason: string | null;
   published_name: string | null;
   created_at: string | null;
@@ -64,6 +64,7 @@ const STATUS_PILLS: Record<Addition["status"], [string, string]> = {
   rejected: ["Rejected", "codaf-pill"],
   failed: ["Publish failed", "codaf-pill is-err"],
   removed: ["Removed", "codaf-pill"],
+  superseded: ["Replaced by a newer version", "codaf-pill"],
 };
 
 function kib(bytes: number): string {

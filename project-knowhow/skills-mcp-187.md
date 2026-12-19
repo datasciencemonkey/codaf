@@ -80,14 +80,17 @@ Tests: `tests/test_skill*_187.py`, `test_skills_*_187.py`, `test_url_scan_187.py
   the call, a transport error, a schema we no longer own) marks the row `failed` (review S2); a
   row stuck in `publishing` for 10 minutes (a restart mid-publish) can be rejected.
   `POST /additions/{id}/remove` deletes a published skill in UC and sets `removed`, which also
-  keeps it out of later worker archives (review S4).
+  keeps it out of later worker archives (review S4). Publishing a name marks older published rows
+  of it `superseded`, and Remove clears every published row of the name, so an older version never
+  comes back to workers (re-review). `finish_addition` only moves rows that are still `publishing`.
 - **Validation (`bundle.py`), all in memory:** parts `[A-Za-z0-9_][A-Za-z0-9._-]*` (no `..`,
   backslash, absolute), depth ≤ 8; dotfiles, `.git`/`.github` trees and `__MACOSX` are **skipped**
   (never published) rather than fatal. Added skills (`ADDED_LIMITS`): 200 files, 512 KiB/file (the
   worker archive's cap), 1 MiB total, SKILL.md ≤ 64 KiB, so the preview shows every text file in
   full and the owner reads every byte they approve. Regular files only, no exec bit, no
-  symlink/hard link, no duplicate zip member; UTF-8 text without NUL, control or bidi characters
-  (Trojan Source) or magic-checked png/jpeg/gif. Frontmatter through a `SafeLoader` subclass that
+  symlink/hard link, no duplicate zip member; UTF-8 text without NUL or hidden characters
+  (`Cc`/`Cf`/`Co`/`Cn` and bidi, so zero-width and Unicode-tag "ASCII smuggling" text is refused;
+  ZWJ and a leading BOM allowed) or magic-checked png/jpeg/gif. Frontmatter through a `SafeLoader` subclass that
   refuses anchors and aliases (deep nesting's `RecursionError` is a validation error);
   agentskills.io name; description ≤ 1024 chars; no `hooks`/`allowed-tools`/`model` keys.
   Vendored skills use `VENDORED_LIMITS` (the archive caps, no text review) and all pass.

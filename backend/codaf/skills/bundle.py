@@ -200,6 +200,14 @@ def check_path(path: str) -> str:
     return path
 
 
+def _hidden(ch: str, index: int) -> bool:
+    """A character the owner cannot see in the preview but the model still reads: controls,
+    bidi, format (zero-width, Unicode tag "ASCII smuggling"), private-use and unassigned."""
+    if ch in "\n\r\t\f" or ch == "\u200d" or (ch == "\ufeff" and index == 0):
+        return False  # whitespace, the emoji joiner, a leading BOM
+    return ch in _BIDI or unicodedata.category(ch) in {"Cc", "Cf", "Co", "Cn"}
+
+
 def _check_content(path: str, data: bytes, *, review: bool = True) -> None:
     suffix = Path(path).suffix.lower()
     if suffix in _IMAGE_MAGIC:
@@ -214,12 +222,9 @@ def _check_content(path: str, data: bytes, *, review: bool = True) -> None:
         raise SkillBundleError(
             f"{path} is a binary file (only text and images are allowed)"
         ) from None
-    if review and any(
-        ch in _BIDI or (unicodedata.category(ch) == "Cc" and ch not in "\n\r\t\f")
-        for ch in text
-    ):
+    if review and any(_hidden(ch, i) for i, ch in enumerate(text)):
         # Hidden text could reach the agent unseen in the owner's review (Trojan Source).
-        raise SkillBundleError(f"{path} contains control or bidi characters")
+        raise SkillBundleError(f"{path} contains control or bidi characters (hidden text)")
 
 
 def validate_bundle(

@@ -208,14 +208,26 @@ async def finish_addition(
     reason: str | None = None,
     published_name: str | None = None,
 ) -> None:
-    await conn.execute(
+    cur = await conn.execute(
         """
         UPDATE codaf.skill_additions
         SET status = %s, failure_reason = %s, published_name = %s, updated_at = NOW()
-        WHERE addition_id = %s
+        WHERE addition_id = %s AND status = 'publishing'
+        RETURNING launched_by, skill_name
         """,
         (status, (reason or None) and reason[:300], published_name, addition_id),
     )
+    row = await cur.fetchone()
+    if row is not None and status == "published":
+        # One published row per name: an older version must never come back to workers
+        await conn.execute(
+            """
+            UPDATE codaf.skill_additions SET status = 'superseded', updated_at = NOW()
+            WHERE launched_by = %s AND skill_name = %s AND status = 'published'
+              AND addition_id <> %s
+            """,
+            (row[0], row[1], addition_id),
+        )
 
 
 async def reject_addition(conn: Any, *, owner: str, addition_id: str) -> bool:
@@ -246,13 +258,16 @@ async def published_name(conn: Any, *, owner: str, addition_id: str) -> str | No
 
 
 async def mark_removed(conn: Any, *, owner: str, addition_id: str) -> None:
-    """Out of UC and out of every later worker archive (``published_worker_skills``)."""
+    """Every published row of that name: out of every later worker archive."""
     await conn.execute(
         """
         UPDATE codaf.skill_additions SET status = 'removed', updated_at = NOW()
-        WHERE addition_id = %s AND launched_by = %s AND status = 'published'
+        WHERE launched_by = %s AND status = 'published' AND skill_name = (
+            SELECT skill_name FROM codaf.skill_additions
+            WHERE addition_id = %s AND launched_by = %s
+        )
         """,
-        (addition_id, owner),
+        (owner, addition_id, owner),
     )
 
 

@@ -60,6 +60,7 @@ def test_zip_upload_with_one_top_folder_becomes_a_bundle() -> None:
         ([("/etc/passwd", b"x", REG)], "unsafe path"),
         ([("a\\..\\b.md", b"x", REG)], "unsafe path"),
         ([("notes.md", "ok \u202e evil".encode(), REG)], "control or bidi"),
+        ([("notes.md", "ok \U000e0049\U000e0047 \u200b".encode(), REG)], "control or bidi"),
         ([("SKILL.md", GOOD_MD, REG)], "duplicate path"),
         ([("link.md", b"/etc/passwd", stat.S_IFLNK | 0o777)], "symlink"),
         ([("run.sh", b"#!/bin/sh\n", stat.S_IFREG | 0o755)], "executable"),
