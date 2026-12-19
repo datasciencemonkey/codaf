@@ -65,6 +65,10 @@ describe("gsapMotion", () => {
 
   it("lazy-loads GSAP and plays a view reveal inside a revertible gsap.context()", async () => {
     stubMatchMedia(false);
+    // A frozen clock: GSAP's ticker has not dispatched a frame when the first reveal starts. That
+    // is the timing this test used to hit at random under load (GSAP then defers the from-state)
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now);
     const motion = await freshMotion();
     const gsap = await motion.loadGsap();
     const view = buildView();

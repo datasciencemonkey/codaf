@@ -65,6 +65,11 @@ export function loadGsap(): Promise<Gsap | null> {
     pending = import("./gsapRuntime")
       .then((mod) => {
         mod.gsap.config({ nullTargetWarn: false });
+        // Until its ticker has dispatched one frame, GSAP defers ("lazy" renders) a tween's
+        // from-state to the next tick, so the first reveal after load would show its content at
+        // rest for a frame. Whether that frame had already run depended on wall-clock timing.
+        // One manual tick makes the first tween render its start at once, like every later one.
+        mod.gsap.ticker.tick();
         runtime = mod.gsap;
         return runtime;
       })
