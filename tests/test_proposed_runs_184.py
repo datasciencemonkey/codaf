@@ -105,13 +105,15 @@ async def _runs(db_conn: psycopg.AsyncConnection) -> list[tuple[int, str]]:
     return [(int(r[0]), str(r[1])) for r in await cur.fetchall()]
 
 
-def _expected(*issues: int, stale: int | None = None) -> dict[str, Any]:
+def _expected(
+    *issues: int, stale: int | None = None, stale_paths: int | None = None
+) -> dict[str, Any]:
     return {
         "tickets": [
             {
                 "issue_number": n,
                 "expected_body_hash": "stale" if n == stale else f"h{n}",
-                "expected_paths": ["backend/"],
+                "expected_paths": ["frontend/"] if n == stale_paths else ["backend/"],
                 "expected_depends_on": [],
             }
             for n in issues
@@ -193,7 +195,7 @@ async def test_approve_runs_the_ticket_approval_and_queues_runs_for_the_gate(
 async def test_a_stale_or_partial_approval_launches_nothing(
     db_conn: psycopg.AsyncConnection, proposal: int
 ) -> None:
-    for body in (_expected(7, 8, stale=8), _expected(7)):
+    for body in (_expected(7, 8, stale=8), _expected(7, 8, stale_paths=8), _expected(7)):
         resp = await _call(db_conn, "POST", f"/api/proposals/{proposal}/approve", body)
         assert resp.status_code == 409, resp.text
     assert await _runs(db_conn) == []
@@ -230,3 +232,18 @@ async def test_the_intake_route_cannot_file_a_main_agent_proposal(
     )
     assert resp.status_code == 422
     assert [p["intake_id"] for p in await _proposals(db_conn)] == [proposal]
+
+
+async def test_dispatch_run_stops_filing_once_the_queue_holds_every_card_it_can_show(
+    db_conn: psycopg.AsyncConnection, proposal: int, monkeypatch: Any
+) -> None:
+    """Review: a proposal past the Attention limit would be invisible and unresolvable."""
+    import codaf.agentbricks.tools as tools
+    from codaf.api.attention import PROPOSAL_LIMIT
+
+    assert tools.MAX_PENDING_PROPOSALS == PROPOSAL_LIMIT
+    monkeypatch.setattr(tools, "MAX_PENDING_PROPOSALS", 1)
+    res = await dispatch_run(db_conn, owner_user=OWNER, factory_id=FID, issues=[8])
+    assert res["status"] == "too_many_pending_proposals"
+    cur = await db_conn.execute("SELECT count(*) FROM codaf.intake")
+    assert await cur.fetchone() == (1,)

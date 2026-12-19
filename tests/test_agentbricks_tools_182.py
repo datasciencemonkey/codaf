@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 import psycopg
+import pytest
 import pytest_asyncio
 
 from codaf.agentbricks.tools import dispatch_run, read_evidence, run_status
@@ -97,6 +98,15 @@ async def test_dispatch_run_records_nothing_for_unknown_factories_or_tickets(
     assert missing_tickets["status"] == "tickets_not_found"
     cur = await factory.execute("SELECT count(*) FROM codaf.intake")
     assert await cur.fetchone() == (0,)
+
+
+async def test_dispatch_run_takes_only_real_issue_numbers(
+    factory: psycopg.AsyncConnection,
+) -> None:
+    """#184 review: "7" or True is not silently coerced into an issue number."""
+    for issues in (["7"], [True], "78"):
+        with pytest.raises(ValueError, match="issues"):
+            await dispatch_run(factory, owner_user=OWNER, factory_id="codaf-live", issues=issues)
 
 
 async def test_run_status_is_read_only_and_read_evidence_is_a_stub(

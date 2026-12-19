@@ -23,7 +23,7 @@ from codaf.db.idempotency import (
     store_idempotency,
 )
 from codaf.db.pool import request_db_connection
-from codaf.db.repos import MAIN_AGENT_INTAKE_SOURCE, MAX_PROPOSAL_ISSUES
+from codaf.db.repos import MAIN_AGENT_INTAKE_SOURCE, MAX_PENDING_PROPOSALS, MAX_PROPOSAL_ISSUES
 from codaf.execution.artifacts import safe_read_input_question
 from codaf.genie.client import GenieAuthRequiredError, GenieOneClient
 from codaf.github.links import trusted_issue_url
@@ -45,8 +45,8 @@ INJECTION_RUN_LIMIT = 50
 INJECTION_TOP = 3
 # A card counts in the (N) title and nav badge only this long after the results were recorded
 INJECTION_RECENT_WINDOW = "24 hours"
-# Pending `dispatch_run` proposals listed at once (#184), newest first
-PROPOSAL_LIMIT = 50
+# Pending `dispatch_run` proposals listed at once (#184); dispatch_run never files more
+PROPOSAL_LIMIT = MAX_PENDING_PROPOSALS
 GETTING_STARTED_SUMMARY = (
     "No factories yet. Ask Genie about your data, plan a coding task, "
     "or register a factory to start shipping PRs."

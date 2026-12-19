@@ -315,18 +315,20 @@ async def backfill_row_hmacs(
 
     mcp_cur = await conn.execute(
         """
-        SELECT approval_id, tool_name, args_sha256, launched_by, mcp_service
+        SELECT approval_id, tool_name, args_sha256, launched_by
         FROM codaf.mcp_write_approvals
-        WHERE row_hmac IS NULL
+        WHERE row_hmac IS NULL AND mcp_service IS NULL
         """
     )
+    # Only pre-#184 rows (no service; never approvable). A service-bound row is always signed
+    # when queued, so an unsigned one was edited: leave it unsigned to fail closed (#184 review).
     mcp_rows = await mcp_cur.fetchall()
-    for aid, tool, sha, launcher, service in mcp_rows:
+    for aid, tool, sha, launcher in mcp_rows:
         mac = compute_row_hmac_ring(
             active_key_id,
             hmac_key,
             MCP_APPROVAL_HMAC_DOMAIN,
-            mcp_approval_hmac_fields(str(aid), str(tool), str(sha), str(launcher), service),
+            mcp_approval_hmac_fields(str(aid), str(tool), str(sha), str(launcher), None),
         )
         await conn.execute(
             "UPDATE codaf.mcp_write_approvals SET row_hmac = %s "

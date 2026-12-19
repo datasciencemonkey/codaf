@@ -15,8 +15,14 @@ Tests: `tests/test_mcp_service_binding_184.py`, `tests/test_proposed_runs_184.py
 - Migration **181** (build-plan issue 8's block: this is a main-agent follow-up) adds
   `codaf.mcp_write_approvals.mcp_service`. `invoke_tool` stores the validated service.
 - The row HMAC domain is now `codaf.mcp_write_approvals.v2` over
-  `(approval_id, tool_name, args_sha256, launched_by, mcp_service or "")`; the backfill uses the
-  same helper. Rows signed under v1 all have a NULL service and are refused before the HMAC check.
+  `(approval_id, tool_name, args_sha256, launched_by, mcp_service or "")`. Rows signed under v1 all
+  have a NULL service and are refused before the HMAC check.
+- **Backfill pitfall (review):** `backfill_row_hmacs` runs at every boot and used to sign every
+  row with `row_hmac IS NULL`. A DB writer could rebind `mcp_service` and clear the MAC, and the
+  next boot would bless it. It now signs only `mcp_service IS NULL` rows (never approvable): a
+  service-bound row is always signed when queued, so an unsigned one stays unsigned and fails.
+- `_validate_mcp_service` requires a name character first and at most 128 chars: `.` used to pass,
+  and httpx normalised `/ai-gateway/mcp-services/.` to the collection URL.
 - `approve_and_execute_write(..., expected_mcp_service=...)` has **no default**. The claim is
   `WHERE status='pending' AND args_sha256=%s AND mcp_service=%s`, the execution uses the service
   read back from the claimed row, and the post-claim check compares it to the expected one.
@@ -35,6 +41,10 @@ Tests: `tests/test_mcp_service_binding_184.py`, `tests/test_proposed_runs_184.py
   `dispatch_run`. Raise `HTTPException` in the route: a pydantic `field_validator` raising
   `ValueError` came out of the app as an unhandled `RequestValidationError` in the httpx
   ASGI test client instead of a 422 (not investigated further).
+- `dispatch_run` refuses a new proposal (`too_many_pending_proposals`) once 50
+  (`MAX_PENDING_PROPOSALS`, = the Attention `PROPOSAL_LIMIT`) are queued, so no proposal is ever
+  past the list and unresolvable. It also rejects non-int issues (`"78"` was coerced to [7, 8],
+  `True` to [1]).
 - `/api/attention` reads at most 50 queued proposals and parses the body in Python
   (`proposal_issues`: `{"action": "launch", "issues": [sorted unique positive ints, 1–50]}`), never
   with a SQL cast that would fail the whole endpoint on one bad row. Malformed rows are skipped.
@@ -63,6 +73,16 @@ Tests: `tests/test_mcp_service_binding_184.py`, `tests/test_proposed_runs_184.py
   `main.tools.jira_mcp`; captures 1440x900 and 390x844, light and dark; probes images, links
   inside the untrusted text, the service pill, horizontal overflow, layout violations and console
   errors (all clean).
+
+## Review follow-ups not done here
+- The orchestrator's `invoke_mcp_tool` still defaults `mcp_service` to Genie One at queue time, and
+  the model may name any service (not checked against the factory's `mcp_services`). The card shows
+  the service and the owner must approve it; tightening this belongs with retiring the
+  orchestrator (#184 item 3).
+- The proposal card (like Ticket Approval) shows a 10-char hash prefix and no ticket body.
+- The MCP write card has no Untrusted banner (text-only rendering, pre-existing).
+- A dismissed proposal can be filed again (dedupe covers queued rows only); nothing launches.
+- Pre-existing: a claimed write whose MCP call raises stays `approved` and leaves the queue.
 
 ## Still open on #184
 - Items 3–5 (retire `llm/orchestrator.py`, port refusal fallback and truncation alert, minor

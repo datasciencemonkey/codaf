@@ -28,7 +28,7 @@ class EnqueueIntakeRequest(BaseModel):
 
 @router.post("")
 async def enqueue_intake(payload: EnqueueIntakeRequest, request: Request) -> dict[str, Any]:
-    if payload.source.strip() == MAIN_AGENT_INTAKE_SOURCE:
+    if payload.source.strip().lower() == MAIN_AGENT_INTAKE_SOURCE:
         # Only `dispatch_run` files main-agent proposals, so a Proposed run card is truthful
         raise HTTPException(status_code=422, detail="source 'main_agent' is reserved")
     owner = str(request.scope["state"]["owner_user"])

@@ -128,6 +128,8 @@ class FactoryRepo:
 # `dispatch_run` proposals (#182, #184): resolved only by the owner in the Attention Queue
 MAIN_AGENT_INTAKE_SOURCE = "main_agent"
 MAX_PROPOSAL_ISSUES = 50
+# Pending proposals at once: the Attention Queue lists exactly this many, so none is hidden
+MAX_PENDING_PROPOSALS = 50
 
 
 class IntakeRepo:

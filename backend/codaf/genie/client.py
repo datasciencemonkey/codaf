@@ -21,7 +21,8 @@ from codaf.protocols import CredentialBroker
 # v2 (#184) also binds the MCP service the write was queued for
 MCP_APPROVAL_HMAC_DOMAIN = "codaf.mcp_write_approvals.v2"
 
-_MCP_SERVICE_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+# A name character first (".", "-x" would let httpx rewrite the URL path), at most 128 chars
+_MCP_SERVICE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 MCP_PROTOCOL_VERSION = "2025-03-26"
 
 

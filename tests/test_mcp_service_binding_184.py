@@ -17,9 +17,9 @@ from codaf.app import create_main_app
 from codaf.auth.cred_store import RowIntegrityError
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
-from codaf.db.migrations import VERSIONED_MIGRATIONS
+from codaf.db.migrations import VERSIONED_MIGRATIONS, backfill_row_hmacs
 from codaf.db.webauthn_store import PostgresWebAuthnStore
-from codaf.genie.client import GenieOneClient
+from codaf.genie.client import GenieOneClient, _validate_mcp_service
 from codaf.protocols import FakeCredentialBroker
 
 WS = "https://ws.cloud.databricks.com"
@@ -207,3 +207,36 @@ async def test_the_card_shows_the_service_and_approval_must_name_it(
         )
         assert ok.status_code == 200
     assert calls == [f"/ai-gateway/mcp-services/{SERVICE}"]
+
+
+async def test_the_backfill_never_signs_a_service_bound_row(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """Review: a rebound row with its MAC cleared must stay unsigned, so it fails closed."""
+    calls: list[str] = []
+    key = b"k" * 32
+    client = _recording_client(db_conn, calls, hmac_key=key)
+    queued = await _queue(client)
+    await db_conn.execute(
+        "UPDATE codaf.mcp_write_approvals SET mcp_service = 'main.evil.mcp', row_hmac = NULL "
+        "WHERE approval_id = %s",
+        (queued["approval_id"],),
+    )
+    await backfill_row_hmacs(db_conn, active_key_id="v1", hmac_key=key)
+    with pytest.raises(RowIntegrityError):
+        await client.approve_and_execute_write(
+            approval_id=queued["approval_id"],
+            expected_args_sha256=queued["args_sha256"],
+            expected_mcp_service="main.evil.mcp",
+            approver=OWNER,
+            fresh_obo_token="obo-2",
+        )
+    assert calls == []
+
+
+def test_a_service_must_start_with_a_name_character() -> None:
+    # "." passed the old pattern and httpx normalised it to the collection URL
+    for bad in (".", ".hidden", "-x", "a" * 129):
+        with pytest.raises(ValueError, match="Invalid mcp_service"):
+            _validate_mcp_service(bad)
+    assert _validate_mcp_service("main.tools.jira_mcp") == "main.tools.jira_mcp"
