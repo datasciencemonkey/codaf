@@ -300,13 +300,21 @@ def _launch_journey(
     code_text = (user_code.text_content() or "").strip()
     assert page.locator(".pf-stage-detector").get_attribute("data-pulse") == "ring-1"
     box = page.get_by_label("Confirmation code")
-    page.wait_for_function("() => document.activeElement?.ariaLabel === 'Confirmation code'")
+    focus_on_box = "() => document.activeElement?.classList.contains('pf-code-input')"
+    page.wait_for_function(focus_on_box)
     _no_secrets("Launch code issued")
     _assert_contained(page, "Launch code issued")
 
     box.fill("WRONG1")
     page.get_by_role("button", name="Finish sign-in").click()
     step.get_by_text("That code didn't match. 2 tries left.").wait_for()
+    page.wait_for_function(focus_on_box)  # the input keeps focus after a wrong code
+    # Chrome logs every non-2xx fetch: the deliberate wrong code's 400 is the one expected error.
+    # From here on the journey must log none.
+    assert len(errors) == 1, errors
+    assert "status of 400" in errors[0][0], errors
+    assert errors[0][1].endswith("/api/auth/secure-code/confirm"), errors
+    errors.clear()
     box.fill(idp.confirmation_code_for(code_text))
     page.get_by_role("button", name="Finish sign-in").click()
     page.wait_for_function(
@@ -331,12 +339,7 @@ def _launch_journey(
     _no_secrets("Chat")
     page.screenshot(path=str(shots / "150-cuj-chat-turn-sent.png"))
 
-    # Chrome logs every non-2xx fetch; the only one is the 400 for the deliberate wrong code
-    wrong_code = [
-        e for e in errors
-        if "status of 400" in e[0] and e[1].endswith("/api/auth/secure-code/confirm")
-    ]
-    assert len(wrong_code) == 1 and errors == wrong_code, f"console errors: {errors}"
+    assert errors == [], f"console errors on the launch journey: {errors}"
     assert page.evaluate("() => window.__cspViolations") == []
     # The listener is live: a remote image is blocked and recorded
     page.evaluate(

@@ -52,15 +52,28 @@ Launch section of `home.css`, the `#launch` branch in `Root.tsx` and one hand-of
   `signed-out | starting | code | wrong-code | not-enabled | signed-in | expired`, plus `loading`,
   `unavailable` and `unreachable`. `data-done="true"` fills the step circle with Lava. The detector
   wrapper gets `data-pulse="ring-1"` while a code is issued.
-- Any failure with `restart: true` (invalid device code, three wrong tries, an expired or unknown
-  flow) reads the same to the owner: signed out plus "That sign-in expired. Start again." A wrong
-  code with tries left reads "That code didn't match. N tries left." ("1 try left"), and the input
-  keeps focus.
+- A dead flow (`invalid_device_code`, `too_many_tries`, `flow_expired`, `unknown_flow`) reads the
+  same to the owner: signed out plus "That sign-in expired. Start again." Other `restart: true`
+  failures (`store_error`, `access_denied`, `idp_error`) are signed out with the backend's own
+  reason, because "expired" would be untrue. A wrong code with tries left reads "That code didn't
+  match. N tries left." ("1 try left"), and the input keeps focus. A failed sign-out stays signed in
+  and shows its reason.
 - "Finish sign-in" stays enabled, as in the shot. An empty code is caught on the page with the
   backend's own copy ("Enter the confirmation code.") and uses no try.
 - Focus: on the first status, the field if signed in, else the sign-in button (§7.4). After sign-in
-  it goes to the field. When the code panel or "Sign out" unmounts under focus, focus goes back to
-  the sign-in button.
+  it goes to the field. Whenever a step change takes focus away (the panel unmounts, a busy button
+  is disabled), `SignInStep` gives it to the step's first enabled button, or to the reason
+  (`.pf-note`, `tabIndex=-1`) when the only button is disabled (not enabled). jsdom's
+  `fireEvent.click` does not focus the button, so tests `.focus()` it first.
+- **Passkey step-up.** Passkeys are off in v1, but `DefaultDenyWebAuthnMiddleware` still requires
+  `X-CoDAF-WebAuthn` on these POSTs for an owner who enrolled one (`webauthn_active` in `/api/me`).
+  The workstation gets it from `mutatingHeaders`; Launch passes `buildWebAuthnHeader` to the client,
+  which hashes the exact raw body it sends. A 401/403 outside the `{error}` envelope (the
+  owner/Origin/CSRF/passkey middleware or the proxy) says so; it is not shown as a network failure.
+  The dev-mode CUJ bypasses that middleware, so only the unit test covers it.
+- The hand-off survives a failure: if the turn is not accepted (no conversation was opened), the
+  request is put back in the composer. If the workstation never loads and the owner returns to
+  Launch, Launch takes the parked request back into its field.
 - The readout (§7.3) is a real `<table>` captioned "This install". `/api/setup/status` reports no
   Sandboxes, judge or tracing state today, so those rows are left out. Never show sample values.
 
@@ -89,8 +102,9 @@ Launch section of `home.css`, the `#launch` branch in `Root.tsx` and one hand-of
   `Track: …`, not into the stored thread, and is not resent on a later mount.
 - CUJ: `tests/test_e2e_secure_code_cuj_138.py::_launch_journey` (the file with the mock IdP).
   `bootstrap_runtime(orchestrator_transport=…)` mocks the model. Chrome logs **every** non-2xx
-  fetch as a console error, so the journey allows exactly one: the 400 for the deliberate wrong
-  code on `/confirm`. The CSP listener is proved live with a blocked remote image. Screenshots are
+  fetch as a console error. The journey asserts that the deliberate wrong code produced exactly
+  one such error (the 400 on `/confirm`), clears the list, and then requires zero errors for the
+  rest of the journey. The CSP listener is proved live with a blocked remote image. Screenshots are
   `150-cuj-*.png`.
 - Pass `add_init_script` a script **body**, not `() => {…}`: a bare arrow function is evaluated
   and never called.
