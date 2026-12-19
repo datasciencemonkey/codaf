@@ -43,7 +43,7 @@ type Panel =
   | { kind: "starting" }
   | { kind: "code"; flow: Flow; error: FlowError | null; busy: boolean }
   | { kind: "not_enabled"; message: string }
-  | { kind: "error"; error: FlowError }
+  | { kind: "error"; error: FlowError; retry: "start" | "sign_out" }
   | { kind: "account"; busy: boolean };
 
 const STATUS_PATH = "/api/auth/secure-code";
@@ -57,6 +57,24 @@ const FALLBACK_ERROR: FlowError = {
   tries_left: null,
   restart: false,
 };
+
+const FORMAT_ERROR: FlowError = {
+  code: "invalid_confirmation_code",
+  message: "Confirmation codes use only letters, digits and hyphens. Check it and try again.",
+  tries_left: null,
+  restart: false,
+};
+
+/** Only an https link (or a loopback dev URL) becomes a clickable href. */
+function isSafeLink(uri: string): boolean {
+  try {
+    const u = new URL(uri);
+    if (u.protocol === "https:") return true;
+    return u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost");
+  } catch {
+    return false;
+  }
+}
 
 function pad2(n: number): string {
   return n < 10 ? `0${n}` : String(n);
@@ -92,6 +110,10 @@ function asStatus(body: unknown): SessionStatus | null {
 }
 
 async function readFlowError(resp: Response): Promise<FlowError> {
+  if (resp.status === 422) {
+    await resp.text().catch(() => "");
+    return FORMAT_ERROR;
+  }
   try {
     const body = await resp.json();
     const err = body?.error;
@@ -154,15 +176,16 @@ export function SecureCodeSignIn({
   const panelId = useId();
   const inputId = useId();
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  // Bumped on close: a reply to an older request must not reopen or change the panel.
+  const generation = useRef(0);
 
   const refresh = useCallback(async () => {
     try {
       const resp = await fetchRef.current(STATUS_PATH);
-      if (!resp.ok) {
-        setStatus(null);
-        return;
-      }
-      setStatus(asStatus(await resp.json()));
+      // Always read the body: an unread reply keeps the request open in Chrome.
+      const body: unknown = await resp.json().catch(() => null);
+      setStatus(resp.ok ? asStatus(body) : null);
     } catch {
       setStatus(null);
     }
@@ -185,6 +208,7 @@ export function SecureCodeSignIn({
   }, [refresh]);
 
   const close = useCallback(() => {
+    generation.current += 1;
     setPanel({ kind: "closed" });
     setCode("");
     triggerRef.current?.focus();
@@ -213,30 +237,41 @@ export function SecureCodeSignIn({
   );
 
   const start = useCallback(async () => {
+    const gen = (generation.current += 1);
+    const current = () => gen === generation.current;
     setCode("");
     setPanel({ kind: "starting" });
     try {
       const resp = await post(START_PATH, undefined, "Sign in with secure code");
       if (!resp.ok) {
         const err = await readFlowError(resp);
+        if (!current()) return;
         setPanel(
           err.code === "not_enabled"
             ? { kind: "not_enabled", message: err.message }
-            : { kind: "error", error: err }
+            : { kind: "error", error: err, retry: "start" }
         );
         return;
       }
       const flow = (await resp.json()) as Flow;
+      if (!current()) return;
       setPanel({ kind: "code", flow, error: null, busy: false });
     } catch {
-      setPanel({ kind: "error", error: FALLBACK_ERROR });
+      if (current()) setPanel({ kind: "error", error: FALLBACK_ERROR, retry: "start" });
     }
   }, [post]);
+
+  const showingFlowId = panel.kind === "code" ? panel.flow.flow_id : null;
+  useEffect(() => {
+    if (showingFlowId) inputRef.current?.focus();
+  }, [showingFlowId]);
 
   const confirm = useCallback(
     async (flow: Flow) => {
       const value = code.trim();
       if (!value) return;
+      const gen = generation.current;
+      const current = () => gen === generation.current;
       setPanel({ kind: "code", flow, error: null, busy: true });
       try {
         const resp = await post(
@@ -246,8 +281,9 @@ export function SecureCodeSignIn({
         );
         if (!resp.ok) {
           const err = await readFlowError(resp);
+          if (!current()) return;
           if (err.restart) {
-            setPanel({ kind: "error", error: err });
+            setPanel({ kind: "error", error: err, retry: "start" });
           } else {
             setPanel({
               kind: "code",
@@ -260,26 +296,29 @@ export function SecureCodeSignIn({
         }
         setStatus(asStatus(await resp.json()));
         setCode("");
-        setPanel({ kind: "closed" });
+        if (current()) setPanel({ kind: "closed" });
       } catch {
-        setPanel({ kind: "code", flow, error: FALLBACK_ERROR, busy: false });
+        if (current()) setPanel({ kind: "code", flow, error: FALLBACK_ERROR, busy: false });
       }
     },
     [code, post]
   );
 
   const signOut = useCallback(async () => {
+    const gen = generation.current;
+    const current = () => gen === generation.current;
     setPanel({ kind: "account", busy: true });
     try {
       const resp = await post(SIGN_OUT_PATH, undefined, "Sign out of secure code");
       if (resp.ok) {
         setStatus(asStatus(await resp.json()));
-        setPanel({ kind: "closed" });
+        if (current()) setPanel({ kind: "closed" });
         return;
       }
-      setPanel({ kind: "error", error: await readFlowError(resp) });
+      const err = await readFlowError(resp);
+      if (current()) setPanel({ kind: "error", error: err, retry: "sign_out" });
     } catch {
-      setPanel({ kind: "error", error: FALLBACK_ERROR });
+      if (current()) setPanel({ kind: "error", error: FALLBACK_ERROR, retry: "sign_out" });
     }
   }, [post]);
 
@@ -297,6 +336,7 @@ export function SecureCodeSignIn({
         ref={triggerRef}
         className="codaf-pill is-ok codaf-sc-trigger"
         data-testid="secure-code-signed-in"
+        aria-label={`Signed in, renews until ${renews}`}
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         title="Background work runs as you with the secure-code sign-in"
@@ -377,14 +417,18 @@ export function SecureCodeSignIn({
                 <li>
                   <span className="codaf-sc-step-label">Open</span>
                   <span className="codaf-sc-row">
-                    <a
-                      href={panel.flow.verification_uri}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="codaf-sc-link"
-                    >
-                      {panel.flow.verification_uri}
-                    </a>
+                    {isSafeLink(panel.flow.verification_uri) ? (
+                      <a
+                        href={panel.flow.verification_uri}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="codaf-sc-link"
+                      >
+                        {panel.flow.verification_uri}
+                      </a>
+                    ) : (
+                      <span className="codaf-sc-link">{panel.flow.verification_uri}</span>
+                    )}
                     <CopyButton value={panel.flow.verification_uri} label="Copy link" />
                   </span>
                 </li>
@@ -403,6 +447,7 @@ export function SecureCodeSignIn({
                   </label>
                   <span className="codaf-sc-row">
                     <input
+                      ref={inputRef}
                       id={inputId}
                       aria-label="Confirmation code"
                       className="codaf-sc-input"
@@ -449,7 +494,11 @@ export function SecureCodeSignIn({
                 {panel.error.message}
               </p>
               <div className="codaf-sc-actions">
-                <button type="button" className="btn-primary" onClick={() => void start()}>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => void (panel.retry === "sign_out" ? signOut() : start())}
+                >
                   {panel.error.restart ? "Start again" : "Try again"}
                 </button>
               </div>

@@ -60,7 +60,15 @@ describe("SecureCodeSignIn header control (#138)", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("renders nothing when the backend has no secure-code sign-in", async () => {
+  it("renders nothing when the backend reports secure-code sign-in unavailable", async () => {
+    const { fetchImpl } = setup({
+      "/api/auth/secure-code": [{ body: { state: "unavailable", renews_until: null } }],
+    });
+    await waitFor(() => expect(fetchImpl).toHaveBeenCalled());
+    expect(screen.queryByTestId("secure-code-signin")).toBeNull();
+  });
+
+  it("renders nothing when the status request fails", async () => {
     const { fetchImpl } = setup({
       "/api/auth/secure-code": [
         { status: 503, body: { error: { code: "unavailable", message: "x" } } },
@@ -236,6 +244,101 @@ describe("SecureCodeSignIn header control (#138)", () => {
       fireEvent.keyDown(document, { key: "Escape" });
     });
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+describe("SecureCodeSignIn review fixes (#138)", () => {
+  it("explains a rejected confirmation code format instead of a network error", async () => {
+    setup({
+      "/api/auth/secure-code": [{ body: SIGNED_OUT }],
+      "/api/auth/secure-code/start": [{ body: CODE_SHOWN }],
+      "/api/auth/secure-code/confirm": [
+        { status: 422, body: { error: { code: "VALIDATION_ERROR", message: "x" } } },
+      ],
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in with secure code" }));
+    await screen.findByRole("dialog");
+    fireEvent.change(screen.getByLabelText("Confirmation code"), { target: { value: "AB_C" } });
+    fireEvent.click(screen.getByRole("button", { name: "Finish sign-in" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("letters, digits and hyphens");
+    expect(screen.getByLabelText("Confirmation code")).toBeTruthy();
+  });
+
+  it("retries the sign-out, not a new sign-in, after a failed sign-out", async () => {
+    const { calls } = setup({
+      "/api/auth/secure-code": [{ body: SIGNED_IN }],
+      "/api/auth/secure-code/sign-out": [
+        { status: 502, body: { error: { code: "x", message: "Couldn't sign out." } } },
+        { body: SIGNED_OUT },
+      ],
+    });
+    fireEvent.click(await screen.findByTestId("secure-code-signed-in"));
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Couldn't sign out");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByRole("button", { name: "Sign in with secure code" });
+    expect(calls.filter((c) => c.url === "/api/auth/secure-code/start")).toEqual([]);
+    expect(calls.filter((c) => c.url === "/api/auth/secure-code/sign-out")).toHaveLength(2);
+  });
+
+  it("names the signed-in trigger with its renew time", async () => {
+    setup({ "/api/auth/secure-code": [{ body: SIGNED_IN }] });
+    const pill = await screen.findByRole("button", {
+      name: "Signed in, renews until 14:05 tomorrow",
+    });
+    expect(pill).toBeTruthy();
+  });
+
+  it("does not reopen when closed before the start reply arrives", async () => {
+    let release: (r: Response) => void = () => {};
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/auth/secure-code") return json({ body: SIGNED_OUT });
+      return new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+    });
+    render(
+      <SecureCodeSignIn
+        fetchImpl={fetchImpl as unknown as typeof fetch}
+        mutatingHeaders={async () => ({})}
+        now={() => NOW}
+      />
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in with secure code" }));
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      release(json({ body: CODE_SHOWN }));
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("focuses the confirmation input once the code is shown", async () => {
+    setup({
+      "/api/auth/secure-code": [{ body: SIGNED_OUT }],
+      "/api/auth/secure-code/start": [{ body: CODE_SHOWN }],
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in with secure code" }));
+    await screen.findByRole("dialog");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByLabelText("Confirmation code"))
+    );
+  });
+
+  it("only links an https verification URL", async () => {
+    setup({
+      "/api/auth/secure-code": [{ body: SIGNED_OUT }],
+      "/api/auth/secure-code/start": [
+        { body: { ...CODE_SHOWN, verification_uri: "javascript:alert(1)" } },
+      ],
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in with secure code" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(dialog.textContent).toContain("javascript:alert(1)");
   });
 });
 
