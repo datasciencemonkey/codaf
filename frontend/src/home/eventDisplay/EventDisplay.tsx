@@ -98,8 +98,9 @@ function readMarkOpacity(svg: SVGSVGElement): Record<string, MarkOpacity> {
   const out: Record<string, MarkOpacity> = {};
   svg.querySelectorAll<SVGGElement>("[data-mark]").forEach((g) => {
     const group = opacityOf(g);
-    const line = group * opacityOf(g.querySelector(".pf-det-run"));
-    const block = g.querySelector(".pf-det-hit, .pf-det-dep");
+    const line = group * opacityOf(g.querySelector(".pf-det-run, .pf-det-flag-run"));
+    // A landed result, a stop's bars, a stopped run's halt block or a judge flag's outlines
+    const block = g.querySelector(".pf-det-hit, .pf-det-dep, .pf-det-halt, .pf-det-flag");
     out[g.dataset.mark!] = { line, block: block ? group * opacityOf(block) : line };
   });
   return out;

@@ -22,8 +22,8 @@ const RUN_CLASS: Record<Agent, string> = {
   codex: "pf-det-run pf-det-run-codex",
 };
 /**
- * A judge flag's branch (#169). The WebGL scene does not draw flags, so their marks keep their own
- * classes and stay painted over the canvas when the renderer switches (home.css).
+ * A judge flag's branch (#169). Its own class, so hover isolation and the scene's opacity mirror
+ * can tell it from a stop's branch; the WebGL scene draws it and its outlines in depth (#152).
  */
 const FLAG_RUN_CLASS: Record<Agent, string> = {
   claude: "pf-det-flag-run pf-det-run-claude",

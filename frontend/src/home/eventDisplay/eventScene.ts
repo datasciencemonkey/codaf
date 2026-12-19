@@ -313,6 +313,19 @@ function helix(arc: Arc): { positions: number[]; endZ: number } {
   return { positions, endZ: -RUN_DRIFT * arc.length };
 }
 
+/** A placed rectangle's outline (a judge flag's bar, #169) as four segments at depth z. */
+function outline(at: Placement, z: number, out: number[]): void {
+  const [c, s] = polar(1, at.rotation);
+  const corner = (lx: number, ly: number): Point => [lx * c - ly * s, lx * s + ly * c];
+  const corners = [
+    corner(at.x, at.y),
+    corner(at.x + at.width, at.y),
+    corner(at.x + at.width, at.y + at.height),
+    corner(at.x, at.y + at.height),
+  ];
+  corners.forEach((p, i) => out.push(...world(p, z), ...world(corners[(i + 1) % 4], z)));
+}
+
 /** A placed rectangle of the SVG (in its turned frame) as a box matrix at depth z. */
 function blockMatrix(at: Placement, z: number, out: Matrix4): Matrix4 {
   const [cx, cy] = polar(1, at.rotation);
@@ -348,7 +361,7 @@ function stepSpring(s: Spring, target: number, dt: number): void {
 }
 
 interface Marks {
-  objects: (Line2 | InstancedMesh | Mesh)[];
+  objects: (LineSegments2 | InstancedMesh | Mesh)[];
   runs: {
     id: string;
     agent: Agent;
@@ -364,6 +377,8 @@ interface Marks {
   /** Each instance's resting matrix, restored once its block has landed. */
   hitMatrices: Matrix4[];
   barMatrices: Matrix4[];
+  /** Judge flags' amber outline bars (#169), one fat-line object per flag. */
+  outlines: { id: string; line: LineSegments2; material: LineMaterial }[];
   hitMesh: InstancedMesh | null;
   barMesh: InstancedMesh | null;
   /** Anchors of the stop keys, in world space. */
@@ -484,7 +499,7 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
   let marks: Marks | null = null;
 
   function buildMarks(next: EventModel): Marks {
-    const { runs, stops } = layoutEvent(next);
+    const { runs, stops, flags } = layoutEvent(next);
     const objects: Marks["objects"] = [];
     const lines: Marks["runs"] = [];
     const line = (id: string, agent: Agent, arc: Arc, drafted: boolean) => {
@@ -522,8 +537,15 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
         hitMatrices.push(blockMatrix(run.result, endZ, new Matrix4()));
       }
     }
+    // Amber instances: a stop's two bars, and a stopped run's halt block where its results
+    // would have landed (#169)
     const bars: string[] = [];
     const barMatrices: Matrix4[] = [];
+    for (const run of runs) {
+      if (!run.halt) continue;
+      bars.push(run.id);
+      barMatrices.push(blockMatrix(run.halt, -RUN_DRIFT * run.arc.length, new Matrix4()));
+    }
     const keys: Vector3[] = [];
     for (const stop of stops) {
       const endZ = line(stop.id, stop.agent, stop.arc, false);
@@ -532,6 +554,21 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
         barMatrices.push(blockMatrix(bar, endZ, new Matrix4()));
       }
       keys.push(new Vector3(...world(stop.keyAt, endZ)));
+    }
+    // Judge flags (#169): a branch to ring 3 ending in amber outline bars at 1.5 CSS px, which
+    // the SVG draws with a non-scaling stroke, so they are not scaled with the box. Their keys
+    // follow the stops' in the DOM, and so here.
+    const outlines: Marks["outlines"] = [];
+    for (const flag of flags) {
+      const endZ = line(flag.id, flag.agent, flag.arc, false);
+      const positions: number[] = [];
+      for (const bar of flag.bars) outline(bar, endZ, positions);
+      const material = new LineMaterial({ linewidth: 1.5, depthTest: false });
+      const object = new LineSegments2(segments(positions), material);
+      object.renderOrder = 100;
+      objects.push(object);
+      outlines.push({ id: flag.id, line: object, material });
+      keys.push(new Vector3(...world(flag.keyAt, endZ)));
     }
     const instanced = (material: MeshBasicMaterial, list: Matrix4[]) => {
       if (list.length === 0) return null;
@@ -548,7 +585,18 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
     };
     const hitMesh = instanced(hitMaterial, hitMatrices);
     const barMesh = instanced(barMaterial, barMatrices);
-    return { objects, runs: lines, hits, bars, hitMatrices, barMatrices, hitMesh, barMesh, keys };
+    return {
+      objects,
+      runs: lines,
+      hits,
+      bars,
+      hitMatrices,
+      barMatrices,
+      outlines,
+      hitMesh,
+      barMesh,
+      keys,
+    };
   }
 
   function destroyMarks(): void {
@@ -559,6 +607,7 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
       else object.geometry.dispose();
     }
     for (const run of marks.runs) run.material.dispose();
+    for (const flag of marks.outlines) flag.material.dispose();
     marks = null;
   }
 
@@ -590,6 +639,7 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
     };
     place(marks.hitMesh, marks.hits, marks.hitMatrices);
     place(marks.barMesh, marks.bars, marks.barMatrices);
+    for (const flag of marks.outlines) flag.line.visible = landed(flag.id) > 0;
   }
 
   function applyColours(): void {
@@ -627,6 +677,11 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
     };
     tint(marks.hitMesh, marks.hits, palette.hit);
     tint(marks.barMesh, marks.bars, palette.deposit);
+    for (const flag of marks.outlines) {
+      flag.material.color.copy(
+        mix(palette.ground, palette.deposit, alpha(flag.id, "block") * landed(flag.id)),
+      );
+    }
   }
 
   /** Lines are in CSS px; the SVG's strokes scale with the box, so these do too. */

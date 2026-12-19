@@ -275,6 +275,26 @@ describe("EventDisplay renderer switch", () => {
     expect(opacity["run-1"]).toEqual({ line: 1, block: 1 });
   });
 
+  it("mirrors a stopped run's halt block and a judge flag's branch and outlines too (#169)", async () => {
+    const model = {
+      ...EMPTY_EVENT,
+      runs: [{ id: "r", agent: "codex" as const, heading: -40, rho: 900, state: "stopped" as const }],
+      flags: [{ id: "f", agent: "claude" as const, heading: -60, rho: 900, key: "A" }],
+    };
+    render(<EventDisplay model={model} />);
+    await sceneLoaded();
+    const [scene] = sceneModule.scenes;
+    await act(async () => {
+      box().querySelector<SVGElement>(".pf-det-halt")!.style.opacity = "0.5";
+      box().querySelector<SVGElement>(".pf-det-flag-run")!.style.opacity = "0.25";
+      await Promise.resolve();
+      await nextFrame();
+    });
+    const opacity = scene.setMarkOpacity.mock.lastCall![0];
+    expect(opacity.r).toEqual({ line: 1, block: 0.5 });
+    expect(opacity.f).toEqual({ line: 0.25, block: 1 });
+  });
+
   it("mirrors the collision's draw-on into the scene, from its first frame until the marks settle", async () => {
     render(<EventDisplay model={ILLUSTRATIVE_EVENT} />);
     const run1 = box().querySelector<SVGGElement>('[data-mark="run-1"]')!;

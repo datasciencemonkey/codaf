@@ -384,8 +384,8 @@
 
 /*
  * A judge flag (#169): the output passed with a warning, so its bars are an amber outline, not a
- * stop's solid bars. The WebGL scene does not draw flags; these classes are not in the
- * transparent list below, so the SVG keeps painting them over the canvas.
+ * stop's solid bars. Like the halt block, the WebGL scene draws them on its helix (#152), so
+ * they are in the transparent list below and stay attached to their run under tilt and drag.
  */
 .pf-det-flag-run {
   fill: none;
@@ -442,13 +442,16 @@
 .pf-det-box[data-renderer="webgl"] .pf-det-ring-strong,
 .pf-det-box[data-renderer="webgl"] .pf-det-module,
 .pf-det-box[data-renderer="webgl"] .pf-det-sector,
-.pf-det-box[data-renderer="webgl"] .pf-det-run {
+.pf-det-box[data-renderer="webgl"] .pf-det-run,
+.pf-det-box[data-renderer="webgl"] .pf-det-flag-run,
+.pf-det-box[data-renderer="webgl"] .pf-det-flag {
   stroke: transparent;
 }
 
 .pf-det-box[data-renderer="webgl"] .pf-det-core,
 .pf-det-box[data-renderer="webgl"] .pf-det-quad,
 .pf-det-box[data-renderer="webgl"] .pf-det-hit,
+.pf-det-box[data-renderer="webgl"] .pf-det-halt,
 .pf-det-box[data-renderer="webgl"] .pf-det-dep {
   fill: transparent;
   stroke: transparent;
