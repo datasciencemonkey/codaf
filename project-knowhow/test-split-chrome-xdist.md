@@ -3,7 +3,7 @@
 Test-suite PR 1 (2026-12-19). The rule itself is AGENTS.md §5 rule 10 (testing discipline).
 
 ## Two suites
-- **Fast** (default): `uv run --no-sync pytest -q`. `pyproject.toml` `addopts = ["-m", "not chrome", "-n", "4"]`. Measured on the Arca: 1,168 passed, 42 s wall, versus 77 s serial.
+- **Fast** (default): `uv run --no-sync pytest -q`. `pyproject.toml` `addopts = ["-m", "not chrome and not terminal", "-n", "4"]` (the `terminal` group came in #160, see `remove-night-owl-160.md`). Measured on the Arca at #158: 1,168 passed, 42 s wall, versus 77 s serial.
 - **Chrome**: `CODAF_REQUIRE_CHROME=1 uv run --no-sync pytest -q -m chrome`. A `-m` on the command line replaces the one in `addopts` (argparse keeps the last one). Measured: 8 passed, 97 s wall with `-n 4`, versus about 254 s serial before the matrix gate.
 - To debug serially, add `-n 0`. `-p no:xdist` also works, but it then rejects the `-n` in `addopts`, so use `-n 0`.
 

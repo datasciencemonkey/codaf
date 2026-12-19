@@ -24,11 +24,11 @@ Verified lessons captured while building and testing CoDAF Issue #1 (FastAPI `0.
 - Browser WebSockets cannot send custom HTTP headers; mint a single-use WS ticket via WebAuthn-verified `POST /api/auth/webauthn/ws-ticket` bound to `(owner_user, session_id)` and consume it once on WS upgrade.
 - Always refuse `CODAF_DEV_MODE=true` when `DATABRICKS_APP_NAME` or `DATABRICKS_APP_PORT` are present, and refuse `InMemoryWebAuthnStore` in production (otherwise restarts reopen TOFU registration).
 
-## DB-Serialized `DatabricksCredentialBroker` & Night Owl Plugin Isolation
+## DB-Serialized `DatabricksCredentialBroker`
 - Single-use rotating device-code refresh tokens MUST be serialized across redeploy overlaps via `SELECT ... FOR UPDATE` inside a Postgres transaction on `codaf.credentials` (`backend/codaf/auth/broker.py`).
 - Bind `key_id` into AES-GCM AAD (`f"{key_name}:{key_id}"`) so `CODAF_CRED_KEY` can be rotated without decrypting/rewriting all rows during downtime, and hard-reject any key containing `github` / `gh_` from Lakebase storage.
 - Never discard a freshly rotated single-use refresh token on a transient DB write failure: retain it in memory first and retry persistence; on IdP `invalid_grant`, back off and re-read `codaf.credentials` before entering `PAUSED_AUTH`.
-- Keep ALL Night Owl code strictly inside separate top-level package `extras/codaf_night_owl/` registered via `codaf.auth_plugins` entry point; never reference Night Owl routes or symbols inside `backend/codaf/`.
+- Night Owl and the `codaf.auth_plugins` seam were removed in #160 (secure-code sign-in replaces it); the audit still bans the name everywhere Marketplace ships.
 
 ## Cycle 4 Defense-in-Depth, Staged Marketplace Audit & Hostile Artifacts (`#39`, `#42`, `#43`, `#45`, `#62`)
 - **Outermost Header/Request-ID Layering:** Mount `SecurityHeadersAndRequestIdMiddleware` OUTSIDE `PeerPolicyMiddleware` so even 403 local-peer denials carry `X-Request-ID`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, `COOP`, `CORP`, `HSTS` (prod), and `Cache-Control: no-store` on `/api/*`.

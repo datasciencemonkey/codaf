@@ -94,9 +94,8 @@ audit enforces this). Routes are in `api/auth.py`; the header control is
   (`asyncio.run_coroutine_threadsafe(rt.cred_store.save(...), loop)`).
 
 ## Known follow-ups (not in #138)
-- **Night Owl is incompatible** with the secure-code broker. Its device client writes the old
-  `databricks_oauth` row, which no broker reads now, and its `forget()` would delete the
-  secure-code row. Terminal is off in v1, and retiring `extras/codaf_night_owl/` belongs to issue 1.
+- Night Owl (incompatible with this broker: it wrote the old `databricks_oauth` row and its
+  `forget()` would have deleted the secure-code row) was removed in #160.
 - The legacy `/api/auth/device-code/*` routes still write the old row, and `/api/auth/status`
   still reports `offline_oauth_enabled` from settings. Both are inert in v1 and need cleanup.
 - `broker.get_model_serving_token` rotates the single-use refresh token with `scope=model-serving`.
@@ -108,7 +107,7 @@ audit enforces this). Routes are in `api/auth.py`; the header control is
 ## Tests that had to change
 - `tests/test_interfaces_components_137.py`: "providers register nothing" became "the secure-code
   provider owns the broker slot".
-- `tests/test_runtime_components_137.py` and `tests/test_e2e_terminal_night_owl_cuj.py`: a test
+- `tests/test_runtime_components_137.py` (and the Night Owl CUJ, removed in #160): a test
   that needs a different broker swaps in a fresh `runtime.COMPONENTS` and patches
   `codaf.auth.secure_code.register_components` to a no-op. Otherwise the real provider's
   registration raises `ComponentConflictError` (one owner per slot). Do **not** replace the whole
