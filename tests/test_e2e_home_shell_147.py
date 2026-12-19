@@ -122,6 +122,11 @@ _MARK_OPACITY_JS = """() => Object.fromEntries([...document.querySelectorAll(
     '.pf-stage-detector [data-mark]')].map((g) => [g.dataset.mark,
     getComputedStyle(g.firstElementChild).opacity]))"""
 
+# True once no stage mark is mid-fade. A fixed sleep raced the 150 ms fade while the WebGL scene
+# (#151) mirrored it frame by frame under software GL on a loaded host.
+_MARKS_SETTLED_JS = """() => [...document.querySelectorAll('.pf-stage-detector [data-mark] *')]
+    .every((el) => el.getAnimations().length === 0)"""
+
 # A point on a run's line in viewport pixels, to hover the run itself
 _RUN_POINT_JS = """(id) => {
     const path = document.querySelector(`.pf-stage-detector [data-mark="${id}"] path`);
@@ -302,7 +307,7 @@ def test_home_and_launch_shell_in_real_chrome(
                             assert seen == HOME_TAB_ORDER
                             # Focus on a readout row isolates its marks (Codex: runs 3 and 5)
                             page.locator(".pf-readout-row").nth(1).focus()
-                            page.wait_for_timeout(250)
+                            page.wait_for_function(_MARKS_SETTLED_JS)
                             opacity = page.evaluate(_MARK_OPACITY_JS)
                             assert opacity == {
                                 "run-1": "0.25",
@@ -330,7 +335,7 @@ def test_home_and_launch_shell_in_real_chrome(
 
                     # Pointer: a hovered row isolates its marks; a hovered run lights its row
                     page.locator(".pf-readout-row").nth(2).hover()
-                    page.wait_for_timeout(250)
+                    page.wait_for_function(_MARKS_SETTLED_JS)
                     opacity = page.evaluate(_MARK_OPACITY_JS)
                     assert [k for k, v in opacity.items() if v == "1"] == ["stop-a"], opacity
                     x, y = page.evaluate(_RUN_POINT_JS, "run-1")
