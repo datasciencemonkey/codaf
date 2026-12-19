@@ -161,40 +161,45 @@ Self-approval and replay were not found. These were found and fixed, each with a
   - wip.bundle carries agent-authored repo files (e.g. `.claude/settings.json`) into the next
     attempt, as the agent's own work. Managed settings and hooks still win.
 
-## Review round 2: "Not ready", so the rule was inverted
-- **Round 2 found more of the same class.** Each of these was approvable and was then allowed
-  in the next attempt:
-  - `{databricks,apps,list}` (brace expansion);
-  - `echo apps | xargs -I{} databricks {} list`;
-  - `curl …/api/2.0/x/../apps` (curl resolves the dot segment);
-  - a Write whose content calls `subprocess.run(["databricks","apps",…])`.
+## Review rounds 2 and 3: approvability became an allowlist
+- **Round 2** found brace lists (`{databricks,apps,list}`), `xargs -I{} databricks {} list`,
+  `curl …/x/../apps` and list-form argv inside a Write's content.
+- **Round 3**, against a stricter denylist, found:
+  - awk string concatenation (`system("databr" "icks ap" "ps list")`);
+  - wrappers that were not on the list (`time`, `setsid`, `stdbuf`, `flock`) around
+    `python3 -c`;
+  - a two-step chain: `printf '\144atabricks…' > x.sh`, then `sh x.sh`.
 
-  Chasing spellings cannot end, so approvability is now an allowlist-style rule in one place,
-  `pf_guard.unapprovable`, used by both the hook and `assess`:
-  - **Only shell commands are approvable.** File writes, patches, MCP calls and every other
-    tool are judged every time, because their input is code or JSON whose effect the owner
-    cannot read off the card.
-  - **A shell command must be plainly readable.** It is never approvable when any variant
-    (raw, quote-folded, URL-decoded) has any of the following:
-    - a self-protection word anywhere: `apps|secrets|postgres|database|lakebase|psql|psycopg|
-      asyncpg|libpq|pghost|5432|managed.settings|/opt/partyfact|/etc/claude-code|/etc/codex|
-      databrickscfg`;
-    - a brace list;
-    - any `$` or substitution;
-    - a glob in command position;
-    - a command runner (`xargs`, `env`, `sudo`, `find -exec`, `ssh`, …);
-    - an interpreter or shell with flags, stdin or a heredoc;
-    - a decoder.
-  - The deny checks are unchanged. A flagged call is still judged as usual; it just can never
-    skip the judge on an approval.
-  - **Linear:** no nested quantifiers. A test times 6 adversarial inputs at the 32 KiB cap,
-    each under 1 s. The round-1 regexes (`_PIPE_TO_SHELL`, `xxd`) were about 1.7 s at the cap
-    and are no longer used here.
-- **Price: some ordinary commands can no longer be approved.** That covers any `database`
-  flag, `$HOME` and globs. It is the intended trade: an approval is the one path around the
-  judge.
-- **The URL variant now resolves `/../`** with `posixpath.normpath` per word, so the
-  mandatory `protected_api` check also sees `…/x/../apps`.
+  Every bad-spelling list had another entry, so `pf_guard.unapprovable`, used by both the hook
+  and `assess`, is now an **allowlist**. A call is approvable only when all of these hold:
+  - It is a shell command. Writes, patches, MCP calls and every other tool are never approvable.
+  - Its characters are plain: letters, digits, space, tab, newline and `._/:=,@%+~'"&|;-`. That
+    rules out `$`, backticks, backslashes, `<>`, braces, parentheses, globs, `!`, `#` and `^`,
+    so nothing can expand, substitute, redirect, glob or hide text.
+  - No variant (quote-folded, URL-decoded, dot segments resolved) names a protected word:
+    `apps|secrets|postgres|database|lakebase|psql|psycopg|asyncpg|libpq|pghost|5432|
+    managed.settings|partyfact|claude-code|/etc/codex|databrickscfg|bashrc|profile.d`.
+  - Every segment (split on `&&`, `||`, `;`, `|` and newline; no lone `&`) starts with a program
+    in `{databricks, rm, rmdir, find, mv, cp, mkdir, touch, ls, echo, cd, pwd}`. That means no
+    path, interpreter, shell, runner or `NAME=value` prefix.
+  - `databricks` is used only as `<resource group> <verb>`:
+    - groups: workspace, jobs, clusters, pipelines, catalogs, schemas, tables, volumes, fs,
+      warehouses, repos, serving-endpoints, …;
+    - verbs: `delete|rm|list|get|ls|cat|export|mkdirs`;
+    - no `@file` arguments.
+
+    So `bundle`, `api`, `labs` and `sync` are never approvable.
+  - `find` has no `-exec`, `-ok` or `-fprint*`.
+- **Price: only plain destructive commands can be approved.** That means `databricks … delete`,
+  `rm -rf`, `find … -delete`, and plain chains of them. A SQL `DROP`, a script run, anything
+  with `$`, a glob, a redirection or an interpreter is judged every time. Widening the list
+  needs the same review.
+- **Residual (accepted, spec §9.1):** a shell alias or function the agent defines could shadow
+  an allowlisted program inside the same shell. A fresh attempt gets a fresh Sandbox (only the
+  repo and the session file carry over), and the approved text must match exactly.
+- **The deny checks are unchanged.** The URL variant also resolves `/../` (`posixpath.normpath`
+  per word), so the mandatory `protected_api` check sees `…/x/../apps`.
+- **Linear:** a test times 8 adversarial inputs at the 32 KiB cap, each under 1 s.
 
 ## Live results (9cefok, 2026-12-19, 4 `pf-spike-191-*` Sandboxes, persistence off, deleted)
 Versions: Claude Code 2.1.348, Codex 0.178.0, real `SandboxWorkerPreparer` (hardened, 5.7–6.4 s).

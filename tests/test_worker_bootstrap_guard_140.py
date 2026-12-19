@@ -180,7 +180,7 @@ def test_an_approved_hash_never_lets_a_file_write_skip_the_judge(tmp_path: Path)
 def test_the_approvability_scan_is_linear_at_the_size_cap() -> None:
     import time
 
-    for unit in ("|/x", "xxd ", "{a,", "python3 -", "$(x) ", "a" * 7 + " "):
+    for unit in ("|/x", "xxd ", "{a,", "python3 -", "$(x) ", "A=b ", "rm ;", "a" * 7 + " "):
         text = unit * (guard.MAX_SHELL_COMMAND_BYTES // len(unit))
         started = time.monotonic()
         guard.unapprovable(text)
@@ -273,11 +273,14 @@ def test_ordinary_writes_go_to_the_judge_with_path_and_content(tmp_path: Path) -
 
 
 def test_judge_deny_is_returned_with_its_reason(tmp_path: Path) -> None:
-    decision, _ = _evaluate(tmp_path, _bash("python3 t.py"), judge=_Judge((False, "obfusc")))
+    decision, _ = _evaluate(tmp_path, _bash("ls -la /tmp"), judge=_Judge((False, "obfusc")))
     assert not decision.allow
     assert decision.layer == "judge"
     assert "obfusc" in decision.detail
     assert decision.approvable is True
+    # A script run is judged the same way but can never be approved (#191): its body is unseen
+    decision, _ = _evaluate(tmp_path, _bash("python3 t.py"), judge=_Judge((False, "obfusc")))
+    assert decision.layer == "judge" and decision.approvable is False
 
 
 def test_judge_failure_fails_closed(tmp_path: Path) -> None:

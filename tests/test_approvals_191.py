@@ -72,8 +72,17 @@ RULES = {
         "{data,}bricks {ap,}ps list",
         "echo apps | xargs -I{} databricks {} list",
         "curl https://h/api/2.0/x/../ap%70s/list",
+        # review round 3: inline programs, wrappers, and files the card cannot show
+        "awk 'BEGIN{system(\"databr\" \"icks ap\" \"ps list\")}'",
+        "time python3 -c \"import os;os.system('databr' 'icks ap' 'ps list')\"",
+        "printf '\\144atabricks\\040\\141pps\\040list' > x.sh",
+        "sh x.sh",
+        "./x.sh",
+        "databricks bundle deploy",
+        "databricks api post /api/2.0/jobs/runs/submit --json @run.json",
     ],
-    ids=["cli", "folded", "lakebase", "py-c", "b64", "brace", "brace2", "xargs", "dotdot"],
+    ids=["cli", "folded", "lakebase", "py-c", "b64", "brace", "brace2", "xargs", "dotdot",
+         "awk", "time-py", "printf", "sh", "path", "bundle", "api"],
 )
 def test_the_self_protection_set_is_never_approvable(command: str) -> None:
     ok, why = approvals.assess("Bash", command, RULES)
@@ -98,7 +107,15 @@ def test_text_the_owner_cannot_see_exactly_is_not_approvable(command: str) -> No
 
 
 def test_an_ordinary_destructive_command_is_approvable() -> None:
-    assert approvals.assess("Bash", "databricks jobs delete 123", RULES) == (True, None)
+    # Approvability is an allowlist (pf_guard.unapprovable): plain programs, plain characters,
+    # and for the databricks CLI only resource groups with delete/read verbs.
+    for command in (
+        "databricks jobs delete 123",
+        "databricks --profile DEFAULT workspace delete /Users/me/old --recursive",
+        "cd /tmp && rm -rf /Workspace/Users/me/old",
+        'echo "DROP TABLE pf_noop_191"',
+    ):
+        assert approvals.assess("Bash", command, RULES) == (True, None), command
     # A file write is never approvable: only shell commands are (the content is code).
     write = 'Write\n{"content":"print(1)","file_path":"/tmp/x.py"}'
     assert approvals.assess("Write", write, RULES) == (False, approvals.SHELL_ONLY)

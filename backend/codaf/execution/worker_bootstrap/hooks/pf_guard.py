@@ -332,72 +332,73 @@ def destructive_hit(text: str) -> str | None:
 
 
 # --- approvability (#191) ---------------------------------------------------------------------
-# An owner approval lets a call skip the destructive regex and the judge, so only calls whose
-# whole effect is plain to read may be approved. ``unapprovable`` is deliberately much stricter
-# than the deny checks: it only decides approvability (a call it flags is still judged as
-# usual), and the app's ``assess`` uses this same function, so the two can never disagree.
+# An owner approval lets a call skip the destructive regex and the judge, so only commands whose
+# whole effect is plain to read may be approved. This is an ALLOWLIST (three review rounds showed
+# that any list of bad spellings has another entry): a few programs that run nothing else, a
+# character set with no expansion or redirection, and for the databricks CLI only resource
+# groups and delete/read verbs. ``unapprovable`` only decides approvability: a call it flags is
+# still judged as usual. The app's ``assess`` uses this same function, so the two never disagree.
 
-# Any of these words, in any variant of the text, makes a call unapprovable: a self-protection
-# call can be spelt in more ways than the mandatory checks model (brace lists, xargs, list-form
-# argv in written code, URL dot segments), but it always names one of them.
+# Plain characters only: no $ ` \ < > { } ( ) * ? [ ] ! # ^, so no expansion, substitution,
+# redirection, subshell, glob, history or comment can change or hide what runs.
+_APPROVABLE_CHARS = re.compile(r"^[A-Za-z0-9 \t\n._/:=,@%+~'\"&|;-]*$")
+# Any of these words in any variant (quote-folded, URL-decoded, dot segments resolved) refuses.
 _PROTECTED_WORDS = re.compile(
     r"apps|secrets|postgres|database|lakebase|psql|psycopg|asyncpg|libpq|pghost|5432"
-    r"|managed.settings|/opt/partyfact|/etc/claude-code|/etc/codex|databrickscfg",
+    r"|managed.settings|partyfact|claude-code|/etc/codex|databrickscfg|bashrc|profile\.d",
     _I,
 )
-_INTERPRETERS = frozenset(
-    {"python", "python2", "python3", "perl", "ruby", "node", "nodejs", "php", "deno", "bun", "lua",
-     "rscript", "pwsh", "powershell", "osascript", "tclsh", "awk", "gawk", "mawk", "jq",
-     "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "busybox"}
+# Programs that never run another program or read code: the destructive commands an owner is
+# asked about, plus a few inspection commands they are chained with.
+_APPROVABLE_PROGRAMS = frozenset(
+    {"databricks", "rm", "rmdir", "find", "mv", "cp", "mkdir", "touch", "ls", "echo", "cd", "pwd"}
 )
-# Programs that run, or build, another command from their arguments or input.
-_RUNNERS = frozenset(
-    {"xargs", "parallel", "env", "eval", "exec", "source", ".", "command", "builtin", "sudo",
-     "su", "nohup", "timeout", "nice", "watch", "script", "expect", "ssh", "docker", "make",
-     "npx", "uvx", "pipx"}
+_DATABRICKS_GROUPS = frozenset(
+    {"workspace", "jobs", "clusters", "pipelines", "catalogs", "schemas", "tables", "volumes",
+     "fs", "warehouses", "repos", "serving-endpoints", "experiments", "registered-models",
+     "model-versions", "queries", "alerts", "lakeview", "instance-pools", "cluster-policies",
+     "vector-search-indexes", "vector-search-endpoints", "online-tables", "quality-monitors"}
 )
-_FIND_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
-_DECODERS = frozenset({"base64", "base32", "basenc", "xxd", "uudecode", "openssl", "gpg"})
+_DATABRICKS_VERBS = frozenset({"delete", "rm", "list", "get", "ls", "cat", "export", "mkdirs"})
+_FIND_RUNS_OR_WRITES = frozenset(
+    {"-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"}
+)
 
 
-def _bare(word: str) -> str:
-    return posixpath.basename(word.strip("'\"")).lower()
+def _databricks_plain(words: list[str]) -> bool:
+    j = 1
+    while j < len(words) and words[j].startswith("-"):
+        j += 2 if words[j] in _CLI_VALUE_FLAGS else 1
+    if j + 1 >= len(words):
+        return False
+    if words[j] not in _DATABRICKS_GROUPS or words[j + 1] not in _DATABRICKS_VERBS:
+        return False
+    return not any(w.startswith("@") for w in words)  # `--json @file` reads hidden content
 
 
 def unapprovable(text: str) -> str | None:
-    """Why ``text`` may never be approved (None if it may). Linear: a few regex scans with no
-    nested quantifiers, plus one pass over each segment's words."""
+    """Why ``text`` may never be approved (None if it may). Linear in the text."""
+    if not _APPROVABLE_CHARS.match(text):
+        return "not_plain_text"
     for form in variants(text):
         if _PROTECTED_WORDS.search(form):
             return "names_protected_resources"
-        if "{" in form and ("," in form or ".." in form):
-            return "brace_expansion"  # `{databricks,apps,list}` is three words to the shell
-        if "$(" in form or "`" in form or "<(" in form or ">(" in form or "$" in form:
-            return "built_command"  # variables and substitutions build the text at run time
-        for segment in re.split(r"[;&|\n()]+", form):
-            words = segment.split()
-            while words and re.match(r"^[A-Za-z_]\w*=", words[0]):
-                words = words[1:]
-            if not words:
-                continue
-            first = _bare(words[0])
-            if any(c in words[0] for c in "*?["):
-                return "glob_in_command"
-            if first in _RUNNERS:
-                return "command_runner"
-            if first in _INTERPRETERS or re.fullmatch(r"python[0-9.]+", first):
-                # Inline code, a heredoc or stdin: the program is not in the text the owner
-                # reads in full. (A script file is the accepted residual of spec §9.1.)
-                if any(w.startswith("-") or w.startswith("<") for w in words[1:]) or len(
-                    words
-                ) == 1:
-                    return "inline_code"
-            if first == "find" and any(w in _FIND_EXEC for w in words):
-                return "command_runner"
-            if first in _DECODERS:
-                return "decoded_text"
-            if "<<" in segment:
-                return "inline_code"
+    for segment in re.split(r"&&|\|\||[;|\n]", text):
+        if "&" in segment:
+            return "background_job"
+        try:
+            words = shlex.split(segment)
+        except ValueError:
+            return "unbalanced_quotes"
+        if not words:
+            continue
+        program = words[0]
+        if program not in _APPROVABLE_PROGRAMS:
+            return "program_not_allowlisted"  # a path, an interpreter, a runner, an assignment
+        if program == "databricks" and not _databricks_plain(words):
+            return "databricks_command_not_allowlisted"
+        if program == "find" and any(w in _FIND_RUNS_OR_WRITES for w in words):
+            return "command_runner"
     return None
 
 
