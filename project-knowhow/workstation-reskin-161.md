@@ -10,9 +10,9 @@ Part 2 (the topology strip as a live event display) waits for the WebGL renderer
   --pf-ring`, `accent = --pf-lava`, `on-accent = --pf-on-lava`, `hit = --pf-hit`, `warn =
   --pf-deposit-ink`, `warn-border = --pf-deposit`. Light `--rail` and dark `--surface-subtle` are
   `--pf-fill`. `styles.test.ts` parses both files and holds the mapped pairs equal.
-- Keep any token `FactoryCanvas3D` reads (`--surface --ink --ink-muted --fabric-wire --ok
-  --warn-border --err`) a hex (`#rgb`/`#rrggbb`): `readPalette` drops anything else and falls back to the
-  old slate hex values.
+- (Gone in #169 with `FactoryCanvas3D`: it read `--surface --ink --ink-muted --fabric-wire --ok
+  --warn-border --err` and needed them hex. The live event display reads `--pf-*` through
+  `.pf-tokens` instead; see `live-topology-169.md`.)
 - Off-spec on purpose, to clear 4.5:1 on the rail and on tinted pills: `--ink-muted` light
   `#536870` (spec ink-3 `#5A6F77` is a marginal 4.51 on the rail) and dark `#9fb1b8` (spec
   `#8FA3AB` is 4.45 on the warn tint over `--surface`); `--ok`
@@ -44,9 +44,7 @@ Part 2 (the topology strip as a live event display) waits for the WebGL renderer
 - Judge pills (#156) without red: "Blocked" is solid `--warn-fill` with `--on-warn` text,
   "Flagged, not blocked" keeps the amber outline on `--warn-tint`. Fill versus outline keeps
   them apart in both themes, as well as the label. The blocked row's left bar is the fill colour.
-- Not re-skinned (part 2 / later): the topology strip still draws `needs_human`/`failed` nodes in
-  `--err` and live runs in `--ok`, so it disagrees with the amber/blue pills until #151's event
-  display replaces it; links and selected states still use the Lava-family `--accent-ink`
+- Not re-skinned (later): links and selected states still use the Lava-family `--accent-ink`
   (spec §3 keeps Lava off links); console/diff colours are GitHub-dark literals (all AA on the
   Navy console).
 

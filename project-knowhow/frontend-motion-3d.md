@@ -3,6 +3,11 @@
 Verified while building the motion system (`frontend/src/motion/`) and the Factory Topology strip
 (`frontend/src/components/FactoryCanvas3D.tsx` + `factoryScene.ts` + `factoryTopology.ts`).
 
+> **#169:** the Factory Topology strip and its three files are deleted. The workstation now mounts
+> the live event display (`live-topology-169.md`), and `home/eventDisplay/eventScene.ts` is the
+> only module that imports `three`. The WebGL lessons below still hold; they now apply to
+> `EventDisplay` (`event-display-webgl-151.md`).
+
 ## Bundles: both libraries stay out of the main entry
 - **Only `motion/gsapRuntime.ts` imports `gsap`; only `components/factoryScene.ts` imports `three`.** Everything else reaches them through a dynamic `import()` (`loadGsap()` / `import("./factoryScene")`) or `import type`. Verified chunk sizes: `index` 308 kB (was 293 kB), `gsapRuntime` 71 kB, `factoryScene` 556 kB, `xterm` 333 kB.
 - **Named imports inside the lazy module let Rollup tree-shake Three.js** (a 556 kB chunk from a package whose `build/` is over 2 MB unminified). A static `import ... from "three"` anywhere else silently pulls it into `index`.

@@ -1,6 +1,6 @@
 /**
- * One truthful Browser Terminal readiness vocabulary (#126), shared by the terminal bar's pill
- * and the topology's Unity Gateway node so the two can never disagree. No DOM, no xterm.
+ * One truthful Browser Terminal readiness vocabulary (#126) for the terminal bar's pill and the
+ * app shell's status polling. No DOM, no xterm.
  */
 
 export type UgPhase =

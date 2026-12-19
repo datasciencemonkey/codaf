@@ -4,14 +4,16 @@
  * §5 shell, §6.1 top bar). The visual authority is docs/design/home-launch/reference.html.
  *
  * Everything here is scoped under .pf-page, the root PageShell renders. The --pf-* tokens are
- * declared on .pf-page (light, the default) and :root[data-theme="dark"] .pf-page, so they never
- * reach the workstation, which keeps its own palette until the re-skin (§14). Rules here read
- * only --pf-* variables (homeStyles.test.ts enforces it).
+ * declared on .pf-page (light, the default) and :root[data-theme="dark"] .pf-page. The
+ * workstation's live event display (#169) borrows them with the token-only class .pf-tokens,
+ * which sets nothing else, so no other page style reaches the workstation. Rules here read only
+ * --pf-* variables (homeStyles.test.ts enforces it).
  */
 
 /* ---- Tokens (§4) ---- */
 
-.pf-page {
+.pf-page,
+.pf-tokens {
   /* §4.1 colour, light theme (on Oat) */
   --pf-ground: #F9F7F4;
   --pf-panel: #FFFFFF;
@@ -45,7 +47,8 @@
   --pf-ease: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-:root[data-theme="dark"] .pf-page {
+:root[data-theme="dark"] .pf-page,
+:root[data-theme="dark"] .pf-tokens {
   /* §4.1 colour, dark theme (on Navy) */
   --pf-ground: #0B2026;
   --pf-panel: #11292F;
@@ -366,6 +369,29 @@
 
 .pf-det-hit {
   fill: var(--pf-hit);
+}
+
+/* A run that stopped in a problem state (#169): amber where its results would have landed */
+.pf-det-halt {
+  fill: var(--pf-deposit);
+}
+
+/*
+ * A judge flag (#169): the output passed with a warning, so its bars are an amber outline, not a
+ * stop's solid bars. The WebGL scene does not draw flags; these classes are not in the
+ * transparent list below, so the SVG keeps painting them over the canvas.
+ */
+.pf-det-flag-run {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.pf-det-flag {
+  fill: none;
+  stroke: var(--pf-deposit);
+  stroke-width: 1.5px;
+  vector-effect: non-scaling-stroke;
 }
 
 .pf-det-key {

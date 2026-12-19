@@ -81,13 +81,13 @@ describe("urgent attention count (#113)", () => {
     render(<App initialAttention={[GETTING_STARTED]} initialPreferences={[]} />);
     expect(screen.getByText("Get started")).toBeTruthy();
     expect(attentionBadge()).toBe("0");
-    expect(document.title).toBe("CoDAF — CoDA Factory");
+    expect(document.title).toBe("PartyFact");
   });
 
   it("still counts real work that waits on the owner alongside the Get started card", () => {
     render(<App initialAttention={[GETTING_STARTED, question("run-a")]} initialPreferences={[]} />);
     expect(attentionBadge()).toBe("1");
-    expect(document.title).toBe("(1) CoDAF — CoDA Factory");
+    expect(document.title).toBe("(1) PartyFact");
   });
 });
 

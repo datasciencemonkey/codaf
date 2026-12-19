@@ -52,8 +52,9 @@ const COLOUR_TOKENS: [string, string, string][] = [
   ["--pf-rule", "rgba(124, 149, 157, 0.3)", "rgba(107, 128, 136, 0.34)"],
 ];
 
-const LIGHT = ".pf-page";
-const DARK = ':root[data-theme="dark"] .pf-page';
+// .pf-tokens lends the same tokens, and nothing else, to the workstation's live event (#169)
+const LIGHT = ".pf-page,\n.pf-tokens";
+const DARK = ':root[data-theme="dark"] .pf-page,\n:root[data-theme="dark"] .pf-tokens';
 
 describe("home.css tokens", () => {
   it("defines every §4.1 colour token for light (default) and dark", () => {
@@ -81,8 +82,8 @@ describe("home.css tokens", () => {
     expect(light["--pf-ease"]).toBe("cubic-bezier(0.16, 1, 0.3, 1)");
   });
 
-  it("keeps the tokens scoped to the Home/Launch pages", () => {
-    // The workstation re-skin is later (§14): no --pf-* token may leak onto :root itself
+  it("keeps the tokens scoped to the Home/Launch pages and the token-only .pf-tokens", () => {
+    // No --pf-* token may leak onto :root itself
     const rules = [...bare.matchAll(/([^{}]+)\{([^}]*)\}/g)].map((m) => ({
       selector: m[1].trim(),
       body: m[2],

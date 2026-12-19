@@ -92,7 +92,7 @@ describe("pinned tab live refresh (#96)", () => {
     render(<App />);
     await advance(50);
     expect(attentionBadge()).toBe("3");
-    expect(document.title).toBe("(3) CoDAF — CoDA Factory");
+    expect(document.title).toBe("(3) PartyFact");
 
     const answer = screen.getByLabelText("Answer for run-a") as HTMLInputElement;
     fireEvent.change(answer, { target: { value: "Option A, retry 3x" } });
@@ -109,14 +109,14 @@ describe("pinned tab live refresh (#96)", () => {
     ]);
     expect(attentionBadge()).toBe("2");
     expect(screen.getByRole("heading", { name: "Attention Queue (2)" })).toBeTruthy();
-    expect(document.title).toBe("(2) CoDAF — CoDA Factory");
+    expect(document.title).toBe("(2) PartyFact");
     expect((screen.getByLabelText("Answer for run-a") as HTMLInputElement).value).toBe(
       "Option A, retry 3x"
     );
 
     serverAttention = [];
     await advance(15_000);
-    expect(document.title).toBe("CoDAF — CoDA Factory");
+    expect(document.title).toBe("PartyFact");
   });
 
   it("shows a calm Reconnecting… chip on network or 5xx blips instead of an error page", async () => {
@@ -180,6 +180,6 @@ describe("pinned tab live refresh (#96)", () => {
     });
     await advance(50);
     expect(attentionBadge()).toBe("1");
-    expect(document.title).toBe("(1) CoDAF — CoDA Factory");
+    expect(document.title).toBe("(1) PartyFact");
   });
 });

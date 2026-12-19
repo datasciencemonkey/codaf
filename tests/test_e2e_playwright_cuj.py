@@ -335,7 +335,7 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                 executable_path=CHROME_PATH,
                 headless=True,
                 # SwiftShader keeps WebGL2 available in headless Chrome builds that no longer fall
-                # back to software GL on their own, so the topology strip's real scene is tested.
+                # back to software GL on their own, so the live event strip's real scene is tested.
                 args=["--no-sandbox", "--enable-unsafe-swiftshader"],
             )
             context = browser.new_context(viewport={"width": 1280, "height": 840})
@@ -362,17 +362,19 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             )
             assert "Worker: ACTIVE" in page.locator('[data-testid="status-bar"]').inner_text()
 
-            # Factory Topology strip: the lazy Three.js chunk renders real WebGL2 under strict CSP
+            # Live event strip (#169): the seeded run is one dashed line, drawn by the lazy
+            # Three.js chunk in real WebGL2 under strict CSP, and said in words beside it
             page.wait_for_function(
-                "() => document.querySelector('[data-testid=\"factory-topology\"]')"
+                "() => document.querySelector('[data-testid=\"live-event\"] .pf-det-box')"
                 "?.dataset.renderer === 'webgl'"
             )
-            topology = page.locator('[data-testid="factory-topology"]')
-            assert topology.get_attribute("data-flow") == "live"
-            topology_text = topology.inner_text()
-            for expected_node in ("Control Plane", "Genie One", "Unity Gateway", "run-ask-cuj"):
-                assert expected_node in topology_text
-            assert page.locator('[data-testid="factory-topology"] canvas').count() == 1
+            live = page.locator('[data-testid="live-event"]')
+            assert live.locator("canvas.pf-det-gl").count() == 1
+            assert "1 waiting for your answer (dashed)" in (
+                live.get_by_role("img").get_attribute("aria-label") or ""
+            )
+            assert "run-ask-cuj" in live.get_by_role("list").inner_text()
+            assert "Waiting for your answer" in live.get_by_role("list").inner_text()
 
             # Verify zero XSS & zero links inside Untrusted Agent Question banner
             assert page.evaluate("() => window.__xss === undefined") is True
@@ -591,14 +593,11 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                 "() => (document.querySelector('[data-testid=\"status-bar\"]')"
                 "?.textContent || '').includes('Worker: PAUSED')"
             )
-            assert topology.get_attribute("data-flow") == "paused"
-            assert "Worker paused" in topology.inner_text()
             page.get_by_role("button", name="Resume Worker").click()
             page.wait_for_function(
                 "() => (document.querySelector('[data-testid=\"status-bar\"]')"
                 "?.textContent || '').includes('Worker: ACTIVE')"
             )
-            assert topology.get_attribute("data-flow") == "live"
 
             # 7b. Setup & Auth onboarding CUJ + Dark Mode + Cmd/Ctrl+K Command Palette
             page.get_by_role("button", name="Settings", exact=True).click()
@@ -639,17 +638,10 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             page.get_by_role("button", name="Settings", exact=True).click()
             page.locator('[data-testid="theme-toggle"]').click()
 
-            # Zero horizontal overflow at desktop and laptop widths, once the WebGL strip has
-            # re-laid itself out (its drawing buffer matches the strip's new width)
+            # Zero horizontal overflow at desktop and laptop widths, with the WebGL strip live
             for viewport_width in (1440, 1024):
                 page.set_viewport_size({"width": viewport_width, "height": 840})
-                page.wait_for_function(
-                    "() => { const strip = document.querySelector("
-                    "'[data-testid=\"factory-topology\"]');"
-                    " const canvas = strip?.querySelector('canvas');"
-                    " return !!canvas && canvas.width === Math.floor("
-                    "strip.clientWidth * Math.min(window.devicePixelRatio, 2)); }"
-                )
+                live.locator('.pf-det-box[data-renderer="webgl"]').wait_for()
                 assert page.evaluate(
                     "() => document.documentElement.scrollWidth"
                     " <= document.documentElement.clientWidth"

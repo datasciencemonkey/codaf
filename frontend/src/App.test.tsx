@@ -92,23 +92,21 @@ describe("CoDAF Control Plane SPA", () => {
     expect(screen.getByTestId("setup-checklist")).toBeTruthy();
   });
 
-  it("mounts the factory topology strip and tracks worker pause without a motion runtime", () => {
+  it("mounts the live event strip, empty until there are runs, and folds it away", () => {
     const { container } = render(<App initialAttention={[]} initialPreferences={[]} />);
 
-    // jsdom has neither WebGL2 nor matchMedia: the SVG rendering stands in and nothing animates
-    const strip = screen.getByTestId("factory-topology");
-    expect(strip.dataset.renderer).toBe("svg");
-    expect(strip.dataset.flow).toBe("live");
+    // jsdom has neither WebGL2 nor matchMedia: the SVG detector stands in and nothing animates
+    const strip = screen.getByTestId("live-event");
+    expect(strip.querySelector(".pf-det-box")?.getAttribute("data-renderer")).toBe("svg");
     expect(container.querySelector("canvas")).toBeNull();
     expect(container.querySelector(".codaf-nav")?.hasAttribute("data-indicator")).toBe(false);
+    expect(screen.getByTestId("live-event-empty")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Pause Worker" }));
     expect(screen.getByTestId("status-bar").textContent).toContain("Worker: PAUSED");
-    expect(strip.dataset.flow).toBe("paused");
-    expect(screen.getByTestId("fabric-node-hub").textContent).toBe("Control PlaneWorker paused");
 
     // Typing "factory" + Enter must keep landing on a Factory entry, so no built-in command
-    // (including the topology toggle) may match that word
+    // (including the live event toggle) may match that word
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     fireEvent.change(screen.getByLabelText("Filter commands"), { target: { value: "factory" } });
     expect(screen.queryAllByRole("option")).toHaveLength(0);
@@ -118,15 +116,15 @@ describe("CoDAF Control Plane SPA", () => {
     // Command Palette closes in the same tick (no exit tween here) and can fold the strip away
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     expect((screen.getByLabelText("Filter commands") as HTMLInputElement).value).toBe("");
-    fireEvent.change(screen.getByLabelText("Filter commands"), { target: { value: "Topology" } });
+    fireEvent.change(screen.getByLabelText("Filter commands"), { target: { value: "Live Event" } });
     fireEvent.keyDown(screen.getByLabelText("Filter commands"), { key: "Enter" });
     expect(screen.queryByTestId("command-palette")).toBeNull();
-    expect(screen.getByTestId("factory-topology-summary").textContent).toContain("Worker paused");
-    expect(window.localStorage.getItem("codaf-fabric")).toBe("collapsed");
+    expect(screen.getByTestId("live-event-summary").textContent).toBe("Live eventNo runs yet");
+    expect(window.localStorage.getItem("codaf-live-event")).toBe("collapsed");
 
-    fireEvent.click(screen.getByRole("button", { name: "Show factory topology" }));
-    expect(screen.getByTestId("fabric-node-hub")).toBeTruthy();
-    expect(window.localStorage.getItem("codaf-fabric")).toBe("expanded");
+    fireEvent.click(screen.getByRole("button", { name: "Show live event" }));
+    expect(screen.getByTestId("live-event-empty")).toBeTruthy();
+    expect(window.localStorage.getItem("codaf-live-event")).toBe("expanded");
 
     // Sidebar collapses via topbar button and expands via Ctrl+B
     const shell = container.querySelector(".codaf-shell")!;

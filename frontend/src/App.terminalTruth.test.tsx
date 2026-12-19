@@ -2,8 +2,8 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 
-// #126: the bar keeps re-reading readiness while Ready, and the topology's Unity Gateway node
-// says what the terminal says. #128: a disabled terminal offers no dead terminal actions.
+// #126: the bar keeps re-reading readiness while Ready. #128: a disabled terminal offers no dead
+// terminal actions. (The topology's Unity Gateway node went with the strip in #169.)
 
 interface FakeResponse {
   ok: boolean;
@@ -31,13 +31,6 @@ async function advance(ms: number) {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
   });
-}
-
-function gatewayDetail(): string {
-  const label = [...document.querySelectorAll(".codaf-fabric-label")].find((el) =>
-    (el.textContent ?? "").includes("Unity Gateway")
-  );
-  return label?.querySelector(".codaf-fabric-label-detail")?.textContent ?? "";
 }
 
 describe("terminal truthful readiness in the app shell (#126, #128)", () => {
@@ -95,7 +88,7 @@ describe("terminal truthful readiness in the app shell (#126, #128)", () => {
     );
   });
 
-  it("keeps re-reading status when the first read failed, so 'Checking terminal' never sticks", async () => {
+  it("keeps re-reading status when the first read failed, so the pill catches up to Ready", async () => {
     let fail = true;
     const base = globalThis.fetch as unknown as (i: RequestInfo | URL, n?: RequestInit) => unknown;
     vi.stubGlobal(
@@ -110,18 +103,11 @@ describe("terminal truthful readiness in the app shell (#126, #128)", () => {
     );
     render(<App />);
     await advance(50);
-    expect(gatewayDetail()).toBe("Checking terminal");
+    const pill = () => screen.getByTestId("terminal-ug-status-pill").textContent;
+    expect(pill()).toBe("Coding agents not set up");
     fail = false;
     await advance(15_500);
-    expect(gatewayDetail()).toBe("Ready · system.ai");
-  });
-
-  it("the topology's Unity Gateway node reads the terminal, not 'Connected (SSO OBO)'", async () => {
-    ugStatus = { phase: "idle", installed: false, configured: false, components: {} };
-    render(<App />);
-    await advance(50);
-    expect(gatewayDetail()).toBe("Coding agents not set up");
-    expect(document.body.textContent).not.toMatch(/Unity Gateway\s*Connected/);
+    expect(pill()).toBe("Ready · system.ai");
   });
 
   it("a disabled terminal offers no New Terminal Tab, in the view or the palette", async () => {
@@ -130,7 +116,6 @@ describe("terminal truthful readiness in the app shell (#126, #128)", () => {
     await advance(50);
     expect(screen.getByTestId("terminal-disabled")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /New Terminal Tab/i })).toBeNull();
-    expect(gatewayDetail()).toBe("Terminal off");
 
     fireEvent.keyDown(window, { key: "k", metaKey: true });
     await advance(50);

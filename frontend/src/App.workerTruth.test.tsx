@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 
-// Issue #107: one truthful worker signal across the sidebar pill, topology hub and launch notices.
+// Issue #107: one truthful worker signal across the sidebar pill and launch notices (the
+// topology hub went with the strip in #169).
 
 type Handler = () => Response | Promise<Response>;
 
@@ -72,7 +73,6 @@ const workerPill = () => {
   if (!pill) throw new Error("Worker pill not rendered");
   return pill as HTMLElement;
 };
-const hubDetail = () => screen.getByTestId("fabric-node-hub").textContent;
 const banner = () => screen.getByTestId("action-banner");
 
 async function renderLive() {
@@ -88,7 +88,7 @@ describe("one truthful worker signal (#107)", () => {
     window.history.replaceState(null, "", "#attention");
   });
 
-  it("says Worker: OFFLINE in warn tone, with the heartbeat age, and the hub agrees", async () => {
+  it("says Worker: OFFLINE in warn tone, with the heartbeat age", async () => {
     workerStatus = OFFLINE;
     stubBackend();
     await renderLive();
@@ -98,9 +98,6 @@ describe("one truthful worker signal (#107)", () => {
     expect(workerPill().getAttribute("title")).toBe(
       "Factory worker heartbeat is 9 min old — queued runs will not start"
     );
-    expect(hubDetail()).toBe("Control PlaneWorker offline");
-    expect(screen.getByTestId("fabric-node-hub").className).toContain("is-warn");
-    expect(screen.getByTestId("factory-topology").dataset.flow).toBe("paused");
   });
 
   it("scales the tooltip age to hours like the Attention Queue card", async () => {
@@ -115,14 +112,13 @@ describe("one truthful worker signal (#107)", () => {
     );
   });
 
-  it("lets an owner pause outrank a stale heartbeat on the pill and the hub", async () => {
+  it("lets an owner pause outrank a stale heartbeat on the pill", async () => {
     workerStatus = { ...OFFLINE, paused: true };
     stubBackend();
     await renderLive();
 
     await waitFor(() => expect(workerPill().textContent).toBe("Worker: PAUSED"));
     expect(workerPill().className).toContain("is-warn");
-    expect(hubDetail()).toBe("Control PlaneWorker paused");
   });
 
   it("never raises a false OFFLINE alarm on a fresh install with no heartbeat yet", async () => {
@@ -132,8 +128,6 @@ describe("one truthful worker signal (#107)", () => {
 
     await waitFor(() => expect(workerPill().textContent).toBe("Worker: ACTIVE"));
     expect(workerPill().className).toContain("is-ok");
-    expect(hubDetail()).toBe("Control PlaneWorker active");
-    expect(screen.getByTestId("factory-topology").dataset.flow).toBe("live");
   });
 
   it("flips OFFLINE and back on the background poll, without a manual refresh", async () => {
@@ -156,12 +150,10 @@ describe("one truthful worker signal (#107)", () => {
       workerStatus = OFFLINE;
       await advance(15_000);
       expect(workerPill().textContent).toBe("Worker: OFFLINE");
-      expect(hubDetail()).toBe("Control PlaneWorker offline");
 
       workerStatus = ONLINE;
       await advance(15_000);
       expect(workerPill().textContent).toBe("Worker: ACTIVE");
-      expect(hubDetail()).toBe("Control PlaneWorker active");
     } finally {
       delete (document as unknown as Record<string, unknown>).visibilityState;
     }

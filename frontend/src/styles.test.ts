@@ -36,7 +36,12 @@ function selectors(): string[] {
 describe("styles.css", () => {
   it("styles every codaf-* class the components render", () => {
     // localStorage keys share the prefix but are not class names
-    const storageKeys = new Set(["codaf-theme", "codaf-sidebar-collapsed", "codaf-active-conversation"]);
+    const storageKeys = new Set([
+      "codaf-theme",
+      "codaf-sidebar-collapsed",
+      "codaf-active-conversation",
+      "codaf-live-event",
+    ]);
     const allCss = [css, ...Object.values(componentCss)].join("\n");
     const defined = new Set(allCss.match(/\.codaf-[a-z0-9-]+/g)?.map((c) => c.slice(1)));
     const missing = new Set<string>();
@@ -134,8 +139,8 @@ describe("workstation palette (#161)", () => {
   it("restates the Home --pf-* palette on the workstation's own root tokens", () => {
     // home.css scopes --pf-* to .pf-page (#147), so the values are restated, never referenced
     const pf = {
-      light: tokens(homeCss, ".pf-page"),
-      dark: tokens(homeCss, ':root[data-theme="dark"] .pf-page'),
+      light: tokens(homeCss, ".pf-page,\n.pf-tokens"),
+      dark: tokens(homeCss, ':root[data-theme="dark"] .pf-page,\n:root[data-theme="dark"] .pf-tokens'),
     };
     const mapped = {
       canvas: "ground", surface: "panel", ink: "ink", "ink-secondary": "ink-2", rule: "rule",

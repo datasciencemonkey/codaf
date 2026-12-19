@@ -38,12 +38,13 @@ describe("EventDisplaySvg accessibility (§15)", () => {
 });
 
 describe("EventDisplaySvg mark encodings (§3)", () => {
-  // [state, drawn dashed and thinner, draws a result block]
+  // [state, drawn dashed and thinner, draws a result block, draws an amber block (#169)]
   it.each([
-    ["landed", false, true],
-    ["running", false, false],
-    ["drafted", true, false],
-  ] as const)("a %s run", (state, dashed, block) => {
+    ["landed", false, true, false],
+    ["running", false, false, false],
+    ["drafted", true, false, false],
+    ["stopped", false, false, true],
+  ] as const)("a %s run", (state, dashed, block, halt) => {
     const run: EventRun = { id: "r1", agent: "claude", heading: -40, rho: 500, state };
     const { container } = render(
       <EventDisplaySvg
@@ -56,6 +57,26 @@ describe("EventDisplaySvg mark encodings (§3)", () => {
     expect(lines[0].classList.contains("pf-det-run-claude")).toBe(true);
     expect(lines[1].classList.contains("pf-det-run-codex")).toBe(true);
     expect(container.querySelectorAll(".pf-det-hit")).toHaveLength(block ? 2 : 0);
+    expect(container.querySelectorAll(".pf-det-halt")).toHaveLength(halt ? 2 : 0);
+  });
+
+  it("draws a judge flag as a keyed amber outline at ring 3, never as stopped-action bars", () => {
+    const { container } = render(
+      <EventDisplaySvg
+        model={{
+          ...EMPTY_EVENT,
+          flags: [{ id: "f1", agent: "codex", heading: -40, rho: -160, key: "C" }],
+        }}
+      />,
+    );
+    const group = container.querySelector('g[data-mark="f1"]')!;
+    expect(group.getAttribute("data-kind")).toBe("flag");
+    expect(group.getAttribute("data-agent")).toBe("codex");
+    expect(group.querySelector(".pf-det-key")?.textContent).toBe("C");
+    expect(group.querySelectorAll(".pf-det-flag")).toHaveLength(2);
+    expect(group.querySelectorAll(".pf-det-dep")).toHaveLength(0);
+    // Its bars start just outside ring 3 (radius 226)
+    expect(group.querySelector(".pf-det-flag")?.getAttribute("x")).toBe("228");
   });
 
   it("draws Home's event as one group per mark, amber only on stopped actions", () => {
