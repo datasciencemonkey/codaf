@@ -7,7 +7,9 @@ desktop and 390×844, light and dark: signed out -> code shown -> confirm (wrong
 
 Then the PartyFact launch journey (#150): Home -> Launch with the request carried over -> the
 Launch page's own secure-code sign-in against the same mock IdP -> workstation Chat with the
-turn sent to the (mocked) orchestrator, with zero console errors and zero CSP violations.
+turn sent to the (mocked) orchestrator, with zero console errors and zero CSP violations. On the
+way (#152, design spec §9) the sign-in flashes the rings and fills the step circle, and the
+submit expands the vertex ring before the workstation appears.
 """
 
 from __future__ import annotations
@@ -249,6 +251,14 @@ _LAUNCH_ERRORS_JS = """
     window.__cspViolations = [];
     document.addEventListener('securitypolicyviolation',
         (e) => window.__cspViolations.push(`${e.violatedDirective} ${e.blockedURI}`));
+    // §9 motion that ends before an assertion could see it: the sign-in flash and the vertex
+    // ring expansion, as (attribute, value, ms) when each is set
+    window.__motion = [];
+    new MutationObserver((records) => records.forEach((m) => {
+        const value = m.target.getAttribute(m.attributeName);
+        if (value !== null) window.__motion.push([m.attributeName, value, performance.now()]);
+    })).observe(document, {attributes: true, subtree: true,
+        attributeFilter: ['data-flash', 'data-fire']});
 """
 
 
@@ -321,6 +331,26 @@ def _launch_journey(
         "() => document.querySelector('.pf-step')?.dataset.state === 'signed-in'"
     )
     assert step.get_attribute("data-done") == "true"
+    # §9: the step circle fills with Lava, and rings 1 to 5 flash one beat apart
+    assert [m[:2] for m in page.evaluate("window.__motion")] == [["data-flash", "signin"]]
+    # It is over in 650 ms; set it again to read the rules it applies without racing them
+    page.wait_for_function("() => !document.querySelector('[data-flash]')")
+    flash = page.evaluate(
+        """() => {
+            const stage = document.querySelector('.pf-stage');
+            stage.dataset.flash = 'signin';
+            const rings = [...stage.querySelectorAll('.pf-det > g')].slice(0, 5)
+                .map((g) => getComputedStyle(g.lastElementChild.previousElementSibling))
+                .map((cs) => `${cs.animationName} ${cs.animationDelay} ${cs.animationDuration}`);
+            const seal = getComputedStyle(stage.querySelector('.pf-step-n')).transitionDuration;
+            delete stage.dataset.flash;
+            return [rings, seal];
+        }"""
+    )
+    assert flash == [
+        [f"pf-ring-flash {d}s 0.37s" for d in ("0", "0.07", "0.14", "0.21", "0.28")],
+        "0.3s, 0.3s, 0.3s",
+    ], flash
     assert "Signed in as you · all-apis · renews until" in (step.text_content() or "")
     _no_secrets("Launch signed in")
     _assert_contained(page, "Launch signed in")
@@ -328,6 +358,9 @@ def _launch_journey(
 
     page.get_by_role("button", name="Launch the agent").click()
     page.locator(".codaf-shell").wait_for()
+    # The vertex ring expanded first, and the workstation appeared once it had (420 ms)
+    fire = [m for m in page.evaluate("window.__motion") if m[0] == "data-fire"]
+    assert len(fire) == 1, fire
     page.wait_for_function(
         "() => (document.querySelector('[data-testid=\"a2ui-surface\"]')?.textContent || '')"
         ".includes('Launch request received by the planner.')"
