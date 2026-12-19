@@ -55,6 +55,8 @@ class SecureCodeIdP:
         self.device_starts: list[dict[str, str]] = []
         self.token_requests: list[dict[str, str]] = []
         self.wrong_path_hits = 0
+        # Sandboxes API calls the app makes against this workspace: (method, path) (#163)
+        self.sandbox_calls: list[tuple[str, str]] = []
         self.lock = threading.Lock()
 
     # ------------------------------------------------------------------ test helpers
@@ -99,6 +101,11 @@ class SecureCodeIdP:
                         self.device_endpoint_override or f"{self.base}/oidc/v1/device/auth"
                     )
                 return 200, meta
+            if path.startswith("/api/2.0/sandboxes"):
+                self.sandbox_calls.append((method, path))
+                if method == "GET" and path == "/api/2.0/sandboxes":
+                    return 200, {"sandboxes": []}
+                return 404, {"error": "not_found"}
             if path == WRONG_DEVICE_PATH:
                 self.wrong_path_hits += 1
                 return 404, {"error": "not_found"}

@@ -260,8 +260,11 @@ const PREREQUISITES: [string, ReactNode, string][] = [
 ];
 
 /**
- * `/api/setup/status` reports none of these today, so each is shown as text alone: never a
- * state the backend did not report (§6.3).
+ * Each is shown as text alone: never a state the backend did not report (§6.3). Since #163
+ * `/api/setup/status` has Sandboxes, judge and tracing fields, but none of them confirms one of
+ * these items as Ready or Not found: Sandboxes is whether the API answered the secure-code
+ * identity (a failure is not "not enabled"), the judge warehouse is configuration that is not
+ * checked, and tracing is "unknown". Launch's readout shows them as reported.
  */
 function BeforeSection() {
   return (

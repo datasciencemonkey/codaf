@@ -58,6 +58,7 @@ def test_secure_code_sign_in_states_in_real_chrome(
     import codaf.runtime as runtime
 
     monkeypatch.setattr(runtime, "COMPONENTS", runtime.build_component_registry())
+    monkeypatch.delenv("CODAF_JUDGE_WAREHOUSE_ID", raising=False)
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
@@ -241,6 +242,8 @@ def test_secure_code_sign_in_states_in_real_chrome(
     assert page_errors == []
     assert [e for e in console_errors if "Content Security Policy" in e] == []
     assert idp.wrong_path_hits == 0
+    # The readout's Sandboxes row only ever lists, one page of one (#163): it never creates
+    assert idp.sandbox_calls and set(idp.sandbox_calls) == {("GET", "/api/2.0/sandboxes")}
     assert all(
         s == {"client_id": "databricks-cli", "scope": "all-apis offline_access"}
         for s in idp.device_starts
@@ -266,6 +269,21 @@ _LAUNCH_ERRORS_JS = """
         }
     });
 """
+
+
+_READOUT_JS = (
+    "() => [...document.querySelectorAll('.pf-readout tr')]"
+    ".map((tr) => [...tr.cells].map((c) => c.textContent))"
+)
+_ROW_NAMES_SIGNED_OUT = ["Identity", "Reach", "Runs", "Sandboxes", "Injection judge", "Tracing"]
+# Every readout cell can be seen (scrolled to, not clipped or covered), even on a short window
+# where the chips wrap (#163)
+_READOUT_VISIBLE_JS = """() => [...document.querySelectorAll('.pf-readout td')].every((c) => {
+    c.scrollIntoView({block: 'center'});
+    const r = c.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + Math.min(r.width - 1, 10), r.top + r.height / 2);
+    return hit !== null && c.contains(hit);
+})"""
 
 
 def _launch_journey(
@@ -308,6 +326,17 @@ def _launch_journey(
         "() => document.activeElement?.textContent === 'Sign in with secure code'"
     )
     assert step.get_attribute("data-state") == "signed-out"
+    # §7.3's six rows, from /api/me, the secure-code status and /api/setup/status (#163). The
+    # copy itself is installStatus.test.ts's; here the rows are wired and visible.
+    page.wait_for_function(f"() => ({_READOUT_JS})().length === 6")
+    rows = page.evaluate(_READOUT_JS)
+    assert [r[0] for r in rows] == _ROW_NAMES_SIGNED_OUT
+    assert rows[0][1] == "owner-138"
+    page.set_viewport_size({"width": 1024, "height": 760})
+    assert page.evaluate(_READOUT_VISIBLE_JS)
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.evaluate("() => window.scrollTo(0, 0)")
+    sandboxes_signed_out = rows[3][1]
     _assert_contained(page, "Launch signed out")
 
     page.get_by_role("button", name="Sign in with secure code").click()
@@ -358,6 +387,13 @@ def _launch_journey(
     )
     assert flash == [f"pf-ring-flash {d}s 0.37s" for d in ("0", "0.07", "0.14", "0.21", "0.28")]
     assert "Signed in as you · all-apis · renews until" in (step.text_content() or "")
+    # Signed in, the Sandboxes row is read again: the mock workspace answers the list probe
+    page.wait_for_function(
+        f"(before) => ({_READOUT_JS})()[3]?.[1] !== before", arg=sandboxes_signed_out
+    )
+    rows = page.evaluate(_READOUT_JS)
+    assert [r[0] for r in rows] == ["Identity", "Reach", "Renews until", *_ROW_NAMES_SIGNED_OUT[3:]]
+    assert rows[3][1] == "Reachable"
     _no_secrets("Launch signed in")
     _assert_contained(page, "Launch signed in")
     page.screenshot(path=str(shots / "150-cuj-launch-signed-in.png"))

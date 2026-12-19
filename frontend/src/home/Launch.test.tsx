@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { formatRenewsUntil } from "../auth/SecureCodeSignIn";
 import { peekChatHandoff, saveLaunchDraft, takeChatHandoff } from "./handoff";
+import { installRows, type InstallStatus } from "./installStatus";
 import { Launch } from "./Launch";
 import {
   createFakeSecureCodeClient,
@@ -23,7 +24,7 @@ const signInButton = () => screen.getByRole("button", { name: /^Sign in (with se
 const confirmBox = () => screen.getByLabelText(/confirmation code/i);
 
 async function mount(fake: FakeSecureCodeClient) {
-  const view = render(<Launch client={fake} />);
+  const view = render(<Launch client={fake} installStatus={async () => null} />);
   await waitFor(() => expect(step().dataset.state).not.toBe("loading"));
   // The first settled status moves focus (§7.4) in a passive effect, which can run after the DOM
   // shows the state; wait for it, so a test's own focus is never overtaken by it
@@ -302,6 +303,28 @@ describe("Launch sign-in states (design spec §7.2)", () => {
     // The page holds only the user code and the URL: never the flow id (or any token)
     expect(container.innerHTML).not.toContain(FAKE_FLOW.flowId);
     await act(async () => fake.release());
+  });
+});
+
+describe("Launch install readout (design spec §7.3, #163)", () => {
+  afterEach(() => window.sessionStorage.clear());
+
+  it("adds the rows the backend reported and reads them again after sign-in", async () => {
+    const before: InstallStatus = {
+      sandboxes: { state: "needs_sign_in", error: null },
+      judge: { warehouseId: null, block: 0.9, flag: 0.8 },
+      tracing: { state: "unknown" },
+    };
+    const after: InstallStatus = { ...before, sandboxes: { state: "reachable", error: null } };
+    const installStatus = vi.fn().mockResolvedValueOnce(before).mockResolvedValueOnce(after);
+    const fake = createFakeSecureCodeClient({ renewsUntil: RENEWS });
+    render(<Launch client={fake} installStatus={installStatus} />);
+    await waitFor(() => expect(readoutRows().slice(3)).toEqual(installRows(before)));
+    await openCode();
+    fireEvent.change(confirmBox(), { target: { value: fake.confirmationCode } });
+    fireEvent.click(screen.getByRole("button", { name: "Finish sign-in" }));
+    await waitFor(() => expect(readoutRows().slice(3)).toEqual(installRows(after)));
+    expect(installStatus).toHaveBeenCalledTimes(2);
   });
 });
 
