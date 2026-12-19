@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import re
 import tarfile
@@ -15,6 +16,8 @@ from codaf.skills.partner import Track
 ROOT = Path(__file__).resolve().parents[1]
 PIN = "16d7c18a823c75c60b5df07fcdf07847259e20e3"
 DATABRICKS_PIN = "be3d63652d5eb42da856acd925858cec15d5d089"
+# sha256 of upstream mcp/tools/validator.py at PIN (recorded in skills/partner/VENDORED.md).
+VALIDATOR_UPSTREAM_SHA256 = "5162c28f384943613b10cd2b5a673662c17f729d9f987298ab9539f8d2259f73"
 
 ALL_18 = (
     "adding-databricks-connector", "build-report", "connector-structure", "connector-testing",
@@ -84,6 +87,32 @@ def test_every_worker_gets_the_databricks_skills_plus_its_track(
     assert sources[0] == (databricks.DATABRICKS_SKILLS_ROOT, databricks.ALL_DATABRICKS_SKILLS)
     rest = tuple(s for _, names in sources[1:] for s in names)
     assert rest == (partner.TRACK_SKILLS[Track(partner_skills)] if track else ())
+
+
+@pytest.mark.parametrize("root", [partner.PARTNER_SKILLS_ROOT, databricks.DATABRICKS_SKILLS_ROOT])
+def test_vendored_files_are_byte_for_byte_upstream(root: Path) -> None:
+    """UPSTREAM.sha256 was generated from the pinned upstream clone (VENDORED.md recipe)."""
+    manifest = {}
+    for line in (root / "UPSTREAM.sha256").read_text().splitlines():
+        digest, rel = line.split("  ", 1)
+        manifest[rel] = digest
+    local = {
+        p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in root.rglob("*")
+        if p.is_file() and p.name not in {"VENDORED.md", "UPSTREAM.sha256"}
+    }
+    assert local == manifest
+
+
+def test_vendored_validator_is_upstream_below_its_six_line_notice() -> None:
+    pwaf = ROOT / "backend/codaf/evidence/pwaf"
+    lines = (pwaf / "validator.py").read_bytes().split(b"\n")
+    assert all(line.startswith(b"# ") for line in lines[:6])
+    body = b"\n".join(lines[6:])
+    assert hashlib.sha256(body).hexdigest() == VALIDATOR_UPSTREAM_SHA256
+    assert VALIDATOR_UPSTREAM_SHA256 in (partner.PARTNER_SKILLS_ROOT / "VENDORED.md").read_text()
+    for name in ("LICENSE.md", "NOTICE.txt"):
+        assert (pwaf / name).read_bytes() == (partner.PARTNER_SKILLS_ROOT / name).read_bytes()
 
 
 def test_every_bundle_carries_the_vendored_skills_its_skills_link_to() -> None:

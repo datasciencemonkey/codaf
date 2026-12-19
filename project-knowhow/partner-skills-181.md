@@ -9,7 +9,9 @@ add-skill UI are A2. Code: `backend/codaf/skills/` (mapping, archive), `executio
 ## Vendored, pinned, nothing fetched at runtime
 - **Partner AI Dev-Kit** `databricks-solutions/partner-ai-dev-kit@16d7c18`: 18 skills in
   `skills/partner/`, plus `validate_pwaf` in `backend/codaf/evidence/pwaf/validator.py`
-  (byte-for-byte below a 6-line notice, stdlib only, excluded from ruff). See
+  (byte-for-byte below a 6-line notice, stdlib only; ruff ignores only upstream's own style codes).
+  `UPSTREAM.sha256` in each skills tree, generated from the pinned clone, and the validator body's
+  upstream sha256 are checked by tests. See
   `skills/partner/VENDORED.md`.
   - Upstream HEAD has **19** skills. #1 (2026-12-18) added `databricks-partner-access-inventory`,
     which ships a binary `.xlsx` and helper scripts. We left it out for a separate Marketplace
@@ -82,8 +84,17 @@ add-skill UI are A2. Code: `backend/codaf/skills/` (mapping, archive), `executio
 
 ## Evidence pack
 - **When:** only after `in_review`, meaning the bundle check passed and the PR opened, and only
-  for a factory with a track. It runs in the worker (app process), never in the Sandbox. A failure
-  is logged and never changes the outcome.
+  for a factory with a track. It is a **background task** (`FactoryWorker._evidence_tasks`, cancelled
+  on `stop`), so a slow repo never holds up reconcile of other runs. It runs in the app, never in
+  the Sandbox. A build that fails or times out is recorded as `status: failed` with a token-free
+  reason, and the card says so: a repo cannot hide its evidence by breaking the build. The run's
+  outcome never changes.
+- **Fail closed:** if any file validate_pwaf would have read was left out (over 1 MiB, or past
+  the 5000-file or 32 MiB caps; `HeadTree.incomplete`), the pack adds an `evidence-tree-complete`
+  FAIL check and the overall result is FAIL. The review showed that 4995 padding files pushed a
+  hard-coded token out of the tree and left a PASS. Trees over 50k entries are refused before
+  parsing (1M entries used 685 MB RSS). An upstream crash (a directory named `run_tests.sh`
+  raises `IsADirectoryError`) becomes a `validate-pwaf-error` FAIL check.
 - **Head tree (`evidence/tree.py`), hostile input:**
   1. Re-check the bundle sha256.
   2. `clone --bare` the origin mirror (`GitHubPublisher.origin_for`, the publisher's cached
@@ -100,12 +111,18 @@ add-skill UI are A2. Code: `backend/codaf/skills/` (mapping, archive), `executio
   `(?![>\s]*["']?\s*#)` backtracks quadratically on a whitespace run. Measured: 32 Ki spaces took
   3.3 s and 128 Ki took 45 s, so a 1 MiB file would take most of an hour. A thread cannot be
   stopped, and the reconcile awaits the build.
-  - So the whole build (tree, validate_pwaf, proof) runs in `python -s -m codaf.evidence.runner`:
-    JSON spec on stdin, the event payload on stdout.
-  - The child gets a minimal env (`PATH`, `PYTHONPATH`, `LANG` only, so no app secrets), its own
-    session, and a 120 s wall clock. On expiry the process group is killed and no pack is
+  - So the whole build (tree, validate_pwaf, proof) runs in a child: JSON spec on stdin, the event
+    payload on stdout.
+  - The child runs `python -I -c "sys.path.insert(0, <backend>); …runner.main()"` (`child_argv`)
+    from a fresh private cwd. `-s -m` was not enough: `-m` puts the cwd on `sys.path`, and the
+    review got a planted `json.py` to run there.
+  - It gets only `PATH` and `LANG` in its env, its own session, `RLIMIT_AS` 2 GiB (inherited by
+    git) and a 120 s wall clock. On expiry the process group is killed and a failed pack is
     recorded.
-  - A test drives the real 200 Ki-space input through a 2 s limit.
+  - It runs as the app's uid, so this bounds time and memory and keeps repo content from steering
+    imports; it is not a privilege boundary.
+  - Tests drive the real 200 Ki-space input through a 2 s limit, and plant a `json.py` in the
+    child's cwd (the test fails without `-I`).
 - **Why not run validate_pwaf on the download:** upstream `rglob` plus `is_file()` follows
   symlinks and reads every file. A FIFO or `/dev/zero` link would hang it, and a link could point
   at app files.
@@ -132,9 +149,14 @@ add-skill UI are A2. Code: `backend/codaf/skills/` (mapping, archive), `executio
     `-build_report.md` and `-user-agent-proof.md`. PE has no naming for them yet.
   - **Confirm the 04 mapping with PE.**
 - **Storage:**
-  - **Authoritative copy:** one `codaf.events` row (`source='worker'`, `type='evidence_pack'`)
-    holding the summary, `files[{name,kind,media_type,size,sha256}]` and `contents[]` (base64, same
-    order).
+  - **Authoritative copy:** two `codaf.events` rows (`source='worker'`) written in one fenced
+    CTE. `evidence_pack` holds the summary and `files[{name,kind,media_type,size,sha256}]`.
+    `evidence_files` holds `{pack_event_id, contents[]}` (base64, same order).
+    - The run list's LATERAL reads only `evidence_pack`.
+    - The SSE tail (`/api/runs/{id}/stream`) and Path A `follow_run` skip `evidence_files`
+      (`type <> 'evidence_files'`).
+    - Before the split, every list detoasted the blobs and every tail sent them to the browser and
+      the Omnigent client.
   - **Workspace copy:** `SandboxTarget.store_evidence` writes `<run folder>/evidence/<name>` through
     `WorkspaceRunFolderReader.write_file`. It refuses any path but
     `/Workspace/Users/<u>/.partyfact/runs/<id>/evidence/<file>` and uploads `ImportFormat.RAW`. It
@@ -142,8 +164,9 @@ add-skill UI are A2. Code: `backend/codaf/skills/` (mapping, archive), `executio
   - **Not verified live:** the RAW upload of `.md`/`.json` with em-dash names (the live agent
     declined a workspace write plus delete outside its brief). If it fails, the pack is still
     served from Lakebase.
-  - The workspace copy is written while the Sandbox still exists (before `cleanup`), and the run
-    folder is agent-writable, so the app never serves from it.
+  - The workspace copy is written by the background task, after the Sandbox is deleted, and only
+    with the live lease (checked right before the write). The run folder is agent-writable from
+    any other Sandbox of the same user, so the app never serves from it.
 - **One reader (`evidence/store.py`):** `await load_evidence_summary(conn, run_id)` returns the
   re-validated summary, without contents, or None. `await load_evidence_files(conn, run_id)` returns
   `{index: (name, media_type, bytes)}`, all sha256-checked, else `EvidenceUnavailableError`. The
@@ -152,8 +175,9 @@ add-skill UI are A2. Code: `backend/codaf/skills/` (mapping, archive), `executio
   is A2's job.
 - **API:**
   - `results.evidence` is re-validated: names are `[^/\\\0-\x1f]{1,200}`, kinds come from the
-    enum, sha256 must be hex, and the PR link must be on `https://github.com/`. The list query uses
-    `e.data - 'contents'`, so 50 runs never pull the blobs.
+    enum, sha256 must be hex, and the PR link must be on `https://github.com/`. A malformed listing
+    serves nothing (whole pack or nothing). A failed pack shows `status: failed` with its reason,
+    and no files.
   - `GET /api/runs/{id}/evidence/{index}` (the index into the stored list, so dropped entries never
     shift it) and `/evidence.zip` serve the bytes only if **every** listed file matches its sha256
     (all or nothing). They use `attachment` with an RFC 5987 `filename*` for the em dashes,
@@ -164,6 +188,15 @@ add-skill UI are A2. Code: `backend/codaf/skills/` (mapping, archive), `executio
     the same fill-versus-outline split as the judge pills.
   - `styles.test.ts` fails on any `codaf-*` class without a rule, so plain spans carry no class.
   - The Home page's evidence-pack column lost its "Not in this build yet" marker.
+
+## Open items
+- **Images (Marketplace):** `skills/databricks/*/assets/*.png|svg` (Codex icons) ship byte-for-byte.
+  We read "no prebuilt binaries" as executables only. Confirm with the Marketplace PM; the
+  options are in `skills/databricks/VENDORED.md`.
+- **PE naming:** confirm that the evidence belongs under 04 as 04a–04c.
+- **Upstream validate_pwaf (report to the PWAF owners, do not patch):** the hard-coded-value
+  check skips any line containing `//`, so a line with a URL never fails it. Its URL lookahead is
+  quadratic on whitespace runs.
 
 ## Pitfalls
 - Running `npx prettier` reflows the whole file: this repo has no Prettier config and lines run to

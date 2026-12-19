@@ -17,13 +17,16 @@ The Databricks License (the same terms as the Partner AI Dev-Kit, `skills/partne
 allows copying and redistributing the files **only for use within or connecting to the Databricks
 Services**. PartyFact is a Databricks App and the skills run in Databricks Sandboxes. We ship
 `LICENSE` and `NOTICE` with the files and change none of them. `NOTICE` also covers the
-Apache-2.0 MLflow-derived files under `databricks-mlflow-evaluation/references/` and
-`databricks-mlflow-tracing/references/`, whose own `LICENSE` copies are vendored with them. This
+Apache-2.0 MLflow-derived files. Its paths are relative to the upstream plugin folder:
+`skills/databricks-mlflow-evaluation/references/` there is
+`skills/databricks/databricks-mlflow-evaluation/references/` here, and the same holds for
+`databricks-mlflow-tracing`. Their own `LICENSE` copies are vendored with them. This
 repo's MIT licence does not cover these files.
 
 ## What is and is not vendored
-- Vendored: every folder in `plugins/databricks/claude/skills/`, byte-for-byte (regular files only;
-  the tag has no symlinks).
+- Vendored: every folder in `plugins/databricks/claude/skills/`, byte-for-byte (regular files only,
+  mode 0644; the tag has no symlinks). `UPSTREAM.sha256` holds the sha256 of every file,
+  generated from the pinned clone, and a test fails on any local edit, addition or removal.
 - Not vendored: the plugin's `hooks/` and `commands/`, the other harness plugins
   (`antigravity`, `codex`, `copilot`, `cursor`), `rules/`, `experimental/`, `metaplugin/` and
   the repo tooling.
@@ -43,6 +46,17 @@ repo's MIT licence does not cover these files.
   `databricks-genie-migrate`, `databricks-lakeflow-connect-saas`, `databricks-mlflow-tracing`,
   `databricks-sandbox` and `databricks-serverless-migration-api`.
 
+## Non-text files (open question for the Marketplace review)
+Each skill has `assets/databricks.png` and `assets/databricks.svg` (39 of each, 624 KB of PNG in
+all), the icons that `agents/openai.yaml` names as `icon_large` and `icon_small` for Codex. They
+are images, not executables. We read the build-to rule "no prebuilt binaries" (spec §11) as
+executable code, which these are not. They stay byte-for-byte, because the yaml refers to them
+and dropping them would make these files differ from upstream. The same reading would cover the
+Partner AI Dev-Kit's `.xlsx` sample, which is left out for scope reasons, not for this rule (see
+`skills/partner/VENDORED.md`). **Confirm with the Marketplace PM** (alongside spec §16 O1). If
+images count, drop the `assets/` folders and the `interface` icon keys, regenerate
+`UPSTREAM.sha256` and mark those files modified.
+
 ## Marketplace audit
 The audit bans `all-apis`, `databricks-cli` and token-create strings under `backend/codaf` only.
 Several skills document the CLI and its OAuth client, which is fine here because `skills/` is
@@ -61,15 +75,20 @@ GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
       -c protocol.allow=never -c protocol.https.allow=always \
       clone --depth 1 --branch "$TAG" --no-recurse-submodules \
       https://github.com/databricks/databricks-agent-skills.git "$D/src"
-git -C "$D/src" log -1 --format='%H %cI'        # the new commit
-find "$D/src/plugins/databricks/claude/skills" -type l   # must print nothing
-diff "$D/src/LICENSE" skills/databricks/LICENSE           # stop if the licence changed
+COMMIT=<the commit the tag must point at>      # a tag can move; check it
+test "$(git -C "$D/src" rev-parse HEAD)" = "$COMMIT" || echo "STOP: $TAG is not $COMMIT"
+S="$D/src/plugins/databricks/claude/skills"
+test -z "$(find "$S" -type l)" || echo "STOP: symlinks"
+test -z "$(find "$S" -type f -perm -u+x)" || echo "STOP: executables"
+diff "$D/src/LICENSE" skills/databricks/LICENSE || echo "STOP: the licence changed"
 ```
 
 Then, from the repo root:
 1. `rm -rf skills/databricks/databricks-*` and copy every folder of
    `"$D/src/plugins/databricks/claude/skills/"` into `skills/databricks/` (regular files, 0644).
-2. Copy `LICENSE` and `NOTICE` from the plugin folder.
+2. Copy `LICENSE` and `NOTICE` from the plugin folder, then regenerate the manifest from the
+   clone: `(cd "$S" && find . -type f | sed 's|^\./||' | sort | xargs -d '\n' sha256sum;
+   cd .. && sha256sum LICENSE NOTICE) > skills/databricks/UPSTREAM.sha256`.
 3. Update `ALL_DATABRICKS_SKILLS` in `backend/codaf/skills/databricks.py`, the table above and the
    pin in `tests/test_worker_skills_181.py`.
 4. Run `uv run --no-sync pytest -q tests/test_worker_skills_181.py` (it fails on a name clash
