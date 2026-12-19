@@ -222,6 +222,123 @@ def extract_summary(events_path: Path) -> str | None:
     return None
 
 
+# --- approve-and-resume (#191, spec §9.5) ----------------------------------------------------
+APPROVAL_REQUESTS_FILE = "approval_requests.jsonl"
+SESSION_SNAPSHOT_FILE = "session.jsonl"
+SESSION_META_FILE = "session.json"
+SESSION_MAX_BYTES = 16 * 1024 * 1024
+_REQUESTS_MAX_BYTES = 2 * 1024 * 1024
+_SESSION_ID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+APPROVAL_QUESTION = (
+    "PartyFact's guard blocked {n} call(s) in this attempt. Approve or reject each one in the "
+    "Attention Queue; the run then continues in a new attempt."
+)
+WIP_COMMIT_MESSAGE = "PartyFact: work in progress before the owner's decision"
+
+
+def pending_approval_requests(run_folder: Path) -> int:
+    """How many pf-guard denials of this attempt the owner could approve.
+
+    The file is agent-writable: this only decides whether the attempt pauses. Approval itself
+    happens in the app, which recomputes everything from the command text.
+    """
+    try:
+        fd = os.open(run_folder / APPROVAL_REQUESTS_FILE, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return 0
+    with os.fdopen(fd, "rb") as fh:
+        raw = fh.read(_REQUESTS_MAX_BYTES)
+    count = 0
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if (
+            isinstance(record, dict)
+            and isinstance(record.get("tool"), str)
+            and isinstance(record.get("command"), str)
+            and record.get("approvable") is not False
+        ):
+            count += 1
+    return count
+
+
+def session_id_from_events(events_path: Path, harness: str) -> str | None:
+    """The agent's session id from its own JSON events (Claude ``session_id``, Codex
+    ``thread.started`` ``thread_id``), or None."""
+    try:
+        with events_path.open("rb") as fh:
+            head = fh.read(_SUMMARY_TAIL_BYTES).decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in head.splitlines():
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        value = (
+            record.get("thread_id")
+            if harness == "codex" and record.get("type") == "thread.started"
+            else record.get("session_id") if harness != "codex" else None
+        )
+        if isinstance(value, str) and _SESSION_ID_RE.match(value):
+            return value
+    return None
+
+
+def _session_root(home: str, harness: str) -> Path:
+    if harness == "codex":
+        return Path(home) / CODEX_HOME_DIRNAME / "sessions"
+    return Path(home) / ".claude" / "projects"
+
+
+def snapshot_session(run_folder: Path, harness: str, session_id: str, home: str) -> bool:
+    """Copy the agent's session file into the run folder (``session.jsonl`` + ``session.json``)."""
+    root = _session_root(home, harness)
+    pattern = (
+        f"*/*/*/rollout-*{session_id}.jsonl" if harness == "codex" else f"*/{session_id}.jsonl"
+    )
+    for path in sorted(root.glob(pattern)):
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode) or st.st_size > SESSION_MAX_BYTES:
+            continue
+        (run_folder / SESSION_SNAPSHOT_FILE).write_bytes(path.read_bytes())
+        meta = {
+            "harness": harness,
+            "session_id": session_id,
+            "relative_path": path.relative_to(root).as_posix(),
+        }
+        (run_folder / SESSION_META_FILE).write_text(json.dumps(meta), encoding="utf-8")
+        return True
+    return False
+
+
+def _commit_wip(repo_dir: Path) -> None:
+    """Keep uncommitted work: one WIP commit, so wip.bundle carries it to the next attempt."""
+    git_bin = shutil.which("git") or "/usr/bin/git"
+    env = _git_env(repo_dir)
+    status = subprocess.run(  # noqa: S603
+        [git_bin, "status", "--porcelain"], cwd=repo_dir, env=env, capture_output=True,
+        text=True, check=False,
+    )
+    if status.returncode != 0 or not status.stdout.strip():
+        return
+    subprocess.run([git_bin, "add", "-A"], cwd=repo_dir, env=env, capture_output=True,  # noqa: S603
+                   check=False)
+    subprocess.run(  # noqa: S603
+        [git_bin, "commit", "-q", "--no-verify", "-m", WIP_COMMIT_MESSAGE],
+        cwd=repo_dir, env=env, capture_output=True, check=False,
+    )
+
+
 def _write_result(run_folder: Path, payload: dict[str, Any]) -> None:
     tmp = run_folder / "result.json.tmp"
     tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -309,18 +426,37 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None) -> int:
             exit_code = 124
 
     payload: dict[str, Any] = {"exit_code": exit_code, "timed_out": timed_out}
-    if exit_code == ASK_HUMAN_EXIT_CODE:
+    harness = str(manifest.get("harness") or "claude")
+    # §9.5 step 2: pending approvable denials end the attempt as awaiting_input (exit 42).
+    pending = 0 if timed_out else pending_approval_requests(run_folder)
+    if exit_code == ASK_HUMAN_EXIT_CODE or pending:
+        session_id = session_id_from_events(events_path, harness)
         req_file = run_folder / "input_request.json"
         req_data: dict[str, Any] = {}
-        if req_file.exists():
+        if pending:
+            req_data = {
+                "kind": "approval",
+                "question": APPROVAL_QUESTION.format(n=pending),
+                "session_id": session_id,
+            }
+            req_file.write_text(json.dumps(req_data), encoding="utf-8")
+        elif req_file.exists():
             try:
                 req_data = json.loads(req_file.read_text(encoding="utf-8"))
             except Exception:  # noqa: S110
                 req_data = {}
+            session_id = session_id or req_data.get("session_id")
+        if isinstance(session_id, str) and _SESSION_ID_RE.match(session_id):
+            snapshot_session(run_folder, harness, session_id, _real_home())
+        _commit_wip(repo_dir)
         _create_bundle(repo_dir, base_sha, branch, run_folder / "wip.bundle")
         payload["status"] = "awaiting_input"
-        payload["session_id"] = req_data.get("session_id")
+        payload["session_id"] = session_id
         payload["question"] = str(req_data.get("question") or "")
+        if pending:
+            payload["approval_requests"] = pending
+            payload["agent_exit_code"] = exit_code
+            payload["exit_code"] = exit_code = ASK_HUMAN_EXIT_CODE
     elif exit_code == 0:
         if _create_bundle(repo_dir, base_sha, branch, bundle_path) and bundle_path.exists():
             raw = bundle_path.read_bytes()
