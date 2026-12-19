@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 
 /** Matches `<title>` in index.html. */
-export const APP_TITLE = "CoDAF — CoDA Factory";
+export const APP_TITLE = "PartyFact";
 
 /** Informational cards that wait on nobody, so they never raise the `(N)` unread alarm. */
 const NON_URGENT_KINDS: ReadonlySet<string> = new Set(["getting_started"]);
@@ -14,7 +14,7 @@ export function countUrgentAttention(items: ReadonlyArray<{ kind: string }>): nu
   return items.reduce((n, item) => (NON_URGENT_KINDS.has(item.kind) ? n : n + 1), 0);
 }
 
-/** `(N) CoDAF — CoDA Factory` while N items wait for the owner, the bare title otherwise. */
+/** `(N) PartyFact` while N items wait for the owner, the bare title otherwise. */
 export function attentionTitle(pending: number): string {
   return pending > 0 ? `(${pending}) ${APP_TITLE}` : APP_TITLE;
 }

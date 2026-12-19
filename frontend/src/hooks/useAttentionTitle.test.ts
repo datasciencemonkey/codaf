@@ -9,9 +9,9 @@ import {
 
 describe("attentionTitle", () => {
   it("prefixes the pending count only when something needs attention", () => {
-    expect(APP_TITLE).toBe("CoDAF — CoDA Factory");
-    expect(attentionTitle(0)).toBe("CoDAF — CoDA Factory");
-    expect(attentionTitle(6)).toBe("(6) CoDAF — CoDA Factory");
+    expect(APP_TITLE).toBe("PartyFact");
+    expect(attentionTitle(0)).toBe("PartyFact");
+    expect(attentionTitle(6)).toBe("(6) PartyFact");
   });
 });
 
@@ -45,16 +45,16 @@ describe("useAttentionTitle", () => {
     const { rerender, unmount } = renderHook(({ count }) => useAttentionTitle(count), {
       initialProps: { count: 6 },
     });
-    expect(document.title).toBe("(6) CoDAF — CoDA Factory");
+    expect(document.title).toBe("(6) PartyFact");
 
     rerender({ count: 5 });
-    expect(document.title).toBe("(5) CoDAF — CoDA Factory");
+    expect(document.title).toBe("(5) PartyFact");
 
     rerender({ count: 0 });
-    expect(document.title).toBe("CoDAF — CoDA Factory");
+    expect(document.title).toBe("PartyFact");
 
     rerender({ count: 2 });
     unmount();
-    expect(document.title).toBe("CoDAF — CoDA Factory");
+    expect(document.title).toBe("PartyFact");
   });
 });
