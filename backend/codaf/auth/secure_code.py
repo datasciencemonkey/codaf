@@ -35,6 +35,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from codaf.auth.broker import DatabricksCredentialBroker, OAuthTokenBundle
+from codaf.interfaces.components import SLOT_BROKER, ComponentContext, ComponentRegistry
 from codaf.interfaces.credentials import BrokerCredentialProvider, CredentialProvider
 
 logger = logging.getLogger(__name__)
@@ -126,6 +127,41 @@ def sign_in_for(broker: Any) -> SecureCodeSignIn | None:
         return _SERVICES.get(broker)
     except TypeError:  # not weak-referenceable: never a secure-code broker
         return None
+
+
+def secure_code_credential_provider(broker: Any) -> CredentialProvider | None:
+    """The ``SECURE_CODE`` CredentialProvider for the ``broker`` slot object, if it is ours.
+
+    Its ``access_token()`` raises ``CredentialUnavailableError`` while signed out or expired and
+    never falls back to OBO.
+    """
+    service = sign_in_for(broker)
+    return None if service is None else service.credential_provider
+
+
+def build_secure_code_broker(ctx: ComponentContext) -> DatabricksCredentialBroker:
+    """``broker`` slot factory: the secure-code broker plus its sign-in service.
+
+    Built directly with the public client and offline OAuth on; it never reads
+    ``settings.oauth_client_id`` or ``settings.enable_offline_oauth`` (spec §19, issue 4).
+    """
+    host = _normalize_host(ctx.workspace_host)
+    broker = DatabricksCredentialBroker(
+        conn=ctx.pool,
+        cred_store=ctx.cred_store,
+        token_endpoint=f"{host}/oidc/v1/token",
+        client_id=SECURE_CODE_CLIENT_ID,
+        obo_available=True,
+        enable_offline_oauth=True,
+        credential_key=SECURE_CODE_ROW_KEY,
+    )
+    SecureCodeSignIn(workspace_host=host, broker=broker)
+    return broker
+
+
+def register_components(registry: ComponentRegistry) -> None:
+    """Provider hook (``codaf.interfaces.components``): this module owns the ``broker`` slot."""
+    registry.register(SLOT_BROKER, build_secure_code_broker)
 
 
 class SecureCodeSignIn:

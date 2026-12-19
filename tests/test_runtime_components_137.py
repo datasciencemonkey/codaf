@@ -157,6 +157,17 @@ def _settings(tmp_path: Path) -> Any:
     )
 
 
+def _stub_secure_code_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#138: ``codaf.auth.secure_code`` now registers the broker slot when bootstrap loads it.
+
+    A test that registers its own broker first stubs that provider out, or the two owners
+    conflict (``ComponentConflictError``), as the one-owner-per-slot rule intends.
+    """
+    monkeypatch.setitem(
+        sys.modules, "codaf.auth.secure_code", types.ModuleType("codaf.auth.secure_code")
+    )
+
+
 async def _fresh_schema(pg_dsn: str) -> None:
     async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as prep:
         await prep.execute("DROP SCHEMA IF EXISTS codaf CASCADE")
@@ -194,6 +205,7 @@ async def test_bootstrap_builds_registered_slots_in_order_with_context(
     pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(runtime, "COMPONENTS", runtime.build_component_registry())
+    _stub_secure_code_provider(monkeypatch)
     broker = FakeCredentialBroker(token="slot-broker")
     client = InMemorySandboxClient()
 
@@ -237,6 +249,7 @@ async def test_broker_override_still_wins_over_the_broker_slot(
     pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(runtime, "COMPONENTS", runtime.build_component_registry())
+    _stub_secure_code_provider(monkeypatch)
     runtime.register_component("broker", lambda ctx: FakeCredentialBroker(token="slot"))
     override = FakeCredentialBroker(token="override")
     await _fresh_schema(pg_dsn)
