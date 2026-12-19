@@ -111,6 +111,12 @@ Verified while adding the §9 motion and the §10 Rive slots to Home and Launch.
 - `page.wait_for_function("expr")` with a **string expression** is an `eval` in the page when it
   has to poll, and `script-src 'self'` blocks it. It only passed before because the first check was
   already true. Pass `"() => expr"`.
+- A `MutationObserver` init-script probe records an attribute set in a React layout effect only at
+  the end of that commit task, so its timestamps can trail the code by 100+ ms on a slow CI runner
+  (the collision measured 1.78 s against a 1.92 s timeline). Keep timing bounds loose (the CUJ
+  uses ≥ 1.5 s).
+- A GSAP timeline starts at the global time of the last tick. After a long task it is stale and
+  the next tick jumps the timeline forward, so `useCollision` calls `gsap.ticker.tick()` first.
 - Playwright's `page.clock.install(time=…)` alone lets time run; add `page.clock.pause_at(…)` and
   step with `run_for(ms)` to capture GSAP frames deterministically (GSAP uses `Date.now` + rAF).
 - End states (settled) at 1440×900 and 390×844, light and dark, Home and Launch: pixel-identical to
@@ -121,6 +127,6 @@ Verified while adding the §9 motion and the §10 Rive slots to Home and Launch.
   `tests/test_e2e_secure_code_cuj_138.py` (sign-in flash, submit ring).
 
 ## Bundle (against main b3390c7, after #170)
-- Main JS gzip 128.22 → 130.31 kB (+2.09), CSS gzip 15.74 → 16.16 kB (+0.42); `eventScene`
-  3.79 → 4.31 kB (lazy). This package: +2.51 kB of the §8.4 25 kB (packages 1–5 used about 18.1;
+- Main JS gzip 128.22 → 130.32 kB (+2.10), CSS gzip 15.74 → 16.16 kB (+0.42); `eventScene`
+  3.79 → 4.31 kB (lazy). This package: +2.52 kB of the §8.4 25 kB (packages 1–5 used about 18.1;
   #170 then removed 1.80).
