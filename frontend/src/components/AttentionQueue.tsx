@@ -424,7 +424,7 @@ export function AttentionQueue({
                 <div className="codaf-item-row">
                   <div className="codaf-item-title-group">
                     <span className="codaf-pill is-accent">Get started</span>
-                    <strong>Welcome to CoDAF</strong>
+                    <strong>Welcome to PartyFact</strong>
                   </div>
                 </div>
                 {item.summary && <p className="codaf-item-summary">{item.summary}</p>}
@@ -442,7 +442,7 @@ export function AttentionQueue({
                       Register a factory
                     </a>
                     <span className="codaf-muted">
-                      Point CoDAF at a GitHub repo and an intent so it can ship PRs.
+                      Point PartyFact at a GitHub repo and an intent so it can ship PRs.
                     </span>
                   </li>
                   {!item.github_signed_in && (

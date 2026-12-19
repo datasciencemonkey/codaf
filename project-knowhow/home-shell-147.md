@@ -27,6 +27,14 @@ Verified while building the shell that Home/Launch packages 2 to 6 build on. Des
 - The workstation's way back is its rail brand: `<a class="codaf-brand-ident codaf-brand-home"
   href="#home">`. `App.test.tsx`'s old "no `<a>` anywhere" check is now scoped to the untrusted
   banner, and the test asserts the page's only link is `#home`.
+- The rail brand reads "PartyFact" under "Partner validation factory" and draws the same
+  three-circle mark as Home's top bar. The SVG lives once in `components/PartyFactMark.tsx`
+  (takes a `className`): `PageShell` passes `pf-mark-icon`, the rail passes `codaf-mark` (Lava via
+  `--accent`, 22px; the old "CF" chip is gone). The composer's `aria-label` is "Unified PartyFact
+  Prompt" and the desktop-notification titles start "PartyFact — ". Left on "CoDAF" on purpose,
+  as backend-owned or identifiers: the A2UI card title "CoDAF Planner" (`a2ui/engine.py`,
+  `llm/orchestrator.py`, `App.tsx`'s local card), the WebAuthn `rp.name`, and the `X-CoDAF-*`
+  headers.
 
 ## PageShell API (`frontend/src/home/PageShell.tsx`)
 - `<PageShell page="home" | "launch">{children}</PageShell>` renders

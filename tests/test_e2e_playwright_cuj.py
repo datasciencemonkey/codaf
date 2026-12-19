@@ -422,7 +422,7 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             # #114: the empty Chat offers one-tap Ask Genie starters that stay inside the card
             page.wait_for_selector('[data-testid="chat-starters"][data-mode="ask_genie"]')
             _assert_contained(page, "Chat starters")
-            page.get_by_label("Unified CoDAF Prompt").fill(long_prompt)
+            page.get_by_label("Unified PartyFact Prompt").fill(long_prompt)
             page.get_by_role("button", name="Submit").click()
             page.wait_for_selector('[data-testid="a2ui-surface"]')
             a2ui_text = page.locator('[data-testid="a2ui-surface"]').inner_text()
@@ -538,7 +538,7 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             assert page.locator(".codaf-history-item.is-active").count() == 0
             page.wait_for_function(
                 "() => document.activeElement?.getAttribute('aria-label')"
-                " === 'Unified CoDAF Prompt'"
+                " === 'Unified PartyFact Prompt'"
             )
             page.keyboard.press("Control+k")
             palette_filter.fill("Open thread")

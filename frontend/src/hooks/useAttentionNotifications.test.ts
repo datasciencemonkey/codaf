@@ -102,19 +102,19 @@ describe("attention notification copy", () => {
 
   it("writes crisp plain-English titles and bodies from structured fields", () => {
     expect(describeAttentionNotification(question("run-a"))).toEqual({
-      title: "CoDAF — Agent question needs your answer",
+      title: "PartyFact — Agent question needs your answer",
       body: "codaf-demo #7 is waiting for your answer in the Attention Queue.",
     });
     expect(describeAttentionNotification(needsHuman("run-b"))).toEqual({
-      title: "CoDAF — Run needs human review",
+      title: "PartyFact — Run needs human review",
       body: "codaf-demo #8 stopped and needs your review in the Attention Queue.",
     });
     expect(describeAttentionNotification(failed("run-c"))).toEqual({
-      title: "CoDAF — Run failed",
+      title: "PartyFact — Run failed",
       body: "codaf-demo #9 failed on attempt 2. Inspect or retry it in the Attention Queue.",
     });
     expect(describeAttentionNotification(offline(600))).toEqual({
-      title: "CoDAF — Worker offline",
+      title: "PartyFact — Worker offline",
       body: "The factory worker heartbeat is 10 min old — queued runs will not start.",
     });
     expect(describeAttentionNotification({ kind: "stale_heartbeat", id: "heartbeat:w" })?.body).toBe(
@@ -171,7 +171,7 @@ describe("useAttentionNotifications", () => {
 
     update({ items: [question("run-a"), failed("run-c"), needsHuman("run-b")] });
     expect(FakeNotification.instances.map((n) => n.title)).toEqual([
-      "CoDAF — Run needs human review",
+      "PartyFact — Run needs human review",
     ]);
   });
 
@@ -180,7 +180,7 @@ describe("useAttentionNotifications", () => {
 
     update({ items: [question("run-a"), failed("run-c"), ticket, gettingStarted] });
     expect(FakeNotification.instances).toHaveLength(1);
-    expect(FakeNotification.instances[0].title).toBe("CoDAF — Run failed");
+    expect(FakeNotification.instances[0].title).toBe("PartyFact — Run failed");
     expect(FakeNotification.instances[0].options.tag).toBe("codaf:failed:run-c");
 
     // A 15s poll returns the same queue as a fresh array
@@ -190,8 +190,8 @@ describe("useAttentionNotifications", () => {
 
     update({ items: [offline(), failed("run-c"), question("run-a")] });
     expect(FakeNotification.instances.map((n) => n.title)).toEqual([
-      "CoDAF — Run failed",
-      "CoDAF — Worker offline",
+      "PartyFact — Run failed",
+      "PartyFact — Worker offline",
     ]);
   });
 
@@ -215,7 +215,7 @@ describe("useAttentionNotifications", () => {
     expect(FakeNotification.instances).toHaveLength(0);
 
     update({ items: [question("run-a"), needsHuman("run-b"), failed("run-c")] });
-    expect(FakeNotification.instances.map((n) => n.title)).toEqual(["CoDAF — Run failed"]);
+    expect(FakeNotification.instances.map((n) => n.title)).toEqual(["PartyFact — Run failed"]);
   });
 
   it.each(["default", "denied"] as NotificationPermission[])(

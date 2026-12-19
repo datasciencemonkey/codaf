@@ -301,8 +301,8 @@ export function SetupPanel({
             <strong>Omnigent Local Agent Bridge (Optional)</strong>
             <div className="codaf-muted">
               {omnigent?.enabled
-                ? `Enabled (${omnigent.running ? "running" : "stopped"}${omnigent.paused_for_auth ? " · paused for auth" : ""}) — lets your Omni agent call CoDAF tools on this workstation over a private local socket.`
-                : "Lets your Omni agent call CoDAF tools on this workstation over a private local Unix socket. Off by default (set CODAF_ENABLE_OMNIGENT_HOST=true to opt in)."}
+                ? `Enabled (${omnigent.running ? "running" : "stopped"}${omnigent.paused_for_auth ? " · paused for auth" : ""}) — lets your Omni agent call PartyFact tools on this workstation over a private local socket.`
+                : "Lets your Omni agent call PartyFact tools on this workstation over a private local Unix socket. Off by default (set CODAF_ENABLE_OMNIGENT_HOST=true to opt in)."}
             </div>
           </div>
           <span className={omnigent?.running ? "codaf-pill is-ok" : "codaf-pill"}>

@@ -82,25 +82,25 @@ export function describeAttentionNotification(
   switch (item.kind) {
     case "awaiting_input":
       return {
-        title: "CoDAF — Agent question needs your answer",
+        title: "PartyFact — Agent question needs your answer",
         body: `${where} is waiting for your answer in the Attention Queue.`,
       };
     case "needs_human":
       return {
-        title: "CoDAF — Run needs human review",
+        title: "PartyFact — Run needs human review",
         body: `${where} stopped and needs your review in the Attention Queue.`,
       };
     case "failed": {
       const attempt =
         Number.isInteger(item.attempt) && (item.attempt ?? 0) > 0 ? ` on attempt ${item.attempt}` : "";
       return {
-        title: "CoDAF — Run failed",
+        title: "PartyFact — Run failed",
         body: `${where} failed${attempt}. Inspect or retry it in the Attention Queue.`,
       };
     }
     case "stale_heartbeat":
       return {
-        title: "CoDAF — Worker offline",
+        title: "PartyFact — Worker offline",
         body:
           typeof item.age_seconds === "number" && Number.isFinite(item.age_seconds)
             ? `The factory worker heartbeat is ${formatAge(item.age_seconds)} old — queued runs will not start.`
@@ -224,7 +224,7 @@ export function notificationToggleNotice(outcome: NotificationToggleOutcome): {
   switch (outcome) {
     case "enabled":
       return {
-        text: "Desktop notifications on — CoDAF pings you when a run needs you or the worker goes offline",
+        text: "Desktop notifications on — PartyFact pings you when a run needs you or the worker goes offline",
         tone: "ok",
       };
     case "disabled":

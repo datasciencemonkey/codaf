@@ -207,7 +207,7 @@ describe("live desktop notifications (#113)", () => {
     await advance(15_000);
     expect(FakeNotification.instances).toHaveLength(1);
     const toast = FakeNotification.instances[0];
-    expect(toast.title).toBe("CoDAF — Run needs human review");
+    expect(toast.title).toBe("PartyFact — Run needs human review");
     expect(toast.options.body).toBe(
       "codaf-demo #8 stopped and needs your review in the Attention Queue."
     );
@@ -243,6 +243,6 @@ describe("live desktop notifications (#113)", () => {
     serverAttention = [{ kind: "stale_heartbeat", id: "heartbeat:w1", age_seconds: 600 }, question("run-a")];
     await advance(15_000);
     expect(requested).toContain("/api/attention");
-    expect(FakeNotification.instances.map((n) => n.title)).toEqual(["CoDAF — Worker offline"]);
+    expect(FakeNotification.instances.map((n) => n.title)).toEqual(["PartyFact — Worker offline"]);
   });
 });

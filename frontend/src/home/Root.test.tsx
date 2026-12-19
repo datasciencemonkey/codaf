@@ -187,7 +187,7 @@ describe("Launch → Chat hand-off across the remount (design spec §7.4)", () =
     go("#launch");
     render(<Root launch={launch} />);
     fireEvent.click(await screen.findByRole("button", { name: "Launch the agent" }));
-    const composer = (await screen.findByLabelText("Unified CoDAF Prompt")) as HTMLTextAreaElement;
+    const composer = (await screen.findByLabelText("Unified PartyFact Prompt")) as HTMLTextAreaElement;
     await waitFor(() => expect(composer.value).toBe("Track: Delta Sharing\nValidate my share"));
   });
 });
