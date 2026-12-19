@@ -23,13 +23,15 @@ import pytest
 from codaf.config import load_settings
 from codaf.runtime import bootstrap_runtime
 from codaf.server import DualListenerServer
+from cuj_matrix import THEMES, views
 from night_owl_idp import MockIdP, serve_http
 from test_e2e_playwright_cuj import (
     CHROME_PATH,
     _assert_contained,
     _free_port,
-    _has_playwright_and_chrome,
 )
+
+pytestmark = pytest.mark.chrome
 
 REPO = Path(__file__).resolve().parents[1]
 PLUGIN_PROJECT = REPO / "extras" / "codaf_night_owl"
@@ -54,10 +56,6 @@ def _helper_bearer(env: dict[str, str]) -> str:
     return out.stdout.strip() if out.returncode == 0 else f"ERR:{out.stderr.strip()[:200]}"
 
 
-@pytest.mark.skipif(
-    not _has_playwright_and_chrome(),
-    reason="Playwright, google-chrome, or built frontend/dist not available in this environment",
-)
 def test_night_owl_knob_device_code_rotation_pause_and_off_in_real_chrome(
     pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -155,8 +153,8 @@ def test_night_owl_knob_device_code_rotation_pause_and_off_in_real_chrome(
                     )
 
                 def _shoot(name: str, state: str) -> None:
-                    for view, _ in VIEWS:
-                        for theme in ("light", "dark"):
+                    for view, _ in views(VIEWS):
+                        for theme in THEMES:
                             ctx, page = _open(view, theme)
                             _wait_state(page, state)
                             text = page.locator(KNOB).text_content() or ""

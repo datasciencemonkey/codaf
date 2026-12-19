@@ -4,11 +4,7 @@ Every user-facing CoDAF feature and security boundary (CSP, Untrusted Agent Ques
 
 ## Zero-Download Setup on Arca
 - `/usr/bin/google-chrome` (`/opt/google/chrome/google-chrome`) is pre-installed on Databricks Arcas. Do NOT run `playwright install chromium` (blocked by Arca's external egress firewall).
-- Install the Python Playwright client into your worktree `.venv` from the internal PyPI proxy without mutating `uv.lock`:
-  ```bash
-  UV_DEFAULT_INDEX="https://pypi-proxy.cloud.databricks.com/simple" \
-    uv pip install --python .venv/bin/python playwright==1.65.3
-  ```
+- `playwright==1.65.3` is a dev dependency in `uv.lock`, so the usual `uv sync --dev` installs it. CUJs are `@pytest.mark.chrome` and run with `CODAF_REQUIRE_CHROME=1 uv run --no-sync pytest -m chrome` (see [`test-split-chrome-xdist.md`](test-split-chrome-xdist.md)).
 - Launch Chrome directly with `executable_path="/usr/bin/google-chrome"` and `args=["--no-sandbox"]`:
   ```python
   browser = p.chromium.launch(

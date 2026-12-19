@@ -47,20 +47,21 @@ from codaf.llm.orchestrator import DEFAULT_ORCHESTRATOR_MODEL
 from codaf.publisher.run_publisher import OriginRepoCache, RunPublisher
 from codaf.runtime import bootstrap_runtime
 from codaf.server import DualListenerServer
+from cuj_matrix import THEMES, views
 from secure_code_idp import SecureCodeIdP, serve_http
 from test_e2e_playwright_cuj import (
     CHROME_PATH,
     _assert_contained,
     _free_port,
-    _has_playwright_and_chrome,
 )
 from test_run_publisher_145 import _GitHub, _Origin
+
+pytestmark = pytest.mark.chrome
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO = "acme/connector"
 PR_URL = f"https://github.com/{REPO}/pull/7"
 VIEWS = {"desktop": {"width": 1440, "height": 900}, "phone": {"width": 390, "height": 844}}
-THEMES = ("light", "dark")
 
 
 class _Folder:
@@ -251,10 +252,6 @@ def _run_row(dsn: str, run_id: str) -> Any:
         ).fetchone()
 
 
-@pytest.mark.skipif(
-    not _has_playwright_and_chrome(),
-    reason="Playwright, google-chrome, or built frontend/dist not available in this environment",
-)
 def test_v1_loop_sign_in_chat_approve_run_results_in_real_chrome(
     pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -471,7 +468,7 @@ def test_v1_loop_sign_in_chat_approve_run_results_in_real_chrome(
                 # Signed in, the live run is just running (the same card as step 1).
                 states = {"pr-opened": run_id, **{k: v[0] for k, v in SEEDED.items()}}
                 states["running"] = states.pop("sign-in-required")
-                for view in VIEWS:
+                for view in views(VIEWS):
                     for theme in THEMES:
                         ctx, page = _open(view, theme)
                         _runs_view(page)
@@ -490,7 +487,7 @@ def test_v1_loop_sign_in_chat_approve_run_results_in_real_chrome(
 
                 # 6. Signed out mid-run: the live run asks for sign-in again.
                 _on_server(sign_in_for(rt.broker).sign_out())
-                for view in VIEWS:
+                for view in views(VIEWS):
                     for theme in THEMES:
                         ctx, page = _open(view, theme)
                         _runs_view(page)
