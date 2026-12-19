@@ -71,6 +71,7 @@ it), and the in-app terminal stays behind its off-by-default `enable_terminal` f
 | `-m chrome` | 8 passed, 97.1 s | 4 passed, 43.2 s | 4 passed, 85.6 s |
 | `-m terminal` | (no marker) | 108 passed, 41.9 s | 106 passed, 110.8 s |
 
-Counts: -190 default (126 terminal tests moved out, ~66 Night Owl / plugin / knob tests deleted,
-+2 terminal-off tests moved in), chrome 8 -> 4 (Night Owl CUJ deleted, 3 terminal CUJs moved to
-`-m terminal`). Compare times only within one column.
+Counts: default 1195 -> 1007 (103 backend terminal tests now run under `-m terminal`, the Night
+Owl / plugin / knob tests are deleted, 2 terminal-off tests stay in the default run); chrome 8 -> 4
+(Night Owl CUJ deleted, 3 terminal CUJs moved to `-m terminal`). The light-load "after" column
+predates moving the 2 terminal-off tests. Compare times only within one column.
