@@ -1,0 +1,298 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { formatRenewsUntil } from "../auth/SecureCodeSignIn";
+import { peekChatHandoff, saveLaunchDraft, takeChatHandoff } from "./handoff";
+import { Launch } from "./Launch";
+import {
+  createFakeSecureCodeClient,
+  FAKE_FLOW,
+  fakeFailure,
+  type FakeSecureCodeClient,
+} from "./secureCodeClient.fake";
+
+// Design spec §7: the Launch page on the fake secure-code client. Every §7.2 state is one row of
+// the table below, reached the way the owner reaches it.
+
+const RENEWS = Math.floor(new Date(2026, 11, 20, 14, 5).getTime() / 1000);
+const NOT_ENABLED =
+  "Device code sign-in isn't enabled on this workspace. A workspace admin can turn it on in " +
+  "Workspace settings → Previews → Device code authorization.";
+
+const step = () => screen.getByRole("region", { name: "Sign in" });
+const signInButton = () => screen.getByRole("button", { name: /^Sign in (with secure code|again)$/ });
+const confirmBox = () => screen.getByLabelText("Confirmation code");
+
+async function mount(fake: FakeSecureCodeClient) {
+  const view = render(<Launch client={fake} />);
+  await waitFor(() => expect(step().dataset.state).not.toBe("loading"));
+  return view;
+}
+
+async function openCode() {
+  fireEvent.click(signInButton());
+  await waitFor(() => expect(step().dataset.state).toBe("code"));
+}
+
+async function finish(code: string) {
+  fireEvent.change(confirmBox(), { target: { value: code } });
+  fireEvent.click(screen.getByRole("button", { name: "Finish sign-in" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Finish sign-in" })).not.toHaveProperty("disabled", true));
+}
+
+interface Row {
+  state: string;
+  reach: (fake: FakeSecureCodeClient) => Promise<void>;
+  session?: "signed_in" | "sign_in_again";
+  shows: string[];
+  button?: { name: string; disabled: boolean };
+  done: boolean;
+  pulse: boolean;
+  focus?: () => HTMLElement;
+  readout: [string, string][];
+}
+
+const SIGNED_OUT_READOUT: [string, string][] = [
+  ["Identity", "owner@partner.com"],
+  ["Reach", "OBO, limited"],
+  ["Runs", "Need the secure-code sign-in"],
+];
+
+const TABLE: Row[] = [
+  {
+    state: "signed out",
+    reach: async () => {},
+    shows: ["Workers: running as you (OBO, limited)"],
+    button: { name: "Sign in with secure code", disabled: false },
+    done: false,
+    pulse: false,
+    readout: SIGNED_OUT_READOUT,
+  },
+  {
+    state: "starting",
+    reach: async (fake) => {
+      fake.hold();
+      fireEvent.click(signInButton());
+      await waitFor(() => expect(step().dataset.state).toBe("starting"));
+    },
+    shows: ["Workers: running as you (OBO, limited)"],
+    button: { name: "Sign in with secure code", disabled: true },
+    done: false,
+    pulse: false,
+    readout: SIGNED_OUT_READOUT,
+  },
+  {
+    state: "code issued",
+    reach: openCode,
+    shows: [
+      "1. Open",
+      FAKE_FLOW.verificationUri,
+      "2. Enter this code",
+      FAKE_FLOW.userCode,
+      "3. Paste the confirmation code Databricks shows you",
+    ],
+    button: { name: "Finish sign-in", disabled: false },
+    done: false,
+    pulse: true,
+    focus: confirmBox,
+    readout: SIGNED_OUT_READOUT,
+  },
+  {
+    state: "wrong confirmation code, tries left",
+    reach: async () => {
+      await openCode();
+      await finish("WRONG1");
+    },
+    shows: ["That code didn't match. 2 tries left.", FAKE_FLOW.userCode],
+    button: { name: "Finish sign-in", disabled: false },
+    done: false,
+    pulse: true,
+    focus: confirmBox,
+    readout: SIGNED_OUT_READOUT,
+  },
+  {
+    state: "device code invalid",
+    reach: async (fake) => {
+      await openCode();
+      fake.confirmFailure = fakeFailure(
+        "invalid_device_code",
+        "This sign-in code is no longer valid. Start again.",
+        { restart: true }
+      );
+      fireEvent.change(confirmBox(), { target: { value: fake.confirmationCode } });
+      fireEvent.click(screen.getByRole("button", { name: "Finish sign-in" }));
+      await waitFor(() => expect(step().dataset.state).toBe("signed-out"));
+    },
+    shows: ["Workers: running as you (OBO, limited)", "That sign-in expired. Start again."],
+    button: { name: "Sign in with secure code", disabled: false },
+    done: false,
+    pulse: false,
+    readout: SIGNED_OUT_READOUT,
+  },
+  {
+    state: "three wrong tries",
+    reach: async () => {
+      await openCode();
+      await finish("WRONG1");
+      await finish("WRONG2");
+      fireEvent.change(confirmBox(), { target: { value: "WRONG3" } });
+      fireEvent.click(screen.getByRole("button", { name: "Finish sign-in" }));
+      await waitFor(() => expect(step().dataset.state).toBe("signed-out"));
+    },
+    shows: ["Workers: running as you (OBO, limited)", "That sign-in expired. Start again."],
+    button: { name: "Sign in with secure code", disabled: false },
+    done: false,
+    pulse: false,
+    readout: SIGNED_OUT_READOUT,
+  },
+  {
+    state: "device code not enabled",
+    reach: async (fake) => {
+      fake.startFailure = fakeFailure("not_enabled", NOT_ENABLED);
+      fireEvent.click(signInButton());
+      await waitFor(() => expect(step().dataset.state).toBe("not-enabled"));
+    },
+    shows: ["Workers: running as you (OBO, limited)", NOT_ENABLED],
+    button: { name: "Sign in with secure code", disabled: true },
+    done: false,
+    pulse: false,
+    readout: SIGNED_OUT_READOUT,
+  },
+  {
+    state: "signed in",
+    session: "signed_in",
+    reach: async () => {},
+    shows: [`Signed in as you · all-apis · renews until ${formatRenewsUntil(RENEWS, new Date())}`],
+    button: { name: "Sign out", disabled: false },
+    done: true,
+    pulse: false,
+    focus: () => screen.getByLabelText("What do you want validated?"),
+    readout: [
+      ["Identity", "owner@partner.com"],
+      ["Reach", "all-apis"],
+      ["Renews until", formatRenewsUntil(RENEWS, new Date())],
+    ],
+  },
+  {
+    state: "expired",
+    session: "sign_in_again",
+    reach: async () => {},
+    shows: ["Your sign-in has expired."],
+    button: { name: "Sign in again", disabled: false },
+    done: false,
+    pulse: false,
+    readout: SIGNED_OUT_READOUT,
+  },
+];
+
+function readoutRows(): [string, string][] {
+  const table = screen.getByRole("table", { name: "This install" });
+  return within(table)
+    .getAllByRole("row")
+    .map((tr) => within(tr).getAllByRole("cell").map((c) => c.textContent ?? "") as [string, string]);
+}
+
+describe("Launch sign-in states (design spec §7.2)", () => {
+  afterEach(() => {
+    window.sessionStorage.clear();
+    window.localStorage.clear();
+    delete document.documentElement.dataset.theme;
+  });
+
+  it.each(TABLE)("$state", async (row) => {
+    const fake = createFakeSecureCodeClient({
+      renewsUntil: RENEWS,
+      session: row.session
+        ? {
+            state: row.session,
+            renewsUntil: row.session === "signed_in" ? RENEWS : null,
+            scopes: row.session === "signed_in" ? ["all-apis", "offline_access"] : [],
+          }
+        : undefined,
+    });
+    const { container } = await mount(fake);
+    await row.reach(fake);
+
+    for (const text of row.shows) expect(within(step()).getByText(text)).toBeTruthy();
+    if (row.button) {
+      const button = within(step()).getByRole("button", { name: row.button.name });
+      expect(button).toHaveProperty("disabled", row.button.disabled);
+    }
+    expect(step().dataset.done, "step circle filled with Lava").toBe(String(row.done));
+    expect(container.querySelector(".pf-detector")?.getAttribute("data-pulse"), "ring 1 pulses").toBe(
+      row.pulse ? "ring-1" : null
+    );
+    if (row.focus) await waitFor(() => expect(document.activeElement).toBe(row.focus!()));
+    expect(readoutRows()).toEqual(row.readout);
+    // The page holds only the user code and the URL: never the flow id (or any token)
+    expect(container.innerHTML).not.toContain(FAKE_FLOW.flowId);
+    await act(async () => fake.release());
+  });
+});
+
+describe("Launch request (design spec §7.4)", () => {
+  afterEach(() => {
+    window.sessionStorage.clear();
+    window.localStorage.clear();
+    takeChatHandoff();
+  });
+
+  it("opens with what was typed on Home, and focuses sign-in while signed out", async () => {
+    saveLaunchDraft({ text: "Validate github.com/acme/mcp", track: "mcpm" });
+    await mount(createFakeSecureCodeClient());
+    const field = screen.getByLabelText("What do you want validated?") as HTMLInputElement;
+    expect(field.value).toBe("Validate github.com/acme/mcp");
+    expect(field.placeholder).toBe("Validate my MCP server for MCPM");
+    expect(screen.getByRole("button", { name: "MCPM" }).getAttribute("aria-pressed")).toBe("true");
+    await waitFor(() => expect(document.activeElement).toBe(signInButton()));
+    expect(screen.getByText("You can chat now. Starting a run needs the secure-code sign-in.")).toBeTruthy();
+  });
+
+  it("moves the highlighted quadrant and the placeholder with the track; Not sure yet lights none", async () => {
+    const { container } = await mount(createFakeSecureCodeClient());
+    const field = screen.getByLabelText("What do you want validated?") as HTMLInputElement;
+    const lit = () => container.querySelector(".pf-detector")?.getAttribute("data-track");
+    expect(lit()).toBe("connected_isv");
+    fireEvent.click(screen.getByRole("button", { name: "Delta Sharing" }));
+    expect(field.placeholder).toBe("Validate my share for Delta Sharing");
+    expect(lit()).toBe("delta_sharing");
+    fireEvent.click(screen.getByRole("button", { name: "Not sure yet" }));
+    expect(lit()).toBe("none");
+  });
+
+  it("enables the vertex with text and hands {text, track} to Chat, signed out too", async () => {
+    window.location.hash = "#launch";
+    await mount(createFakeSecureCodeClient());
+    const vertex = screen.getByRole("button", { name: "Launch the agent" });
+    expect(vertex).toHaveProperty("disabled", true);
+    fireEvent.click(screen.getByRole("button", { name: "Built-On" }));
+    fireEvent.change(screen.getByLabelText("What do you want validated?"), {
+      target: { value: "  Validate acme.io for Built-On  " },
+    });
+    expect(vertex).toHaveProperty("disabled", false);
+    fireEvent.click(vertex);
+    expect(peekChatHandoff()).toEqual({ text: "  Validate acme.io for Built-On  ", track: "built_on" });
+    expect(window.location.hash).toBe("#workspace");
+    // Nothing of the request is left in the URL or in the draft
+    expect(window.location.href).not.toContain("acme");
+    expect(window.sessionStorage.length).toBe(0);
+  });
+
+  it("copies the user code and shows Copied for 1.5 s", async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    await mount(createFakeSecureCodeClient());
+    await openCode();
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Copy the code" }));
+      await act(async () => {});
+      expect(writeText).toHaveBeenCalledWith(FAKE_FLOW.userCode);
+      expect(screen.getByRole("button", { name: "Copy the code" }).textContent).toBe("Copied");
+      act(() => vi.advanceTimersByTime(1500));
+      expect(screen.getByRole("button", { name: "Copy the code" }).textContent).toBe("Copy");
+    } finally {
+      vi.useRealTimers();
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+});

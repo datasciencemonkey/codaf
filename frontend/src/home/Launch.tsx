@@ -1,0 +1,178 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { formatRenewsUntil } from "../auth/SecureCodeSignIn";
+import { handOffToChat, readLaunchDraft, saveLaunchDraft } from "./handoff";
+import { LaunchDetector } from "./LaunchDetector";
+import { PageShell } from "./PageShell";
+import { createSecureCodeClient, type SecureCodeClient } from "./secureCodeClient";
+import { SignInStep, useSignIn, type SignInView } from "./SignInStep";
+import { TRACKS, trackInfo, type Track } from "./tracks";
+
+/**
+ * The Launch page (design spec §7): sign in with secure code, pick a validation track, type the
+ * first request. Submitting hands the request to the workstation's existing Chat submit path.
+ *
+ * It is the Home stage with the headline swapped for the sign-in step: the detector, the
+ * request field, the vertex button and the chips sit where they sit on Home.
+ */
+
+const FIELD_NAME = "What do you want validated?";
+
+function VertexArrow() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d="M4 12h15M13 5.5 19.5 12 13 18.5" />
+    </svg>
+  );
+}
+
+/** §7.3: each row is a value the backend reported, or it is left out. */
+function readoutRows(owner: string | null, view: SignInView): [string, string][] {
+  const rows: [string, string][] = [];
+  if (owner) rows.push(["Identity", owner]);
+  if (view.kind === "signed_in") {
+    const reach = view.scopes.filter((s) => s !== "offline_access").join(" ");
+    if (reach) rows.push(["Reach", reach]);
+    rows.push(["Renews until", formatRenewsUntil(view.renewsUntil, new Date())]);
+  } else if (
+    view.kind === "signed_out" ||
+    view.kind === "starting" ||
+    view.kind === "code" ||
+    view.kind === "not_enabled" ||
+    view.kind === "expired"
+  ) {
+    rows.push(["Reach", "OBO, limited"], ["Runs", "Need the secure-code sign-in"]);
+  }
+  return rows;
+}
+
+const SIGNED_OUT_KINDS: ReadonlySet<SignInView["kind"]> = new Set([
+  "signed_out",
+  "starting",
+  "code",
+  "not_enabled",
+  "expired",
+]);
+
+export interface LaunchProps {
+  /** The secure-code endpoints. Tests pass the fake from secureCodeClient.fake.ts. */
+  client?: SecureCodeClient;
+}
+
+export function Launch({ client: given }: LaunchProps) {
+  const client = useMemo(() => given ?? createSecureCodeClient(), [given]);
+  const [initial] = useState(readLaunchDraft);
+  const [text, setText] = useState(initial?.text ?? "");
+  const [track, setTrack] = useState<Track | null>(initial ? initial.track : "connected_isv");
+  const [owner, setOwner] = useState<string | null>(null);
+  const fieldRef = useRef<HTMLInputElement | null>(null);
+  const signInButtonRef = useRef<HTMLButtonElement | null>(null);
+  const signIn = useSignIn(client, () => fieldRef.current?.focus());
+  const { view } = signIn;
+
+  useEffect(() => {
+    let live = true;
+    void client.identity().then((name) => live && setOwner(name));
+    return () => {
+      live = false;
+    };
+  }, [client]);
+
+  // §7.4: focus lands in the field when signed in and on the sign-in button when not, once the
+  // status is known
+  const settled = view.kind !== "loading";
+  useEffect(() => {
+    if (!settled) return;
+    const signedIn = view.kind === "signed_in";
+    (signedIn ? fieldRef.current : signInButtonRef.current ?? fieldRef.current)?.focus();
+    // Only the first settled status moves focus; later changes leave it where the owner put it
+  }, [settled]);
+
+  // Keep the draft in step, so a reload of #launch keeps what the owner typed
+  useEffect(() => saveLaunchDraft({ text, track }), [text, track]);
+
+  const placeholder = trackInfo(track)?.placeholder ?? FIELD_NAME;
+  const hasText = text.trim().length > 0;
+  const signedOut = SIGNED_OUT_KINDS.has(view.kind);
+  const rows = readoutRows(owner, view);
+
+  return (
+    <PageShell page="launch">
+      <div className="pf-stage">
+        <div className="pf-steps">
+          <SignInStep signIn={signIn} buttonRef={signInButtonRef} />
+        </div>
+
+        <div className="pf-label pf-beam-cap">
+          <span className="pf-num">2 · </span>Your request
+        </div>
+        <form
+          className="pf-beam"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (hasText) handOffToChat({ text, track });
+          }}
+        >
+          <label className={hasText ? "pf-field has-text" : "pf-field"}>
+            <input
+              ref={fieldRef}
+              className="pf-field-input"
+              aria-label={FIELD_NAME}
+              placeholder={placeholder}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+            />
+          </label>
+          <button type="submit" className="pf-vertex" aria-label="Launch the agent" disabled={!hasText}>
+            <VertexArrow />
+          </button>
+        </form>
+        <div className="pf-vertex-label" aria-hidden="true">
+          Launch the agent
+        </div>
+        <div className="pf-under">
+          <div className="pf-chips" role="group" aria-label="Validation track">
+            {[...TRACKS.map((t) => ({ id: t.id as Track | null, label: t.label })), { id: null, label: "Not sure yet" }].map(
+              (chip) => (
+                <button
+                  key={chip.label}
+                  type="button"
+                  className="pf-chip"
+                  aria-pressed={chip.id === track}
+                  onClick={() => setTrack(chip.id)}
+                >
+                  {chip.label}
+                </button>
+              )
+            )}
+          </div>
+          {signedOut && <p className="pf-hint">You can chat now. Starting a run needs the secure-code sign-in.</p>}
+        </div>
+
+        <LaunchDetector track={track} pulse={view.kind === "code"} />
+
+        {rows.length > 0 && (
+          <table className="pf-readout">
+            <caption className="pf-label">This install</caption>
+            <tbody>
+              {rows.map(([name, value]) => (
+                <tr key={name}>
+                  <td>{name}</td>
+                  <td>{value}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </PageShell>
+  );
+}

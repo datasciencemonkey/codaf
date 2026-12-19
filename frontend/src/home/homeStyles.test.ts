@@ -12,6 +12,8 @@ const sources = import.meta.glob(["../**/*.tsx", "!../**/*.test.tsx"], {
 }) as Record<string, string>;
 
 const bare = css.replace(/\/\*[\s\S]*?\*\//g, "");
+// Keyframe steps (`to`, `50%`) are not selectors; drop the blocks before scanning selectors
+const rulesOnly = bare.replace(/@keyframes[^{]*\{(?:[^{}]*\{[^}]*\})*\s*\}/g, "");
 
 /** Declarations of the rule whose selector list is exactly `selector`. */
 function declarations(selector: string): string {
@@ -99,7 +101,7 @@ describe("home.css tokens", () => {
 
   it("scopes every rule under a pf-* element, so nothing restyles the workstation", () => {
     // A bare `button {}` or `h1 {}` here would leak into the workstation through the bundle
-    const selectorList = [...bare.matchAll(/([^{}]+)\{/g)]
+    const selectorList = [...rulesOnly.matchAll(/([^{}]+)\{/g)]
       .map((m) => m[1].trim())
       .filter((sel) => !sel.startsWith("@"));
     for (const selector of selectorList) {
