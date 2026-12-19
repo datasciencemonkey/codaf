@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from codaf.a2ui.engine import ALLOWED_ACTIONS, A2UIEngine, A2UIValidationError
 from codaf.db.pool import request_db_connection
 from codaf.genie.client import GenieAuthRequiredError, build_genie_a2ui_blocks
+from codaf.interfaces.main_agent import MainAgent, MainAgentEventKind, MainAgentTurn
 from codaf.memory.preferences import PreferenceDistiller, PreferenceError, PreferenceStore
 
 logger = logging.getLogger(__name__)
@@ -176,6 +177,29 @@ async def get_conversation_detail(conversation_id: str, request: Request) -> dic
     }
 
 
+async def _drive_main_agent_turn(
+    main_agent: MainAgent,
+    turn: MainAgentTurn,
+    *,
+    push_live: Any,
+    push_ephemeral: Any,
+) -> dict[str, Any]:
+    """Feed a MainAgent turn into the live surface: the same envelopes the orchestrator sent.
+
+    Progress cards are ephemeral; ``render_surface`` cards and the final card are persisted.
+    Returns the DONE payload; an ERROR event raises so the route shows its safe error card.
+    """
+    async for event in main_agent.stream_turn(turn):
+        if event.kind == MainAgentEventKind.SURFACE:
+            sink = push_ephemeral if event.payload.get("ephemeral") else push_live
+            await sink(dict(event.payload["envelope"]))
+        elif event.kind == MainAgentEventKind.DONE:
+            return dict(event.payload)
+        elif event.kind == MainAgentEventKind.ERROR:
+            raise RuntimeError(str(event.payload.get("message") or "main agent turn failed"))
+    raise RuntimeError("main agent turn ended without DONE")
+
+
 def _tracked_tasks(request: Request) -> set[asyncio.Task[Any]]:
     tasks: set[asyncio.Task[Any]] | None = getattr(request.app.state, "a2ui_turn_tasks", None)
     if tasks is None:
@@ -189,11 +213,13 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
     """Explicit-mode turn returning 202 {surface_id, stream_url} for live async streaming (#60)."""
     engine = _get_engine(request)
     orchestrator = getattr(request.app.state, "orchestrator", None)
+    # #182: CODAF_MAIN_AGENT=agentbricks puts the embedded agent here (main TCP app only)
+    main_agent = getattr(request.app.state, "main_agent", None)
     prefer_async = "respond-async" in (request.headers.get("prefer") or "").lower()
     use_async = (
         payload.async_mode
         if payload.async_mode is not None
-        else (orchestrator is not None or prefer_async)
+        else (orchestrator is not None or main_agent is not None or prefer_async)
     )
 
     if use_async:
@@ -266,6 +292,29 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                 row = await cur.fetchone()
                 return str(row[0]) if row and row[0] else None
 
+        async def _maybe_distill(user_turn_id: Any) -> None:
+            # Auto-distill quarantined preferences ONLY from owner_browser turns (#72)
+            if (
+                orchestrator is not None
+                and getattr(orchestrator, "auto_distill_preferences", False)
+                and user_turn_id
+                and payload.factory_id
+                and request.scope["state"].get("principal") == "owner_browser"
+            ):
+                with contextlib.suppress(Exception):
+                    tok = await orchestrator._resolve_token(obo)
+                    async with request_db_connection(request) as d_conn:
+                        if d_conn is not None:
+                            await PreferenceDistiller(
+                                conn=d_conn,
+                                client_factory=orchestrator._get_client,
+                            ).distill_from_owner_turn(
+                                turn_id=int(user_turn_id),
+                                owner_user=owner,
+                                principal="owner_browser",
+                                token=tok,
+                            )
+
         async def _run_background_turn() -> None:
             try:
                 genie_client = getattr(request.app.state, "genie_client", None)
@@ -310,6 +359,24 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                     )
                     tmp["conversation_id"] = conv_id
                     await _push_live(tmp)
+                elif main_agent is not None:
+                    done = await _drive_main_agent_turn(
+                        main_agent,
+                        MainAgentTurn(
+                            owner_user=owner,
+                            prompt=payload.prompt,
+                            mode=payload.mode,
+                            conversation_id=conv_id,
+                            factory_id=payload.factory_id,
+                            obo_token=obo,
+                            principal=str(
+                                request.scope["state"].get("principal") or "owner_browser"
+                            ),
+                        ),
+                        push_live=_push_live,
+                        push_ephemeral=_push_ephemeral,
+                    )
+                    await _maybe_distill(done.get("user_turn_id"))
                 elif orchestrator is not None:
                     params = inspect.signature(orchestrator.run_turn).parameters
                     kwargs: dict[str, Any] = {
@@ -333,26 +400,7 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                         result = await orchestrator.run_turn(**kwargs)
                         await _push_live(result.envelope)
 
-                    # Auto-distill quarantined preferences ONLY from owner_browser turns (#72)
-                    if (
-                        getattr(orchestrator, "auto_distill_preferences", False)
-                        and getattr(result, "user_turn_id", None)
-                        and payload.factory_id
-                        and request.scope["state"].get("principal") == "owner_browser"
-                    ):
-                        with contextlib.suppress(Exception):
-                            tok = await orchestrator._resolve_token(obo)
-                            async with request_db_connection(request) as d_conn:
-                                if d_conn is not None:
-                                    await PreferenceDistiller(
-                                        conn=d_conn,
-                                        client_factory=orchestrator._get_client,
-                                    ).distill_from_owner_turn(
-                                        turn_id=int(result.user_turn_id),
-                                        owner_user=owner,
-                                        principal="owner_browser",
-                                        token=tok,
-                                    )
+                    await _maybe_distill(getattr(result, "user_turn_id", None))
                 else:
                     answer_text = (
                         f"Mode `{payload.mode}` received request: {payload.prompt}"
@@ -526,8 +574,9 @@ async def handle_a2ui_event(payload: A2UIEventRequest, request: Request) -> dict
 
     if payload.action == "run_genie_followup":
         orchestrator = getattr(request.app.state, "orchestrator", None)
+        main_agent = getattr(request.app.state, "main_agent", None)
         followup_prompt = str(payload.payload.get("prompt") or "").strip()
-        if orchestrator is not None and followup_prompt:
+        if (orchestrator is not None or main_agent is not None) and followup_prompt:
             owner = str(request.scope["state"]["owner_user"])
             obo = request.headers.get("x-forwarded-access-token")
             last_env = surf.envelopes[-1] if surf.envelopes else {}
@@ -537,6 +586,23 @@ async def handle_a2ui_event(payload: A2UIEventRequest, request: Request) -> dict
                 if payload.payload.get("mode") in {"ask_genie", "plan_coding"}
                 else "ask_genie"
             )
+            if main_agent is not None:
+                result = await main_agent.run_turn(
+                    MainAgentTurn(
+                        owner_user=owner,
+                        prompt=followup_prompt,
+                        mode=followup_mode,
+                        conversation_id=str(conv_id) if conv_id else None,
+                        factory_id=payload.payload.get("factory_id"),
+                        obo_token=obo,
+                    )
+                )
+                return {
+                    "ok": True,
+                    "action": payload.action,
+                    "conversation_id": result.conversation_id,
+                    "envelope": result.surface,
+                }
             res = await orchestrator.run_turn(
                 owner_user=owner,
                 mode=followup_mode,
