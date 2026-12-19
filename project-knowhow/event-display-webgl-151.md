@@ -13,9 +13,14 @@ Verified while building the three.js upgrade of the detector. Design spec:
     would no longer match; descendant selectors (`.x .pf-det-run`) still work.
 - The SVG is always mounted. It is the first paint and the fallback, and it stays the `role="img"`
   picture with the `describeEvent()` name in both modes. Once the scene has painted,
-  `[data-renderer="webgl"]` rules in `home.css` set the SVG's drawn marks to `opacity: 0`. The
-  quadrant names, ring numbers and stop keys stay visible. `opacity` rather than `visibility`
-  keeps the hidden run paths hoverable for package 3.
+  `[data-renderer="webgl"]` rules in `home.css` paint the SVG's drawn marks `transparent` (stroke
+  and fill). The quadrant names, ring numbers and stop keys stay visible.
+  - **Transparent paint, not `opacity: 0`.** A transparent paint still hit-tests, so Home's
+    hover on a run works unchanged. `opacity` stays free for Home's `data-dim` isolation, which
+    the scene reads back and #166's CUJ asserts. A `stroke` animation (Launch's ring-1 pulse)
+    still shows over the canvas.
+  - The first version used `opacity: 0`. Once #166 landed, isolation dims a group's *children*
+    (`[data-dim] > *`), and `opacity: 0` overrode them, so nothing could read the isolation back.
 - `eventScene.ts` is the only Home/Launch module that imports `three`. Its surface is
   `createEventScene({ canvas, context, palette, model, size, onFirstFrame, onLabels })` and the
   handle `setModel` / `setPalette` / `setSize` / `setVisible` / `setPointer` / `setDrag` /
@@ -39,12 +44,15 @@ Verified while building the three.js upgrade of the detector. Design spec:
 - **Theme:** a `MutationObserver` on `<html data-theme>` re-reads the `--pf-*` tokens from the box
   (custom properties inherit from `.pf-page`) and recolours the materials. Nothing is rebuilt, so
   no shader is relinked.
-- **Hover isolation, mirrored:** whatever lowers the SVG's `g[data-mark]` groups (package 3) is
-  read back with `getComputedStyle(g).opacity`.
-  - A read is scheduled on the next frame after any attribute change inside the SVG, any
-    `transitionrun`, or any `pointerover` / `pointerout` / `focusin` / `focusout` on the document.
-    The document events cover an isolation class set on an ancestor and the §9 0 ms fade-out,
-    which fires neither a transition nor a mutation inside the SVG.
+- **Hover isolation, mirrored:** Home (#166) sets `data-dim="all"` or `data-dim="line"` on the
+  `g[data-mark]` groups. home.css then fades the children to 25 % over 150 ms, and `line` keeps a
+  run's result block lit. For each mark the component reads `getComputedStyle().opacity` of the
+  run line and of the block or bars, each multiplied by the group's own opacity, and passes
+  `{ line, block }` to `setMarkOpacity`. A drafted run's read-back line already includes its 55 %.
+  - A read is scheduled on the next frame after any attribute or child-list change inside the
+    SVG, any `transitionrun`, or any `pointerover` / `pointerout` / `focusin` / `focusout` on
+    the document. The document events cover an isolation class set on an ancestor and a 0 ms
+    fade-out, which fires neither a transition nor a mutation inside the SVG.
   - Reads repeat every frame while an animation runs on or inside a `[data-mark]` group. An
     infinite pulse elsewhere in the SVG, such as Launch's ring-1 `pf-ring-pulse`, does not keep
     that loop alive. An earlier version counted transition events, and that count stuck above zero
@@ -52,16 +60,17 @@ Verified while building the three.js upgrade of the detector. Design spec:
   - The scene dims a run's line and its blocks by mixing them toward `--pf-ground`, which equals
     CSS opacity over the ground. Limit: over another surface (for example a detector on
     `--pf-fill`), a dimmed or drafted run shows a ground-tinted stripe where it crosses a fill.
-- Picking stays with the DOM. The hidden SVG run paths are the hover targets (`opacity: 0` keeps
-  their hit testing). At the 7° / −5° rest tilt a run's end drifts at most a few px from its path.
+- Picking stays with the DOM. The transparent SVG run paths are the hover targets. At the 7° / −5°
+  rest tilt a run's end drifts at most a few px from its path.
   A three.js ray test was not built, because isolation is owned by package 3.
 - `.pf-det-gl` has `pointer-events: none` and the SVG is stacked above it in both modes. During
   the chunk download the canvas would otherwise have covered the SVG's hit targets.
-- **For package 6 and #150:** in WebGL mode the SVG's drawn marks are at `opacity: 0`. Motion that
-  tweens them (run draw-on, the ring flash at sign-in, the guardrail-row ring colour, and Launch's
-  ring-1 `stroke` pulse from #150) will not show until the scene has matching hooks. The
-  alternatives are to keep that page on `EventDisplaySvg`, or to play the motion before the
-  renderer flips (at least two frames after first paint, plus the chunk load).
+- **For package 6:** in WebGL mode the SVG's drawn marks are painted transparent.
+  - An animation of `stroke` or `fill` still shows over the canvas, as Launch's ring-1 pulse
+    does, because animations outrank the transparent rule.
+  - A draw-on that animates `stroke-dashoffset` would not show, because the stroke underneath it
+    is still transparent. That motion needs a scene hook, or must play before the renderer flips
+    (at least two frames after first paint, plus the chunk load).
 
 ## Scene, as built
 - World units are viewBox units, x right, y up (the SVG's y negated), with the front rim in the
