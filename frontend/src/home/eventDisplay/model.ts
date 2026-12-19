@@ -7,7 +7,7 @@
 export type Agent = "claude" | "codex";
 export type Track = "connected_isv" | "mcpm" | "built_on" | "delta_sharing";
 
-/** One run. `heading` in degrees (0° right, negative upward); `rho` is the signed curvature radius. */
+/** One run. `heading` in degrees (0° right, negative upward); `rho`: signed curvature radius. */
 export interface EventRun {
   id: string;
   agent: Agent;
@@ -36,7 +36,8 @@ export interface EventModel {
   synthetic: boolean;
 }
 
-/** The four validation tracks in quadrant order (§3): upper right, upper left, lower left, lower right. */
+/** The four validation tracks in quadrant order (§3): upper right, upper left, lower left, then
+ * lower right. */
 export const TRACKS: readonly { id: Track; label: string }[] = [
   { id: "connected_isv", label: "Connected ISV" },
   { id: "mcpm", label: "MCPM" },
@@ -103,7 +104,7 @@ export function describeEvent(model: EventModel): string {
   const parts: string[] = [];
   parts.push(model.synthetic ? "Illustrative run, synthetic data." : "Event display.");
   if (total === 0) {
-    parts.push("Five guardrail rings around the Sandbox. No runs yet.");
+    parts.push(`Five guardrail rings around the Sandbox.${s.stops.length ? "" : " No runs yet."}`);
   } else {
     const byAgent = (Object.keys(s.runs) as Agent[])
       .filter((a) => s.runs[a] > 0)

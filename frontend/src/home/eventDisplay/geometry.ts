@@ -21,7 +21,7 @@ export const OUTER_BAND = { inner: 352, outer: 392 } as const;
 /** Runs end just past the band's inner circle; result blocks start at 358. */
 export const RUN_END_RADIUS = OUTER_BAND.inner + 2;
 export const RESULT_RADIUS = OUTER_BAND.inner + 6;
-/** Quadrant dividers reach past the band; quadrant names sit on arcs at 404 (top) and 418 (bottom). */
+/** Quadrant dividers reach past the band. Quadrant names sit on arcs at 404 (top) and 418. */
 export const DIVIDER_RADIUS = OUTER_BAND.outer + 14;
 export const LABEL_RADIUS = { top: 404, bottom: 418 } as const;
 
@@ -39,7 +39,9 @@ export function ringRadius(n: RingNumber): number {
 }
 
 export interface Arc {
-  /** SVG path data, a polyline of `steps` segments from the centre. */
+  /** The sampled arc, `steps + 1` points from the centre (the WebGL scene's line). */
+  points: Point[];
+  /** The same polyline as SVG path data. */
   d: string;
   /** Arc length, for drawing a run on with a dash offset. */
   length: number;
@@ -56,20 +58,22 @@ export interface Arc {
  */
 export function runArc(heading: number, rho: number, rEnd: number, steps = 44): Arc {
   const ar = Math.abs(rho);
+  // No curvature (or none given) is a straight line, not a division by zero
+  const straight = !(ar > 0 && Number.isFinite(ar));
   const sign = rho < 0 ? -1 : 1;
-  const length = 2 * ar * Math.asin(Math.min(0.999, rEnd / (2 * ar)));
+  const length = straight ? rEnd : 2 * ar * Math.asin(Math.min(0.999, rEnd / (2 * ar)));
   const ca = Math.cos(rad(heading));
   const sa = Math.sin(rad(heading));
-  let d = "";
-  let end: Point = [0, 0];
+  const points: Point[] = [];
   for (let i = 0; i <= steps; i++) {
     const t = (length * i) / steps;
-    const x = ar * Math.sin(t / ar);
-    const y = sign * ar * (1 - Math.cos(t / ar));
-    end = [x * ca - y * sa, x * sa + y * ca];
-    d += `${i ? "L" : "M"}${f(end[0])} ${f(end[1])}`;
+    const x = straight ? t : ar * Math.sin(t / ar);
+    const y = straight ? 0 : sign * ar * (1 - Math.cos(t / ar));
+    points.push([x * ca - y * sa, x * sa + y * ca]);
   }
-  return { d, length, end, endAngle: deg(Math.atan2(end[1], end[0])) };
+  const end = points[steps];
+  const d = points.map(([x, y], i) => `${i ? "L" : "M"}${f(x)} ${f(y)}`).join("");
+  return { points, d, length, end, endAngle: deg(Math.atan2(end[1], end[0])) };
 }
 
 /** A rectangle in a frame turned `rotation` degrees about the centre. */
@@ -92,13 +96,16 @@ export function moduleBand(n: RingNumber): {
   dashArray: [number, number];
   rotation: number;
   dashOffset: number;
+  segments: number;
 } {
   const radius = ringRadius(n) + 10;
   const circumference = 2 * Math.PI * radius;
-  const segment = circumference / (10 + 6 * n);
+  const segments = 10 + 6 * n;
+  const segment = circumference / segments;
   const rotation = 11 * n;
   return {
     radius,
+    segments,
     dashArray: [segment * 0.78, segment * 0.22],
     rotation,
     dashOffset: (-rotation / 360) * circumference,
@@ -143,7 +150,7 @@ export function quadrantSpan(track: Track): [number, number] {
 
 /** The pressed track's highlight: its quadrant between the core and the band's outer circle. */
 export function quadrantPath(track: Track): string {
-  const [a0, a1] = QUADRANT[track];
+  const [a0, a1] = quadrantSpan(track);
   const R = OUTER_BAND.outer;
   const r = CORE_RADIUS;
   const p0 = polar(R, a0);
@@ -157,9 +164,10 @@ export function quadrantPath(track: Track): string {
 }
 
 /** The two arcs the quadrant names are set on, both running left to right so text reads upright. */
+const halfCircle = (r: number, sweep: 0 | 1) => `M-${r} 0A${r} ${r} 0 0 ${sweep} ${r} 0`;
 export const LABEL_ARCS = {
-  top: `M-${LABEL_RADIUS.top} 0A${LABEL_RADIUS.top} ${LABEL_RADIUS.top} 0 0 1 ${LABEL_RADIUS.top} 0`,
-  bottom: `M-${LABEL_RADIUS.bottom} 0A${LABEL_RADIUS.bottom} ${LABEL_RADIUS.bottom} 0 0 0 ${LABEL_RADIUS.bottom} 0`,
+  top: halfCircle(LABEL_RADIUS.top, 1),
+  bottom: halfCircle(LABEL_RADIUS.bottom, 0),
 } as const;
 
 /** Where each track's name sits: which arc, and how far along it. */

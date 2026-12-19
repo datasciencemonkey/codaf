@@ -13,7 +13,6 @@ import { ILLUSTRATIVE_EVENT, type Track } from "./model";
 // Design spec §8.1. All values are SVG user units of the -410 -410 820 820 viewBox, centre 0,0,
 // 0° pointing right and negative angles upward.
 
-const angleOf = ([x, y]: [number, number]) => (Math.atan2(y, x) * 180) / Math.PI;
 const radiusOf = ([x, y]: [number, number]) => Math.hypot(x, y);
 
 describe("runArc: a circle arc leaving the centre at heading a with signed curvature rho", () => {
@@ -30,13 +29,18 @@ describe("runArc: a circle arc leaving the centre at heading a with signed curva
     [-45, 1e7, 200, [200 * Math.SQRT1_2, -200 * Math.SQRT1_2], 200, 2],
     // An end radius the circle cannot reach stops just short of the far side, never NaN
     [0, 50, 300, [99.9 * Math.cos(Math.asin(0.999)), 99.9 * 0.999], 100 * Math.asin(0.999), 6],
+    // rho 0 (no curvature given) is a straight line, never NaN
+    [30, 0, 200, [200 * Math.cos(Math.PI / 6), 200 * Math.sin(Math.PI / 6)], 200, 6],
   ] as const)("heading %d, rho %d, to r=%d", (heading, rho, rEnd, end, length, places) => {
     const arc = runArc(heading, rho, rEnd);
+    // 44 segments from the centre; the path data is the same polyline
+    expect(arc.points).toHaveLength(45);
+    expect(arc.points[0]).toEqual([0, 0]);
+    expect(arc.points.at(-1)).toEqual(arc.end);
     expect(arc.d.startsWith("M0.0 0.0L")).toBe(true);
     expect(arc.end[0]).toBeCloseTo(end[0], places);
     expect(arc.end[1]).toBeCloseTo(end[1], places);
     expect(arc.length).toBeCloseTo(length, places);
-    expect(arc.endAngle).toBeCloseTo(angleOf(arc.end), 9);
   });
 });
 
@@ -82,11 +86,6 @@ describe("the illustrative event (§8.1 table, §3 encodings)", () => {
       ]);
     }
   });
-
-  it("draws exactly those seven marks", () => {
-    expect(runs).toHaveLength(5);
-    expect(stops).toHaveLength(2);
-  });
 });
 
 describe("detector structure (§8.1)", () => {
@@ -101,6 +100,7 @@ describe("detector structure (§8.1)", () => {
     const band = moduleBand(n as 1 | 2 | 3 | 4 | 5);
     expect(band.radius).toBe(r + 10);
     expect(band.rotation).toBe(turn);
+    expect(band.segments).toBe(segments);
     // 78 / 22 dash-to-gap, repeating `segments` times round the band's circumference
     const [on, off] = band.dashArray;
     expect(on / (on + off)).toBeCloseTo(0.78, 6);

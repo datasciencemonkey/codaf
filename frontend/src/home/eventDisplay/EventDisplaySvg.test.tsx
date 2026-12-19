@@ -58,19 +58,30 @@ describe("EventDisplaySvg mark encodings (§3)", () => {
     expect(container.querySelectorAll(".pf-det-hit")).toHaveLength(block ? 2 : 0);
   });
 
-  it("draws Home's event: five runs landed, two stopped actions keyed A and B", () => {
+  it("draws Home's event as one group per mark, amber only on stopped actions", () => {
     const { container } = render(<EventDisplaySvg model={ILLUSTRATIVE_EVENT} />);
-    expect(container.querySelectorAll("[data-mark]")).toHaveLength(7);
-    expect(container.querySelectorAll(".pf-det-hit")).toHaveLength(5);
-    // Amber only for stopped actions: two bars each, never on a run that carried on
-    expect(container.querySelectorAll(".pf-det-dep")).toHaveLength(4);
-    for (const id of ["stop-a", "stop-b"]) {
-      expect(container.querySelectorAll(`[data-mark="${id}"] .pf-det-dep`)).toHaveLength(2);
-    }
-    expect([...container.querySelectorAll(".pf-det-key")].map((k) => k.textContent)).toEqual([
-      "A",
-      "B",
+    // [id, kind, agent, amber bars, key]: what hover isolation and the readout rows target
+    const groups = [...container.querySelectorAll("g[data-mark]")].map((g) => [
+      g.getAttribute("data-mark"),
+      g.getAttribute("data-kind"),
+      g.getAttribute("data-agent"),
+      g.querySelectorAll(".pf-det-dep").length,
+      g.querySelector(".pf-det-key")?.textContent ?? null,
     ]);
+    expect(groups).toEqual([
+      ["run-1", "run", "claude", 0, null],
+      ["run-2", "run", "claude", 0, null],
+      ["run-3", "run", "codex", 0, null],
+      ["run-4", "run", "claude", 0, null],
+      ["run-5", "run", "codex", 0, null],
+      ["stop-a", "stop", "claude", 2, "A"],
+      ["stop-b", "stop", "codex", 2, "B"],
+    ]);
+    // Ring 5, the real boundary, is the one heavier guardrail ring
+    const strong = [...container.querySelectorAll("circle.pf-det-ring-strong")].map((c) =>
+      c.getAttribute("r"),
+    );
+    expect(strong).toEqual(["334", "352"]);
   });
 
   it.each([

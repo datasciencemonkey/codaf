@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useMemo } from "react";
 import {
   CORE_RADIUS,
   LABEL_ARCS,
@@ -47,13 +47,14 @@ export interface EventDisplaySvgProps {
  * The detector drawn in SVG (design spec §3, §8.1, §8.3): five guardrail rings around the Sandbox
  * core, the run-folder band, the four track quadrants and, from the model, every run, stopped
  * action and landed result. Colours come from the --pf-* tokens, so both themes are the same
- * drawing. Each run's marks sit in one `g[data-mark=<id>]`, which is what hover isolation targets.
+ * drawing. Each run's or stop's marks sit in one `g[data-mark=<id>][data-kind][data-agent]`,
+ * which is what hover isolation and the readout rows target.
  */
 export function EventDisplaySvg({ model, className }: EventDisplaySvgProps) {
   // Two detectors can share a page (the stage and the guardrails section): keep path ids unique
   const uid = useId();
   const arcId = { top: `${uid}-arc-top`, bottom: `${uid}-arc-bottom` };
-  const { runs, stops } = layoutEvent(model);
+  const { runs, stops } = useMemo(() => layoutEvent(model), [model]);
 
   return (
     <svg
@@ -112,7 +113,7 @@ export function EventDisplaySvg({ model, className }: EventDisplaySvgProps) {
       ))}
       <circle className="pf-det-core" r={CORE_RADIUS} />
       {runs.map((run) => (
-        <g key={run.id} data-mark={run.id}>
+        <g key={run.id} data-mark={run.id} data-kind="run" data-agent={run.agent}>
           <path
             className={
               run.state === "drafted"
@@ -125,7 +126,7 @@ export function EventDisplaySvg({ model, className }: EventDisplaySvgProps) {
         </g>
       ))}
       {stops.map((stop) => (
-        <g key={stop.id} data-mark={stop.id}>
+        <g key={stop.id} data-mark={stop.id} data-kind="stop" data-agent={stop.agent}>
           <path className={RUN_CLASS[stop.agent]} d={stop.arc.d} />
           <text
             className="pf-det-key"
