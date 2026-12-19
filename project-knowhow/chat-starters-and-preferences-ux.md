@@ -6,7 +6,7 @@ description: Chat starter chips and readable Learned Preferences (#114). One-tap
 
 Verified while building issue #114 (`components/ChatStarterChips.tsx`, `components/PreferencesPanel.tsx`,
 `App.tsx` empty-Chat block, `styles.css`). Tested with `ChatStarterChips.test.tsx`,
-`App.chatStarters.test.tsx`, `PreferencesPanel.test.tsx`, `styles.onboardingPrefs.test.ts`, the CUJ, and
+`App.chatStarters.test.tsx`, `PreferencesPanel.test.tsx`, `styles.test.ts` (was `styles.onboardingPrefs.test.ts`), the CUJ, and
 real headless Chrome at 1440×900, 1024×768 and iPhone 390×844 (light and dark) against the live
 `DualListenerServer` + pgserver.
 
