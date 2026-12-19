@@ -38,6 +38,9 @@ variables:
   oauth_client_id:
     description: "Registered custom OAuth app client ID for the legacy device-code offline OAuth broker (Databricks support must enable device code for the app; sessions end after 24 h); 'unconfigured' disables it"
     default: unconfigured
+  main_agent:
+    description: "Chat main agent: 'orchestrator' (llm/orchestrator.py) or 'agentbricks' (embedded Agent Bricks DurableAgentServer, #182). Marketplace stays 'orchestrator' until parity is verified live"
+    default: orchestrator
   orchestrator_model:
     description: "Unity AI Gateway 3-part UC model service name for Plan Coding orchestrator"
     default: system.ai.claude-opus-5-5
@@ -110,6 +113,8 @@ resources:
             value: ${var.enable_in_app}
           - name: CODAF_AUTO_INSTALL_UG
             value: ${var.auto_install_ug}
+          - name: CODAF_MAIN_AGENT
+            value: ${var.main_agent}
           - name: CODAF_ORCHESTRATOR_MODEL
             value: ${var.orchestrator_model}
           - name: CODAF_GITHUB_CLIENT_ID
@@ -145,6 +150,8 @@ resources:
 targets:
   dev:
     mode: development
+    variables:
+      main_agent: agentbricks
     sync:
       include:
         - frontend/dist/**
@@ -168,6 +175,7 @@ targets:
       enable_in_app: "false"
       auto_install_ug: "false"
       build_variant: "marketplace"
+      main_agent: "orchestrator"
     sync:
       include:
         - app.yaml

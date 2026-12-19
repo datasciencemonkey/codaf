@@ -1,0 +1,114 @@
+"""Test doubles for the embedded Agent Bricks main agent (#182): a fake Unity Gateway model.
+
+``FakeGateway`` is an ``httpx2.MockTransport`` handler speaking the OpenAI-compatible
+chat-completions streaming protocol the production ``OpenAIChatCompletionsModel`` uses, so tests
+drive the real Agents SDK model client with no live model call.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx2
+
+MODEL = "system.ai.claude-opus-5-5"
+
+
+def tool_call(name: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {"tool": name, "args": args or {}}
+
+
+def text(content: str) -> dict[str, Any]:
+    return {"text": content}
+
+
+def _chunk(delta: dict[str, Any], finish: str | None = None) -> dict[str, Any]:
+    return {
+        "id": "chatcmpl-fake",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": MODEL,
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+    }
+
+
+def _sse(step: dict[str, Any], call_no: int) -> bytes:
+    chunks: list[dict[str, Any]] = []
+    if "tool" in step:
+        chunks.append(
+            _chunk(
+                {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "id": f"call_{call_no}",
+                            "type": "function",
+                            "function": {
+                                "name": step["tool"],
+                                "arguments": json.dumps(step["args"]),
+                            },
+                        }
+                    ],
+                }
+            )
+        )
+        chunks.append(_chunk({}, "tool_calls"))
+    else:
+        words = step["text"].split(" ")
+        chunks.append(_chunk({"role": "assistant", "content": ""}))
+        for i, word in enumerate(words):
+            chunks.append(_chunk({"content": word if i == 0 else f" {word}"}))
+        chunks.append(_chunk({}, "stop"))
+    chunks.append(
+        {
+            "id": "chatcmpl-fake",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": MODEL,
+            "choices": [],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+        }
+    )
+    body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+    return body.encode()
+
+
+@dataclass
+class FakeGateway:
+    """Scripted model steps; records every request (url, headers, JSON body)."""
+
+    steps: list[dict[str, Any]]
+    requests: list[dict[str, Any]] = field(default_factory=list)
+    status: int = 200
+    fail_from: int = 1  # with status != 200, the first failing call (1-based)
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        self.requests.append(
+            {"url": str(request.url), "headers": dict(request.headers), "body": body}
+        )
+        if self.status != 200 and len(self.requests) >= self.fail_from:
+            return httpx2.Response(
+                self.status,
+                json={"error": {"message": "slow down", "type": "rate_limit"}},
+                headers={"retry-after": "0"},
+            )
+        step = self.steps[min(len(self.requests), len(self.steps)) - 1]
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=_sse(step, len(self.requests)),
+        )
+
+    @property
+    def transport(self) -> httpx2.MockTransport:
+        return httpx2.MockTransport(self)
+
+    def tool_names(self, index: int = 0) -> set[str]:
+        return {t["function"]["name"] for t in self.requests[index]["body"].get("tools", [])}
+
+    def messages_dump(self, index: int) -> str:
+        return json.dumps(self.requests[index]["body"]["messages"])

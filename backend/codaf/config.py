@@ -19,6 +19,11 @@ _APP_HOST_WS_ID_RE = re.compile(r"-(\d+)\.[a-z0-9-]+\.databricksapps\.com$", re.
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 
+# #182: `orchestrator` = llm/orchestrator.py (default, Marketplace); `agentbricks` = the embedded
+# Agent Bricks DurableAgentServer main agent (codaf.agentbricks).
+MAIN_AGENT_CHOICES: tuple[str, ...] = ("orchestrator", "agentbricks")
+
+
 class ConfigurationError(ValueError):
     """Raised when CoDAF startup settings violate a security invariant."""
 
@@ -91,6 +96,8 @@ class Settings:
     enable_offline_oauth: bool = False
     oauth_client_id: str | None = None
     oauth_scopes: str = "model-serving genie files offline_access"
+    # #182: the chat main agent behind POST /api/a2ui/turn (MAIN_AGENT_CHOICES).
+    main_agent: str = "orchestrator"
 
     def validate_webauthn_store(self, store: WebAuthnCredentialStore) -> None:
         """Refuse to run production with an ephemeral InMemoryWebAuthnStore."""
@@ -233,6 +240,11 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
         oauth_client_id = None  # DAB env values cannot be empty strings
     raw_oauth_scopes = (source.get("CODAF_OAUTH_SCOPES") or "").strip()
     oauth_scopes = raw_oauth_scopes or "model-serving genie files offline_access"
+    main_agent = (source.get("CODAF_MAIN_AGENT") or "orchestrator").strip().lower()
+    if main_agent not in MAIN_AGENT_CHOICES:
+        raise ConfigurationError(
+            f"CODAF_MAIN_AGENT must be one of {', '.join(MAIN_AGENT_CHOICES)} (got {main_agent!r})"
+        )
 
     from codaf.auth.databricks_oidc import (
         DatabricksOIDCError,
@@ -300,4 +312,5 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
         enable_offline_oauth=enable_offline_oauth,
         oauth_client_id=oauth_client_id,
         oauth_scopes=oauth_scopes,
+        main_agent=main_agent,
     )

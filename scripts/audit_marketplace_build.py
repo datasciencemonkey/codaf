@@ -49,7 +49,10 @@ STAGED_TEXT_SUFFIXES = frozenset(
 
 # enable_terminal is covered by OFF_ON_EVERY_TARGET below.
 MARKETPLACE_OPT_IN_VARIABLES = ("auto_install_ug",)
-MARKETPLACE_PINNED_VARIABLES = {"build_variant": "marketplace"}
+MARKETPLACE_PINNED_VARIABLES = {"build_variant": "marketplace", "main_agent": "orchestrator"}
+# #182: the chat main agent. Default and Marketplace stay "orchestrator"; dev may opt in.
+MAIN_AGENT_VARIABLE = ("main_agent", "CODAF_MAIN_AGENT")
+MAIN_AGENT_CHOICES = ("orchestrator", "agentbricks")
 # #136 / PartyFact §11, §12, §19: these stay "false" on EVERY target (default and overrides),
 # each wired to the app env var it controls so the app never falls back to code defaults.
 OFF_ON_EVERY_TARGET = {
@@ -91,6 +94,34 @@ def _audit_wired_from_variable(dab: dict[str, Any]) -> list[str]:
                     f"databricks.yml resources.apps.{app_name}.config.env must set {env_name} "
                     f"exactly once, to ${{var.{var_name}}}"
                 )
+    return errors
+
+
+def _audit_main_agent(dab: dict[str, Any]) -> list[str]:
+    """CODAF_MAIN_AGENT is wired once from var.main_agent; every value is a known choice."""
+    var_name, env_name = MAIN_AGENT_VARIABLE
+    errors: list[str] = []
+    spec = (dab.get("variables") or {}).get(var_name)
+    if not isinstance(spec, dict) or str(spec.get("default")).strip() != "orchestrator":
+        errors.append(f'databricks.yml variables.{var_name}.default must be "orchestrator"')
+    for target_name, target in (dab.get("targets") or {}).items():
+        overrides = (target or {}).get("variables") or {}
+        if var_name in overrides and str(overrides[var_name]).strip() not in MAIN_AGENT_CHOICES:
+            errors.append(
+                f"databricks.yml targets.{target_name}.variables.{var_name} must be one of "
+                f"{', '.join(MAIN_AGENT_CHOICES)}"
+            )
+    for app_name, app in ((dab.get("resources") or {}).get("apps") or {}).items():
+        env = [
+            e
+            for e in ((app or {}).get("config") or {}).get("env") or []
+            if isinstance(e, dict) and e.get("name") == env_name
+        ]
+        if len(env) != 1 or env[0].get("value") != f"${{var.{var_name}}}":
+            errors.append(
+                f"databricks.yml resources.apps.{app_name}.config.env must set {env_name} "
+                f"exactly once, to ${{var.{var_name}}}"
+            )
     return errors
 
 
@@ -146,6 +177,11 @@ def _audit_app_yaml_flags(app_yaml: dict[str, Any]) -> list[str]:
         for e in env:
             if e.get("name") == env_name and str(e.get("value")).strip().lower() != "false":
                 errors.append(f'app.yaml env {env_name} must be "false" when set')
+    for e in env:
+        if e.get("name") == MAIN_AGENT_VARIABLE[1] and str(e.get("value")).strip() != (
+            "orchestrator"
+        ):
+            errors.append(f'app.yaml env {MAIN_AGENT_VARIABLE[1]} must be "orchestrator" when set')
     variants = [e for e in env if e.get("name") == "CODAF_BUILD_VARIANT"]
     if len(variants) != 1 or str(variants[0].get("value")).strip().lower() != "marketplace":
         errors.append('app.yaml env must set CODAF_BUILD_VARIANT exactly once, to "marketplace"')
@@ -224,6 +260,7 @@ def audit_repo(root: Path) -> list[str]:
 
         errors.extend(_audit_off_on_every_target(dab))
         errors.extend(_audit_wired_from_variable(dab))
+        errors.extend(_audit_main_agent(dab))
 
         apps = (dab.get("resources") or {}).get("apps") or {}
         if not apps:

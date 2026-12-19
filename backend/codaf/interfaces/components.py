@@ -14,12 +14,16 @@ editing ``runtime.py``:
 * ``publisher``: the worker's run publisher (an object with an async ``publish_run``), or None
   for "no publisher" (today's default). Provider ``codaf.publisher.run_publisher`` (#145):
   BundleChecker, then the PR in-process through the GitHub token vault.
+* ``main_agent``: a ``MainAgent`` (``codaf.interfaces.main_agent``), or None for "the chat turn
+  route keeps ``llm/orchestrator.py``" (today's default). Provider ``codaf.agentbricks`` (#182):
+  the embedded Agent Bricks ``DurableAgentServer`` agent when ``CODAF_MAIN_AGENT=agentbricks``.
+  Built last; gets ``a2ui_engine``, ``genie`` and the ``orchestrator`` it reaches parity with.
 
 Slots are built in ``COMPONENT_SLOTS`` order. Each factory receives a ``ComponentContext``
 holding the boot inputs plus every slot built before it (``broker`` → ``sandbox_client`` →
-``prepare_worker`` → ``target_resolver`` → ``publisher``), so e.g. the ``target_resolver``
-factory gets the ``SandboxClient`` and ``PrepareWorker`` to wire its dispatcher. The
-``publisher`` factory gets ``github_vault`` (the in-memory ``GitHubTokenVault``).
+``prepare_worker`` → ``target_resolver`` → ``publisher`` → ``main_agent``), so e.g. the
+``target_resolver`` factory gets the ``SandboxClient`` and ``PrepareWorker`` to wire its
+dispatcher. The ``publisher`` factory gets ``github_vault`` (the in-memory ``GitHubTokenVault``).
 
 **How a provider registers.** A provider module listed in ``COMPONENT_PROVIDER_MODULES``
 defines ``register_components(registry: ComponentRegistry) -> None`` and calls
@@ -43,6 +47,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from codaf.interfaces.main_agent import MainAgent
 from codaf.interfaces.sandbox import SandboxClient
 from codaf.protocols import CredentialBroker
 
@@ -54,6 +59,7 @@ SLOT_SANDBOX_CLIENT = "sandbox_client"
 SLOT_PREPARE_WORKER = "prepare_worker"
 SLOT_TARGET_RESOLVER = "target_resolver"
 SLOT_PUBLISHER = "publisher"
+SLOT_MAIN_AGENT = "main_agent"
 
 COMPONENT_SLOTS: tuple[str, ...] = (
     SLOT_BROKER,
@@ -61,6 +67,7 @@ COMPONENT_SLOTS: tuple[str, ...] = (
     SLOT_PREPARE_WORKER,
     SLOT_TARGET_RESOLVER,
     SLOT_PUBLISHER,
+    SLOT_MAIN_AGENT,
 )
 
 COMPONENT_PROVIDER_MODULES: tuple[str, ...] = (
@@ -68,6 +75,7 @@ COMPONENT_PROVIDER_MODULES: tuple[str, ...] = (
     "codaf.execution.sandbox",
     "codaf.execution.worker_bootstrap",
     "codaf.publisher.run_publisher",
+    "codaf.agentbricks",
 )
 
 PROVIDER_HOOK = "register_components"
@@ -82,6 +90,8 @@ class ComponentContext:
     ``settings`` is ``codaf.config.Settings``, ``pool`` the shared ``AsyncConnectionPool``,
     ``cred_store`` the ``EncryptedCredentialStore`` (typed ``Any`` here to keep this module
     free of runtime imports). ``github_vault`` is the in-memory ``GitHubTokenVault`` (#145).
+    ``a2ui_engine``, ``genie`` and ``orchestrator`` (#182) are the chat-turn services the
+    ``main_agent`` factory builds on.
     """
 
     settings: Any
@@ -93,6 +103,9 @@ class ComponentContext:
     sandbox_client: SandboxClient | None = None
     prepare_worker: PrepareWorker | None = None
     github_vault: Any = None
+    a2ui_engine: Any = None
+    genie: Any = None
+    orchestrator: Any = None
 
 
 ComponentFactory = Callable[[ComponentContext], Any]
@@ -116,6 +129,8 @@ def _check(slot: str, obj: object) -> None:
         ok = obj is None or callable(obj)
     elif slot == SLOT_PUBLISHER:
         ok = obj is None or callable(getattr(obj, "publish_run", None))
+    elif slot == SLOT_MAIN_AGENT:
+        ok = obj is None or isinstance(obj, MainAgent)
     else:  # SLOT_TARGET_RESOLVER
         ok = callable(obj)
     if not ok:

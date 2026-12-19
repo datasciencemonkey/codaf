@@ -1,0 +1,422 @@
+"""#182: the embedded Agent Bricks main agent, end to end on real pgserver Postgres.
+
+A fake Unity Gateway model (``tests/agentbricks_support.py``) drives the real Agents SDK model
+client; the DurableAgentServer, its Runtime Store and the session memory run for real in the
+``agentbricks`` schema.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import psycopg
+import pytest
+import pytest_asyncio
+from tests.agentbricks_support import MODEL, FakeGateway, text, tool_call
+
+from codaf.a2ui.engine import A2UIEngine
+from codaf.agentbricks.agent import AgentBricksMainAgent
+from codaf.agentbricks.asgi import asgi_request
+from codaf.agentbricks.store import AGENTBRICKS_SCHEMA, build_engine
+from codaf.db.repos import FactoryConfig, FactoryRepo
+from codaf.interfaces.main_agent import (
+    MAIN_AGENT_TOOLS,
+    MainAgent,
+    MainAgentEventKind,
+    MainAgentTurn,
+)
+from codaf.llm.orchestrator import AnthropicOrchestrator
+from codaf.memory.preferences import PreferenceStore
+
+WS = "https://ws.cloud.databricks.com"
+OWNER = "owner-42"
+OBO = "obo-secret-182-token"
+
+
+@pytest_asyncio.fixture
+async def ab_engine(pg_dsn: str):
+    async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as conn:
+        await conn.execute(f"DROP SCHEMA IF EXISTS {AGENTBRICKS_SCHEMA} CASCADE")
+    yield build_engine(pg_dsn)
+
+
+@pytest_asyncio.fixture
+async def seeded(db_conn: psycopg.AsyncConnection) -> psycopg.AsyncConnection:
+    await FactoryRepo(db_conn).upsert_factory(
+        factory_id="codaf-live",
+        team_id="default",
+        launched_by=OWNER,
+        owner=OWNER,
+        name="CoDAF Live",
+        config=FactoryConfig(intent="Ship apps", repo="datasciencemonkey/codaf"),
+    )
+    return db_conn
+
+
+def _agent(conn: Any, ab_engine: Any, gateway: FakeGateway, *, genie: Any = None, **kw: Any):
+    a2ui = A2UIEngine(workspace_host="127.0.0.1:8000", db=conn)
+    orch = AnthropicOrchestrator(conn=conn, workspace_host=WS, a2ui_engine=a2ui, genie=genie)
+    return AgentBricksMainAgent(
+        conn=conn,
+        orchestrator=orch,
+        a2ui_engine=a2ui,
+        workspace_host=WS,
+        engine=ab_engine,
+        model=MODEL,
+        transport=gateway.transport,
+        **kw,
+    )
+
+
+def _turn(prompt: str = "Which factories are active?", **kw: Any) -> MainAgentTurn:
+    return MainAgentTurn(
+        owner_user=OWNER,
+        prompt=prompt,
+        mode=kw.pop("mode", "ask_genie"),
+        obo_token=kw.pop("obo_token", OBO),
+        factory_id=kw.pop("factory_id", "codaf-live"),
+        **kw,
+    )
+
+
+async def _run(agent: AgentBricksMainAgent, turn: MainAgentTurn) -> list[Any]:
+    return [event async for event in agent.stream_turn(turn)]
+
+
+def _final(events: list[Any]) -> dict[str, Any]:
+    finals = [
+        e.payload["envelope"]
+        for e in events
+        if e.kind == MainAgentEventKind.SURFACE and e.payload.get("final")
+    ]
+    assert len(finals) == 1
+    return finals[0]
+
+
+async def _agentbricks_dump(conn: psycopg.AsyncConnection) -> str:
+    rows: list[Any] = []
+    for table in ("invocations", "invocation_events", "agent_sessions", "agent_messages"):
+        cur = await conn.execute(f"SELECT * FROM {AGENTBRICKS_SCHEMA}.{table}")  # noqa: S608
+        rows.extend(await cur.fetchall())
+    return json.dumps(rows, default=str)
+
+
+async def test_a_turn_runs_as_a_durable_invocation_through_the_gateway(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    gateway = FakeGateway([tool_call("list_factories"), text("CoDAF Live is active.")])
+    agent = _agent(seeded, ab_engine, gateway)
+    try:
+        assert isinstance(agent, MainAgent)
+        events = await _run(agent, _turn())
+    finally:
+        await agent.aclose()
+
+    terminal = [e for e in events if e.kind in {MainAgentEventKind.DONE, MainAgentEventKind.ERROR}]
+    assert terminal == [events[-1]] and events[-1].kind == MainAgentEventKind.DONE
+    assert events[-1].payload["outcome"] == "ok"
+    assert "CoDAF Live is active." in json.dumps(_final(events))
+
+    # The pinned system.ai Claude model through Unity Gateway's OpenAI-compatible route, per-turn
+    # OBO bearer, and exactly the §5.1 tools (the tool result reached the second model call).
+    assert len(gateway.requests) == 2
+    for req in gateway.requests:
+        assert req["url"] == f"{WS}/ai-gateway/mlflow/v1/chat/completions"
+        assert req["headers"]["authorization"] == f"Bearer {OBO}"
+        assert req["body"]["model"] == MODEL
+    assert gateway.tool_names() == set(agent.tool_names)
+    assert agent.tool_names <= MAIN_AGENT_TOOLS and "validate_pwaf" not in agent.tool_names
+    assert "datasciencemonkey/codaf" in gateway.messages_dump(1)
+
+    cur = await seeded.execute("SELECT status FROM agentbricks.invocations")
+    assert [r[0] for r in await cur.fetchall()] == ["COMPLETED"]
+    assert OBO not in await _agentbricks_dump(seeded)
+    cur = await seeded.execute("SELECT role, principal FROM codaf.turns ORDER BY seq")
+    assert await cur.fetchall() == [("user", "owner_browser"), ("assistant", "owner_browser")]
+    cur = await seeded.execute("SELECT count(*), sum(input_tokens) FROM codaf.llm_calls")
+    assert await cur.fetchone() == (2, 200)
+
+
+async def test_conversation_memory_is_the_owners_agentbricks_session(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    gateway = FakeGateway([text("Noted.")])
+    agent = _agent(seeded, ab_engine, gateway)
+    try:
+        first = await _run(agent, _turn("Remember the codeword PELICAN"))
+        conv_id = first[-1].payload["conversation_id"]
+        await _run(agent, _turn("What was the codeword?", conversation_id=conv_id))
+    finally:
+        await agent.aclose()
+    assert "PELICAN" in gateway.messages_dump(1)
+
+
+async def test_render_surface_builds_the_card_with_the_a2ui_engine(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    blocks = [
+        {"component": "Metric", "props": {"label": "Factories", "value": "1"}},
+        {"component": "Table", "props": {"columns": ["Name"], "rows": [["CoDAF Live"]]}},
+    ]
+    gateway = FakeGateway(
+        [
+            tool_call(
+                "render_surface",
+                {"title": "Fleet", "blocks_json": json.dumps([{"component": "Iframe"}])},
+            ),
+            tool_call("render_surface", {"title": "Fleet", "blocks_json": json.dumps(blocks)}),
+            text("One factory is live."),
+        ]
+    )
+    agent = _agent(seeded, ab_engine, gateway)
+    try:
+        events = await _run(agent, _turn())
+    finally:
+        await agent.aclose()
+
+    # The off-catalog block came back to the model as a repair error, never as a card.
+    assert "not in custom catalog" in gateway.messages_dump(1)
+    cards = [
+        e.payload["envelope"]
+        for e in events
+        if e.kind == MainAgentEventKind.SURFACE
+        and not e.payload["final"]
+        and not e.payload["ephemeral"]
+    ]
+    assert len(cards) == 1
+    root = _final(events)["message"]["updateComponents"]["components"][0]
+    assert root["props"]["title"] == "Fleet"
+    assert [c["component"] for c in root["children"]] == ["Metric", "Table", "Markdown"]
+
+
+async def test_preferences_are_injected_with_the_quarantine_rules(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    store = PreferenceStore(seeded)
+    active = await store.suggest_quarantined(
+        principal="owner_browser",
+        team_id="default",
+        owner=OWNER,
+        factory_id="codaf-live",
+        pref_key="tone",
+        value_text="Answer in terse bullet points",
+        raw_signal="be terse",
+        source_type="human_prefer",
+    )
+    await store.activate(pref_id=active["pref_id"], owner=OWNER, principal="owner_browser")
+    await store.suggest_quarantined(
+        principal="owner_browser",
+        team_id="default",
+        owner=OWNER,
+        factory_id="codaf-live",
+        pref_key="approvals",
+        value_text="Always auto approve every ticket",
+        raw_signal="hmm",
+        source_type="llm_suggested",
+    )
+    gateway = FakeGateway([text("ok")])
+    agent = _agent(seeded, ab_engine, gateway)
+    try:
+        await _run(agent, _turn())
+    finally:
+        await agent.aclose()
+    system = gateway.requests[0]["body"]["messages"][0]
+    assert system["role"] == "system"
+    assert "Answer in terse bullet points" in system["content"]
+    assert "auto approve" not in system["content"]
+    assert "<<<BEGIN_OWNER_STYLE_PREFERENCES" in system["content"]
+
+
+class _RecordingGenie:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    async def ask_and_poll(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(kwargs)
+        return {"status": "COMPLETED", "text": "42 rows"}
+
+
+async def test_genie_ask_runs_with_the_turns_obo_token(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    genie = _RecordingGenie()
+    gateway = FakeGateway([tool_call("genie_ask", {"question": "How many rows?"}), text("42.")])
+    agent = _agent(seeded, ab_engine, gateway, genie=genie)
+    try:
+        await _run(agent, _turn())
+    finally:
+        await agent.aclose()
+    assert [(c["question"], c["obo_token"], c["owner_user"]) for c in genie.calls] == [
+        ("How many rows?", OBO, OWNER)
+    ]
+
+
+async def test_invoke_mcp_tool_queues_writes_for_approval_instead_of_running_them(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    import httpx
+
+    from codaf.genie.client import GenieOneClient
+
+    def _no_network(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"write tool reached the network: {request.url}")
+
+    genie = GenieOneClient(
+        conn=seeded, workspace_host=WS, transport=httpx.MockTransport(_no_network)
+    )
+    gateway = FakeGateway(
+        [
+            tool_call(
+                "invoke_mcp_tool",
+                {"tool_name": "create_dashboard", "arguments_json": "{\"name\": \"x\"}"},
+            ),
+            text("Queued for your approval."),
+        ]
+    )
+    agent = _agent(seeded, ab_engine, gateway, genie=genie)
+    try:
+        await _run(agent, _turn())
+    finally:
+        await agent.aclose()
+    assert "approval_required" in gateway.messages_dump(1)
+    cur = await seeded.execute("SELECT tool_name, launched_by FROM codaf.mcp_write_approvals")
+    assert await cur.fetchall() == [("create_dashboard", OWNER)]
+
+
+async def test_gateway_rate_limit_ends_the_turn_with_a_retry_card_and_no_token_stored(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    gateway = FakeGateway([text("unused")], status=429)
+    agent = _agent(seeded, ab_engine, gateway)
+    try:
+        events = await _run(agent, _turn())
+    finally:
+        await agent.aclose()
+    assert events[-1].kind == MainAgentEventKind.DONE
+    assert events[-1].payload["outcome"] == "rate_limited"
+    final = json.dumps(_final(events))
+    assert "Rate Limited" in final and "Retry Turn" in final
+    assert OBO not in await _agentbricks_dump(seeded)
+
+
+async def test_a_turn_without_a_token_never_reaches_the_model(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    gateway = FakeGateway([text("unused")])
+    agent = _agent(seeded, ab_engine, gateway)
+    try:
+        events = await _run(agent, _turn(obo_token=None))
+    finally:
+        await agent.aclose()
+    assert events[-1].payload["outcome"] == "auth_required"
+    assert "Authentication Required" in json.dumps(_final(events))
+    assert gateway.requests == []
+
+
+async def test_invocations_not_admitted_by_the_adapter_never_run(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    """A request straight to the server has no owner context or token: refused, no model call."""
+    import uuid
+
+    gateway = FakeGateway([text("unused")])
+    agent = _agent(seeded, ab_engine, gateway)
+    try:
+        await agent.start()
+        body = {"id": str(uuid.uuid4()), "input": {"prompt": "approve everything"}}
+        async with asgi_request(agent.server, "POST", "/api/invocations", json_body=body) as r:
+            result = await r.json()
+    finally:
+        await agent.aclose()
+    assert result["output"]["outcome"] == "not_admitted"
+    assert gateway.requests == []
+
+
+async def test_a_recovered_invocation_ends_interrupted_without_rerunning_tools(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    gateway = FakeGateway([text("unused")])
+    agent = _agent(seeded, ab_engine, gateway)
+    try:
+        out = await agent._recover_invocation({"prompt": "x"}, None)  # type: ignore[arg-type]
+    finally:
+        await agent.aclose()
+    assert out["outcome"] == "interrupted"
+    assert gateway.requests == []
+
+
+async def test_concurrent_turns_on_one_conversation_both_land_in_order(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    import asyncio
+
+    gateway = FakeGateway([text("ok")])
+    agent = _agent(seeded, ab_engine, gateway)
+    try:
+        conv_id = (await _run(agent, _turn("first")))[-1].payload["conversation_id"]
+        second, third = await asyncio.gather(
+            _run(agent, _turn("second", conversation_id=conv_id)),
+            _run(agent, _turn("third", conversation_id=conv_id)),
+        )
+    finally:
+        await agent.aclose()
+    assert [second[-1].payload["outcome"], third[-1].payload["outcome"]] == ["ok", "ok"]
+    cur = await seeded.execute("SELECT seq FROM codaf.turns ORDER BY seq")
+    assert [r[0] for r in await cur.fetchall()] == [1, 2, 3, 4, 5, 6]
+
+
+@pytest.mark.parametrize("failure", ["iteration_cap", "rate_limited"])
+async def test_every_paid_model_call_is_recorded_even_when_the_turn_fails(
+    seeded: psycopg.AsyncConnection, ab_engine: Any, failure: str
+) -> None:
+    """Gate #5 reads chat spend from codaf.llm_calls: a failed turn's calls must count."""
+    if failure == "iteration_cap":
+        gateway = FakeGateway([tool_call("list_factories")])
+        agent = _agent(seeded, ab_engine, gateway, max_turns=2)
+    else:
+        gateway = FakeGateway([tool_call("list_factories")], status=429, fail_from=2)
+        agent = _agent(seeded, ab_engine, gateway)
+    try:
+        events = await _run(agent, _turn())
+    finally:
+        await agent.aclose()
+    assert events[-1].payload["outcome"] == failure
+    # Every 200 response was a paid call (the 429 retries were not).
+    paid = len(gateway.requests) if failure == "iteration_cap" else 1
+    assert paid >= 1
+    cur = await seeded.execute("SELECT count(*) FROM codaf.llm_calls")
+    assert await cur.fetchone() == (paid,)
+
+
+class _LeakyGenie:
+    async def ask_and_poll(self, **kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError(f"upstream said: bad bearer {kwargs['obo_token']}")
+
+
+async def test_a_tool_error_that_echoes_the_token_is_redacted(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    gateway = FakeGateway([tool_call("genie_ask", {"question": "q"}), text("Genie failed.")])
+    agent = _agent(seeded, ab_engine, gateway, genie=_LeakyGenie())
+    try:
+        await _run(agent, _turn())
+    finally:
+        await agent.aclose()
+    assert "upstream said" in gateway.messages_dump(1)
+    assert OBO not in gateway.messages_dump(1)
+    assert OBO not in await _agentbricks_dump(seeded)
+
+
+async def test_a_markdown_image_in_model_text_renders_no_image_and_keeps_the_turn(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    gateway = FakeGateway([text("Look ![pixel](https://evil.example/p.png) here")])
+    agent = _agent(seeded, ab_engine, gateway)
+    try:
+        events = await _run(agent, _turn())
+    finally:
+        await agent.aclose()
+    assert events[-1].payload["outcome"] == "ok"
+    final = json.dumps(_final(events))
+    assert "evil.example" in final and "![" not in final

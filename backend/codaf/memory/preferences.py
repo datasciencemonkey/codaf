@@ -86,10 +86,12 @@ def sanitize_preference_text(raw: str) -> str:
 
 
 def estimate_tokens(text: str) -> int:
-    """Deterministic offline token estimate (~4 chars/token; zero runtime network downloads)."""
-    if not text:
-        return 0
-    return max(1, (len(text) + 3) // 4)
+    """Offline upper bound on cl100k_base tokens: the UTF-8 byte count (#182 review).
+
+    cl100k_base is byte-level BPE, so every token covers at least one byte and the real count
+    never exceeds this, for any script, symbol run or random ASCII. Zero runtime downloads.
+    """
+    return len(text.encode("utf-8"))
 
 
 def _row_to_dict(row: tuple[Any, ...]) -> dict[str, Any]:

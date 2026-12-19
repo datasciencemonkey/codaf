@@ -30,12 +30,15 @@ def _validate_mcp_service(mcp_service: str) -> str:
         raise ValueError(f"Invalid mcp_service identifier: {mcp_service!r}")
     return cleaned
 
+# The read allowlist applies to the Genie One MCP service only (#182 review): the same tool name on
+# any other service is a write until the owner approves it. Cancelling a response changes state,
+# so it is not on the list either.
+GENIE_ONE_MCP_SERVICE = "system.ai.genie_one_mcp"
 DEFAULT_READ_ONLY_TOOLS: frozenset[str] = frozenset(
     {
         "genie_ask",
         "genie_poll_response",
         "genie_get_query_result",
-        "genie_cancel_response",
         "view_ask",
     }
 )
@@ -543,11 +546,11 @@ class GenieOneClient:
         owner_user: str,
         factory_id: str | None,
         obo_token: str | None = None,
-        mcp_service: str = "system.ai.genie_one_mcp",
+        mcp_service: str = GENIE_ONE_MCP_SERVICE,
     ) -> dict[str, Any]:
-        """Execute allowlisted read-only tools immediately; queue all other tools for approval."""
+        """Run allowlisted read-only Genie One tools now; queue every other call for approval."""
         service = _validate_mcp_service(mcp_service)
-        if tool_name not in self._read_allowlist:
+        if service != GENIE_ONE_MCP_SERVICE or tool_name not in self._read_allowlist:
             approval_id = f"mcp_{uuid.uuid4().hex[:14]}"
             args_sha = canonical_tool_hash(tool_name, arguments)
             row_hmac = (

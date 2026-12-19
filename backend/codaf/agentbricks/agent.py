@@ -1,0 +1,723 @@
+"""``AgentBricksMainAgent``: the chat main agent on an embedded Agent Bricks ``DurableAgentServer``.
+
+PartyFact spec §5.1 (#182). One turn is one Agent Bricks **invocation**:
+
+1. The adapter admits the turn: it keeps the owner, the request's OBO token and the per-turn tool
+   state in process memory (``_admitted``), keyed by a fresh invocation UUID. The token is never
+   put in the invocation request, an event, a result, a log line, or a subprocess.
+2. It calls the embedded server's documented API in process (``POST /api/invocations`` with
+   ``stream: true``). The Runtime Store (``agentbricks`` schema) records the token-free request,
+   ordered events and result, with idempotent ids, heartbeats and crash recovery.
+3. The ``@app.invoke`` handler runs an OpenAI Agents SDK ``Runner`` against the pinned ``system.ai``
+   Claude model through Unity Gateway's OpenAI-compatible route (``/ai-gateway/mlflow/v1``) with
+   the per-turn OBO token, the session transcript in ``agentbricks`` keyed by owner, and only the
+   §5.1 tools (``codaf.agentbricks.tools``). It emits ``delta``/``tool_call``/``tool_result``
+   events and returns a token-free result.
+4. The adapter turns those events into the same A2UI envelopes the orchestrator produced (progress
+   cards, ``render_surface`` cards, then one final card), so ``POST /api/a2ui/turn`` and its SSE
+   envelope are unchanged for the UI.
+
+An invocation that the adapter did not admit (for example one POSTed to the server directly) is
+refused without calling the model. A recovered invocation (after a crash) cannot reuse the OBO
+token, so ``@app.recover`` ends it as ``interrupted`` without running tools again.
+
+The orchestrator stays the parity source during rollout: its bounded tool closures, conversation
+rows (``codaf.conversations``/``codaf.turns``) and card builders are reused, so both agents show
+the same cards. Retiring ``llm/orchestrator.py`` (moving those helpers out) is a follow-up.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import time
+import uuid
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx2
+import openai
+from agents import (
+    Agent,
+    FunctionTool,
+    Model,
+    ModelSettings,
+    OpenAIChatCompletionsModel,
+    RunConfig,
+    Runner,
+)
+from agents.exceptions import MaxTurnsExceeded
+from agents.items import ToolCallItem, ToolCallOutputItem
+from databricks_agentkit.runtime.app import DurableAgentServer
+from databricks_agentkit.runtime.auth import InvocationAuthPolicy
+from databricks_agentkit.runtime.types import InvocationContext
+from openai.types.responses import ResponseTextDeltaEvent
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from codaf.a2ui.engine import A2UIEngine, escape_markdown_html
+from codaf.agentbricks.asgi import InProcessResponse, asgi_request, iter_sse
+from codaf.agentbricks.store import build_runtime_store, owner_session, owner_session_id
+from codaf.agentbricks.tools import bridge_beta_tool, build_new_tools
+from codaf.db.pool import DbTarget, acquire_connection
+from codaf.interfaces.main_agent import (
+    DEFAULT_MAIN_AGENT_MODEL,
+    MainAgentEvent,
+    MainAgentEventKind,
+    MainAgentResult,
+    MainAgentTurn,
+    validate_main_agent_tools,
+)
+from codaf.llm.orchestrator import STATIC_ORCHESTRATOR_SYSTEM_PROMPT, AnthropicOrchestrator
+from codaf.llm.plan_handoff import HANDOFF_ID_PREFIX
+from codaf.llm.pricing import build_gateway_request_tags, record_llm_call
+from codaf.memory.preferences import PreferenceStore
+from codaf.observability import emit_security_audit
+
+logger = logging.getLogger(__name__)
+
+GATEWAY_OPENAI_PATH = "/ai-gateway/mlflow/v1"
+INVOCATIONS_PATH = "/api/invocations"
+COMPLETED_FALLBACK_TEXT = "Completed orchestrator turn."
+TURN_FINISHED = "turn_finished"
+_TERMINAL_POLLS = 250
+_TERMINAL_POLL_SECONDS = 0.02
+
+_TOOL_LINE = (
+    "2. You ONLY invoke the 8 bounded tools registered for this turn: `list_factories`, "
+    "`list_sandboxes`, `query_runs`, `get_run`, `genie_ask`, `invoke_mcp_tool`, "
+    "`draft_tickets`, and `render_surface`.\n"
+)
+if _TOOL_LINE not in STATIC_ORCHESTRATOR_SYSTEM_PROMPT:  # pragma: no cover - drift guard
+    raise RuntimeError("orchestrator system prompt changed; update codaf.agentbricks.agent")
+MAIN_AGENT_SYSTEM_PROMPT = STATIC_ORCHESTRATOR_SYSTEM_PROMPT.replace(
+    _TOOL_LINE,
+    "2. You ONLY invoke the bounded tools registered for this turn: `list_factories`, "
+    "`list_sandboxes`, `query_runs`, `get_run`, `run_status`, `genie_ask`, `invoke_mcp_tool`, "
+    "`draft_tickets`, `render_surface`, `dispatch_run`, and `read_evidence`. `dispatch_run` "
+    "ONLY records a pending launch: the owner still approves each ticket in the Attention Queue "
+    "and the 6-check Gate runs after that, so never claim a dispatched run is approved, queued "
+    "or running. `read_evidence` reports when an evidence pack is not available yet.\n",
+)
+
+_TOOL_STATUS_LABELS: dict[str, str] = {
+    "list_factories": "Inspecting factories…",
+    "list_sandboxes": "Checking Databricks Sandboxes…",
+    "query_runs": "Checking recent runs…",
+    "get_run": "Reading run report…",
+    "run_status": "Checking run status…",
+    "genie_ask": "Querying Genie One…",
+    "invoke_mcp_tool": "Calling workspace MCP tool…",
+    "draft_tickets": "Drafting grounded coding tickets…",
+    "render_surface": "Building interactive workspace view…",
+    "dispatch_run": "Recording a pending launch…",
+    "read_evidence": "Reading run evidence…",
+}
+
+_OUTCOME_TITLES = {
+    "rate_limited": "Rate Limited — Retry Shortly",
+    "auth_required": "Authentication Required",
+    "upstream_error": "Upstream Gateway Error — Retry Available",
+    "iteration_cap": "Tool Iteration Limit Reached",
+    "interrupted": "Turn Interrupted — Retry Available",
+    "not_admitted": "Turn Not Admitted",
+}
+
+ModelFactory = Callable[[str], Model]
+
+
+def strip_markdown_images(text: str) -> str:
+    """Model text may contain ``![..](..)``, which the A2UI validator rejects (images are off);
+    escaping the bang keeps the turn alive and still renders no image."""
+    return text.replace("![", "!\\[")
+
+
+def safe_markdown(text: str) -> str:
+    return escape_markdown_html(strip_markdown_images(text))
+
+
+@dataclass(slots=True)
+class _TurnState:
+    """Per-turn, process-local state. Never serialized (the token is excluded from repr)."""
+
+    turn: MainAgentTurn
+    conversation_id: str
+    instructions: str
+    token: str = field(repr=False)
+    emitted: list[dict[str, Any]] = field(default_factory=list)
+    drafted: dict[str, Any] = field(default_factory=lambda: {"batch": None})
+
+
+class AgentBricksMainAgent:
+    """``MainAgent`` on an embedded ``DurableAgentServer`` (see module docstring)."""
+
+    def __init__(
+        self,
+        *,
+        conn: DbTarget,
+        orchestrator: AnthropicOrchestrator,
+        a2ui_engine: A2UIEngine,
+        workspace_host: str,
+        engine: AsyncEngine,
+        model: str = DEFAULT_MAIN_AGENT_MODEL,
+        transport: httpx2.AsyncBaseTransport | None = None,
+        max_turns: int = 6,
+        model_factory: ModelFactory | None = None,
+    ) -> None:
+        self._conn = conn
+        self._orch = orchestrator
+        self._a2ui = a2ui_engine
+        self._workspace_host = workspace_host.rstrip("/")
+        self._engine = engine
+        self._model = model
+        self._transport = transport
+        self._max_turns = max_turns
+        self._model_factory = model_factory
+        self._openai: openai.AsyncOpenAI | None = None
+        self._admitted: dict[str, _TurnState] = {}
+        self._stack: contextlib.AsyncExitStack | None = None
+        self._start_lock = asyncio.Lock()
+        self.server = DurableAgentServer(
+            runtime_store=build_runtime_store(engine),
+            # No library-managed request-user tools: the adapter owns the OBO token itself.
+            auth_policy=InvocationAuthPolicy(),
+            allowed_origins=[],
+        )
+        self.server.invoke(self._handle_invocation)
+        self.server.recover(self._recover_invocation)
+
+    # --- MainAgent protocol --------------------------------------------------------------------
+
+    @property
+    def tool_names(self) -> frozenset[str]:
+        return validate_main_agent_tools(
+            {
+                "render_surface",
+                "draft_tickets",
+                "list_factories",
+                "query_runs",
+                "get_run",
+                "list_sandboxes",
+                "genie_ask",
+                "invoke_mcp_tool",
+                "dispatch_run",
+                "run_status",
+                "read_evidence",
+            }
+        )
+
+    async def start(self) -> None:
+        """Run the server lifespan once (Runtime Store schema + executor). Idempotent."""
+        async with self._start_lock:
+            if self._stack is not None:
+                return
+            stack = contextlib.AsyncExitStack()
+            await stack.enter_async_context(self.server.router.lifespan_context(self.server))
+            self._stack = stack
+
+    async def aclose(self) -> None:
+        async with self._start_lock:
+            stack, self._stack = self._stack, None
+            if stack is not None:
+                await stack.aclose()
+            if self._openai is not None:
+                await self._openai.close()
+                self._openai = None
+            await self._engine.dispose()
+
+    async def run_turn(self, turn: MainAgentTurn) -> MainAgentResult:
+        """Run a turn to completion and persist its final card (no live sink owns it)."""
+        conversation_id = turn.conversation_id or ""
+        text = ""
+        final: dict[str, Any] | None = None
+        async for event in self.stream_turn(turn):
+            if event.kind == MainAgentEventKind.SURFACE and event.payload.get("final"):
+                final = dict(event.payload["envelope"])
+            elif event.kind == MainAgentEventKind.DONE:
+                conversation_id = str(event.payload.get("conversation_id") or conversation_id)
+                text = str(event.payload.get("text") or "")
+            elif event.kind == MainAgentEventKind.ERROR:
+                raise RuntimeError(str(event.payload.get("message") or "main agent turn failed"))
+        if final is not None:
+            await self._a2ui.persist_envelope(
+                final,
+                team_id=turn.team_id,
+                launched_by=turn.owner_user,
+                factory_id=turn.factory_id,
+                conversation_id=conversation_id,
+                mode=turn.mode,
+                prompt=turn.prompt,
+            )
+        return MainAgentResult(conversation_id=conversation_id, text=text, surface=final)
+
+    async def stream_turn(self, turn: MainAgentTurn) -> AsyncIterator[MainAgentEvent]:
+        """Yield progress/card SURFACE events, then exactly one DONE or ERROR."""
+        try:
+            async for event in self._stream_turn(turn):
+                yield event
+        except Exception as exc:
+            logger.exception("Agent Bricks main agent turn failed (mode=%s)", turn.mode)
+            yield MainAgentEvent(
+                MainAgentEventKind.ERROR,
+                {"message": f"Main agent turn failed ({type(exc).__name__})."},
+            )
+
+    # --- Forwarded read routes (api/agentbricks.py) --------------------------------------------
+
+    @contextlib.asynccontextmanager
+    async def forward_get(
+        self, path: str, *, query: str = ""
+    ) -> AsyncIterator[InProcessResponse]:
+        """GET one of the server's read routes in process (status or event replay)."""
+        await self.start()
+        async with asgi_request(self.server, "GET", path, query=query) as response:
+            yield response
+
+    # --- Turn adapter -----------------------------------------------------------------------------
+
+    async def _stream_turn(self, turn: MainAgentTurn) -> AsyncIterator[MainAgentEvent]:
+        orch = self._orch
+        conv_id, _history, _seq = await orch._load_or_create_conversation(
+            conversation_id=turn.conversation_id,
+            team_id=turn.team_id,
+            owner_user=turn.owner_user,
+            factory_id=turn.factory_id,
+            mode=turn.mode,
+            title=turn.prompt,
+        )
+
+        def _surface(env: dict[str, Any], *, final: bool = False, ephemeral: bool = False):
+            env["conversation_id"] = conv_id
+            return MainAgentEvent(
+                MainAgentEventKind.SURFACE,
+                {"envelope": env, "final": final, "ephemeral": ephemeral},
+            )
+
+        def _done(outcome: str, text: str, user_turn_id: int | None = None) -> MainAgentEvent:
+            return MainAgentEvent(
+                MainAgentEventKind.DONE,
+                {
+                    "conversation_id": conv_id,
+                    "outcome": outcome,
+                    "text": text,
+                    "user_turn_id": user_turn_id,
+                },
+            )
+
+        try:
+            token = await orch._resolve_token(turn.obo_token)
+        except Exception as exc:
+            detail = f"Authentication required to reach Unity AI Gateway ({type(exc).__name__})."
+            yield _surface(self._alert(turn, "auth_required", detail), final=True)
+            yield _done("auth_required", detail)
+            return
+
+        async with acquire_connection(self._conn) as db:
+            pref_ctx, pref_ids = await PreferenceStore(db).format_prompt_context_with_ids(
+                owner=turn.owner_user, factory_id=turn.factory_id
+            )
+        if pref_ids:
+            emit_security_audit(
+                "main_agent_preferences_injected",
+                actor=turn.owner_user,
+                details={
+                    "conversation_id": conv_id,
+                    "factory_id": turn.factory_id,
+                    "pref_ids": pref_ids,
+                },
+            )
+        instructions = MAIN_AGENT_SYSTEM_PROMPT + (f"\n\n{pref_ctx}" if pref_ctx else "")
+        state = _TurnState(
+            turn=turn, conversation_id=conv_id, instructions=instructions, token=token
+        )
+
+        await self.start()
+        invocation_id = (
+            str(uuid.uuid5(uuid.NAMESPACE_URL, f"codaf:{turn.owner_user}:{turn.idempotency_key}"))
+            if turn.idempotency_key
+            else str(uuid.uuid4())
+        )
+        self._admitted[invocation_id] = state
+        request = {
+            "id": invocation_id,
+            "session_id": owner_session_id(turn.owner_user, conv_id),
+            "input": {
+                "conversation_id": conv_id,
+                "mode": turn.mode,
+                "factory_id": turn.factory_id,
+                "prompt": turn.prompt,
+            },
+            "stream": True,
+        }
+        title = "CoDAF Planner" if turn.mode == "plan_coding" else "CoDAF Assistant"
+        cards_sent = 0
+        finished: Any = None
+        partial: list[str] = []
+        last_push = 0.0
+        unpushed = 0
+        try:
+            async with asgi_request(
+                self.server, "POST", INVOCATIONS_PATH, json_body=request
+            ) as response:
+                if response.status != 200:
+                    raise RuntimeError(f"Agent runtime rejected the turn (HTTP {response.status})")
+                async for sse in iter_sse(response.chunks):
+                    data = sse.get("data") or {}
+                    kind = data.get("type")
+                    if kind == "delta":
+                        delta = str(data.get("content") or "")
+                        partial.append(delta)
+                        unpushed += len(delta)
+                        yield MainAgentEvent(MainAgentEventKind.TEXT_DELTA, {"text": delta})
+                        now = time.monotonic()
+                        if now - last_push >= 0.12 or unpushed >= 80:
+                            yield _surface(
+                                self._progress(turn, title, "Streaming response…", partial),
+                                ephemeral=True,
+                            )
+                            last_push, unpushed = now, 0
+                    elif kind == "tool_call":
+                        name = str(data.get("name") or "")
+                        yield MainAgentEvent(MainAgentEventKind.TOOL_CALL, {"name": name})
+                        label = _TOOL_STATUS_LABELS.get(name, f"Running {name}…")
+                        yield _surface(self._progress(turn, title, label, []), ephemeral=True)
+                    elif kind == "tool_result":
+                        yield MainAgentEvent(
+                            MainAgentEventKind.TOOL_RESULT, {"name": str(data.get("name") or "")}
+                        )
+                        for card in state.emitted[cards_sent:]:
+                            yield _surface(card)
+                        cards_sent = len(state.emitted)
+                    elif kind == TURN_FINISHED:
+                        finished = data.get("result")
+                        break
+            status = await self._terminal_status(invocation_id)
+        finally:
+            self._admitted.pop(invocation_id, None)
+
+        output = status.get("output") if status.get("status") == "completed" else None
+        if not isinstance(output, dict) and status.get("status") not in {"failed"}:
+            output = finished
+        if not isinstance(output, dict):
+            output = {"outcome": "upstream_error", "detail": "The agent runtime failed this turn."}
+        outcome = str(output.get("outcome") or "upstream_error")
+        for card in state.emitted[cards_sent:]:
+            yield _surface(card)
+        if outcome != "ok":
+            detail = str(output.get("detail") or "The main agent could not finish this turn.")
+            yield _surface(self._alert(turn, outcome, detail), final=True)
+            yield _done(outcome, detail)
+            return
+
+        final_text = str(output.get("text") or "").strip() or COMPLETED_FALLBACK_TEXT
+        env = await self._final_envelope(state, final_text)
+        # Re-read the last seq now: the runtime serializes a conversation's turns, so a turn that
+        # queued behind another must append after it (codaf.turns is UNIQUE(conversation_id, seq)).
+        async with acquire_connection(self._conn) as db:
+            cur = await db.execute(
+                "SELECT COALESCE(MAX(seq), 0) FROM codaf.turns WHERE conversation_id = %s",
+                (conv_id,),
+            )
+            row = await cur.fetchone()
+        last_seq = int(row[0]) if row else 0
+        user_turn_id = await orch._append_turns(
+            conversation_id=conv_id,
+            team_id=turn.team_id,
+            owner_user=turn.owner_user,
+            factory_id=turn.factory_id,
+            next_seq=last_seq + 1,
+            user_blocks=[{"type": "text", "text": f"[mode={turn.mode}] {turn.prompt}"}],
+            assistant_blocks=[{"type": "text", "text": final_text}],
+            input_tokens=int(output.get("input_tokens") or 0),
+            output_tokens=int(output.get("output_tokens") or 0),
+            principal=turn.principal,
+        )
+        yield _surface(env, final=True)
+        yield _done("ok", final_text, user_turn_id)
+
+    async def _terminal_status(self, invocation_id: str) -> dict[str, Any]:
+        """The invocation's stored status once terminal (the handler has already returned)."""
+        status: dict[str, Any] = {}
+        for _ in range(_TERMINAL_POLLS):
+            async with asgi_request(
+                self.server, "GET", f"{INVOCATIONS_PATH}/{invocation_id}"
+            ) as response:
+                status = await response.json()
+            if status.get("status") in {"completed", "failed"}:
+                break
+            await asyncio.sleep(_TERMINAL_POLL_SECONDS)
+        return status
+
+    def _progress(
+        self, turn: MainAgentTurn, title: str, label: str, partial: list[str]
+    ) -> dict[str, Any]:
+        blocks: list[dict[str, Any]] = [
+            {"id": "stream-status", "component": "Badge", "props": {"label": label, "tone": "info"}}
+        ]
+        text = "".join(partial).strip()
+        if text:
+            blocks.append(
+                {
+                    "id": "stream-md",
+                    "component": "Markdown",
+                    "props": {"text": safe_markdown(text)},
+                }
+            )
+        return self._a2ui.create_structured_surface(title=title, mode=turn.mode, blocks=blocks)
+
+    def _alert(self, turn: MainAgentTurn, outcome: str, detail: str) -> dict[str, Any]:
+        tone = "warning" if outcome in {"rate_limited", "iteration_cap", "interrupted"} else "error"
+        return self._orch._build_alert_envelope(
+            mode=turn.mode,
+            title=_OUTCOME_TITLES.get(outcome, "Main Agent Error"),
+            alert_message=detail,
+            tone=tone,
+            retry_prompt=turn.prompt,
+        )
+
+    async def _final_envelope(self, state: _TurnState, final_text: str) -> dict[str, Any]:
+        """The orchestrator's final-card rules: last render_surface card + narration + hand-off."""
+        turn, orch = state.turn, self._orch
+        handoff = await orch._plan_handoff_blocks(mode=turn.mode, batch=state.drafted["batch"])
+        if state.emitted:
+            last = state.emitted[-1]
+            roots = (last.get("message") or {}).get("updateComponents", {}).get("components", [])
+            default_title = "CoDAF Planner" if turn.mode == "plan_coding" else "CoDAF Assistant"
+            card_title = (
+                str((roots[0].get("props") or {}).get("title") or "").strip() if roots else ""
+            ) or default_title
+            children = [
+                c
+                for c in (list(roots[0].get("children") or []) if roots else [])
+                if not str(c.get("id") or "").startswith(HANDOFF_ID_PREFIX)
+            ]
+            existing_md = "\n".join(
+                str((c.get("props") or {}).get("text") or "")
+                for c in children
+                if isinstance(c, dict) and c.get("component") == "Markdown"
+            )
+            blocks = list(children)
+            if final_text != COMPLETED_FALLBACK_TEXT and final_text not in existing_md:
+                blocks.append(
+                    {
+                        "id": "final-narration-md",
+                        "component": "Markdown",
+                        "props": {"text": safe_markdown(final_text)},
+                    }
+                )
+            return orch._final_surface(
+                title=card_title,
+                mode=turn.mode,
+                blocks=blocks,
+                handoff=handoff,
+                data_model=(last.get("message") or {}).get("updateDataModel"),
+            )
+        if handoff:
+            return orch._final_surface(
+                title="CoDAF Planner",
+                mode=turn.mode,
+                blocks=[
+                    {
+                        "id": "answer-md",
+                        "component": "Markdown",
+                        "props": {"text": safe_markdown(final_text)},
+                    }
+                ],
+                handoff=handoff,
+            )
+        return self._a2ui.create_turn_surface(
+            mode=turn.mode, prompt=turn.prompt, answer_text=strip_markdown_images(final_text)
+        )
+
+    # --- DurableAgentServer handlers --------------------------------------------------------------
+
+    def _gateway_client(self) -> openai.AsyncOpenAI:
+        if self._openai is None:
+            self._openai = openai.AsyncOpenAI(
+                # Never used: each turn swaps in its own OBO/secure-code token below.
+                api_key="unset",
+                base_url=f"{self._workspace_host}{GATEWAY_OPENAI_PATH}",
+                http_client=(
+                    openai.DefaultAsyncHttpxClient(transport=self._transport)
+                    if self._transport is not None
+                    else None
+                ),
+                max_retries=2,
+            )
+        return self._openai
+
+    def _model_for(self, token: str) -> Model:
+        if self._model_factory is not None:
+            return self._model_factory(token)
+        return OpenAIChatCompletionsModel(
+            model=self._model, openai_client=self._gateway_client().with_options(api_key=token)
+        )
+
+    def _tools_for(self, state: _TurnState) -> list[FunctionTool]:
+        turn = state.turn
+        beta_tools = self._orch._build_bounded_tools(
+            owner_user=turn.owner_user,
+            team_id=turn.team_id,
+            mode=turn.mode,
+            factory_id=turn.factory_id,
+            obo_token=turn.obo_token,
+            emitted_envelopes=state.emitted,
+            drafted=state.drafted,
+        )
+        secrets = tuple(t for t in {state.token, turn.obo_token or ""} if t)
+        tools = [bridge_beta_tool(t, secrets=secrets) for t in beta_tools]
+        tools += build_new_tools(self._conn, owner_user=turn.owner_user, secrets=secrets)
+        if frozenset(t.name for t in tools) != self.tool_names:
+            raise RuntimeError("main agent tool set drifted from MAIN_AGENT_TOOLS")
+        return tools
+
+    async def _handle_invocation(self, value: Any, context: InvocationContext) -> dict[str, Any]:
+        result = await self._run_invocation(context)
+        # Wakes the adapter's stream now instead of at the runtime's next 1 s terminal poll, and
+        # carries the (token-free) result in case the stored status lags.
+        await context.emit({"type": TURN_FINISHED, "result": result})
+        return result
+
+    async def _run_invocation(self, context: InvocationContext) -> dict[str, Any]:
+        state = self._admitted.get(context.invocation_id)
+        if state is None:
+            # Not admitted by stream_turn (e.g. POSTed straight to the server): no owner context,
+            # no token, so never call the model or a tool.
+            return {"outcome": "not_admitted", "detail": "Start turns from the PartyFact chat."}
+        turn = state.turn
+        agent = Agent(
+            name="PartyFact",
+            instructions=state.instructions,
+            model=self._model_for(state.token),
+            tools=self._tools_for(state),
+            model_settings=ModelSettings(
+                max_tokens=16000,
+                include_usage=True,
+                extra_headers={
+                    "Databricks-Ai-Gateway-Request-Tags": build_gateway_request_tags(
+                        factory_id=turn.factory_id, mode=turn.mode, team_id=turn.team_id
+                    )
+                },
+            ),
+        )
+        session = owner_session(
+            self._engine, owner=turn.owner_user, conversation_id=state.conversation_id
+        )
+        names: dict[str, str] = {}
+        started = time.monotonic()
+        result: Any = None
+        try:
+            result = Runner.run_streamed(
+                agent,
+                f"[mode={turn.mode}] {turn.prompt}",
+                session=session,
+                max_turns=self._max_turns,
+                run_config=RunConfig(tracing_disabled=True, trace_include_sensitive_data=False),
+            )
+            async for event in result.stream_events():
+                if event.type == "raw_response_event":
+                    if isinstance(event.data, ResponseTextDeltaEvent) and event.data.delta:
+                        await context.emit({"type": "delta", "content": event.data.delta})
+                elif event.type == "run_item_stream_event":
+                    item = event.item
+                    if isinstance(item, ToolCallItem):
+                        name = str(getattr(item.raw_item, "name", "") or "")
+                        call_id = str(getattr(item.raw_item, "call_id", "") or "")
+                        names[call_id] = name
+                        await context.emit({"type": "tool_call", "name": name})
+                    elif isinstance(item, ToolCallOutputItem):
+                        raw = item.raw_item
+                        call_id = str(
+                            raw.get("call_id") if isinstance(raw, dict) else raw.call_id
+                        )
+                        await context.emit({"type": "tool_result", "name": names.get(call_id, "")})
+        except MaxTurnsExceeded:
+            outcome = self._failure(
+                "iteration_cap",
+                f"Reached max tool iterations ({self._max_turns}) before a final answer; "
+                "retry with a narrower prompt.",
+            )
+        except openai.RateLimitError:
+            outcome = self._failure(
+                "rate_limited", "Unity AI Gateway rate limit exceeded (HTTP 429)."
+            )
+        except (openai.AuthenticationError, openai.PermissionDeniedError) as exc:
+            outcome = self._failure(
+                "auth_required",
+                f"Unity AI Gateway authentication error (HTTP {exc.status_code}).",
+            )
+        except openai.APIError as exc:
+            status = getattr(exc, "status_code", None)
+            outcome = self._failure(
+                "upstream_error",
+                f"Unity AI Gateway upstream error ({type(exc).__name__}"
+                + (f", HTTP {status})." if status else ")."),
+            )
+        except Exception as exc:
+            # Never let an exception message (which could echo request data) reach the store.
+            logger.exception("Agent Bricks invocation failed (mode=%s)", turn.mode)
+            outcome = self._failure("upstream_error", f"Main agent error ({type(exc).__name__}).")
+        else:
+            outcome = {"outcome": "ok", "text": str(result.final_output or "")}
+        if result is not None and not result.is_complete:
+            result.cancel()  # a failed turn never keeps calling the model in the background
+
+        # Every completed (paid) model call counts toward Gate #5, even when the turn failed.
+        responses = list(getattr(result, "raw_responses", None) or [])
+        try:
+            totals = await self._record_usage(state, responses, time.monotonic() - started)
+        except Exception as exc:
+            logger.warning("Main agent usage not recorded (%s)", type(exc).__name__)
+            totals = {}
+        return {**outcome, **totals}
+
+    async def _recover_invocation(self, value: Any, context: InvocationContext) -> dict[str, Any]:
+        """A crashed turn's OBO token is gone: end it without re-running the model or tools."""
+        return self._failure(
+            "interrupted", "The app restarted during this turn. Retry the turn to continue."
+        )
+
+    @staticmethod
+    def _failure(outcome: str, detail: str) -> dict[str, Any]:
+        return {"outcome": outcome, "detail": detail}
+
+    async def _record_usage(
+        self, state: _TurnState, responses: list[Any], elapsed_s: float
+    ) -> dict[str, int]:
+        """One ``codaf.llm_calls`` row per model call (Gate #5 daily spend, as the orchestrator)."""
+        turn = state.turn
+        total_in = total_out = 0
+        per_call_ms = int(elapsed_s * 1000 / max(1, len(responses)))
+        for idx, response in enumerate(responses, start=1):
+            usage = getattr(response, "usage", None)
+            m_in = int(getattr(usage, "input_tokens", 0) or 0)
+            m_out = int(getattr(usage, "output_tokens", 0) or 0)
+            details = getattr(usage, "input_tokens_details", None)
+            cached = int(getattr(details, "cached_tokens", 0) or 0)
+            tool_calls = sum(
+                1 for item in getattr(response, "output", []) or []
+                if getattr(item, "type", None) == "function_call"
+            )
+            total_in += m_in
+            total_out += m_out
+            await record_llm_call(
+                self._conn,
+                team_id=turn.team_id,
+                launched_by=turn.owner_user,
+                factory_id=turn.factory_id,
+                run_id=None,
+                conversation_id=state.conversation_id,
+                mode=turn.mode,
+                model=self._model,
+                iteration=idx,
+                request_id=getattr(response, "request_id", None),
+                latency_ms=per_call_ms,
+                input_tokens=m_in,
+                output_tokens=m_out,
+                cache_read_tokens=cached,
+                cache_write_tokens=0,
+                tool_calls=tool_calls,
+                stop_reason="tool_use" if tool_calls else "end_turn",
+            )
+        return {"input_tokens": total_in, "output_tokens": total_out}

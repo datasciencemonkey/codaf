@@ -21,6 +21,9 @@ dependencies = [
     "psycopg-pool>=3.3.0,<4.0.0",
     "psutil>=6.0.0,<8.0.0",
     "databricks-sdk[sandbox]>=0.178.0,<1.0.0",
+    # Embedded Agent Bricks main agent (#182): DurableAgentServer + OpenAI Agents SDK
+    "databricks-agentbricks>=0.14.0,<0.15.0",
+    "openai-agents>=0.27.0,<0.28.0",
 ]
 
 [project.scripts]
