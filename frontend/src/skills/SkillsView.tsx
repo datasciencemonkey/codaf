@@ -545,7 +545,7 @@ export function SkillsView({ api }: { api: SkillsApi }) {
         ) : (
           <ul className="codaf-skills-published">
             {data.published.map((s) => (
-              <li key={s.full_name}>
+              <li key={s.full_name} title={s.description ?? undefined}>
                 <span className="codaf-mono">{s.full_name.split(".").slice(2).join(".")}</span>
                 <span className="codaf-muted">{s.description ?? (s.finalized ? "" : "Not finalized")}</span>
               </li>

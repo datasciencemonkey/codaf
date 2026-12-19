@@ -46,6 +46,7 @@
 }
 
 .codaf-skills-field {
+  align-self: flex-end;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -55,8 +56,10 @@
   color: var(--ink-secondary);
 }
 
-/* The global input rule asks for 190px; inside a narrow phone card the field must shrink. */
+/* The global input rule asks for 190px and a 200px flex-basis; in this column that basis would
+   be the height, and inside a narrow phone card the field must shrink. */
 .codaf-skills-field > input {
+  flex: 0 0 auto;
   min-width: 0;
   width: 100%;
 }
@@ -126,9 +129,15 @@
   font-weight: 550;
 }
 
+/* A long description reads as two lines; the full text is in the row's title. */
 .codaf-skills-published li > .codaf-muted {
   flex: 1 1 240px;
   min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
 }
 
 /* SKILL.md as plain text: no wrapping surprises, scrolls inside the card. */
