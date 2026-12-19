@@ -473,13 +473,16 @@ def test_home_and_launch_shell_in_real_chrome(
                                     "aria-label"
                                 )
                                 assert det.locator("canvas").get_attribute("aria-hidden") == "true"
-                                # The collision drew the runs on once and was still by about 2 s
-                                # (1.92 s of timeline; GSAP's chunk and software GL add time)
+                                # The collision drew the runs on once and was still by about 2 s.
+                                # The timeline is 1.92 s from the layout effect that sets
+                                # data-collision; the observer records it only at the end of
+                                # that commit task, which a slow runner stretches (1.78 s seen in
+                                # CI), and GSAP's chunk and software GL can add time at the end.
                                 motion = page.evaluate("window.__motion")
                                 states = [state for state, _ in motion["collision"]]
                                 assert states == ["playing", None], motion["collision"]
                                 took = motion["collision"][1][1] - motion["collision"][0][1]
-                                assert 1800 <= took < 8000, took
+                                assert 1500 <= took < 8000, took
                                 assert any(0 < d < 1 for d in motion["draws"]), "nothing drew on"
                                 # Nothing moves at rest, so nothing is drawn
                                 drawn = page.evaluate("window.__draws")

@@ -187,6 +187,10 @@ export function useCollision(rootRef: RefObject<HTMLElement | null>): void {
       if (!live) return;
       window.clearTimeout(deadline);
       const playing = scope.play((gsap) => {
+        // A new timeline starts at GSAP's global time, which only moves on a tick. After a long
+        // task (the WebGL scene compiling its shaders) that time is stale, and the next tick would
+        // jump every run forward by the gap. Bring the clock up to now first.
+        gsap.ticker.tick();
         const tl = collisionTimeline(gsap, groups);
         tl.eventCallback("onComplete", settle);
         // The clock starts at first paint: if GSAP took a while, start the first run at once
