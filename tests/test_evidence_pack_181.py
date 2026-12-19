@@ -22,6 +22,7 @@ from codaf.evidence import (
     run_validate_pwaf,
     user_agent_proof,
 )
+from codaf.evidence.runner import EvidenceSpec, build_evidence_in_subprocess, child_env
 from codaf.evidence.templates import TEMPLATES, evidence_file_names
 from codaf.skills.partner import Track
 
@@ -246,3 +247,33 @@ def test_evidence_pack_without_a_build_report_says_so(tmp_path: Path) -> None:
     assert "Build report: missing" in overview
     assert "evil\\|&lt;b&gt;name'.py: hardcoded PAT token" in overview
     assert "evil|<b>" not in overview
+
+
+def _spec(repo: _Repo, bundle: Path, sha: str, work: Path) -> EvidenceSpec:
+    return EvidenceSpec(
+        origin_bare_path=repo.bare, bundle_path=bundle, expected_bundle_sha256=sha,
+        base_sha=repo.base, branch="codaf/7-run", work_dir=work, track=Track.MCPM,
+        run_id="run_p1", repo="acme/connector", pr_url=None,
+    )
+
+
+def test_the_pack_is_built_in_a_child_process_with_a_clean_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CODAF_CRED_KEY", "v1:must-not-reach-the-child")
+    repo = _Repo(tmp_path, {"README.md": "base\n"})
+    bundle, sha = repo.bundle({k: v for k, v in GOOD_CONNECTOR.items()})
+    data = build_evidence_in_subprocess(_spec(repo, bundle, sha, tmp_path / "w"), timeout=60)
+    assert data["pwaf"]["overall"] == "PASS" and data["track"] == "mcpm"
+    assert [f["name"] for f in data["files"]][0] == "mcpm-evidence-overview.md"
+    assert set(child_env()) == {"PATH", "PYTHONPATH", "LANG"}
+
+
+def test_a_repo_that_stalls_validate_pwaf_is_cut_off(tmp_path: Path) -> None:
+    # validate_pwaf's hard-coded-URL lookahead backtracks quadratically on a whitespace run
+    # (128 Ki spaces took 45 s): a hostile repo must not stall the worker.
+    repo = _Repo(tmp_path, {"README.md": "base\n"})
+    slow = 'u = "https://abc.azuredatabricks.net' + " " * 200_000 + 'x"\n'
+    bundle, sha = repo.bundle({"c.py": slow})
+    with pytest.raises(EvidenceTreeError, match="timed out"):
+        build_evidence_in_subprocess(_spec(repo, bundle, sha, tmp_path / "w"), timeout=2)

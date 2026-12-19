@@ -11,6 +11,7 @@ run uses.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import logging
@@ -28,7 +29,7 @@ from typing import Any
 from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, fenced_tx
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.db.repos import FactoryConfig, FactoryRepo, IntakeRepo
-from codaf.evidence import EvidencePack, build_evidence_pack, materialize_head_tree
+from codaf.evidence.runner import EvidenceSpec, build_evidence_in_subprocess
 from codaf.execution.artifacts import safe_read_run_report
 from codaf.execution.base import ExecutionTarget, TargetHandle
 from codaf.execution.compiler import RunBundleCompiler
@@ -917,8 +918,9 @@ class FactoryWorker:
         """Build the run's evidence pack in the app and record it (#181, spec §14 step 6).
 
         Only after the bundle check passed and the PR opened, and only for a factory with a
-        track. ``validate_pwaf`` runs here on a tree rebuilt from the bundle without a checkout
-        (``codaf.evidence.tree``), never in the Sandbox. The pack is copied into the run folder
+        track. ``validate_pwaf`` runs in the app on a tree rebuilt from the bundle without a
+        checkout (``codaf.evidence.tree``), inside a killable child with a wall-clock limit
+        (``codaf.evidence.runner``), never in the Sandbox. The pack is copied into the run folder
         and recorded as one ``evidence_pack`` event (source ``worker``), which the view and the
         downloads read. A failure is logged and never changes the run's outcome.
         """
@@ -931,17 +933,21 @@ class FactoryWorker:
                 if origin_for is None:
                     return
                 origin = await origin_for(active.repo, active.base_sha)
-            pack = await asyncio.to_thread(
+            data = await asyncio.to_thread(
                 _build_evidence_pack, active, origin, bundle_path, expected_sha, pr_url
             )
+            files = [
+                (str(f["name"]), base64.b64decode(c))
+                for f, c in zip(data["files"], data["contents"], strict=True)
+            ]
             stored: str | None = None
             store = getattr(active.target, "store_evidence", None)
             if store is not None:
                 try:
-                    stored = await store(active.handle, [(f.name, f.data) for f in pack.files])
+                    stored = await store(active.handle, files)
                 except Exception as exc:  # the Lakebase copy is the one the app serves
                     logger.warning("Could not copy the evidence of %s: %s", active.run_id, exc)
-            data = {**pack.event_data(), "stored_in": stored}
+            data["stored_in"] = stored
             if not await self._require_live_lease():
                 return
             async with acquire_connection(self._conn) as db:
@@ -1252,32 +1258,31 @@ def _build_evidence_pack(
     bundle_path: Path,
     expected_sha: str,
     pr_url: str | None,
-) -> EvidencePack:
-    """Rebuild the head tree in a fresh dir under the run's local folder, then pack it."""
+) -> dict[str, Any]:
+    """The pack's event payload, built in a killable child (``codaf.evidence.runner``) in a
+    fresh dir under the run's local folder, which is removed afterwards."""
     assert active.track is not None
     active.run_folder.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix="evidence_", dir=active.run_folder))
+    holder = Path(tempfile.mkdtemp(prefix="evidence_", dir=active.run_folder))
     try:
-        tree = materialize_head_tree(
-            origin_bare_path=origin,
-            bundle_path=bundle_path,
-            expected_bundle_sha256=expected_sha,
-            base_sha=active.base_sha,
-            branch=active.branch,
-            dest=work / "tree",
-        )
-        return build_evidence_pack(
-            track=active.track,
-            tree=tree,
-            run_id=active.run_id,
-            repo=active.repo,
-            base_sha=active.base_sha,
-            pr_url=pr_url,
-            partner_name=active.partner_name,
-            tps_ticket=active.tps_ticket,
+        return build_evidence_in_subprocess(
+            EvidenceSpec(
+                origin_bare_path=origin,
+                bundle_path=bundle_path,
+                expected_bundle_sha256=expected_sha,
+                base_sha=active.base_sha,
+                branch=active.branch,
+                work_dir=holder / "work",
+                track=active.track,
+                run_id=active.run_id,
+                repo=active.repo,
+                pr_url=pr_url,
+                partner_name=active.partner_name,
+                tps_ticket=active.tps_ticket,
+            )
         )
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(holder, ignore_errors=True)
 
 
 def _launch_failure_summary(exc: BaseException) -> str:

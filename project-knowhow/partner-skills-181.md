@@ -96,6 +96,16 @@ add-skill UI are A2. Code: `backend/codaf/skills/` (mapping, archive), `executio
   Skipped and listed: symlinks, submodules, `.git` paths, `..`, overlong names, files over 1 MiB,
   and validate_pwaf's own excluded dirs. Caps: 5000 files, 32 MiB. There is no checkout, so no
   filters, hooks or LFS run. The tree is deleted once the pack is built.
+- **Killable child process (`evidence/runner.py`):** upstream's hard-coded-URL lookahead
+  `(?![>\s]*["']?\s*#)` backtracks quadratically on a whitespace run. Measured: 32 Ki spaces took
+  3.3 s and 128 Ki took 45 s, so a 1 MiB file would take most of an hour. A thread cannot be
+  stopped, and the reconcile awaits the build.
+  - So the whole build (tree, validate_pwaf, proof) runs in `python -s -m codaf.evidence.runner`:
+    JSON spec on stdin, the event payload on stdout.
+  - The child gets a minimal env (`PATH`, `PYTHONPATH`, `LANG` only, so no app secrets), its own
+    session, and a 120 s wall clock. On expiry the process group is killed and no pack is
+    recorded.
+  - A test drives the real 200 Ki-space input through a 2 s limit.
 - **Why not run validate_pwaf on the download:** upstream `rglob` plus `is_file()` follows
   symlinks and reads every file. A FIFO or `/dev/zero` link would hang it, and a link could point
   at app files.
