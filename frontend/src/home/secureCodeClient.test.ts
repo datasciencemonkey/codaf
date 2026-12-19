@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createSecureCodeClient } from "./secureCodeClient";
 
 // The real client against the #138 endpoints. Launch's states run on the fake (Launch.test.tsx);
@@ -90,6 +90,11 @@ describe("secure-code client", () => {
       { code: "invalid_confirmation_code", triesLeft: null, restart: false },
     ],
     [
+      "a middleware refusal (passkey, Origin or CSRF), not a network failure",
+      () => json({ detail: "WebAuthn step-up assertion required" }, 403),
+      { code: "forbidden", triesLeft: null, restart: false },
+    ],
+    [
       "a network failure",
       () => Promise.reject(new TypeError("Failed to fetch")),
       { code: "network", triesLeft: null, restart: false },
@@ -99,6 +104,23 @@ describe("secure-code client", () => {
     const result = await createSecureCodeClient(fetchImpl).start();
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toMatchObject(expected);
+  });
+
+  it("adds the passkey step-up header when the backend asks for one", async () => {
+    const { calls, fetchImpl } = stub({
+      "/api/me": () => json({ ...ME, dev_mode: false, webauthn_active: true }),
+      "/api/auth/secure-code/sign-out": () => json({ state: "signed_out", renews_until: null, scopes: [] }),
+    });
+    const stepUp = vi.fn(async () => "assertion-150");
+    expect((await createSecureCodeClient(fetchImpl, stepUp).signOut()).ok).toBe(true);
+    expect(stepUp).toHaveBeenCalledWith({
+      method: "POST",
+      pathWithQuery: "/api/auth/secure-code/sign-out",
+      rawBody: "{}",
+      csrfToken: "csrf-150",
+    });
+    const post = calls.find((c) => c.init?.method === "POST");
+    expect((post?.init?.headers as Record<string, string>)["X-CoDAF-WebAuthn"]).toBe("assertion-150");
   });
 
   it("reports an unknown status reply as unavailable, never as signed in", async () => {

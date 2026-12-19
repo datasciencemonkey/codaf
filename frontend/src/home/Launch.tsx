@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatRenewsUntil } from "../auth/SecureCodeSignIn";
+import { buildWebAuthnHeader } from "../auth/webauthn";
 import { handOffToChat, readLaunchDraft, saveLaunchDraft } from "./handoff";
 import { EventDisplaySvg } from "./eventDisplay/EventDisplaySvg";
 import { EMPTY_EVENT } from "./eventDisplay/model";
@@ -69,7 +70,7 @@ export interface LaunchProps {
 }
 
 export function Launch({ client: given }: LaunchProps) {
-  const client = useMemo(() => given ?? createSecureCodeClient(), [given]);
+  const client = useMemo(() => given ?? createSecureCodeClient(undefined, buildWebAuthnHeader), [given]);
   const [initial] = useState(readLaunchDraft);
   const [text, setText] = useState(initial?.text ?? "");
   const [track, setTrack] = useState<Track | null>(initial ? initial.track : "connected_isv");
