@@ -430,3 +430,46 @@ describe("run triage helpers (#101)", () => {
     }
   });
 });
+
+describe("RunsPanel run results (#145)", () => {
+  const RESULTS = {
+    outcome: "pr_opened",
+    recorded: true,
+    result_status: "ok",
+    summary: "Bumped VALUE.",
+    reason: null,
+    failure_reason: null,
+    hook_denials: [],
+    hook_denials_total: 0,
+    judge_flags: [],
+    judge_flags_total: 0,
+    sign_in_required: false,
+    convenience_only: true,
+  };
+
+  it("mounts the results view in a card whose run carries results", () => {
+    renderPanel({ runs: [{ ...REVIEW, results: RESULTS }] });
+    const box = within(card(REVIEW.run_id)).getByTestId(`run-results-${REVIEW.run_id}`);
+    expect(within(box).getByText("Pull request opened")).toBeTruthy();
+    // One PR link per card: the results view owns it
+    const links = within(card(REVIEW.run_id)).getAllByRole("link");
+    expect(links.map((a) => a.textContent)).toEqual(["Open pull request #94 ↗"]);
+  });
+
+  it("lets the results view explain a failure instead of the legacy reason block", () => {
+    renderPanel({
+      runs: [{ ...FAILED, results: { ...RESULTS, outcome: "failed", reason: FAILED.summary } }],
+    });
+    const c = card(FAILED.run_id);
+    expect(within(c).queryByTestId(`run-summary-${FAILED.run_id}`)).toBeNull();
+    expect(within(c).getByText("Run failed")).toBeTruthy();
+    expect(within(c).getByText(FAILED.summary!)).toBeTruthy();
+    expect(within(c).getByRole("button", { name: "Retry Run" })).toBeTruthy();
+  });
+
+  it("keeps the legacy card when results are missing or malformed", () => {
+    renderPanel({ runs: [{ ...FAILED, results: { outcome: 7 } }] });
+    expect(within(card(FAILED.run_id)).getByTestId(`run-summary-${FAILED.run_id}`)).toBeTruthy();
+    expect(screen.queryByTestId(`run-results-${FAILED.run_id}`)).toBeNull();
+  });
+});

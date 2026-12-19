@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";
 import { isAllowedOpenUrl } from "../a2ui/A2UISurface";
 import { prefersReducedMotion } from "../motion/gsapMotion";
+import { RunResults, parseRunResults } from "../runs/RunResults";
 
 /**
  * Factories & Runs: self-explaining run cards (#101).
@@ -22,6 +23,8 @@ export interface RunCardData {
   pr_url?: string | null;
   report_json?: unknown;
   ssh_command?: string | null;
+  /** #145: the run's results from /api/runs (validated by `parseRunResults`). */
+  results?: unknown;
 }
 
 export interface RunTranscript {
@@ -350,9 +353,14 @@ export function RunsPanel({
         const factory = factoryNames.get(r.factory_id) || r.factory_id;
         const heading = `${factory} #${r.issue_number}${r.title ? `: ${r.title}` : ""}`;
         const ago = formatRelativeTime(r.last_event_at, clockNow);
-        const explained = EXPLAINED.has(r.state) && Boolean(r.summary);
+        const results = parseRunResults(r.results);
+        // With results (#145) the results view owns the reason and the PR link
+        const explained = !results && EXPLAINED.has(r.state) && Boolean(r.summary);
         const prUrl =
-          r.state === "in_review" && r.pr_url && isAllowedOpenUrl(r.pr_url, workspaceHost)
+          !results &&
+          r.state === "in_review" &&
+          r.pr_url &&
+          isAllowedOpenUrl(r.pr_url, workspaceHost)
             ? r.pr_url
             : null;
         const open = transcript?.runId === r.run_id;
@@ -401,6 +409,16 @@ export function RunsPanel({
                 )}
               </span>
             </div>
+
+            {results && (
+              <RunResults
+                runId={r.run_id}
+                state={r.state}
+                results={results}
+                prUrl={r.state === "in_review" || r.state === "done" ? r.pr_url : null}
+                workspaceHost={workspaceHost}
+              />
+            )}
 
             {explained && (
               <div className="codaf-run-reason" data-testid={`run-summary-${r.run_id}`}>

@@ -1,0 +1,180 @@
+/* Run results (#145): one self-contained block inside a run card. Uses the app tokens only. */
+
+.codaf-rr {
+  --rr-tone: var(--ink-muted);
+  --rr-tint: var(--surface-subtle);
+  --rr-border: var(--rule);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--rr-border);
+  border-left: 3px solid var(--rr-tone);
+  border-radius: 8px;
+  background: var(--rr-tint);
+}
+
+.codaf-rr.is-ok {
+  --rr-tone: var(--ok);
+  --rr-tint: var(--ok-tint);
+  --rr-border: var(--ok-border);
+}
+
+.codaf-rr.is-err {
+  --rr-tone: var(--err);
+  --rr-tint: var(--err-tint);
+  --rr-border: var(--err-border);
+}
+
+.codaf-rr.is-warn {
+  --rr-tone: var(--warn);
+  --rr-tint: var(--warn-tint);
+  --rr-border: var(--warn-border);
+}
+
+.codaf-rr.is-info {
+  --rr-tone: var(--info);
+  --rr-tint: var(--info-tint);
+  --rr-border: var(--info-border);
+}
+
+.codaf-rr-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.codaf-rr-label {
+  font-size: 0.6875rem;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+.codaf-rr-outcome {
+  font-size: 0.9375rem;
+  font-weight: 650;
+  color: var(--rr-tone);
+}
+
+.codaf-rr-chip {
+  margin-left: auto;
+  padding: 1px 8px;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 0.75rem;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.codaf-rr-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* Untrusted plain text: keep line breaks, never let a long token widen the card */
+.codaf-rr-text {
+  margin: 0;
+  max-width: 80ch;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.codaf-rr-pr {
+  align-self: flex-start;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.codaf-rr-signin {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--warn-border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.codaf-rr-signin-title {
+  margin: 0;
+  font-weight: 650;
+  color: var(--warn);
+}
+
+.codaf-rr-guard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 10px;
+  border-top: 1px dashed var(--rule-strong);
+}
+
+.codaf-rr-note {
+  margin: 0;
+  font-size: 0.75rem;
+  font-style: italic;
+  color: var(--ink-muted);
+}
+
+.codaf-rr-list-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.codaf-rr-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.codaf-rr-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.codaf-rr-item-meta {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.codaf-rr-item-reason {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.codaf-rr-item-cmd {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--ink-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.codaf-rr-more {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}

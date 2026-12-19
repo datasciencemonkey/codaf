@@ -1,0 +1,246 @@
+import { isAllowedOpenUrl } from "../a2ui/A2UISurface";
+import "./runResults.styles.css";
+
+/**
+ * Run results (#145): what a finished (or stuck) Sandbox run produced, inside its run card.
+ *
+ * Fed by the `results` object `/api/runs` attaches to every run. Most of it comes from the
+ * agent-writable run folder (result.json summary, hook logs), so every string is rendered as a
+ * React text node (no HTML, no Markdown), the PR link must pass the open-URL allowlist, and the
+ * guardrail lists are labelled as a convenience copy, not an audit record.
+ */
+
+export interface HookDenial {
+  tool: string | null;
+  layer: string | null;
+  reason: string | null;
+  command: string | null;
+}
+
+export interface JudgeFlag {
+  tool: string | null;
+  probability: number | null;
+  blocked: boolean;
+}
+
+export interface RunResultsData {
+  outcome: string;
+  recorded: boolean;
+  result_status: string | null;
+  summary: string | null;
+  reason: string | null;
+  failure_reason: string | null;
+  hook_denials: HookDenial[];
+  hook_denials_total: number;
+  judge_flags: JudgeFlag[];
+  judge_flags_total: number;
+  sign_in_required: boolean;
+  convenience_only: boolean;
+}
+
+export interface RunResultsProps {
+  runId: string;
+  state: string;
+  results: RunResultsData;
+  prUrl?: string | null;
+  workspaceHost: string;
+}
+
+type Json = Record<string, unknown>;
+
+const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
+const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v : null);
+const count = (v: unknown, floor: number): number =>
+  typeof v === "number" && Number.isInteger(v) && v >= floor ? v : floor;
+
+/** The API's `results` object, or `null` for anything that is not that shape. */
+export function parseRunResults(raw: unknown): RunResultsData | null {
+  if (!isObject(raw) || typeof raw.outcome !== "string" || !raw.outcome) return null;
+  const denials: HookDenial[] = (Array.isArray(raw.hook_denials) ? raw.hook_denials : [])
+    .filter(isObject)
+    .map((d) => ({
+      tool: str(d.tool),
+      layer: str(d.layer),
+      reason: str(d.reason),
+      command: str(d.command),
+    }));
+  const flags: JudgeFlag[] = (Array.isArray(raw.judge_flags) ? raw.judge_flags : [])
+    .filter(isObject)
+    .map((f) => ({
+      tool: str(f.tool),
+      probability:
+        typeof f.probability === "number" && f.probability >= 0 && f.probability <= 1
+          ? f.probability
+          : null,
+      blocked: f.blocked === true,
+    }));
+  return {
+    outcome: raw.outcome,
+    recorded: raw.recorded === true,
+    result_status: str(raw.result_status),
+    summary: str(raw.summary),
+    reason: str(raw.reason),
+    failure_reason: str(raw.failure_reason),
+    hook_denials: denials,
+    hook_denials_total: count(raw.hook_denials_total, denials.length),
+    judge_flags: flags,
+    judge_flags_total: count(raw.judge_flags_total, flags.length),
+    sign_in_required: raw.sign_in_required === true,
+    convenience_only: raw.convenience_only !== false,
+  };
+}
+
+interface OutcomeView {
+  label: string;
+  tone: "ok" | "err" | "warn" | "info" | "neutral";
+  /** Heading over `reason`, when the outcome comes with one. */
+  reasonLabel?: string;
+}
+
+function outcomeView(outcome: string, state: string): OutcomeView {
+  switch (outcome) {
+    case "pr_opened":
+      return { label: "Pull request opened", tone: "ok" };
+    case "no_changes":
+      return { label: "No changes", tone: "neutral", reasonLabel: "What happened" };
+    case "hardening_failed":
+      return { label: "Worker hardening failed", tone: "err", reasonLabel: "Why it stopped" };
+    case "failed":
+      return { label: "Run failed", tone: "err", reasonLabel: "Why it failed" };
+    case "needs_human":
+      return { label: "Needs you", tone: "warn", reasonLabel: "Why it needs you" };
+    case "sign_in_required":
+      return { label: "Waiting for sign-in", tone: "warn" };
+    case "in_progress":
+      return {
+        label: state === "publishing" ? "Publishing the pull request" : "Running in a guarded Sandbox",
+        tone: "info",
+      };
+    case "awaiting_input":
+      return { label: "Waiting for your answer", tone: "warn" };
+    case "cancelled":
+      return { label: "Cancelled", tone: "neutral" };
+    default:
+      return { label: outcome.replace(/_/g, " "), tone: "neutral" };
+  }
+}
+
+function prNumber(url: string): string | null {
+  const m = /\/pull\/(\d+)(?:[/?#]|$)/.exec(url);
+  return m ? m[1] : null;
+}
+
+/** Opens the header's "Sign in with secure code" control, which owns the sign-in flow. */
+function openSecureCodeSignIn(): void {
+  const trigger = document.querySelector<HTMLButtonElement>('[data-testid="secure-code-sign-in"]');
+  if (!trigger) return;
+  trigger.scrollIntoView?.({ block: "nearest" });
+  trigger.click();
+}
+
+export function RunResults({ runId, state, results, prUrl, workspaceHost }: RunResultsProps) {
+  const view = outcomeView(results.outcome, state);
+  const safePr = prUrl && isAllowedOpenUrl(prUrl, workspaceHost) ? prUrl : null;
+  const prLabel = safePr
+    ? `Open pull request${prNumber(safePr) ? ` #${prNumber(safePr)}` : ""} ↗`
+    : null;
+  const moreDenials = results.hook_denials_total - results.hook_denials.length;
+  const moreFlags = results.judge_flags_total - results.judge_flags.length;
+  const guardrails = results.hook_denials_total > 0 || results.judge_flags_total > 0;
+
+  return (
+    <section
+      className={`codaf-rr is-${view.tone}`}
+      data-testid={`run-results-${runId}`}
+      aria-label={`Results for ${runId}`}
+    >
+      <div className="codaf-rr-head">
+        <span className="codaf-rr-label">Result</span>
+        <strong className="codaf-rr-outcome" data-testid="run-results-outcome">
+          {view.label}
+        </strong>
+        {results.result_status && (
+          <span className="codaf-rr-chip codaf-mono">result.json: {results.result_status}</span>
+        )}
+      </div>
+
+      {results.sign_in_required && (
+        <div className="codaf-rr-signin" role="status">
+          <p className="codaf-rr-signin-title">Sign in with secure code to continue</p>
+          <p className="codaf-rr-text">
+            This run keeps going in its Sandbox, but PartyFact reads its results with your
+            secure-code sign-in. Sign in again and the results land here.
+          </p>
+          <button type="button" className="btn-primary" onClick={openSecureCodeSignIn}>
+            Sign in with secure code
+          </button>
+        </div>
+      )}
+
+      {results.reason && view.reasonLabel && (
+        <div className="codaf-rr-block">
+          <span className="codaf-rr-label">{view.reasonLabel}</span>
+          <p className="codaf-rr-text">{results.reason}</p>
+        </div>
+      )}
+
+      {results.summary && (
+        <div className="codaf-rr-block">
+          <span className="codaf-rr-label">Agent summary · untrusted text</span>
+          <p className="codaf-rr-text">{results.summary}</p>
+        </div>
+      )}
+
+      {prLabel && safePr && (
+        <a className="codaf-btn-link codaf-rr-pr" href={safePr} target="_blank" rel="noopener noreferrer">
+          {prLabel}
+        </a>
+      )}
+
+      {guardrails && (
+        <div className="codaf-rr-guard" data-testid={`run-guardrails-${runId}`}>
+          <p className="codaf-rr-note">
+            Guardrail activity: convenience copy from the run folder, not an audit record.
+          </p>
+          {results.hook_denials_total > 0 && (
+            <div className="codaf-rr-list-wrap">
+              <span className="codaf-rr-label">Hook denials ({results.hook_denials_total})</span>
+              <ul className="codaf-rr-list">
+                {results.hook_denials.map((d, i) => (
+                  <li key={i} className="codaf-rr-item">
+                    <span className="codaf-rr-item-meta">
+                      {d.tool ?? "tool"}
+                      {d.layer ? ` · ${d.layer}` : ""}
+                    </span>
+                    {d.reason && <span className="codaf-rr-item-reason">{d.reason}</span>}
+                    {d.command && <code className="codaf-rr-item-cmd">{d.command}</code>}
+                  </li>
+                ))}
+              </ul>
+              {moreDenials > 0 && (
+                <p className="codaf-rr-more">+ {moreDenials} more in the run folder</p>
+              )}
+            </div>
+          )}
+          {results.judge_flags_total > 0 && (
+            <div className="codaf-rr-list-wrap">
+              <span className="codaf-rr-label">Judge flags ({results.judge_flags_total})</span>
+              <ul className="codaf-rr-list">
+                {results.judge_flags.map((f, i) => (
+                  <li key={i} className="codaf-rr-item">
+                    <span className="codaf-rr-item-meta">
+                      {f.tool ?? "tool"}
+                      {f.probability !== null ? ` · score ${f.probability.toFixed(2)}` : ""}
+                      {f.blocked ? " · blocked" : ""}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              {moreFlags > 0 && <p className="codaf-rr-more">+ {moreFlags} more in the run folder</p>}
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
