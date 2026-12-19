@@ -146,11 +146,16 @@ async def test_the_run_folder_is_never_read_at_request_time(
     folder.mkdir()
     record = {"hook": "pf-judge", "outcome": "injection_blocked", "blocked": True, "tool": "Bash"}
     (folder / "hook_events.jsonl").write_text(json.dumps(record) + "\n")
-    await _seed_run(db_conn, "r_folder", state="running")
+    (folder / "input_request.json").write_text(json.dumps({"question": "From the folder?"}))
+    await _seed_run(db_conn, "r_folder", state="awaiting_input")
     await db_conn.execute(
         "UPDATE codaf.runs SET run_folder = %s WHERE run_id = 'r_folder'", (str(folder),)
     )
-    assert _of_kind(await _attention(db_conn), "injection") == []
+    items = await _attention(db_conn, runs_root=tmp_path)
+    # The folder is inside runs_root and readable (the question comes from it), so the missing
+    # card is because the endpoint never reads hook_events.jsonl, not because a guard refused
+    assert [i["question"] for i in _of_kind(items, "awaiting_input")] == ["From the folder?"]
+    assert _of_kind(items, "injection") == []
 
 
 def test_a_score_in_the_blocking_band_is_never_shown_as_not_blocked() -> None:
