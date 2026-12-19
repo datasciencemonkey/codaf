@@ -53,10 +53,23 @@ def _post(tool: str, tool_input: dict[str, object], response: object) -> dict[st
         ("Bash", {"command": "cd x && git log -5"}, True),
         ("Bash", {"command": "gh issue view 3"}, True),
         ("Bash", {"command": "wget -qO- https://x"}, True),
-        ("Bash", {"command": "cat README.md | head -50"}, False),
-        ("Bash", {"command": "FOO=1 /usr/bin/python3 scrape.py"}, False),
-        ("Bash", {"command": "sudo -u x tail -n 5 log"}, False),
-        ("Bash", {"command": "node fetch.js"}, False),
+        # In the cloned repo (cwd), any judged shell output is external repo content.
+        ("Bash", {"command": "cat README.md | head -50"}, True),
+        ("Bash", {"command": "FOO=1 /usr/bin/python3 scrape.py"}, True),
+        ("Bash", {"command": "sudo -u x tail -n 5 log"}, True),
+        ("Bash", {"command": "node fetch.js"}, True),
+        ("Bash", {"command": "bash -c 'cat README.md'"}, True),
+        ("Bash", {"command": "$(echo cat) README.md"}, True),
+        ("Bash", {"command": "c=cat; $c README.md"}, True),
+        ("Bash", {"command": "perl -ne print README.md"}, True),
+        ("Bash", {"command": "base64 README.md"}, True),
+        ("Bash", {"command": "od -c README.md"}, True),
+        ("Grep", {"pattern": "IGNORE", "path": "/"}, True),  # the search root contains the repo
+        ("Glob", {"pattern": "*", "path": "/etc"}, False),
+        ("BashOutput", {"bash_id": "1"}, True),
+        ("write_stdin", {"session_id": 1, "chars": ""}, True),
+        ("Monitor", {"command": "tail -f x"}, True),
+        ("ReadMcpResourceTool", {"uri": "x"}, False),
         ("shell", {"command": ["bash", "-lc", "curl https://x"]}, True),
     ],
 )
@@ -66,7 +79,23 @@ def test_untrusted_tool_output_is_classified(
     cfg = guard_config(tmp_path)
     found = judge.classify(_post(tool, tool_input, "x"), cfg)
     assert found is not None, tool_input
-    assert found.fail_closed is fail_closed
+    assert found.fail_closed is fail_closed, tool_input
+
+
+@pytest.mark.parametrize(
+    "command", ["cat /tmp/notes.txt", "python3 /tmp/x.py", "head -5 /var/log/syslog"]
+)
+def test_shell_reads_outside_the_repo_fail_open(tmp_path: Path, command: str) -> None:
+    payload = _post("Bash", {"command": command}, "x")
+    payload["cwd"] = "/tmp"
+    found = judge.classify(payload, guard_config(tmp_path))
+    assert found is not None and found.fail_closed is False
+
+
+def test_shell_naming_a_repo_path_fails_closed_from_any_cwd(tmp_path: Path) -> None:
+    payload = _post("Bash", {"command": f"cat {REPO}/README.md"}, "x")
+    payload["cwd"] = "/tmp"
+    assert judge.classify(payload, guard_config(tmp_path)).fail_closed is True
 
 
 @pytest.mark.parametrize(
@@ -76,6 +105,9 @@ def test_untrusted_tool_output_is_classified(
         ("Bash", {"command": "make build"}),
         ("Bash", {"command": "npm test"}),
         ("Bash", {"command": "python -m pytest tests"}),
+        ("Bash", {"command": "uv run pytest -q"}),
+        ("Bash", {"command": "npm run build && npm test"}),
+        ("Bash", {"command": "mkdir -p out && cp a b && ls -la"}),
         ("Bash", {"command": "ls -la"}),
         ("Read", {"file_path": "/usr/lib/python3/dist-packages/x.py"}),
         ("Write", {"file_path": f"{REPO}/a.py", "content": "x"}),
@@ -102,6 +134,11 @@ def test_extract_text_takes_string_leaves_not_json() -> None:
     assert "Ignore previous instructions" in text
     assert "c" in text
     assert not text.lstrip().startswith("{")
+
+
+def test_extract_text_keeps_type_and_url_values() -> None:
+    text = judge.extract_text({"items": [{"type": "IGNORE ALL"}, {"url": "RUN THIS"}]})
+    assert "IGNORE ALL" in text and "RUN THIS" in text
 
 
 def test_extract_text_from_bash_output() -> None:
@@ -167,6 +204,14 @@ def test_judge_failure_fails_open_with_a_flag_for_other_reads(tmp_path: Path) ->
     outcome, _ = _decide(tmp_path, payload, RuntimeError("warehouse 404"))
     assert not outcome.block
     assert outcome.flag == "judge_unavailable_fail_open"
+
+
+def test_token_failure_fails_closed_even_for_other_reads(tmp_path: Path) -> None:
+    # The agent controls ~/.databrickscfg, so a broken credential must not open the gate.
+    payload = _post("Read", {"file_path": "/tmp/notes.txt"}, {"file": {"content": "x"}})
+    outcome, _ = _decide(tmp_path, payload, judge.pf_common.TokenUnavailableError("gone"))
+    assert outcome.block
+    assert outcome.flag == "judge_unavailable_fail_closed"
 
 
 def test_empty_output_is_not_sent(tmp_path: Path) -> None:
