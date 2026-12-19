@@ -46,5 +46,5 @@ Verified while building the motion system (`frontend/src/motion/`) and the Facto
 - Impeccable's `motion-capture` verb scrubs CSS/WAAPI animations only; JS-timer animation (GSAP) is not stepped. For real evidence, sample the CDP screencast (`Page.startScreencast`) in wall-clock time.
 
 ## Theme tokens changed here
-- Dark `--accent` is now a **fill** (`#cf3320`, white text 5.06:1) and `--accent-ink` (`#f67360`) is the **text/icon** colour; the old single `#e54d38` failed AA both ways (white-on-fill 3.85:1, ink on tint 3.53:1). Use `--accent-ink` for any accent-coloured text, `--accent` only behind `--on-accent`.
+- Dark `--accent` is now a **fill** (`#cf3320`, white text 5.06:1) and `--accent-ink` (`#f67360`) is the **text/icon** colour; the old single `#e54d38` failed AA both ways (white-on-fill 3.85:1, ink on tint 3.53:1). Use `--accent-ink` for any accent-coloured text, `--accent` only behind `--on-accent`. *(Superseded by #161: `--accent` is Lava `#ff3621` with Navy `--on-accent` in both themes; see `workstation-reskin-161.md`.)*
 - Buttons take their background from `--control` instead of a `:root[data-theme="dark"] button:not(...)` override. That override outranked every component rule, which hid the selected state of the segmented mode switch, filter chips and terminal tabs in dark mode.
