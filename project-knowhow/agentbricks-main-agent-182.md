@@ -97,8 +97,10 @@ Marketplace target) stays `orchestrator` (`llm/orchestrator.py`); the `dev` targ
   `agentbricks.agent_messages`; every bridged tool result is redacted of the turn's tokens.
 - **MCP read allowlist** (`genie/client.py`) applies to `system.ai.genie_one_mcp` only;
   `genie_cancel_response` is not a read. Any other service waits for owner approval.
-- **800-token cap:** `estimate_tokens` was ~4 chars/token for everything, ~6.7x under real
-  cl100k for emoji. Non-word bytes now count one token each (byte-level BPE bound).
+- **800-token cap:** `estimate_tokens` was ~4 chars/token, up to 6.7x under real cl100k (emoji;
+  random base62 2.8x, hex 2.3x). It is now the UTF-8 byte count: cl100k is byte-level BPE, so
+  every token covers at least one byte and the cap is a hard bound (about three full 200-char
+  preferences fit).
 - **Markdown images** in model text made the A2UI validator fail the whole turn; the adapter
   escapes `![` so the turn survives and no image renders.
 

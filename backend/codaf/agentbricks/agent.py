@@ -660,6 +660,8 @@ class AgentBricksMainAgent:
             outcome = self._failure("upstream_error", f"Main agent error ({type(exc).__name__}).")
         else:
             outcome = {"outcome": "ok", "text": str(result.final_output or "")}
+        if result is not None and not result.is_complete:
+            result.cancel()  # a failed turn never keeps calling the model in the background
 
         # Every completed (paid) model call counts toward Gate #5, even when the turn failed.
         responses = list(getattr(result, "raw_responses", None) or [])

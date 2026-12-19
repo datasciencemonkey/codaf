@@ -167,10 +167,10 @@ async def test_preference_ttl_expiry_and_800_token_budget_preserves_factory_firs
     assert estimate_tokens(rendered) <= 800
 
 
-def test_token_estimate_never_undercounts_non_ascii() -> None:
-    """#182 review: cl100k_base is byte-level BPE, so a non-ASCII byte is at most one token.
-    ~4 letters/digits/spaces per token; ASCII punctuation, emoji and CJK count one per byte."""
-    assert estimate_tokens("abcd" * 50) == 50
-    assert estimate_tokens("!@#$" * 25) == 100
-    assert estimate_tokens("\U0001f600" * 200) == 800  # 4 UTF-8 bytes each
-    assert estimate_tokens("漢" * 10 + "abcd") == 31  # 3 bytes each, plus one ASCII token
+def test_token_estimate_is_a_cl100k_upper_bound_for_any_text() -> None:
+    """#182 review: cl100k_base is byte-level BPE, so the UTF-8 byte count bounds the tokens
+    (random base62/hex and emoji or CJK undercounted 2-8x with ~4 chars per token)."""
+    assert estimate_tokens("aZ09" * 50) == 200
+    assert estimate_tokens("\U0001f600" * 200) == 800
+    assert estimate_tokens("\u6f22" * 10) == 30
+    assert estimate_tokens("") == 0
