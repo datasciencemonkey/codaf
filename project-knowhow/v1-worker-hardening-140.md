@@ -120,4 +120,27 @@ asserts this.
   still comes from `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`.
 
 ## Live verification (9cefok, `pf-spike-*`, persistence off, deleted in try/finally)
-LIVE_RESULTS_PLACEHOLDER
+### Phase 1: platform facts (`pf-spike-140-448c3b`, 2026-12-19)
+| Fact | Result | Evidence |
+|---|---|---|
+| Is `continueOnBlock` a real hook field? | **No.** It is ignored, so `pf-guard` returns a plain deny. A deny blocks only that one call, and the agent carries on. | `--debug hooks` logged: `Hook JSON output had unrecognized keys (ignored): continueOnBlock`. Runs with the field in the output, in the config, and absent all behaved the same. |
+| Does group removal take effect for later execs? | **Yes**, for sync exec, streaming exec and the file API. | Afterwards `id -G` = `10086`, `sudo -n true` returns rc=1, and a download of `/etc/sudoers` gets PermissionDenied. PID 1 is a root `sandbox-daemon --uid 10086` that spawns each exec fresh from `/etc/group`. |
+| Does Codex read `/etc/codex/rules/`? | **Yes**, even when `$CODEX_HOME` has no `rules/`. Inline `[rules] prefix_rules` in requirements.toml also works. The strictest decision wins: a user `allow` cannot beat a system `forbidden`. | The probes were "rejected". **Gap:** a nested `bash -lc '…'` is not matched by execpolicy, only Codex's own outer wrapper is. Codex gives the hook the inner command string, so pf-guard catches it (there is a test for this). |
+| Does Codex `[otel]` work? | **Yes**, with `headers_helper` (a command that prints a JSON header map, refreshed), so no static token is needed. `[otel]` in requirements.toml overrides a user `trace_exporter = "none"`. | 857 `codex_exec` spans arrived in about 1 minute, sharing trace ids with the gateway model spans. |
+| Does Codex load hooks from `/etc/codex/requirements.toml`? | **Yes**, with the same deny JSON as Claude. | `Command blocked by PreToolUse hook: …`, and the agent continued. |
+| Can Codex hooks be disabled by the user? | **Yes, unless `[features] hooks = true` is pinned** in requirements.toml. With the pin, both `[features] hooks=false` in config and `--disable hooks` are blocked. | Runs d2/d4 were bypassed; d5/d6 were denied. |
+| Does `disableAllHooks` bypass Claude's managed hooks? | **No.** The user/project `disableAllHooks`, a user hook, and `--settings '{"disableAllHooks":true,"allowManagedHooksOnly":false}'` all failed. The managed deny still fired. | The user hook never ran. |
+| Which judge model works, and how fast? | `system.ai.claude-haiku-5-5` (and 4-5) via `/ai-gateway/anthropic/v1/messages` with `Authorization: Bearer` (`x-api-key` gets 401). Latency 0.76–1.14 s warm. | 3 calls each. |
+| How fast is `ai_decide`? | 1.3–1.9 s warm for short text, 3.0 s at 64 KiB. A 64 KiB named STRING parameter is accepted (200 KB too). | Benign 0.01, planted 0.99, injection buried in 64 KiB 0.99. |
+
+Other facts:
+- `sandbox-agent` is in **root(0), sudo(27), docker(106)**. `/etc/sudoers` has `%sudo ALL`, but the password is locked, so only `sudoers.d` grants sudo. Remove the sudo group anyway.
+- `docker.sock` does not exist in the image.
+- Group `root` gave read access to `/etc/sudoers*` and write access to some `/databricks/.pyenv` paths.
+- File-API uploads land as `sandbox-agent:sandbox-agent 0644`, and re-uploading resets the mode. They cannot write root-owned dirs, hence staging in `/tmp` plus `sudo install`.
+- `~/.claude/settings.json` and `~/.codex/config.toml` in the image are symlinks into `/run/lakebox/`. The launch file write replaces the link with a regular file.
+- Codex hook payload: `tool_name` is `"Bash"` (command is a string) or `"apply_patch"` (`tool_input.command` is the patch). `tool_response` is a plain string.
+- Claude Read response: `{type, file:{filePath, content, …}}`. Bash response: `{stdout, stderr, …}`. A denied call fires no PostToolUse.
+- `/etc/codex/managed_config.toml` already exists in the image (ucode). `/etc/codex/requirements.toml` and `/etc/claude-code/managed-settings.d/` do not.
+
+PHASE2_PLACEHOLDER
