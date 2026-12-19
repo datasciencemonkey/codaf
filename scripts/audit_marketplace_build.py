@@ -62,6 +62,33 @@ OFF_ON_EVERY_TARGET = {
 }
 
 
+# #195 / PartyFact §11: the v1 OBO scopes, exactly. Adding one later forces every user to
+# re-consent and a Marketplace re-review. Never `unity-catalog` (not a valid scope), `all-apis`
+# or `*`; `model-serving` and `postgres` are unused (the app SP holds Lakebase).
+V1_USER_API_SCOPES = frozenset(
+    {"ai-gateway", "genie", "sandbox", "workspace.workspace", "files", "sql"}
+)
+
+
+def _audit_user_api_scopes(dab: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    for app_name, app in ((dab.get("resources") or {}).get("apps") or {}).items():
+        scopes = (app or {}).get("user_api_scopes") or []
+        if len(scopes) != len(set(scopes)) or set(scopes) != V1_USER_API_SCOPES:
+            errors.append(
+                f"databricks.yml resources.apps.{app_name}.user_api_scopes must be exactly "
+                f"{' '.join(sorted(V1_USER_API_SCOPES))}"
+            )
+    for target_name, target in (dab.get("targets") or {}).items():
+        for app_name, app in ((((target or {}).get("resources") or {}).get("apps")) or {}).items():
+            if "user_api_scopes" in (app or {}):
+                errors.append(
+                    f"databricks.yml targets.{target_name}.resources.apps.{app_name} must not "
+                    "override user_api_scopes"
+                )
+    return errors
+
+
 # #145: values every target must wire exactly once from a base variable that no target
 # overrides (each value has to follow the deploy, not a hardcoded path).
 WIRED_FROM_VARIABLE = {
@@ -260,6 +287,7 @@ def _audit_config(dab_text: str | None, app_yaml_text: str | None) -> tuple[list
         errors.extend(_audit_off_on_every_target(dab))
         errors.extend(_audit_wired_from_variable(dab))
         errors.extend(_audit_main_agent(dab))
+        errors.extend(_audit_user_api_scopes(dab))
 
         apps = (dab.get("resources") or {}).get("apps") or {}
         if not apps:

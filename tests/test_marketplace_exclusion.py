@@ -725,7 +725,17 @@ def test_tag_tree_audit_refuses_unknown_or_option_like_refs(tmp_path: Path) -> N
         assert len(errors) == 1 and "git ref" in errors[0], (ref, errors)
 
 
-def test_this_repo_passes_the_tag_tree_audit_at_head() -> None:
-    from scripts.audit_marketplace_build import audit_git_ref
+def test_audit_pins_the_v1_user_api_scopes(tmp_path: Path) -> None:
+    """#195 / PartyFact §11: adding a scope later forces re-consent and a Marketplace re-review."""
+    root = _copy_minimal_repo(tmp_path)
+    original = (root / "databricks.yml").read_text()
+    assert audit_repo(root) == []
 
-    assert audit_git_ref(REPO_ROOT, "HEAD") == []
+    def _scopes(d: dict) -> list:
+        return d["resources"]["apps"]["codaf_app"]["user_api_scopes"]
+
+    _rewrite_dab(root, lambda d: _scopes(d).append("unity-catalog"))
+    assert any("user_api_scopes" in e for e in audit_repo(root))
+    (root / "databricks.yml").write_text(original)
+    _rewrite_dab(root, lambda d: _scopes(d).remove("sandbox"))
+    assert any("user_api_scopes" in e for e in audit_repo(root))

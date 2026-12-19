@@ -12,7 +12,7 @@ import pytest
 
 from codaf.security.child_env import build_child_env
 from codaf.terminal.bearer_sidecar import OboTokenCache
-from codaf.terminal.bearer_source import Bearer, TerminalBearerSource
+from codaf.terminal.bearer_source import OBO_USER_API_SCOPES, Bearer, TerminalBearerSource
 from codaf.terminal.env import build_safe_pty_env
 from codaf.terminal.manager import PtySessionManager
 from codaf.terminal.ug_wiring import UgTerminalProvisioner, build_terminal_ug_env
@@ -151,7 +151,7 @@ async def test_status_reports_obo_auth_mode_scopes_and_readiness(tmp_path: Path)
     assert status["auth"] == {
         "mode": "OBO",
         "cli_auth": "metadata-service",
-        "scopes": ["model-serving", "ai-gateway", "genie", "files"],
+        "scopes": list(OBO_USER_API_SCOPES),
         "ready": False,
         "origin": None,
         "conflict": None,

@@ -6,7 +6,6 @@ from pathlib import Path
 
 import httpx
 import psycopg
-import yaml
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from scripts.audit_marketplace_build import audit_repo
 
@@ -67,12 +66,8 @@ async def test_broker_issues_short_lived_model_serving_scoped_token(
 def test_databricks_yml_scopes_trimmed_and_marketplace_audit_blocks_all_apis_and_cli(
     tmp_path: Path,
 ) -> None:
-    dab = yaml.safe_load((REPO_ROOT / "databricks.yml").read_text(encoding="utf-8"))
-    scopes = dab["resources"]["apps"]["codaf_app"]["user_api_scopes"]
-    assert set(scopes) == {"model-serving", "ai-gateway", "genie", "files"}
-    assert "vector-search" not in scopes
-
-    # Real repo passes Marketplace audit
+    # The scope list itself is pinned by the audit (test_marketplace_exclusion.py). Real repo
+    # passes the Marketplace audit
     assert audit_repo(REPO_ROOT) == []
 
     # Synthetic repo with all-apis or databricks-cli in backend/codaf fails audit
