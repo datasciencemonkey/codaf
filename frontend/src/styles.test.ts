@@ -331,5 +331,8 @@ describe("workstation palette (#161)", () => {
     expect(rule(".codaf-rr-judge.is-blocked")).toMatch(/--rr-judge-tint:\s*var\(--warn-fill\)/);
     expect(rule(".codaf-rr-judge")).toMatch(/--rr-judge-tint:\s*var\(--warn-tint\)/);
     expect(rule(".codaf-rr-pill")).toMatch(/background:\s*var\(--rr-judge-tint\)/);
+    // Ink is a variable, so a flag nested in a blocked Attention Queue card keeps its amber (#175)
+    expect(rule(".codaf-rr-judge.is-blocked")).toMatch(/--rr-judge-pill-ink:\s*var\(--on-warn\)/);
+    expect(rule(".codaf-rr-pill")).toMatch(/color:\s*var\(--rr-judge-pill-ink\)/);
   });
 });

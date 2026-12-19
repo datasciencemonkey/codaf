@@ -84,7 +84,7 @@ async def test_only_the_newest_results_event_of_each_run_counts(
     assert _of_kind(await _attention(db_conn), "injection") == []
 
 
-async def test_cards_last_seven_days_count_one_per_run_against_the_cap_and_go_quiet_after_a_day(
+async def test_cards_last_seven_days_and_count_one_per_run_against_the_cap(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
     await _seed_run(db_conn, "r_old", state="done", issue_number=1)
@@ -94,15 +94,17 @@ async def test_cards_last_seven_days_count_one_per_run_against_the_cap_and_go_qu
     # 20 forged blocks per run used to be 20 items, so three such runs filled the cap
     for n in range(50):
         await _seed_run(db_conn, f"r_{n}", state="done", issue_number=10 + n)
-        if n < 49:
+        if n < 48:
             await _results(db_conn, f"r_{n}", {"judge_flags": [BLOCK] * 20}, age=f"{n + 1} min")
     items = _of_kind(await _attention(db_conn), "injection")
-    assert [i["run_id"] for i in items] == [f"r_{n}" for n in range(49)] + ["r_day_old"]
-    assert all(len(i["top"]) == 3 and i["blocked_total"] == 20 for i in items[:49])
+    # 50 candidates fit the cap, so only the 7-day window keeps the 8-day-old run out
+    assert [i["run_id"] for i in items] == [f"r_{n}" for n in range(48)] + ["r_day_old"]
+    assert all(len(i["top"]) == 3 and i["blocked_total"] == 20 for i in items[:48])
     # Listed for 7 days, but counted in the (N) title only for the first 24 h
-    assert [i["recent"] for i in items] == [True] * 49 + [False]
+    assert [i["recent"] for i in items] == [True] * 48 + [False]
 
-    await _results(db_conn, "r_49", {"judge_flags": [FLAG]}, age="50 min")
+    for n in (48, 49):
+        await _results(db_conn, f"r_{n}", {"judge_flags": [FLAG]}, age=f"{n + 1} min")
     items = _of_kind(await _attention(db_conn), "injection")
     assert len(items) == 50 and items[-1]["run_id"] == "r_49"
 
@@ -183,7 +185,7 @@ async def test_migration_171_indexes_the_per_run_event_reads(
     assert (171, "events_run_indexes") in {(v, n) for v, n, _ in VERSIONED_MIGRATIONS}
     cur = await db_conn.execute(
         "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'codaf' "
-        "AND tablename = 'events' AND indexname LIKE 'idx_codaf_events_%%' ORDER BY indexname"
+        "AND tablename = 'events' AND indexname LIKE 'idx_codaf_events_%' ORDER BY indexname"
     )
     defs = {name: d.split(" USING btree ")[1] for name, d in await cur.fetchall()}
     assert defs == {

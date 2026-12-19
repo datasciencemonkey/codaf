@@ -38,7 +38,9 @@ Code: `backend/codaf/api/attention.py` (query + cards), `api/runs.py` (`listed_j
   `test_runs_results_api_145::test_judge_blocked_total_is_carried_and_bounded`).
 - `top` order: blocks first, then the higher score; a null score (a fail-closed judge failure)
   comes after the scored entries of its group. A run whose list validates to nothing and whose
-  total is 0 (`[1, "x"]`) gets no card.
+  total is 0 (`[1, "x"]`) gets no card. Such a row still takes one of the 50 SQL slots; left as
+  is because only the worker writes `source = 'run_folder'` and `execution/run_results.py`
+  always emits dict entries (a `-> 0` object check in SQL would also drop `[1, {valid}]`).
 - Why per run: 20 forged "Blocked" records per run used to be 20 items, so three runs filled the
   50 cap and pushed real items out. Now a run takes one slot whatever it forges.
 
@@ -77,16 +79,20 @@ Code: `backend/codaf/api/attention.py` (query + cards), `api/runs.py` (`listed_j
   is-blocked|is-flagged` (blocked when `blocked_total > 0`), the pill `codaf-rr-pill`
   ("Blocked" / "Flagged, not blocked"), the counts line `codaf-rr-counts` via the exported
   `judgeCounts` (zero parts left out), each top entry a `codaf-rr-item codaf-rr-judge` `<li>`
-  (`data-testid="attention-injection-entry"`), then "+ N more on the run card". The
-  sheet arrives through `import { judgeScore } from "../runs/RunResults"`. `.codaf-rr-judge`'s
-  3px left bar wins over `.codaf-item`'s border because component sheets load after
-  `styles.css` (`main.tsx` order).
+  (`data-testid="attention-injection-entry"`), then "+ N more: open the run" (not "on the run
+  card": that card lists only 20). The sheet arrives through `import { judgeCounts, judgeScore,
+  type JudgeFlag } from "../runs/RunResults"`. `.codaf-rr-judge`'s 3px left bar wins over
+  `.codaf-item`'s border because component sheets load after `styles.css` (`main.tsx` order).
+  The blocked card and each entry both draw that bar; the Chrome capture read fine that way.
 - Pill ink is the `--rr-judge-pill-ink` variable set on each `.codaf-rr-judge`, not a
   `.is-blocked .codaf-rr-pill` descendant rule: a flagged entry inside a blocked card would
   otherwise get the block's Navy ink on the flag's tint (found by a real-Chrome probe).
 - Score via the shared `judgeScore` (truncated: 0.8999 reads 0.89, never a blocking 0.90). No
   score text when `probability` is null (a fail-closed judge failure).
-- The tool name is agent-written: a React text node in a `<p>`, no links on the card at all.
+- The tool name is agent-written: a React text node in a `<span>` inside each `<li>`, no links on
+  the card at all. Not `codaf-mono`: with `.codaf-rr-item-meta`'s weight 600 that synthesises a
+  DM Mono bold (`main.tsx` ships 400/500 only; `styles.test.ts` checks single rules, not class
+  combinations).
   Each card carries the run card's provenance line ("convenience copy from the run folder, not
   an audit record").
   "Open run" is `onInspectRun(run_id)` (Factories tab, run card focused).

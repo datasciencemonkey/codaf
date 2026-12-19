@@ -37,7 +37,7 @@ const flagged: AttentionItem = {
 const entries = (card: HTMLElement) =>
   within(card)
     .getAllByTestId("attention-injection-entry")
-    .map((e) => [e.querySelector(".codaf-rr-pill")?.textContent, e.querySelector(".codaf-mono")?.textContent]);
+    .map((e) => [e.querySelector(".codaf-rr-pill")?.textContent, e.querySelector(".codaf-rr-item-meta")?.textContent]);
 
 describe("AttentionQueue pf-judge injection cards (#157, #175)", () => {
   it("shows one card per run: the pill, the counts, the top entries and a run link", () => {
@@ -56,7 +56,7 @@ describe("AttentionQueue pf-judge injection cards (#157, #175)", () => {
       // A fail-closed judge failure has no score
       ["Blocked", "mcp__gh__get_file"],
     ]);
-    expect(block.querySelector(".codaf-rr-more")?.textContent).toBe("+ 2 more on the run card");
+    expect(block.querySelector(".codaf-rr-more")?.textContent).toBe("+ 2 more: open the run");
 
     expect(flag.classList.contains("is-flagged")).toBe(true);
     expect(flag.querySelector(".codaf-item-row .codaf-rr-pill")?.textContent).toBe("Flagged, not blocked");

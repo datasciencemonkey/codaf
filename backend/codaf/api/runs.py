@@ -90,7 +90,7 @@ def _listed(value: object, keys: tuple[str, ...]) -> list[dict[str, Any]]:
 def listed_judge_flags(data: Any) -> list[dict[str, Any]]:
     """The listed pf-judge flags of a stored ``run_results`` event, re-validated.
 
-    Shared with the Attention Queue's ``injection`` items (#157).
+    Shared with the Attention Queue's ``injection`` cards (#157) via ``judge_flags_and_totals``.
     """
     rr = data if isinstance(data, dict) else {}
     flags = _listed(rr.get("judge_flags"), ("tool", "probability", "blocked"))

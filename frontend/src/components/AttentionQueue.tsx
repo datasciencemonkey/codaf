@@ -154,7 +154,7 @@ function InjectionCard({
           >
             <span className="codaf-rr-judge-row">
               <span className="codaf-rr-pill">{f.blocked ? "Blocked" : "Flagged, not blocked"}</span>
-              <span className="codaf-rr-item-meta codaf-mono">
+              <span className="codaf-rr-item-meta">
                 {f.tool || "unknown tool"}
                 {typeof f.probability === "number" ? ` · score ${judgeScore(f.probability)}` : ""}
               </span>
@@ -162,7 +162,7 @@ function InjectionCard({
           </li>
         ))}
       </ul>
-      {more > 0 && <p className="codaf-rr-more">+ {more} more on the run card</p>}
+      {more > 0 && <p className="codaf-rr-more">+ {more} more: open the run</p>}
       <span className="codaf-rr-judge-note">
         {anyBlocked
           ? "The injection judge blocked tool output; the agent was told not to act on it."
