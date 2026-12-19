@@ -60,6 +60,41 @@ OFF_ON_EVERY_TARGET = {
 }
 
 
+# #145: values every target must wire exactly once from a base variable that no target
+# overrides (each value has to follow the deploy, not a hardcoded path).
+WIRED_FROM_VARIABLE = {
+    # pf-guard self-protection (PartyFact §9.1): the deployed app source path.
+    "app_source_path": ("CODAF_APP_SOURCE_PATH", "${workspace.file_path}"),
+}
+
+
+def _audit_wired_from_variable(dab: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    variables = dab.get("variables") or {}
+    targets = dab.get("targets") or {}
+    for var_name, (env_name, default) in WIRED_FROM_VARIABLE.items():
+        spec = variables.get(var_name)
+        if not isinstance(spec, dict) or spec.get("default") != default:
+            errors.append(f"databricks.yml variables.{var_name}.default must be {default}")
+        for target_name, target in targets.items():
+            if var_name in ((target or {}).get("variables") or {}):
+                errors.append(
+                    f"databricks.yml targets.{target_name}.variables must not override {var_name}"
+                )
+        for app_name, app in ((dab.get("resources") or {}).get("apps") or {}).items():
+            env = [
+                e
+                for e in ((app or {}).get("config") or {}).get("env") or []
+                if isinstance(e, dict) and e.get("name") == env_name
+            ]
+            if len(env) != 1 or env[0].get("value") != f"${{var.{var_name}}}":
+                errors.append(
+                    f"databricks.yml resources.apps.{app_name}.config.env must set {env_name} "
+                    f"exactly once, to ${{var.{var_name}}}"
+                )
+    return errors
+
+
 def _audit_off_on_every_target(dab: dict[str, Any]) -> list[str]:
     errors: list[str] = []
     if "include" in dab:
@@ -189,6 +224,7 @@ def audit_repo(root: Path) -> list[str]:
                 )
 
         errors.extend(_audit_off_on_every_target(dab))
+        errors.extend(_audit_wired_from_variable(dab))
 
         apps = (dab.get("resources") or {}).get("apps") or {}
         if not apps:

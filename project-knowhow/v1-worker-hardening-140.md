@@ -276,5 +276,5 @@ Notes:
 ## Fitting with the #139 dispatcher
 - `execution/sandbox.py` (#139) writes the agent argv into `manifest["harness_argv"]` (`agent_argv()`) and launches the wrapper with `nohup … </dev/null` from `/home/sandbox-agent/.partyfact/<run>/`.
 - The wrapper treats any override whose `argv[0]` is a raw binary as a raw launch. Such a launch gets the agent env (real `HOME`, and `CODEX_HOME`), the hardening gate and `stdin=/dev/null`.
-- `agent_argv()` passes no `-s` for Codex, so `codex exec` would run read-only. The wrapper inserts `-s danger-full-access` after `exec` when no sandbox flag is given. #139 should add it to `agent_argv()` as well.
+- `agent_argv()` passes `-s danger-full-access` for Codex (#145); the wrapper's insertion stopgap is gone.
 - `register_components` skips a slot that is already overridden, the same rule as #139. A test that pre-registers `prepare_worker` therefore keeps its own factory.

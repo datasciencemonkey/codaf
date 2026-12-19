@@ -11,11 +11,15 @@ editing ``runtime.py``:
   ``codaf.execution.worker_bootstrap`` (issue 6, #140).
 * ``target_resolver``: ``(target_name, factory_cfg) -> ExecutionTarget | None`` (never None).
   Provider ``codaf.execution.sandbox`` (issue 5, #139).
+* ``publisher``: the worker's run publisher (an object with an async ``publish_run``), or None
+  for "no publisher" (today's default). Provider ``codaf.publisher.run_publisher`` (#145):
+  BundleChecker, then the PR in-process through the GitHub token vault.
 
 Slots are built in ``COMPONENT_SLOTS`` order. Each factory receives a ``ComponentContext``
 holding the boot inputs plus every slot built before it (``broker`` → ``sandbox_client`` →
-``prepare_worker`` → ``target_resolver``), so e.g. the ``target_resolver`` factory gets the
-``SandboxClient`` and ``PrepareWorker`` to wire its dispatcher.
+``prepare_worker`` → ``target_resolver`` → ``publisher``), so e.g. the ``target_resolver``
+factory gets the ``SandboxClient`` and ``PrepareWorker`` to wire its dispatcher. The
+``publisher`` factory gets ``github_vault`` (the in-memory ``GitHubTokenVault``).
 
 **How a provider registers.** A provider module listed in ``COMPONENT_PROVIDER_MODULES``
 defines ``register_components(registry: ComponentRegistry) -> None`` and calls
@@ -49,18 +53,21 @@ SLOT_BROKER = "broker"
 SLOT_SANDBOX_CLIENT = "sandbox_client"
 SLOT_PREPARE_WORKER = "prepare_worker"
 SLOT_TARGET_RESOLVER = "target_resolver"
+SLOT_PUBLISHER = "publisher"
 
 COMPONENT_SLOTS: tuple[str, ...] = (
     SLOT_BROKER,
     SLOT_SANDBOX_CLIENT,
     SLOT_PREPARE_WORKER,
     SLOT_TARGET_RESOLVER,
+    SLOT_PUBLISHER,
 )
 
 COMPONENT_PROVIDER_MODULES: tuple[str, ...] = (
     "codaf.auth.secure_code",
     "codaf.execution.sandbox",
     "codaf.execution.worker_bootstrap",
+    "codaf.publisher.run_publisher",
 )
 
 PROVIDER_HOOK = "register_components"
@@ -74,7 +81,7 @@ class ComponentContext:
 
     ``settings`` is ``codaf.config.Settings``, ``pool`` the shared ``AsyncConnectionPool``,
     ``cred_store`` the ``EncryptedCredentialStore`` (typed ``Any`` here to keep this module
-    free of runtime imports).
+    free of runtime imports). ``github_vault`` is the in-memory ``GitHubTokenVault`` (#145).
     """
 
     settings: Any
@@ -85,6 +92,7 @@ class ComponentContext:
     broker: CredentialBroker | None = None
     sandbox_client: SandboxClient | None = None
     prepare_worker: PrepareWorker | None = None
+    github_vault: Any = None
 
 
 ComponentFactory = Callable[[ComponentContext], Any]
@@ -106,6 +114,8 @@ def _check(slot: str, obj: object) -> None:
         ok = obj is None or isinstance(obj, SandboxClient)
     elif slot == SLOT_PREPARE_WORKER:
         ok = obj is None or callable(obj)
+    elif slot == SLOT_PUBLISHER:
+        ok = obj is None or callable(getattr(obj, "publish_run", None))
     else:  # SLOT_TARGET_RESOLVER
         ok = callable(obj)
     if not ok:

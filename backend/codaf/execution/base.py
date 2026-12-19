@@ -32,6 +32,9 @@ class RunArtifacts:
     events_path: Path | None
     input_request_path: Path | None = None
     report_json_path: Path | None = None
+    # pf-guard / pf-judge logs from the run folder (#145): convenience, not audit.
+    hook_events_path: Path | None = None
+    approval_requests_path: Path | None = None
 
 
 @runtime_checkable

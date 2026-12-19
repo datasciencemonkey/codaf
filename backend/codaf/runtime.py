@@ -46,6 +46,7 @@ from codaf.github.vault import GitHubTokenVault
 from codaf.interfaces.components import (
     SLOT_BROKER,
     SLOT_PREPARE_WORKER,
+    SLOT_PUBLISHER,
     SLOT_SANDBOX_CLIENT,
     SLOT_TARGET_RESOLVER,
     ComponentContext,
@@ -130,6 +131,7 @@ def build_component_registry() -> ComponentRegistry:
             SLOT_SANDBOX_CLIENT: _no_component,
             SLOT_PREPARE_WORKER: _no_component,
             SLOT_TARGET_RESOLVER: _default_target_resolver,
+            SLOT_PUBLISHER: _no_component,
         }
     )
 
@@ -139,7 +141,7 @@ COMPONENTS: ComponentRegistry = build_component_registry()
 
 def register_component(name: str, factory: ComponentFactory) -> None:
     """Register ``factory`` for slot ``name`` (``broker``, ``sandbox_client``, ``prepare_worker``,
-    ``target_resolver``) in the process registry used by ``bootstrap_runtime``.
+    ``target_resolver``, ``publisher``) in the process registry used by ``bootstrap_runtime``.
 
     Provider modules should prefer ``register_components(registry)`` (see
     ``codaf.interfaces.components``) so they never import this module.
@@ -439,6 +441,7 @@ async def bootstrap_runtime(
             else None
         )
         github_vault = GitHubTokenVault(client_id=gh_client_id)
+        component_ctx = replace(component_ctx, github_vault=github_vault)
         a2ui_engine = A2UIEngine(workspace_host=settings.app_host, db=pool)
         genie = GenieOneClient(
             conn=pool,
@@ -464,12 +467,14 @@ async def bootstrap_runtime(
         component_ctx = replace(component_ctx, sandbox_client=sandbox_client)
         prepare_worker = components.build(SLOT_PREPARE_WORKER, component_ctx)
         component_ctx = replace(component_ctx, prepare_worker=prepare_worker)
+        target_resolver = components.build(SLOT_TARGET_RESOLVER, component_ctx)
         worker = FactoryWorker(
             conn=pool,
             lease=PostgresLeaderLease(dsn_source),
             broker=broker,
             workspace_host=ws_host,
-            target_resolver=components.build(SLOT_TARGET_RESOLVER, component_ctx),
+            target_resolver=target_resolver,
+            publisher=components.build(SLOT_PUBLISHER, component_ctx),
         )
         omni_enabled = bool(enable_omnigent_host or settings.enable_omnigent_host)
         omni_server_url = (

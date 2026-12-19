@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import shutil
 import tempfile
 import time
@@ -30,6 +31,7 @@ from codaf.db.repos import FactoryConfig, FactoryRepo, IntakeRepo
 from codaf.execution.artifacts import safe_read_run_report
 from codaf.execution.base import ExecutionTarget, TargetHandle
 from codaf.execution.compiler import RunBundleCompiler
+from codaf.execution.run_results import summarize_run_folder
 from codaf.execution.sandbox import (
     REAPER_INTERVAL_SECONDS,
     SANDBOX_MAX_AGE_SECONDS,
@@ -42,6 +44,10 @@ from codaf.memory.preferences import PreferenceStore
 from codaf.protocols import CredentialBroker, LeaderLease
 from codaf.publisher.github_publisher import GitHubPublisher
 
+NO_CHANGES_SUMMARY = (
+    "No changes: the run finished without committing anything, so there is nothing to publish."
+)
+
 DEFAULT_STALL_WINDOW_SECONDS = 3600
 DEFAULT_RUN_RETENTION_DAYS = 14
 
@@ -49,6 +55,7 @@ TargetResolver = Callable[[str, dict[str, Any]], ExecutionTarget | None]
 OriginRepoResolver = Callable[[str, dict[str, Any]], Path | None]
 
 logger = logging.getLogger(__name__)
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 _UPSERT_ATTEMPT_SQL = """
 INSERT INTO codaf.sandbox_attempts
@@ -459,6 +466,30 @@ class FactoryWorker:
                 if target is None:
                     continue
 
+            # #145: an approved run is queued at 'HEAD'. Pin it to the default branch's commit
+            # now (no DB connection held during the network call), so the worker checks out,
+            # bundles and publishes the same base. A transient failure keeps the run queued.
+            base_sha = str(base_sha)
+            pin = getattr(self._publisher, "resolve_base_sha", None)
+            if pin is not None and not _COMMIT_SHA_RE.match(base_sha):
+                try:
+                    base_sha = await pin(cfg.repo, cfg.default_branch)
+                except Exception as exc:  # noqa: BLE001 - recorded on the run
+                    transient = getattr(exc, "transient", False) is True
+                    await self._fenced_transition(
+                        run_id,
+                        expected="queued",
+                        new_state="queued" if transient else "failed",
+                        summary=(
+                            f"Waiting to pin the base commit of {cfg.repo} (retrying): {exc}"
+                            if transient
+                            else f"Launch failed: could not pin the base commit of {cfg.repo}: "
+                            f"{exc}"
+                        )[:2000],
+                    )
+                    continue
+
+            async with acquire_connection(self._conn) as db:
                 base_root = self.runs_root or (Path(tempfile.gettempdir()) / "codaf_runs")
                 run_folder = base_root / run_id
                 bundle_dir = run_folder / "bundle"
@@ -471,6 +502,11 @@ class FactoryWorker:
                     SET state = 'dispatched',
                         fencing_epoch = %s,
                         run_folder = %s,
+                        base_sha = %s,
+                        summary = CASE
+                            WHEN r.summary LIKE 'Waiting to pin the base commit%%' THEN NULL
+                            ELSE r.summary
+                        END,
                         last_event_at = NOW()
                     FROM codaf.leader l
                     WHERE r.run_id = %s
@@ -479,7 +515,7 @@ class FactoryWorker:
                       AND l.epoch = %s
                     RETURNING r.run_id
                     """,
-                    (self._epoch, str(run_folder), run_id, self._epoch),
+                    (self._epoch, str(run_folder), base_sha, run_id, self._epoch),
                 )
                 if await cas_cur.fetchone() is None:
                     continue
@@ -699,6 +735,7 @@ class FactoryWorker:
                     continue
                 status_str = str(res_data.get("status") or "failed")[:64]
                 exit_code = res_data.get("exit_code")
+                await self._record_run_results(active, artifacts, res_data)
                 # Read report.json from downloaded artifacts (works for BOTH Sandbox & in_app!)
                 report_folder = (
                     artifacts.report_json_path.parent
@@ -732,6 +769,15 @@ class FactoryWorker:
                         exit_code=_safe_int(exit_code, 0) or 0,
                     )
                     reconciled.append(outcome)
+                elif status_str == "no_commits":
+                    await self._fenced_transition(
+                        run_id,
+                        expected="running",
+                        new_state="needs_human",
+                        summary=NO_CHANGES_SUMMARY,
+                        exit_code=_safe_int(exit_code),
+                    )
+                    reconciled.append({"run_id": run_id, "state": "needs_human"})
                 else:
                     await self._fenced_transition(
                         run_id,
@@ -810,6 +856,45 @@ class FactoryWorker:
             logger.exception("Could not record Sandbox attempt %s", record.sandbox_id)
             return False
         return cur.rowcount == 1
+
+    async def _record_run_results(
+        self, active: _ActiveExecution, artifacts: Any, result: dict[str, Any]
+    ) -> None:
+        """One ``run_results`` event (source ``run_folder``) for the results view (#145).
+
+        Convenience only: everything comes from the agent-writable run folder. A failure here
+        is logged and never changes the run's outcome.
+        """
+        if not await self._require_live_lease():
+            return
+        try:
+            data = await asyncio.to_thread(
+                summarize_run_folder,
+                result=result,
+                events_path=getattr(artifacts, "events_path", None),
+                hook_events_path=getattr(artifacts, "hook_events_path", None),
+                approval_requests_path=getattr(artifacts, "approval_requests_path", None),
+            )
+            async with acquire_connection(self._conn) as db:
+                await db.execute(
+                    """
+                    INSERT INTO codaf.events
+                      (team_id, launched_by, factory_id, run_id, source, type, data)
+                    SELECT %s, %s, %s, %s, 'run_folder', 'run_results', %s::jsonb
+                    FROM codaf.leader l
+                    WHERE l.id = 1 AND l.epoch = %s
+                    """,
+                    (
+                        active.team_id,
+                        active.launched_by,
+                        active.factory_id,
+                        active.run_id,
+                        json.dumps(data, ensure_ascii=True),
+                        self._epoch,
+                    ),
+                )
+        except Exception:
+            logger.exception("Could not record the results of %s", active.run_id)
 
     async def _touch_running(self, run_id: str) -> None:
         if not await self._require_live_lease():
@@ -903,17 +988,18 @@ class FactoryWorker:
         if not moved:
             return {"run_id": active.run_id, "state": "skipped_stale_epoch"}
 
+        # The publisher slot (#145) fetches its own origin; a resolver (tests, in_app) wins.
         origin_bare = (
             self._origin_repo_resolver(active.factory_id, {"repo": active.repo})
             if self._origin_repo_resolver is not None
             else None
         )
-        if self._publisher is None or origin_bare is None:
+        if self._publisher is None:
             await self._fenced_transition(
                 active.run_id,
                 expected="publishing",
                 new_state="needs_human",
-                summary="GitHubPublisher or origin bare repository not configured",
+                summary="GitHubPublisher not configured",
             )
             return {"run_id": active.run_id, "state": "needs_human"}
 
@@ -932,6 +1018,14 @@ class FactoryWorker:
             ticket_paths=active.ticket_paths,
             factory_allowed_paths=active.factory_allowed_paths,
         )
+        if outcome.status == "no_changes":
+            await self._fenced_transition(
+                active.run_id,
+                expected="publishing",
+                new_state="needs_human",
+                summary=NO_CHANGES_SUMMARY,
+            )
+            return {"run_id": active.run_id, "state": "needs_human", "no_changes": True}
         if outcome.status == "in_review":
             await self._fenced_transition(
                 active.run_id,

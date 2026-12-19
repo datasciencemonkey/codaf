@@ -41,12 +41,20 @@ def _defaults() -> dict[str, Any]:
         "sandbox_client": lambda ctx: None,
         "prepare_worker": lambda ctx: None,
         "target_resolver": lambda ctx: (lambda name, cfg: None),
+        "publisher": lambda ctx: None,
     }
 
 
 def test_slots_and_build_order_match_the_spec() -> None:
-    # broker first (everything needs it); target_resolver last (it consumes the other three).
-    assert COMPONENT_SLOTS == ("broker", "sandbox_client", "prepare_worker", "target_resolver")
+    # broker first (everything needs it); target_resolver consumes the two before it; the
+    # publisher (#145) is built last.
+    assert COMPONENT_SLOTS == (
+        "broker",
+        "sandbox_client",
+        "prepare_worker",
+        "target_resolver",
+        "publisher",
+    )
 
 
 def test_provider_modules_are_the_owning_issue_files() -> None:
@@ -54,6 +62,7 @@ def test_provider_modules_are_the_owning_issue_files() -> None:
         "codaf.auth.secure_code",  # issue 4 (#138): broker
         "codaf.execution.sandbox",  # issue 5 (#139): sandbox_client, target_resolver
         "codaf.execution.worker_bootstrap",  # issue 6 (#140): prepare_worker
+        "codaf.publisher.run_publisher",  # #145: publisher
     )
 
 
@@ -120,6 +129,8 @@ def test_non_callable_factory_is_rejected() -> None:
         ("sandbox_client", object()),
         ("prepare_worker", "not callable"),
         ("target_resolver", None),
+        ("publisher", object()),
+        ("publisher", "not a publisher"),
     ],
 )
 def test_build_validates_what_each_slot_returns(slot: str, bad: object) -> None:
@@ -215,3 +226,31 @@ def test_skipping_a_missing_provider_logs_a_warning(caplog: pytest.LogCaptureFix
     with caplog.at_level("WARNING", logger="codaf.interfaces.components"):
         reg.load_providers(("codaf.execution.worker_bootstrp",))
     assert "codaf.execution.worker_bootstrp" in caplog.text
+
+
+def test_publisher_slot_accepts_none_or_an_object_with_publish_run() -> None:
+    reg = ComponentRegistry(_defaults())
+    assert reg.build("publisher", _ctx()) is None
+
+    class _Pub:
+        async def publish_run(self, **kwargs: Any) -> Any:
+            return None
+
+    pub = _Pub()
+    reg.register("publisher", lambda ctx: pub)
+    assert reg.build("publisher", _ctx()) is pub
+
+
+def test_context_carries_the_github_vault_for_the_publisher() -> None:
+    vault = object()
+    assert _ctx().github_vault is None
+    assert replace(_ctx(), github_vault=vault).github_vault is vault
+
+
+def test_run_publisher_provider_registers_only_the_publisher_slot() -> None:
+    from codaf.publisher.run_publisher import build_run_publisher
+
+    reg = ComponentRegistry(_defaults())
+    reg.load_providers(("codaf.publisher.run_publisher",))
+    assert {s for s in COMPONENT_SLOTS if reg.is_overridden(s)} == {"publisher"}
+    assert reg.factory_for("publisher") is build_run_publisher

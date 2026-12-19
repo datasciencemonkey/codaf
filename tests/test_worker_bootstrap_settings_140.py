@@ -62,3 +62,14 @@ def test_unsafe_values_are_rejected(env: dict[str, str]) -> None:
 def test_unsafe_owner_is_not_turned_into_a_path() -> None:
     s = WorkerGuardSettings.from_env({}, owner_workspace_user="../../etc")
     assert s.protected_paths == ()
+
+
+def test_workspace_relative_app_source_path_is_normalized_under_workspace() -> None:
+    # #145: the DAB wires CODAF_APP_SOURCE_PATH to ${workspace.file_path}; older CLIs render it
+    # without the /Workspace prefix (/Users/<u>/.bundle/...). Both forms protect the same tree.
+    s = WorkerGuardSettings.from_env(
+        {"CODAF_APP_SOURCE_PATH": "/Users/o@example.com/.bundle/codaf/dev/files"}
+    )
+    assert s.protected_paths == ("/Workspace/Users/o@example.com/.bundle/codaf/dev/files",)
+    with pytest.raises(ValueError):
+        WorkerGuardSettings.from_env({"CODAF_APP_SOURCE_PATH": "/Users/../etc"})

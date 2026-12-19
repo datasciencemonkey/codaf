@@ -156,15 +156,39 @@ def test_installed_manifest_detects_tampering_and_non_root_files(tmp_path: Path)
     assert codaf_wrapper.installed_files_intact(str(manifest)) is False
 
 
-def test_dispatcher_codex_argv_gets_a_writable_sandbox() -> None:
-    # #139's agent_argv() has no -s; codex exec would then run read-only (live, #140).
-    dispatcher = [codaf_wrapper.CODEX_BINARY, "exec", "--json", "-m", "m", "do it"]
+def test_dispatcher_codex_argv_already_writable_and_passed_through_unchanged() -> None:
+    # #145: agent_argv() now carries -s danger-full-access itself (codex exec is read-only
+    # without it, verified live in #140), so the wrapper's stopgap insertion is gone and the
+    # dispatcher's argv runs exactly as built.
+    from codaf.execution.sandbox import agent_argv
+    from codaf.interfaces.worker import (
+        AGENT_BINARIES,
+        REQUIRED_PREFLIGHT_CHECKS,
+        AgentHarness,
+        PreflightCheck,
+        PreparedWorker,
+        WorkerAttempt,
+    )
+
+    attempt = WorkerAttempt(
+        run_id="run_1",
+        attempt_id="att-1",
+        sandbox_id="s",
+        harness=AgentHarness.CODEX,
+        workspace_host="https://ws.example.com",
+        run_folder="/Workspace/Users/o@example.com/.partyfact/runs/run_1",
+    )
+    checks = tuple(PreflightCheck(n, True) for n in REQUIRED_PREFLIGHT_CHECKS)
+    dispatcher = agent_argv(
+        PreparedWorker(attempt, checks, AGENT_BINARIES[AgentHarness.CODEX]), "do it"
+    )
+    assert dispatcher[2:6] == ["--json", "--skip-git-repo-check", "-s", "danger-full-access"]
     argv = codaf_wrapper.build_harness_argv({"harness_argv": dispatcher}, "ignored")
-    assert argv[:4] == [codaf_wrapper.CODEX_BINARY, "exec", "-s", "danger-full-access"]
+    assert argv == dispatcher
+    assert argv.count("-s") == 1
     explicit = [codaf_wrapper.CODEX_BINARY, "exec", "-s", "workspace-write", "x"]
     assert codaf_wrapper.build_harness_argv({"harness_argv": explicit}, "") == explicit
-    other = ["/usr/bin/python3", "exec"]
-    assert codaf_wrapper.build_harness_argv({"harness_argv": other}, "") == other
+    assert not hasattr(codaf_wrapper, "ensure_codex_can_write")
 
 
 def test_dispatcher_raw_argv_still_gets_the_agent_env_and_hardening_gate(

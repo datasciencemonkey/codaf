@@ -8,6 +8,8 @@ build-plan issue 3, so the settings live here and are read with ``from_env``:
 * ``CODAF_WORKER_JUDGE_MODEL``: the pf-guard judge model (default ``system.ai.claude-haiku-5-5``).
 * ``CODAF_WORKER_CLAUDE_MODEL`` / ``CODAF_WORKER_CODEX_MODEL``: pinned worker models (§7.3).
 * ``CODAF_APP_SOURCE_PATH``: comma-separated workspace paths holding PartyFact's app source.
+  The DAB wires it to ``${workspace.file_path}`` on every target (#145); a path given as
+  ``/Users/...``, ``/Shared/...`` or ``/Repos/...`` is read as ``/Workspace/...``.
   ``/Workspace/Users/<owner>/.bundle`` (where ``databricks bundle deploy`` puts it) is always
   protected as well.
 * ``PGHOST`` (set by the Apps runtime for the Lakebase resource) and ``CODAF_LAKEBASE_HOSTS``:
@@ -52,8 +54,15 @@ def validate_host(value: str) -> str:
     return value.lower()
 
 
+# Workspace-file roots that a DAB may render without the /Workspace prefix (#145: older CLIs
+# give ``${workspace.file_path}`` as /Users/<u>/.bundle/...).
+_WORKSPACE_RELATIVE_ROOTS = ("/Users/", "/Shared/", "/Repos/")
+
+
 def validate_protected_path(value: str) -> str:
     path = value.rstrip("/")
+    if path.startswith(_WORKSPACE_RELATIVE_ROOTS):
+        path = f"/Workspace{path}"
     if not _PATH_RE.match(path) or "/../" in f"{path}/" or "/./" in f"{path}/":
         raise ValueError(
             f"protected path must be a normalized /Workspace or /Volumes path: {value!r}"
