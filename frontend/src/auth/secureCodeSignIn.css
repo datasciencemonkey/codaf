@@ -1,0 +1,211 @@
+/* "Sign in with secure code" header control (#138). Self-contained: only existing tokens. */
+
+.codaf-sc {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.codaf-sc-trigger {
+  height: 32px;
+  padding: 0 12px;
+  white-space: nowrap;
+}
+
+.codaf-sc-trigger.is-again {
+  background: var(--warn-tint);
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+
+/* The signed-in pill is a button: keep the pill look, not the global button chrome. */
+button.codaf-pill.codaf-sc-trigger {
+  height: 28px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+button.codaf-pill.codaf-sc-trigger:hover:not(:disabled) {
+  background: var(--ok-tint);
+  border-color: var(--ok);
+}
+
+.codaf-sc-trigger-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.codaf-sc-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 30;
+  width: min(380px, calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px 16px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  box-shadow: var(--shadow-lg);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.codaf-sc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.codaf-sc-head strong {
+  font-size: 0.875rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.codaf-sc-close {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  font-size: 1.125rem;
+  line-height: 1;
+}
+
+.codaf-sc-steps ol {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.codaf-sc-steps li::marker {
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+.codaf-sc-step-label {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--ink-secondary);
+  font-weight: 600;
+}
+
+.codaf-sc-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.codaf-sc-link {
+  min-width: 0;
+  flex: 1;
+  color: var(--accent-ink);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.codaf-sc-code {
+  flex: 1;
+  font-family: var(--font-mono);
+  font-size: 1.125rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--rule);
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+
+.codaf-sc-copy {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  font-size: 0.75rem;
+}
+
+.codaf-sc-input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  letter-spacing: 0.04em;
+  color: var(--ink);
+  background: var(--control);
+  border: 1px solid var(--rule-strong);
+  border-radius: 7px;
+}
+
+.codaf-sc-row .btn-primary {
+  flex-shrink: 0;
+  height: 34px;
+}
+
+.codaf-sc-error,
+.codaf-sc-note {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--err-border);
+  background: var(--err-tint);
+  color: var(--err);
+}
+
+.codaf-sc-note {
+  border-color: var(--warn-border);
+  background: var(--warn-tint);
+  color: var(--warn);
+}
+
+.codaf-sc-muted {
+  margin: 0;
+  color: var(--ink-muted);
+}
+
+.codaf-sc-line {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  font-weight: 600;
+}
+
+.codaf-sc-ok-dot {
+  color: var(--ok);
+}
+
+.codaf-sc-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* Phones: the header is narrow, so the panel spans the viewport under the top bar. */
+@media (max-width: 640px) {
+  .codaf-sc-panel {
+    position: fixed;
+    top: 56px;
+    left: 12px;
+    right: 12px;
+    width: auto;
+  }
+
+  .codaf-sc-row {
+    flex-wrap: wrap;
+  }
+
+  .codaf-sc-row .btn-primary {
+    flex: 1 0 100%;
+  }
+}
