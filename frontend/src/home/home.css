@@ -262,3 +262,147 @@
     padding: 0 12px;
   }
 }
+
+/* ---- Event display (§3 what every mark means, §8.1 geometry) ---- */
+
+/*
+ * The detector, drawn by eventDisplay/EventDisplaySvg.tsx. One colour per job: Lava never appears
+ * here (it is the request's button, laid over the core), green and blue are runs, amber is a
+ * stopped action, --pf-hit is a landed result. Quadrant names may sit just outside the viewBox.
+ */
+.pf-det {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.pf-det-ring {
+  fill: none;
+  stroke: var(--pf-ring);
+  stroke-width: 1;
+}
+
+/* Ring 5 (the real boundary) and the band's inner circle */
+.pf-det-ring-strong {
+  fill: none;
+  stroke: var(--pf-ring-strong);
+  stroke-width: 1.5;
+}
+
+.pf-det-module {
+  fill: none;
+  stroke: var(--pf-fill);
+  stroke-width: 13;
+}
+
+.pf-det-core {
+  fill: var(--pf-fill);
+  stroke: var(--pf-ring-strong);
+  stroke-width: 1;
+}
+
+.pf-det-sector {
+  fill: none;
+  stroke: var(--pf-ring);
+  stroke-width: 1;
+  stroke-dasharray: 2 6;
+}
+
+.pf-det-sector-on {
+  fill: var(--pf-ring-strong);
+  opacity: 0.09;
+}
+
+.pf-det-label {
+  font-family: var(--pf-sans);
+  font-weight: 600;
+  font-size: 11.5px;
+  letter-spacing: 0.12em;
+  fill: var(--pf-ink-3);
+}
+
+.pf-det-label-on {
+  fill: var(--pf-ink);
+}
+
+.pf-det-ringno {
+  font-family: var(--pf-mono);
+  font-size: 10px;
+  fill: var(--pf-ink-3);
+}
+
+.pf-det-run {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.pf-det-run-claude {
+  stroke: var(--pf-claude);
+}
+
+.pf-det-run-codex {
+  stroke: var(--pf-codex);
+}
+
+/* A drafted run the owner has not approved: dashed and thinner */
+.pf-det-run-drafted {
+  stroke-width: 1.5;
+  stroke-dasharray: 3 6;
+  opacity: 0.55;
+}
+
+.pf-det-dep {
+  fill: var(--pf-deposit);
+}
+
+.pf-det-hit {
+  fill: var(--pf-hit);
+}
+
+.pf-det-key {
+  font-family: var(--pf-mono);
+  font-size: 11px;
+  font-weight: 600;
+  fill: var(--pf-deposit-ink);
+}
+
+/* ---- Home stage (§6.2): only the detector's box for now; package 3 builds the rest ---- */
+
+.pf-stage {
+  position: relative;
+  height: max(100vh, 760px);
+  max-height: 1000px;
+  overflow: hidden;
+}
+
+/*
+ * 820×820 centred at 66 % / 55.5 %. It may run under the bar and off the bottom edge, but not off
+ * the right: below about 1240px wide it shrinks so its right edge stays on the page.
+ */
+.pf-stage-detector {
+  position: absolute;
+  left: 66%;
+  top: 55.5%;
+  width: min(820px, 66vw);
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+}
+
+/* Phone (§6.4): the whole detector, full bleed and square, never cropped */
+@media (max-width: 900px) {
+  .pf-stage {
+    height: auto;
+    max-height: none;
+    padding: 92px var(--pf-pad) 28px;
+    overflow: visible;
+  }
+
+  .pf-stage-detector {
+    position: static;
+    width: calc(100% + 2 * var(--pf-pad));
+    margin: 10px calc(-1 * var(--pf-pad)) 0;
+    transform: none;
+  }
+}

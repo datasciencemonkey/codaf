@@ -111,9 +111,10 @@ export function describeEvent(model: EventModel): string {
       .join(", ");
     parts.push(
       `One request starts ${plural(total, "coding-agent run", "coding-agent runs")} ` +
-        `(${byAgent}) through five guardrail rings.`
+        `(${byAgent}) through five guardrail rings.`,
     );
-    if (s.drafted > 0) parts.push(`${plural(s.drafted, "run is", "runs are")} drafted, not yet approved.`);
+    if (s.drafted > 0)
+      parts.push(`${plural(s.drafted, "run is", "runs are")} drafted, not yet approved.`);
   }
   if (s.stops.length > 0) {
     const each = s.stops

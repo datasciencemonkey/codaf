@@ -1,0 +1,88 @@
+import { render, screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { EventDisplaySvg } from "./EventDisplaySvg";
+import { EMPTY_EVENT, ILLUSTRATIVE_EVENT, type EventModel, type EventRun } from "./model";
+
+// Design spec §3 (what every mark means) and §15 (the detector is an image named in words).
+
+describe("EventDisplaySvg accessibility (§15)", () => {
+  it.each([
+    [
+      "Home's illustrative event",
+      ILLUSTRATIVE_EVENT,
+      "Illustrative run, synthetic data. One request starts 5 coding-agent runs (3 Claude Code, " +
+        "2 Codex) through five guardrail rings. 2 actions stopped: A at layer 2, locked hooks; " +
+        "B at layer 3, injection judge. Results landed on the outer ring for 5 runs. " +
+        "Connected ISV track highlighted.",
+    ],
+    [
+      "Launch's empty detector",
+      EMPTY_EVENT,
+      "Event display. Five guardrail rings around the Sandbox. No runs yet.",
+    ],
+    [
+      "a drafted run",
+      {
+        ...EMPTY_EVENT,
+        track: "mcpm",
+        runs: [{ id: "r", agent: "codex", heading: -120, rho: 400, state: "drafted" }],
+      } satisfies EventModel,
+      "Event display. One request starts 1 coding-agent run (1 Codex) through five guardrail " +
+        "rings. 1 run is drafted, not yet approved. MCPM track highlighted.",
+    ],
+  ])("names %s in words", (_name, model, label) => {
+    render(<EventDisplaySvg model={model} />);
+    // One image; its parts are not separately announced
+    expect(screen.getByRole("img").getAttribute("aria-label")).toBe(label);
+  });
+});
+
+describe("EventDisplaySvg mark encodings (§3)", () => {
+  // [state, drawn dashed and thinner, draws a result block]
+  it.each([
+    ["landed", false, true],
+    ["running", false, false],
+    ["drafted", true, false],
+  ] as const)("a %s run", (state, dashed, block) => {
+    const run: EventRun = { id: "r1", agent: "claude", heading: -40, rho: 500, state };
+    const { container } = render(
+      <EventDisplaySvg
+        model={{ ...EMPTY_EVENT, runs: [run, { ...run, id: "r2", agent: "codex" }] }}
+      />,
+    );
+    const lines = [...container.querySelectorAll("[data-mark] path")];
+    expect(lines.map((l) => l.classList.contains("pf-det-run-drafted"))).toEqual([dashed, dashed]);
+    // Green is Claude Code, blue is Codex
+    expect(lines[0].classList.contains("pf-det-run-claude")).toBe(true);
+    expect(lines[1].classList.contains("pf-det-run-codex")).toBe(true);
+    expect(container.querySelectorAll(".pf-det-hit")).toHaveLength(block ? 2 : 0);
+  });
+
+  it("draws Home's event: five runs landed, two stopped actions keyed A and B", () => {
+    const { container } = render(<EventDisplaySvg model={ILLUSTRATIVE_EVENT} />);
+    expect(container.querySelectorAll("[data-mark]")).toHaveLength(7);
+    expect(container.querySelectorAll(".pf-det-hit")).toHaveLength(5);
+    // Amber only for stopped actions: two bars each, never on a run that carried on
+    expect(container.querySelectorAll(".pf-det-dep")).toHaveLength(4);
+    for (const id of ["stop-a", "stop-b"]) {
+      expect(container.querySelectorAll(`[data-mark="${id}"] .pf-det-dep`)).toHaveLength(2);
+    }
+    expect([...container.querySelectorAll(".pf-det-key")].map((k) => k.textContent)).toEqual([
+      "A",
+      "B",
+    ]);
+  });
+
+  it.each([
+    ["connected_isv", "CONNECTED ISV"],
+    ["delta_sharing", "DELTA SHARING"],
+    [null, null],
+  ] as const)("highlights the pressed track's quadrant (%s)", (track, name) => {
+    const { container } = render(<EventDisplaySvg model={{ ...EMPTY_EVENT, track }} />);
+    expect(container.querySelectorAll(".pf-det-sector-on")).toHaveLength(name ? 1 : 0);
+    const on = [...container.querySelectorAll(".pf-det-label-on")].map((l) => l.textContent);
+    expect(on).toEqual(name ? [name] : []);
+    // Launch's empty detector draws no runs at all
+    expect(container.querySelectorAll("[data-mark]")).toHaveLength(0);
+  });
+});
