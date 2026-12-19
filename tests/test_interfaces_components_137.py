@@ -12,6 +12,7 @@ import pytest
 from codaf.interfaces.components import (
     COMPONENT_PROVIDER_MODULES,
     COMPONENT_SLOTS,
+    SLOT_BROKER,
     ComponentConflictError,
     ComponentContext,
     ComponentRegistry,
@@ -168,6 +169,15 @@ def test_sandbox_provider_registers_only_its_two_slots() -> None:
         "sandbox_client",
         "target_resolver",
     }
+
+
+def test_secure_code_provider_owns_the_broker_slot() -> None:
+    # #138: secure_code owns the broker slot (#139: sandbox_client/target_resolver).
+    from codaf.auth.secure_code import build_secure_code_broker
+
+    reg = ComponentRegistry(_defaults())
+    reg.load_providers()
+    assert reg.factory_for(SLOT_BROKER) is build_secure_code_broker
 
 
 def test_a_hook_that_fails_partway_is_retried_on_the_next_load(

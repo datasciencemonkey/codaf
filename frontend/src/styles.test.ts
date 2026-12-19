@@ -12,6 +12,14 @@ const sources = import.meta.glob(["./**/*.tsx", "!./**/*.test.tsx"], {
   eager: true,
 }) as Record<string, string>;
 
+// Self-contained component stylesheets count as styled (#138). Name them `*.styles.css`:
+// vite.config css.include keeps only files matching /styles\.css/, so others read as empty.
+const componentCss = import.meta.glob(["./**/*.css", "!./styles.css"], {
+  query: "?raw",
+  import: "default",
+  eager: true,
+}) as Record<string, string>;
+
 /** Declarations of the first top-level rule whose selector list is exactly `selector`. */
 function declarations(selector: string): string {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -28,7 +36,8 @@ describe("styles.css", () => {
   it("styles every codaf-* class the components render", () => {
     // localStorage keys share the prefix but are not class names
     const storageKeys = new Set(["codaf-theme", "codaf-sidebar-collapsed", "codaf-active-conversation"]);
-    const defined = new Set(css.match(/\.codaf-[a-z0-9-]+/g)?.map((c) => c.slice(1)));
+    const allCss = [css, ...Object.values(componentCss)].join("\n");
+    const defined = new Set(allCss.match(/\.codaf-[a-z0-9-]+/g)?.map((c) => c.slice(1)));
     const missing = new Set<string>();
     for (const [file, src] of Object.entries(sources)) {
       for (const cls of src.match(/\bcodaf-[a-z0-9-]+/g) ?? []) {
