@@ -650,6 +650,22 @@ class SandboxTarget:
             approval_requests_path=written.get("approval_requests.jsonl"),
         )
 
+    async def store_evidence(
+        self, handle: TargetHandle, files: Iterable[tuple[str, bytes]]
+    ) -> str | None:
+        """Copy the app-built evidence pack into ``<run folder>/evidence/`` (#181).
+
+        Returns the folder, or None when the reader cannot write. The copy is for the owner to
+        find in the workspace; the app serves the pack from Lakebase, never from here.
+        """
+        write = getattr(self._reader, "write_file", None)
+        if write is None:
+            return None
+        folder = f"{self.run_folder(handle.run_id)}/evidence"
+        for name, data in files:
+            await write(f"{folder}/{name}", data)
+        return folder
+
     async def cancel(self, handle: TargetHandle) -> None:
         if self.attempt is not None and self.attempt.state not in _ENDED_STATES:
             self._mark(AttemptState.CANCELLED, "cancelled")

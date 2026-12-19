@@ -54,6 +54,10 @@ class GitHubPublisher:
     def _github_connected(self) -> bool:
         return True
 
+    async def origin_for(self, repo: str, base_sha: str) -> Path:
+        """The local bare origin holding ``base_sha`` (the evidence pack rebuilds its tree)."""
+        return await self._origin_for(repo, base_sha)
+
     async def publish_run(
         self,
         *,

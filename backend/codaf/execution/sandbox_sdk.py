@@ -580,8 +580,17 @@ class RunFolderReader(Protocol):
         ...
 
 
+_EVIDENCE_PATH_RE = re.compile(
+    r"^/Workspace/Users/[^/]+/\.partyfact/runs/[A-Za-z0-9][A-Za-z0-9_-]{0,99}/evidence/[^/]+$"
+)
+
+
 class WorkspaceRunFolderReader:
-    """``RunFolderReader`` over the Workspace API (``get_status`` then ``download``)."""
+    """``RunFolderReader`` over the Workspace API (``get_status`` then ``download``).
+
+    ``write_file`` (#181) stores the app-built evidence pack in ``<run folder>/evidence/``. It
+    refuses every other path: the app never writes anything else into a run folder.
+    """
 
     def __init__(
         self,
@@ -641,4 +650,28 @@ class WorkspaceRunFolderReader:
             message = _redact(str(exc), token)
             raise SandboxClientError(
                 f"run folder read failed: {type(exc).__name__}: {message}"
+            ) from None
+
+    async def write_file(self, path: str, data: bytes) -> None:
+        """Write one evidence file (``<run folder>/evidence/<name>``) as a raw workspace file."""
+        from databricks.sdk.service.workspace import ImportFormat
+
+        validate_remote_path(path)
+        if not _EVIDENCE_PATH_RE.match(path) or path.rsplit("/", 1)[-1] in {".", ".."}:
+            raise ValueError(f"the app writes only <run folder>/evidence/<file>: {path!r}")
+        token = await self._provider.access_token()
+        api_path = path.removeprefix("/Workspace")
+        payload = bytes(data)
+
+        def run() -> None:
+            api = self._api_factory(token)
+            api.mkdirs(api_path.rsplit("/", 1)[0])
+            api.upload(api_path, io.BytesIO(payload), format=ImportFormat.RAW, overwrite=True)
+
+        try:
+            await asyncio.to_thread(run)
+        except Exception as exc:
+            message = _redact(str(exc), token)
+            raise SandboxClientError(
+                f"run folder write failed: {type(exc).__name__}: {message}"
             ) from None

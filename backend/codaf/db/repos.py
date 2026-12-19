@@ -28,6 +28,10 @@ class FactoryConfig(BaseModel):
     allowed_paths: list[str] = Field(default_factory=lambda: ["**"])
     # Validation track (#181): picks the workers' partner skills and the evidence-pack template.
     track: Track | None = None
+    # Evidence-pack file names (#181, PIRR "NN — Partner — Doc type — TPS-XXXX"); the partner
+    # defaults to the repo owner and the TPS suffix is left out when unset.
+    partner_name: str | None = Field(default=None, max_length=80)
+    tps_ticket: str | None = Field(default=None, pattern=r"^TPS-[0-9]{1,8}$")
 
 
 class FactoryRepo:

@@ -28,6 +28,7 @@ from typing import Any
 from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, fenced_tx
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.db.repos import FactoryConfig, FactoryRepo, IntakeRepo
+from codaf.evidence import EvidencePack, build_evidence_pack, materialize_head_tree
 from codaf.execution.artifacts import safe_read_run_report
 from codaf.execution.base import ExecutionTarget, TargetHandle
 from codaf.execution.compiler import RunBundleCompiler
@@ -43,6 +44,7 @@ from codaf.interfaces.worker import HardeningFailedError, WorkerHardeningUnavail
 from codaf.memory.preferences import PreferenceStore
 from codaf.protocols import CredentialBroker, LeaderLease
 from codaf.publisher.github_publisher import GitHubPublisher
+from codaf.skills.partner import Track
 
 NO_CHANGES_SUMMARY = (
     "No changes: the run finished without committing anything, so there is nothing to publish."
@@ -95,6 +97,10 @@ class _ActiveExecution:
     target: ExecutionTarget
     handle: TargetHandle
     task: asyncio.Task[Any]
+    # Evidence pack (#181): the factory's track and the PIRR name parts.
+    track: Track | None = None
+    partner_name: str | None = None
+    tps_ticket: str | None = None
 
 
 class FactoryWorker:
@@ -647,6 +653,9 @@ class FactoryWorker:
                 target=target,
                 handle=handle,
                 task=task,
+                track=cfg.track,
+                partner_name=cfg.partner_name,
+                tps_ticket=cfg.tps_ticket,
             )
             dispatched.append(run_id)
 
@@ -896,6 +905,66 @@ class FactoryWorker:
         except Exception:
             logger.exception("Could not record the results of %s", active.run_id)
 
+    async def _record_evidence_pack(
+        self,
+        active: _ActiveExecution,
+        *,
+        bundle_path: Path,
+        expected_sha: str,
+        origin_bare: Path | None,
+        pr_url: str | None,
+    ) -> None:
+        """Build the run's evidence pack in the app and record it (#181, spec §14 step 6).
+
+        Only after the bundle check passed and the PR opened, and only for a factory with a
+        track. ``validate_pwaf`` runs here on a tree rebuilt from the bundle without a checkout
+        (``codaf.evidence.tree``), never in the Sandbox. The pack is copied into the run folder
+        and recorded as one ``evidence_pack`` event (source ``worker``), which the view and the
+        downloads read. A failure is logged and never changes the run's outcome.
+        """
+        if active.track is None or not await self._require_live_lease():
+            return
+        try:
+            origin = origin_bare
+            if origin is None:
+                origin_for = getattr(self._publisher, "origin_for", None)
+                if origin_for is None:
+                    return
+                origin = await origin_for(active.repo, active.base_sha)
+            pack = await asyncio.to_thread(
+                _build_evidence_pack, active, origin, bundle_path, expected_sha, pr_url
+            )
+            stored: str | None = None
+            store = getattr(active.target, "store_evidence", None)
+            if store is not None:
+                try:
+                    stored = await store(active.handle, [(f.name, f.data) for f in pack.files])
+                except Exception as exc:  # the Lakebase copy is the one the app serves
+                    logger.warning("Could not copy the evidence of %s: %s", active.run_id, exc)
+            data = {**pack.event_data(), "stored_in": stored}
+            if not await self._require_live_lease():
+                return
+            async with acquire_connection(self._conn) as db:
+                await db.execute(
+                    """
+                    INSERT INTO codaf.events
+                      (team_id, launched_by, factory_id, run_id, source, type, data)
+                    SELECT %s, %s, %s, %s, 'worker', 'evidence_pack', %s::jsonb
+                    FROM codaf.leader l
+                    WHERE l.id = 1 AND l.epoch = %s
+                    """,
+                    (
+                        active.team_id,
+                        active.launched_by,
+                        active.factory_id,
+                        active.run_id,
+                        json.dumps(data, ensure_ascii=True),
+                        self._epoch,
+                    ),
+                )
+        except Exception:
+            logger.exception("Could not build the evidence pack of %s", active.run_id)
+
     async def _touch_running(self, run_id: str) -> None:
         if not await self._require_live_lease():
             return
@@ -1035,6 +1104,13 @@ class FactoryWorker:
                 pr_url=outcome.pr_url,
                 summary=f"Opened PR #{outcome.pr_number}",
             )
+            await self._record_evidence_pack(
+                active,
+                bundle_path=bundle_path,
+                expected_sha=expected_sha,
+                origin_bare=origin_bare,
+                pr_url=outcome.pr_url,
+            )
             return {
                 "run_id": active.run_id,
                 "state": "in_review",
@@ -1168,6 +1244,40 @@ class FactoryWorker:
             "reaped_sandboxes": reaped,
             "pruned_folders": len(pruned),
         }
+
+
+def _build_evidence_pack(
+    active: _ActiveExecution,
+    origin: Path,
+    bundle_path: Path,
+    expected_sha: str,
+    pr_url: str | None,
+) -> EvidencePack:
+    """Rebuild the head tree in a fresh dir under the run's local folder, then pack it."""
+    assert active.track is not None
+    active.run_folder.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="evidence_", dir=active.run_folder))
+    try:
+        tree = materialize_head_tree(
+            origin_bare_path=origin,
+            bundle_path=bundle_path,
+            expected_bundle_sha256=expected_sha,
+            base_sha=active.base_sha,
+            branch=active.branch,
+            dest=work / "tree",
+        )
+        return build_evidence_pack(
+            track=active.track,
+            tree=tree,
+            run_id=active.run_id,
+            repo=active.repo,
+            base_sha=active.base_sha,
+            pr_url=pr_url,
+            partner_name=active.partner_name,
+            tps_ticket=active.tps_ticket,
+        )
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def _launch_failure_summary(exc: BaseException) -> str:
