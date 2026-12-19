@@ -141,7 +141,7 @@ footer{padding:26px var(--pad);border-top:1px solid var(--rule);font-size:14px;c
         <tr tabindex="0" data-k="core"><td>Core disc</td><td>The Sandbox the run executes in</td></tr>
         <tr tabindex="0" data-k="r1"><td><span class="num">1</span> Ring</td><td>No app reach: a Sandbox token gets a 401 from PartyFact</td></tr>
         <tr tabindex="0" data-k="r2"><td><span class="num">2</span> Ring</td><td>Locked hooks on destructive actions (<code>pf-guard</code>)</td></tr>
-        <tr tabindex="0" data-k="r3"><td><span class="num">3</span> Ring</td><td>Prompt-injection judge (<code>ai_decide</code>, threshold 0.8)</td></tr>
+        <tr tabindex="0" data-k="r3"><td><span class="num">3</span> Ring</td><td>Prompt-injection judge (<code>ai_decide</code>: blocks at 0.9 or above, flags 0.8 to 0.9)</td></tr>
         <tr tabindex="0" data-k="r4"><td><span class="num">4</span> Ring</td><td>Tracing and audit</td></tr>
         <tr tabindex="0" data-k="r5"><td><span class="num">5</span> Ring, heavier</td><td>Unity Catalog grants and Unity Gateway policies: the real boundary</td></tr>
         <tr tabindex="0" data-k="hit"><td><i class="sw b" style="background:var(--hit)"></i>Outer band, solid block</td><td>The run folder. A solid block is one run's results, landed</td></tr>
@@ -289,7 +289,7 @@ footer{padding:26px var(--pad);border-top:1px solid var(--rule);font-size:14px;c
   <div class="head"><h2>Truth rules</h2><p class="lede">The product's own principle: the page never shows a state the backend has not confirmed.</p></div>
   <div class="cols c3">
     <div><span class="label">Illustration</span><h3>Always labelled</h3><p>The Home readout says "Illustrative run" and "Synthetic data". The two example lines end in "synthetic example". The footer repeats it.</p></div>
-    <div><span class="label">Numbers</span><h3>Only the spec's</h3><p>About a second, 0.8, 0.99 and 0, 401, once a day. No customer counts, time savings or benchmarks.</p></div>
+    <div><span class="label">Numbers</span><h3>Only the spec's</h3><p>About a second, 0.9 and 0.8, 0.99 and 0, 401, once a day. No customer counts, time savings or benchmarks.</p></div>
     <div><span class="label">Limits</span><h3>Said on the page</h3><p>"Hooks are defense-in-depth, not a security boundary", and two more lines, sit under the five layers.</p></div>
   </div>
 </section>

@@ -58,7 +58,7 @@ The display is an encoding, not decoration. Each mark states a product fact, so 
 | Core disc (radius 64) | The Sandbox the run executes in | spec §7 |
 | Ring 1 | No app reach: Sandbox tokens get 401 from PartyFact | spec §9 layer 1 |
 | Ring 2 | Locked hooks on destructive actions (`pf-guard`) | spec §9.1 |
-| Ring 3 | Prompt-injection judge (`ai_decide`, threshold 0.8) | spec §9.2 |
+| Ring 3 | Prompt-injection judge (`ai_decide`: blocks at 0.9 or above, flags 0.8 to 0.9) | spec §9.2 |
 | Ring 4 | Tracing and audit | spec §9.4 |
 | Ring 5 (heavier line) | Unity Catalog grants and Unity Gateway policies: the real boundary | spec §9 layer 5 |
 | Outer segmented band | The run folder: where results land | spec §7.5 |
@@ -225,7 +225,7 @@ All copy below is final. Reference: `home-dark-full.png`.
 |---|---|---|---|
 | 1 | No way back into PartyFact | A Sandbox token gets a 401 from the app. Results travel one way, through the run folder. | — |
 | 2 | Locked hooks on destructive actions | pf-guard denies drops, truncates, unscoped deletes and deletes under /Workspace and /Volumes. Anything that touches PartyFact's own app, secrets or database is never approvable. The agent cannot edit the hooks: its sudo is removed before it starts. | `DROP SCHEMA main.sales · denied · synthetic example` |
-| 3 | A judge on what the agent reads | Untrusted tool output goes to ai_decide. At 0.8 or above the content is blocked and flagged to you. In testing a planted README scored 0.99 and a harmless file scored 0. | `README.md · injection 0.99 · blocked · synthetic example` |
+| 3 | A judge on what the agent reads | Untrusted tool output goes to ai_decide. At 0.9 or above the content is blocked and flagged to you. From 0.8 to 0.9 it is flagged but not blocked. In testing a planted README scored 0.99 and a harmless file scored 0. | `README.md · injection 0.99 · blocked · synthetic example` |
 | 4 | Every call traced | Model and tool calls land in the Unity Gateway trace table. The platform writes those records, so the agent cannot edit them. | — |
 | 5 | Unity Catalog grants and Gateway policies | The real boundary. A worker can do what you can do, and nothing more. | — |
 
@@ -484,7 +484,7 @@ What turning Rive on would require, as its own piece of work with the owner's si
 Product principle 2 is "the UI never shows a state the backend has not confirmed". For these pages that means:
 
 - Illustration is labelled. The Home readout says "Illustrative run" and "Synthetic data", the two example lines in the guardrails section end in "synthetic example", and the footer repeats it.
-- No numbers that the product spec does not state. The page uses exactly these: "about a second" (Sandbox ready), 0.8 (judge threshold), 0.99 and 0 (verified judge scores), 401, "once a day" (24 h sign-in). No customer counts, time savings, percentages or benchmarks.
+- No numbers that the product spec does not state. The page uses exactly these: "about a second" (Sandbox ready), 0.9 and 0.8 (the judge blocks at 0.9 or above and flags 0.8 to 0.9 without blocking; owner decision 2026-12-19), 0.99 and 0 (verified judge scores), 401, "once a day" (24 h sign-in). No customer counts, time savings, percentages or benchmarks.
 - No customer names, logos or testimonials. None exist.
 - **Open (O-4): the v1 build does not ship everything the page describes.** Product spec §19 defers the evidence pack, the partner skills and `validate_pwaf` (issue 9) and the trace link on the run page (issue 10). The owner must choose one:
   - (a) Home describes the product as specified, and each part that is not in the running build carries a small label "Not in this build yet" driven by a capabilities field from the backend. Recommended.
