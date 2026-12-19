@@ -19,7 +19,7 @@ describe("install readout rows", () => {
     [{ state: "reachable", checked_at: 1, error: null }, "Reachable"],
     [{ state: "unreachable", checked_at: 1, error: "PermissionDenied" }, "Not reachable (PermissionDenied)"],
     [{ state: "unreachable", checked_at: 1, error: "TimeoutError" }, "Not reachable (timed out)"],
-    [{ state: "needs_sign_in", checked_at: null, error: null }, "Need the secure-code sign-in"],
+    [{ state: "needs_sign_in", checked_at: null, error: null }, "Checked after the secure-code sign-in"],
   ])("Sandboxes %j", async (sandboxes, text) => {
     expect(await rowsFor({ sandboxes })).toEqual([["Sandboxes", text]]);
   });

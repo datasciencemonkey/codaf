@@ -324,7 +324,7 @@ describe("Launch install readout (design spec §7.3, #163)", () => {
     render(<Launch client={fake} installStatus={installStatus} />);
     await waitFor(() =>
       expect(readoutRows().slice(3)).toEqual([
-        ["Sandboxes", "Need the secure-code sign-in"],
+        ["Sandboxes", "Checked after the secure-code sign-in"],
         ["Injection judge", "Warehouse auto-discovered in the Sandbox · blocks ≥ 0.9, flags 0.8–0.9"],
         ["Tracing", "Unknown: the app can't check it"],
       ])

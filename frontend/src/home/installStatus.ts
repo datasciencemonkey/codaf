@@ -58,7 +58,7 @@ export async function fetchInstallStatus(fetchImpl: typeof fetch = fetch): Promi
 
 function sandboxesText(s: NonNullable<InstallStatus["sandboxes"]>): string {
   if (s.state === "reachable") return "Reachable";
-  if (s.state === "needs_sign_in") return "Need the secure-code sign-in";
+  if (s.state === "needs_sign_in") return "Checked after the secure-code sign-in";
   if (!s.error) return "Not reachable";
   return `Not reachable (${s.error === "TimeoutError" ? "timed out" : s.error})`;
 }
