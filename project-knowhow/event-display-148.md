@@ -19,9 +19,10 @@ motion (package 6) build on. Design spec:
   - Constants: `VIEW_BOX`, `CORE_RADIUS`, `RING_RADII`, `OUTER_BAND`, `RUN_END_RADIUS` (354),
     `RESULT_RADIUS` (358), `DIVIDER_RADIUS`, `LABEL_RADIUS`.
   - `polar(r, deg)` and `ringRadius(n)`.
-  - `runArc(heading, rho, rEnd)` returns `{ d, length, end, endAngle }`. Use `length` for the
-    draw-on dash offset in package 6.
-  - `moduleBand(n)` returns `{ radius, dashArray, rotation, dashOffset }`.
+  - `runArc(heading, rho, rEnd)` returns `{ points, d, length, end, endAngle }`. `points` are 45
+    samples from the centre, for the WebGL line. Use `length` for the draw-on dash offset in
+    package 6. A `rho` of 0 gives a straight line.
+  - `moduleBand(n)` returns `{ radius, dashArray, rotation, dashOffset, segments }`.
   - `ringNumberAt`, `bandDividers`, `quadrantDividers`, `quadrantSpan(track)`,
     `quadrantPath(track)`, `LABEL_ARCS`, `LABEL_POSITION`.
   - `layoutEvent(model)` returns `{ runs: RunMark[], stops: StopMark[] }`, each mark with its
@@ -29,8 +30,9 @@ motion (package 6) build on. Design spec:
     `bars` and `keyAt`.
 - `EventDisplaySvg({ model, className? })` renders `svg.pf-det` with `role="img"` and an
   `aria-label` of `describeEvent(model)`. Each run's or stop's marks sit in one
-  `g[data-mark=<id>]`, which is the hook for package 3's hover isolation (lower the other
-  `[data-mark]` groups to 25 %). Every colour comes from a `--pf-*` token, so the drawing
+  `g[data-mark=<id>][data-kind=run|stop][data-agent]`. That is the hook for package 3's hover
+  isolation: lower the other `[data-mark]` groups to 25 %. A readout row maps to a selector, for
+  example Claude Code is `[data-kind=run][data-agent=claude]`. Every colour comes from a `--pf-*` token, so the drawing
   re-themes with no re-render. `usePageTheme()` is only needed by renderers that cannot read CSS
   (WebGL, Rive).
 - The `textPath` ids come from `useId()`. Two detectors on one page (the stage and the
@@ -85,6 +87,6 @@ button (package 3) is laid over the core.
 - Screenshots: `CODAF_CUJ_SCREENSHOT_DIR=.factory/code-a-f/cuj-screenshots/148 uv run --no-sync
   pytest tests/test_e2e_home_shell_147.py` writes `147-home-{1440x900,390x844}-{light,dark}.png`
   with the detector in them.
-- Bundle delta against cbd0627: main JS +2.50 kB gzip (118.71 → 121.21), CSS +0.35 kB gzip
-  (13.07 → 13.42). Together with package 1's +2.05 kB, the §8.4 budget has used about 4.9 of
+- Bundle delta against cbd0627: main JS +2.60 kB gzip (118.71 → 121.31), CSS +0.35 kB gzip
+  (13.07 → 13.42). Together with package 1's +2.05 kB, the §8.4 budget has used about 5.0 of
   its 25 kB.
