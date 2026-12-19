@@ -137,7 +137,7 @@ describe("AttentionQueue truthfulness (#102)", () => {
       <AttentionQueue items={[failedRun]} onInspectRun={onInspectRun} onRetryRun={onRetryRun} />
     );
     const card = screen.getByTestId("attention-failed");
-    expect(card.querySelector(".codaf-pill.is-err")?.textContent).toBe("failed");
+    expect(card.querySelector(".codaf-pill.is-stopped")?.textContent).toBe("failed");
     expect(card.textContent).toContain("codaf-demo #6 (run-5-failed)");
     expect(card.textContent).toContain("attempt 2");
     // Untrusted run summary is a text node, never HTML

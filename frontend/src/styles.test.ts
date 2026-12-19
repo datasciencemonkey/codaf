@@ -179,4 +179,10 @@ describe("workstation palette (#161)", () => {
   it("sets figures and codes in the self-hosted DM Mono", () => {
     expect(light["font-mono"]).toMatch(/^"dm mono",/);
   });
+
+  it("draws run pills in the event display encoding: landed solid, stopped amber, drafted dashed", () => {
+    expect(declarations(".codaf-pill.is-landed")).toMatch(/background:\s*var\(--hit\)/);
+    expect(declarations(".codaf-pill.is-stopped")).toMatch(/border-color:\s*var\(--warn-border\)/);
+    expect(declarations(".codaf-pill.is-drafted")).toMatch(/border-style:\s*dashed/);
+  });
 });

@@ -840,6 +840,33 @@ h4 {
   color: var(--accent-ink);
 }
 
+.codaf-pill.is-info {
+  background: var(--info-tint);
+  border-color: var(--info-border);
+  color: var(--info);
+}
+
+/* Run status pills use the event display's encoding (design spec §3, §14): results landed are a
+   solid block, a stopped run is amber, a drafted run (or one waiting on the owner) is dashed. */
+.codaf-pill.is-landed {
+  background: var(--hit);
+  border-color: var(--hit);
+  color: var(--on-hit);
+}
+
+.codaf-pill.is-stopped {
+  background: var(--warn-tint);
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+
+.codaf-pill.is-drafted {
+  background: transparent;
+  border-style: dashed;
+  border-color: var(--ink-muted);
+  color: var(--ink-secondary);
+}
+
 .codaf-dot {
   width: 7px;
   height: 7px;
