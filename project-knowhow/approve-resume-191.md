@@ -204,6 +204,15 @@ Self-approval and replay were not found. These were found and fixed, each with a
   - `find -L`, `-H` and `-follow` are refused.
   - Residual: a symlink swapped in between the hook's check and the command running (a race
     the agent would need a background job for).
+- **Round 5** found `databricks -p DEFAULT workspace delete /Workspace/Users/<owner>`: the path
+  check read the `-p` value as the group. It also found `cp --target-directory=…` and `cp -t…`.
+  - Fix: every `databricks` word containing `/` is checked, flag values included. A `--x=y`
+    global flag is refused, so only one spelling reaches the group index.
+  - Path programs accept only an allowlist of value-less flags: `rm -rRfvdI`, `cp -rRfvpnaiuP`
+    (no `-t`, `-T`, `-S` or `-L`), `mv -fvniu`, and so on. A bad letter refuses the cluster, so
+    `-trel` is refused.
+  - `realpath` runs only in the hook: the app container's filesystem says nothing about the
+    Sandbox's symlinks.
 - **Price: only plain destructive commands can be approved.** That means `databricks … delete`,
   `rm -rf`, `find … -delete`, and plain chains of them. A SQL `DROP`, a script run, anything
   with `$`, a glob, a redirection or an interpreter is judged every time. Widening the list

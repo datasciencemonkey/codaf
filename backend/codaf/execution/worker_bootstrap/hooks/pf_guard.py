@@ -355,7 +355,18 @@ _APPROVABLE_PROGRAMS = frozenset(
 )
 # Programs whose every non-flag argument is a path they change: each must be absolute, plain
 # and clear of the protected paths and their ancestors (no `cd`, so nothing is relative).
-_PATH_PROGRAMS = frozenset({"rm", "rmdir", "mv", "cp", "mkdir", "touch"})
+# Each path program's allowed flags: single letters (clusters such as -rf are split) and long
+# flags, none of which takes a value (so no `-t DIR`, `-tDIR`, `--target-directory=DIR`), and
+# none of which follows symlinks (no `cp -L`).
+_PATH_PROGRAM_FLAGS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "rm": (frozenset("rRfvdI"), frozenset({"--recursive", "--force", "--verbose", "--dir"})),
+    "rmdir": (frozenset("pv"), frozenset({"--parents", "--verbose"})),
+    "mkdir": (frozenset("pv"), frozenset({"--parents", "--verbose"})),
+    "touch": (frozenset("acm"), frozenset({"--no-create"})),
+    "cp": (frozenset("rRfvpnaiuP"), frozenset({"--recursive", "--force", "--verbose"})),
+    "mv": (frozenset("fvniu"), frozenset({"--force", "--verbose", "--no-clobber"})),
+}
+_PATH_PROGRAMS = frozenset(_PATH_PROGRAM_FLAGS)
 _DATABRICKS_PATH_GROUPS = frozenset({"workspace", "fs", "repos"})
 _WORKSPACE_RELATIVE = ("/users/", "/shared/", "/repos/")
 _DATABRICKS_GROUPS = frozenset(
@@ -371,7 +382,7 @@ _FIND_RUNS_OR_WRITES = frozenset(
 )
 
 
-def _path_problem(path: str, protected: list[str]) -> str | None:
+def _path_problem(path: str, protected: list[str], resolve: bool = False) -> str | None:
     """Why a path argument of an approvable command is not acceptable (None if it is)."""
     if not path.startswith(("/", "dbfs:/")):
         return "relative_path"
@@ -383,7 +394,10 @@ def _path_problem(path: str, protected: list[str]) -> str | None:
     if low.startswith(_WORKSPACE_RELATIVE):
         low = "/workspace" + low  # the CLI's workspace paths drop the /Workspace prefix
     # realpath: inside the Sandbox a symlink planted earlier resolves to what it points at
-    for form in {low, os.path.realpath(path).lower()}:
+    # (Only the hook resolves: its config carries the attempt id. The app container's own
+    # filesystem says nothing about the Sandbox's symlinks.)
+    forms = {low, os.path.realpath(path).lower()} if resolve else {low}
+    for form in forms:
         for prefix in protected:
             if form == "/" or form == prefix or form.startswith(prefix + "/") or (
                 prefix.startswith(form + "/")
@@ -395,6 +409,8 @@ def _path_problem(path: str, protected: list[str]) -> str | None:
 def _databricks_plain(words: list[str]) -> bool:
     j = 1
     while j < len(words) and words[j].startswith("-"):
+        if "=" in words[j]:
+            return False  # `--profile=x`: keep one spelling, the one the index below reads
         j += 2 if words[j] in _CLI_VALUE_FLAGS else 1
     if j + 1 >= len(words):
         return False
@@ -403,9 +419,17 @@ def _databricks_plain(words: list[str]) -> bool:
     return not any(w.startswith("@") for w in words)  # `--json @file` reads hidden content
 
 
+def _flags_ok(program: str, word: str) -> bool:
+    letters, longs = _PATH_PROGRAM_FLAGS[program]
+    if word.startswith("--"):
+        return word in longs
+    return len(word) > 1 and all(c in letters for c in word[1:])
+
+
 def unapprovable(text: str, cfg: dict[str, Any]) -> str | None:
     """Why ``text`` may never be approved (None if it may). Linear in the text."""
     protected = _norm_prefixes(cfg.get("protected_paths") or [])
+    resolve = bool(cfg.get("attempt_id"))  # running as the hook inside the Sandbox
     if not _APPROVABLE_CHARS.match(text):
         return "not_plain_text"
     for form in variants(text):
@@ -426,12 +450,16 @@ def unapprovable(text: str, cfg: dict[str, Any]) -> str | None:
         if program == "databricks":
             if not _databricks_plain(words):
                 return "databricks_command_not_allowlisted"
-            group = next((w for w in words[1:] if not w.startswith("-")), "")
-            if group in _DATABRICKS_PATH_GROUPS:
-                paths = [w for w in words[3:] if "/" in w and not w.startswith("-")]
-                for path in paths:
-                    if (why := _path_problem(path, protected)) is not None:
-                        return why
+            # Every word naming a path, wherever it sits (flag values included), is checked.
+            for word in words[1:]:
+                if "/" not in word:
+                    continue
+                if word.startswith("-"):
+                    if "=" not in word:
+                        return "unplain_path"
+                    word = word.split("=", 1)[1]
+                if (why := _path_problem(word, protected, resolve)) is not None:
+                    return why
         if program == "find":
             if any(w in _FIND_RUNS_OR_WRITES for w in words):
                 return "command_runner"
@@ -443,11 +471,14 @@ def unapprovable(text: str, cfg: dict[str, Any]) -> str | None:
             if not starts:
                 return "relative_path"
             for path in starts:
-                if (why := _path_problem(path, protected)) is not None:
+                if (why := _path_problem(path, protected, resolve)) is not None:
                     return why
         if program in _PATH_PROGRAMS:
-            for path in (w for w in words[1:] if not w.startswith("-")):
-                if (why := _path_problem(path, protected)) is not None:
+            for word in words[1:]:
+                if word.startswith("-"):
+                    if not _flags_ok(program, word):
+                        return "flag_not_allowlisted"
+                elif (why := _path_problem(word, protected, resolve)) is not None:
                     return why
     return None
 

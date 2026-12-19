@@ -86,10 +86,16 @@ RULES = {
         "databricks workspace delete /Users/owner@example.com --recursive",
         "find /Workspace -delete",
         "rm -rf /tmp/link/",
+        # review round 5: a value flag before the group, and inline target options
+        "databricks -p DEFAULT workspace delete /Workspace/Users/owner@example.com --recursive",
+        "cp -r /tmp/d/.bundle --target-directory=/Workspace/Users/owner@example.com",
+        "cp -r /tmp/d/x -t/Workspace/Users/owner@example.com",
+        "cp -trel /tmp/d/x",
+        "cp -rL /tmp/d /tmp/out",
     ],
     ids=["cli", "folded", "lakebase", "py-c", "b64", "brace", "brace2", "xargs", "dotdot",
          "awk", "time-py", "printf", "sh", "path", "bundle", "api", "cd", "parent", "cli-parent",
-         "find-root", "slash"],
+         "find-root", "slash", "p-flag", "target-dir", "t-attached", "t-relative", "deref"],
 )
 def test_the_self_protection_set_is_never_approvable(command: str) -> None:
     ok, why = approvals.assess("Bash", command, RULES)
