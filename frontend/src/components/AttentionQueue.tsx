@@ -429,11 +429,11 @@ export function AttentionQueue({
                     ? ` · score ${judgeScore(item.probability)}`
                     : ""}
                 </p>
-                <p className="codaf-rr-judge-note">
+                <span className="codaf-rr-judge-note">
                   {item.blocked === true
                     ? "The injection judge blocked this tool output; the agent was told not to act on it."
                     : "Not blocked: the tool output reached the agent with an untrusted-content warning."}
-                </p>
+                </span>
               </>
             )}
 
