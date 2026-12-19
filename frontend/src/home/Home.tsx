@@ -1,0 +1,94 @@
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { EventDisplaySvg } from "./eventDisplay/EventDisplaySvg";
+import { ILLUSTRATIVE_EVENT, type Track } from "./eventDisplay/model";
+import { goToLaunch } from "./handoff";
+import { HomeReadout, applyIsolation, markKey, readoutRows, type IsolateKey } from "./HomeReadout";
+import { HomeSections } from "./HomeSections";
+import { PageShell } from "./PageShell";
+import { FIELD_NAME, RequestBeam } from "./RequestBeam";
+import { TRACKS, trackInfo } from "./tracks";
+
+/**
+ * The Home page (design spec §6): one particle-detector event display. The owner's request is
+ * the collision at the centre; the illustrative runs fly out through the five guardrail rings.
+ * Below the stage, the sections say how a run goes, what the guardrails do and do not catch,
+ * what comes back, the tracks and what to set up first.
+ *
+ * Submitting the request (the vertex button or Enter, on the stage or in the close) goes to
+ * Launch with the text and the pressed track (`goToLaunch`, handoff.ts).
+ */
+export function Home() {
+  const [text, setText] = useState("");
+  const [track, setTrack] = useState<Track>("connected_isv");
+  const [isolated, setIsolated] = useState<IsolateKey | null>(null);
+  const detectorRef = useRef<HTMLDivElement | null>(null);
+
+  // Pressing a chip moves only the quadrant highlight; the illustrative runs stay as drawn
+  const model = useMemo(() => ({ ...ILLUSTRATIVE_EVENT, track }), [track]);
+  const rows = useMemo(() => readoutRows(model), [model]);
+  const placeholder = trackInfo(track)?.placeholder ?? FIELD_NAME;
+  const launch = () => goToLaunch({ text, track });
+
+  useLayoutEffect(() => applyIsolation(detectorRef.current, isolated), [isolated, model]);
+
+  const beam = (
+    <RequestBeam text={text} onText={setText} placeholder={placeholder} onSubmit={launch} />
+  );
+
+  return (
+    <PageShell page="home">
+      <div className="pf-stage">
+        <div className="pf-copy">
+          <h1 className="pf-display">
+            One request in.
+            <br />
+            Evidence out.
+          </h1>
+          <p className="pf-lede">
+            PartyFact is the partner validation factory for Databricks. Tell one agent what you need
+            validated. It runs coding agents in guarded Sandboxes inside your own workspace and
+            comes back with a pull request, an evidence pack and a trace.
+          </p>
+        </div>
+
+        <div className="pf-label pf-beam-cap">Your request</div>
+        {beam}
+        <div className="pf-vertex-label" aria-hidden="true">
+          Launch the agent
+        </div>
+        <div className="pf-under">
+          <div className="pf-chips" role="group" aria-label="Validation track">
+            {TRACKS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                className="pf-chip"
+                aria-pressed={t.id === track}
+                onClick={() => setTrack(t.id)}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* A run under the pointer lights its readout row and isolates its marks */}
+        <div
+          ref={detectorRef}
+          className="pf-stage-detector"
+          onPointerOver={(e) => {
+            const group = (e.target as Element).closest("[data-mark]");
+            setIsolated(group ? markKey(group) : null);
+          }}
+          onPointerLeave={() => setIsolated(null)}
+        >
+          <EventDisplaySvg model={model} />
+        </div>
+
+        <HomeReadout rows={rows} isolated={isolated} onIsolate={setIsolated} />
+      </div>
+
+      <HomeSections onPickTrack={(picked) => goToLaunch({ text, track: picked })} close={beam} />
+    </PageShell>
+  );
+}

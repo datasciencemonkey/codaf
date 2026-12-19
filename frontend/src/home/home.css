@@ -129,6 +129,13 @@
   box-shadow: none;
 }
 
+/* styles.css balances every heading; these pages wrap them as the reference does */
+.pf-page :where(h1),
+.pf-page :where(h2),
+.pf-page :where(h3) {
+  text-wrap: wrap;
+}
+
 /* (0,1,0), like the button reset, so a single class can still colour a link */
 .pf-page :where(a) {
   color: inherit;
@@ -368,7 +375,7 @@
   fill: var(--pf-deposit-ink);
 }
 
-/* ---- Home stage (§6.2): only the detector's box for now; package 3 builds the rest ---- */
+/* ---- Home stage (§6.2): the detector's box, shared with Launch (§7.1) ---- */
 
 .pf-stage {
   position: relative;
@@ -419,7 +426,8 @@
 .pf-label {
   font-weight: 600;
   font-size: 12px;
-  line-height: 1.2;
+  /* The reference sets labels on the body's 1.55 (the spec table says 1.2): match the shots */
+  line-height: 1.55;
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--pf-ink-3);
@@ -723,7 +731,10 @@ a.pf-code-url:hover {
 .pf-field-input {
   flex: 1;
   min-width: 0;
+  /* The browser's own input padding, which the reference keeps (styles.css sets 7px 11px) */
+  padding: 1px 2px;
   border: 0;
+  border-radius: 0;
   outline: 0;
   background: none;
   color: var(--pf-ink);
@@ -753,6 +764,8 @@ a.pf-code-url:hover {
   width: 76px;
   height: 76px;
   margin-right: -38px;
+  /* No border, so the ring's offset is measured from the button's own edge (9px, §6.2) */
+  border-width: 0;
   border-radius: 50%;
 }
 
@@ -946,5 +959,483 @@ a.pf-code-url:hover {
   .pf-readout {
     width: 100%;
     margin-top: 8px;
+  }
+}
+
+/* ---- Home (§6) ---- */
+
+/* Home's own rules. The request line, vertex, chips and readout base are shared with Launch (above). */
+
+.pf-lede {
+  max-width: 44ch;
+  margin: 0;
+  font-size: clamp(17px, 1.25vw, 19px);
+  line-height: 1.5;
+  color: var(--pf-ink-2);
+}
+
+/* The stage copy: a two-line headline that may run over the outer rings */
+.pf-copy {
+  position: absolute;
+  left: var(--pf-pad);
+  top: 104px;
+  z-index: 2;
+  width: min(760px, 60vw);
+}
+
+.pf-display {
+  margin: 0;
+  font-weight: 600;
+  font-size: clamp(48px, 5.4vw, 80px);
+  line-height: 0.96;
+  letter-spacing: -0.04em;
+}
+
+.pf-copy .pf-lede {
+  margin-top: 20px;
+  max-width: min(430px, 34vw);
+}
+
+/* Home's readout: the caption sits above the table box, so it carries the top rule itself */
+.pf-readout-home {
+  border-top: 0;
+}
+
+.pf-readout-head {
+  padding: 9px 0 7px;
+  /* One line box at the labels' own height, so the floated second label lines up */
+  line-height: 1.55;
+  font-size: 12px;
+  border-top: 1px solid var(--pf-ring-strong);
+  caption-side: top;
+  text-align: left;
+}
+
+.pf-readout-head > span + span {
+  float: right;
+}
+
+.pf-readout-row > th,
+.pf-readout-row > td {
+  padding: 7px 0;
+  border-bottom: 1px solid var(--pf-rule);
+  transition: background-color 150ms var(--pf-ease);
+}
+
+.pf-readout-row > th {
+  font-weight: 400;
+  text-align: left;
+  color: var(--pf-ink-2);
+}
+
+.pf-readout-row > td {
+  padding-left: 16px;
+  text-align: right;
+  font-weight: 500;
+  color: var(--pf-ink);
+}
+
+/* The row whose marks are isolated (hovered, focused, or its run hovered in the detector) */
+.pf-readout-row.is-on > th,
+.pf-readout-row.is-on > td {
+  background: var(--pf-fill);
+  color: var(--pf-ink);
+}
+
+.pf-sw {
+  display: inline-block;
+  width: 14px;
+  height: 3px;
+  margin-right: 7px;
+  vertical-align: middle;
+}
+
+.pf-sw-claude {
+  background: var(--pf-claude);
+}
+
+.pf-sw-codex {
+  background: var(--pf-codex);
+}
+
+.pf-sw-stop {
+  height: 8px;
+  background: var(--pf-deposit);
+}
+
+.pf-sw-hit {
+  height: 8px;
+  background: var(--pf-hit);
+}
+
+/*
+ * Isolate-on-hover (§6.2, §9): every other mark drops to 25 % within 150 ms, and leaving
+ * restores at once (the transition lives only on the dimmed state). `line` keeps a run's
+ * result block for the "Results landed" row.
+ */
+.pf-stage-detector [data-dim="all"] > *,
+.pf-stage-detector [data-dim="line"] > :not(.pf-det-hit) {
+  opacity: 0.25;
+  transition: opacity 150ms var(--pf-ease);
+}
+
+/* Sections below the stage (§6.3) */
+.pf-section {
+  position: relative;
+  padding: var(--pf-section-pad) var(--pf-pad);
+  border-top: 1px solid var(--pf-rule);
+}
+
+/* (0,0,1), so the lede's own 44ch measure wins */
+:where(.pf-section) p {
+  max-width: 62ch;
+  margin: 0;
+}
+
+.pf-section-head {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  gap: 40px;
+  align-items: end;
+  margin-bottom: 56px;
+}
+
+.pf-h2 {
+  max-width: 17ch;
+  margin: 0;
+  font-weight: 600;
+  font-size: clamp(30px, 3.5vw, 52px);
+  line-height: 1.02;
+  letter-spacing: -0.03em;
+}
+
+.pf-h3 {
+  margin: 0;
+  font-weight: 600;
+  font-size: 20px;
+  line-height: 1.15;
+}
+
+/* O-4 (§11): a part of the product the running build does not ship yet */
+.pf-pending {
+  display: inline-block;
+  margin: 0 0 0 10px;
+  padding: 1px 6px;
+  border: 1px solid var(--pf-rule);
+  border-radius: var(--pf-radius);
+  font-weight: 600;
+  font-size: 11px;
+  line-height: 1.4;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  vertical-align: 1px;
+  color: var(--pf-ink-3);
+}
+
+.pf-section-head .pf-pending {
+  margin: 12px 0 0;
+}
+
+/* How a run goes: a five-column record */
+.pf-record {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--pf-ring-strong);
+  list-style: none;
+}
+
+.pf-record > li {
+  margin-right: 22px;
+  padding: 18px 22px 6px 0;
+  border-right: 1px solid var(--pf-rule);
+}
+
+.pf-record > li:last-child {
+  margin: 0;
+  border: 0;
+}
+
+.pf-record-n {
+  display: block;
+  margin-bottom: 26px;
+  color: var(--pf-ink-3);
+}
+
+.pf-record .pf-h3 {
+  margin-bottom: 10px;
+}
+
+.pf-record p,
+.pf-cols p,
+.pf-cols li,
+.pf-limits li {
+  font-size: 15.5px;
+  color: var(--pf-ink-2);
+}
+
+/* Five layers: the sticky half-detector beside the numbered rows */
+.pf-layers {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  gap: 40px;
+}
+
+/*
+ * The right half of the detector (x −76…424, y −420…420 in the drawing's units): the 820-unit
+ * drawing is 164 % of this 500-unit box, moved left by 334 units and down by 10.
+ */
+.pf-wedge {
+  position: sticky;
+  top: 40px;
+  align-self: start;
+  max-width: 440px;
+  aspect-ratio: 500 / 840;
+  overflow: hidden;
+}
+
+.pf-wedge .pf-det {
+  position: absolute;
+  left: -66.8%;
+  top: 0;
+  width: 164%;
+  height: auto;
+  margin-top: 2%;
+  aspect-ratio: 1;
+}
+
+.pf-layer-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pf-layer {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  padding: 22px 0;
+  border-top: 1px solid var(--pf-rule);
+}
+
+.pf-layer:first-child {
+  border-top-color: var(--pf-ring-strong);
+}
+
+.pf-layer-n {
+  font-size: 15px;
+  color: var(--pf-ink);
+}
+
+.pf-layer .pf-h3 {
+  margin-bottom: 8px;
+  font-size: 22px;
+}
+
+.pf-layer p {
+  font-size: 16px;
+  color: var(--pf-ink-2);
+}
+
+.pf-layer .pf-layer-ev {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  font-family: var(--pf-mono);
+  font-size: 12.5px;
+}
+
+.pf-layer-ev > i {
+  flex: none;
+  width: 26px;
+  height: 8px;
+  background: var(--pf-deposit);
+}
+
+.pf-limits {
+  margin-top: 34px;
+  padding: 22px 24px;
+  border: 1px solid var(--pf-rule);
+  border-radius: var(--pf-radius);
+  background: var(--pf-panel);
+}
+
+.pf-limits .pf-h3 {
+  margin-bottom: 8px;
+  font-size: 18px;
+  line-height: 1.55;
+}
+
+.pf-limits ul {
+  margin: 0;
+  padding: 0 0 0 58px;
+}
+
+.pf-limits li {
+  padding: 3px 0;
+}
+
+/* What comes back, and the tracks: ruled columns */
+.pf-cols {
+  display: grid;
+  border-top: 1px solid var(--pf-ring-strong);
+}
+
+.pf-cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.pf-cols-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.pf-col {
+  min-width: 0;
+  margin-right: 24px;
+  padding: 20px 24px 4px 0;
+  border-right: 1px solid var(--pf-rule);
+}
+
+.pf-col:last-child {
+  margin: 0;
+  border: 0;
+}
+
+.pf-col .pf-h3 {
+  margin: 14px 0 8px;
+  font-size: 22px;
+}
+
+.pf-col ul {
+  margin: 6px 0 0;
+  padding: 0 0 0 58px;
+}
+
+.pf-track-link {
+  text-decoration: none;
+}
+
+.pf-track-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  text-decoration-thickness: 1px;
+}
+
+/* Before you start: a two-column numbered list */
+.pf-pre {
+  margin: 0;
+  padding: 8px 0 0 40px;
+  border-top: 1px solid var(--pf-ring-strong);
+  columns: 2;
+  column-gap: 56px;
+  list-style: none;
+}
+
+.pf-pre > li {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  padding: 12px 0;
+  border-bottom: 1px solid var(--pf-rule);
+  break-inside: avoid;
+  font-size: 16px;
+  color: var(--pf-ink-2);
+}
+
+.pf-pre b {
+  font-weight: 600;
+  color: var(--pf-ink);
+}
+
+/* The close: the stage's request line again, in the flow */
+.pf-close {
+  min-height: 440px;
+}
+
+.pf-close-title {
+  max-width: 14ch;
+}
+
+.pf-close .pf-beam {
+  position: relative;
+  left: auto;
+  right: auto;
+  top: auto;
+  max-width: 900px;
+  /* Room for the vertex, which hangs 38px past the field's line, so it never leaves the page */
+  margin: 44px 38px 0 0;
+  transform: none;
+}
+
+.pf-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 28px var(--pf-pad);
+  border-top: 1px solid var(--pf-rule);
+  font-size: 14px;
+  color: var(--pf-ink-3);
+}
+
+/* Phone (§6.4): Home's own rules (the shared stage rules are in the Launch section) */
+@media (max-width: 900px) {
+  .pf-copy {
+    position: static;
+    width: auto;
+    max-width: none;
+  }
+
+  .pf-display {
+    font-size: clamp(40px, 11.5vw, 56px);
+  }
+
+  /* The lede keeps its measure but uses the column, not 34 % of a phone */
+  .pf-copy .pf-lede {
+    max-width: 44ch;
+  }
+
+  .pf-section-head,
+  .pf-layers {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+
+  .pf-section-head {
+    margin-bottom: 32px;
+  }
+
+  .pf-record,
+  .pf-cols-3,
+  .pf-cols-4 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pf-record > li,
+  .pf-col {
+    margin: 0;
+    padding: 16px 0;
+    border-right: 0;
+    border-bottom: 1px solid var(--pf-rule);
+  }
+
+  .pf-record-n {
+    margin-bottom: 8px;
+  }
+
+  /* The sticky half-detector becomes a static 240px figure above the list */
+  .pf-wedge {
+    position: relative;
+    top: auto;
+    width: 100%;
+    max-width: 240px;
+  }
+
+  .pf-pre {
+    columns: 1;
+  }
+
+  .pf-footer {
+    flex-direction: column;
+    gap: 6px;
   }
 }
