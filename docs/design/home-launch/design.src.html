@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PartyFact — Home and Launch design</title>
+<style>
+/*FONTS*/
+:root{--ground:#0B2026; --panel:#11292F; --fill:#1B3139;
+  --ink:#F9F7F4; --ink-2:#C2CCD0; --ink-3:#8FA3AB;
+  --ring:#3A535D; --ring-strong:#7C959D;
+  --lava:#FF3621; --on-lava:#0B2026;
+  --claude:#00A972; --codex:#4BA3E3; --deposit:#FFAB00; --deposit-ink:#FFAB00; --hit:#F9F7F4;
+  --rule:rgba(124,149,157,.30);
+--sans:"DM Sans",system-ui,sans-serif;--mono:"DM Mono",ui-monospace,monospace;--ease:cubic-bezier(.16,1,.3,1);--pad:clamp(20px,3.9vw,56px)}
+[data-theme="light"]{--ground:#F9F7F4; --panel:#FFFFFF; --fill:#EEEDE9;
+  --ink:#0B2026; --ink-2:#303F47; --ink-3:#5A6F77;
+  --ring:#BCC6CA; --ring-strong:#6B8088;
+  --lava:#FF3621; --on-lava:#0B2026;
+  --claude:#00875C; --codex:#2272B4; --deposit:#A86B00; --deposit-ink:#8A5800; --hit:#0B2026;
+  --rule:rgba(107,128,136,.34);margin:0}
+html{background:var(--ground);color:var(--ink);font-family:var(--sans);-webkit-font-smoothing:antialiased;scroll-behavior:smooth}
+body{font-size:16.5px;line-height:1.55;overflow-x:hidden}
+a{color:inherit}
+:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+.label{font-weight:600;font-size:12.5px;letter-spacing:.13em;text-transform:uppercase;color:var(--ink-3)}
+.num,code{font-family:var(--mono);font-size:.92em;font-feature-settings:"tnum"}
+h1{font-weight:600;letter-spacing:-.04em;line-height:.96;font-size:clamp(44px,5.6vw,84px)}
+h2{font-weight:600;letter-spacing:-.03em;line-height:1.02;font-size:clamp(28px,3.2vw,46px);max-width:18ch}
+h3{font-weight:600;font-size:20px;line-height:1.15}
+p{max-width:64ch;color:var(--ink-2)} p b,li b,td b{color:var(--ink);font-weight:600}
+.lede{font-size:clamp(17px,1.25vw,19px);line-height:1.5;max-width:48ch}
+header.top{position:sticky;top:0;z-index:9;display:flex;align-items:center;gap:22px;height:60px;padding:0 var(--pad);background:var(--ground);border-bottom:1px solid var(--rule)}
+.mark{display:flex;align-items:center;gap:10px;font-weight:700;font-size:17px;text-decoration:none}
+.mark svg{width:20px;height:20px;color:var(--lava)}
+header.top nav{display:flex;gap:20px;margin-left:auto;font-size:14.5px;color:var(--ink-2);overflow-x:auto;white-space:nowrap}
+header.top nav a{text-decoration:none;padding:6px 0}
+button.tg{font:inherit;font-size:14px;font-weight:600;color:var(--ink);background:none;border:1px solid var(--rule);border-radius:3px;height:36px;padding:0 12px;cursor:pointer;flex:none}
+section{padding:clamp(56px,7vw,104px) var(--pad);border-top:1px solid var(--rule)}
+section:first-of-type{border-top:0}
+.head{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:40px;align-items:end;margin-bottom:44px}
+.intro{display:grid;grid-template-columns:minmax(0,6fr) minmax(0,5fr);gap:48px;align-items:center}
+.intro .lede{margin-top:22px}
+.facts{margin-top:30px;border-top:1px solid var(--ring-strong)}
+.facts div{display:flex;justify-content:space-between;gap:20px;padding:8px 0;border-bottom:1px solid var(--rule);font-size:15px;color:var(--ink-2)}
+.facts b{color:var(--ink);font-weight:500;text-align:right}
+.det svg{width:100%;height:auto;overflow:visible;display:block}
+.ring{fill:none;stroke:var(--ring);stroke-width:1}.ring.strong{stroke:var(--ring-strong);stroke-width:1.5}
+.module{fill:none;stroke:var(--fill);stroke-width:13}.core{fill:var(--fill);stroke:var(--ring-strong)}
+.sector{stroke:var(--ring);stroke-width:1;stroke-dasharray:2 6}.sector-on{fill:var(--ring-strong);opacity:.09}
+.trk{fill:none;stroke-width:2;stroke-linecap:round;transition:opacity .15s}.trk.c{stroke:var(--claude)}.trk.x{stroke:var(--codex)}
+.dep{fill:var(--deposit);transition:opacity .15s}.hit{fill:var(--hit);transition:opacity .15s}
+.ringno{font-family:var(--mono);font-size:10px;fill:var(--ink-3)}.key{font-family:var(--mono);font-size:11px;font-weight:600;fill:var(--deposit-ink)}
+.arc-label{font-family:var(--sans);font-weight:600;font-size:11.5px;letter-spacing:.14em;fill:var(--ink-3)}.arc-label.on{fill:var(--ink)}
+.vx{fill:var(--lava)}.vxr{fill:none;stroke:var(--lava);opacity:.6}
+.iso .trk,.iso .dep,.iso .hit{opacity:.2}.iso .on{opacity:1}
+.hl{stroke:var(--ink)!important;stroke-width:2!important}
+@media (prefers-reduced-motion:no-preference){
+ .anim .trk{stroke-dasharray:var(--len);stroke-dashoffset:var(--len);animation:fly .9s var(--ease) forwards;animation-delay:calc(var(--i)*70ms + 250ms)}
+ .anim .dep,.anim .hit{opacity:0;animation:land .25s linear forwards;animation-delay:calc(var(--i)*70ms + 1000ms)}
+ @keyframes fly{to{stroke-dashoffset:0}}@keyframes land{to{opacity:1}}}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{text-align:left;font-weight:600;font-size:12.5px;letter-spacing:.13em;text-transform:uppercase;color:var(--ink-3);padding:10px 16px 10px 0;border-top:1px solid var(--ring-strong);border-bottom:1px solid var(--rule);white-space:nowrap}
+td{padding:10px 16px 10px 0;border-bottom:1px solid var(--rule);color:var(--ink-2);vertical-align:top}
+td:first-child{color:var(--ink)}
+.scroll{overflow-x:auto}
+.legend{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:48px;align-items:start}
+.legend .det{position:sticky;top:84px}
+.legend tr{cursor:default}.legend tr:hover td,.legend tr:focus td{background:var(--panel)}
+.sw{display:inline-block;width:18px;height:3px;vertical-align:middle;margin-right:8px}.sw.b{height:9px}
+.shots{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:28px 24px}
+figure{margin:0}figure img{display:block;width:100%;height:auto;border:1px solid var(--rule);border-radius:3px}
+figcaption{margin-top:9px;font-size:14px;color:var(--ink-2)}figcaption b{color:var(--ink);font-weight:600}
+.w12{grid-column:span 12}.w6{grid-column:span 6}.w3{grid-column:span 3}.w9{grid-column:span 9}.w4{grid-column:span 4}.w8{grid-column:span 8}
+.tall{max-height:820px;overflow-y:auto;border:1px solid var(--rule);border-radius:3px}.tall img{border:0}
+.swatches{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:14px}
+.swatch{border:1px solid var(--rule);border-radius:3px;overflow:hidden;background:var(--panel)}
+.swatch i{display:block;height:58px}.swatch div{padding:9px 11px;font-size:13.5px;line-height:1.4;color:var(--ink-2)}.swatch b{display:block;color:var(--ink);font-weight:600}
+.themes{display:grid;grid-template-columns:1fr 1fr;gap:28px}
+.themebox{padding:22px;border:1px solid var(--rule);border-radius:3px}
+.spec{border-top:1px solid var(--ring-strong)}
+.spec>div{display:grid;grid-template-columns:190px minmax(0,1fr) 250px;gap:20px;align-items:baseline;padding:16px 0;border-bottom:1px solid var(--rule)}
+.spec .meta{font-size:13.5px;color:var(--ink-3)}
+.cols{display:grid;border-top:1px solid var(--ring-strong)}.c3{grid-template-columns:repeat(3,minmax(0,1fr))}.c5{grid-template-columns:repeat(5,minmax(0,1fr))}.c2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.cols>div{padding:18px 22px 6px 0;border-right:1px solid var(--rule);margin-right:22px}.cols>div:last-child{border:0;margin:0}
+.cols h3{margin:12px 0 8px}.cols p,.cols li{font-size:15px}.cols ul{margin:6px 0 0 18px;color:var(--ink-2)}
+.tl svg{width:100%;height:auto;display:block}
+.tl text{font-family:var(--sans);font-size:12px;fill:var(--ink-2)}.tl .m{font-family:var(--mono);font-size:10.5px;fill:var(--ink-3)}
+.btn{font:inherit;font-weight:600;font-size:15px;height:42px;padding:0 16px;border-radius:3px;border:1px solid var(--lava);background:var(--lava);color:var(--on-lava);cursor:pointer}
+.note{margin-top:26px;padding:18px 22px;background:var(--panel);border:1px solid var(--rule);border-radius:3px;max-width:900px}
+.note h3{font-size:17px;margin-bottom:6px}.note li{margin-left:18px;color:var(--ink-2);font-size:15px;padding:2px 0}
+footer{padding:26px var(--pad);border-top:1px solid var(--rule);font-size:14px;color:var(--ink-3)}
+@media (max-width:900px){
+ header.top nav{display:none}button.tg{margin-left:auto}
+ .head,.intro,.legend,.themes{grid-template-columns:1fr;gap:22px}.legend .det{position:static;max-width:420px}
+ .w6,.w3,.w9,.w4,.w8{grid-column:span 12}.w3,.w4{max-width:300px}
+ .cols.c3,.cols.c5,.cols.c2{grid-template-columns:1fr}.cols>div{border-right:0;margin:0;border-bottom:1px solid var(--rule);padding:14px 0}
+ .spec>div{grid-template-columns:1fr;gap:4px}}
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="mark" href="#top"><svg viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="11" cy="11" r="10"/><circle cx="11" cy="11" r="5.5"/><circle cx="11" cy="11" r="1.8" fill="currentColor" stroke="none"/></svg>PartyFact design</a>
+  <nav><a href="#marks">Marks</a><a href="#screens">Screens</a><a href="#tokens">Tokens</a><a href="#home">Home</a><a href="#launch">Launch</a><a href="#motion">Motion</a><a href="#layers3d">3D and Rive</a><a href="#truth">Truth rules</a><a href="#build">Build plan</a><a href="#open">Open items</a></nav>
+  <button class="tg" id="tg" aria-pressed="false">Light theme</button>
+</header>
+
+<section id="top">
+  <div class="intro">
+    <div>
+      <span class="label">Home and Launch pages · design · 2026-12-18</span>
+      <h1 style="margin-top:14px">One request in.<br>Evidence out.</h1>
+      <p class="lede">The whole page is one particle-detector event display. Your request is the collision at the centre. Coding-agent runs fly outward through five rings, one per guardrail. An action a guardrail stops leaves an amber bar at the ring that stopped it. Results land on the outer ring.</p>
+      <div class="facts">
+        <div><span>Pages</span><b>Home, then Launch, then the existing workstation</b></div>
+        <div><span>Look</span><b>"Collision display", chosen from four sketches</b></div>
+        <div><span>Reach</span><b>Home and Launch now; the workstation follows later</b></div>
+        <div><span>Brand</span><b>Databricks colours, DM Sans and DM Mono</b></div>
+        <div><span>Animation</span><b>SVG, GSAP and three.js in code; three Rive slots for later</b></div>
+        <div><span>State</span><b>Design only. Nothing is implemented in the app</b></div>
+      </div>
+    </div>
+    <div class="det"><svg id="heroDet" viewBox="-430 -430 860 860" role="img" aria-label="Illustrative run: five coding-agent runs leave one request, pass five guardrail rings, two actions are stopped, results land on the outer ring."></svg>
+      <p style="margin-top:6px;font-size:14px"><button class="btn" id="replay" style="height:34px;font-size:14px;margin-right:10px">Replay the collision</button>Illustrative run. Synthetic data.</p></div>
+  </div>
+</section>
+
+<section id="marks">
+  <div class="head"><h2>What every mark means</h2><p class="lede">The picture is an encoding, not decoration. Each mark states a product fact. Point at a row to isolate its marks.</p></div>
+  <div class="legend">
+    <div class="det"><svg id="legDet" viewBox="-430 -430 860 860" role="img" aria-label="The same detector, used as a legend."></svg></div>
+    <div class="scroll"><table id="legTable">
+      <thead><tr><th>Mark</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr tabindex="0" data-k="vx"><td><i class="sw b" style="background:var(--lava)"></i>Centre button, Lava</td><td>Your request to the main agent. It is also the Launch button</td></tr>
+        <tr tabindex="0" data-k="core"><td>Core disc</td><td>The Sandbox the run executes in</td></tr>
+        <tr tabindex="0" data-k="r1"><td><span class="num">1</span> Ring</td><td>No app reach: a Sandbox token gets a 401 from PartyFact</td></tr>
+        <tr tabindex="0" data-k="r2"><td><span class="num">2</span> Ring</td><td>Locked hooks on destructive actions (<code>pf-guard</code>)</td></tr>
+        <tr tabindex="0" data-k="r3"><td><span class="num">3</span> Ring</td><td>Prompt-injection judge (<code>ai_decide</code>, threshold 0.8)</td></tr>
+        <tr tabindex="0" data-k="r4"><td><span class="num">4</span> Ring</td><td>Tracing and audit</td></tr>
+        <tr tabindex="0" data-k="r5"><td><span class="num">5</span> Ring, heavier</td><td>Unity Catalog grants and Unity Gateway policies: the real boundary</td></tr>
+        <tr tabindex="0" data-k="hit"><td><i class="sw b" style="background:var(--hit)"></i>Outer band, solid block</td><td>The run folder. A solid block is one run's results, landed</td></tr>
+        <tr tabindex="0" data-k="c"><td><i class="sw" style="background:var(--claude)"></i>Green line</td><td>One Claude Code run</td></tr>
+        <tr tabindex="0" data-k="x"><td><i class="sw" style="background:var(--codex)"></i>Blue line</td><td>One Codex run</td></tr>
+        <tr tabindex="0" data-k="dep"><td><i class="sw b" style="background:var(--deposit)"></i>Amber bars on a short branch</td><td>One action stopped at that ring. The run it branched from carries on</td></tr>
+        <tr tabindex="0" data-k="sector"><td>Four quadrants</td><td>The four validation tracks: Connected ISV, MCPM, Built-On, Delta Sharing</td></tr>
+        <tr><td>Dashed, thinner line</td><td>A run that is drafted and not yet approved (not drawn on Home)</td></tr>
+      </tbody></table>
+      <div class="note"><h3>Three rules that follow</h3><ul>
+        <li><b>Each colour has one job.</b> Lava is the request and the primary action. Green and blue are runs. Amber is a stopped action. None of them is used as decoration.</li>
+        <li><b>Never draw a run that does not exist.</b> Home's event is labelled illustrative. Launch's detector is empty.</li>
+        <li><b>The drawn lines are "runs".</b> "Track" always means a validation track.</li></ul></div>
+    </div>
+  </div>
+</section>
+
+<section id="screens">
+  <div class="head"><h2>The screens</h2><p class="lede">Rendered from the reference page in real Chrome. These are the pictures implementing agents match.</p></div>
+  <div class="shots">
+    <figure class="w12"><img src="{{img:home-dark-1440}}" alt="Home, dark theme, desktop first screen"><figcaption><b>Home, dark, 1440×900.</b> The request field runs into the centre of the detector and ends in the Launch button.</figcaption></figure>
+    <figure class="w6"><img src="{{img:home-light-1440}}" alt="Home, light theme, desktop"><figcaption><b>Home, light.</b> The same display on Oat.</figcaption></figure>
+    <figure class="w6"><img src="{{img:launch-dark-1440-signedout}}" alt="Launch, signed out"><figcaption><b>Launch, signed out.</b> Same detector, same field; the headline is swapped for the sign-in step.</figcaption></figure>
+    <figure class="w6"><img src="{{img:launch-dark-1440-code}}" alt="Launch with the secure-code panel"><figcaption><b>Launch, code issued.</b> The two-code panel from the product spec.</figcaption></figure>
+    <figure class="w6"><img src="{{img:launch-light-1440-signedin}}" alt="Launch, signed in, light theme"><figcaption><b>Launch, signed in, light.</b> The readout shows real install values.</figcaption></figure>
+    <figure class="w3"><img src="{{img:home-dark-390}}" alt="Home on a phone, dark"><figcaption><b>Home, phone.</b></figcaption></figure>
+    <figure class="w3"><img src="{{img:home-light-390}}" alt="Home on a phone, light"><figcaption><b>Home, phone, light.</b></figcaption></figure>
+    <figure class="w3"><img src="{{img:launch-dark-390-code}}" alt="Launch on a phone"><figcaption><b>Launch, phone.</b></figcaption></figure>
+    <figure class="w3"><div class="tall"><img src="{{img:home-dark-390-full}}" alt="Home on a phone, full page"></div><figcaption><b>Home, phone, full page.</b> Scroll inside the frame.</figcaption></figure>
+    <figure class="w6"><div class="tall"><img src="{{img:home-dark-full}}" alt="Home full page, dark"></div><figcaption><b>Home, full page, dark.</b> Scroll inside the frame.</figcaption></figure>
+    <figure class="w6"><div class="tall"><img src="{{img:home-light-full}}" alt="Home full page, light"></div><figcaption><b>Home, full page, light.</b> Scroll inside the frame.</figcaption></figure>
+  </div>
+</section>
+
+<section id="tokens">
+  <div class="head"><h2>Colour, type and shape</h2><p class="lede">Databricks brand colours in two themes. Dark sits on Navy; light sits on Oat. Lava is kept for the request and the primary action.</p></div>
+  <div class="themes">
+    <div class="themebox" data-theme="dark" style="background:#0B2026;color:#F9F7F4"><span class="label" style="color:#8FA3AB">Dark · Navy</span><div class="swatches" id="swDark" style="margin-top:14px"></div></div>
+    <div class="themebox" data-theme="light" style="background:#F9F7F4;color:#0B2026"><span class="label" style="color:#5A6F77">Light · Oat</span><div class="swatches" id="swLight" style="margin-top:14px"></div></div>
+  </div>
+  <p style="margin-top:18px;font-size:14.5px">The number on each swatch is its measured contrast against that theme's ground. All text passes 4.5:1 and all data marks pass 3:1. Text and icons on Lava are Navy (4.6:1); white on Lava does not pass. The plain ring colour is structure only and sits below 3:1 on purpose. Light-theme amber, green and blue are darkened from the brand values so thin lines stay readable on Oat.</p>
+
+  <h3 style="margin:52px 0 16px">Type: DM Sans and DM Mono</h3>
+  <p style="margin-bottom:18px">DM Sans is already the workstation's typeface, so the new pages and the app share one family. DM Mono is added for numbers, codes and file names only. Both are self-hosted and open-licence.</p>
+  <div class="spec">
+    <div><span class="label">Display</span><span style="font-weight:600;letter-spacing:-.04em;line-height:.96;font-size:clamp(34px,4.4vw,64px)">Evidence out.</span><span class="meta">DM Sans · weight 600 · 48–80px · tight tracking</span></div>
+    <div><span class="label">Section heading</span><span style="font-weight:600;letter-spacing:-.02em;font-size:clamp(26px,3vw,44px);line-height:1">How a run goes</span><span class="meta">DM Sans · weight 600 · 30–52px</span></div>
+    <div><span class="label">Item heading</span><span style="font-weight:600;font-size:21px">You approve</span><span class="meta">DM Sans · weight 600 · 19–22px</span></div>
+    <div><span class="label">Body</span><span style="font-size:17px;color:var(--ink-2)">Nothing launches until you approve it. The agent can draft a run. It cannot approve one.</span><span class="meta">DM Sans · weight 400 · 15.5–17px</span></div>
+    <div><span class="label">Label</span><span class="label" style="color:var(--ink)">Illustrative run · Synthetic data</span><span class="meta">DM Sans · weight 600 · 12px · uppercase, tracked</span></div>
+    <div><span class="label">Figures and codes</span><span style="font-family:var(--mono);font-size:20px;letter-spacing:.06em">WXYZ-1234 · 0.99 · pf-run-7f3a</span><span class="meta">DM Mono · weight 400</span></div>
+  </div>
+
+  <h3 style="margin:52px 0 16px">Shape</h3>
+  <div class="cols c3">
+    <div><span class="label">Corners</span><h3>3px, or a circle</h3><p>Fields, buttons, chips and boxes take 3px. The Launch button and step numbers are circles. Nothing else is rounded.</p></div>
+    <div><span class="label">Surfaces</span><h3>Rules, not cards</h3><p>No shadows, no gradients, no glow. Groups open with one stronger top rule and separate with hairlines.</p></div>
+    <div><span class="label">Space</span><h3>One rhythm</h3><p>Side padding 20–56px. Sections 72–128px apart, split by one hairline. Heading left, lede right.</p></div>
+  </div>
+</section>
+
+<section id="home">
+  <div class="head"><h2>Home, section by section</h2><p class="lede">Seven parts, in the order a new owner needs them. All copy is final in the written spec.</p></div>
+  <div class="scroll"><table>
+    <thead><tr><th>Part</th><th>What it says</th><th>What it shows</th></tr></thead>
+    <tbody>
+      <tr><td><b>First screen</b></td><td>"One request in. Evidence out." and one paragraph on what PartyFact is</td><td>The detector with the illustrative run, the request field, the Launch button, four track chips, a readout table</td></tr>
+      <tr><td><b>How a run goes</b></td><td>Sign in with secure code, tell the agent, you approve, agents run in a guarded Sandbox, results come back</td><td>A five-column record with step numbers</td></tr>
+      <tr><td><b>Five layers</b></td><td>The five guardrails from the inside out, then "What these layers do not catch"</td><td>Half the detector stays in view; each row lights its ring as it passes</td></tr>
+      <tr><td><b>What comes back</b></td><td>A pull request, an evidence pack (three files), a trace</td><td>Three columns</td></tr>
+      <tr><td><b>Four tracks</b></td><td>Connected ISV (PIRR), MCPM, Built-On, Delta Sharing (PWAF)</td><td>Four columns; each opens Launch with that track chosen</td></tr>
+      <tr><td><b>Before you start</b></td><td>The five admin prerequisites and one optional one</td><td>A numbered list, with live status where the backend reports it</td></tr>
+      <tr><td><b>Close</b></td><td>"What do you want validated?"</td><td>The request field and Launch button again</td></tr>
+    </tbody></table></div>
+  <div class="cols c3" style="margin-top:44px">
+    <div><span class="label">Behaviour</span><h3>The Launch button</h3><p>Pressing it, or Enter in the field, opens Launch and carries the typed text and the chosen track along.</p></div>
+    <div><span class="label">Behaviour</span><h3>Isolate on hover</h3><p>Pointing at a readout row dims everything else in the detector, and the reverse. It works from the keyboard too.</p></div>
+    <div><span class="label">Phone</span><h3>The detector stays whole</h3><p>Headline, field, chips, then the full detector and the readout in one column. It is never cropped to a fragment or hidden.</p></div>
+  </div>
+</section>
+
+<section id="launch">
+  <div class="head"><h2>Launch, state by state</h2><p class="lede">Launch is Home's first screen with the headline swapped for the sign-in step. The detector, field, button and chips do not move between the two pages.</p></div>
+  <div class="scroll"><table>
+    <thead><tr><th>State</th><th>Step 1 shows</th><th>Detector</th></tr></thead>
+    <tbody>
+      <tr><td><b>Signed out</b></td><td>"Workers: running as you (OBO, limited)" and the button "Sign in with secure code"</td><td>Rings as drawn</td></tr>
+      <tr><td><b>Code issued</b></td><td>Three rows: open the URL, enter the code, paste the confirmation code and "Finish sign-in"</td><td>Ring 1 pulses slowly</td></tr>
+      <tr><td><b>Wrong code</b></td><td>"That code didn't match. N tries left." The input keeps focus</td><td>Ring 1 pulses</td></tr>
+      <tr><td><b>Expired code, or three wrong tries</b></td><td>Back to signed out, with "That sign-in expired. Start again."</td><td>Rings as drawn</td></tr>
+      <tr><td><b>Device code not enabled</b></td><td>The button is disabled and the admin message from the product spec is shown</td><td>Rings as drawn</td></tr>
+      <tr><td><b>Signed in</b></td><td>"Signed in as you · all-apis · renews until 14:05 tomorrow" and "Sign out"</td><td>The five rings flash in order once</td></tr>
+      <tr><td><b>Sign-in expired</b></td><td>"Your sign-in has expired." and "Sign in again"</td><td>Rings as drawn</td></tr>
+    </tbody></table></div>
+  <div class="cols c3" style="margin-top:44px">
+    <div><span class="label">Request</span><h3>Chat works signed out</h3><p>The Launch button is enabled whenever the field has text. Signed out, a line says: "You can chat now. Starting a run needs the secure-code sign-in."</p></div>
+    <div><span class="label">Handoff</span><h3>One submit path</h3><p>Submitting hands the text and the track to the workstation's existing chat submit, and opens Chat. No second submit path is written.</p></div>
+    <div><span class="label">Readout</span><h3>Real values only</h3><p>Identity, reach, renewal time, Sandboxes, judge warehouse, tracing. A row the backend does not report is left out.</p></div>
+  </div>
+</section>
+
+<section id="motion">
+  <div class="head"><h2>Motion</h2><p class="lede">One authored moment, the collision, played once. After it the display is still unless you act.</p></div>
+  <div class="tl"><svg viewBox="0 0 1000 250" role="img" aria-label="Timeline of the collision sequence over about 2.1 seconds.">
+    <g stroke="var(--rule)"><path d="M150 30V205M350 30V205M550 30V205M750 30V205M950 30V205"/></g>
+    <g class="m"><text x="150" y="225" text-anchor="middle" class="m">0 ms</text><text x="350" y="225" text-anchor="middle" class="m">500</text><text x="550" y="225" text-anchor="middle" class="m">1000</text><text x="750" y="225" text-anchor="middle" class="m">1500</text><text x="950" y="225" text-anchor="middle" class="m">2000</text></g>
+    <text x="0" y="52">Page, rings, copy</text><rect x="150" y="42" width="800" height="12" fill="var(--ring)"/><text x="160" y="36" class="m">visible from the first frame; nothing fades in</text>
+    <text x="0" y="100">Runs draw outward</text>
+    <g fill="var(--claude)"><rect x="250" y="84" width="360" height="5"/><rect x="278" y="92" width="360" height="5"/><rect x="334" y="108" width="360" height="5"/><rect x="390" y="124" width="360" height="5"/></g>
+    <g fill="var(--codex)"><rect x="306" y="100" width="360" height="5"/><rect x="362" y="116" width="360" height="5"/><rect x="418" y="132" width="360" height="5"/></g>
+    <text x="260" y="78" class="m">one every 70 ms, 900 ms each</text>
+    <text x="0" y="170">Results and amber bars</text>
+    <g fill="var(--hit)"><rect x="550" y="158" width="100" height="10"/><rect x="578" y="158" width="100" height="10" opacity=".0"/></g>
+    <rect x="550" y="158" width="268" height="10" fill="var(--hit)"/><rect x="690" y="172" width="128" height="10" fill="var(--deposit)"/>
+    <text x="560" y="198" class="m">each appears 1000 ms after its run starts, no movement</text>
+    <path d="M918 30V205" stroke="var(--ink)" stroke-dasharray="3 4"/><text x="912" y="24" text-anchor="end" class="m">still at about 2.1 s</text>
+  </svg></div>
+  <div class="scroll" style="margin-top:36px"><table>
+    <thead><tr><th>Trigger</th><th>What moves</th><th>Time</th></tr></thead>
+    <tbody>
+      <tr><td>Point at a readout row or a run</td><td>Other marks dim to a quarter</td><td class="num">150 ms</td></tr>
+      <tr><td>Press a track chip</td><td>The quadrant highlight cross-fades</td><td class="num">200 ms</td></tr>
+      <tr><td>Hover the Launch button</td><td>Its outer ring widens. The button does not move or scale</td><td class="num">200 ms</td></tr>
+      <tr><td>Press the Launch button</td><td>The ring expands to the outer band while the copy swaps to the Launch controls</td><td class="num">420 ms</td></tr>
+      <tr><td>Sign-in succeeds</td><td>The step circle fills with Lava; rings 1 to 5 flash in order</td><td class="num">650 ms</td></tr>
+      <tr><td>Scroll through the guardrail rows</td><td>The matching ring changes colour</td><td class="num">200 ms</td></tr>
+    </tbody></table></div>
+  <div class="note"><h3>Reduced motion, and what is not allowed</h3><ul>
+    <li>With reduced motion on: no drawing, no ring expansion, no pulse, no tilt. Colour and opacity feedback stays. The finished picture is shown at once.</li>
+    <li>Not allowed anywhere: sections that fade and rise on scroll, parallax, hover lifts, looping ambient animation, a button that scales when pressed.</li></ul></div>
+</section>
+
+<section id="layers3d">
+  <div class="head"><h2>three.js and Rive</h2><p class="lede">The SVG is always the first paint and the fallback. three.js adds depth on top. Rive is specified but switched off.</p></div>
+  <div class="cols c2">
+    <div><span class="label">three.js · specified, not prototyped</span><h3>The detector as a barrel</h3>
+      <ul><li>Each ring becomes a short cylinder; outer rings are deeper. Runs become shallow helices.</li><li>A long lens looks down the barrel, tilted 7° so the depth reads at rest.</li><li>The tilt follows the pointer by up to 6°. Drag rotates up to 30° and springs back.</li><li>It loads after first paint into the same box, so nothing shifts.</li><li>It draws only while something moves, and falls back to the SVG on any WebGL failure.</li><li>Labels stay in HTML and SVG over the canvas, so they stay sharp and readable.</li></ul></div>
+    <div><span class="label">Rive · three slots, coded fallback ships</span><h3>Ready for a designer's files</h3>
+      <ul><li><b>vertex:</b> the Launch button. Inputs: hover, armed, fire, theme.</li><li><b>signin-seal:</b> the sign-in step circle. Inputs: state, error.</li><li><b>run-record:</b> the five step numbers in "How a run goes". Inputs: play, theme.</li></ul>
+      <p style="margin-top:12px;font-size:15px">Turning Rive on needs two answers first: adding <code>'wasm-unsafe-eval'</code> to the app's content security policy, and whether the Marketplace "no prebuilt binaries" rule allows the runtime and the files.</p></div>
+  </div>
+</section>
+
+<section id="truth">
+  <div class="head"><h2>Truth rules</h2><p class="lede">The product's own principle: the page never shows a state the backend has not confirmed.</p></div>
+  <div class="cols c3">
+    <div><span class="label">Illustration</span><h3>Always labelled</h3><p>The Home readout says "Illustrative run" and "Synthetic data". The two example lines end in "synthetic example". The footer repeats it.</p></div>
+    <div><span class="label">Numbers</span><h3>Only the spec's</h3><p>About a second, 0.8, 0.99 and 0, 401, once a day. No customer counts, time savings or benchmarks.</p></div>
+    <div><span class="label">Limits</span><h3>Said on the page</h3><p>"Hooks are defense-in-depth, not a security boundary", and two more lines, sit under the five layers.</p></div>
+  </div>
+</section>
+
+<section id="build">
+  <div class="head"><h2>Build plan</h2><p class="lede">Six pull requests. The first lands alone; the rest can run in parallel after it.</p></div>
+  <div class="scroll"><table>
+    <thead><tr><th>#</th><th>Package</th><th>Done when</th></tr></thead>
+    <tbody>
+      <tr><td class="num">1</td><td><b>Tokens, fonts, page shell, routing</b></td><td>Home and Launch open as empty shells in both themes; the workstation is unchanged</td></tr>
+      <tr><td class="num">2</td><td><b>Event display, SVG</b></td><td>The Home event matches the dark and light screenshots; the geometry is unit-tested</td></tr>
+      <tr><td class="num">3</td><td><b>Home page</b></td><td>Matches every Home screenshot at both sizes and themes; copy as written</td></tr>
+      <tr><td class="num">4</td><td><b>Launch page</b></td><td>Every sign-in state is reachable in a test; submit goes through the existing chat path</td></tr>
+      <tr><td class="num">5</td><td><b>Event display, three.js</b></td><td>Renders in headless Chrome, falls back cleanly, draws nothing at rest, budgets measured</td></tr>
+      <tr><td class="num">6</td><td><b>Motion and Rive slots</b></td><td>The collision, the feedback table and the Home-to-Launch transition work with and without reduced motion</td></tr>
+    </tbody></table></div>
+  <p style="margin-top:18px;font-size:15px">Everything lives in new files under <code>frontend/src/home/</code>. The Launch page depends on the secure-code sign-in endpoints from product issue 4 (#138).</p>
+</section>
+
+<section id="open">
+  <div class="head"><h2>Open items</h2><p class="lede">Nothing here is invented in the design. Each has a safe default until someone decides.</p></div>
+  <div class="scroll"><table>
+    <thead><tr><th>Item</th><th>Who decides</th><th>Until then</th></tr></thead>
+    <tbody>
+      <tr><td><b>Home describes parts v1 does not ship</b> (evidence pack, tracks, trace link)</td><td>You</td><td>Describe the full product and label those three "Not in this build yet"</td></tr>
+      <tr><td><b>Does the bare URL keep opening Home</b> after the first launched request?</td><td>You</td><td>Always open Home</td></tr>
+      <tr><td><b>One line describing each validation track</b></td><td>Partner Engineering</td><td>Show the name and programme code only</td></tr>
+      <tr><td><b>Example requests</b> for MCPM, Built-On and Delta Sharing</td><td>Partner Engineering</td><td>Follow the Connected ISV pattern</td></tr>
+      <tr><td><b>Turning Rive on</b></td><td>You and the Marketplace PM</td><td>Coded animation only</td></tr>
+    </tbody></table></div>
+</section>
+
+<footer>PartyFact Home and Launch design · written spec: <code>docs/superpowers/specs/2026-12-18-partyfact-home-launch-design.md</code> · live reference page: <code>docs/design/home-launch/reference.html</code> · every run drawn here is illustrative.</footer>
+
+<script>
+(function(){
+  var R=[64,118,172,226,280,334],OUT=[352,392],rad=function(d){return d*Math.PI/180};
+  function P(r,a){return [r*Math.cos(rad(a)),r*Math.sin(rad(a))]} function f(n){return n.toFixed(1)}
+  function track(a,rho,rEnd){var s=2*Math.abs(rho)*Math.asin(Math.min(.999,rEnd/(2*Math.abs(rho)))),d='',N=44,sg=rho<0?-1:1,ar=Math.abs(rho),ca=Math.cos(rad(a)),sa=Math.sin(rad(a)),end;
+    for(var i=0;i<=N;i++){var t=s*i/N,x=ar*Math.sin(t/ar),y=sg*ar*(1-Math.cos(t/ar)),X=x*ca-y*sa,Y=x*sa+y*ca;d+=(i?'L':'M')+f(X)+' '+f(Y);end=[X,Y]}
+    return {d:d,len:Math.ceil(s),end:end}}
+  function detector(id){var h='',a0=-90,a1=0,p0=P(OUT[1],a0),p1=P(OUT[1],a1),q0=P(R[0],a1),q1=P(R[0],a0);
+    h+='<path class="sector-on" data-k="sector" d="M'+f(p0[0])+' '+f(p0[1])+'A'+OUT[1]+' '+OUT[1]+' 0 0 1 '+f(p1[0])+' '+f(p1[1])+'L'+f(q0[0])+' '+f(q0[1])+'A'+R[0]+' '+R[0]+' 0 0 0 '+f(q1[0])+' '+f(q1[1])+'Z"/>';
+    for(var i=1;i<R.length;i++){var n=10+i*6,c=2*Math.PI*(R[i]+10),seg=c/n;
+      h+='<circle class="module" r="'+(R[i]+10)+'" stroke-dasharray="'+f(seg*.78)+' '+f(seg*.22)+'" transform="rotate('+(i*11)+')"/>';
+      h+='<circle class="ring'+(i===5?' strong':'')+'" data-k="r'+i+'" r="'+R[i]+'"/>';
+      var lp=P(R[i]+3,90);h+='<text class="ringno" x="'+f(lp[0]+5)+'" y="'+f(lp[1]+13)+'">'+i+'</text>'}
+    h+='<circle class="ring strong" data-k="hit" r="'+OUT[0]+'"/><circle class="ring" data-k="hit" r="'+OUT[1]+'"/>';
+    for(var k=0;k<48;k++){var a=k*7.5,pa=P(OUT[0],a),pb=P(OUT[1],a);h+='<path class="ring" d="M'+f(pa[0])+' '+f(pa[1])+'L'+f(pb[0])+' '+f(pb[1])+'"/>'}
+    [0,90,180,270].forEach(function(a){var pa=P(R[0],a),pb=P(OUT[1]+14,a);h+='<path class="sector" data-k="sector" d="M'+f(pa[0])+' '+f(pa[1])+'L'+f(pb[0])+' '+f(pb[1])+'"/>'});
+    h+='<defs><path id="'+id+'T" d="M-404 0A404 404 0 0 1 404 0"/><path id="'+id+'B" d="M-418 0A418 418 0 0 0 418 0"/></defs>';
+    h+='<text class="arc-label"><textPath href="#'+id+'T" startOffset="25%" text-anchor="middle">MCPM</textPath></text><text class="arc-label on"><textPath href="#'+id+'T" startOffset="75%" text-anchor="middle">CONNECTED ISV</textPath></text>';
+    h+='<text class="arc-label"><textPath href="#'+id+'B" startOffset="25%" text-anchor="middle">BUILT-ON</textPath></text><text class="arc-label"><textPath href="#'+id+'B" startOffset="75%" text-anchor="middle">DELTA SHARING</textPath></text>';
+    h+='<circle class="core" data-k="core" r="'+R[0]+'"/>';
+    var runs=[['c',-78,520],['c',-52,-430],['x',-34,610],['c',-14,-380],['x',-66,-900]],i2=0;
+    runs.forEach(function(r){var t=track(r[1],r[2],OUT[0]+2);h+='<path class="trk '+r[0]+'" data-k="'+r[0]+'" style="--len:'+t.len+';--i:'+i2+'" d="'+t.d+'"/>';
+      var ang=Math.atan2(t.end[1],t.end[0])*180/Math.PI;h+='<rect class="hit" data-k="hit" style="--i:'+i2+'" x="'+(OUT[0]+6)+'" y="-9" width="28" height="18" transform="rotate('+f(ang)+')"/>';i2++});
+    var b1=track(-6,150,R[2]),b2=track(-96,-170,R[3]);
+    h+='<path class="trk c" data-k="dep c" style="--len:'+b1.len+';--i:5" d="'+b1.d+'"/><path class="trk x" data-k="dep x" style="--len:'+b2.len+';--i:6" d="'+b2.d+'"/>';
+    [[b1,R[2],5,'A'],[b2,R[3],6,'B']].forEach(function(b){var ang=Math.atan2(b[0].end[1],b[0].end[0])*180/Math.PI,kp=P(b[1]+64,ang);
+      h+='<text class="key" text-anchor="middle" x="'+f(kp[0])+'" y="'+f(kp[1]+4)+'">'+b[3]+'</text>';
+      h+='<rect class="dep" data-k="dep" style="--i:'+b[2]+'" x="'+(b[1]+2)+'" y="-15" width="44" height="13" transform="rotate('+f(ang)+')"/><rect class="dep" data-k="dep" style="--i:'+b[2]+'" x="'+(b[1]+2)+'" y="2" width="27" height="13" transform="rotate('+f(ang)+')"/>'});
+    h+='<circle class="vxr" data-k="vx" r="47"/><circle class="vx" data-k="vx" r="38"/><path d="M-11 0h21M3-7.5 10.5 0 3 7.5" fill="none" stroke="var(--on-lava)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>';
+    return h}
+  var hero=document.getElementById('heroDet'),leg=document.getElementById('legDet');
+  hero.innerHTML=detector('h');leg.innerHTML=detector('l');
+  function play(){hero.classList.remove('anim');void hero.getBoundingClientRect();hero.classList.add('anim')}
+  play();document.getElementById('replay').addEventListener('click',play);
+  // legend: isolate the marks for the row under the pointer or focus
+  var rows=document.querySelectorAll('#legTable tr[data-k]');
+  function iso(k){leg.classList.toggle('iso',!!k);leg.querySelectorAll('[data-k]').forEach(function(el){var ks=el.getAttribute('data-k').split(' '),on=k&&ks.indexOf(k)>=0;el.classList.toggle('on',!!on);
+    el.classList.toggle('hl',!!on&&(k[0]==='r'||k==='core'||k==='sector'))})}
+  rows.forEach(function(r){var k=r.getAttribute('data-k');r.addEventListener('mouseenter',function(){iso(k)});r.addEventListener('mouseleave',function(){iso(null)});r.addEventListener('focus',function(){iso(k)});r.addEventListener('blur',function(){iso(null)})});
+  // swatches
+  function lum(h){h=h.slice(1);var c=[0,2,4].map(function(i){var v=parseInt(h.substr(i,2),16)/255;return v<=.03928?v/12.92:Math.pow((v+.055)/1.055,2.4)});return .2126*c[0]+.7152*c[1]+.0722*c[2]}
+  function cr(a,b){var x=lum(a),y=lum(b);return ((Math.max(x,y)+.05)/(Math.min(x,y)+.05)).toFixed(1)}
+  var T={dark:[['Navy 900','#0B2026','page ground'],['Panel','#11292F','fields, boxes'],['Navy 800','#1B3139','module bands, core'],['Oat Light','#F9F7F4','text, landed results'],['Ink 2','#C2CCD0','body text'],['Ink 3','#8FA3AB','labels'],['Ring','#3A535D','ruled rings'],['Ring strong','#7C959D','ring 5, borders'],['Lava 600','#FF3621','request, primary action'],['Green 600','#00A972','Claude Code runs'],['Blue','#4BA3E3','Codex runs'],['Yellow 600','#FFAB00','stopped actions']],
+         light:[['Oat Light','#F9F7F4','page ground'],['White','#FFFFFF','fields, boxes'],['Oat Medium','#EEEDE9','module bands, core'],['Navy 900','#0B2026','text, landed results'],['Ink 2','#303F47','body text'],['Ink 3','#5A6F77','labels'],['Ring','#BCC6CA','ruled rings'],['Ring strong','#6B8088','ring 5, borders'],['Lava 600','#FF3621','request, primary action'],['Green','#00875C','Claude Code runs'],['Blue 600','#2272B4','Codex runs'],['Amber','#A86B00','stopped actions']]};
+  [['swDark','dark'],['swLight','light']].forEach(function(p){var g=T[p[1]][0][1];document.getElementById(p[0]).innerHTML=T[p[1]].map(function(s,i){return '<div class="swatch"><i style="background:'+s[1]+'"></i><div><b>'+s[0]+'</b><span class="num">'+s[1]+'</span>'+(i>2?' · <span class="num">'+cr(s[1],g)+'</span>':'')+'<br>'+s[2]+'</div></div>'}).join('')});
+  var tg=document.getElementById('tg');tg.addEventListener('click',function(){var l=document.documentElement.dataset.theme==='light';document.documentElement.dataset.theme=l?'dark':'light';tg.textContent=l?'Light theme':'Dark theme';tg.setAttribute('aria-pressed',String(!l))});
+})();
+</script>
+</body>
+</html>
