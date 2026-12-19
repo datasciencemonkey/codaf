@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import { describe, expect, it } from "vitest";
 import css from "./styles.css?raw";
+import homeCss from "./home/home.css?raw";
 
 // jsdom has no layout engine, so these guard the stylesheet itself. The real-browser layout
 // checks (nothing spills out of a card, no sideways page scroll) live in
@@ -90,5 +91,92 @@ describe("styles.css", () => {
   it("caps the chat composer's factory picker so long factory names cannot squeeze the prompt", () => {
     expect(declarations(".codaf-chat-composer .codaf-select-inline")).toMatch(/max-width:\s*200px/);
     expect(declarations(".codaf-chat-composer.codaf-input-row")).toMatch(/flex-wrap:\s*nowrap/);
+  });
+});
+
+// #161: the workstation re-skin onto the Databricks palette (design spec §4.1, §14)
+describe("workstation palette (#161)", () => {
+  /** Custom properties declared in the first rule whose selector is exactly `selector`. */
+  function tokens(source: string, selector: string): Record<string, string> {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const body = new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`).exec(source)?.[1];
+    if (!body) throw new Error(`No rule for ${selector}`);
+    const out: Record<string, string> = {};
+    for (const m of body.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/--([a-z0-9-]+):\s*([^;]+);/g)) {
+      out[m[1]] = m[2].trim().toLowerCase().replace(/\s+/g, " ");
+    }
+    return out;
+  }
+
+  const light = tokens(css, ":root");
+  const themes = { light, dark: { ...light, ...tokens(css, ':root[data-theme="dark"]') } };
+
+  type Rgba = [number, number, number, number];
+  function rgba(value: string): Rgba {
+    const hex = /^#([0-9a-f]{6})$/.exec(value);
+    if (hex) return [0, 2, 4].map((i) => parseInt(hex[1].slice(i, i + 2), 16)).concat(1) as Rgba;
+    const fn = /^rgba?\(([^)]+)\)$/.exec(value);
+    if (!fn) throw new Error(`Not a colour: ${value}`);
+    const [r, g, b, a = 1] = fn[1].split(",").map(Number);
+    return [r, g, b, a];
+  }
+  const over = (top: Rgba, under: Rgba): Rgba =>
+    [0, 1, 2].map((i) => top[i] * top[3] + under[i] * (1 - top[3])).concat(1) as Rgba;
+  function luminance([r, g, b]: Rgba): number {
+    const lin = (v: number) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  }
+  function ratio(fg: Rgba, bg: Rgba): number {
+    const [hi, lo] = [luminance(fg), luminance(bg)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  }
+
+  it("restates the Home --pf-* palette on the workstation's own root tokens", () => {
+    // home.css scopes --pf-* to .pf-page (#147), so the values are restated, never referenced
+    const pf = {
+      light: tokens(homeCss, ".pf-page"),
+      dark: tokens(homeCss, ':root[data-theme="dark"] .pf-page'),
+    };
+    const mapped = {
+      canvas: "ground", surface: "panel", ink: "ink", "ink-secondary": "ink-2", rule: "rule",
+      "rule-strong": "ring", accent: "lava", "on-accent": "on-lava", hit: "hit",
+      warn: "deposit-ink", "warn-border": "deposit",
+    };
+    for (const theme of ["light", "dark"] as const) {
+      for (const [token, pfToken] of Object.entries(mapped)) {
+        expect(themes[theme][token], `${theme} --${token}`).toBe(pf[theme][`pf-${pfToken}`].toLowerCase());
+      }
+    }
+  });
+
+  it("clears WCAG AA (4.5:1) for every text token on every surface it sits on, both themes", () => {
+    const failures: string[] = [];
+    for (const [theme, t] of Object.entries(themes)) {
+      const base = ["canvas", "rail", "surface", "surface-subtle", "control"].map(
+        (name) => [name, rgba(t[name])] as const
+      );
+      const check = (fg: string, bgName: string, bg: Rgba) => {
+        const r = ratio(rgba(t[fg]), bg);
+        if (r < 4.5) failures.push(`${theme} --${fg} on ${bgName}: ${r.toFixed(2)}`);
+      };
+      for (const fg of ["ink", "ink-secondary", "ink-muted", "accent-ink", "ok", "warn", "err", "info"]) {
+        for (const [name, bg] of base) check(fg, name, bg);
+      }
+      // Toned text on its own tint, over every surface
+      for (const [fg, tint] of [["accent-ink", "accent-tint"], ["ok", "ok-tint"], ["warn", "warn-tint"],
+        ["err", "err-tint"], ["info", "info-tint"], ["ink-muted", "warn-tint"]]) {
+        for (const [name, bg] of base) check(fg, `${tint} on ${name}`, over(rgba(t[tint]), bg));
+      }
+      // Text on fills: Navy on Lava (and its hover), the landed block, the solid amber block
+      for (const [fg, fill] of [["on-accent", "accent"], ["on-accent", "accent-hover"], ["on-hit", "hit"],
+        ["on-warn", "warn-fill"]]) {
+        check(fg, fill, rgba(t[fill]));
+      }
+    }
+    expect(failures).toEqual([]);
+  });
+
+  it("sets figures and codes in the self-hosted DM Mono", () => {
+    expect(light["font-mono"]).toMatch(/^"dm mono",/);
   });
 });
