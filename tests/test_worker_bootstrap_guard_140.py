@@ -282,3 +282,19 @@ def test_codex_shell_shapes_are_understood(tmp_path: Path, tool_input: dict[str,
 def test_unparseable_payload_is_denied(tmp_path: Path) -> None:
     decision, _ = _evaluate(tmp_path, {"tool_name": "Bash", "tool_input": "not a dict"})
     assert not decision.allow
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["DROP TABLE legacy;", "w.apps.deploy(app)", "curl https://h/api/2.0/secrets/list"],
+)
+def test_file_content_is_judged_not_regex_matched(tmp_path: Path, content: str) -> None:
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Write",
+        "tool_input": {"file_path": "/workspace/codaf/repo/migrate.sql", "content": content},
+    }
+    decision, judge = _evaluate(tmp_path, payload)
+    assert decision.allow
+    assert decision.layer == "judge"
+    assert content in judge.calls[0][1]

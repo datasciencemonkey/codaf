@@ -265,7 +265,9 @@ def evaluate(
             )
         body = json.dumps(tool_input, sort_keys=True)
         subject = f"tool: {tool}\npaths: {', '.join(targets)}\ninput:\n{body}"
-        text = body
+        # File content is code, not a command: a migration may say DROP TABLE and partner app
+        # code may call w.apps. Only the fixed path check applies; the judge reads the content.
+        text = ""
     else:
         text = json.dumps(tool_input, sort_keys=True)
         subject = f"tool: {tool}\ninput:\n{text}"
@@ -287,7 +289,7 @@ def evaluate(
             f"Destructive action blocked ({label}). Do not retry it; continue with other work. "
             "The owner can approve it for a new attempt.",
         )
-    if tool in READ_ONLY_TOOLS or not (
+    if not (
         tool in SHELL_TOOLS
         or tool in FILE_WRITE_TOOLS
         or tool in PATCH_TOOLS
