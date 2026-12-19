@@ -1,91 +1,110 @@
 :root {
+  /* Workstation tokens on the Databricks palette (design spec §4.1, §14; #161). The core values
+     equal the Home pages' --pf-* tokens, which are scoped to .pf-page, so they are restated here:
+     canvas = --pf-ground, surface = --pf-panel, rail = --pf-fill, ink = --pf-ink, ink-secondary =
+     --pf-ink-2, rule = --pf-rule, rule-strong = --pf-ring, accent = --pf-lava, on-accent =
+     --pf-on-lava. styles.test.ts holds them equal and checks every text/surface pair clears 4.5:1.
+     Hex where FactoryCanvas3D reads the token (it ignores anything else). */
   color-scheme: light;
-  --canvas: #f3f5f8;
-  --rail: #eef1f6;
+  --canvas: #f9f7f4;
+  --rail: #eeede9;
   --surface: #ffffff;
-  --surface-subtle: #f8fafc;
+  --surface-subtle: #f9f7f4;
   --control: #ffffff;
-  --ink: #0f172a;
-  --ink-secondary: #334155;
-  --ink-muted: #475569;
-  --rule: #d8e0ea;
-  --rule-strong: #b6c2d2;
-  --accent: #c82d1c;
-  --accent-hover: #a82315;
-  --accent-ink: #c82d1c;
-  --on-accent: #ffffff;
-  --accent-tint: #fdf1ef;
-  --accent-border: rgba(200, 45, 28, 0.28);
-  --ok: #0f766e;
-  --ok-tint: #ecfaf6;
-  --ok-border: rgba(15, 118, 110, 0.28);
-  --warn: #9a4809;
-  --warn-border: #d97706;
-  --warn-tint: #fffbeb;
+  --ink: #0b2026;
+  --ink-secondary: #303f47;
+  /* --pf-ink-3 darkened a step: it must clear 4.5:1 on the rail and on tinted pills too */
+  --ink-muted: #536870;
+  --rule: rgba(107, 128, 136, 0.34);
+  --rule-strong: #bcc6ca;
+  /* Lava is a fill with Navy text on it (white on Lava is 3.6:1). Hover lightens, so the Navy
+     text gains contrast. Lava text on Oat is 3.4:1, so accent text uses a darker Lava ink. */
+  --accent: #ff3621;
+  --accent-hover: #ff5f46;
+  --accent-ink: #bd2b26;
+  --on-accent: #0b2026;
+  --accent-tint: #fff0ed;
+  --accent-border: rgba(255, 54, 33, 0.45);
+  --ok: #007a53;
+  --ok-tint: #ebf6f1;
+  --ok-border: rgba(0, 122, 83, 0.32);
+  /* Amber (--pf-deposit / --pf-deposit-ink) is for stopped and problem states */
+  --warn: #8a5800;
+  --warn-border: #a86b00;
+  --warn-tint: #fff6e0;
+  --warn-fill: #ffab00;
+  --on-warn: #0b2026;
   --err: #b42318;
-  --err-tint: #fef3f2;
+  --err-tint: #fdf0ee;
   --err-border: rgba(180, 35, 24, 0.3);
-  --info: #1d4ed8;
-  --info-tint: #eff6ff;
-  --info-border: rgba(29, 78, 216, 0.26);
-  --console-bg: #0b0f17;
-  --console-bar: #131926;
-  --console-border: #273247;
-  --console-ink: #e6edf3;
-  --console-muted: #94a3b8;
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
-  --shadow-lg: 0 2px 6px rgba(15, 23, 42, 0.08), 0 24px 56px -12px rgba(15, 23, 42, 0.3);
+  --info: #1d67a3;
+  --info-tint: #edf4fa;
+  --info-border: rgba(29, 103, 163, 0.28);
+  /* Landed results: a solid --pf-hit block (Navy on Oat, Oat on Navy) */
+  --hit: #0b2026;
+  --on-hit: #f9f7f4;
+  --console-bg: #0b2026;
+  --console-bar: #11292f;
+  --console-border: #3a535d;
+  --console-ink: #f9f7f4;
+  --console-muted: #9fb1b8;
+  --shadow-sm: 0 1px 2px rgba(11, 32, 38, 0.06);
+  --shadow-lg: 0 2px 6px rgba(11, 32, 38, 0.08), 0 24px 56px -12px rgba(11, 32, 38, 0.3);
   --edge-light: inset 0 1px 0 rgba(255, 255, 255, 0.8);
-  --press: inset 0 1px 2px rgba(15, 23, 42, 0.14);
-  --scrim: rgba(15, 23, 42, 0.4);
-  --topbar-glass: rgba(255, 255, 255, 0.86);
-  --fabric-wire: #a3b1c4;
-  --fabric-grid: rgba(15, 23, 42, 0.08);
-  --scroll-shadow: rgba(15, 23, 42, 0.16);
+  --press: inset 0 1px 2px rgba(11, 32, 38, 0.14);
+  --scrim: rgba(11, 32, 38, 0.4);
+  --topbar-glass: rgba(249, 247, 244, 0.88);
+  --fabric-wire: #a3b3b9;
+  --fabric-grid: rgba(11, 32, 38, 0.08);
+  --scroll-shadow: rgba(11, 32, 38, 0.16);
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --dur-fast: 140ms;
   --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* Self-hosted DM Mono (@fontsource/dm-mono 400/500, imported in main.tsx) */
+  --font-mono: "DM Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --canvas: #0b0f17;
-  --rail: #0f141f;
-  --surface: #141b29;
-  --surface-subtle: #1a2334;
-  --control: #1a2334;
-  --ink: #f1f5f9;
-  --ink-secondary: #cbd5e1;
-  --ink-muted: #94a3b8;
-  --rule: #243044;
-  --rule-strong: #374762;
-  /* Fill and ink are split in dark: white-on-fill and ink-on-surface both clear 4.5:1 */
-  --accent: #cf3320;
-  --accent-hover: #d63f2b;
-  --accent-ink: #f67360;
-  --accent-tint: rgba(229, 77, 56, 0.15);
-  --accent-border: rgba(246, 115, 96, 0.42);
-  --ok: #34d399;
-  --ok-tint: rgba(52, 211, 153, 0.12);
-  --ok-border: rgba(52, 211, 153, 0.34);
-  --warn: #fbbf24;
-  --warn-border: #f59e0b;
-  --warn-tint: rgba(245, 158, 11, 0.14);
-  --err: #f87171;
-  --err-tint: rgba(248, 113, 113, 0.14);
-  --err-border: rgba(248, 113, 113, 0.35);
-  --info: #60a5fa;
-  --info-tint: rgba(96, 165, 250, 0.14);
-  --info-border: rgba(96, 165, 250, 0.32);
+  --canvas: #0b2026;
+  --rail: #11292f;
+  --surface: #11292f;
+  --surface-subtle: #1b3139;
+  --control: #1b3139;
+  --ink: #f9f7f4;
+  --ink-secondary: #c2ccd0;
+  /* --pf-ink-3 lightened a step for the tinted pills on --surface-subtle */
+  --ink-muted: #9fb1b8;
+  --rule: rgba(124, 149, 157, 0.3);
+  --rule-strong: #3a535d;
+  --accent: #ff3621;
+  --accent-hover: #ff5f46;
+  --accent-ink: #ff7a66;
+  --accent-tint: rgba(255, 54, 33, 0.14);
+  --accent-border: rgba(255, 122, 102, 0.5);
+  --ok: #2dbe8a;
+  --ok-tint: rgba(0, 169, 114, 0.14);
+  --ok-border: rgba(45, 190, 138, 0.38);
+  --warn: #ffab00;
+  --warn-border: #ffab00;
+  --warn-tint: rgba(255, 171, 0, 0.14);
+  --warn-fill: #ffab00;
+  --err: #ff8f87;
+  --err-tint: rgba(255, 143, 135, 0.14);
+  --err-border: rgba(255, 143, 135, 0.38);
+  --info: #6bb6ec;
+  --info-tint: rgba(75, 163, 227, 0.14);
+  --info-border: rgba(107, 182, 236, 0.36);
+  --hit: #f9f7f4;
+  --on-hit: #0b2026;
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
   --shadow-lg: 0 2px 6px rgba(0, 0, 0, 0.35), 0 28px 60px -12px rgba(0, 0, 0, 0.7);
   --edge-light: inset 0 1px 0 rgba(255, 255, 255, 0.05);
   --press: inset 0 1px 2px rgba(0, 0, 0, 0.4);
-  --scrim: rgba(3, 6, 12, 0.6);
-  --topbar-glass: rgba(20, 27, 41, 0.84);
-  --fabric-wire: #44567a;
-  --fabric-grid: rgba(148, 163, 184, 0.11);
+  --scrim: rgba(4, 14, 17, 0.6);
+  --topbar-glass: rgba(17, 41, 47, 0.86);
+  --fabric-wire: #4c6670;
+  --fabric-grid: rgba(143, 163, 171, 0.11);
   --scroll-shadow: rgba(0, 0, 0, 0.55);
 }
 
@@ -803,7 +822,9 @@ h4 {
   color: var(--ok);
 }
 
-.codaf-pill.is-warn {
+/* A stopped run (#161) is the same amber as a warning */
+.codaf-pill.is-warn,
+.codaf-pill.is-stopped {
   background: var(--warn-tint);
   border-color: var(--warn-border);
   color: var(--warn);
@@ -819,6 +840,28 @@ h4 {
   background: var(--accent-tint);
   border-color: var(--accent-border);
   color: var(--accent-ink);
+}
+
+.codaf-pill.is-info {
+  background: var(--info-tint);
+  border-color: var(--info-border);
+  color: var(--info);
+}
+
+/* Run status pills use the event display's encoding (design spec §3, §14): results landed are a
+   solid block, a stopped run is amber (.is-stopped, with .is-warn above), a drafted run (or one
+   waiting on the owner) is dashed. */
+.codaf-pill.is-landed {
+  background: var(--hit);
+  border-color: var(--hit);
+  color: var(--on-hit);
+}
+
+.codaf-pill.is-drafted {
+  background: transparent;
+  border-style: dashed;
+  border-color: var(--ink-muted);
+  color: var(--ink-secondary);
 }
 
 .codaf-dot {
@@ -1691,7 +1734,7 @@ input::placeholder {
   border-radius: 999px;
   font-family: var(--font-mono);
   font-size: 0.7rem;
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: 0.04em;
   line-height: 1.5;
 }
@@ -2333,7 +2376,7 @@ code {
 .codaf-pref-key {
   font-family: var(--font-mono);
   font-size: 0.84375rem;
-  font-weight: 650;
+  font-weight: 500;
   color: var(--ink);
   max-width: 100%;
   min-width: 0;

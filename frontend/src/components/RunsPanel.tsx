@@ -69,14 +69,17 @@ const CANCELLABLE = new Set([
 ]);
 /** Runs that stopped and wait on a human: their summary says why, in plain text. */
 const EXPLAINED = new Set(["failed", "needs_human"]);
-const OK_STATES = new Set(["done", "in_review"]);
+const LANDED_STATES = new Set(["done", "in_review"]);
 const NEUTRAL_STATES = new Set(["cancelled", "closed_unmerged"]);
 
+/** The event display's encoding (design spec §3, §14): landed solid, stopped amber, a run waiting
+ * on the owner dashed, runs in flight blue. */
 function stateTone(state: string): string {
-  if (OK_STATES.has(state)) return "codaf-pill is-ok";
-  if (EXPLAINED.has(state)) return "codaf-pill is-err";
+  if (LANDED_STATES.has(state)) return "codaf-pill is-landed";
+  if (EXPLAINED.has(state) || state === "paused_auth") return "codaf-pill is-stopped";
+  if (state === "awaiting_input") return "codaf-pill is-drafted";
   if (NEUTRAL_STATES.has(state)) return "codaf-pill";
-  return "codaf-pill is-warn";
+  return "codaf-pill is-info";
 }
 
 /* ------------------------------------------------------------------ */

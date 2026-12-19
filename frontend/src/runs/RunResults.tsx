@@ -111,7 +111,7 @@ export function parseRunResults(raw: unknown): RunResultsData | null {
 
 interface OutcomeView {
   label: string;
-  tone: "ok" | "err" | "warn" | "info" | "neutral";
+  tone: "landed" | "warn" | "drafted" | "info" | "neutral";
   /** Heading over `reason`, when the outcome comes with one. */
   reasonLabel?: string;
 }
@@ -119,13 +119,13 @@ interface OutcomeView {
 function outcomeView(outcome: string, state: string, target?: string): OutcomeView {
   switch (outcome) {
     case "pr_opened":
-      return { label: "Pull request opened", tone: "ok" };
+      return { label: "Pull request opened", tone: "landed" };
     case "no_changes":
       return { label: "No changes", tone: "neutral", reasonLabel: "What happened" };
     case "hardening_failed":
-      return { label: "Worker hardening failed", tone: "err", reasonLabel: "Why it stopped" };
+      return { label: "Worker hardening failed", tone: "warn", reasonLabel: "Why it stopped" };
     case "failed":
-      return { label: "Run failed", tone: "err", reasonLabel: "Why it failed" };
+      return { label: "Run failed", tone: "warn", reasonLabel: "Why it failed" };
     case "needs_human":
       return { label: "Needs you", tone: "warn", reasonLabel: "Why it needs you" };
     case "sign_in_required":
@@ -139,7 +139,7 @@ function outcomeView(outcome: string, state: string, target?: string): OutcomeVi
         tone: "info",
       };
     case "awaiting_input":
-      return { label: "Waiting for your answer", tone: "warn" };
+      return { label: "Waiting for your answer", tone: "drafted" };
     case "cancelled":
       return { label: "Cancelled", tone: "neutral" };
     default:

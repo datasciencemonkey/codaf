@@ -240,7 +240,7 @@ export function AttentionQueue({
               <>
                 <div className="codaf-item-row">
                   <div className="codaf-item-title-group">
-                    <span className="codaf-pill is-accent">Ticket Approval</span>
+                    <span className="codaf-pill is-drafted">Ticket Approval</span>
                     <strong>
                       {item.factory_id} #{item.issue_number}: {item.title}
                     </strong>
@@ -340,11 +340,7 @@ export function AttentionQueue({
                   <div className="codaf-item-title-group">
                     <span
                       className={
-                        item.kind === "in_review"
-                          ? "codaf-pill is-ok"
-                          : item.kind === "paused_auth"
-                            ? "codaf-pill is-warn"
-                            : "codaf-pill is-err"
+                        item.kind === "in_review" ? "codaf-pill is-landed" : "codaf-pill is-stopped"
                       }
                     >
                       {item.kind.replace("_", " ")}

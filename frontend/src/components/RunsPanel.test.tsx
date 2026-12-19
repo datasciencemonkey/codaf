@@ -96,14 +96,17 @@ describe("RunsPanel run cards (#101)", () => {
     expect(meta).toContain("attempt 2");
   });
 
-  it("shows a readable state pill toned by outcome", () => {
-    renderPanel();
+  it("tones the state pill in the event display encoding (#161)", () => {
+    // Landed solid, stopped amber, waiting on the owner dashed, in flight blue
+    const WAITING = { ...RUNNING, run_id: "run-w", state: "awaiting_input" };
+    renderPanel({ runs: [FAILED, REVIEW, RUNNING, WAITING] });
     const pill = (runId: string) => within(card(runId)).getByTestId("run-state");
     expect(pill(FAILED.run_id).textContent).toBe("failed");
-    expect(pill(FAILED.run_id).className).toContain("is-err");
+    expect(pill(FAILED.run_id).className).toContain("is-stopped");
     expect(pill(REVIEW.run_id).textContent).toBe("in review");
-    expect(pill(REVIEW.run_id).className).toContain("is-ok");
-    expect(pill(RUNNING.run_id).className).toContain("is-warn");
+    expect(pill(REVIEW.run_id).className).toContain("is-landed");
+    expect(pill(RUNNING.run_id).className).toContain("is-info");
+    expect(pill("run-w").className).toContain("is-drafted");
   });
 
   it("shows how long ago the run last moved, as a machine-readable <time>", () => {

@@ -121,7 +121,7 @@ button.codaf-pill.codaf-sc-trigger:hover:not(:disabled) {
   flex: 1;
   font-family: var(--font-mono);
   font-size: 1.125rem;
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: 0.06em;
   padding: 6px 10px;
   border-radius: 7px;
