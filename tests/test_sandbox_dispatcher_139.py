@@ -28,6 +28,7 @@ from codaf.execution.sandbox import (
     SecureCodeSignInRequiredError,
     agent_argv,
     public_clone_url,
+    resume_argv,
 )
 from codaf.interfaces.credentials import (
     BrokerCredentialProvider,
@@ -271,6 +272,18 @@ def test_agent_argv_starts_with_the_raw_binary() -> None:
     claude = PreparedWorker(claude_attempt, checks, AGENT_BINARIES[AgentHarness.CLAUDE])
     argv = agent_argv(claude, "p")
     assert argv[:3] == ["/usr/local/libexec/claude", "-p", "p"]
+
+    # #191, verified live on 9cefok (Claude 2.1.348, Codex 0.178): resume by explicit id. Codex
+    # takes its flags before `resume` (it rejects -s after it); never `--last` (cwd-scoped, it
+    # silently starts a new thread).
+    sid = "3f2b8c1e-0a4d-4e6f-9b7a-1c2d3e4f5a6b"
+    assert resume_argv(claude, sid, "go on") == [
+        "/usr/local/libexec/claude", "-p", "go on", "--resume", sid, *argv[3:]
+    ]
+    assert resume_argv(codex, sid, "go on") == [
+        *agent_argv(codex, "x")[:-1], "resume", sid, "go on"
+    ]
+    assert resume_argv(codex, "not-a-session", "go on") is None
 
 
 # --- create: secure code required, hardening slot required, then pf-run-* -------------------

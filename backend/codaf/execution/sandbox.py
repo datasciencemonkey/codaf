@@ -311,12 +311,15 @@ def agent_argv(prepared: PreparedWorker, prompt: str) -> list[str]:
 
 def resume_argv(prepared: PreparedWorker, session_id: str, prompt: str) -> list[str] | None:
     """The agent command that resumes ``session_id`` in a fresh Sandbox (spec §9.5 step 4), or
-    None when the harness cannot resume (the attempt then restarts from wip.bundle)."""
+    None for an id that is not a session id (the attempt then restarts from wip.bundle)."""
     if not approvals.SESSION_ID_RE.match(session_id):
         return None
-    if prepared.attempt.harness is AgentHarness.CODEX:
-        return None
     argv = agent_argv(prepared, prompt)
+    if prepared.attempt.harness is AgentHarness.CODEX:
+        # Verified live (#191, Codex 0.178): flags go before `resume` (-s after it is rejected);
+        # the explicit thread id, never `--last` (cwd-scoped: it silently starts a new thread).
+        return [*argv[:-1], "resume", session_id, prompt]
+    # Verified live (#191, Claude 2.1.348): an explicit --resume id works from any cwd.
     return [*argv[:3], "--resume", session_id, *argv[3:]]
 
 
@@ -621,10 +624,11 @@ class SandboxTarget:
         """wip.bundle and the session snapshot from the previous attempt's run folder (§9.5).
 
         Both are agent-written: the bundle only seeds the branch (BundleChecker still checks
-        the result), and the snapshot only goes back to the same agent. Claude resumes its
-        session; without a usable snapshot (or for Codex) the agent restarts from wip.bundle
-        with the full instructions, which carry the prior attempt's summary and the owner's
-        decisions. ``manifest`` is updated in place.
+        the result), and the snapshot only goes back to the same agent. Claude (``--resume``)
+        and Codex (``exec resume``) resume their session (both verified live, #191); without a
+        usable snapshot the agent restarts from wip.bundle with the full instructions, which
+        carry the prior attempt's summary and the owner's decisions. ``manifest`` is updated in
+        place.
         """
         plan = self._resume
         if plan is None:

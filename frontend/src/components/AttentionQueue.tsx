@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { isAllowedOpenUrl } from "../a2ui/A2UISurface";
 // Also brings in runResults.styles.css: injection cards reuse the judge pill styles
-import { judgeCounts, judgeScore, type JudgeFlag } from "../runs/RunResults";
+import { judgeCounts, judgeScore, openSecureCodeSignIn, type JudgeFlag } from "../runs/RunResults";
 import { AlertIcon, CheckIcon, CloseIcon, ShieldIcon } from "./Icons";
 
 export type KnownAttentionKind =
@@ -44,6 +44,21 @@ export interface ProposalTicket {
   approved: boolean;
   /** Built server-side from the owner-registered factory repo, never from ticket text */
   issue_url?: string | null;
+}
+
+/** One call PartyFact's guard blocked (#191). `command` and `reason` are agent-written text. */
+export interface BlockedCall {
+  request_id: number;
+  tool: string;
+  command: string;
+  /** The server's sha256 of `command`; the browser recomputes it before approving */
+  command_sha256: string;
+  reason?: string | null;
+  approvable: boolean;
+  /** Fixed server text, e.g. "Never approvable: PartyFact self-protection (...)" */
+  not_approvable_reason?: string | null;
+  status: "pending" | "approved" | "rejected" | (string & {});
+  decision_note?: string | null;
 }
 
 export interface AttentionItem {
@@ -89,6 +104,10 @@ export interface AttentionItem {
   /** Proposed issues with no ticket any more: the proposal can only be dismissed */
   unknown_issues?: number[];
   created_at?: string;
+  /** awaiting_input (#191): blocked calls waiting for Approve or Reject */
+  approvals?: BlockedCall[];
+  /** The next attempt needs the secure-code sign-in (spec §6.4) */
+  sign_in_required?: boolean;
 }
 
 type FilterKey = "all" | "questions" | "tickets" | "mcp" | "judge" | "runs";
@@ -194,6 +213,116 @@ function InjectionCard({
       <span className="codaf-muted">
         Guardrail activity: convenience copy from the run folder, not an audit record.
       </span>
+    </>
+  );
+}
+
+function blockedStatus(call: BlockedCall): { label: string; className: string } {
+  if (call.status === "approved") return { label: "Approved", className: "codaf-pill is-ok" };
+  if (call.status === "rejected") return { label: "Rejected", className: "codaf-pill is-stopped" };
+  if (!call.approvable) return { label: "Never approvable", className: "codaf-pill is-err" };
+  return { label: "Waiting for you", className: "codaf-pill is-drafted" };
+}
+
+/** Calls PartyFact's guard blocked in an attempt (#191, spec §9.5): approve or reject each. */
+function BlockedCallsCard({
+  item,
+  stepUp,
+  onApprove,
+  onReject,
+}: {
+  item: AttentionItem;
+  stepUp: string;
+  onApprove?: (item: AttentionItem, call: BlockedCall) => void;
+  onReject?: (item: AttentionItem, call: BlockedCall, note: string) => void;
+}) {
+  const [notes, setNotes] = useState<Record<number, string>>({});
+  const calls = item.approvals ?? [];
+  return (
+    <>
+      <div role="alert" className="codaf-untrusted-head" data-testid="untrusted-agent-banner">
+        <AlertIcon size={15} />
+        <span>
+          <strong>Untrusted Agent Commands</strong> — PartyFact&apos;s guard blocked these calls;
+          plain text only (no formatting or links)
+        </span>
+        {item.factory_id && <span className="codaf-pill">{item.factory_id}</span>}
+      </div>
+      <span className="codaf-muted">
+        {item.factory_id} #{item.issue_number} ({item.run_id ?? item.id}). Approving allows
+        exactly this text, in the next attempt only. A rejected call stays blocked; your note goes
+        to the agent.
+      </span>
+      {item.sign_in_required && (
+        <div className="codaf-blocked-signin" data-testid="blocked-calls-sign-in">
+          <span>
+            Sign in with secure code to continue: the next attempt starts only with the
+            secure-code sign-in.
+          </span>
+          <button type="button" onClick={openSecureCodeSignIn}>
+            Sign in with secure code
+          </button>
+        </div>
+      )}
+      <ul className="codaf-proposal-list">
+        {calls.map((call) => {
+          const status = blockedStatus(call);
+          const pending = call.status === "pending";
+          return (
+            // Agent-written text: React text nodes inside <pre>, never markup or a link
+            <li key={call.request_id} className="codaf-blocked-call" data-testid="blocked-call">
+              <span className="codaf-meta-strip">
+                <span className={status.className}>{status.label}</span>
+                <span className="codaf-pill codaf-mono">{call.tool}</span>
+                <span className="codaf-pill codaf-mono" title={call.command_sha256}>
+                  sha256 {call.command_sha256.slice(0, 12)}
+                </span>
+              </span>
+              <pre className="codaf-plain-pre" data-testid="blocked-call-text">
+                {call.command}
+              </pre>
+              {call.reason && <span className="codaf-muted">Guard said: {call.reason}</span>}
+              {!call.approvable && call.not_approvable_reason && (
+                <span className="codaf-blocked-never">{call.not_approvable_reason}</span>
+              )}
+              {!pending && call.decision_note && (
+                <span className="codaf-muted">Your note: {call.decision_note}</span>
+              )}
+              {pending && (
+                <div className="codaf-input-row">
+                  <input
+                    aria-label="Note for the agent"
+                    placeholder="Optional note for the agent if you reject"
+                    value={notes[call.request_id] ?? ""}
+                    onChange={(e) =>
+                      setNotes((prev) => ({ ...prev, [call.request_id]: e.target.value }))
+                    }
+                  />
+                  {call.approvable && (
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      aria-label="Approve"
+                      onClick={() => onApprove?.(item, call)}
+                    >
+                      <CheckIcon size={14} />
+                      <span>Approve{stepUp}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-label="Reject"
+                    onClick={() => onReject?.(item, call, (notes[call.request_id] ?? "").trim())}
+                  >
+                    <CloseIcon size={14} />
+                    <span>Reject</span>
+                  </button>
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
     </>
   );
 }
@@ -308,6 +437,8 @@ interface Props {
   onRejectMcp?: (item: AttentionItem) => void;
   onApproveProposal?: (item: AttentionItem) => void;
   onDismissProposal?: (item: AttentionItem) => void;
+  onApproveCommand?: (item: AttentionItem, call: BlockedCall) => void;
+  onRejectCommand?: (item: AttentionItem, call: BlockedCall, note: string) => void;
   onRetryRun?: (runId: string) => void;
   onOpenSetup?: () => void;
   onInspectRun?: (runId: string) => void;
@@ -325,6 +456,8 @@ export function AttentionQueue({
   onRejectMcp,
   onApproveProposal,
   onDismissProposal,
+  onApproveCommand,
+  onRejectCommand,
   onRetryRun,
   onOpenSetup,
   onInspectRun,
@@ -403,7 +536,16 @@ export function AttentionQueue({
             className={articleClass(item)}
             data-testid={`attention-${item.kind}`}
           >
-            {item.kind === "awaiting_input" && (
+            {item.kind === "awaiting_input" && (item.approvals ?? []).length > 0 && (
+              <BlockedCallsCard
+                item={item}
+                stepUp={stepUp}
+                onApprove={onApproveCommand}
+                onReject={onRejectCommand}
+              />
+            )}
+
+            {item.kind === "awaiting_input" && (item.approvals ?? []).length === 0 && (
               <>
                 <div
                   role="alert"

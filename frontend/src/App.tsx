@@ -6,7 +6,7 @@ import {
   WebAuthnCancelledError,
 } from "./auth/webauthn";
 import { SecureCodeSignIn } from "./auth/SecureCodeSignIn";
-import { AttentionQueue, type AttentionItem } from "./components/AttentionQueue";
+import { AttentionQueue, type AttentionItem, type BlockedCall } from "./components/AttentionQueue";
 import { ChatStarterChips } from "./components/ChatStarterChips";
 import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
 import { LiveEventStrip } from "./components/LiveEventStrip";
@@ -99,6 +99,13 @@ interface ConversationSummary {
   mode: string;
   title: string;
   updated_at: string | null;
+}
+
+/** Lowercase hex sha256 of the UTF-8 text, or null where Web Crypto is unavailable. */
+async function sha256Hex(text: string): Promise<string | null> {
+  if (!globalThis.crypto?.subtle) return null;
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 function fetchWithTimeout(url: string, timeoutMs = 10_000): Promise<Response> {
@@ -1441,6 +1448,49 @@ export function App({
     }
   };
 
+  // #191: the hash is recomputed here over the exact text the card displayed, and the server
+  // checks it against its own hash of the stored text. A hash from anywhere else is never used.
+  const handleApproveCommand = async (item: AttentionItem, call: BlockedCall) => {
+    const runId = item.run_id ?? item.id;
+    if (!isLiveMode || !csrfToken) return;
+    const shown = await sha256Hex(call.command);
+    if (!shown || shown !== call.command_sha256) {
+      showNotice("This command changed since it was shown: refresh and re-inspect", "err");
+      return;
+    }
+    const path = `/api/runs/${encodeURIComponent(runId)}/approvals/${call.request_id}/approve`;
+    const rawBody = JSON.stringify({ expected_command_sha256: shown });
+    const resp = await fetch(path, {
+      method: "POST",
+      headers: await mutatingHeaders("POST", path, rawBody, `Approve a blocked call on ${runId}`),
+      body: rawBody,
+    });
+    if (resp.ok) {
+      showNotice(`Approved for the next attempt of ${runId} only`);
+    } else {
+      showNotice(await readErrorDetail(resp), "err");
+    }
+    await refreshLiveState();
+  };
+
+  const handleRejectCommand = async (item: AttentionItem, call: BlockedCall, note: string) => {
+    const runId = item.run_id ?? item.id;
+    if (!isLiveMode || !csrfToken) return;
+    const path = `/api/runs/${encodeURIComponent(runId)}/approvals/${call.request_id}/reject`;
+    const rawBody = JSON.stringify({ note });
+    const resp = await fetch(path, {
+      method: "POST",
+      headers: await mutatingHeaders("POST", path, rawBody, `Reject a blocked call on ${runId}`),
+      body: rawBody,
+    });
+    if (resp.ok) {
+      showNotice(`Rejected the blocked call on ${runId}`);
+    } else {
+      showNotice(await readErrorDetail(resp), "err");
+    }
+    await refreshLiveState();
+  };
+
   const handleConfirmPreference = async (prefId: string) => {
     if (isLiveMode && csrfToken) {
       const path = `/api/preferences/${encodeURIComponent(prefId)}/activate`;
@@ -2520,6 +2570,12 @@ export function App({
               onRejectMcp={(item) => void runGuarded(() => handleRejectMcp(item))}
               onApproveProposal={(item) => void runGuarded(() => handleApproveProposal(item))}
               onDismissProposal={(item) => void runGuarded(() => handleDismissProposal(item))}
+              onApproveCommand={(item, call) =>
+                void runGuarded(() => handleApproveCommand(item, call))
+              }
+              onRejectCommand={(item, call, note) =>
+                void runGuarded(() => handleRejectCommand(item, call, note))
+              }
               onRetryRun={(runId) => void runGuarded(() => handleRetryRun(runId))}
               onOpenSetup={() => openSettings("connections")}
               onInspectRun={(runId) => {

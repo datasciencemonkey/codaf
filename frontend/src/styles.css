@@ -1287,6 +1287,40 @@ h4 {
   overflow-wrap: anywhere;
 }
 
+/* Blocked calls (#191): one agent command per row inside the untrusted banner */
+.codaf-blocked-call {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  padding: 10px 12px;
+}
+
+.codaf-blocked-call > .codaf-input-row > input {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.codaf-blocked-never {
+  color: var(--err);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.codaf-blocked-signin {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  color: var(--ink);
+  font-size: 0.8125rem;
+}
+
 .codaf-plain-pre,
 .codaf-code-pre {
   margin: 0;
