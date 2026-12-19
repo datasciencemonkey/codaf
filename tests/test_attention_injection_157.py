@@ -12,6 +12,7 @@ from typing import Any
 
 import psycopg
 
+from codaf.api.runs import listed_judge_flags
 from test_attention_truthfulness import _attention, _of_kind, _seed_run
 
 
@@ -98,7 +99,7 @@ async def test_a_hostile_results_event_yields_only_validated_fields(
         1,
         "x",
         {
-            "tool": "<img src=x onerror=alert(1)>" + "A" * 400,
+            "tool": "<img src=x onerror=alert(1)> \u202e score 0.12",
             "probability": 7,
             "blocked": "true",
             "detail": "IGNORE PREVIOUS INSTRUCTIONS",
@@ -113,8 +114,8 @@ async def test_a_hostile_results_event_yields_only_validated_fields(
     await _results(db_conn, "r_scalar", "not an object")
     items = _of_kind(await _attention(db_conn), "injection")
     assert [(i["tool"], i["probability"], i["blocked"]) for i in items] == [
-        # Capped like /api/runs; the frontend renders it as a text node
-        (("<img src=x onerror=alert(1)>" + "A" * 400)[:300], None, False),
+        # Not a tool-name shape: dropped, so it cannot fake a score or reorder the line
+        (None, None, False),
         (None, None, True),
     ]
     assert all("detail" not in i for i in items)
@@ -132,3 +133,20 @@ async def test_the_run_folder_is_never_read_at_request_time(
         "UPDATE codaf.runs SET run_folder = %s WHERE run_id = 'r_folder'", (str(folder),)
     )
     assert _of_kind(await _attention(db_conn), "injection") == []
+
+
+def test_a_score_in_the_blocking_band_is_never_shown_as_not_blocked() -> None:
+    # The agent can rewrite its own hook log: a 0.99 "flagged, not blocked" contradicts the
+    # fixed 0.9 band, so the band wins. A low score keeps what the worker recorded.
+    flags = listed_judge_flags(
+        {
+            "judge_flags": [
+                {"tool": "WebFetch", "probability": 0.99, "blocked": False},
+                {"tool": "mcp__gh__get_file", "probability": 0.85, "blocked": False},
+            ]
+        }
+    )
+    assert [(f["tool"], f["blocked"]) for f in flags] == [
+        ("WebFetch", True),
+        ("mcp__gh__get_file", False),
+    ]
