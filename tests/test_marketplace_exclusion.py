@@ -36,9 +36,13 @@ def test_audit_fails_when_night_owl_or_pat_rotator_leaks_into_core(tmp_path: Pat
     root = _copy_minimal_repo(tmp_path)
     (root / "backend" / "codaf" / "night_owl.py").write_text("# forbidden\n")
     (root / "backend" / "codaf" / "leak.py").write_text("from codaf_night_owl import pat_rotator\n")
+    # `rotate_pat` is the ban's other spelling and reports under the same label, so the
+    # assertion below names its own file.
+    (root / "backend" / "codaf" / "leak_rotate.py").write_text("rotate_pat()\n")
     errors = audit_repo(root)
     assert any("night_owl" in e for e in errors)
     assert any("pat_rotator" in e for e in errors)
+    assert any("pat_rotator" in e and e.endswith("backend/codaf/leak_rotate.py") for e in errors)
 
 
 def test_audit_fails_if_marketplace_dab_missing_extras_exclude(tmp_path: Path) -> None:
