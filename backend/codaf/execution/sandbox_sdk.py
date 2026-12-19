@@ -87,6 +87,30 @@ def _is_not_found(exc: BaseException) -> bool:
     return isinstance(exc, NotFound)
 
 
+def _out_of_reach(exc: BaseException) -> bool:
+    """Whether an SDK call's failure says the Sandboxes API is out of reach (#163).
+
+    Transport failures (anything that is not an API error reply), identity refusals and
+    server-side outages count. Any other API error (a bad request, a conflict on a stopping
+    Sandbox) is an answer: the API is reachable, so the cached state is left alone.
+    """
+    from databricks.sdk import errors
+
+    if not isinstance(exc, errors.DatabricksError):
+        return True
+    return isinstance(
+        exc,
+        (
+            errors.PermissionDenied,
+            errors.Unauthenticated,
+            errors.NotImplemented,
+            errors.InternalError,
+            errors.TemporarilyUnavailable,
+            errors.DeadlineExceeded,
+        ),
+    )
+
+
 def _redact(text: str, token: str) -> str:
     return text.replace(token, "[redacted]") if token else text
 
@@ -211,7 +235,8 @@ class SdkSandboxClient:
             if on_not_found is not None and _is_not_found(exc):
                 self._record(None)  # the API answered: that Sandbox is gone
                 raise on_not_found() from None
-            self._record(type(exc).__name__)
+            if _out_of_reach(exc):
+                self._record(type(exc).__name__)
             message = _redact(str(exc), token)
             raise SandboxClientError(
                 f"sandbox {op} failed: {type(exc).__name__}: {message}"
@@ -228,18 +253,29 @@ class SdkSandboxClient:
         self._last_at = time.monotonic()
 
     async def _run_probe(self, timeout_seconds: float) -> SandboxReachability:
+        # The token is fetched outside any deadline: it may be a single-use refresh at the IdP,
+        # and cancelling that mid-flight would lose the rotated token (and the sign-in).
         try:
-            # One page of one Sandbox: a read, never a create
-            await asyncio.wait_for(
-                self._call("probe", lambda api: next(iter(api.list_sandboxes(page_size=1)), None)),
-                timeout_seconds,
-            )
+            token = await self._provider.access_token()
         except CredentialUnavailableError:
-            return _NEEDS_SIGN_IN
+            if not await self._provider.is_available():
+                return _NEEDS_SIGN_IN
+            return SandboxReachability(
+                state="unreachable", checked_at=time.time(), error="CredentialUnavailableError"
+            )
+
+        def run() -> None:
+            # One page of one Sandbox: a read, never a create
+            next(iter(self._api_factory(token).list_sandboxes(page_size=1)), None)
+
+        try:
+            await asyncio.wait_for(asyncio.to_thread(run), timeout_seconds)
         except TimeoutError:
             self._record("TimeoutError")
-        except SandboxClientError:
-            pass  # recorded by _call
+        except Exception as exc:  # any failure to list is "could not list"; type name only
+            self._record(type(exc).__name__)
+        else:
+            self._record(None)
         return self._last or SandboxReachability(state="unreachable", checked_at=time.time())
 
     async def reachability(
@@ -250,17 +286,29 @@ class SdkSandboxClient:
     ) -> SandboxReachability:
         """Whether the Sandboxes API answers this install's secure-code identity.
 
-        Signed out: ``needs_sign_in`` and no call (there is no OBO Sandbox path in v1). Otherwise
-        the last SDK call's outcome if it is at most ``max_age_seconds`` old, else one
-        lightweight list probe shared by every concurrent caller.
+        * Signed out: ``needs_sign_in`` and no call (v1 has no OBO Sandbox path), whatever is
+          cached.
+        * The last SDK call's outcome while it is at most ``max_age_seconds`` old.
+        * Stale: the last outcome at once, while one background list probe (shared by every
+          caller) refreshes it, so no page load waits for it.
+        * Nothing yet: wait for that probe, at most ``timeout_seconds``. The probe itself is
+          shielded and keeps going, so its answer is cached for the next read.
         """
         if not await self._provider.is_available():
             return _NEEDS_SIGN_IN
-        if self._last is not None and time.monotonic() - self._last_at <= max_age_seconds:
-            return self._last
+        last = self._last
+        if last is not None and time.monotonic() - self._last_at <= max_age_seconds:
+            return last
         if self._probe is None or self._probe.done():
             self._probe = asyncio.ensure_future(self._run_probe(timeout_seconds))
-        return await asyncio.shield(self._probe)
+        if last is not None:
+            return last
+        try:
+            return await asyncio.wait_for(asyncio.shield(self._probe), timeout_seconds)
+        except TimeoutError:
+            return SandboxReachability(
+                state="unreachable", checked_at=time.time(), error="TimeoutError"
+            )
 
     def _info(self, sandbox: Any, *, idle_timeout_seconds: int | None = None) -> SandboxInfo:
         spec = getattr(sandbox, "spec", None)

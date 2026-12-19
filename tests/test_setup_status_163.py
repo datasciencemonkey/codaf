@@ -12,13 +12,18 @@ from typing import Any
 
 import httpx
 import pytest
-from databricks.sdk.errors import NotFound, PermissionDenied
+from databricks.sdk.errors import BadRequest, NotFound, PermissionDenied
 
 from codaf.app import create_main_app
 from codaf.config import load_settings
 from codaf.execution.sandbox_sdk import SdkSandboxClient
 from codaf.execution.worker_bootstrap import SandboxWorkerPreparer, WorkerGuardSettings
-from codaf.interfaces.credentials import BrokerCredentialProvider
+from codaf.interfaces.credentials import (
+    BrokerCredentialProvider,
+    CredentialKind,
+    CredentialUnavailableError,
+)
+from codaf.interfaces.sandbox import SandboxClientError
 from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
 
 HOST = "https://ws-163.cloud.databricks.com"
@@ -42,23 +47,26 @@ class _Api:
         yield from ()
 
     def get_sandbox(self, name: str) -> Any:
+        if self.error is not None:
+            raise self.error
         raise NotFound(f"{name} not found")
 
 
-def _client(api: _Api, *, state: str = "RUNNING") -> SdkSandboxClient:
-    broker = FakeCredentialBroker(token=TOKEN, state=state)
+def _client(api: _Api, *, broker: Any = None) -> SdkSandboxClient:
     return SdkSandboxClient(
         workspace_host=HOST,
-        credential_provider=BrokerCredentialProvider(broker),
+        credential_provider=BrokerCredentialProvider(broker or FakeCredentialBroker(token=TOKEN)),
         api_factory=lambda token: api,
     )
 
 
 async def test_signed_out_reports_needs_sign_in_without_calling_the_sdk() -> None:
     api = _Api()
-    client = _client(api, state="SIGNED_OUT")
-    status = await client.reachability()
-    assert status.state == "needs_sign_in"
+    broker = FakeCredentialBroker(token=TOKEN)
+    client = _client(api, broker=broker)
+    assert await client.get("gone") is None  # a fresh answer, from before the sign-out
+    broker._state = "SIGNED_OUT"
+    assert (await client.reachability()).state == "needs_sign_in"
     assert api.lists == []
 
 
@@ -71,11 +79,30 @@ async def test_the_last_sdk_call_is_reused_and_a_stale_one_probes_once() -> None
     assert cached.state == "reachable"
     assert api.lists == []
 
-    probed = await asyncio.gather(*(client.reachability(max_age_seconds=0) for _ in range(3)))
-    assert {s.state for s in probed} == {"reachable"}
-    # One page of one Sandbox, once, however many page loads ask at the same time
+    # Stale: page loads get the last answer at once while one probe refreshes it
+    stale = await asyncio.gather(*(client.reachability(max_age_seconds=0) for _ in range(3)))
+    assert stale == [cached] * 3
+    await asyncio.sleep(0.05)
+    # One page of one Sandbox, once, however many page loads asked
     assert api.lists == [1]
-    assert probed[0].checked_at is not None and probed[0].checked_at >= cached.checked_at
+    fresh = await client.reachability()
+    assert fresh.state == "reachable" and fresh.checked_at > cached.checked_at
+
+
+async def test_only_failures_that_say_the_api_is_out_of_reach_mark_it_unreachable() -> None:
+    api = _Api()
+    client = _client(api)
+    assert await client.get("gone") is None
+    # The API answered a bad request: still reachable
+    api.error = BadRequest("sandbox is stopping")
+    with pytest.raises(SandboxClientError):
+        await client.get("stopping")
+    assert (await client.reachability()).state == "reachable"
+    api.error = PermissionDenied("no access")
+    with pytest.raises(SandboxClientError):
+        await client.get("x")
+    status = await client.reachability()
+    assert (status.state, status.error) == ("unreachable", "PermissionDenied")
 
 
 @pytest.mark.parametrize(
@@ -87,10 +114,60 @@ async def test_the_last_sdk_call_is_reused_and_a_stale_one_probes_once() -> None
 )
 async def test_a_failed_probe_is_reported_by_error_type_only(api: _Api, error: str) -> None:
     client = _client(api)
-    status = await client.reachability(max_age_seconds=0, timeout_seconds=0.05)
+    status = await client.reachability(timeout_seconds=0.05)
     assert status.state == "unreachable"
     assert status.error == error
     assert TOKEN not in repr(status)
+
+
+class _SlowProvider:
+    """A secure-code provider whose token fetch (a single-use refresh) outlasts the probe."""
+
+    kind = CredentialKind.SECURE_CODE
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.completed = 0
+        self.cancelled = 0
+
+    async def is_available(self) -> bool:
+        return True
+
+    async def access_token(self) -> str:
+        try:
+            await asyncio.sleep(0.2)
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
+        self.completed += 1
+        if self.fail:
+            raise CredentialUnavailableError(self.kind, "REFRESH_FAILED")
+        return TOKEN
+
+
+async def test_the_probe_deadline_never_cancels_a_token_refresh() -> None:
+    api = _Api()
+    provider = _SlowProvider()
+    client = SdkSandboxClient(
+        workspace_host=HOST, credential_provider=provider, api_factory=lambda token: api
+    )
+    status = await client.reachability(timeout_seconds=0.05)
+    assert (status.state, status.error) == ("unreachable", "TimeoutError")
+    await asyncio.sleep(0.3)
+    assert (provider.completed, provider.cancelled) == (1, 0)
+    # The probe finished on its own and its answer is the cached one
+    assert api.lists == [1]
+    assert (await client.reachability()).state == "reachable"
+
+
+async def test_a_token_that_fails_while_signed_in_is_not_reported_as_signed_out() -> None:
+    client = SdkSandboxClient(
+        workspace_host=HOST,
+        credential_provider=_SlowProvider(fail=True),
+        api_factory=lambda token: _Api(),
+    )
+    status = await client.reachability()
+    assert (status.state, status.error) == ("unreachable", "CredentialUnavailableError")
 
 
 async def _status(app: Any) -> dict[str, Any]:
