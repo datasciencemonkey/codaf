@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Audit CoDAF repo & staged Marketplace sync tree for Marketplace compliance (#39)."""
+"""Audit the CoDAF repo for Marketplace compliance: the DAB-synced working tree (#39), or with
+``--git-ref <ref>`` the tree a listing ships at a release ref (#195)."""
 
 from __future__ import annotations
 
@@ -220,17 +221,16 @@ def stage_marketplace_files(root: Path, dab: dict[str, Any]) -> list[Path]:
     return staged
 
 
-def audit_repo(root: Path) -> list[str]:
-    """Return a list of Marketplace compliance errors (empty list == PASS)."""
+def _audit_config(dab_text: str | None, app_yaml_text: str | None) -> tuple[list[str], dict]:
+    """databricks.yml and app.yaml rules (shared by the working-tree and the git-ref audits)."""
     errors: list[str] = []
 
     # 1. Verify root databricks.yml marketplace target is default & excludes required paths
-    dab_path = root / "databricks.yml"
     dab: dict[str, Any] = {}
-    if not dab_path.exists():
+    if dab_text is None:
         errors.append("Missing root databricks.yml")
     else:
-        dab = yaml.safe_load(dab_path.read_text(encoding="utf-8")) or {}
+        dab = yaml.safe_load(dab_text) or {}
         targets = dab.get("targets") or {}
         mp = targets.get("marketplace") or {}
         if not mp.get("default"):
@@ -265,14 +265,25 @@ def audit_repo(root: Path) -> list[str]:
         if not apps:
             errors.append("databricks.yml must declare resources.apps")
 
-    app_yaml_path = root / "app.yaml"
-    if not app_yaml_path.exists():
+    if app_yaml_text is None:
         errors.append("Missing root app.yaml")
     else:
-        app_yaml = yaml.safe_load(app_yaml_path.read_text(encoding="utf-8")) or {}
+        app_yaml = yaml.safe_load(app_yaml_text) or {}
         if "user_api_scopes" in app_yaml:
             errors.append("user_api_scopes belongs in databricks.yml, not app.yaml")
         errors.extend(_audit_app_yaml_flags(app_yaml))
+    return errors, dab
+
+
+def _read_optional(path: Path) -> str | None:
+    return path.read_text(encoding="utf-8") if path.exists() else None
+
+
+def audit_repo(root: Path) -> list[str]:
+    """Return a list of Marketplace compliance errors (empty list == PASS)."""
+    errors, dab = _audit_config(
+        _read_optional(root / "databricks.yml"), _read_optional(root / "app.yaml")
+    )
 
     # 2. Verify zero Night Owl / PAT-rotation files or symbols in ANY file under backend/codaf/
     core_dir = root / "backend" / "codaf"
@@ -342,15 +353,177 @@ def audit_repo(root: Path) -> list[str]:
     return errors
 
 
-def main() -> int:
-    root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent
-    errors = audit_repo(root)
+# --- #195 / PartyFact §11, §20 item 5: the release tag tree -------------------------------------
+# A listing ships `git_url@tag`, so DAB sync.exclude never applies: the tag tree carries docs/,
+# tests/, scripts/, project-knowhow/ and the vendored skills/ next to the app. Zones:
+#   core    backend/codaf/**       every FORBIDDEN_CORE_PATTERNS ban (secure-code allowlist as in
+#                                  audit_repo), strict UTF-8, plus the runtime rules below
+#   runtime everything not data    internal hosts; Night Owl in any non-.md text file (that
+#           (app.yaml, databricks.yml, pyproject.toml, uv.lock, shared/, frontend/ incl. the
+#           committed dist/, .github/)   covers frontend/src and the shipped dist bundle)
+#   data    DATA_PREFIXES, root prose, frontend test files: credential scans only (they record
+#           the bans, name the public CLI client, and carry PNG/SVG icons)
+# Every zone gets the credential scan; nothing may be a symlink, submodule or LFS pointer, because
+# the audit cannot see what those ship.
+DATA_PREFIXES = ("docs/", "tests/", "skills/", "project-knowhow/", "scripts/")
+ROOT_PROSE = frozenset({"LICENSE"})
+CORE_PREFIX = "backend/codaf/"
+
+# Same patterns as BundleChecker's worker-commit scan (codaf.publisher.bundle_checker), kept here
+# so the audit runs without importing the app, plus Databricks OAuth secrets and JWTs.
+CREDENTIAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("databricks_pat", re.compile(r"\bdapi[0-9a-fA-F]{24,}\b")),
+    ("databricks_oauth_secret", re.compile(r"\bdose[0-9a-fA-F]{24,}\b")),
+    ("github_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b")),
+    ("github_fine_grained", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
+    ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("private_key_pem", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+    ("openai_or_anthropic_key", re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{24,}\b")),
+    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
+)
+_LFS_POINTER = b"version https://git-lfs.github.com/spec/"
+_SAFE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@{}^~-]{0,199}$")
+
+
+def _zone(rel: str) -> str:
+    if rel.startswith(CORE_PREFIX):
+        return "core"
+    if rel.startswith(DATA_PREFIXES):
+        return "data"
+    if "/" not in rel and (rel.endswith(".md") or rel in ROOT_PROSE):
+        return "data"
+    if rel.startswith("frontend/src/") and ".test." in rel.rsplit("/", 1)[-1]:
+        return "data"
+    return "runtime"
+
+
+def _git(root: Path, *args: str, stdin: bytes | None = None) -> bytes:
+    import os
+    import subprocess
+
+    # No user or system git config: a hostile config cannot alias or hook these read-only calls
+    env = {
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+    }
+    return subprocess.run(  # noqa: S603
+        ["git", "-C", str(root), *args],  # noqa: S607
+        input=stdin,
+        capture_output=True,
+        check=True,
+        env=env,
+    ).stdout
+
+
+def _read_tree(root: Path, ref: str) -> tuple[list[tuple[str, str, str]], dict[str, bytes]]:
+    """``(mode, sha, path)`` for every entry at ``ref``, plus each blob's bytes by sha."""
+    commit = _git(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").decode().strip()
+    listing = _git(root, "ls-tree", "-r", "-z", "--full-tree", commit)
+    entries: list[tuple[str, str, str]] = []
+    for raw in listing.split(b"\0"):
+        if not raw:
+            continue
+        meta, path = raw.split(b"\t", 1)
+        mode, _type, sha = meta.decode().split()
+        entries.append((mode, sha, path.decode("utf-8", errors="surrogateescape")))
+    shas = sorted({sha for mode, sha, _ in entries if mode != "160000"})
+    out = _git(root, "cat-file", "--batch", stdin="".join(f"{s}\n" for s in shas).encode())
+    blobs: dict[str, bytes] = {}
+    pos = 0
+    while pos < len(out):
+        header_end = out.index(b"\n", pos)
+        sha, _type, size = out[pos:header_end].decode().split()
+        start = header_end + 1
+        blobs[sha] = out[start : start + int(size)]
+        pos = start + int(size) + 1
+    return entries, blobs
+
+
+def audit_git_ref(root: Path, ref: str) -> list[str]:
+    """Audit the tree a listing ships: ``git ls-tree -r <ref>`` (empty list == PASS)."""
+    import subprocess
+
+    if not _SAFE_REF.match(ref):
+        return [f"Refusing git ref {ref!r}: not a plain branch, tag or commit name"]
+    try:
+        entries, blobs = _read_tree(root, ref)
+    except subprocess.CalledProcessError:
+        return [f"Cannot read git ref {ref!r} in {root}"]
+
+    by_path = {path: blobs.get(sha) for mode, sha, path in entries if mode.startswith("100")}
+
+    def _text(rel: str) -> str | None:
+        data = by_path.get(rel)
+        return None if data is None else data.decode("utf-8", errors="replace")
+
+    errors, _dab = _audit_config(_text("databricks.yml"), _text("app.yaml"))
+    night_owl = FORBIDDEN_CORE_PATTERNS[0][1]
+    for mode, sha, rel in entries:
+        if mode == "160000":
+            errors.append(f"Forbidden submodule in release tree (content not audited): {rel}")
+            continue
+        if mode == "120000":
+            errors.append(f"Forbidden symlink in release tree: {rel}")
+            continue
+        data = blobs[sha]
+        if data.startswith(_LFS_POINTER):
+            errors.append(f"Forbidden Git LFS pointer in release tree (content not audited): {rel}")
+            continue
+        text = data.decode("utf-8", errors="replace")
+        for label, pattern in CREDENTIAL_PATTERNS:
+            if pattern.search(text):
+                errors.append(f"Credential pattern '{label}' found in release tree file: {rel}")
+        zone = _zone(rel)
+        if zone == "data":
+            continue
+        if zone == "core":
+            if FORBIDDEN_CORE_PATTERNS[0][1].search(rel) or "pat_rotat" in rel.lower():
+                errors.append(f"Forbidden Night Owl/PAT filename in core package: {rel}")
+            try:
+                data.decode("utf-8")
+            except UnicodeDecodeError:
+                errors.append(f"Core file is not UTF-8, so the audit cannot read it: {rel}")
+            for label, pattern in FORBIDDEN_CORE_PATTERNS:
+                if rel == SECURE_CODE_MODULE and label in SECURE_CODE_ALLOWED_LABELS:
+                    continue
+                if pattern.search(text):
+                    errors.append(f"Forbidden pattern '{label}' found in core file: {rel}")
+        if b"\0" in data:
+            continue  # binary (fonts, images): nothing below applies
+        for label, pattern in FORBIDDEN_STAGED_HOST_PATTERNS:
+            if pattern.search(text):
+                errors.append(f"Forbidden host pattern '{label}' found in release tree: {rel}")
+        if zone == "runtime" and not rel.endswith(".md") and night_owl.search(text):
+            errors.append(f"Forbidden pattern 'night_owl' found in release tree file: {rel}")
+
+    for rel_lock in ("uv.lock", "frontend/package-lock.json"):
+        lock_text = _text(rel_lock)
+        if lock_text is not None and FORBIDDEN_LOCKFILE_HOST in lock_text:
+            errors.append(f"Internal proxy host '{FORBIDDEN_LOCKFILE_HOST}' found in {rel_lock}")
+    return errors
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", nargs="?", default=str(Path(__file__).resolve().parent.parent))
+    parser.add_argument(
+        "--git-ref",
+        help="audit the tree at this git ref (git ls-tree -r <ref>), as a listing ships it, "
+        "instead of the DAB-synced working tree",
+    )
+    args = parser.parse_args(argv)
+    root = Path(args.root)
+    errors = audit_git_ref(root, args.git_ref) if args.git_ref else audit_repo(root)
+    where = f"{root} @ {args.git_ref}" if args.git_ref else str(root)
     if errors:
-        print("Marketplace build audit FAILED:", file=sys.stderr)
+        print(f"Marketplace build audit FAILED ({where}):", file=sys.stderr)
         for err in errors:
             print(f"  - {err}", file=sys.stderr)
         return 1
-    print(f"Marketplace build audit PASSED ({root})")
+    print(f"Marketplace build audit PASSED ({where})")
     return 0
 
 

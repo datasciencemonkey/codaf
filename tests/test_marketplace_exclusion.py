@@ -561,3 +561,171 @@ def test_audit_keeps_the_orchestrator_main_agent_on_marketplace(tmp_path: Path) 
         original_app_yaml + "  - name: CODAF_MAIN_AGENT\n    value: agentbricks\n"
     )
     assert any("CODAF_MAIN_AGENT" in e for e in audit_repo(root))
+
+
+# --- #195 / PartyFact §11, §20 item 5: the release tag tree, read with `git ls-tree -r <ref>` ---
+
+_GIT_ENV = {
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.com",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.com",
+}
+
+
+def _git(root: Path, *args: str) -> str:
+    import os
+    import subprocess
+
+    env = {**os.environ, **_GIT_ENV}
+    return subprocess.run(  # noqa: S603
+        ["git", "-C", str(root), *args],  # noqa: S607
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    ).stdout
+
+
+def _commit_all(root: Path, message: str = "c") -> str:
+    _git(root, "add", "-A", "-f")
+    _git(root, "commit", "-q", "--no-gpg-sign", "-m", message)
+    return _git(root, "rev-parse", "HEAD").strip()
+
+
+def _tag_tree_repo(tmp_path: Path) -> Path:
+    """A git repo shaped like a release tree: runtime code plus the data zones it carries."""
+    root = _copy_minimal_repo(tmp_path)
+    _git(root, "init", "-q", "-b", "main")
+    # Data zones legitimately name the removed plugin, the secure-code strings, PAT minting
+    # and the internal proxy hosts (they document or test the bans), and skills ship icons.
+    banned_prose = (
+        "Night Owl was removed. The databricks-cli client asks for all-apis.\n"
+        "Never call /api/2.0/token/create. Never commit pypi-proxy.cloud.databricks.com.\n"
+    )
+    for rel in (
+        "docs/notes.md",
+        "tests/test_x.py",
+        "skills/databricks/x/SKILL.md",
+        "skills/databricks/x/run.py",
+        "project-knowhow/night-owl.md",
+        "scripts/spike.py",
+        "AGENTS.md",
+    ):
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(banned_prose)
+    (root / "skills" / "databricks" / "x" / "icon.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\xff")
+    _commit_all(root)
+    return root
+
+
+def test_tag_tree_audit_treats_docs_tests_skills_knowhow_and_scripts_as_data(
+    tmp_path: Path,
+) -> None:
+    from scripts.audit_marketplace_build import audit_git_ref
+
+    root = _tag_tree_repo(tmp_path)
+    assert audit_git_ref(root, "HEAD") == []
+
+
+def test_tag_tree_audit_reads_the_ref_not_the_working_tree(tmp_path: Path) -> None:
+    """A banned string committed in backend/codaf fails at the ref even after it leaves disk."""
+    from scripts.audit_marketplace_build import audit_git_ref, main
+
+    root = _tag_tree_repo(tmp_path)
+    leak = root / "backend" / "codaf" / "leak.py"
+    leak.write_text("LABEL = 'Night Owl'\n")
+    bad = _commit_all(root)
+    leak.unlink()  # gone from disk, still in the commit
+    errors = audit_git_ref(root, bad)
+    assert any("night_owl" in e and e.endswith("backend/codaf/leak.py") for e in errors), errors
+    assert main(["--git-ref", "HEAD", str(root)]) == 1
+    assert main(["--git-ref", "HEAD~1", str(root)]) == 0
+
+
+def test_tag_tree_audit_keeps_the_strict_rules_on_runtime_code(tmp_path: Path) -> None:
+    from scripts.audit_marketplace_build import audit_git_ref
+
+    root = _tag_tree_repo(tmp_path)
+    auth = root / "backend" / "codaf" / "auth"
+    auth.mkdir()
+    (auth / "secure_code.py").write_text('CLIENT = "databricks-cli"\nSCOPES = "all-apis"\n')
+    (auth / "broker.py").write_text('SCOPES = "all-apis"\n')
+    spa = root / "frontend" / "src"
+    spa.mkdir(parents=True)
+    (spa / "Knob.tsx").write_text("export const L = 'night-owl';\n")
+    (spa / "Knob.test.tsx").write_text("const L = 'night-owl';\n")
+    (root / "frontend" / "dist").mkdir()
+    (root / "frontend" / "dist" / "index.js").write_text("const L='NightOwl';\n")
+    (root / "shared").mkdir()
+    (root / "shared" / "catalog.json").write_text('{"u": "https://npm-proxy.cloud.databricks.com"}')
+    app = root / "app.yaml"
+    app.write_text(app.read_text().replace("value: marketplace", "value: dev"))
+    _commit_all(root)
+
+    errors = audit_git_ref(root, "HEAD")
+    for needle in (
+        "backend/codaf/auth/broker.py",
+        "frontend/src/Knob.tsx",
+        "frontend/dist/index.js",
+        "shared/catalog.json",
+        "CODAF_BUILD_VARIANT",
+    ):
+        assert any(needle in e for e in errors), (needle, errors)
+    assert not any("secure_code.py" in e or "Knob.test.tsx" in e for e in errors), errors
+
+
+def test_tag_tree_audit_scans_every_zone_for_credentials(tmp_path: Path) -> None:
+    from scripts.audit_marketplace_build import audit_git_ref
+
+    root = _tag_tree_repo(tmp_path)
+    fake_pat = "dapi" + "0123456789abcdef" * 2
+    (root / "tests" / "fixture.txt").write_text(f"token = {fake_pat}\n")
+    (root / "skills" / "databricks" / "x" / "key.md").write_text(
+        "-----BEGIN " + "RSA PRIVATE KEY-----\n"
+    )
+    _commit_all(root)
+    errors = audit_git_ref(root, "HEAD")
+    assert any("tests/fixture.txt" in e and "databricks_pat" in e for e in errors), errors
+    assert any("skills/databricks/x/key.md" in e and "private_key" in e for e in errors), errors
+    assert not any(fake_pat in e for e in errors)  # the audit never echoes the value
+
+
+def test_tag_tree_audit_rejects_content_it_cannot_read(tmp_path: Path) -> None:
+    """Symlinks, submodules, LFS pointers and non-UTF-8 core files hide what ships."""
+    from scripts.audit_marketplace_build import audit_git_ref
+
+    root = _tag_tree_repo(tmp_path)
+    core = root / "backend" / "codaf"
+    (core / "alias.py").symlink_to(root / "docs" / "notes.md")
+    (core / "wide.py").write_bytes("LABEL = 'Night Owl'\n".encode("utf-16"))
+    (root / "skills" / "big.bin").write_text(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:" + "0" * 64 + "\nsize 1\n"
+    )
+    _commit_all(root)
+    sub_sha = _git(root, "rev-parse", "HEAD").strip()
+    _git(root, "update-index", "--add", "--cacheinfo", f"160000,{sub_sha},vendor/sub")
+    _git(root, "commit", "-q", "--no-gpg-sign", "-m", "sub")
+
+    errors = audit_git_ref(root, "HEAD")
+    for needle in ("backend/codaf/alias.py", "backend/codaf/wide.py", "skills/big.bin",
+                   "vendor/sub"):
+        assert any(needle in e for e in errors), (needle, errors)
+
+
+def test_tag_tree_audit_refuses_unknown_or_option_like_refs(tmp_path: Path) -> None:
+    from scripts.audit_marketplace_build import audit_git_ref
+
+    root = _tag_tree_repo(tmp_path)
+    for ref in ("no-such-ref", "--output=/tmp/x"):
+        errors = audit_git_ref(root, ref)
+        assert len(errors) == 1 and "git ref" in errors[0], (ref, errors)
+
+
+def test_this_repo_passes_the_tag_tree_audit_at_head() -> None:
+    from scripts.audit_marketplace_build import audit_git_ref
+
+    assert audit_git_ref(REPO_ROOT, "HEAD") == []
