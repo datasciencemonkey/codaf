@@ -217,6 +217,12 @@ function InjectionCard({
   );
 }
 
+function textSize(text: string): string {
+  const lines = text.split("\n").length;
+  const bytes = new TextEncoder().encode(text).length;
+  return `${lines} ${lines === 1 ? "line" : "lines"} · ${bytes} bytes`;
+}
+
 function blockedStatus(call: BlockedCall): { label: string; className: string } {
   if (call.status === "approved") return { label: "Approved", className: "codaf-pill is-ok" };
   if (call.status === "rejected") return { label: "Rejected", className: "codaf-pill is-stopped" };
@@ -277,11 +283,18 @@ function BlockedCallsCard({
                 <span className="codaf-pill codaf-mono" title={call.command_sha256}>
                   sha256 {call.command_sha256.slice(0, 12)}
                 </span>
+                {/* Blank lines or long runs of spaces could push part of a command out of
+                    sight: the size says how much text the approval covers */}
+                <span className="codaf-pill codaf-tabular" data-testid="blocked-call-size">
+                  {textSize(call.command)}
+                </span>
               </span>
               <pre className="codaf-plain-pre" data-testid="blocked-call-text">
                 {call.command}
               </pre>
-              {call.reason && <span className="codaf-muted">Guard said: {call.reason}</span>}
+              {call.reason && (
+                <span className="codaf-muted">Recorded reason (untrusted): {call.reason}</span>
+              )}
               {!call.approvable && call.not_approvable_reason && (
                 <span className="codaf-blocked-never">{call.not_approvable_reason}</span>
               )}

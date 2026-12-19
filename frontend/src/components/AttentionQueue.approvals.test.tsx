@@ -49,6 +49,7 @@ describe("Blocked calls waiting for the owner (#191)", () => {
     expect(within(first).getByTestId("blocked-call-text").textContent).toBe(
       blocked.approvals![0].command
     );
+    expect(within(first).getByTestId("blocked-call-size").textContent).toBe("1 line · 63 bytes");
     fireEvent.click(within(first).getByRole("button", { name: "Approve" }));
     expect(onApprove).toHaveBeenCalledWith(blocked, blocked.approvals![0]);
     // The never-approvable call has no Approve button at all, only Reject, and says why.
