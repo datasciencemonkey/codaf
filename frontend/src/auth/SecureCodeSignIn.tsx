@@ -303,7 +303,12 @@ export function SecureCodeSignIn({
         onClick={() => (open ? close() : setPanel({ kind: "account", busy: false }))}
       >
         <span className="codaf-dot" aria-hidden="true" />
-        <span className="codaf-sc-trigger-text">Signed in · renews until {renews}</span>
+        <span className="codaf-sc-trigger-text codaf-sc-long">
+          Signed in · renews until {renews}
+        </span>
+        <span className="codaf-sc-short" aria-hidden="true">
+          Signed in
+        </span>
       </button>
     );
   } else {
@@ -321,9 +326,13 @@ export function SecureCodeSignIn({
             ? "Your secure-code sign-in ended after 24 hours"
             : "Workers run as you (OBO, limited) until you sign in"
         }
+        aria-label={again ? "Sign in again" : "Sign in with secure code"}
         onClick={() => (open ? close() : void start())}
       >
-        {again ? "Sign in again" : "Sign in with secure code"}
+        <span className="codaf-sc-long">{again ? "Sign in again" : "Sign in with secure code"}</span>
+        <span className="codaf-sc-short" aria-hidden="true">
+          {again ? "Sign in again" : "Sign in"}
+        </span>
       </button>
     );
   }
@@ -451,11 +460,13 @@ export function SecureCodeSignIn({
             <>
               <p className="codaf-sc-line">
                 <span className="codaf-dot codaf-sc-ok-dot" aria-hidden="true" />
-                Signed in as you
-                {status.scopes && status.scopes.length > 0 && (
-                  <> · {status.scopes.filter((s) => s !== "offline_access").join(", ")}</>
-                )}
-                {renews && <> · renews until {renews}</>}
+                <span>
+                  Signed in as you
+                  {status.scopes && status.scopes.length > 0 && (
+                    <> · {status.scopes.filter((s) => s !== "offline_access").join(", ")}</>
+                  )}
+                  {renews && <> · renews until {renews}</>}
+                </span>
               </p>
               <p className="codaf-sc-muted">
                 Background work runs with this sign-in. It lasts 24 hours; then you sign in

@@ -32,6 +32,10 @@ button.codaf-pill.codaf-sc-trigger:hover:not(:disabled) {
   border-color: var(--ok);
 }
 
+.codaf-sc-short {
+  display: none;
+}
+
 .codaf-sc-trigger-text {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -175,14 +179,14 @@ button.codaf-pill.codaf-sc-trigger:hover:not(:disabled) {
 .codaf-sc-line {
   margin: 0;
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 6px;
+  align-items: flex-start;
+  gap: 8px;
   font-weight: 600;
 }
 
 .codaf-sc-ok-dot {
   color: var(--ok);
+  margin-top: 0.45em;
 }
 
 .codaf-sc-actions {
@@ -193,6 +197,19 @@ button.codaf-pill.codaf-sc-trigger:hover:not(:disabled) {
 
 /* Phones: the header is narrow, so the panel spans the viewport under the top bar. */
 @media (max-width: 640px) {
+  /* Short trigger labels on phones; the full name stays in aria-label / the panel. */
+  .codaf-sc-long {
+    display: none;
+  }
+
+  .codaf-sc-short {
+    display: inline;
+  }
+
+  .codaf-sc-trigger {
+    padding: 0 10px;
+  }
+
   .codaf-sc-panel {
     position: fixed;
     top: 56px;
