@@ -29,9 +29,32 @@ def pytest_configure(config: pytest.Config) -> None:
     """
     if config.option.basetemp or hasattr(config, "workerinput"):
         return
-    root = tempfile.mkdtemp(prefix="cpt-")
+    # /tmp, not $TMPDIR: macOS's /var/folders/.../T/ is long enough to overflow again
+    root = tempfile.mkdtemp(prefix="cpt-", dir="/tmp" if os.path.isdir("/tmp") else None)
     config.option.basetemp = root
     config.add_cleanup(lambda: shutil.rmtree(root, ignore_errors=True))
+
+
+def _is_chrome_module(path: Path) -> bool:
+    return path.name.startswith("test_e2e_")
+
+
+def pytest_itemcollected(item: pytest.Item) -> None:
+    """Safety net: a ``test_e2e_*.py`` file that forgot its ``pytestmark`` is still a chrome CUJ."""
+    if _is_chrome_module(item.path) and item.get_closest_marker("chrome") is None:
+        item.add_marker(pytest.mark.chrome)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_collectreport(report: pytest.CollectReport) -> Iterator[None]:
+    """Under ``CODAF_REQUIRE_CHROME=1`` a module-level skip of a chrome CUJ file is a failure.
+
+    A wrapper, so the report is rewritten before any plugin (session counters, xdist) sees it.
+    """
+    if REQUIRE_CHROME and report.skipped and _is_chrome_module(Path(report.nodeid.split("::")[0])):
+        report.outcome = "failed"
+        report.longrepr = f"chrome CUJ module skipped (CODAF_REQUIRE_CHROME=1): {report.longrepr}"
+    yield
 
 
 def _chrome_missing() -> list[str]:

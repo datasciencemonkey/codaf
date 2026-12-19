@@ -17,18 +17,22 @@ Test-suite PR 1 (2026-12-19). The rule itself is AGENTS.md §5 rule 10 (testing 
 ## `tests/conftest.py` owns the chrome gate
 - Every `tests/test_e2e_*.py` has `pytestmark = pytest.mark.chrome`. The per-file `skipif` decorators and `_has_playwright_and_chrome` are gone.
 - The `pytest_runtest_setup` hook (`tryfirst`) checks three things for chrome-marked items: `google-chrome`, `importlib.util.find_spec("playwright")`, and `frontend/dist/index.html`. When one is missing it skips with the exact reason, or fails under `CODAF_REQUIRE_CHROME=1`.
-- The `pytest_runtest_makereport` hookwrapper turns **any** skip of a chrome test into a failure under `CODAF_REQUIRE_CHROME=1`. That includes a `pytest.skip()` in a test body and a stale `skipif` brought in from an older branch. So a green chrome job means every chrome test executed.
-- A new real-Chrome file needs the `pytestmark` line. Without it, the file runs in the fast job and is skipped there unless Chrome and dist happen to be present.
+- Under `CODAF_REQUIRE_CHROME=1`, the `pytest_runtest_makereport` hookwrapper turns any skip of a chrome test into a failure. That includes a `pytest.skip()` in a test body and a stale `skipif` brought in from an older branch.
+- `pytest_collectreport` does the same for a module-level skip of a `test_e2e_*.py` file, such as `importorskip` or `skip(allow_module_level=True)`.
+- `xfail` is left as xfail. None of the CUJs uses it, so keep it that way.
+- `pytest_itemcollected` auto-marks any `test_e2e_*.py` item that lacks the marker. A new CUJ file that forgets `pytestmark` still lands in the chrome job, not the fast one. Write the `pytestmark` line anyway, so the file says what it is.
 
 ## xdist and the `AF_UNIX path too long` trap
 - `sun_path` holds 108 bytes. The default tmp root is `/tmp/pytest-of-<user>/pytest-<N>/`, and xdist adds `popen-gw<N>/`, so sockets under `tmp_path` overflowed with a long user name. For example: `.../popen-gw2/test_path_a_returns_503_auth_r0/sock_obo/path-a.sock`.
 - The fix is in `conftest.py`: a `tryfirst` `pytest_configure` on the controller sets `config.option.basetemp = tempfile.mkdtemp(prefix="cpt-")` and removes it at cleanup. xdist derives each worker's basetemp from the controller's (`<basetemp>/popen-gwN`), so one setting covers all workers.
   - An explicit `--basetemp` wins.
   - A unique `mkdtemp` (not a fixed path) keeps concurrent runs in other worktrees from deleting each other's dirs, because pytest `rm -rf`s a given basetemp.
+  - The root is created under `/tmp`, not `$TMPDIR`. macOS's `/var/folders/.../T/` is long enough to overflow again.
   - Trade-off: tmp dirs of failed tests are deleted at exit. Pass `--basetemp=/tmp/x` to keep them.
 - `pg_dsn` is session-scoped, so each xdist worker starts its own pgserver under `/tmp/codaf_pg_*`. That is safe in parallel.
 
 ## Screenshot matrix gate (`tests/cuj_matrix.py`)
 - `views(VIEWS)` and `THEMES` give the full 2 viewports x 2 themes only when `CODAF_CUJ_SCREENSHOT_DIR` is set. Otherwise each CUJ loop walks its first viewport (desktop) in light only.
+- Every one-off action inside a loop is guarded by `view == "desktop" and theme == "light"`, and desktop is the first viewport in every `VIEWS`. Later steps therefore never depend on a phone or dark pass.
 - Assertions inside those loops are unchanged. Phone-only and dark-only checks, such as the Home shell's `phone=True` layout probes and `GROUND["dark"]`, now run only in the matrix. Run the matrix for visual and responsive work.
 - `tests/test_e2e_playwright_cuj.py` has no viewport x theme matrix. Its dark toggle and its 1440/1024 overflow sweep are CUJ steps, so they always run.
