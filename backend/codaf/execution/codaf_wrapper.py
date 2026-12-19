@@ -5,6 +5,13 @@ Uses Python stdlib ONLY so it can be uploaded directly into any ephemeral Databr
 and invoked as:
     CODAF_RUN_FOLDER=/Workspace/Users/.../runs/<id> \
       python3 /workspace/codaf/codaf_wrapper.py --manifest /workspace/codaf/manifest.json
+
+PartyFact (#140, spec §7.3): the agents are the **raw binaries** (never the image shims or
+``ug``), launched with the verified recipes. Their config comes from files ``prepare_worker``
+wrote: ``~/.claude/settings.json`` (gateway env + ``apiKeyHelper``) and ``$HOME/.pfx/config.toml``
+for Codex, so the agent keeps the real ``$HOME``. A raw launch refuses to start unless the
+root-owned hardening files exist (``prepare_worker`` ran), so an unhardened Sandbox never runs
+an agent even if a caller skips ``prepare_worker``.
 """
 
 from __future__ import annotations
@@ -13,14 +20,30 @@ import argparse
 import hashlib
 import json
 import os
+import pwd
+import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 ASK_HUMAN_EXIT_CODE = 42
+HARDENING_MISSING_EXIT_CODE = 3
+
+# Repeated from codaf.interfaces.worker because this file is uploaded on its own.
+CLAUDE_BINARY = "/usr/local/libexec/claude"
+CODEX_BINARY = "/usr/local/libexec/codex-package/bin/codex"
+CODEX_DEFAULT_MODEL = "system.ai.gpt-5-6-sol"
+CODEX_HOME_DIRNAME = ".pfx"  # $HOME/.pfx, never under /tmp
+HARDENING_FILES = (
+    "/opt/partyfact/bootstrap.done",
+    "/etc/claude-code/managed-settings.d/50-partyfact.json",
+    "/etc/codex/requirements.toml",
+)
+_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 def _git_env(work_dir: Path) -> dict[str, str]:
@@ -65,8 +88,70 @@ def build_harness_argv(manifest: dict[str, Any], instructions_text: str) -> list
     if isinstance(override, list) and override:
         return [str(x) for x in override]
     if manifest.get("harness") == "codex":
-        return ["codex", "exec", "--json", instructions_text]
-    return ["claude", "-p", instructions_text, "--output-format", "stream-json"]
+        model = manifest.get("model")
+        if not isinstance(model, str) or not _MODEL_RE.match(model):
+            model = CODEX_DEFAULT_MODEL
+        return [
+            CODEX_BINARY,
+            "exec",
+            "--json",
+            "--skip-git-repo-check",
+            "-m",
+            model,
+            "-c",
+            'approval_policy="never"',
+            instructions_text,
+        ]
+    return [
+        CLAUDE_BINARY,
+        "-p",
+        instructions_text,
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-mode",
+        "bypassPermissions",
+    ]
+
+
+def _real_home() -> str:
+    try:
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        return os.path.expanduser("~")
+
+
+def agent_env(repo_dir: Path, harness: str, run_folder: Path) -> dict[str, str]:
+    """The agent's env: hardened git settings, but the real HOME for the agent's own config."""
+    env = _git_env(repo_dir)
+    home = _real_home()
+    env["HOME"] = home
+    for key in ("USER", "LOGNAME", "LANG", "TERM"):
+        if os.environ.get(key):
+            env[key] = os.environ[key]
+    env["CODAF_RUN_FOLDER"] = str(run_folder)
+    env["PF_REPO_DIR"] = str(repo_dir)
+    if harness == "codex":
+        env["CODEX_HOME"] = f"{home}/{CODEX_HOME_DIRNAME}"
+    return env
+
+
+def hardening_present(paths: tuple[str, ...] | None = None) -> bool:
+    """True only if every hardening file is a regular root-owned file nobody else can write."""
+    for path in HARDENING_FILES if paths is None else paths:
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return False
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+            return False
+    return True
+
+
+def _write_result(run_folder: Path, payload: dict[str, Any]) -> None:
+    tmp = run_folder / "result.json.tmp"
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    tmp.replace(run_folder / "result.json")
 
 
 def run_manifest(manifest_path: Path, *, work_dir: Path | None = None) -> int:
@@ -78,7 +163,6 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None) -> int:
     run_folder = Path(os.environ.get("CODAF_RUN_FOLDER") or str(bundle_dir / "run_out"))
     run_folder.mkdir(parents=True, exist_ok=True)
     events_path = run_folder / "events.jsonl"
-    result_path = run_folder / "result.json"
     bundle_path = run_folder / "result.bundle"
 
     repo_dir = work_dir or (bundle_dir / "repo")
@@ -96,9 +180,24 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None) -> int:
     branch = str(manifest["branch"])
     wall_clock = int(manifest.get("wall_clock_limit_seconds") or 14400)
     argv = build_harness_argv(manifest, instructions)
+    raw_launch = argv[0] in {CLAUDE_BINARY, CODEX_BINARY}
+    if raw_launch and not hardening_present():
+        _write_result(
+            run_folder,
+            {
+                "exit_code": HARDENING_MISSING_EXIT_CODE,
+                "timed_out": False,
+                "status": "failed",
+                "failure_reason": "hardening_failed",
+            },
+        )
+        return HARDENING_MISSING_EXIT_CODE
 
-    env = _git_env(repo_dir)
-    env["CODAF_RUN_FOLDER"] = str(run_folder)
+    if raw_launch:
+        env = agent_env(repo_dir, str(manifest.get("harness") or "claude"), run_folder)
+    else:
+        env = _git_env(repo_dir)
+        env["CODAF_RUN_FOLDER"] = str(run_folder)
     proc = subprocess.Popen(  # noqa: S603
         argv,
         cwd=str(repo_dir),
@@ -153,9 +252,7 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None) -> int:
     else:
         payload["status"] = "failed"
 
-    tmp = run_folder / "result.json.tmp"
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    tmp.replace(result_path)
+    _write_result(run_folder, payload)
     return exit_code
 
 
