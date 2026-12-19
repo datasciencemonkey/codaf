@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 
 from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
@@ -27,6 +28,8 @@ from codaf.terminal.ug_wiring import (
     UgTerminalProvisioner,
     build_terminal_ug_env,
 )
+
+pytestmark = pytest.mark.terminal
 
 
 async def _offline_cli_installer(**kwargs: Any) -> Path:

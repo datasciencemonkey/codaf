@@ -25,6 +25,8 @@ import pytest
 from codaf.terminal.bearer_source import Bearer
 from codaf.terminal.metadata_service import TerminalMetadataService
 
+pytestmark = pytest.mark.terminal
+
 WS = "https://dbc-unit-121.cloud.databricks.com"
 FAKE = "fake-obo-token-121"
 GOOD = {"X-Databricks-Metadata-Version": "1", "X-Databricks-Host": WS}

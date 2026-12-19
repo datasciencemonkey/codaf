@@ -36,7 +36,7 @@ from test_e2e_playwright_cuj import (
     _free_port,
 )
 
-pytestmark = pytest.mark.chrome
+pytestmark = [pytest.mark.chrome, pytest.mark.terminal]
 
 WS = "https://dbc-cuj-126.cloud.databricks.com"
 VIEWS = [

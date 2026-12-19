@@ -4,8 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from codaf.terminal.bearer_source import Bearer, TerminalBearerSource
 from codaf.terminal.ug_wiring import UgTerminalProvisioner
+
+pytestmark = pytest.mark.terminal
 
 WS = "https://ws-126.cloud.databricks.com"
 

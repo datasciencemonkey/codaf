@@ -35,7 +35,7 @@ from test_e2e_playwright_cuj import (
     _free_port,
 )
 
-pytestmark = pytest.mark.chrome
+pytestmark = [pytest.mark.chrome, pytest.mark.terminal]
 
 FAKE = "fake-obo-cuj-121"
 VIEWS = [

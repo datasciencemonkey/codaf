@@ -13,6 +13,8 @@ from codaf.config import load_settings
 from codaf.protocols import FakeCredentialBroker
 from codaf.runtime import bootstrap_runtime
 
+pytestmark = pytest.mark.terminal
+
 WS = "https://ws-121.cloud.databricks.com"
 
 

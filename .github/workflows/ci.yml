@@ -25,12 +25,13 @@ jobs:
       - run: uv sync --python 3.11 --dev --frozen
       - run: uv run ruff check backend scripts tests
       - run: uv run python scripts/audit_marketplace_build.py
-      # Fast suite: pyproject addopts = -m "not chrome" -n 4 (pytest-xdist).
+      # Fast suite: pyproject addopts = -m "not chrome and not terminal" -n 4 (pytest-xdist).
       - run: uv run pytest -v
 
   chrome:
     # Real-Chrome Playwright CUJs (@pytest.mark.chrome) against the built frontend/dist.
     # CODAF_REQUIRE_CHROME=1 turns a missing Chrome, Playwright or dist, or any skip, into a failure.
+    # Terminal CUJs (chrome + terminal) run in the terminal job instead (tests/conftest.py).
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -57,6 +58,38 @@ jobs:
         env:
           CODAF_REQUIRE_CHROME: "1"
         run: uv run pytest -v -rA -m chrome
+
+  terminal:
+    # The Browser Terminal is off by default (enable_terminal=false on every target), so its
+    # tests (@pytest.mark.terminal: backend test_terminal*.py and the terminal Chrome CUJs) are
+    # out of the fast suite and run here so the code doesn't rot. CODAF_REQUIRE_CHROME=1 as in
+    # the chrome job, for the terminal CUJs.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build frontend/dist
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+      - run: uv sync --python 3.11 --dev --frozen
+      - name: Runner Chrome (preinstalled on ubuntu-latest)
+        run: |
+          test -x /usr/bin/google-chrome
+          /usr/bin/google-chrome --version
+      - name: Terminal tests (backend + real-Chrome CUJs)
+        env:
+          CODAF_REQUIRE_CHROME: "1"
+        run: uv run pytest -v -rA -m terminal
 
   frontend:
     runs-on: ubuntu-latest

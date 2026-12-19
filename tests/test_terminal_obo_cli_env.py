@@ -8,12 +8,16 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 from codaf.security.child_env import build_child_env
 from codaf.terminal.bearer_sidecar import OboTokenCache
 from codaf.terminal.bearer_source import Bearer, TerminalBearerSource
 from codaf.terminal.env import build_safe_pty_env
 from codaf.terminal.manager import PtySessionManager
 from codaf.terminal.ug_wiring import UgTerminalProvisioner, build_terminal_ug_env
+
+pytestmark = pytest.mark.terminal
 
 WS_BARE = "dbc-env-121.cloud.databricks.com"
 WS = f"https://{WS_BARE}"

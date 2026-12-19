@@ -13,6 +13,8 @@ from codaf.terminal.bearer_sidecar import OboTokenCache
 from codaf.terminal.tool_install import ToolInstallError
 from codaf.terminal.ug_wiring import UgTerminalProvisioner
 
+pytestmark = pytest.mark.terminal
+
 WS = "https://ws-128.cloud.databricks.com"
 RAW_MARKERS = ("[Errno", "Traceback", "CERTIFICATE_VERIFY_FAILED", "ConnectError", "\n")
 
