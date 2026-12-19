@@ -30,6 +30,17 @@ describe("countUrgentAttention (#113)", () => {
     ).toBe(4);
   });
 
+  it("counts an injection card only for the 24 h after its results were recorded (#175)", () => {
+    // The judge already acted, so a card is news for a day; it stays listed for 7 days
+    expect(
+      countUrgentAttention([
+        { kind: "injection", recent: true },
+        { kind: "injection", recent: false },
+        { kind: "injection" },
+      ])
+    ).toBe(1);
+  });
+
   it("keeps a brand-new workstation's tab title free of a false (1) alarm", () => {
     expect(attentionTitle(countUrgentAttention([{ kind: "getting_started" }]))).toBe(APP_TITLE);
   });

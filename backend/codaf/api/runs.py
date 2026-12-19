@@ -90,7 +90,7 @@ def _listed(value: object, keys: tuple[str, ...]) -> list[dict[str, Any]]:
 def listed_judge_flags(data: Any) -> list[dict[str, Any]]:
     """The listed pf-judge flags of a stored ``run_results`` event, re-validated.
 
-    Shared with the Attention Queue's ``injection`` items (#157).
+    Shared with the Attention Queue's ``injection`` cards (#157) via ``judge_flags_and_totals``.
     """
     rr = data if isinstance(data, dict) else {}
     flags = _listed(rr.get("judge_flags"), ("tool", "probability", "blocked"))
@@ -103,6 +103,25 @@ def listed_judge_flags(data: Any) -> list[dict[str, Any]]:
         if p is not None and p >= INJECTION_BLOCK_THRESHOLD:
             flag["blocked"] = True
     return flags
+
+
+def judge_flags_and_totals(data: Any) -> tuple[list[dict[str, Any]], int, int]:
+    """``(listed flags, flags total, blocked total)`` of a stored ``run_results`` event.
+
+    The totals are bounded by what is listed: at least the listed blocks, at most the total
+    minus the listed flags that did not block. Events recorded before ``judge_blocked_total``
+    (before the 2026-12-19 bands, when every judge flag was a block) take the upper bound.
+    Shared by the run card and the Attention Queue's per-run ``injection`` card (#175).
+    """
+    rr = data if isinstance(data, dict) else {}
+    flags = listed_judge_flags(rr)
+    flags_total = max(_count(rr.get("judge_flags_total"), 0), len(flags))
+    listed_blocked = sum(1 for f in flags if f["blocked"])
+    blocked_max = flags_total - (len(flags) - listed_blocked)
+    blocked_total = min(
+        max(_count(rr.get("judge_blocked_total"), blocked_max), listed_blocked), blocked_max
+    )
+    return flags, flags_total, blocked_total
 
 
 def _run_results(
@@ -119,16 +138,7 @@ def _run_results(
     summary = worker_summary if isinstance(worker_summary, str) and worker_summary else None
     rr = data if isinstance(data, dict) else {}
     denials = _listed(rr.get("hook_denials"), ("tool", "layer", "reason", "command"))
-    flags = listed_judge_flags(rr)
-    flags_total = max(_count(rr.get("judge_flags_total"), 0), len(flags))
-    listed_blocked = sum(1 for f in flags if f["blocked"])
-    # Bounded by what is listed: at least the listed blocks, at most the total minus the listed
-    # flags that did not block. Events recorded before the field (before the 2026-12-19 bands,
-    # when every judge flag was a block) take the upper bound.
-    blocked_max = flags_total - (len(flags) - listed_blocked)
-    blocked_total = min(
-        max(_count(rr.get("judge_blocked_total"), blocked_max), listed_blocked), blocked_max
-    )
+    flags, flags_total, blocked_total = judge_flags_and_totals(rr)
     stopped = state in {"failed", "needs_human"}
     failure_reason = _str(rr.get("failure_reason"), 200)
     hardening = stopped and any(

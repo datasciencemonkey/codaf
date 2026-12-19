@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { isAllowedOpenUrl } from "../a2ui/A2UISurface";
-// Also brings in runResults.styles.css: injection items reuse the judge pill styles
-import { judgeScore } from "../runs/RunResults";
+// Also brings in runResults.styles.css: injection cards reuse the judge pill styles
+import { judgeCounts, judgeScore, type JudgeFlag } from "../runs/RunResults";
 import { AlertIcon, CheckIcon, CloseIcon, ShieldIcon } from "./Icons";
 
 export type KnownAttentionKind =
@@ -59,10 +59,13 @@ export interface AttentionItem {
   age_seconds?: number;
   last_seen?: string | null;
   github_signed_in?: boolean;
-  /** injection (#157): an injection-judge flag from the worker-recorded run_results; `tool` is agent-written */
-  tool?: string | null;
-  probability?: number | null;
-  blocked?: boolean;
+  /** injection (#157, #175): one card per run from the worker-recorded run_results */
+  blocked_total?: number;
+  flagged_total?: number;
+  /** At most 3, blocks first; each `tool` is agent-written (validated server-side) */
+  top?: JudgeFlag[];
+  /** Results recorded in the last 24 h (database clock): only then does the card count in (N) */
+  recent?: boolean;
 }
 
 type FilterKey = "all" | "questions" | "tickets" | "mcp" | "judge" | "runs";
@@ -107,9 +110,69 @@ function failedSummary(item: AttentionItem): string {
 function articleClass(item: AttentionItem): string {
   if (item.kind === "awaiting_input") return "codaf-untrusted";
   if (item.kind === "injection") {
-    return `codaf-item codaf-rr-judge ${item.blocked === true ? "is-blocked" : "is-flagged"}`;
+    return `codaf-item codaf-rr-judge ${(item.blocked_total ?? 0) > 0 ? "is-blocked" : "is-flagged"}`;
   }
   return "codaf-item";
+}
+
+/** One run's injection-judge activity: counts, the top entries and a link to the run card. */
+function InjectionCard({
+  item,
+  onInspectRun,
+}: {
+  item: AttentionItem;
+  onInspectRun?: (runId: string) => void;
+}) {
+  const blockedTotal = item.blocked_total ?? 0;
+  const total = blockedTotal + (item.flagged_total ?? 0);
+  const top = item.top ?? [];
+  const more = total - top.length;
+  const anyBlocked = blockedTotal > 0;
+  return (
+    <>
+      <div className="codaf-item-row">
+        <div className="codaf-item-title-group">
+          <span className="codaf-rr-pill">{anyBlocked ? "Blocked" : "Flagged, not blocked"}</span>
+          <strong>
+            {item.factory_id} #{item.issue_number} ({item.run_id ?? item.id})
+          </strong>
+        </div>
+        {item.run_id && (
+          <button type="button" onClick={() => onInspectRun?.(item.run_id!)}>
+            Open run
+          </button>
+        )}
+      </div>
+      <p className="codaf-rr-counts codaf-tabular">{judgeCounts(blockedTotal, total)}</p>
+      <ul className="codaf-rr-list">
+        {top.map((f, i) => (
+          // The tool name is agent-written: a React text node only, never markup or a link
+          <li
+            key={i}
+            className={`codaf-rr-item codaf-rr-judge ${f.blocked ? "is-blocked" : "is-flagged"}`}
+            data-testid="attention-injection-entry"
+          >
+            <span className="codaf-rr-judge-row">
+              <span className="codaf-rr-pill">{f.blocked ? "Blocked" : "Flagged, not blocked"}</span>
+              <span className="codaf-rr-item-meta">
+                {f.tool || "unknown tool"}
+                {typeof f.probability === "number" ? ` · score ${judgeScore(f.probability)}` : ""}
+              </span>
+            </span>
+          </li>
+        ))}
+      </ul>
+      {more > 0 && <p className="codaf-rr-more">+ {more} more: open the run</p>}
+      <span className="codaf-rr-judge-note">
+        {anyBlocked
+          ? "The injection judge blocked tool output; the agent was told not to act on it."
+          : "Not blocked: the tool output reached the agent with an untrusted-content warning."}
+      </span>
+      <span className="codaf-muted">
+        Guardrail activity: convenience copy from the run folder, not an audit record.
+      </span>
+    </>
+  );
 }
 
 interface Props {
@@ -406,39 +469,7 @@ export function AttentionQueue({
               </>
             )}
 
-            {item.kind === "injection" && (
-              <>
-                <div className="codaf-item-row">
-                  <div className="codaf-item-title-group">
-                    <span className="codaf-rr-pill">
-                      {item.blocked === true ? "Blocked" : "Flagged, not blocked"}
-                    </span>
-                    <strong>
-                      {item.factory_id} #{item.issue_number} ({item.run_id ?? item.id})
-                    </strong>
-                  </div>
-                  {item.run_id && (
-                    <button type="button" onClick={() => onInspectRun?.(item.run_id!)}>
-                      Open run
-                    </button>
-                  )}
-                </div>
-                <p className="codaf-item-summary codaf-mono">
-                  {item.tool || "unknown tool"}
-                  {typeof item.probability === "number"
-                    ? ` · score ${judgeScore(item.probability)}`
-                    : ""}
-                </p>
-                <span className="codaf-rr-judge-note">
-                  {item.blocked === true
-                    ? "The injection judge blocked this tool output; the agent was told not to act on it."
-                    : "Not blocked: the tool output reached the agent with an untrusted-content warning."}
-                </span>
-                <span className="codaf-muted">
-                  Guardrail activity: convenience copy from the run folder, not an audit record.
-                </span>
-              </>
-            )}
+            {item.kind === "injection" && <InjectionCard item={item} onInspectRun={onInspectRun} />}
 
             {item.kind === "stale_heartbeat" && (
               <>

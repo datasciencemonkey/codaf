@@ -152,7 +152,8 @@ export function judgeScore(p: number): string {
   return (Math.floor(p * 100 + 1e-6) / 100).toFixed(2);
 }
 
-function judgeCounts(blocked: number, total: number): string {
+/** "3 blocked · 2 flagged, not blocked", leaving out a zero part. Shared with the Attention Queue. */
+export function judgeCounts(blocked: number, total: number): string {
   const flaggedOnly = total - blocked;
   const parts: string[] = [];
   if (blocked > 0) parts.push(`${blocked} blocked`);

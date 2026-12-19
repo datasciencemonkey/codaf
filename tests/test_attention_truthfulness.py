@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -18,7 +19,10 @@ BASE_URL = "http://localhost:8000"
 
 
 async def _attention(
-    db_conn: psycopg.AsyncConnection, *, vault: GitHubTokenVault | None = None
+    db_conn: psycopg.AsyncConnection,
+    *,
+    vault: GitHubTokenVault | None = None,
+    runs_root: Path | None = None,
 ) -> list[dict[str, Any]]:
     settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
@@ -29,6 +33,8 @@ async def _attention(
     app.state.db_conn = db_conn
     if vault is not None:
         app.state.github_vault = vault
+    if runs_root is not None:
+        app.state.runs_root = runs_root
     csrf = issue_csrf_token(settings.csrf_secret, "owner-42")
     headers = {"X-Forwarded-User": "owner-42", "Origin": BASE_URL, "X-CoDAF-CSRF": csrf}
     async with httpx.AsyncClient(

@@ -522,6 +522,20 @@ MIGRATION_V151_SQL: tuple[str, ...] = (
     """,
 )
 
+# --- PartyFact build-plan issue 7 (Attention Queue, `api/attention.py`): versions 171–179 -----
+MIGRATION_V171_SQL: tuple[str, ...] = (
+    # #175: every per-run read of codaf.events (run list and run getters, the SSE tail,
+    # Path A follow_run) filters on run_id; without it /api/runs seq-scans the table 50 times.
+    "CREATE INDEX IF NOT EXISTS idx_codaf_events_run_event ON codaf.events (run_id, event_id)",
+    # The newest worker-recorded results per run: the Attention Queue's injection cards and the
+    # run card's results lateral. One row per finished run, so it stays tiny.
+    """
+    CREATE INDEX IF NOT EXISTS idx_codaf_events_run_results
+    ON codaf.events (run_id, event_id DESC)
+    WHERE type = 'run_results' AND source = 'run_folder'
+    """,
+)
+
 # --- Migration numbering (PartyFact spec §18, #137) -------------------------------------------
 # Versions 1..LEGACY_MAX_VERSION predate PartyFact and are frozen: never add another one there.
 # PartyFact build-plan issue N (the §18 build-plan number, NOT the GitHub issue number) appends
@@ -586,6 +600,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (5, "terminal_auth_mode", MIGRATION_V5_SQL),
     # PartyFact blocks go below, in ascending order (see the numbering rules above).
     (151, "sandbox_attempts", MIGRATION_V151_SQL),
+    (171, "events_run_indexes", MIGRATION_V171_SQL),
 )
 
 

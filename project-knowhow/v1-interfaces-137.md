@@ -53,7 +53,8 @@ and the pitfalls found while building them.
 
 ## Migration blocks
 - In `100 + N*10 + 1 … +9`, **N is the §18 build-plan number, not the GitHub issue number**:
-  issue 4 (#138) uses 141–149, issue 5 (#139) uses 151–159, issue 6 (#140) uses 161–169. The `+0`
+  issue 4 (#138) uses 141–149, issue 5 (#139) uses 151–159, issue 6 (#140) uses 161–169, issue 7
+  (Attention Queue) has 171 from #175 (`codaf.events` indexes). The `+0`
   slot and versions 6–100 are never valid. Versions 1–5 are frozen.
 - `run_migrations` calls `validate_versioned_migrations` before it takes the advisory lock, so an
   unsorted, duplicate or out-of-block tuple fails at boot and in CI (`tests/test_migration_blocks_137.py`).
