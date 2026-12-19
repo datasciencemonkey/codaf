@@ -343,3 +343,23 @@ async def test_a_recovered_invocation_ends_interrupted_without_rerunning_tools(
         await agent.aclose()
     assert out["outcome"] == "interrupted"
     assert gateway.requests == []
+
+
+async def test_concurrent_turns_on_one_conversation_both_land_in_order(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    import asyncio
+
+    gateway = FakeGateway([text("ok")])
+    agent = _agent(seeded, ab_engine, gateway)
+    try:
+        conv_id = (await _run(agent, _turn("first")))[-1].payload["conversation_id"]
+        second, third = await asyncio.gather(
+            _run(agent, _turn("second", conversation_id=conv_id)),
+            _run(agent, _turn("third", conversation_id=conv_id)),
+        )
+    finally:
+        await agent.aclose()
+    assert [second[-1].payload["outcome"], third[-1].payload["outcome"]] == ["ok", "ok"]
+    cur = await seeded.execute("SELECT seq FROM codaf.turns ORDER BY seq")
+    assert [r[0] for r in await cur.fetchall()] == [1, 2, 3, 4, 5, 6]

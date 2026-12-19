@@ -268,7 +268,7 @@ class AgentBricksMainAgent:
 
     async def _stream_turn(self, turn: MainAgentTurn) -> AsyncIterator[MainAgentEvent]:
         orch = self._orch
-        conv_id, _history, last_seq = await orch._load_or_create_conversation(
+        conv_id, _history, _seq = await orch._load_or_create_conversation(
             conversation_id=turn.conversation_id,
             team_id=turn.team_id,
             owner_user=turn.owner_user,
@@ -398,6 +398,15 @@ class AgentBricksMainAgent:
 
         final_text = str(output.get("text") or "").strip() or COMPLETED_FALLBACK_TEXT
         env = await self._final_envelope(state, final_text)
+        # Re-read the last seq now: the runtime serializes a conversation's turns, so a turn that
+        # queued behind another must append after it (codaf.turns is UNIQUE(conversation_id, seq)).
+        async with acquire_connection(self._conn) as db:
+            cur = await db.execute(
+                "SELECT COALESCE(MAX(seq), 0) FROM codaf.turns WHERE conversation_id = %s",
+                (conv_id,),
+            )
+            row = await cur.fetchone()
+        last_seq = int(row[0]) if row else 0
         user_turn_id = await orch._append_turns(
             conversation_id=conv_id,
             team_id=turn.team_id,
