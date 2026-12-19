@@ -160,6 +160,14 @@ class InstallOwnerBinding:
         )
 
     @classmethod
+    def locked(cls, reason: str, settings: Settings) -> InstallOwnerBinding:
+        """Closed to everyone, a configured owner included, showing ``reason`` to an admin.
+
+        For a boot that cannot run safely at all (#195: no credential-encryption key).
+        """
+        return cls(unavailable_reason=reason, workspace_id=settings.workspace_id)
+
+    @classmethod
     async def boot(
         cls,
         settings: Settings,
@@ -356,6 +364,37 @@ def _unclaimable_creator(creator: object) -> str | None:
 _LOOKUP_TIMEOUT_S = 20.0
 
 
+def app_service_principal_client(
+    env: Mapping[str, str] | None = None,
+) -> Callable[[], Any] | None:
+    """A factory for an SDK ``WorkspaceClient`` acting as the app service principal.
+
+    ``None`` when the Apps runtime's SP credentials (``DATABRICKS_HOST``, ``DATABRICKS_CLIENT_ID``,
+    ``DATABRICKS_CLIENT_SECRET``) are not all set. The SDK does the OAuth, so no scope string is
+    written here.
+    """
+    source = os.environ if env is None else env
+    host = (source.get("DATABRICKS_HOST") or "").strip()
+    client_id = (source.get("DATABRICKS_CLIENT_ID") or "").strip()
+    client_secret = (source.get("DATABRICKS_CLIENT_SECRET") or "").strip()
+    if not (host and client_id and client_secret):
+        return None
+
+    def _client() -> Any:
+        from databricks.sdk import WorkspaceClient
+
+        return WorkspaceClient(
+            host=host if host.startswith(("http://", "https://")) else f"https://{host}",
+            client_id=client_id,
+            client_secret=client_secret,
+            auth_type="oauth-m2m",
+            http_timeout_seconds=10,
+            retry_timeout_seconds=15,
+        )
+
+    return _client
+
+
 def apps_api_creator_lookup(
     env: Mapping[str, str] | None = None,
     *,
@@ -369,23 +408,7 @@ def apps_api_creator_lookup(
     """
     source = os.environ if env is None else env
     app_name = (source.get("DATABRICKS_APP_NAME") or "").strip()
-    host = (source.get("DATABRICKS_HOST") or "").strip()
-    client_id = (source.get("DATABRICKS_CLIENT_ID") or "").strip()
-    client_secret = (source.get("DATABRICKS_CLIENT_SECRET") or "").strip()
-
-    def _default_client() -> Any:
-        from databricks.sdk import WorkspaceClient
-
-        return WorkspaceClient(
-            host=host if host.startswith(("http://", "https://")) else f"https://{host}",
-            client_id=client_id,
-            client_secret=client_secret,
-            auth_type="oauth-m2m",
-            http_timeout_seconds=10,
-            retry_timeout_seconds=15,
-        )
-
-    factory = client_factory or _default_client
+    factory = client_factory or app_service_principal_client(source)
 
     async def lookup() -> str:
         if not app_name:
@@ -393,14 +416,16 @@ def apps_api_creator_lookup(
                 "DATABRICKS_APP_NAME is not set, so CoDAF cannot ask the Apps API who created "
                 "this app (is it running as a Databricks App?)."
             )
-        if client_factory is None and not (host and client_id and client_secret):
+        if factory is None:
             raise CreatorLookupError(
                 "The app service principal's credentials (DATABRICKS_HOST, DATABRICKS_CLIENT_ID, "
                 "DATABRICKS_CLIENT_SECRET) are not set, so CoDAF cannot call the Apps API."
             )
 
+        make_client = factory
+
         def _get() -> Any:
-            return factory().apps.get(name=app_name).creator
+            return make_client().apps.get(name=app_name).creator
 
         try:
             creator = await asyncio.wait_for(asyncio.to_thread(_get), _LOOKUP_TIMEOUT_S)

@@ -133,3 +133,154 @@ async def test_bootstrap_runtime_boots_full_dual_listener_and_live_path_a_postgr
         finally:
             server.request_shutdown()
             await asyncio.wait_for(serve_task, timeout=5.0)
+
+
+# --- #195 / PartyFact §11: a Marketplace listing boots from app.yaml alone ----------------------
+
+APP_SP = "0b1c2d3e-app-sp"
+WS = "1234567890123456"
+
+
+def _app_yaml_env(monkeypatch, tmp_path: Path, port: int) -> None:
+    """The process env of a listing: app.yaml's env plus what the Apps runtime injects."""
+    import os
+
+    import yaml
+
+    for name in list(os.environ):
+        if name.startswith(("CODAF_", "DATABRICKS_", "PG", "DATABASE_URL", "LAKEBASE_")):
+            monkeypatch.delenv(name)
+    app_yaml = yaml.safe_load((Path(__file__).resolve().parents[1] / "app.yaml").read_text())
+    for item in app_yaml["env"]:
+        assert "value" in item, f"app.yaml env {item['name']} needs a bound resource"
+        monkeypatch.setenv(item["name"], str(item["value"]))
+    runtime_env = {
+        "DATABRICKS_APP_NAME": "codaf",
+        "DATABRICKS_APP_PORT": str(port),
+        "DATABRICKS_APP_URL": f"https://codaf-{WS}.aws.databricksapps.com",
+        "DATABRICKS_HOST": "https://ws.cloud.databricks.com",
+        "DATABRICKS_WORKSPACE_ID": WS,
+        # The runtime also sets DATABRICKS_CLIENT_SECRET; left out so the Lakebase password
+        # stays the test DSN's (no OAuth call).
+        "DATABRICKS_CLIENT_ID": APP_SP,
+        # Test isolation only: parallel tests must not share the default /tmp socket.
+        "CODAF_PATH_A_SOCKET": str(tmp_path / "s" / "a.sock"),
+    }
+    for name, value in runtime_env.items():
+        monkeypatch.setenv(name, value)
+
+
+async def _fake_jwks(token: str) -> dict[str, str] | None:
+    return {"sub": token.removeprefix("tok:")} if token.startswith("tok:") else None
+
+
+async def _serve_until(app_coro, server_box: list, port: int):
+    task = asyncio.create_task(app_coro)
+    for _ in range(200):
+        if server_box and server_box[0].ready.is_set():
+            break
+        if task.done():
+            task.result()
+        await asyncio.sleep(0.05)
+    assert server_box and server_box[0].ready.is_set()
+    return task
+
+
+async def test_app_yaml_alone_boots_to_the_claim_screen(
+    pg_dsn: str, tmp_path: Path, monkeypatch
+) -> None:
+    """No DAB variable, no CODAF_CRED_KEY: the SP makes its key and the creator can claim."""
+    from tests.cred_key_support import SCOPE, FakeSecrets
+
+    from codaf.server import serve_app
+
+    async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as prep:
+        await prep.execute("DROP SCHEMA IF EXISTS codaf CASCADE")
+        await prep.execute(
+            f"DO $$ BEGIN CREATE ROLE \"{APP_SP}\"; EXCEPTION WHEN duplicate_object THEN NULL; "
+            "END $$"
+        )
+    port = _free_port()
+    _app_yaml_env(monkeypatch, tmp_path, port)
+    secrets_api = FakeSecrets()
+
+    async def creator() -> str:
+        return "owner@example.com"
+
+    box: list = []
+    task = await _serve_until(
+        serve_app(
+            load_settings(),
+            pg_dsn,
+            creator_lookup=creator,
+            secrets_backend=secrets_api,
+            jwks_verifier=_fake_jwks,
+            on_server=box.append,
+        ),
+        box,
+        port,
+    )
+    try:
+        assert box[0].settings.enable_terminal is False and box[0].settings.enable_in_app is False
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as http:
+            page = await http.get("/")
+            assert page.status_code == 403 and "/claim/claim.js" in page.text
+            status = await http.get(
+                "/api/install/status",
+                headers={
+                    "X-Forwarded-User": f"77@{WS}",
+                    "X-Forwarded-Access-Token": "tok:owner@example.com",
+                },
+            )
+            assert status.json()["state"] == "claimable", status.json()
+        key_hex = secrets_api.store[SCOPE]["cred-key"].hex()
+        async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as db:
+            tables = await (
+                await db.execute(
+                    "SELECT table_name FROM information_schema.tables WHERE table_schema='codaf'"
+                )
+            ).fetchall()
+            for (table,) in tables:
+                rows = await (
+                    await db.execute(f'SELECT t::text FROM codaf."{table}" t')  # noqa: S608
+                ).fetchall()
+                assert not any(key_hex in r[0] for r in rows), table  # never in Lakebase
+    finally:
+        box[0].request_shutdown()
+        await asyncio.wait_for(task, 15)
+
+
+async def test_no_key_boots_locked_with_the_admin_prerequisite_even_with_an_owner(
+    pg_dsn: str, tmp_path: Path, monkeypatch
+) -> None:
+    """Without a key nothing opens, not even for a configured owner; the claim screen says why."""
+    from tests.cred_key_support import FakeSecrets
+
+    from codaf.server import serve_app
+
+    port = _free_port()
+    _app_yaml_env(monkeypatch, tmp_path, port)
+    monkeypatch.setenv("CODAF_OWNER_USER", "77")
+    box: list = []
+    task = await _serve_until(
+        serve_app(
+            load_settings(),
+            pg_dsn,
+            secrets_backend=FakeSecrets(can_create=False),
+            jwks_verifier=_fake_jwks,
+            on_server=box.append,
+        ),
+        box,
+        port,
+    )
+    owner = {"X-Forwarded-User": f"77@{WS}", "X-Forwarded-Access-Token": "tok:77"}
+    try:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as http:
+            status = (await http.get("/api/install/status", headers=owner)).json()
+            assert status["state"] == "unavailable"
+            assert "codaf-cred-key" in status["reason"] and "partyfact-codaf" in status["reason"]
+            assert (await http.get("/api/me", headers=owner)).status_code == 403
+            assert (await http.get("/api/health")).status_code == 200
+    finally:
+        box[0].request_shutdown()
+        await asyncio.wait_for(task, 15)

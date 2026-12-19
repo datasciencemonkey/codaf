@@ -18,7 +18,8 @@ import uvicorn
 
 from codaf.api.path_a_app import create_path_a_app
 from codaf.app import create_main_app
-from codaf.auth.install_owner import InstallOwnerBinding
+from codaf.auth.cred_key import SecretsBackend
+from codaf.auth.install_owner import CreatorLookup, InstallOwnerBinding
 from codaf.auth.middleware import JwksVerifier
 from codaf.config import Settings, load_settings
 from codaf.protocols import CredentialBroker
@@ -245,50 +246,82 @@ class DualListenerServer:
                     sock_path.unlink()
 
 
+async def serve_app(
+    settings: Settings,
+    dsn: str | None,
+    *,
+    creator_lookup: CreatorLookup | None = None,
+    secrets_backend: SecretsBackend | None = None,
+    jwks_verifier: JwksVerifier | None = None,
+    on_server: Callable[[DualListenerServer], None] | None = None,
+) -> None:
+    """Boot the runtime (when there is a database) and serve until shutdown.
+
+    Without a credential-encryption key (#195) the server still starts, but locked: every route
+    except health and the claim screen answers 403, a configured owner included, and the claim
+    screen shows the admin-readable reason. It never serves without the key.
+    """
+    from codaf.auth.cred_key import CredKeyUnavailableError
+    from codaf.runtime import bootstrap_runtime
+
+    async def _serve(server: DualListenerServer) -> None:
+        if on_server is not None:
+            on_server(server)
+        await server.serve()
+
+    if not dsn:
+        await _serve(DualListenerServer(settings=settings, jwks_verifier=jwks_verifier))
+        return
+    enable_omni = os.environ.get("CODAF_ENABLE_OMNIGENT_HOST", "").lower() in {"1", "true", "yes"}
+    async with contextlib.AsyncExitStack() as stack:
+        try:
+            rt = await stack.enter_async_context(
+                bootstrap_runtime(
+                    settings,
+                    dsn=dsn,
+                    enable_omnigent_host=enable_omni,
+                    creator_lookup=creator_lookup,
+                    secrets_backend=secrets_backend,
+                )
+            )
+        except CredKeyUnavailableError as exc:
+            logger.error("Install locked: %s", exc.reason)
+            locked = InstallOwnerBinding.locked(exc.reason, settings)
+            await _serve(
+                DualListenerServer(
+                    settings=settings, jwks_verifier=jwks_verifier, install_owner=locked
+                )
+            )
+            return
+        server = DualListenerServer(
+            settings=settings,
+            broker=rt.broker,
+            jwks_verifier=jwks_verifier,
+            worker_coro=rt.run_worker_loop,
+            install_owner=rt.install_owner,
+        )
+        rt.attach_to(server.main_app, server.path_a_app)
+        await _serve(server)
+
+
 def main() -> None:
     """Entrypoint for `python -m codaf.server` with automatic Postgres runtime bootstrap."""
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
     )
-    from codaf.runtime import bootstrap_runtime, resolve_pg_dsn
+    from codaf.runtime import resolve_pg_dsn
 
     settings = load_settings()
     dsn = resolve_pg_dsn()
 
-    async def _run() -> None:
+    def _install_signals(server: DualListenerServer) -> None:
         loop = asyncio.get_running_loop()
-        if dsn:
-            enable_omni = os.environ.get("CODAF_ENABLE_OMNIGENT_HOST", "").lower() in {
-                "1",
-                "true",
-                "yes",
-            }
-            async with bootstrap_runtime(
-                settings,
-                dsn=dsn,
-                enable_omnigent_host=enable_omni,
-            ) as rt:
-                server = DualListenerServer(
-                    settings=settings,
-                    broker=rt.broker,
-                    worker_coro=rt.run_worker_loop,
-                    install_owner=rt.install_owner,
-                )
-                rt.attach_to(server.main_app, server.path_a_app)
-                for sig in (signal.SIGINT, signal.SIGTERM):
-                    with contextlib.suppress(NotImplementedError):
-                        loop.add_signal_handler(sig, server.request_shutdown)
-                await server.serve()
-            return
-
-        server = DualListenerServer(settings=settings)
         for sig in (signal.SIGINT, signal.SIGTERM):
             with contextlib.suppress(NotImplementedError):
                 loop.add_signal_handler(sig, server.request_shutdown)
-        await server.serve()
 
-    asyncio.run(_run())
+    asyncio.run(serve_app(settings, dsn, on_server=_install_signals))
 
 
 if __name__ == "__main__":
