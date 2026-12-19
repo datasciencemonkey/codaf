@@ -11,7 +11,6 @@ from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
-from codaf.db.webauthn_store import PostgresWebAuthnStore
 from codaf.omnigent.supervisor import OmnigentHostSupervisor
 from codaf.protocols import FakeCredentialBroker
 
@@ -93,7 +92,6 @@ async def test_omnigent_supervisor_off_by_default_advisory_locked_and_pauses_on_
         settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
         app = create_main_app(
             settings=settings,
-            webauthn_store=PostgresWebAuthnStore(db_conn),
             broker=broker,
         )
         app.state.omnigent_supervisor = sup
@@ -267,7 +265,6 @@ async def test_omnigent_api_start_enforces_opt_in_and_reports_standby_conflict(
         )
         app = create_main_app(
             settings=settings,
-            webauthn_store=PostgresWebAuthnStore(db_conn),
             broker=FakeCredentialBroker(),
         )
         app.state.omnigent_supervisor = sup

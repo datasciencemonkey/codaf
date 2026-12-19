@@ -21,7 +21,7 @@ from codaf.app import create_main_app
 from codaf.auth.install_owner import InstallOwnerBinding
 from codaf.auth.middleware import JwksVerifier
 from codaf.config import Settings, load_settings
-from codaf.protocols import CredentialBroker, WebAuthnCredentialStore
+from codaf.protocols import CredentialBroker
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +79,6 @@ class DualListenerServer:
         self,
         settings: Settings | None = None,
         *,
-        webauthn_store: WebAuthnCredentialStore | None = None,
         broker: CredentialBroker | None = None,
         jwks_verifier: JwksVerifier | None = None,
         worker_coro: WorkerCoroutine | None = None,
@@ -91,7 +90,6 @@ class DualListenerServer:
         binding = install_owner or InstallOwnerBinding.from_settings(self.settings)
         self.main_app = create_main_app(
             settings=self.settings,
-            webauthn_store=webauthn_store,
             broker=broker,
             jwks_verifier=jwks_verifier,
             install_owner=binding,
@@ -273,7 +271,6 @@ def main() -> None:
             ) as rt:
                 server = DualListenerServer(
                     settings=settings,
-                    webauthn_store=rt.webauthn_store,
                     broker=rt.broker,
                     worker_coro=rt.run_worker_loop,
                     install_owner=rt.install_owner,

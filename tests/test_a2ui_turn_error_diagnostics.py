@@ -14,7 +14,6 @@ from codaf.a2ui.engine import A2UIEngine
 from codaf.app import create_main_app
 from codaf.config import load_settings
 from codaf.genie.client import GenieAuthRequiredError, GenieOneClient
-from codaf.protocols import InMemoryWebAuthnStore
 
 BASE_URL = "http://localhost:8000"
 OWNER = "owner@databricks.com"
@@ -36,7 +35,7 @@ async def test_background_turn_logs_traceback_and_surfaces_safe_http_status(
         transport=httpx.MockTransport(_failing_genie),
     )
     settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER})
-    app = create_main_app(settings=settings, webauthn_store=InMemoryWebAuthnStore())
+    app = create_main_app(settings=settings)
     app.state.db_conn = db_conn
     app.state.a2ui_engine = A2UIEngine(workspace_host=settings.app_host, db=db_conn)
     app.state.genie_client = genie

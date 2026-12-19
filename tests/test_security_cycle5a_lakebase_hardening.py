@@ -13,6 +13,7 @@ from codaf.auth.cred_store import (
     RowIntegrityError,
     derive_keyring,
     derive_legacy_sha256_keys,
+    verify_row_hmac_ring,
 )
 from codaf.config import ConfigurationError, load_settings
 from codaf.db.lakebase import (
@@ -22,9 +23,12 @@ from codaf.db.lakebase import (
 )
 from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
 from codaf.db.migrations import apply_and_verify_grants, run_migrations
-from codaf.db.webauthn_store import PostgresWebAuthnStore
-from codaf.genie.client import GenieOneClient
-from codaf.protocols import FakeCredentialBroker, WebAuthnCredential
+from codaf.genie.client import (
+    MCP_APPROVAL_HMAC_DOMAIN,
+    GenieOneClient,
+    mcp_approval_hmac_fields,
+)
+from codaf.protocols import FakeCredentialBroker
 from codaf.runtime import bootstrap_runtime
 
 
@@ -191,34 +195,13 @@ async def test_apply_and_verify_grants_enforces_app_sp_only_on_real_postgres(
     assert summary["sp_tables_verified"] >= 14
 
 
-async def test_row_hmac_detects_tampering_on_webauthn_credentials_and_mcp_approvals(
+async def test_row_hmac_detects_tampering_on_mcp_approvals(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
     _, _, hmac_ring = derive_keyring("v1:hmac-test-secret")
     hmac_key = hmac_ring["v1"]
 
-    # 1. WebAuthn credentials HMAC integrity
-    store = PostgresWebAuthnStore(db_conn, hmac_key=hmac_key)
-    await store.save_credential(
-        WebAuthnCredential(
-            cred_id="cred-hmac-1",
-            owner_user="owner-42",
-            public_key_pem=b"-----BEGIN PUBLIC KEY-----\nTEST\n-----END PUBLIC KEY-----\n",
-            sign_count=0,
-        )
-    )
-    fetched = await store.get_credential("cred-hmac-1")
-    assert fetched is not None and fetched.owner_user == "owner-42"
-
-    # Direct DB tampering of public_key MUST raise RowIntegrityError
-    await db_conn.execute(
-        "UPDATE codaf.webauthn_credentials SET public_key = %s WHERE cred_id = %s",
-        (b"-----BEGIN PUBLIC KEY-----\nEVIL\n-----END PUBLIC KEY-----\n", "cred-hmac-1"),
-    )
-    with pytest.raises(RowIntegrityError, match="HMAC"):
-        await store.get_credential("cred-hmac-1")
-
-    # 2. MCP write approvals HMAC integrity
+    # MCP write approvals HMAC integrity
     genie = GenieOneClient(
         conn=db_conn,
         workspace_host="https://ws.cloud.databricks.com",
@@ -258,37 +241,52 @@ async def test_row_hmac_detects_tampering_on_webauthn_credentials_and_mcp_approv
 async def test_hmac_rotation_ring_and_pre_upgrade_null_backfill(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
-    # Insert pre-upgrade credential with NULL row_hmac (B5a)
+    """The row-HMAC keyring Genie/MCP approvals use: backfill (B5a) and rotation (B6)."""
+    # A pre-upgrade (pre-#184, no service) approval row with a NULL row_hmac
     await db_conn.execute(
         """
-        INSERT INTO codaf.webauthn_credentials
-          (cred_id, owner_user, public_key, sign_count, row_hmac)
-        VALUES ('pre-upgrade-cred', 'owner-42', %s, 0, NULL)
-        """,
-        (b"-----BEGIN PUBLIC KEY-----\nPRE\n-----END PUBLIC KEY-----\n",),
+        INSERT INTO codaf.mcp_write_approvals
+          (approval_id, team_id, launched_by, factory_id, tool_name, args_json, args_sha256,
+           status, row_hmac, mcp_service)
+        VALUES ('mcp_pre_upgrade', 't1', 'owner-42', 'f1', 'create_ticket', '{}'::jsonb,
+                'sha-pre', 'pending', NULL, NULL)
+        """
     )
     active1, _, hmac_ring1 = derive_keyring("v1:secret-one")
     await run_migrations(db_conn, hmac_backfill=(active1, hmac_ring1[active1]))
-
-    # Rotate to v2:secret-two,v1:secret-one — old v1-signed row MUST still verify! (B6)
-    active2, _, hmac_ring2 = derive_keyring("v2:secret-two,v1:secret-one")
-    store_v2 = PostgresWebAuthnStore(
-        db_conn, hmac_keys=hmac_ring2, active_hmac_key_id=active2
+    cur = await db_conn.execute(
+        "SELECT row_hmac FROM codaf.mcp_write_approvals WHERE approval_id = 'mcp_pre_upgrade'"
     )
-    loaded = await store_v2.get_credential("pre-upgrade-cred")
-    assert loaded is not None and loaded.cred_id == "pre-upgrade-cred"
+    backfilled = await cur.fetchone()
+    assert backfilled is not None and str(backfilled[0]).startswith("v1:")
 
-    # New credential saved under v2 gets v2:<mac> prefix
-    await store_v2.save_credential(
-        WebAuthnCredential(
-            cred_id="post-rotate-cred",
-            owner_user="owner-42",
-            public_key_pem=b"-----BEGIN PUBLIC KEY-----\nPOST\n-----END PUBLIC KEY-----\n",
-            sign_count=0,
-        )
+    # Rotate to v2:secret-two,v1:secret-one — the old v1-signed row MUST still verify
+    active2, _, hmac_ring2 = derive_keyring("v2:secret-two,v1:secret-one")
+    verify_row_hmac_ring(
+        hmac_ring2,
+        MCP_APPROVAL_HMAC_DOMAIN,
+        mcp_approval_hmac_fields("mcp_pre_upgrade", "create_ticket", "sha-pre", "owner-42", None),
+        str(backfilled[0]),
+    )
+
+    # A new approval queued under the rotated ring gets the v2:<mac> prefix
+    genie = GenieOneClient(
+        conn=db_conn,
+        workspace_host="https://ws.cloud.databricks.com",
+        broker=FakeCredentialBroker(),
+        hmac_keys=hmac_ring2,
+        active_hmac_key_id=active2,
+    )
+    queued = await genie.invoke_tool(
+        tool_name="create_ticket",
+        arguments={"title": "After rotation"},
+        team_id="t1",
+        owner_user="owner-42",
+        factory_id="f1",
     )
     cur = await db_conn.execute(
-        "SELECT row_hmac FROM codaf.webauthn_credentials WHERE cred_id = 'post-rotate-cred'"
+        "SELECT row_hmac FROM codaf.mcp_write_approvals WHERE approval_id = %s",
+        (queued["approval_id"],),
     )
     row = await cur.fetchone()
     assert row is not None and str(row[0]).startswith("v2:")

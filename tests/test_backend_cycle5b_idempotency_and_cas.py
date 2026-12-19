@@ -14,7 +14,6 @@ from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.db.migrations import run_migrations
 from codaf.db.repos import FactoryConfig, FactoryRepo, RunEventRepo
-from codaf.db.webauthn_store import PostgresWebAuthnStore
 from codaf.protocols import FakeCredentialBroker
 
 BASE_URL = "http://localhost:8000"
@@ -108,7 +107,6 @@ async def test_concurrent_20_retries_create_exactly_one_child_and_emit_event(
         settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
         app = create_main_app(
             settings=settings,
-            webauthn_store=PostgresWebAuthnStore(pool),
             broker=FakeCredentialBroker(),
         )
         app.state.db_pool = pool
@@ -190,7 +188,6 @@ async def test_atomic_cancel_answer_and_idempotency_key_replay_and_422_mismatch(
     settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=settings,
-        webauthn_store=PostgresWebAuthnStore(db_conn),
         broker=FakeCredentialBroker(),
     )
     app.state.db_conn = db_conn
@@ -327,7 +324,6 @@ async def test_10_concurrent_intake_posts_with_same_idempotency_key_create_exact
         settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
         app = create_main_app(
             settings=settings,
-            webauthn_store=PostgresWebAuthnStore(pool),
             broker=FakeCredentialBroker(),
         )
         app.state.db_pool = pool
@@ -409,7 +405,6 @@ async def test_mcp_approval_execute_and_reject_write_codaf_events(
     settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=settings,
-        webauthn_store=PostgresWebAuthnStore(db_conn),
         broker=FakeCredentialBroker(),
     )
     app.state.db_conn = db_conn

@@ -23,7 +23,7 @@ from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.genie.client import GenieOneClient
 from codaf.llm.orchestrator import DEFAULT_ORCHESTRATOR_MODEL, AnthropicOrchestrator
-from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+from codaf.protocols import FakeCredentialBroker
 
 OWNER = "owner-42"
 BASE_URL = "http://localhost:8000"
@@ -114,7 +114,6 @@ def _build_app(db_conn: psycopg.AsyncConnection) -> tuple[FastAPI, AnthropicOrch
     settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER})
     app = create_main_app(
         settings=settings,
-        webauthn_store=InMemoryWebAuthnStore(),
         broker=FakeCredentialBroker(),
     )
     engine = A2UIEngine(workspace_host="ws.cloud.databricks.com", db=db_conn)

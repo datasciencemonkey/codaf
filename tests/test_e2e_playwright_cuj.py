@@ -20,7 +20,6 @@ from codaf.a2ui.engine import A2UIEngine
 from codaf.cli import run_cli
 from codaf.config import load_settings
 from codaf.db.repos import FactoryConfig, FactoryRepo, RunEventRepo
-from codaf.db.webauthn_store import PostgresWebAuthnStore
 from codaf.github.vault import GitHubIdentity, GitHubTokenVault
 from codaf.llm.orchestrator import DEFAULT_ORCHESTRATOR_MODEL, AnthropicOrchestrator
 from codaf.memory.preferences import PreferenceStore
@@ -246,7 +245,6 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             broker = FakeCredentialBroker(state="RUNNING", remaining_ttl_seconds=22000)
             srv = DualListenerServer(
                 settings=settings,
-                webauthn_store=PostgresWebAuthnStore(conn),
                 broker=broker,
             )
 

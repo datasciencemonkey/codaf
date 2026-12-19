@@ -66,7 +66,7 @@ async def suggest_preference(
 
 @router.post("/{pref_id}/activate")
 async def activate_preference(pref_id: str, request: Request) -> dict[str, Any]:
-    """WebAuthn-guarded (default-deny) activation of a quarantined preference."""
+    """Owner-guarded activation of a quarantined preference."""
     owner = str(request.scope["state"]["owner_user"])
     principal = str(request.scope["state"]["principal"])
     try:
@@ -81,7 +81,7 @@ async def activate_preference(pref_id: str, request: Request) -> dict[str, Any]:
 
 @router.post("/{pref_id}/promote")
 async def promote_preference(pref_id: str, request: Request) -> dict[str, Any]:
-    """WebAuthn-guarded (default-deny) promotion to global scope."""
+    """Owner-guarded promotion to global scope."""
     owner = str(request.scope["state"]["owner_user"])
     principal = str(request.scope["state"]["principal"])
     try:
@@ -96,7 +96,7 @@ async def promote_preference(pref_id: str, request: Request) -> dict[str, Any]:
 
 @router.delete("/{pref_id}")
 async def delete_preference(pref_id: str, request: Request) -> dict[str, Any]:
-    """WebAuthn-guarded (default-deny) preference deletion."""
+    """Owner-guarded preference deletion."""
     owner = str(request.scope["state"]["owner_user"])
     principal = str(request.scope["state"]["principal"])
     async with request_db_connection(request) as conn:

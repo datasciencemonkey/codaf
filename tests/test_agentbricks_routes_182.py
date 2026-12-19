@@ -18,7 +18,7 @@ from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.llm.orchestrator import AnthropicOrchestrator
-from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+from codaf.protocols import FakeCredentialBroker
 
 BASE_URL = "http://localhost:8000"
 WS = "https://ws.cloud.databricks.com"
@@ -37,7 +37,7 @@ async def test_chat_turn_streams_the_main_agents_cards_and_its_invocation_is_rea
         }
     )
     app = create_main_app(
-        settings=settings, webauthn_store=InMemoryWebAuthnStore(), broker=FakeCredentialBroker()
+        settings=settings, broker=FakeCredentialBroker()
     )
     engine = A2UIEngine(workspace_host="localhost:8000", db=db_conn)
     gateway = FakeGateway([tool_call("list_factories"), text("No factories yet.")])

@@ -221,12 +221,11 @@ def test_secure_code_allowlist_does_not_exempt_other_core_bans(tmp_path: Path) -
     assert not any("databricks_cli" in e for e in errors), errors
 
 
-# --- #136 / PartyFact §11, §12, §19: terminal, in_app and passkey are OFF on every target ---
+# --- #136 / PartyFact §11, §19: terminal and in_app are OFF on every target ---
 
 OFF_EVERYWHERE = {
     "enable_terminal": "CODAF_ENABLE_TERMINAL",
     "enable_in_app": "CODAF_ENABLE_IN_APP",
-    "require_passkey": "CODAF_REQUIRE_WEBAUTHN",
 }
 
 
@@ -258,7 +257,7 @@ def _target_app_env(dab: dict, target: str) -> dict[str, str]:
     return env
 
 
-def test_every_target_keeps_terminal_in_app_and_passkey_off() -> None:
+def test_every_target_keeps_terminal_and_in_app_off() -> None:
     import yaml
 
     dab = yaml.safe_load((REPO_ROOT / "databricks.yml").read_text())
@@ -273,8 +272,8 @@ def test_every_target_keeps_terminal_in_app_and_passkey_off() -> None:
             assert _effective_vars(dab, target)[var_name] == "false", (target, var_name)
 
 
-def test_every_target_boots_with_terminal_in_app_and_passkey_off() -> None:
-    """The env each target deploys, read by the real settings loader, keeps all three off.
+def test_every_target_boots_with_terminal_and_in_app_off() -> None:
+    """The env each target deploys, read by the real settings loader, keeps both off.
 
     Also forced to the dev build variant, where terminal and in_app default ON when their
     env line is missing, so a dropped wiring line cannot hide behind the marketplace default.
@@ -299,7 +298,6 @@ def test_every_target_boots_with_terminal_in_app_and_passkey_off() -> None:
             settings = load_settings(env)
             assert settings.enable_terminal is False, (target, variant)
             assert settings.enable_in_app is False, (target, variant)
-            assert settings.require_webauthn is False, (target, variant)
 
 
 def _rewrite_dab(root: Path, mutate) -> None:
@@ -311,7 +309,7 @@ def _rewrite_dab(root: Path, mutate) -> None:
     dab_path.write_text(yaml.safe_dump(dab, sort_keys=False))
 
 
-def test_audit_fails_when_any_target_turns_terminal_in_app_or_passkey_on(
+def test_audit_fails_when_any_target_turns_terminal_or_in_app_on(
     tmp_path: Path,
 ) -> None:
     root = _copy_minimal_repo(tmp_path)
@@ -326,10 +324,6 @@ def test_audit_fails_when_any_target_turns_terminal_in_app_or_passkey_on(
         "dev enable_in_app": (
             "enable_in_app",
             lambda d: d["targets"]["dev"].setdefault("variables", {}).update(enable_in_app="true"),
-        ),
-        "marketplace require_passkey": (
-            "require_passkey",
-            lambda d: d["targets"]["marketplace"]["variables"].update(require_passkey="true"),
         ),
         "new target enable_terminal": (
             "enable_terminal",
@@ -348,7 +342,7 @@ def test_audit_fails_when_any_target_turns_terminal_in_app_or_passkey_on(
 
 
 def test_audit_fails_when_app_env_drops_or_hardcodes_the_off_flags(tmp_path: Path) -> None:
-    """Without the env wiring the app falls back to code defaults (passkey on, in_app on in dev)."""
+    """Without the env wiring the app falls back to code defaults (in_app on in dev)."""
     root = _copy_minimal_repo(tmp_path)
     original = (root / "databricks.yml").read_text()
 
@@ -378,7 +372,7 @@ def test_audit_fails_when_app_env_drops_or_hardcodes_the_off_flags(tmp_path: Pat
 
 
 def test_audit_rejects_any_target_level_app_env_override(tmp_path: Path) -> None:
-    """A target env list can replace the base one and silently drop all three wiring lines."""
+    """A target env list can replace the base one and silently drop both wiring lines."""
     root = _copy_minimal_repo(tmp_path)
 
     def _dev_env_without_wiring(d: dict) -> None:
@@ -386,12 +380,12 @@ def test_audit_rejects_any_target_level_app_env_override(tmp_path: Path) -> None
         kept = [e for e in base if e["name"] not in OFF_EVERYWHERE.values()]
         d["targets"]["dev"]["resources"] = {"apps": {"codaf_app": {"config": {"env": kept}}}}
 
-    def _dev_env_turns_passkey_on(d: dict) -> None:
-        env = [{"name": "CODAF_REQUIRE_WEBAUTHN", "value": "true"}]
+    def _dev_env_turns_terminal_on(d: dict) -> None:
+        env = [{"name": "CODAF_ENABLE_TERMINAL", "value": "true"}]
         d["targets"]["dev"]["resources"] = {"apps": {"codaf_app": {"config": {"env": env}}}}
 
     original = (root / "databricks.yml").read_text()
-    for mutate in (_dev_env_without_wiring, _dev_env_turns_passkey_on):
+    for mutate in (_dev_env_without_wiring, _dev_env_turns_terminal_on):
         (root / "databricks.yml").write_text(original)
         _rewrite_dab(root, mutate)
         errors = audit_repo(root)

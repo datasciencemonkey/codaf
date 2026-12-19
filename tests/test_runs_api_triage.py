@@ -10,7 +10,6 @@ import psycopg
 
 from codaf.app import create_main_app
 from codaf.config import load_settings
-from codaf.db.webauthn_store import PostgresWebAuthnStore
 from codaf.protocols import FakeCredentialBroker
 
 BASE_URL = "http://localhost:8000"
@@ -34,7 +33,6 @@ async def _get(db_conn: psycopg.AsyncConnection, path: str) -> httpx.Response:
     settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER})
     app = create_main_app(
         settings=settings,
-        webauthn_store=PostgresWebAuthnStore(db_conn),
         broker=FakeCredentialBroker(),
     )
     app.state.db_conn = db_conn

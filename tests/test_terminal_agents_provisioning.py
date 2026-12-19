@@ -237,7 +237,7 @@ async def test_failure_reports_short_human_error_never_raw_stderr(tmp_path: Path
     assert "Traceback" not in err and "sudo" not in err
     assert st["last_error"] == err
 
-    # Retry (WebAuthn-guarded setup endpoint path) recovers once configure works
+    # Retry (owner-guarded setup endpoint path) recovers once configure works
     runner.configure_rc = 0
     st2 = await prov.ensure_ready()
     assert st2["phase"] == "ready"
@@ -290,7 +290,7 @@ async def test_api_status_shape_and_session_creation_retries_deferred_configure(
     from codaf.app import create_main_app
     from codaf.auth.middleware import issue_csrf_token
     from codaf.config import load_settings
-    from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+    from codaf.protocols import FakeCredentialBroker
     from codaf.terminal.capacity import CapacityGuard
     from codaf.terminal.manager import PtySessionManager
 
@@ -305,7 +305,7 @@ async def test_api_status_shape_and_session_creation_retries_deferred_configure(
         {"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42", "CODAF_ENABLE_TERMINAL": "true"}
     )
     app = create_main_app(
-        settings=settings, webauthn_store=InMemoryWebAuthnStore(), broker=FakeCredentialBroker()
+        settings=settings, broker=FakeCredentialBroker()
     )
     app.state.obo_token_cache = cache
     app.state.ug_provisioner = prov
@@ -348,7 +348,7 @@ async def test_session_creation_kicks_pending_configure_when_broker_bearer_appea
     from codaf.app import create_main_app
     from codaf.auth.middleware import issue_csrf_token
     from codaf.config import load_settings
-    from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+    from codaf.protocols import FakeCredentialBroker
     from codaf.terminal.capacity import CapacityGuard
     from codaf.terminal.manager import PtySessionManager
 
@@ -369,7 +369,7 @@ async def test_session_creation_kicks_pending_configure_when_broker_bearer_appea
         {"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42", "CODAF_ENABLE_TERMINAL": "true"}
     )
     app = create_main_app(
-        settings=settings, webauthn_store=InMemoryWebAuthnStore(), broker=FakeCredentialBroker()
+        settings=settings, broker=FakeCredentialBroker()
     )
     app.state.ug_provisioner = prov
     mgr = PtySessionManager(

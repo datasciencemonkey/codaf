@@ -14,7 +14,6 @@ from codaf.app import create_main_app
 from codaf.config import load_settings
 from codaf.db.migrations import SCHEMA_SQL, VERSIONED_MIGRATIONS, run_migrations
 from codaf.genie.client import GenieOneClient
-from codaf.protocols import InMemoryWebAuthnStore
 
 BASE_URL = "http://localhost:8000"
 
@@ -104,7 +103,7 @@ async def test_ask_genie_and_history_succeed_after_v4_upgrade(
         transport=httpx.MockTransport(_genie_handler),
     )
     settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner@databricks.com"})
-    app = create_main_app(settings=settings, webauthn_store=InMemoryWebAuthnStore())
+    app = create_main_app(settings=settings)
     app.state.db_conn = db_conn
     app.state.a2ui_engine = A2UIEngine(workspace_host=settings.app_host, db=db_conn)
     app.state.genie_client = genie

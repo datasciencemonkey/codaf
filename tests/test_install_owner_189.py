@@ -6,7 +6,6 @@ import asyncio
 import contextlib
 import json
 import logging
-import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import ANY
@@ -27,16 +26,14 @@ from codaf.auth.install_owner import (
     normalize_identity,
 )
 from codaf.auth.middleware import (
-    CLAIM_API_ROUTES,
     CLAIM_PAGE_ROUTES,
     issue_claim_csrf_token,
     issue_csrf_token,
 )
 from codaf.config import Settings, load_settings
 from codaf.db.migrations import VERSIONED_MIGRATIONS, migration_block_owner
-from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+from codaf.protocols import FakeCredentialBroker
 from codaf.server import DualListenerServer
-from test_app_and_route_audit import _iter_routes
 
 
 async def test_install_owner_table_holds_at_most_one_normalised_row(
@@ -336,11 +333,10 @@ def _as(user: str, sub: str | None = None, **extra: str) -> dict[str, str]:
 @contextlib.asynccontextmanager
 async def _apps(binding: InstallOwnerBinding, **extra: str):
     settings = _runtime_settings(
-        CODAF_CSRF_SECRET="csrf-secret-189", CODAF_ALLOW_IN_MEMORY_WEBAUTHN="true", **extra
+        CODAF_CSRF_SECRET="csrf-secret-189", **extra
     )
     main = create_main_app(
         settings=settings,
-        webauthn_store=InMemoryWebAuthnStore(),
         broker=FakeCredentialBroker(),
         jwks_verifier=_claims_for,
         install_owner=binding,
@@ -357,31 +353,13 @@ async def _apps(binding: InstallOwnerBinding, **extra: str):
         yield main, client, local
 
 
-async def test_before_the_claim_every_route_but_health_and_the_claim_screen_is_403(
+async def test_before_the_claim_the_spa_answers_with_the_claim_screen_and_path_a_is_closed(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
+    # Every other route answering 403 before the claim is proved route by route in
+    # test_app_and_route_audit.py.
     binding = await _boot(db_conn)
-    async with _apps(binding) as (main, client, local):
-        open_routes = {
-            ("GET", "/api/health"),
-            ("GET", "/api/health/ready"),
-            *CLAIM_PAGE_ROUTES,
-            *CLAIM_API_ROUTES,
-        }
-        checked = 0
-        for path, methods in _iter_routes(main.routes):
-            concrete = re.sub(r"\{[^}]+\}", "x1", path).replace(":path", "")
-            for method in methods - {"HEAD"}:
-                if (method, path) in open_routes:
-                    continue
-                # Even the creator, verified, with a valid owner CSRF token for its own id
-                csrf = issue_csrf_token("csrf-secret-189", CREATOR_PROXY)
-                resp = await client.request(
-                    method, concrete, headers=_as(CREATOR_PROXY, CREATOR, **{"X-CoDAF-CSRF": csrf})
-                )
-                assert resp.status_code == 403, (method, path, resp.status_code)
-                checked += 1
-        assert checked > 50
+    async with _apps(binding) as (_main, client, local):
         # The SPA entry answers 403 too, with the claim screen as its body
         root = await client.get("/", headers=_as(CREATOR_PROXY, CREATOR))
         assert root.status_code == 403 and "text/html" in root.headers["content-type"]
@@ -501,6 +479,6 @@ async def test_boot_binds_the_runtime_and_sandbox_runs_to_the_creator(
         assert rt.install_owner.state == "unclaimed"
         assert rt.worker._target_resolver("sandbox", {})._owner == CREATOR
         server = DualListenerServer(
-            settings=settings, webauthn_store=rt.webauthn_store, install_owner=rt.install_owner
+            settings=settings, install_owner=rt.install_owner
         )
         assert server.main_app.state.install_owner is rt.install_owner

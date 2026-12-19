@@ -49,7 +49,7 @@ async def test_disabled_terminal_reports_phase_disabled_without_probing(tmp_path
     from codaf.app import create_main_app
     from codaf.auth.middleware import issue_csrf_token
     from codaf.config import load_settings
-    from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+    from codaf.protocols import FakeCredentialBroker
 
     settings = load_settings(
         {
@@ -59,7 +59,7 @@ async def test_disabled_terminal_reports_phase_disabled_without_probing(tmp_path
         }
     )
     app = create_main_app(
-        settings=settings, webauthn_store=InMemoryWebAuthnStore(), broker=FakeCredentialBroker()
+        settings=settings, broker=FakeCredentialBroker()
     )
     headers = {
         "X-Forwarded-User": "owner-128",

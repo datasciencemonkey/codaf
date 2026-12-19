@@ -12,8 +12,6 @@ from enum import StrEnum
 from typing import Any
 from urllib.parse import urlparse
 
-from codaf.protocols import InMemoryWebAuthnStore, WebAuthnCredentialStore
-
 _APP_HOST_WS_ID_RE = re.compile(r"-(\d+)\.[a-z0-9-]+\.databricksapps\.com$", re.IGNORECASE)
 
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
@@ -83,9 +81,6 @@ class Settings:
     bind_host: str = "0.0.0.0"  # noqa: S104
     bind_port: int = 8000
     build_variant: str = "marketplace"
-    allow_in_memory_webauthn: bool = False
-    require_webauthn: bool = True
-    webauthn_setup_code: str | None = field(repr=False, default=None)
     max_body_bytes: int = 1_048_576
     jwks_url: str | None = None
     jwks_issuer: str | None = None
@@ -99,18 +94,6 @@ class Settings:
     # #182: the chat main agent behind POST /api/a2ui/turn (MAIN_AGENT_CHOICES).
     main_agent: str = "orchestrator"
 
-    def validate_webauthn_store(self, store: WebAuthnCredentialStore) -> None:
-        """Refuse to run production with an ephemeral InMemoryWebAuthnStore."""
-        if (
-            not self.dev_mode
-            and not self.allow_in_memory_webauthn
-            and isinstance(store, InMemoryWebAuthnStore)
-        ):
-            raise ConfigurationError(
-                "InMemoryWebAuthnStore is forbidden in production because restarts reopen TOFU "
-                "registration. Wire a durable Postgres WebAuthnCredentialStore or set "
-                "CODAF_DEV_MODE=true locally."
-            )
 
 
 def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
@@ -157,7 +140,7 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
     if not app_host and not dev_mode:
         raise ConfigurationError(
             "CODAF_APP_HOST (or DATABRICKS_APP_URL) must be set in production for "
-            "WebAuthn RP ID, Origin, and CSP."
+            "the Origin check and CSP."
         )
 
     allowed_origins = _parse_origins(source.get("CODAF_ALLOWED_ORIGINS"), app_host)
@@ -183,9 +166,6 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
     path_a_socket = (
         source.get("CODAF_PATH_A_SOCKET") or "/tmp/codaf-run/path-a.sock"  # noqa: S108
     ).strip()
-    allow_in_memory = _parse_bool(source.get("CODAF_ALLOW_IN_MEMORY_WEBAUTHN"), default=False)
-    require_webauthn = _parse_bool(source.get("CODAF_REQUIRE_WEBAUTHN"), default=True)
-    setup_code = (source.get("CODAF_WEBAUTHN_SETUP_CODE") or "").strip() or None
     raw_ws_host = (source.get("DATABRICKS_HOST") or "").strip().rstrip("/")
     if raw_ws_host and not raw_ws_host.startswith(("http://", "https://")):
         raw_ws_host = f"https://{raw_ws_host}"
@@ -261,9 +241,6 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
         path_a_socket=path_a_socket,
         bind_port=bind_port,
         build_variant=build_variant,
-        allow_in_memory_webauthn=allow_in_memory,
-        require_webauthn=require_webauthn,
-        webauthn_setup_code=setup_code,
         jwks_url=jwks_url,
         jwks_issuer=jwks_issuer,
         jwks_audience=jwks_audience,

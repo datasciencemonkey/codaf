@@ -8,7 +8,7 @@ import httpx
 
 from codaf.app import create_main_app
 from codaf.config import load_settings
-from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+from codaf.protocols import FakeCredentialBroker
 
 
 async def test_spa_static_serving_enforces_csp_and_blocks_traversal(tmp_path: Path) -> None:
@@ -23,12 +23,10 @@ async def test_spa_static_serving_enforces_csp_and_blocks_traversal(tmp_path: Pa
             "CODAF_DEV_MODE": "false",
             "CODAF_OWNER_USER": "owner-42",
             "CODAF_APP_HOST": "codaf.cloud.databricksapps.com",
-            "CODAF_ALLOW_IN_MEMORY_WEBAUTHN": "true",
         }
     )
     app = create_main_app(
         settings=settings,
-        webauthn_store=InMemoryWebAuthnStore(),
         broker=FakeCredentialBroker(),
     )
     app.state.frontend_dist_dir = dist

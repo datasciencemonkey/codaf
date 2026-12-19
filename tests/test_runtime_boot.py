@@ -74,10 +74,8 @@ async def test_bootstrap_runtime_boots_full_dual_listener_and_live_path_a_postgr
         cred_key="prod-secret-key-for-runtime-boot-test",
         broker_override=broker,
     ) as rt:
-        # Prod WebAuthn store is PostgresWebAuthnStore -> passes fail-closed validation!
         server = DualListenerServer(
             settings=settings,
-            webauthn_store=rt.webauthn_store,
             broker=rt.broker,
             worker_coro=lambda stop: rt.run_worker_loop(stop, tick_interval_seconds=0.1),
         )

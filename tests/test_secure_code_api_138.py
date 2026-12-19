@@ -25,7 +25,7 @@ from codaf.auth.secure_code import (
     SecureCodeSignIn,
 )
 from codaf.config import load_settings
-from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+from codaf.protocols import FakeCredentialBroker
 from secure_code_idp import SecureCodeIdP
 
 HOST = "https://ws-138.cloud.databricks.com"
@@ -54,8 +54,6 @@ def _settings():  # type: ignore[no-untyped-def]
             "CODAF_DEV_MODE": "false",
             "CODAF_OWNER_USER": OWNER,
             "CODAF_APP_HOST": "codaf-138.cloud.databricksapps.com",
-            "CODAF_REQUIRE_WEBAUTHN": "false",
-            "CODAF_ALLOW_IN_MEMORY_WEBAUTHN": "true",
             "CODAF_PEER_POLICY": "off",
         }
     )
@@ -83,7 +81,6 @@ async def env(db_conn: psycopg.AsyncConnection) -> AsyncIterator[_Env]:
 
     app = create_main_app(
         settings=cfg,
-        webauthn_store=InMemoryWebAuthnStore(),
         broker=broker,
         jwks_verifier=jwks,
     )
@@ -221,7 +218,7 @@ async def test_a_non_owner_cannot_read_or_start(env: _Env) -> None:
 async def test_without_a_secure_code_broker_the_routes_report_unavailable() -> None:
     cfg = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER})
     app = create_main_app(
-        settings=cfg, webauthn_store=InMemoryWebAuthnStore(), broker=FakeCredentialBroker()
+        settings=cfg, broker=FakeCredentialBroker()
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app, client=("203.0.113.5", 44444)),

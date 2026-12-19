@@ -9,7 +9,6 @@ from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.db.repos import FactoryConfig, FactoryRepo
-from codaf.db.webauthn_store import PostgresWebAuthnStore
 from codaf.protocols import FakeCredentialBroker
 from codaf.worker.launch import ACTIVE_RUN_STATES, enqueue_approved_ticket_run
 
@@ -164,7 +163,6 @@ def _tcp_client(
     settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=settings,
-        webauthn_store=PostgresWebAuthnStore(db_conn),
         broker=FakeCredentialBroker(),
     )
     app.state.db_conn = db_conn

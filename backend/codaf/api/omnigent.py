@@ -1,4 +1,4 @@
-"""Auto-registered /api/omnigent endpoints (opt-in, off by default, WebAuthn-guarded)."""
+"""Auto-registered /api/omnigent endpoints (opt-in, off by default, owner-guarded)."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ async def omnigent_status(request: Request) -> dict[str, Any]:
 
 @router.post("/start")
 async def start_omnigent(request: Request) -> dict[str, Any]:
-    """WebAuthn-guarded opt-in start of OmnigentHostSupervisor."""
+    """Owner-guarded opt-in start of OmnigentHostSupervisor."""
     settings = getattr(request.app.state, "settings", None)
     if settings is not None and not settings.enable_omnigent_host:
         raise HTTPException(
@@ -68,7 +68,7 @@ async def start_omnigent(request: Request) -> dict[str, Any]:
 
 @router.post("/stop")
 async def stop_omnigent(request: Request) -> dict[str, Any]:
-    """WebAuthn-guarded stop of OmnigentHostSupervisor."""
+    """Owner-guarded stop of OmnigentHostSupervisor."""
     sup = _get_supervisor(request)
     if sup is None:
         return {"enabled": False, "running": False}

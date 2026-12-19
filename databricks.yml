@@ -17,9 +17,6 @@ variables:
   jwks_subject:
     description: "Expected Databricks OIDC JWT sub claim for the single app owner"
     default: ${workspace.current_user.userName}
-  require_passkey:
-    description: "Never admin-enforce Passkey (WebAuthn) step-up: 'false' on every target (PartyFact §12). An owner who already enrolled a passkey keeps the opt-in prompt until the WebAuthn code is removed (later build issue)"
-    default: "false"
   enable_terminal:
     description: "In-app browser PTY terminal; kept behind this flag and 'false' on every target (PartyFact §11)"
     default: "false"
@@ -42,14 +39,11 @@ variables:
     description: "Optional GitHub OAuth App Client ID (with Device Flow enabled) for in-memory PR publishing; 'unconfigured' disables GitHub device flow cleanly"
     default: "unconfigured"
   cred_key_secret_scope:
-    description: "Databricks secret scope holding CODAF_CRED_KEY and CODAF_WEBAUTHN_SETUP_CODE"
+    description: "Databricks secret scope holding CODAF_CRED_KEY"
     default: codaf
   cred_key_secret_key:
     description: "Databricks secret key name for CODAF_CRED_KEY"
     default: cred_key
-  webauthn_setup_code_secret_key:
-    description: "Databricks secret key name for one-time TOFU CODAF_WEBAUTHN_SETUP_CODE"
-    default: webauthn_setup_code
   app_source_path:
     description: "Workspace path of the deployed app source; pf-guard denies every worker write or CLI call aimed at it (wired as CODAF_APP_SOURCE_PATH, PartyFact §9.1). The DAB deploys the source to the bundle file path; do not override per target"
     default: ${workspace.file_path}
@@ -95,8 +89,6 @@ resources:
             value: ${var.jwks_audience}
           - name: CODAF_JWKS_SUBJECT
             value: ${var.jwks_subject}
-          - name: CODAF_REQUIRE_WEBAUTHN
-            value: ${var.require_passkey}
           - name: CODAF_ENABLE_TERMINAL
             value: ${var.enable_terminal}
           - name: CODAF_ENABLE_IN_APP
@@ -113,8 +105,6 @@ resources:
             value: ${var.app_source_path}
           - name: CODAF_CRED_KEY
             value_from: codaf-cred-key
-          - name: CODAF_WEBAUTHN_SETUP_CODE
-            value_from: codaf-webauthn-setup-code
       user_api_scopes:
         - model-serving
         - ai-gateway
@@ -125,11 +115,6 @@ resources:
           secret:
             scope: ${var.cred_key_secret_scope}
             key: ${var.cred_key_secret_key}
-            permission: READ
-        - name: codaf-webauthn-setup-code
-          secret:
-            scope: ${var.cred_key_secret_scope}
-            key: ${var.webauthn_setup_code_secret_key}
             permission: READ
         - name: codaf-lakebase
           postgres:
@@ -160,7 +145,6 @@ targets:
     mode: production
     variables:
       app_name: codaf
-      require_passkey: "false"
       enable_terminal: "false"
       enable_in_app: "false"
       auto_install_ug: "false"

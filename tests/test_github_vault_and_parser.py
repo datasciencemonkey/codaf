@@ -133,3 +133,45 @@ def test_ticket_render_parse_and_toctou_hash() -> None:
     h3 = compute_ticket_hash(draft.title, body + "\nextra")
     assert h1 != h2
     assert h1 != h3
+
+
+async def test_github_vault_keeps_device_code_server_side_and_refuses_session_swap() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        u = str(request.url)
+        if u.endswith("/login/device/code"):
+            return httpx.Response(
+                200,
+                json={
+                    "device_code": "secret-server-device-code",
+                    "user_code": "ABCD-1234",
+                    "verification_uri": "https://github.com/login/device",
+                    "expires_in": 600,
+                },
+            )
+        if u.endswith("/login/oauth/access_token"):
+            assert "secret-server-device-code" in request.content.decode("utf-8")
+            return httpx.Response(
+                200, json={"access_token": "gho_owner_tok", "scope": "repo,read:org"}
+            )
+        if u.endswith("/user"):
+            return httpx.Response(
+                200, json={"login": "owner-gh", "name": "Owner", "email": "owner@example.com"}
+            )
+        return httpx.Response(404)
+
+    vault = GitHubTokenVault(client_id="Iv1.test", transport=httpx.MockTransport(handler))
+    started = await vault.start_device_flow()
+    assert "flow_id" in started
+    assert "device_code" not in started
+
+    # Client-supplied arbitrary device_code / unknown flow_id rejected
+    with pytest.raises(GitHubAuthError, match="flow"):
+        await vault.poll_device_flow("secret-server-device-code")
+
+    done = await vault.poll_device_flow(started["flow_id"])
+    assert done["status"] == "authenticated"
+
+    # Attempting to poll another flow while already authenticated MUST fail (no session swap!)
+    started2 = await vault.start_device_flow()
+    with pytest.raises(GitHubAuthError, match="already authenticated"):
+        await vault.poll_device_flow(started2["flow_id"])

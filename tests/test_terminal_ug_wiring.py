@@ -17,7 +17,7 @@ import pytest
 from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
-from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+from codaf.protocols import FakeCredentialBroker
 from codaf.terminal.bearer_sidecar import OboTokenCache, TerminalBearerSidecar
 from codaf.terminal.capacity import CapacityGuard
 from codaf.terminal.env import build_safe_pty_env
@@ -282,7 +282,6 @@ async def test_terminal_ug_api_routes_status_and_setup(tmp_path: Path) -> None:
     )
     app = create_main_app(
         settings=settings,
-        webauthn_store=InMemoryWebAuthnStore(),
         broker=FakeCredentialBroker(),
     )
     app.state.obo_token_cache = cache

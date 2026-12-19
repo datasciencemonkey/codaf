@@ -20,7 +20,6 @@ import psycopg
 import pytest
 
 from codaf.config import load_settings
-from codaf.db.webauthn_store import PostgresWebAuthnStore
 from codaf.protocols import FakeCredentialBroker
 from codaf.server import DualListenerServer
 from codaf.terminal.bearer_sidecar import OboTokenCache
@@ -130,7 +129,6 @@ def test_terminal_obo_badge_and_databricks_chip_in_real_chrome(
             )
             srv = DualListenerServer(
                 settings=settings,
-                webauthn_store=PostgresWebAuthnStore(conn),
                 broker=FakeCredentialBroker(state="UNAUTHENTICATED"),
             )
             cache = OboTokenCache()

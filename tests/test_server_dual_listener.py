@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 
 from codaf.config import load_settings
-from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+from codaf.protocols import FakeCredentialBroker
 from codaf.server import DualListenerServer, bind_path_a_socket, harden_process_dumpable
 
 
@@ -47,7 +47,6 @@ async def test_dual_listener_real_uvicorn_blocks_xff_and_127_0_0_2_and_keeps_060
             "CODAF_DEV_MODE": "false",
             "CODAF_OWNER_USER": "owner-42",
             "CODAF_APP_HOST": "codaf.cloud.databricksapps.com",
-            "CODAF_ALLOW_IN_MEMORY_WEBAUTHN": "true",
             "CODAF_PORT": str(port),
             "CODAF_PATH_A_SOCKET": str(sock_path),
         }
@@ -63,7 +62,6 @@ async def test_dual_listener_real_uvicorn_blocks_xff_and_127_0_0_2_and_keeps_060
 
     server = DualListenerServer(
         settings=settings,
-        webauthn_store=InMemoryWebAuthnStore(),
         broker=FakeCredentialBroker(),
         worker_coro=fake_worker,
     )

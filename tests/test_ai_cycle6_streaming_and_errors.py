@@ -15,7 +15,7 @@ from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.db.migrations import run_migrations
 from codaf.llm.orchestrator import DEFAULT_ORCHESTRATOR_MODEL, AnthropicOrchestrator
-from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+from codaf.protocols import FakeCredentialBroker
 
 BASE_URL = "http://localhost:8000"
 
@@ -307,7 +307,6 @@ async def test_a2ui_turn_returns_conversation_id_and_surface_id_and_streams_inte
     settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=settings,
-        webauthn_store=InMemoryWebAuthnStore(),
         broker=FakeCredentialBroker(),
     )
     app.state.db_conn = db_conn

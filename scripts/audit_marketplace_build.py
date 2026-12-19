@@ -53,12 +53,11 @@ MARKETPLACE_PINNED_VARIABLES = {"build_variant": "marketplace", "main_agent": "o
 # #182: the chat main agent. Default and Marketplace stay "orchestrator"; dev may opt in.
 MAIN_AGENT_VARIABLE = ("main_agent", "CODAF_MAIN_AGENT")
 MAIN_AGENT_CHOICES = ("orchestrator", "agentbricks")
-# #136 / PartyFact §11, §12, §19: these stay "false" on EVERY target (default and overrides),
+# #136 / PartyFact §11, §19: these stay "false" on EVERY target (default and overrides),
 # each wired to the app env var it controls so the app never falls back to code defaults.
 OFF_ON_EVERY_TARGET = {
     "enable_terminal": "CODAF_ENABLE_TERMINAL",
     "enable_in_app": "CODAF_ENABLE_IN_APP",
-    "require_passkey": "CODAF_REQUIRE_WEBAUTHN",
 }
 
 

@@ -11,7 +11,7 @@ import pytest
 
 from codaf.cli import PathAClientError, run_cli
 from codaf.config import load_settings
-from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+from codaf.protocols import FakeCredentialBroker
 from codaf.server import DualListenerServer
 
 
@@ -28,14 +28,12 @@ async def test_path_a_cli_all_6_commands_over_real_unix_socket(tmp_path: Path) -
             "CODAF_DEV_MODE": "false",
             "CODAF_OWNER_USER": "owner-42",
             "CODAF_APP_HOST": "codaf.cloud.databricksapps.com",
-            "CODAF_ALLOW_IN_MEMORY_WEBAUTHN": "true",
             "CODAF_PORT": str(_free_port()),
             "CODAF_PATH_A_SOCKET": str(sock_path),
         }
     )
     server = DualListenerServer(
         settings=settings,
-        webauthn_store=InMemoryWebAuthnStore(),
         broker=FakeCredentialBroker(state="RUNNING"),
     )
     task = asyncio.create_task(server.serve())
@@ -86,14 +84,12 @@ async def test_path_a_returns_503_auth_required_in_interactive_obo_only_mode(
             "CODAF_DEV_MODE": "false",
             "CODAF_OWNER_USER": "owner-42",
             "CODAF_APP_HOST": "codaf.cloud.databricksapps.com",
-            "CODAF_ALLOW_IN_MEMORY_WEBAUTHN": "true",
             "CODAF_PORT": str(_free_port()),
             "CODAF_PATH_A_SOCKET": str(sock_path),
         }
     )
     server = DualListenerServer(
         settings=settings,
-        webauthn_store=InMemoryWebAuthnStore(),
         broker=FakeCredentialBroker(state="INTERACTIVE_OBO_ONLY", remaining_ttl_seconds=0),
     )
     task = asyncio.create_task(server.serve())

@@ -14,5 +14,3 @@ env:
     value: 127.0.0.1/32,::1/128
   - name: CODAF_CRED_KEY
     valueFrom: codaf-cred-key
-  - name: CODAF_WEBAUTHN_SETUP_CODE
-    valueFrom: codaf-webauthn-setup-code

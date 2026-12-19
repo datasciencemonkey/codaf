@@ -19,7 +19,7 @@ from codaf.bootstrap.verifier import (
     verify_file_sha256,
 )
 from codaf.config import load_settings
-from codaf.protocols import FakeCredentialBroker, InMemoryWebAuthnStore
+from codaf.protocols import FakeCredentialBroker
 
 
 def test_tool_manifest_checksum_verification_and_cli_version_floor(tmp_path: Path) -> None:
@@ -87,7 +87,6 @@ async def test_setup_api_status_endpoint_and_readme_security_checklist() -> None
     settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=settings,
-        webauthn_store=InMemoryWebAuthnStore(),
         broker=FakeCredentialBroker(),
     )
     assert "setup" in app.state.mounted_routers

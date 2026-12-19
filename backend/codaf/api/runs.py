@@ -528,7 +528,7 @@ async def answer_run_input(
     payload: RunInputRequest,
     request: Request,
 ) -> dict[str, Any]:
-    """WebAuthn-guarded owner_browser-only atomic answer to awaiting_input (no duplicates)."""
+    """Owner-guarded owner_browser-only atomic answer to awaiting_input (no duplicates)."""
     owner = str(request.scope["state"]["owner_user"])
     async with request_db_connection(request) as conn:
         assert conn is not None

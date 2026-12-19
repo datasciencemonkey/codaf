@@ -37,7 +37,6 @@ from codaf.db.leader import (
     PostgresLeaderLease,
 )
 from codaf.db.migrations import run_migrations
-from codaf.db.webauthn_store import PostgresWebAuthnStore
 from codaf.execution.sandbox import build_default_target_resolver
 from codaf.genie.client import GenieOneClient
 from codaf.github.vault import GitHubTokenVault
@@ -159,7 +158,6 @@ class BootstrappedRuntime:
     redacted_dsn: str
     pool: AsyncConnectionPool
     install_owner: InstallOwnerBinding
-    webauthn_store: PostgresWebAuthnStore
     cred_store: EncryptedCredentialStore
     broker: CredentialBroker
     github_vault: GitHubTokenVault
@@ -380,11 +378,6 @@ async def bootstrap_runtime(
                 app_sp_role=app_sp_role if not settings.dev_mode else None,
                 hmac_backfill=(active_key_id, row_hmac_key),
             )
-        webauthn_store = PostgresWebAuthnStore(
-            pool,
-            hmac_keys=hmac_keys,
-            active_hmac_key_id=active_key_id,
-        )
         cred_store = EncryptedCredentialStore(
             pool,
             active_key_id=active_key_id,
@@ -530,7 +523,6 @@ async def bootstrap_runtime(
                 redacted_dsn=redact_dsn(effective_dsn),
                 pool=pool,
                 install_owner=install_owner,
-                webauthn_store=webauthn_store,
                 cred_store=cred_store,
                 broker=broker,
                 github_vault=github_vault,

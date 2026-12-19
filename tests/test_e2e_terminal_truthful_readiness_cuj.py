@@ -22,7 +22,6 @@ import psycopg
 import pytest
 
 from codaf.config import load_settings
-from codaf.db.webauthn_store import PostgresWebAuthnStore
 from codaf.protocols import FakeCredentialBroker
 from codaf.server import DualListenerServer
 from codaf.terminal.bearer_source import Bearer, TerminalBearerSource
@@ -186,7 +185,6 @@ def test_terminal_truthful_readiness_and_disabled_in_real_chrome(
             )
             srv = DualListenerServer(
                 settings=settings,
-                webauthn_store=PostgresWebAuthnStore(conn),
                 broker=FakeCredentialBroker(state="RUNNING", remaining_ttl_seconds=22000),
             )
             srv.main_app.state.db_conn = conn

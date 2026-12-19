@@ -1,4 +1,4 @@
-"""TDD tests for PostgresLeaderLease, fenced_tx, PostgresWebAuthnStore, and operational repos."""
+"""TDD tests for PostgresLeaderLease, fenced_tx, and operational repos."""
 
 from __future__ import annotations
 
@@ -16,8 +16,6 @@ from codaf.db.leader import (
     fenced_tx,
 )
 from codaf.db.repos import FactoryConfig, FactoryRepo, IntakeRepo, RunEventRepo
-from codaf.db.webauthn_store import PostgresWebAuthnStore
-from codaf.protocols import WebAuthnCredential
 
 
 async def test_postgres_leader_lease_advisory_lock_exclusivity_and_epoch_fencing(
@@ -144,24 +142,3 @@ async def test_intake_skip_locked_prevents_double_claim(
     ids = await asyncio.gather(worker_claim(), worker_claim())
     assert len(set(ids)) == 2
     assert None not in ids
-
-
-async def test_postgres_webauthn_store_roundtrip(db_conn: psycopg.AsyncConnection) -> None:
-    store = PostgresWebAuthnStore(db_conn)
-    assert await store.list_credentials("owner-1") == []
-
-    cred = WebAuthnCredential(
-        cred_id="cred-pg-1",
-        owner_user="owner-1",
-        public_key_pem=b"-----BEGIN PUBLIC KEY-----\nFAKE\n-----END PUBLIC KEY-----\n",
-        sign_count=0,
-    )
-    await store.save_credential(cred)
-    loaded = await store.get_credential("cred-pg-1")
-    assert loaded is not None
-    assert loaded.owner_user == "owner-1"
-    assert loaded.sign_count == 0
-
-    await store.update_sign_count("cred-pg-1", 7)
-    updated = await store.get_credential("cred-pg-1")
-    assert updated is not None and updated.sign_count == 7

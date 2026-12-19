@@ -13,7 +13,7 @@ from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.execution.in_app import InAppDisabledError, InAppWorktreeTarget
 from codaf.omnigent.supervisor import OmnigentHostSupervisor
-from codaf.protocols import FakeCredentialBroker, FakeLeaderLease, InMemoryWebAuthnStore
+from codaf.protocols import FakeCredentialBroker, FakeLeaderLease
 from codaf.security.child_env import build_child_env
 
 BASE_URL = "https://codaf.cloud.databricksapps.com"
@@ -89,7 +89,6 @@ async def test_marketplace_defaults_disable_pty_in_app_and_omnigent_and_gate_on_
             "CODAF_OWNER_USER": "owner-42",
             "CODAF_APP_HOST": "codaf.cloud.databricksapps.com",
             "CODAF_PEER_POLICY": "off",
-            "CODAF_ALLOW_IN_MEMORY_WEBAUTHN": "true",
         }
     )
     assert mp_cfg.enable_terminal is False
@@ -126,7 +125,6 @@ async def test_marketplace_defaults_disable_pty_in_app_and_omnigent_and_gate_on_
     )
     app_disabled = create_main_app(
         settings=dev_mp_disabled,
-        webauthn_store=InMemoryWebAuthnStore(),
         broker=FakeCredentialBroker(),
     )
     csrf = issue_csrf_token(dev_mp_disabled.csrf_secret, "owner-42")
@@ -156,7 +154,6 @@ async def test_marketplace_defaults_disable_pty_in_app_and_omnigent_and_gate_on_
     )
     app_unhardened = create_main_app(
         settings=opted_in,
-        webauthn_store=InMemoryWebAuthnStore(),
         broker=FakeCredentialBroker(),
     )
     app_unhardened.state.process_hardened = False

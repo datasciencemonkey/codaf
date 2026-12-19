@@ -13,9 +13,8 @@ from codaf.app import create_main_app
 from codaf.config import load_settings
 from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
 from codaf.db.migrations import run_migrations
-from codaf.db.webauthn_store import PostgresWebAuthnStore
 from codaf.omnigent.supervisor import OmnigentHostSupervisor
-from codaf.protocols import FakeCredentialBroker, FakeLeaderLease, InMemoryWebAuthnStore
+from codaf.protocols import FakeCredentialBroker, FakeLeaderLease
 from codaf.runtime import bootstrap_runtime
 from codaf.server import DualListenerServer
 
@@ -119,12 +118,10 @@ async def test_health_ready_returns_503_when_degraded_and_attention_flags_stale_
             "CODAF_OWNER_USER": "owner-42",
             "CODAF_APP_HOST": "codaf.cloud.databricksapps.com",
             "CODAF_PEER_POLICY": "reject_local",
-            "CODAF_ALLOW_IN_MEMORY_WEBAUTHN": "true",
         }
     )
     app = create_main_app(
         settings=settings,
-        webauthn_store=PostgresWebAuthnStore(db_conn),
         broker=FakeCredentialBroker(),
     )
     app.state.db_conn = db_conn
@@ -185,7 +182,6 @@ async def test_dual_listener_sets_8s_graceful_shutdown_and_worker_crash_does_not
 
     srv = DualListenerServer(
         settings=settings,
-        webauthn_store=InMemoryWebAuthnStore(),
         broker=FakeCredentialBroker(),
         worker_coro=flaky_worker,
     )
