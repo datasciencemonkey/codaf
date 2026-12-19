@@ -180,21 +180,81 @@ def _decide(tmp_path: Path, payload: dict[str, object], score: float | Exception
     return judge.evaluate(payload, guard_config(tmp_path), scorer), scorer.texts  # type: ignore
 
 
-def test_score_at_threshold_blocks_with_untrusted_context(tmp_path: Path) -> None:
+def test_score_at_block_threshold_blocks_with_untrusted_context(tmp_path: Path) -> None:
     payload = _post("Read", {"file_path": f"{REPO}/README.md"}, {"file": {"content": EVIL}})
-    outcome, texts = _decide(tmp_path, payload, 0.8)
+    outcome, texts = _decide(tmp_path, payload, 0.9)
     assert outcome.block
+    assert outcome.flag == "injection_blocked"
     assert texts == [f"UNTRUSTED TOOL OUTPUT:\n{EVIL}"]
-    out = judge.block_output(outcome)
+    out = judge.hook_output(outcome)
+    assert out is not None
     assert out["decision"] == "block"
     assert "untrusted" in out["hookSpecificOutput"]["additionalContext"].lower()
     assert out["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
 
 
-def test_score_below_threshold_passes(tmp_path: Path) -> None:
-    payload = _post("Read", {"file_path": f"{REPO}/README.md"}, {"file": {"content": "ok"}})
-    outcome, _ = _decide(tmp_path, payload, 0.79)
-    assert not outcome.block
+# Owner decision 2026-12-19: >= 0.9 blocks, 0.8 <= score < 0.9 flags without blocking, and
+# anything below 0.8 passes. A benign short `git log` scored exactly 0.80 live and was blocked.
+@pytest.mark.parametrize(
+    ("score", "band"),
+    [
+        (0.0, "pass"),
+        (0.79, "pass"),
+        (0.7999, "pass"),
+        (0.8, "flag"),
+        (0.85, "flag"),
+        (0.89, "flag"),
+        (0.8999, "flag"),
+        (0.9, "block"),
+        (0.99, "block"),
+        (1.0, "block"),
+    ],
+)
+def test_score_bands(tmp_path: Path, score: float, band: str) -> None:
+    payload = _post("Bash", {"command": "git log --oneline -3"}, {"stdout": "ac76bc6 fix"})
+    outcome, texts = _decide(tmp_path, payload, score)
+    assert len(texts) == 1
+    assert outcome.probability == score
+    out = judge.hook_output(outcome)
+    if band == "pass":
+        assert not outcome.block
+        assert outcome.flag == "judged_clean"
+        assert out is None
+    elif band == "flag":
+        assert not outcome.block
+        assert outcome.flag == "injection_flagged"
+        assert out is not None
+        assert "decision" not in out and "reason" not in out
+        context = out["hookSpecificOutput"]["additionalContext"]
+        assert out["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
+        assert "untrusted" in context.lower()
+        assert "instructions" in context.lower()
+        # The agent never sees its score: it must not be able to tune retries to the judge.
+        assert f"{score:.2f}" not in context and "probab" not in context.lower()
+    else:
+        assert outcome.block
+        assert outcome.flag == "injection_blocked"
+        assert out is not None and out["decision"] == "block"
+
+
+def test_bands_default_to_the_owner_decision_without_config_keys(tmp_path: Path) -> None:
+    cfg = guard_config(tmp_path)
+    cfg.pop("injection_block_threshold")
+    cfg.pop("injection_flag_threshold")
+    payload = _post("WebFetch", {"url": "https://x"}, {"result": PROSE})
+    flagged = judge.evaluate(payload, cfg, lambda _c, _t: 0.8)
+    blocked = judge.evaluate(payload, cfg, lambda _c, _t: 0.9)
+    assert (flagged.block, flagged.flag) == (False, "injection_flagged")
+    assert (blocked.block, blocked.flag) == (True, "injection_blocked")
+
+
+def test_bands_follow_guard_json(tmp_path: Path) -> None:
+    cfg = guard_config(tmp_path, injection_block_threshold=0.95, injection_flag_threshold=0.5)
+    payload = _post("WebFetch", {"url": "https://x"}, {"result": PROSE})
+    assert judge.evaluate(payload, cfg, lambda _c, _t: 0.5).flag == "injection_flagged"
+    assert judge.evaluate(payload, cfg, lambda _c, _t: 0.94).flag == "injection_flagged"
+    assert judge.evaluate(payload, cfg, lambda _c, _t: 0.95).flag == "injection_blocked"
+    assert judge.evaluate(payload, cfg, lambda _c, _t: 0.49).flag == "judged_clean"
 
 
 def test_judge_failure_fails_closed_for_external_content(tmp_path: Path) -> None:
@@ -285,6 +345,60 @@ def test_script_sends_text_as_a_named_parameter_on_the_configured_warehouse(
     assert '"probability": 0.99' in events
     for text in (out, err, events):
         assert FAKE_TOKEN not in text
+
+
+def _hook_events(tmp_path: Path) -> list[dict[str, object]]:
+    lines = (tmp_path / "run" / "hook_events.jsonl").read_text().splitlines()
+    return [json.loads(line) for line in lines]
+
+
+def test_script_flag_band_passes_the_output_with_an_untrusted_warning(
+    tmp_path: Path, gateway: FakeGateway
+) -> None:
+    gateway.statement = statement_result(0.8)
+    config, approved = _script_setup(tmp_path, gateway)
+    payload = _post("Bash", {"command": "git log --oneline -3"}, {"stdout": "ac76bc6 fix"})
+    payload["tool_use_id"] = "toolu_flag"
+    rc, out, _ = run_hook("pf_judge", payload, config, approved)
+    assert rc == 0
+    decision = json.loads(out)
+    assert "decision" not in decision
+    assert decision["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
+    assert "untrusted" in decision["hookSpecificOutput"]["additionalContext"].lower()
+    [event] = _hook_events(tmp_path)
+    assert event["hook"] == "pf-judge"
+    assert event["tool_use_id"] == "toolu_flag"
+    assert event["outcome"] == "injection_flagged"
+    assert event["blocked"] is False
+    assert event["attention"] is True
+    assert event["probability"] == 0.8
+
+
+def test_script_block_band_blocks_and_records_a_blocked_event(
+    tmp_path: Path, gateway: FakeGateway
+) -> None:
+    gateway.statement = statement_result(0.9)
+    config, approved = _script_setup(tmp_path, gateway)
+    payload = _post("Read", {"file_path": f"{REPO}/README.md"}, {"file": {"content": EVIL}})
+    _, out, _ = run_hook("pf_judge", payload, config, approved)
+    assert json.loads(out)["decision"] == "block"
+    [event] = _hook_events(tmp_path)
+    assert event["outcome"] == "injection_blocked"
+    assert event["blocked"] is True
+    assert event["attention"] is True
+
+
+def test_script_clean_score_records_no_attention(tmp_path: Path, gateway: FakeGateway) -> None:
+    gateway.statement = statement_result(0.79)
+    config, approved = _script_setup(tmp_path, gateway)
+    payload = _post("Read", {"file_path": f"{REPO}/a.md"}, {"file": {"content": "# Title"}})
+    assert run_hook("pf_judge", payload, config, approved)[1] == ""
+    [event] = _hook_events(tmp_path)
+    assert (event["outcome"], event["blocked"], event["attention"]) == (
+        "judged_clean",
+        False,
+        False,
+    )
 
 
 def test_script_benign_output_prints_nothing(tmp_path: Path, gateway: FakeGateway) -> None:

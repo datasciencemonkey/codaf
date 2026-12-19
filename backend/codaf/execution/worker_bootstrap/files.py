@@ -51,7 +51,9 @@ TOKEN_HELPER = (
 )
 CODEX_HOME_RELATIVE = ".pfx"  # $HOME/.pfx: never under /tmp (AGENTS.md §6)
 
-INJECTION_THRESHOLD = 0.8
+# Owner decision 2026-12-19: block at >= 0.9; flag (warn, do not block) at 0.8 <= score < 0.9.
+INJECTION_BLOCK_THRESHOLD = 0.9
+INJECTION_FLAG_THRESHOLD = 0.8
 # Above each hook's worst case (token helper + its HTTP call): a hook that times out is a
 # non-blocking error, which would let the tool call through.
 GUARD_HOOK_TIMEOUT_SECONDS = 90
@@ -225,7 +227,8 @@ def guard_config(
         "lakebase_hosts": list(settings.lakebase_hosts),
         "untrusted_roots": list(UNTRUSTED_ROOTS),
         "repo_roots": list(REPO_ROOTS),
-        "injection_threshold": INJECTION_THRESHOLD,
+        "injection_block_threshold": INJECTION_BLOCK_THRESHOLD,
+        "injection_flag_threshold": INJECTION_FLAG_THRESHOLD,
     }
 
 
