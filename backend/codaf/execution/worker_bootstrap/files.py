@@ -14,9 +14,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shlex
+from collections.abc import Iterable
 from dataclasses import dataclass
 from importlib import resources
 
+from codaf.execution import approvals
 from codaf.execution.worker_bootstrap.settings import WorkerGuardSettings, validate_warehouse_id
 from codaf.interfaces.worker import (
     APPROVED_COMMANDS_PATH,
@@ -25,6 +28,7 @@ from codaf.interfaces.worker import (
     CODEX_RULES_PATH,
     HOOKS_DIR,
     PARTYFACT_ROOT,
+    ApprovedCommand,
     WorkerAttempt,
 )
 
@@ -75,6 +79,69 @@ UNTRUSTED_ROOTS = (
 REPO_ROOTS = ("/home/sandbox-agent/.partyfact", "/workspace/codaf/repo")
 
 SELF_PROTECTED_CLI_GROUPS = ("apps", "secrets", "postgres", "database")
+
+
+@dataclass(frozen=True, slots=True)
+class PrefixRule:
+    """One execpolicy ``forbidden`` prefix rule: each position lists the tokens it accepts.
+
+    ``mandatory`` rules forbid only never-approvable commands and are always kept; any other
+    rule is left out of an attempt in which an approved command matches it (spec §20 item 3).
+    """
+
+    pattern: tuple[tuple[str, ...], ...]
+    justification: str
+    mandatory: bool
+
+
+CODEX_PREFIX_RULES: tuple[PrefixRule, ...] = (
+    PrefixRule(
+        (("databricks",), SELF_PROTECTED_CLI_GROUPS),
+        "PartyFact self-protection: databricks apps/secrets/postgres/database",
+        True,
+    ),
+)
+
+
+def _words(command: str) -> list[str]:
+    """Every word of ``command``, with quoted words (``bash -lc '...'``) split again, so a rule
+    is matched wherever its tokens appear. Over-matching only leaves out more rules."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    out: list[str] = []
+    for word in words:
+        out.append(word)
+        if len(word.split()) > 1 and word != command:
+            out.extend(_words(word))
+    return out
+
+
+def _matches(rule: PrefixRule, command: str) -> bool:
+    words = _words(command)
+    size = len(rule.pattern)
+    return any(
+        all(words[i + k] in rule.pattern[k] for k in range(size))
+        for i in range(len(words) - size + 1)
+    )
+
+
+def execpolicy_rules(
+    approved: Iterable[ApprovedCommand], rules: tuple[PrefixRule, ...] = CODEX_PREFIX_RULES
+) -> tuple[PrefixRule, ...]:
+    """This attempt's execpolicy rules: every rule an approved command matches is left out,
+    except a mandatory one (an approved command matching it means something upstream is wrong,
+    so the bootstrap refuses)."""
+    commands = [c.command for c in approved]
+    kept: list[PrefixRule] = []
+    for rule in rules:
+        hit = any(_matches(rule, c) for c in commands)
+        if hit and rule.mandatory:
+            raise ValueError("an approved command matches a never approvable execpolicy rule")
+        if not hit:
+            kept.append(rule)
+    return tuple(kept)
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,15 +246,19 @@ def codex_requirements(attempt: WorkerAttempt) -> str:
             f"timeout = {timeout}",
             "",
         ]
-    groups = ", ".join(_toml_str(g) for g in SELF_PROTECTED_CLI_GROUPS)
+    lines += ["[features]", "hooks = true", "", "[rules]", "prefix_rules = ["]
+    for rule in execpolicy_rules(attempt.approved_commands):
+        parts = ", ".join(
+            f"{{ token = {_toml_str(alts[0])} }}"
+            if len(alts) == 1
+            else f"{{ any_of = [{', '.join(_toml_str(a) for a in alts)}] }}"
+            for alts in rule.pattern
+        )
+        lines.append(
+            f'  {{ pattern = [{parts}], decision = "forbidden", '
+            f'justification = {_toml_str(rule.justification)} }},'
+        )
     lines += [
-        "[features]",
-        "hooks = true",
-        "",
-        "[rules]",
-        "prefix_rules = [",
-        f'  {{ pattern = [{{ token = "databricks" }}, {{ any_of = [{groups}] }}], '
-        'decision = "forbidden", justification = "PartyFact self-protection" },',
         "]",
         "",
         "[otel]",
@@ -201,14 +272,21 @@ def codex_requirements(attempt: WorkerAttempt) -> str:
     return "\n".join(lines)
 
 
-def codex_rules() -> str:
-    groups = ", ".join(f'"{g}"' for g in SELF_PROTECTED_CLI_GROUPS)
+def codex_rules(attempt: WorkerAttempt) -> str:
+    """``/etc/codex/rules/partyfact.rules`` for this attempt (approved commands left out)."""
     lines = [
         "# PartyFact execpolicy (spec §9.3). Codex reads /etc/codex/rules/ (verified, #140).",
         "# A nested `bash -lc '...'` is NOT matched here; pf-guard covers it.",
-        f'prefix_rule(pattern=["databricks", [{groups}]], decision="forbidden", '
-        'justification="PartyFact self-protection: databricks apps/secrets/postgres/database")',
     ]
+    for rule in execpolicy_rules(attempt.approved_commands):
+        parts = ", ".join(
+            json.dumps(alts[0]) if len(alts) == 1 else json.dumps(list(alts))
+            for alts in rule.pattern
+        )
+        lines.append(
+            f"prefix_rule(pattern=[{parts}], decision=\"forbidden\", "
+            f"justification={json.dumps(rule.justification)})"
+        )
     # No blanket psql rule: only PartyFact's own Lakebase host is off limits (pf-guard checks it).
     return "\n".join(lines) + "\n"
 
@@ -235,7 +313,16 @@ def guard_config(
 def render_fixed_files(
     attempt: WorkerAttempt, settings: WorkerGuardSettings, warehouse_id: str
 ) -> tuple[InstalledFile, ...]:
-    """Every root-owned file for this attempt, in install order (the manifest last)."""
+    """Every root-owned file for this attempt, in install order (the manifest last).
+
+    Every approved command is assessed again with this install's settings (#191): a never
+    approvable one raises ``ValueError``, which fails the attempt as ``hardening_failed``.
+    """
+    rules = approvals.guard_rules_from(settings)
+    for command in attempt.approved_commands:
+        ok, why = approvals.assess(command.tool, command.command, rules)
+        if not ok:
+            raise ValueError(f"approved command is not approvable: {why}")
     approved = {"attempt_id": attempt.attempt_id, "sha256": sorted(attempt.approved_command_hashes)}
     rendered = (
         InstalledFile(PF_COMMON_PATH, _hook_source("pf_common.py"), 0o644),
@@ -252,7 +339,7 @@ def render_fixed_files(
         InstalledFile(
             CODEX_REQUIREMENTS_PATH, codex_requirements(attempt).encode("utf-8"), 0o644
         ),
-        InstalledFile(CODEX_RULES_PATH, codex_rules().encode("utf-8"), 0o644),
+        InstalledFile(CODEX_RULES_PATH, codex_rules(attempt).encode("utf-8"), 0o644),
         InstalledFile(
             CODEX_MANAGED_CONFIG_PATH, codex_config(attempt, settings).encode("utf-8"), 0o644
         ),
