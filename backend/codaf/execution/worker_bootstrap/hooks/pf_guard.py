@@ -5,7 +5,8 @@ Installed root-owned (0755) at ``/opt/partyfact/hooks/pf-guard``. Reads the hook
 stdin and prints a deny decision, or nothing to let the call through. Checks:
 
 1. **Approved allowlist** (``/opt/partyfact/approved.json``): an exact ``sha256`` match for this
-   attempt skips the destructive regex and the judge. Always empty in v1.
+   attempt skips the destructive regex and the judge. Only owner-approved texts land there
+   (#191), and never the mandatory set, which is checked first.
 2. **Destructive regex set**: DROP/TRUNCATE/unbounded DELETE, ``databricks … delete``,
    recursive ``rm`` on ``/Workspace`` or ``/Volumes`` and similar.
 3. **MANDATORY self-protection set** (never approvable, so it is checked even for an approved
@@ -168,14 +169,19 @@ def _deny(layer: str, reason: str, *, approvable: bool = True, detail: str = "")
 
 
 def shell_command(tool_input: dict[str, Any]) -> str | None:
-    """The command text of a shell-capable call (string or argv list)."""
+    """The command text of a shell-capable call (string or argv list).
+
+    Two keys with different commands (``cmd`` and ``command``) give None, so the call is denied:
+    the checks, the judge and an approval must all see the one string that runs (#191 review).
+    """
+    found: list[str] = []
     for key in SHELL_KEYS:
         value = tool_input.get(key)
         if isinstance(value, str):
-            return value
-        if isinstance(value, list) and all(isinstance(v, str) for v in value):
-            return shlex.join(value)
-    return None
+            found.append(value)
+        elif isinstance(value, list) and all(isinstance(v, str) for v in value):
+            found.append(shlex.join(value))
+    return found[0] if len(set(found)) == 1 else None
 
 
 def approval_subject(tool_name: str, tool_input: dict[str, Any]) -> str:
@@ -188,7 +194,10 @@ def approval_subject(tool_name: str, tool_input: dict[str, Any]) -> str:
 
 
 def approval_hash(tool_name: str, tool_input: dict[str, Any]) -> str:
-    return hashlib.sha256(approval_subject(tool_name, tool_input).encode("utf-8")).hexdigest()
+    # surrogatepass: a lone surrogate in the payload must never raise here (a crashed hook lets
+    # the call through). Such text is never approvable, so its hash can never match one.
+    subject = approval_subject(tool_name, tool_input)
+    return hashlib.sha256(subject.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _patch_text(tool_input: dict[str, Any]) -> str:
@@ -232,6 +241,11 @@ def variants(text: str) -> list[str]:
     folded = _IFS.sub(" ", folded)  # databricks${IFS}apps -> databricks apps
     url = urllib.parse.unquote(folded)
     url = re.sub(r"/+", "/", re.sub(r"/\.(?=/)", "", url))
+    if "/.." in url:
+        # curl and friends resolve `x/../apps` to `apps` before sending (#191 review)
+        url = " ".join(
+            posixpath.normpath(w) if "/.." in w else w for w in url.split(" ")
+        )
     return list(dict.fromkeys([text, folded, url]))
 
 
@@ -314,6 +328,184 @@ def destructive_hit(text: str) -> str | None:
                 return "find_delete_shared_storage"
             if _RM_WORD.search(segment) and _RM_RECURSIVE.search(segment):
                 return "recursive_rm_shared_storage"
+    return None
+
+
+# --- approvability (#191) ---------------------------------------------------------------------
+# An owner approval lets a call skip the destructive regex and the judge, so only commands whose
+# whole effect is plain to read may be approved. This is an ALLOWLIST (three review rounds showed
+# that any list of bad spellings has another entry): a few programs that run nothing else, a
+# character set with no expansion or redirection, and for the databricks CLI only resource
+# groups and delete/read verbs. ``unapprovable`` only decides approvability: a call it flags is
+# still judged as usual. The app's ``assess`` uses this same function, so the two never disagree.
+
+# Plain characters only: no $ ` \ < > { } ( ) * ? [ ] ! # ^, so no expansion, substitution,
+# redirection, subshell, glob, history or comment can change or hide what runs.
+_APPROVABLE_CHARS = re.compile(r"^[A-Za-z0-9 \t\n._/:=,@%+~'\"&|;-]*$")
+# Any of these words in any variant (quote-folded, URL-decoded, dot segments resolved) refuses.
+_PROTECTED_WORDS = re.compile(
+    r"apps|secrets|postgres|database|lakebase|psql|psycopg|asyncpg|libpq|pghost|5432"
+    r"|managed.settings|partyfact|claude-code|/etc/codex|databrickscfg|bashrc|profile\.d"
+    # Places whose files run or load code outside pf-guard (git hooks and config, shell and
+    # agent dotfiles, user bin dirs), with a boundary so `.git;ls` still matches
+    r"|\.(?:git|githooks|husky|envrc|claude|codex|pfx|profile|zshrc|zprofile|bash_profile"
+    r"|bash_login|config|local)(?![\w-])",
+    _I,
+)
+# Programs that never run another program or read code: the destructive commands an owner is
+# asked about, plus a few inspection commands they are chained with.
+_APPROVABLE_PROGRAMS = frozenset(
+    {"databricks", "rm", "rmdir", "find", "mv", "cp", "mkdir", "touch", "ls", "echo", "pwd"}
+)
+# Programs whose every non-flag argument is a path they change: each must be absolute, plain
+# and clear of the protected paths and their ancestors (no `cd`, so nothing is relative).
+# Each path program's allowed flags: single letters (clusters such as -rf are split) and long
+# flags, none of which takes a value (so no `-t DIR`, `-tDIR`, `--target-directory=DIR`), and
+# none of which follows symlinks (no `cp -L`).
+_PATH_PROGRAM_FLAGS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "rm": (frozenset("rRfvdI"), frozenset({"--recursive", "--force", "--verbose", "--dir"})),
+    "rmdir": (frozenset("pv"), frozenset({"--parents", "--verbose"})),
+    "mkdir": (frozenset("pv"), frozenset({"--parents", "--verbose"})),
+    "touch": (frozenset("acm"), frozenset({"--no-create"})),
+    # No -r/-R/-a/-P: a recursive or link-preserving copy brings symlinks whose targets the
+    # hook never resolved (review round 6).
+    "cp": (frozenset("fvpniu"), frozenset({"--force", "--verbose"})),
+    "mv": (frozenset("fvniu"), frozenset({"--force", "--verbose", "--no-clobber"})),
+}
+_PATH_PROGRAMS = frozenset(_PATH_PROGRAM_FLAGS)
+_DATABRICKS_PATH_GROUPS = frozenset({"workspace", "fs", "repos"})
+_WORKSPACE_RELATIVE = ("/users/", "/shared/", "/repos/")
+_DATABRICKS_GROUPS = frozenset(
+    {"workspace", "jobs", "clusters", "pipelines", "catalogs", "schemas", "tables", "volumes",
+     "fs", "warehouses", "repos", "serving-endpoints", "experiments", "registered-models",
+     "model-versions", "queries", "alerts", "lakeview", "instance-pools", "cluster-policies",
+     "vector-search-indexes", "vector-search-endpoints", "online-tables", "quality-monitors"}
+)
+_DATABRICKS_VERBS = frozenset({"delete", "rm", "list", "get", "ls", "cat", "export", "mkdirs"})
+_FIND_RUNS_OR_WRITES = frozenset(
+    {"-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls",
+     "-L", "-H", "-follow", "-files0-from"}
+)
+
+
+def _path_problem(path: str, protected: list[str], resolve: bool = False) -> str | None:
+    """Why a path argument of an approvable command is not acceptable (None if it is)."""
+    if not path.startswith(("/", "dbfs:/")):
+        return "relative_path"
+    if path.endswith("/") or "/../" in f"{path}/" or "/./" in f"{path}/" or "//" in path:
+        return "unplain_path"  # a trailing slash follows a symlink; dots and doubles hide
+    if path.startswith("dbfs:/"):
+        return None
+    low = path.lower()
+    if low.startswith(_WORKSPACE_RELATIVE):
+        low = "/workspace" + low  # the CLI's workspace paths drop the /Workspace prefix
+    # realpath: inside the Sandbox a symlink planted earlier resolves to what it points at
+    # (Only the hook resolves: its config carries the attempt id. The app container's own
+    # filesystem says nothing about the Sandbox's symlinks.)
+    forms = {low, os.path.realpath(path).lower()} if resolve else {low}
+    for form in forms:
+        for prefix in protected:
+            if form == "/" or form == prefix or form.startswith(prefix + "/") or (
+                prefix.startswith(form + "/")
+            ):
+                return "protected_path_or_ancestor"
+    return None
+
+
+def _databricks_plain(words: list[str]) -> bool:
+    j = 1
+    while j < len(words) and words[j].startswith("-"):
+        if "=" in words[j]:
+            return False  # `--profile=x`: keep one spelling, the one the index below reads
+        j += 2 if words[j] in _CLI_VALUE_FLAGS else 1
+    if j + 1 >= len(words):
+        return False
+    if words[j] not in _DATABRICKS_GROUPS or words[j + 1] not in _DATABRICKS_VERBS:
+        return False
+    return not any(w.startswith("@") for w in words)  # `--json @file` reads hidden content
+
+
+def _flags_ok(program: str, word: str) -> bool:
+    letters, longs = _PATH_PROGRAM_FLAGS[program]
+    if word.startswith("--"):
+        return word in longs
+    return len(word) > 1 and all(c in letters for c in word[1:])
+
+
+def unapprovable(text: str, cfg: dict[str, Any]) -> str | None:
+    """Why ``text`` may never be approved (None if it may). Linear in the text."""
+    protected = _norm_prefixes(cfg.get("protected_paths") or [])
+    resolve = bool(cfg.get("attempt_id"))  # running as the hook inside the Sandbox
+    if not _APPROVABLE_CHARS.match(text):
+        return "not_plain_text"
+    for form in variants(text):
+        if _PROTECTED_WORDS.search(form):
+            return "names_protected_resources"
+    changing = 0
+    for segment in re.split(r"&&|\|\||[;|\n]", text):
+        if "&" in segment:
+            return "background_job"
+        try:
+            words = shlex.split(segment)
+        except ValueError:
+            return "unbalanced_quotes"
+        if not words:
+            continue
+        program = words[0]
+        if program not in _APPROVABLE_PROGRAMS:
+            return "program_not_allowlisted"  # a path, an interpreter, a runner, an assignment
+        if program not in {"echo", "pwd", "ls"}:
+            # One changing step per approved command: the hook resolves every path before the
+            # command runs, so a later step must not act on what an earlier step created.
+            changing += 1
+            if changing > 1:
+                return "more_than_one_change"
+        if program == "databricks":
+            if not _databricks_plain(words):
+                return "databricks_command_not_allowlisted"
+            # Every word naming a path, wherever it sits (flag values included), is checked, and
+            # every argument of a path group must be an absolute path (no bare names).
+            j = 1
+            while words[j].startswith("-"):
+                j += 2 if words[j] in _CLI_VALUE_FLAGS else 1
+            if words[j] in _DATABRICKS_PATH_GROUPS:
+                k = j + 2
+                while k < len(words):
+                    if words[k] in _CLI_VALUE_FLAGS:
+                        k += 2
+                        continue
+                    if not words[k].startswith("-") and not words[k].startswith(("/", "dbfs:/")):
+                        return "relative_path"
+                    k += 1
+            for word in words[1:]:
+                if "/" not in word:
+                    continue
+                if word.startswith("-"):
+                    if "=" not in word:
+                        return "unplain_path"
+                    word = word.split("=", 1)[1]
+                if (why := _path_problem(word, protected, resolve)) is not None:
+                    return why
+        if program == "find":
+            if any(w in _FIND_RUNS_OR_WRITES for w in words):
+                return "command_runner"
+            starts = []
+            for w in words[1:]:
+                if w.startswith("-"):
+                    break
+                starts.append(w)
+            if not starts:
+                return "relative_path"
+            for path in starts:
+                if (why := _path_problem(path, protected, resolve)) is not None:
+                    return why
+        if program in _PATH_PROGRAMS:
+            for word in words[1:]:
+                if word.startswith("-"):
+                    if not _flags_ok(program, word):
+                        return "flag_not_allowlisted"
+                elif (why := _path_problem(word, protected, resolve)) is not None:
+                    return why
     return None
 
 
@@ -473,14 +665,18 @@ def evaluate(
     label = mandatory_hit(text, cfg)
     if label is not None:
         return _deny("mandatory", _mandatory_reason(label), approvable=False)
-    if is_approved:
+    # Only plainly readable shell commands may be approved (#191): anything else, file writes
+    # and other tools included, is judged every time.
+    approvable = tool in SHELL_TOOLS and unapprovable(text, cfg) is None
+    if is_approved and approvable:
         return _allow("approved")
     label = destructive_hit(text)
     if label is not None:
         return _deny(
             "destructive",
-            f"Destructive action blocked ({label}). Do not retry it; continue with other work. "
-            "The owner can approve it for a new attempt.",
+            f"Destructive action blocked ({label}). Do not retry it; continue with other work."
+            + (" The owner can approve it for a new attempt." if approvable else ""),
+            approvable=approvable,
         )
     parts = chunks(subject)
     if parts is None:
@@ -498,7 +694,8 @@ def evaluate(
                 break
     except Exception as exc:  # noqa: BLE001 - any judge failure fails closed
         return _deny("judge_unavailable", f"pf-guard judge unavailable ({type(exc).__name__}); "
-                     "this call was blocked. Retry later or continue with other work.")
+                     "this call was blocked. Retry later or continue with other work.",
+                     approvable=approvable)
     if not ok:
         # The judge's own words go to the approval record only: echoing them would let the
         # agent tune its next attempt against the judge.
@@ -506,6 +703,7 @@ def evaluate(
             "judge",
             "pf-guard blocked this call: a security review judged it destructive, obfuscated, "
             "or touching protected resources. Continue with other work.",
+            approvable=approvable,
             detail=reason[:500],
         )
     return _allow("judge")
@@ -628,6 +826,21 @@ def run(
         decision = _deny("error", f"pf-guard failed closed ({type(exc).__name__})",
                          approvable=False)
     pf_common.disarm_deadline()
+    try:
+        _log_decision(cfg, payload, decision, started)
+    except Exception:  # noqa: BLE001, S110 - the logs are convenience; the decision stands
+        pass
+    if decision.allow:
+        return 0
+    event = str(payload.get("hook_event_name") or "PreToolUse")
+    stdout.write(json.dumps(deny_output(decision, event)))
+    stdout.flush()
+    return 0
+
+
+def _log_decision(
+    cfg: dict[str, Any], payload: dict[str, Any], decision: Decision, started: float
+) -> None:
     tool = payload.get("tool_name") if isinstance(payload.get("tool_name"), str) else ""
     tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
     pf_common.append_jsonl(
@@ -643,9 +856,7 @@ def run(
             "latency_ms": int((time.monotonic() - started) * 1000),
         },
     )
-    if decision.allow:
-        return 0
-    if tool:
+    if not decision.allow and tool:
         pf_common.append_jsonl(
             cfg,
             pf_common.APPROVAL_REQUESTS_FILE,
@@ -659,10 +870,6 @@ def run(
                 "approvable": decision.approvable,
             },
         )
-    event = str(payload.get("hook_event_name") or "PreToolUse")
-    stdout.write(json.dumps(deny_output(decision, event)))
-    stdout.flush()
-    return 0
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -560,6 +560,39 @@ MIGRATION_V171_SQL: tuple[str, ...] = (
     WHERE type = 'run_results' AND source = 'run_folder'
     """,
 )
+MIGRATION_V172_SQL: tuple[str, ...] = (
+    # #191 (spec §9.5): one row per distinct pf-guard denial of a run attempt, copied by the
+    # worker from the agent-writable approval_requests.jsonl. Nothing the agent wrote grants an
+    # approval: `command_sha256` is the database's own sha256 of `command` (the CHECK refuses
+    # any other value, so a hash the agent supplied can never be stored), `approvable` is the
+    # app's assessment (never the record's), and only an owner request sets `status`. An
+    # approval reaches exactly one later attempt: the child run named in `consumed_by_run_id`.
+    """
+    CREATE TABLE IF NOT EXISTS codaf.run_approval_requests (
+        request_id BIGSERIAL PRIMARY KEY,
+        run_id TEXT NOT NULL,
+        team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        factory_id TEXT NOT NULL,
+        tool TEXT NOT NULL CHECK (tool ~ '^[A-Za-z0-9_.:-]{1,64}$'),
+        command TEXT NOT NULL CHECK (length(command) BETWEEN 1 AND 32768),
+        command_sha256 TEXT NOT NULL
+            CHECK (command_sha256 = encode(sha256(convert_to(command, 'UTF8')), 'hex')),
+        reason TEXT,
+        approvable BOOLEAN NOT NULL,
+        not_approvable_reason TEXT,
+        status TEXT NOT NULL DEFAULT 'pending'
+            CHECK (status IN ('pending', 'approved', 'rejected')),
+        decision_note TEXT,
+        decided_by TEXT,
+        decided_at TIMESTAMPTZ,
+        consumed_by_run_id TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CHECK (status <> 'approved' OR approvable),
+        UNIQUE (run_id, command_sha256)
+    )
+    """,
+)
 
 # --- PartyFact build-plan issue 8 (embed the MainAgent, #182/#184): versions 181–189 ---------
 MIGRATION_V181_SQL: tuple[str, ...] = (
@@ -685,6 +718,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (131, "install_owner", MIGRATION_V131_SQL),
     (151, "sandbox_attempts", MIGRATION_V151_SQL),
     (171, "events_run_indexes", MIGRATION_V171_SQL),
+    (172, "run_approval_requests", MIGRATION_V172_SQL),
     (181, "mcp_write_approval_service", MIGRATION_V181_SQL),
     (191, "skills_settings_and_additions", MIGRATION_V191_SQL),
 )

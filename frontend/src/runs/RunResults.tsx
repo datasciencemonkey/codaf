@@ -321,7 +321,7 @@ function prNumber(url: string): string | null {
  * panel is left open (its trigger toggles). With no trigger the header still shows a stale
  * "signed in", so ask it to re-check its status (it refreshes on visibilitychange).
  */
-function openSecureCodeSignIn(): void {
+export function openSecureCodeSignIn(): void {
   const panel = document.querySelector<HTMLElement>(".codaf-sc-panel");
   if (panel) {
     panel.scrollIntoView?.({ block: "nearest" });

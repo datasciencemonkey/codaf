@@ -232,3 +232,15 @@ def test_judge_reason_goes_to_the_approval_record_not_the_agent(
         "tool": "Bash",
         "call": "python3 t.py",
     }
+
+
+def test_a_lone_surrogate_still_gets_a_deny_never_a_crash(
+    tmp_path: Path, gateway: FakeGateway
+) -> None:
+    # #191 review: a crash after the decision (the request log hashed strict UTF-8) exited 1 with
+    # no output, and a failed hook lets the call through.
+    config, approved, _ = _setup(tmp_path, gateway)
+    payload = '{"tool_name":"Bash","tool_input":{"command":"\\ud800 ; databricks apps delete pf"}}'
+    rc, out, _ = run_hook("pf_guard", payload, config, approved)
+    assert rc == 0
+    assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"

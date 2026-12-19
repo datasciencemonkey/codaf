@@ -28,6 +28,7 @@ class RunBundleCompiler:
         workspace_host: str = "https://localhost",
         parent_run_id: str | None = None,
         previous_attempt_context: dict[str, Any] | None = None,
+        owner_decisions: str | None = None,
     ) -> dict[str, Any]:
         dest_dir.mkdir(parents=True, exist_ok=True)
         instructions_path = dest_dir / "instructions.md"
@@ -84,13 +85,19 @@ class RunBundleCompiler:
                 "bundle_check": previous_attempt_context.get("bundle_check"),
                 "report": previous_attempt_context.get("report"),
             }
+            if previous_attempt_context.get("agent_summary"):
+                # #191: the prior attempt's last message, for a restart after owner decisions
+                ordered_prev["agent_summary"] = str(previous_attempt_context["agent_summary"])[
+                    :1200
+                ]
             prev_json = json.dumps(ordered_prev, default=str)
             # Neutralize delimiter spoofing inside untrusted run reports
             prev_json = prev_json.replace("<<<", "\\u003c\\u003c\\u003c").replace(
                 ">>>", "\\u003e\\u003e\\u003e"
             )
-            if len(prev_json) > 1800:
-                prev_json = prev_json[:1800] + "...[TRUNCATED]"
+            cap = 3000 if "agent_summary" in ordered_prev else 1800
+            if len(prev_json) > cap:
+                prev_json = prev_json[:cap] + "...[TRUNCATED]"
             instructions.extend(
                 [
                     "",
@@ -102,6 +109,9 @@ class RunBundleCompiler:
                     "<<<END_PREVIOUS_ATTEMPT>>>",
                 ]
             )
+        if owner_decisions:
+            # #191: the owner's (trusted) decisions on the previous attempt's blocked calls
+            instructions.extend(["", owner_decisions])
         if preferences_prompt.strip():
             instructions.extend(["", preferences_prompt.strip()])
         instructions_path.write_text("\n".join(instructions) + "\n", encoding="utf-8")

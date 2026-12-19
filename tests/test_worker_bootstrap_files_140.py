@@ -16,13 +16,13 @@ from codaf.interfaces.worker import (
     CODEX_RULES_PATH,
     HOOKS_DIR,
     AgentHarness,
+    ApprovedCommand,
     WorkerAttempt,
     run_folder_path,
 )
 from pf_hooks_support import HOOKS_SRC
 
 HOST = "https://example.cloud.databricks.com"
-DIGEST = "a" * 64
 
 
 def _attempt(**overrides: object) -> WorkerAttempt:
@@ -134,16 +134,38 @@ def test_guard_config_carries_install_settings_not_run_plan_input(
     assert "databricks_cli_trust_any_owner" not in cfg
 
 
-def test_approved_json_is_empty_in_v1_and_bound_to_the_attempt() -> None:
+def test_approved_json_holds_this_attempts_owner_approved_hashes_only() -> None:
+    # #191: the hashes come from the approved command texts, re-assessed at bootstrap.
     empty = {f.path: f for f in files.render_fixed_files(_attempt(), _settings(), "w1")}
     assert json.loads(empty[APPROVED_COMMANDS_PATH].content) == {"attempt_id": "a1", "sha256": []}
-    with_hash = {
+    approved = ApprovedCommand("Bash", "databricks jobs delete 1")
+    with_one = {
         f.path: f
         for f in files.render_fixed_files(
-            _attempt(approved_command_hashes=frozenset({DIGEST})), _settings(), "w1"
+            _attempt(approved_commands=(approved,)), _settings(), "w1"
         )
     }
-    assert json.loads(with_hash[APPROVED_COMMANDS_PATH].content)["sha256"] == [DIGEST]
+    assert json.loads(with_one[APPROVED_COMMANDS_PATH].content) == {
+        "attempt_id": "a1",
+        "sha256": [approved.sha256],
+    }
+    never = ApprovedCommand("Bash", "databricks apps deploy pf")
+    with pytest.raises(ValueError, match="Never approvable"):
+        files.render_fixed_files(_attempt(approved_commands=(never,)), _settings(), "w1")
+
+
+def test_execpolicy_rules_leave_out_any_rule_an_approved_command_matches() -> None:
+    # #191 (spec §20 item 3): execpolicy `forbidden` would block an owner-approved command even
+    # after pf-guard allowed it. Today's only rule is the never-approvable set (kept always).
+    custom = (
+        files.PrefixRule((("databricks",), ("jobs",), ("delete",)), "destructive", False),
+        *files.CODEX_PREFIX_RULES,
+    )
+    approved = (ApprovedCommand("Bash", "bash -lc 'databricks jobs delete 7'"),)
+    kept = files.execpolicy_rules(approved, custom)
+    assert kept == files.CODEX_PREFIX_RULES
+    assert files.execpolicy_rules((), custom) == custom
+    assert all(rule.mandatory for rule in files.CODEX_PREFIX_RULES)
 
 
 def test_codex_requirements_use_the_live_verified_schema(

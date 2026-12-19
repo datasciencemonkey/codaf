@@ -21,6 +21,7 @@ from codaf.interfaces.worker import (
     REQUIRED_PREFLIGHT_CHECKS,
     WORKER_USER,
     AgentHarness,
+    ApprovedCommand,
     HardeningFailedError,
     PreflightCheck,
     PreflightCheckName,
@@ -76,17 +77,14 @@ def test_run_folder_path_is_the_partyfact_results_path() -> None:
         run_folder_path("u@x.com", "r/1")
 
 
-def test_attempt_accepts_only_sha256_hex_approved_hashes() -> None:
-    good = hashlib.sha256(b"DROP SCHEMA x").hexdigest()
-    assert _attempt(approved_command_hashes=frozenset({good})).approved_command_hashes == {good}
-    with pytest.raises(ValueError):
-        _attempt(approved_command_hashes=frozenset({"not-a-hash"}))
-    with pytest.raises(ValueError):
-        _attempt(approved_command_hashes=frozenset({good.upper()}))
-
-
-def test_attempt_defaults_to_no_approvals_in_v1() -> None:
+def test_attempt_hashes_come_only_from_approved_command_texts() -> None:
+    # #191: an attempt carries the owner-approved texts; the hashes are derived, never given.
+    command = ApprovedCommand("Bash", "DROP SCHEMA x")
+    attempt = _attempt(approved_commands=[command])
+    assert attempt.approved_command_hashes == {hashlib.sha256(b"DROP SCHEMA x").hexdigest()}
     assert _attempt().approved_command_hashes == frozenset()
+    with pytest.raises(ValueError):
+        _attempt(approved_commands=[("Bash", "x")])
 
 
 @pytest.mark.parametrize(
@@ -161,9 +159,8 @@ def test_attempt_run_folder_must_be_exactly_run_folder_path(folder: str) -> None
 
 
 def test_attempt_and_prepared_worker_freeze_collections() -> None:
-    good = hashlib.sha256(b"x").hexdigest()
-    attempt = _attempt(approved_command_hashes=[good])
-    assert attempt.approved_command_hashes == frozenset({good})
+    attempt = _attempt(approved_commands=[ApprovedCommand("Bash", "x")])
+    assert attempt.approved_commands == (ApprovedCommand("Bash", "x"),)
     hash(attempt)
     worker = PreparedWorker(
         attempt=attempt, preflight=list(_all_passed()), agent_binary=AGENT_BINARIES["claude"]

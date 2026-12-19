@@ -42,9 +42,10 @@ depth, not a security boundary (§9).
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
@@ -63,7 +64,6 @@ CODEX_RULES_PATH = "/etc/codex/rules/partyfact.rules"  # Unverified on Codex 0.1
 
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
 _USER_RE = re.compile(r"^[A-Za-z0-9@._+-]{1,255}$")
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 class AgentHarness(StrEnum):
@@ -115,11 +115,30 @@ class PreflightCheck:
 
 
 @dataclass(frozen=True, slots=True)
+class ApprovedCommand:
+    """One owner-approved denied call (§9.5, #191): pf-guard's ``approval_subject`` text."""
+
+    tool: str
+    command: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.tool, str) or not isinstance(self.command, str):
+            raise ValueError("an approved command is a (tool, command) pair of strings")
+
+    @property
+    def sha256(self) -> str:
+        """The only hash pf-guard matches: sha256 over the exact UTF-8 text."""
+        return hashlib.sha256(self.command.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
 class WorkerAttempt:
     """Everything ``prepare_worker`` needs for one attempt on one fresh Sandbox.
 
-    ``approved_command_hashes`` are lowercase ``sha256(command)`` hex digests the owner approved
-    for this attempt only (§9.5); always empty in v1 (no approve-and-resume until issue 7).
+    ``approved_commands`` are the calls the owner approved for this attempt only (§9.5, #191).
+    ``approved_command_hashes`` is derived from their texts, so no caller can hand the bootstrap
+    a hash without the text the owner saw; ``prepare_worker`` re-assesses each text and fails
+    the attempt if one is never approvable.
     ``track`` (the factory's validation track, #181) picks the partner skills ``prepare_worker``
     uploads; None uploads none.
     """
@@ -130,8 +149,12 @@ class WorkerAttempt:
     harness: AgentHarness
     workspace_host: str
     run_folder: str
-    approved_command_hashes: frozenset[str] = field(default_factory=frozenset)
+    approved_commands: tuple[ApprovedCommand, ...] = ()
     track: Track | None = None
+
+    @property
+    def approved_command_hashes(self) -> frozenset[str]:
+        return frozenset(c.sha256 for c in self.approved_commands)
 
     def __post_init__(self) -> None:
         for name in ("run_id", "attempt_id"):
@@ -147,10 +170,10 @@ class WorkerAttempt:
         match = _RUN_FOLDER_RE.match(self.run_folder)
         if match is None or self.run_folder != run_folder_path(match["user"], self.run_id):
             raise ValueError(f"run_folder must be run_folder_path(<user>, {self.run_id!r})")
-        object.__setattr__(self, "approved_command_hashes", frozenset(self.approved_command_hashes))
-        bad = [h for h in self.approved_command_hashes if not _SHA256_RE.match(h)]
-        if bad:
-            raise ValueError("approved_command_hashes must be lowercase sha256 hex digests")
+        commands = tuple(self.approved_commands)
+        if not all(isinstance(c, ApprovedCommand) for c in commands):
+            raise ValueError("approved_commands must be ApprovedCommand values")
+        object.__setattr__(self, "approved_commands", commands)
 
 
 class HardeningFailedError(RuntimeError):

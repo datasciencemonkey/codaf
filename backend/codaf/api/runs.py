@@ -545,6 +545,15 @@ async def answer_run_input(
             row = await cur.fetchone()
             if row is None:
                 raise HTTPException(status_code=404, detail="Run not awaiting input")
+            blocked = await conn.execute(
+                "SELECT 1 FROM codaf.run_approval_requests WHERE run_id = %s LIMIT 1", (run_id,)
+            )
+            if await blocked.fetchone() is not None:
+                # #191: this run waits on decisions about blocked calls, not on an answer
+                raise HTTPException(
+                    status_code=409,
+                    detail="This run waits for Approve or Reject on its blocked calls",
+                )
 
             msg_cur = await conn.execute(
                 """

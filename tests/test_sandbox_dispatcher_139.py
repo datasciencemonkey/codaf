@@ -28,6 +28,7 @@ from codaf.execution.sandbox import (
     SecureCodeSignInRequiredError,
     agent_argv,
     public_clone_url,
+    resume_argv,
 )
 from codaf.interfaces.credentials import (
     BrokerCredentialProvider,
@@ -271,6 +272,18 @@ def test_agent_argv_starts_with_the_raw_binary() -> None:
     claude = PreparedWorker(claude_attempt, checks, AGENT_BINARIES[AgentHarness.CLAUDE])
     argv = agent_argv(claude, "p")
     assert argv[:3] == ["/usr/local/libexec/claude", "-p", "p"]
+
+    # #191, verified live on 9cefok (Claude 2.1.348, Codex 0.178): resume by explicit id. Codex
+    # takes its flags before `resume` (it rejects -s after it); never `--last` (cwd-scoped, it
+    # silently starts a new thread).
+    sid = "3f2b8c1e-0a4d-4e6f-9b7a-1c2d3e4f5a6b"
+    assert resume_argv(claude, sid, "go on") == [
+        "/usr/local/libexec/claude", "-p", "go on", "--resume", sid, *argv[3:]
+    ]
+    assert resume_argv(codex, sid, "go on") == [
+        *agent_argv(codex, "x")[:-1], "resume", sid, "go on"
+    ]
+    assert resume_argv(codex, "not-a-session", "go on") is None
 
 
 # --- create: secure code required, hardening slot required, then pf-run-* -------------------
@@ -721,7 +734,7 @@ def _git(cwd: Path, *args: str) -> str:
     return res.stdout.strip()
 
 
-def _run_launcher(tmp_path: Path, url: str, base: str) -> tuple[int, Path]:
+def _run_launcher(tmp_path: Path, url: str, base: str, *wip: str) -> tuple[int, Path]:
     script = tmp_path / "launch.sh"
     script.write_bytes(LAUNCH_SCRIPT)
     wrapper = tmp_path / "wrapper.py"
@@ -747,6 +760,7 @@ def _run_launcher(tmp_path: Path, url: str, base: str) -> tuple[int, Path]:
             str(tmp_path / "work"),
             str(tmp_path / "manifest.json"),
             str(wrapper),
+            *wip,
         ],
         cwd=tmp_path,
         capture_output=True,
@@ -770,6 +784,32 @@ def test_launch_script_clones_branches_and_runs_the_wrapper(tmp_path: Path) -> N
     result = json.loads((run_folder / "result.json").read_text())
     assert result["head"] == [base, "codaf/7-run_x"]
     assert not (tmp_path / "pwned").exists()
+
+
+def test_launch_script_starts_a_resumed_attempt_from_the_previous_wip_bundle(
+    tmp_path: Path,
+) -> None:
+    # #191: attempt 2 branches from attempt 1's work, not from base.
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    _git(origin, "init", "-q", "-b", "main")
+    (origin / "a.txt").write_text("1", encoding="utf-8")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-q", "-m", "init")
+    base = _git(origin, "rev-parse", "HEAD")
+    _git(origin, "checkout", "-q", "-b", "codaf/7-run_prev")
+    (origin / "a.txt").write_text("2", encoding="utf-8")
+    _git(origin, "commit", "-qam", "wip")
+    wip_head = _git(origin, "rev-parse", "HEAD")
+    bundle = tmp_path / "wip.bundle"
+    _git(origin, "bundle", "create", str(bundle), f"{base}..codaf/7-run_prev")
+    _git(origin, "checkout", "-q", "main")
+    code, run_folder = _run_launcher(tmp_path, str(origin), base, str(bundle), "codaf/7-run_prev")
+    assert code == 0
+    assert json.loads((run_folder / "result.json").read_text())["head"] == [
+        wip_head,
+        "codaf/7-run_x",
+    ]
 
 
 def test_launch_script_writes_a_failed_result_when_clone_fails(tmp_path: Path) -> None:

@@ -138,3 +138,49 @@ describe("Approvals for the main agent's requests (#184)", () => {
     await waitFor(() => expect(posts(calls, "/api/proposals/12/dismiss")).toHaveLength(1));
   });
 });
+
+const BLOCKED_COMMAND = "databricks jobs delete 123";
+
+describe("Approving a blocked call (#191)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    window.localStorage.clear();
+  });
+
+  it("sends the sha256 the browser computed over the exact text it displayed", async () => {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(BLOCKED_COMMAND));
+    const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+    const calls = stubBackend(
+      [
+        {
+          kind: "awaiting_input",
+          id: "run_a",
+          run_id: "run_a",
+          factory_id: "f-191",
+          issue_number: 7,
+          approvals: [
+            {
+              request_id: 5,
+              tool: "Bash",
+              command: BLOCKED_COMMAND,
+              command_sha256: hex,
+              reason: "Destructive action blocked",
+              approvable: true,
+              not_approvable_reason: null,
+              status: "pending",
+              decision_note: null,
+            },
+          ],
+          sign_in_required: false,
+        },
+      ],
+      { "POST /api/runs/run_a/approvals/5/approve": () => json({ status: "approved" }) }
+    );
+    await renderLive();
+    fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(posts(calls, "/approvals/5/approve")).toHaveLength(1));
+    expect(JSON.parse(posts(calls, "/approvals/5/approve")[0].body!)).toEqual({
+      expected_command_sha256: hex,
+    });
+  });
+});

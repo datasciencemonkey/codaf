@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 from urllib.parse import urlsplit
 
+from codaf.execution import approvals
 from codaf.execution.artifacts import (
     MAX_EVENTS_TOTAL_BYTES,
     MAX_INPUT_REQUEST_BYTES,
@@ -142,6 +143,13 @@ _SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 _REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _URL_PATH_RE = re.compile(r"^/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?(\.git)?$")
 _PID_RE = re.compile(r"^[1-9][0-9]{0,9}$")
+_WIP_BRANCH_RE = re.compile(r"^codaf/[0-9]{1,9}-[A-Za-z0-9_-]{1,100}$")
+SESSION_SNAPSHOT_MAX_BYTES = 10 * 1024 * 1024  # the Workspace export cap
+SESSION_META_MAX_BYTES = 4096
+_CLAUDE_SESSION_PATH_RE = re.compile(r"^[A-Za-z0-9-]{1,255}/[0-9a-fA-F-]{36}\.jsonl$")
+_CODEX_SESSION_PATH_RE = re.compile(
+    r"^[0-9]{4}/[0-9]{2}/[0-9]{2}/rollout-[A-Za-z0-9T:._-]{1,200}\.jsonl$"
+)
 
 # Started through ``sh -c``: ``$1`` is the log path, the rest is the command. Values are
 # positional parameters only.
@@ -150,8 +158,9 @@ _NOHUP_SNIPPET = 'log=$1; shift; nohup "$@" >"$log" 2>&1 </dev/null & echo $!'
 LAUNCH_SCRIPT = b"""#!/bin/sh
 # PartyFact run launcher (#139). Every value is a positional argument; nothing is interpolated.
 # $1 clone URL  $2 base sha  $3 branch  $4 run folder  $5 work dir  $6 manifest  $7 wrapper
+# $8 wip.bundle of the previous attempt (#191, optional)  $9 its branch
 set -u
-url=$1 base=$2 branch=$3 run_folder=$4 work=$5 manifest=$6 wrapper=$7
+url=$1 base=$2 branch=$3 run_folder=$4 work=$5 manifest=$6 wrapper=$7 wip=${8:-} wipref=${9:-}
 fail() {
   printf '{"status":"failed","exit_code":%s,"reason":"%s"}\\n' "$2" "$1" \\
     >"$run_folder/result.json.tmp" && mv -f "$run_folder/result.json.tmp" "$run_folder/result.json"
@@ -160,7 +169,14 @@ fail() {
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 mkdir -p "$run_folder" || exit 2
 git -c core.hooksPath=/dev/null clone --quiet -- "$url" "$work" || fail clone_failed 3
-git -C "$work" -c core.hooksPath=/dev/null checkout --quiet -b "$branch" "$base" \\
+if [ -n "$wip" ]; then
+  git -C "$work" -c core.hooksPath=/dev/null -c transfer.fsckObjects=true fetch --quiet \\
+    "$wip" "+refs/heads/$wipref:refs/partyfact/wip" || fail wip_restore_failed 5
+  start=refs/partyfact/wip
+else
+  start=$base
+fi
+git -C "$work" -c core.hooksPath=/dev/null checkout --quiet -b "$branch" "$start" \\
   || fail checkout_failed 4
 CODAF_RUN_FOLDER=$run_folder exec python3 "$wrapper" --manifest "$manifest" --work-dir "$work"
 """
@@ -293,6 +309,39 @@ def agent_argv(prepared: PreparedWorker, prompt: str) -> list[str]:
     ]
 
 
+def resume_argv(prepared: PreparedWorker, session_id: str, prompt: str) -> list[str] | None:
+    """The agent command that resumes ``session_id`` in a fresh Sandbox (spec §9.5 step 4), or
+    None for an id that is not a session id (the attempt then restarts from wip.bundle)."""
+    if not approvals.SESSION_ID_RE.match(session_id):
+        return None
+    argv = agent_argv(prepared, prompt)
+    if prepared.attempt.harness is AgentHarness.CODEX:
+        # Verified live (#191, Codex 0.178): flags go before `resume` (-s after it is rejected);
+        # the explicit thread id, never `--last` (cwd-scoped: it silently starts a new thread).
+        return [*argv[:-1], "resume", session_id, prompt]
+    # Verified live (#191, Claude 2.1.348): an explicit --resume id works from any cwd.
+    return [*argv[:3], "--resume", session_id, *argv[3:]]
+
+
+def session_meta(raw: bytes | None, harness: AgentHarness, session_id: str) -> str | None:
+    """The snapshot's relative path when ``session.json`` (agent-written) matches this resume."""
+    if not raw:
+        return None
+    try:
+        meta = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(meta, dict) or meta.get("harness") != harness.value:
+        return None
+    if meta.get("session_id") != session_id:
+        return None
+    rel = meta.get("relative_path")
+    pattern = _CODEX_SESSION_PATH_RE if harness is AgentHarness.CODEX else _CLAUDE_SESSION_PATH_RE
+    if not isinstance(rel, str) or not pattern.match(rel) or session_id not in rel:
+        return None
+    return rel
+
+
 def _write_new_file(directory: Path, name: str, data: bytes) -> Path:
     path = directory / name
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
@@ -348,7 +397,12 @@ class SandboxTarget:
         self._pid: str | None = None
         self._deadline: float | None = None
         self._finished = False
+        self._resume: approvals.ResumePlan | None = None
         self.attempt: SandboxAttemptRecord | None = None
+
+    def set_resume(self, plan: approvals.ResumePlan) -> None:
+        """This attempt follows the owner's decisions on ``plan.parent_run_id`` (§9.5)."""
+        self._resume = plan
 
     @property
     def idle_timeout_seconds(self) -> int:
@@ -467,6 +521,8 @@ class SandboxTarget:
             workspace_host=self._host,
             run_folder=self.run_folder(handle.run_id),
             track=self.track,
+            # Only the owner's approvals on the previous attempt, and only for this one.
+            approved_commands=self._resume.approved_commands if self._resume else (),
         )
         try:
             prepared = await self._bounded(
@@ -523,7 +579,9 @@ class SandboxTarget:
             )
         manifest["harness_argv"] = agent_argv(prepared, prompt)
         branch = str(manifest["branch"])
+        resume_uploads, wip_args = await self._resume_inputs(work, prepared, manifest, prompt)
         uploads: list[tuple[str, bytes, int]] = [
+            *resume_uploads,
             (f"{work}/bundle/manifest.json", json.dumps(manifest).encode(), 0o644),
             (f"{work}/codaf_wrapper.py", _WRAPPER_PATH.read_bytes(), 0o644),
             (f"{work}/launch.sh", LAUNCH_SCRIPT, 0o755),
@@ -551,6 +609,7 @@ class SandboxTarget:
                 f"{work}/repo",
                 f"{work}/bundle/manifest.json",
                 f"{work}/codaf_wrapper.py",
+                *wip_args,
             ],
             timeout_seconds=30,
         )
@@ -558,6 +617,65 @@ class SandboxTarget:
         if res.exit_code != 0 or not _PID_RE.match(pid):
             raise SandboxRunError("launch_failed", f"launcher did not start (exit {res.exit_code})")
         self._pid = pid
+
+    async def _resume_inputs(
+        self, work: str, prepared: PreparedWorker, manifest: dict[str, Any], prompt: str
+    ) -> tuple[list[tuple[str, bytes, int]], list[str]]:
+        """wip.bundle and the session snapshot from the previous attempt's run folder (§9.5).
+
+        Both are agent-written: the bundle only seeds the branch (BundleChecker still checks
+        the result), and the snapshot only goes back to the same agent. Claude (``--resume``)
+        and Codex (``exec resume``) resume their session (both verified live, #191); without a
+        usable snapshot the agent restarts from wip.bundle with the full instructions, which
+        carry the prior attempt's summary and the owner's decisions. ``manifest`` is updated in
+        place.
+        """
+        plan = self._resume
+        if plan is None:
+            return [], []
+        if not _WIP_BRANCH_RE.match(plan.parent_branch):
+            raise SandboxRunError("resume_failed", "unexpected previous-attempt branch name")
+        parent = self.run_folder(plan.parent_run_id)
+        uploads: list[tuple[str, bytes, int]] = []
+        wip_args: list[str] = []
+        try:
+            wip = await self._reader.read_file(
+                f"{parent}/wip.bundle", max_bytes=RESULT_BUNDLE_MAX_BYTES
+            )
+        except SandboxFileTooLargeError as exc:
+            raise SandboxRunError("resume_failed", f"wip.bundle: {exc}") from exc
+        if wip:
+            uploads.append((f"{work}/resume/wip.bundle", wip, 0o644))
+            wip_args = [f"{work}/resume/wip.bundle", plan.parent_branch]
+        if plan.session_id is None:
+            return uploads, wip_args
+        try:
+            meta = await self._reader.read_file(
+                f"{parent}/session.json", max_bytes=SESSION_META_MAX_BYTES
+            )
+            session = await self._reader.read_file(
+                f"{parent}/session.jsonl", max_bytes=SESSION_SNAPSHOT_MAX_BYTES
+            )
+        except (SandboxFileTooLargeError, SandboxClientError) as exc:
+            logger.warning("No session snapshot for %s: %s", plan.parent_run_id, exc)
+            return uploads, wip_args
+        rel = session_meta(meta, prepared.attempt.harness, plan.session_id)
+        prompt_text = approvals.resume_prompt(plan)
+        argv = resume_argv(prepared, plan.session_id, prompt_text)
+        if rel is None or not session or argv is None:
+            return uploads, wip_args
+        if len(prompt_text.encode()) > MAX_PROMPT_BYTES:  # one argv item (128 KiB Linux cap)
+            return uploads, wip_args
+        uploads.append((f"{work}/resume/session.jsonl", session, 0o644))
+        manifest["resume"] = {
+            "harness": prepared.attempt.harness.value,
+            "session_id": plan.session_id,
+            "session_file": f"{work}/resume/session.jsonl",
+            "relative_path": rel,
+        }
+        manifest["fallback_argv"] = manifest["harness_argv"]  # used if the restore fails
+        manifest["harness_argv"] = argv
+        return uploads, wip_args
 
     async def _worker_alive(self, sandbox_id: str) -> bool:
         info = await self._client.get(sandbox_id)
