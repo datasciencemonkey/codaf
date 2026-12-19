@@ -387,12 +387,18 @@
   height: 100%;
 }
 
+/* The canvas is only a picture: the SVG above it keeps every hit target */
 .pf-det-gl {
   position: absolute;
   inset: 0;
   display: block;
   width: 100%;
   height: 100%;
+  pointer-events: none;
+}
+
+.pf-det-box .pf-det {
+  position: relative;
 }
 
 .pf-det-box[data-renderer="webgl"] .pf-det-ring,
@@ -405,10 +411,6 @@
 .pf-det-box[data-renderer="webgl"] .pf-det-hit,
 .pf-det-box[data-renderer="webgl"] .pf-det-dep {
   opacity: 0;
-}
-
-.pf-det-box[data-renderer="webgl"] .pf-det {
-  position: relative;
 }
 
 /* ---- Home stage (§6.2): the detector's box, shared with Launch (§7.1) ---- */

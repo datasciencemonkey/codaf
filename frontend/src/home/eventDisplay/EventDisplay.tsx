@@ -24,7 +24,7 @@ const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
 
 /** A lost WebGL context is rebuilt after this pause… */
 const CONTEXT_RESTORE_DELAY_MS = 1500;
-/** …unless it keeps dying: more than this many losses inside the window leaves the SVG. */
+/** …unless it keeps dying: more than this many losses inside any 30 s leaves the SVG. */
 const MAX_CONTEXT_RESTORES = 2;
 const CONTEXT_LOSS_WINDOW_MS = 30_000;
 /** A press becomes a drag once the pointer has moved this far (CSS px). */
@@ -100,13 +100,14 @@ export interface EventDisplayProps {
  * accessible picture (`role="img"` and its `aria-label`) in both modes. Once the scene has drawn
  * its first frame, `data-renderer` flips to `webgl`: the canvas shows the rings, bands and marks,
  * and the SVG keeps only its labels (moved with the scene's projection) and its hit targets.
- * `className` goes on the box, which fills its parent exactly as the SVG does.
+ * `className` goes on the box (`EventDisplaySvg` puts it on the svg), which fills its parent
+ * exactly as the SVG does; descendant selectors such as `.x .pf-det-run` keep working.
  */
 export function EventDisplay({ model, className }: EventDisplayProps) {
   const boxRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<EventSceneHandle | null>(null);
   const modelRef = useRef(model);
-  const contextLoss = useRef({ count: 0, at: 0 });
+  const contextLosses = useRef<number[]>([]);
   const dragRef = useRef<{ x: number; y: number; id: number; active: boolean } | null>(null);
   const [renderer, setRenderer] = useState<Renderer>("svg");
   const [sceneEpoch, setSceneEpoch] = useState(0);
@@ -145,7 +146,6 @@ export function EventDisplay({ model, className }: EventDisplayProps) {
       let scene: EventSceneHandle | null = null;
       let restoreTimer = 0;
       let markFrame = 0;
-      let transitions = 0;
       let onScreen = true;
 
       const release = () => {
@@ -160,12 +160,13 @@ export function EventDisplay({ model, className }: EventDisplayProps) {
         canvas.removeEventListener("webglcontextlost", onContextLost);
         release();
         canvas.remove();
-        setRenderer("svg");
-        const loss = contextLoss.current;
+        // Synchronous, so the SVG's marks come back in the same paint the canvas leaves
+        flushSync(() => setRenderer("svg"));
         const now = Date.now();
-        loss.count = now - loss.at < CONTEXT_LOSS_WINDOW_MS ? loss.count + 1 : 1;
-        loss.at = now;
-        if (loss.count <= MAX_CONTEXT_RESTORES) {
+        const losses = contextLosses.current.filter((at) => now - at < CONTEXT_LOSS_WINDOW_MS);
+        losses.push(now);
+        contextLosses.current = losses;
+        if (losses.length <= MAX_CONTEXT_RESTORES) {
           restoreTimer = window.setTimeout(
             () => setSceneEpoch((epoch) => epoch + 1),
             CONTEXT_RESTORE_DELAY_MS,
@@ -188,24 +189,22 @@ export function EventDisplay({ model, className }: EventDisplayProps) {
           : new ResizeObserver(() => scene?.setSize(box.clientWidth, box.clientHeight));
       const themeObserver = new MutationObserver(() => scene?.setPalette(readPalette(box)));
 
-      // Hover isolation lowers the SVG's [data-mark] groups; the scene mirrors their opacity. A
-      // CSS transition is followed frame by frame; any other change is read once.
+      // Hover isolation lowers the SVG's [data-mark] groups; the scene mirrors their opacity.
+      // It is read on the next frame after anything that could change it (an attribute inside
+      // the SVG, a transition starting, or pointer and focus moving anywhere, which covers an
+      // isolation class set on an ancestor and an instant 0 ms fade-out), and then every frame
+      // for as long as an animation is running inside the SVG.
       const readMarks = () => {
         markFrame = 0;
         scene?.setMarkOpacity(readMarkOpacity(svg));
-        if (transitions > 0) markFrame = requestAnimationFrame(readMarks);
+        if (svg.getAnimations?.({ subtree: true }).length) {
+          markFrame = requestAnimationFrame(readMarks);
+        }
       };
       const scheduleMarks = () => {
         if (!markFrame) markFrame = requestAnimationFrame(readMarks);
       };
-      const onTransitionRun = () => {
-        transitions += 1;
-        scheduleMarks();
-      };
-      const onTransitionEnd = () => {
-        transitions = Math.max(0, transitions - 1);
-        scheduleMarks();
-      };
+      const MARK_TRIGGERS = ["pointerover", "pointerout", "focusin", "focusout"] as const;
       const markObserver = new MutationObserver((records) => {
         // The scene's own label moves are style writes too; they never change a mark's opacity
         if (
@@ -242,16 +241,16 @@ export function EventDisplay({ model, className }: EventDisplayProps) {
             attributeFilter: ["data-theme"],
           });
           markObserver.observe(svg, { attributes: true, subtree: true });
-          svg.addEventListener("transitionrun", onTransitionRun);
-          svg.addEventListener("transitionend", onTransitionEnd);
-          svg.addEventListener("transitioncancel", onTransitionEnd);
+          svg.addEventListener("transitionrun", scheduleMarks);
+          for (const type of MARK_TRIGGERS) document.addEventListener(type, scheduleMarks);
           document.addEventListener("visibilitychange", updateVisible);
           visibility?.observe(box);
           resize?.observe(box);
         })
         .catch(() => {
-          // The scene chunk failed to load or initialise: keep the SVG
+          // The scene chunk failed to load or initialise: keep the SVG and free the context
           release();
+          context.getExtension("WEBGL_lose_context")?.loseContext();
           canvas.remove();
         });
 
@@ -263,9 +262,8 @@ export function EventDisplay({ model, className }: EventDisplayProps) {
         markObserver.disconnect();
         visibility?.disconnect();
         resize?.disconnect();
-        svg.removeEventListener("transitionrun", onTransitionRun);
-        svg.removeEventListener("transitionend", onTransitionEnd);
-        svg.removeEventListener("transitioncancel", onTransitionEnd);
+        svg.removeEventListener("transitionrun", scheduleMarks);
+        for (const type of MARK_TRIGGERS) document.removeEventListener(type, scheduleMarks);
         document.removeEventListener("visibilitychange", updateVisible);
         canvas.removeEventListener("webglcontextlost", onContextLost);
         if (scene) release();

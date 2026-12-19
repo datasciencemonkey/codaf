@@ -6,7 +6,8 @@ Verified while building the three.js upgrade of the detector. Design spec:
 
 ## API (`frontend/src/home/eventDisplay/`)
 - `EventDisplay({ model, className? })` is a drop-in for `EventDisplaySvg`. Swap the import and the
-  tag; nothing else changes. It renders `div.pf-det-box[data-renderer=svg|webgl]` (which carries
+  tag. One difference: `className` goes on the box, not on the `svg`, so a selector such as
+  `.x.pf-det` would no longer match. Descendant selectors (`.x .pf-det-run`) still work. It renders `div.pf-det-box[data-renderer=svg|webgl]` (which carries
   `className` and fills its parent exactly as the SVG does), with the full `EventDisplaySvg`
   inside it, and, while WebGL is live, `canvas.pf-det-gl[aria-hidden]` under the SVG.
 - The SVG is always mounted. It is the first paint and the fallback, and it stays the `role="img"`
@@ -30,21 +31,35 @@ Verified while building the three.js upgrade of the detector. Design spec:
   race, showing both drawings for a frame.
 - The component stays on the SVG for a null context, `prefers-reduced-motion` (§9: SVG renderer
   only; also live, through `useSyncExternalStore` on the media query), and a failed chunk.
-- On context loss it drops to the SVG at once, removes the dead canvas and rebuilds on a new one
-  after 1.5 s. After more than two losses in 30 s it stays on the SVG until remount. This is the
+- On context loss it drops to the SVG at once (`flushSync` here too), removes the dead canvas and
+  rebuilds on a new one after 1.5 s. After more than two losses inside any 30 s (timestamps, not a
+  window that slides from the last loss) it stays on the SVG until remount. This is the
   `FactoryCanvas3D` pattern, verified in Chrome with `WEBGL_lose_context`.
 - **Theme:** a `MutationObserver` on `<html data-theme>` re-reads the `--pf-*` tokens from the box
   (custom properties inherit from `.pf-page`) and recolours the materials. Nothing is rebuilt, so
   no shader is relinked.
 - **Hover isolation, mirrored:** whatever lowers the SVG's `g[data-mark]` groups (package 3) is
-  read back with `getComputedStyle(g).opacity`. A `MutationObserver` covers attributes inside the
-  SVG, and `transitionrun` / `transitionend` follow a CSS transition frame by frame. The scene
+  read back with `getComputedStyle(g).opacity`. A read is scheduled on the next frame after any
+  attribute change inside the SVG, any `transitionrun`, or any `pointerover` / `pointerout` /
+  `focusin` / `focusout` on the document. The document events cover an isolation class set on an
+  ancestor and the §9 0 ms fade-out, which fires neither a transition nor a mutation inside the
+  SVG. Reads repeat every frame while `svg.getAnimations({ subtree: true })` is non-empty. An
+  earlier version counted transition events instead, and that count stuck above zero when a mark
+  was removed mid-fade. The scene
   dims a run's line and its blocks by mixing them toward `--pf-ground`, which equals CSS opacity
-  over the ground. Limit: an isolation class set on an element *above* the box is not observed.
-  Package 3 should set it on the SVG or on the `[data-mark]` groups.
+  over the ground. Limit: over a surface other than the ground (for example a detector on
+  `--pf-fill`), a dimmed or drafted run shows a ground-tinted stripe where it crosses a filled
+  area.
 - Picking stays with the DOM. The hidden SVG run paths are the hover targets (`opacity: 0` keeps
   their hit testing). At the 7° / −5° rest tilt a run's end drifts at most a few px from its path.
   A three.js ray test was not built, because isolation is owned by package 3.
+
+- `.pf-det-gl` has `pointer-events: none` and the SVG is stacked above it in both modes. During
+  the chunk download the canvas would otherwise have covered the SVG's hit targets.
+- **For package 6:** in WebGL mode the SVG's drawn marks are at `opacity: 0`. Motion that tweens
+  them (run draw-on, the ring flash at sign-in, the guardrail-row ring colour) will not show
+  until the scene has matching hooks. The other option is to play the collision before the
+  renderer flips, which happens at least two frames after first paint plus the chunk load.
 
 ## Scene, as built
 - World units are viewBox units, x right, y up (the SVG's y negated), with the front rim in the
@@ -84,7 +99,7 @@ Verified while building the three.js upgrade of the detector. Design spec:
   about 8.4k triangles and 2.9k fat-line segments in 18 draws, but the 60 fps budget was **not**
   measured on a GPU here.
 - LCP 80 ms (the pressed quadrant label, an SVG `text`). It does not wait for three.js.
-- Bundle against `9578f03`: main JS gzip 121.61 → 123.85 kB (+2.24), CSS gzip 13.52 → 13.60
+- Bundle against `9578f03`: main JS gzip 121.61 → 123.91 kB (+2.30), CSS gzip 13.52 → 13.60
   (+0.08). The lazy cost on first Home visit is `eventScene` 3.70 kB plus the shared `three`
   138.39 kB. `factoryScene` itself is now 3.09 kB.
 - Screenshots: `CODAF_CUJ_SCREENSHOT_DIR=.factory/code-a-f/cuj-screenshots/151 uv run --no-sync

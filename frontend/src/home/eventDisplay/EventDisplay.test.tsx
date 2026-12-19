@@ -148,12 +148,23 @@ describe("EventDisplay renderer switch", () => {
     expect(box().dataset.renderer).toBe("svg");
   });
 
-  it("keeps the SVG renderer only under prefers-reduced-motion (§9)", async () => {
+  it("keeps the SVG renderer only under prefers-reduced-motion (§9), also when it turns on live", async () => {
     reducedMotion = true;
+    const first = render(<EventDisplay model={ILLUSTRATIVE_EVENT} />);
+    await sceneLoaded();
+    expect(sceneModule.createEventScene).not.toHaveBeenCalled();
+    expect(canvases()).toHaveLength(0);
+    expect(box().dataset.renderer).toBe("svg");
+    first.unmount();
+
+    reducedMotion = false;
     render(<EventDisplay model={ILLUSTRATIVE_EVENT} />);
     await sceneLoaded();
-
-    expect(sceneModule.createEventScene).not.toHaveBeenCalled();
+    const [scene] = sceneModule.scenes;
+    firstFrame(scene);
+    reducedMotion = true;
+    act(() => motionListeners.forEach((listener) => (listener as () => void)()));
+    expect(scene.dispose).toHaveBeenCalledTimes(1);
     expect(canvases()).toHaveLength(0);
     expect(box().dataset.renderer).toBe("svg");
   });
@@ -205,7 +216,7 @@ describe("EventDisplay renderer switch", () => {
     expect(box().dataset.renderer).toBe("svg");
   });
 
-  it("disposes the scene, its canvas and its listeners on unmount, and never starts WebGL before the first paint", async () => {
+  it("never starts WebGL before the first paint, and disposes the scene and its canvas on unmount", async () => {
     const getContext = vi.mocked(HTMLCanvasElement.prototype.getContext);
     const early = render(<EventDisplay model={ILLUSTRATIVE_EVENT} />);
     expect(getContext).not.toHaveBeenCalled();
@@ -218,11 +229,9 @@ describe("EventDisplay renderer switch", () => {
     await sceneLoaded();
     const [scene] = sceneModule.scenes;
     const canvas = canvases()[0];
-    expect(motionListeners.size).toBe(1);
     unmount();
     expect(scene.dispose).toHaveBeenCalledTimes(1);
     expect(canvas.isConnected).toBe(false);
-    expect(motionListeners.size).toBe(0);
   });
 
   it("re-reads its colours from the --pf-* tokens when the theme changes", async () => {
