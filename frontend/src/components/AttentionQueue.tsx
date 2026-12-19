@@ -434,6 +434,9 @@ export function AttentionQueue({
                     ? "The injection judge blocked this tool output; the agent was told not to act on it."
                     : "Not blocked: the tool output reached the agent with an untrusted-content warning."}
                 </span>
+                <span className="codaf-muted">
+                  Guardrail activity: convenience copy from the run folder, not an audit record.
+                </span>
               </>
             )}
 

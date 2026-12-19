@@ -42,6 +42,11 @@ describe("AttentionQueue pf-judge injection items (#157)", () => {
     // Truncated, never rounded up into the blocking band
     expect(flag.textContent).toContain("Bash · score 0.89");
 
+    // Same provenance as the run card: the agent can rewrite the log these came from
+    for (const card of [block, flag]) {
+      expect(card.textContent).toContain("convenience copy from the run folder, not an audit record");
+    }
+
     fireEvent.click(within(flag).getByRole("button", { name: "Open run" }));
     expect(onInspectRun).toHaveBeenCalledWith("run-b");
   });
