@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { formatRenewsUntil } from "../auth/SecureCodeSignIn";
+import { MotionSlot, type MotionSlotInputs } from "./MotionSlot";
 import type { CodeFlow, SecureCodeClient, SecureCodeFailure, SecureCodeStatus } from "./secureCodeClient";
 
 /**
@@ -293,6 +294,19 @@ function CodePanel({
   );
 }
 
+/** The `signin-seal` slot's state input (§10): 0 signed out, 1 code issued, 2 signed in, 3 expired. */
+const SEAL_STATE: Record<SignInView["kind"], MotionSlotInputs["signin-seal"]["state"]> = {
+  loading: 0,
+  unreachable: 0,
+  unavailable: 0,
+  signed_out: 0,
+  starting: 0,
+  not_enabled: 0,
+  code: 1,
+  signed_in: 2,
+  expired: 3,
+};
+
 export interface SignInStepProps {
   signIn: SignIn;
   /** Where Launch puts focus while signed out (§7.4). */
@@ -397,9 +411,11 @@ export function SignInStep({ signIn, buttonRef }: SignInStepProps) {
       data-state={name}
       data-done={String(done)}
     >
-      <span className="pf-step-n" aria-hidden="true">
-        1
-      </span>
+      <MotionSlot name="signin-seal" inputs={{ state: SEAL_STATE[view.kind] }}>
+        <span className="pf-step-n" aria-hidden="true">
+          1
+        </span>
+      </MotionSlot>
       <h3 className="pf-step-title" id={titleId}>
         Sign in
       </h3>

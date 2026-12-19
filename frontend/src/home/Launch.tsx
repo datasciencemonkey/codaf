@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { formatRenewsUntil } from "../auth/SecureCodeSignIn";
 import { buildWebAuthnHeader } from "../auth/webauthn";
+import { useMotionScope } from "../motion/useMotion";
 import {
   handOffToChat,
   peekChatHandoff,
@@ -10,6 +11,8 @@ import {
 } from "./handoff";
 import { EventDisplay } from "./eventDisplay/EventDisplay";
 import { EMPTY_EVENT } from "./eventDisplay/model";
+import { clearArrival, fireVertex, flashSignIn, peekArrival, PF_EASE } from "./motion";
+import { MotionSlot } from "./MotionSlot";
 import { PageShell } from "./PageShell";
 import { createSecureCodeClient, type SecureCodeClient } from "./secureCodeClient";
 import { SignInStep, useSignIn, type SignInView } from "./SignInStep";
@@ -84,8 +87,45 @@ export function Launch({ client: given }: LaunchProps) {
   const [owner, setOwner] = useState<string | null>(null);
   const fieldRef = useRef<HTMLInputElement | null>(null);
   const signInButtonRef = useRef<HTMLButtonElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const beamRef = useRef<HTMLFormElement | null>(null);
+  const detectorRef = useRef<HTMLDivElement | null>(null);
   const signIn = useSignIn(client, () => fieldRef.current?.focus());
   const { view } = signIn;
+  const copyScope = useMotionScope(stageRef);
+  // How Home handed over (§9), read once: StrictMode's effect replay plays the same arrival
+  const [arrival] = useState(peekArrival);
+  const prevKind = useRef(view.kind);
+  const submitTimer = useRef(0);
+
+  // Arriving from Home's vertex: the ring expands, and without a view transition (which
+  // cross-fades the whole page) the copy around the fixed stage fades in
+  useLayoutEffect(() => {
+    if (!arrival) return;
+    clearArrival();
+    fireVertex(beamRef.current, detectorRef.current);
+    if (arrival === "fade") {
+      const copy = stageRef.current?.querySelectorAll(".pf-steps, .pf-beam-cap, .pf-under, .pf-readout");
+      if (copy?.length) {
+        copyScope.play((gsap) =>
+          gsap.fromTo(
+            copy,
+            { opacity: 0 },
+            { opacity: 1, duration: 0.2, ease: PF_EASE, clearProps: "opacity" },
+          ),
+        );
+      }
+    }
+    return () => copyScope.dispose();
+  }, [arrival, copyScope]);
+
+  // §9: a sign-in that succeeds here fills the step circle and flashes the rings, in order
+  useLayoutEffect(() => {
+    if (view.kind === "signed_in" && prevKind.current === "code") flashSignIn(stageRef.current);
+    prevKind.current = view.kind;
+  }, [view.kind]);
+
+  useEffect(() => () => window.clearTimeout(submitTimer.current), []);
 
   useEffect(() => {
     takeChatHandoff();
@@ -121,7 +161,7 @@ export function Launch({ client: given }: LaunchProps) {
 
   return (
     <PageShell page="launch">
-      <div className="pf-stage">
+      <div ref={stageRef} className="pf-stage">
         <div className="pf-steps">
           <SignInStep signIn={signIn} buttonRef={signInButtonRef} />
         </div>
@@ -130,10 +170,17 @@ export function Launch({ client: given }: LaunchProps) {
           <span className="pf-num">2 · </span>Your request
         </div>
         <form
+          ref={beamRef}
           className="pf-beam"
           onSubmit={(e) => {
             e.preventDefault();
-            if (hasText) handOffToChat({ text, track });
+            if (!hasText || submitTimer.current) return;
+            // §9: the vertex ring expands, then the workstation appears (at once under reduced
+            // motion)
+            const wait = fireVertex(beamRef.current, detectorRef.current);
+            const request = { text, track };
+            if (!wait) handOffToChat(request);
+            else submitTimer.current = window.setTimeout(() => handOffToChat(request), wait);
           }}
         >
           <label className={hasText ? "pf-field has-text" : "pf-field"}>
@@ -146,9 +193,11 @@ export function Launch({ client: given }: LaunchProps) {
               onChange={(e) => setText(e.target.value)}
             />
           </label>
-          <button type="submit" className="pf-vertex" aria-label="Launch the agent" disabled={!hasText}>
-            <VertexArrow />
-          </button>
+          <MotionSlot name="vertex" inputs={{ armed: hasText }}>
+            <button type="submit" className="pf-vertex" aria-label="Launch the agent" disabled={!hasText}>
+              <VertexArrow />
+            </button>
+          </MotionSlot>
         </form>
         <div className="pf-vertex-label" aria-hidden="true">
           Launch the agent
@@ -174,6 +223,7 @@ export function Launch({ client: given }: LaunchProps) {
 
         {/* Ring 1 pulses while a sign-in code is issued (§7.2) */}
         <div
+          ref={detectorRef}
           className="pf-stage-detector"
           data-track={track ?? "none"}
           data-pulse={view.kind === "code" ? "ring-1" : undefined}

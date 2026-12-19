@@ -379,3 +379,75 @@ describe("Launch request (design spec §7.4)", () => {
     }
   });
 });
+
+describe("Launch motion (design spec §9)", () => {
+  const motionOn = () =>
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: false,
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    window.sessionStorage.clear();
+    takeChatHandoff();
+  });
+
+  it("fills the step circle and flashes the rings when sign-in succeeds, and not when it was already signed in", async () => {
+    const fake = createFakeSecureCodeClient({ renewsUntil: RENEWS });
+    const { container, unmount } = await mount(fake);
+    const stage = container.querySelector<HTMLElement>(".pf-stage")!;
+    await openCode();
+    fireEvent.change(confirmBox(), { target: { value: fake.confirmationCode } });
+    fireEvent.click(screen.getByRole("button", { name: "Finish sign-in" }));
+    await waitFor(() => expect(step().dataset.state).toBe("signed-in"));
+    expect(stage.dataset.flash).toBe("signin");
+    // 5 × 70 ms + 300 ms, then the rings are as drawn
+    await waitFor(() => expect(stage.dataset.flash).toBeUndefined(), { timeout: 1500 });
+    unmount();
+
+    const again = await mount(
+      createFakeSecureCodeClient({
+        session: { state: "signed_in", renewsUntil: RENEWS, scopes: ["all-apis"] },
+      }),
+    );
+    expect(step().dataset.state).toBe("signed-in");
+    expect(again.container.querySelector("[data-flash]")).toBeNull();
+  });
+
+  it("expands the vertex ring for 420 ms on submit, then hands the request to Chat", async () => {
+    motionOn();
+    window.location.hash = "#launch";
+    const { container } = await mount(createFakeSecureCodeClient());
+    fireEvent.change(screen.getByLabelText("What do you want validated?"), {
+      target: { value: "Validate acme" },
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fireEvent.click(screen.getByRole("button", { name: "Launch the agent" }));
+    expect(container.querySelector(".pf-beam")!.hasAttribute("data-fire")).toBe(true);
+    expect(peekChatHandoff()).toBeNull();
+    act(() => vi.advanceTimersByTime(420));
+    expect(peekChatHandoff()).toEqual({ text: "Validate acme", track: "connected_isv" });
+    expect(window.location.hash).toBe("#workspace");
+  });
+
+  it("arrives from Home's vertex with the ring expansion, and fades its copy in without a view transition", async () => {
+    motionOn();
+    vi.resetModules();
+    const { loadGsap } = await import("../motion/gsapMotion");
+    const motion = await import("./motion");
+    const { Launch: FreshLaunch } = await import("./Launch");
+    await loadGsap();
+    motion.launchFromHome(() => undefined, true);
+    expect(motion.peekArrival()).toBe("fade");
+
+    const { container } = render(<FreshLaunch client={createFakeSecureCodeClient()} />);
+    expect(container.querySelector(".pf-beam")!.hasAttribute("data-fire")).toBe(true);
+    expect(container.querySelector<HTMLElement>(".pf-steps")!.style.opacity).toBe("0");
+    expect(motion.peekArrival()).toBeNull();
+    await waitFor(() => expect(step().dataset.state).not.toBe("loading"));
+  });
+});
