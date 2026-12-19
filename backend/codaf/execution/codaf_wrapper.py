@@ -182,6 +182,46 @@ def hardening_present(paths: tuple[str, ...] | None = None) -> bool:
     return INSTALLED_MANIFEST not in checked or installed_files_intact(INSTALLED_MANIFEST)
 
 
+SUMMARY_MAX_CHARS = 2000
+_SUMMARY_TAIL_BYTES = 256 * 1024
+
+
+def _message_text(record: dict[str, Any]) -> str | None:
+    """The final-message text of one agent event, if it is one (Claude or Codex JSON)."""
+    if record.get("type") == "result" and isinstance(record.get("result"), str):
+        return record["result"]  # Claude stream-json: the run's final answer
+    item = record.get("item")
+    if (
+        record.get("type") == "item.completed"
+        and isinstance(item, dict)
+        and item.get("type") == "agent_message"
+        and isinstance(item.get("text"), str)
+    ):
+        return item["text"]  # Codex --json
+    return None
+
+
+def extract_summary(events_path: Path) -> str | None:
+    """The agent's last message from the tail of ``events.jsonl`` (#145), capped."""
+    try:
+        with events_path.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - _SUMMARY_TAIL_BYTES))
+            tail = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in reversed(tail.splitlines()):
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(record, dict):
+            text = _message_text(record)
+            if text and text.strip():
+                return text.strip()[:SUMMARY_MAX_CHARS]
+    return None
+
+
 def _write_result(run_folder: Path, payload: dict[str, Any]) -> None:
     tmp = run_folder / "result.json.tmp"
     tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -293,6 +333,9 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None) -> int:
     else:
         payload["status"] = "failed"
 
+    summary = extract_summary(events_path)
+    if summary:
+        payload["summary"] = summary
     _write_result(run_folder, payload)
     return exit_code
 
