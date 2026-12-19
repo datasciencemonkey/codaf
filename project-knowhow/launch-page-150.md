@@ -90,8 +90,9 @@ Launch section of `home.css`, the `#launch` branch in `Root.tsx` and one hand-of
   own `:focus-visible` ring, otherwise two rings show.
 - The global `button:disabled { opacity: .55 }` would dim a busy button. `.pf-btn[aria-busy="true"]`
   keeps the full Lava while Starting or Finishing; only "not enabled" dims.
-- Bundle delta against cbd0627: main JS +5.15 kB gzip (118.71 → 123.86), CSS +1.66 kB gzip
-  (13.07 → 14.73). This counts against the §8.4 budget of 25 kB.
+- Bundle delta against #148's tip (6b3f531): main JS +4.69 kB gzip (121.31 → 126.00), CSS
+  +1.37 kB gzip (13.42 → 14.79). With packages 1 and 2, the §8.4 budget of 25 kB has used about
+  11 kB.
 
 ## Tests
 - `Launch.test.tsx`: one `it.each` table over every §7.2 state on the fake client (text, button and
