@@ -1,6 +1,11 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RunResults, parseRunResults, type RunResultsData } from "./RunResults";
+import {
+  RunResults,
+  parseRunResults,
+  type EvidencePackData,
+  type RunResultsData,
+} from "./RunResults";
 
 const PR = "https://github.com/acme/connector/pull/7";
 
@@ -18,6 +23,32 @@ const BASE: RunResultsData = {
   judge_blocked_total: 0,
   sign_in_required: false,
   convenience_only: true,
+  evidence: null,
+};
+
+const EVIDENCE: EvidencePackData = {
+  title: "Connected ISV evidence pack (PIRR)",
+  programme: "PIRR",
+  pr_url: PR,
+  pwaf: { overall: "WARN", summary: { PASS: 10, FAIL: 0, WARN: 2, SKIP: 0 } },
+  user_agent: { found: true, hits_total: 3 },
+  build_report: "found",
+  files: [
+    {
+      name: "04 — acme — Integration Overview — TPS-42.md",
+      kind: "overview",
+      size: 2048,
+      url: "/api/runs/run_1/evidence/0",
+    },
+    {
+      name: "04a — acme — PWAF Validation — TPS-42.json",
+      kind: "validate_pwaf",
+      size: 900,
+      url: "/api/runs/run_1/evidence/1",
+    },
+  ],
+  zip_url: "/api/runs/run_1/evidence.zip",
+  stored_in: "/Workspace/Users/o/.partyfact/runs/run_1/evidence",
 };
 
 function renderResults(over: Partial<RunResultsData> = {}, prUrl: string | null = PR) {
@@ -82,6 +113,30 @@ describe("parseRunResults", () => {
   });
 });
 
+describe("parseRunResults evidence", () => {
+  it("keeps the evidence pack and drops any link that is not this run's download", () => {
+    const hostile = {
+      ...EVIDENCE,
+      pwaf: { overall: "<b>PASS</b>", summary: { PASS: "9" } },
+      files: [
+        ...EVIDENCE.files,
+        { name: "evil", kind: "overview", size: 1, url: "https://evil.example/x" },
+        { name: "js", kind: "overview", size: 1, url: "javascript:alert(1)" },
+        { name: "other run", kind: "overview", size: 1, url: "/api/runs/run_2/evidence/0" },
+      ],
+      zip_url: "//evil.example/pack.zip",
+    };
+    const parsed = parseRunResults({ ...BASE, evidence: hostile }, "run_1");
+    expect(parsed?.evidence?.files.map((f) => f.name)).toEqual(EVIDENCE.files.map((f) => f.name));
+    expect(parsed?.evidence?.zip_url).toBeNull();
+    expect(parsed?.evidence?.pwaf).toEqual({
+      overall: null,
+      summary: { PASS: 0, FAIL: 0, WARN: 0, SKIP: 0 },
+    });
+    expect(parseRunResults({ ...BASE, evidence: "pack" })?.evidence).toBeNull();
+  });
+});
+
 describe("RunResults", () => {
   it("shows a completed run with its PR link and summary", () => {
     renderResults();
@@ -92,6 +147,24 @@ describe("RunResults", () => {
     expect(link.getAttribute("href")).toBe(PR);
     expect(link.getAttribute("rel")).toBe("noopener noreferrer");
     expect(within(box).getByText("result.json: ok")).toBeTruthy();
+  });
+
+  it("shows the evidence pack with its validate_pwaf result and downloads", () => {
+    renderResults({ evidence: EVIDENCE });
+    const pack = screen.getByTestId("run-evidence-run_1");
+    expect(within(pack).getByText("Connected ISV evidence pack (PIRR)")).toBeTruthy();
+    expect(within(pack).getByTestId("evidence-pwaf").textContent).toBe("validate_pwaf: WARN");
+    expect(within(pack).getByText("10 pass · 2 warn · 0 fail")).toBeTruthy();
+    expect(within(pack).getByText("User-Agent found")).toBeTruthy();
+    expect(within(pack).getByText("Build report found")).toBeTruthy();
+    const links = within(pack).getAllByRole("link");
+    expect(links.map((a) => [a.textContent, a.getAttribute("href")])).toEqual([
+      ["Download pack (.zip)", "/api/runs/run_1/evidence.zip"],
+      ["04 — acme — Integration Overview — TPS-42.md", "/api/runs/run_1/evidence/0"],
+      ["04a — acme — PWAF Validation — TPS-42.json", "/api/runs/run_1/evidence/1"],
+    ]);
+    expect(links.every((a) => a.hasAttribute("download"))).toBe(true);
+    expect(within(pack).getByText(EVIDENCE.stored_in as string)).toBeTruthy();
   });
 
   it("never links a PR URL off the allowlist", () => {
@@ -223,6 +296,11 @@ describe("RunResults", () => {
     expect(within(item).getByText("WebFetch")).toBeTruthy();
     expect(within(item).getByText("Blocked")).toBeTruthy();
     expect(screen.getByText("1 blocked")).toBeTruthy();
+  });
+
+  it("shows no evidence block for a run without a pack", () => {
+    renderResults();
+    expect(screen.queryByTestId("run-evidence-run_1")).toBeNull();
   });
 
   it("hides the guardrail section when nothing was denied or flagged", () => {

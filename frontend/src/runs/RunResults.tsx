@@ -12,6 +12,10 @@ import "./runResults.styles.css";
  * Judge flags come in two kinds (owner decision 2026-12-19): **blocked** (score >= 0.9, or a
  * judge failure that failed closed) and **flagged, not blocked** (0.8 <= score < 0.9: the output
  * reached the agent with an untrusted-content warning). Each item carries its own pill.
+ *
+ * The evidence pack (#181) is app-built after the bundle check (validate_pwaf ran in the app on
+ * the published commit) and served from Lakebase. Its links must be this run's evidence
+ * downloads (`/api/runs/<run>/evidence/<n>` or `.zip`); anything else is dropped.
  */
 
 export interface HookDenial {
@@ -26,6 +30,28 @@ export interface JudgeFlag {
   probability: number | null;
   /** true: the judge blocked the output. false: it flagged it and let it through. */
   blocked: boolean;
+}
+
+export interface EvidenceFileLink {
+  name: string;
+  kind: string;
+  size: number;
+  url: string;
+}
+
+export interface EvidencePackData {
+  title: string | null;
+  programme: string | null;
+  pr_url: string | null;
+  pwaf: {
+    overall: "PASS" | "WARN" | "FAIL" | null;
+    summary: { PASS: number; FAIL: number; WARN: number; SKIP: number };
+  };
+  user_agent: { found: boolean; hits_total: number };
+  build_report: "found" | "missing";
+  files: EvidenceFileLink[];
+  zip_url: string | null;
+  stored_in: string | null;
 }
 
 export interface RunResultsData {
@@ -43,6 +69,8 @@ export interface RunResultsData {
   judge_blocked_total: number;
   sign_in_required: boolean;
   convenience_only: boolean;
+  /** #181: the app-built evidence pack, or null when the run has none. */
+  evidence: EvidencePackData | null;
 }
 
 export interface RunResultsProps {
@@ -62,8 +90,56 @@ const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? 
 const count = (v: unknown, floor: number): number =>
   typeof v === "number" && Number.isInteger(v) && v >= floor ? v : floor;
 
-/** The API's `results` object, or `null` for anything that is not that shape. */
-export function parseRunResults(raw: unknown): RunResultsData | null {
+const OVERALL = new Set(["PASS", "WARN", "FAIL"]);
+const EVIDENCE_URL = /^\/api\/runs\/[A-Za-z0-9_.%-]{1,200}\/evidence(?:\/\d{1,3}|\.zip)$/;
+
+/** A same-origin evidence download of `runId` (of any run when the caller has no id). */
+function evidenceUrl(v: unknown, runId: string | null, zip: boolean): string | null {
+  if (typeof v !== "string" || !EVIDENCE_URL.test(v) || v.endsWith(".zip") !== zip) return null;
+  if (runId === null) return v;
+  return v.startsWith(`/api/runs/${encodeURIComponent(runId)}/evidence`) ? v : null;
+}
+
+/** The `results.evidence` object, or null. Links survive only as this run's downloads. */
+export function parseEvidence(raw: unknown, runId: string | null = null): EvidencePackData | null {
+  if (!isObject(raw)) return null;
+  const pwaf = isObject(raw.pwaf) ? raw.pwaf : {};
+  const sums = isObject(pwaf.summary) ? pwaf.summary : {};
+  const ua = isObject(raw.user_agent) ? raw.user_agent : {};
+  const files: EvidenceFileLink[] = [];
+  for (const f of Array.isArray(raw.files) ? raw.files : []) {
+    if (!isObject(f)) continue;
+    const name = str(f.name);
+    const url = evidenceUrl(f.url, runId, false);
+    if (name && url) files.push({ name, kind: str(f.kind) ?? "", size: count(f.size, 0), url });
+  }
+  const overall = typeof pwaf.overall === "string" && OVERALL.has(pwaf.overall) ? pwaf.overall : null;
+  return {
+    title: str(raw.title),
+    programme: str(raw.programme),
+    pr_url: str(raw.pr_url),
+    pwaf: {
+      overall: overall as EvidencePackData["pwaf"]["overall"],
+      summary: {
+        PASS: count(sums.PASS, 0),
+        FAIL: count(sums.FAIL, 0),
+        WARN: count(sums.WARN, 0),
+        SKIP: count(sums.SKIP, 0),
+      },
+    },
+    user_agent: { found: ua.found === true, hits_total: count(ua.hits_total, 0) },
+    build_report: raw.build_report === "found" ? "found" : "missing",
+    files,
+    zip_url: evidenceUrl(raw.zip_url, runId, true),
+    stored_in: str(raw.stored_in),
+  };
+}
+
+/**
+ * The API's `results` object, or `null` for anything that is not that shape. With `runId`, the
+ * evidence links must be that run's downloads.
+ */
+export function parseRunResults(raw: unknown, runId: string | null = null): RunResultsData | null {
   if (!isObject(raw) || typeof raw.outcome !== "string" || !raw.outcome) return null;
   const denials: HookDenial[] = (Array.isArray(raw.hook_denials) ? raw.hook_denials : [])
     .filter(isObject)
@@ -106,6 +182,7 @@ export function parseRunResults(raw: unknown): RunResultsData | null {
     judge_blocked_total: blockedTotal,
     sign_in_required: raw.sign_in_required === true,
     convenience_only: raw.convenience_only !== false,
+    evidence: parseEvidence(raw.evidence, runId),
   };
 }
 
@@ -159,6 +236,60 @@ export function judgeCounts(blocked: number, total: number): string {
   if (blocked > 0) parts.push(`${blocked} blocked`);
   if (flaggedOnly > 0) parts.push(`${flaggedOnly} flagged, not blocked`);
   return parts.join(" · ");
+}
+
+function fileSize(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
+}
+
+function EvidencePack({ runId, pack }: { runId: string; pack: EvidencePackData }) {
+  const { PASS, WARN, FAIL } = pack.pwaf.summary;
+  const tone = (pack.pwaf.overall ?? "none").toLowerCase();
+  return (
+    <div className="codaf-rr-evidence" data-testid={`run-evidence-${runId}`}>
+      <div className="codaf-rr-evidence-head">
+        <span className="codaf-rr-label">
+          Evidence pack{pack.programme ? ` · ${pack.programme}` : ""}
+        </span>
+        {pack.zip_url && (
+          <a className="codaf-btn-link codaf-rr-evidence-zip" href={pack.zip_url} download>
+            Download pack (.zip)
+          </a>
+        )}
+      </div>
+      {pack.title && <p className="codaf-rr-evidence-title">{pack.title}</p>}
+      <div className="codaf-rr-evidence-facts">
+        <span className={`codaf-rr-pwaf is-${tone}`} data-testid="evidence-pwaf">
+          validate_pwaf: {pack.pwaf.overall ?? "not run"}
+        </span>
+        <span>{`${PASS} pass · ${WARN} warn · ${FAIL} fail`}</span>
+        <span>
+          {pack.user_agent.found ? "User-Agent found" : "User-Agent not found"}
+        </span>
+        <span>
+          {pack.build_report === "found" ? "Build report found" : "Build report missing"}
+        </span>
+      </div>
+      {pack.files.length > 0 && (
+        <ul className="codaf-rr-evidence-files">
+          {pack.files.map((f) => (
+            <li key={f.url} className="codaf-rr-evidence-file">
+              <a className="codaf-mono" href={f.url} download>
+                {f.name}
+              </a>
+              <span className="codaf-rr-evidence-size">{fileSize(f.size)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {pack.stored_in && (
+        <p className="codaf-rr-note">
+          Built in the app from the published commit. A copy is in the run folder:{" "}
+          <code className="codaf-rr-item-cmd">{pack.stored_in}</code>
+        </p>
+      )}
+    </div>
+  );
 }
 
 function prNumber(url: string): string | null {
@@ -251,6 +382,8 @@ export function RunResults({
           {prLabel}
         </a>
       )}
+
+      {results.evidence && <EvidencePack runId={runId} pack={results.evidence} />}
 
       {guardrails && (
         <div className="codaf-rr-guard" data-testid={`run-guardrails-${runId}`}>
