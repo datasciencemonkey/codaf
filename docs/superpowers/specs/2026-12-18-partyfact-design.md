@@ -65,7 +65,7 @@ PE-deployed pilot installs (PE deploys the Labs build into a partner workspace) 
 - **One install per engineer.** The installer is the owner. That is the isolation boundary: one owner, one Lakebase database, one set of runs, one secure-code credential.
 - **Runtime owner binding.** Because a Marketplace install cannot pass variables, the owner is bound at runtime. *(Director's call.)*
   - **Learning the creator:** at boot the app service principal calls the Apps API `GET /api/2.0/apps/{DATABRICKS_APP_NAME}` (the Apps runtime sets `DATABRICKS_APP_NAME`) and reads `creator`.
-  - **Claim:** the first request whose `X-Forwarded-User` equals the creator after normalization (trim, lowercase) claims the install; the binding is stored in Lakebase (`codaf.install_owner`, one row). Everyone else gets "Not your install". Until claimed, every route except the claim screen and `/health` returns 403.
+  - **Claim:** the first request whose verified JWT `sub` (the userName on `X-Forwarded-Access-Token`) equals the creator after normalization (trim, lowercase) claims the install; the binding is stored in Lakebase (`codaf.install_owner`, one row) with both the `X-Forwarded-User` proxy id (`<scim_id>@<ws_id>`) and the userName, and every later request must match both (#189). Everyone else gets "Not your install". Until claimed, every route except the claim screen and `/health` returns 403.
   - **Precedence:** `CODAF_OWNER_USER` / `CODAF_JWKS_URL`, when set by a DAB deploy, win over the stored binding.
   - **Boot never fails closed on a missing owner.** Today `config.py:124-130` raises `ConfigurationError` when `CODAF_OWNER_USER` is unset in production, and `auth/middleware.py:133` compares against that fixed setting; both change to read the bound owner (build work, issue 3 in §18).
 - **Admin prerequisites** (install doc, and in-app error if hit):
@@ -514,7 +514,7 @@ This extends the CoDAF spec's Claude-only `ask_human` resume (§5.4) to Codex an
 
 ## 20. Banked for Later *(fix the spec text before cutting that issue)*
 
-1. **Issue 3, owner match:** the Apps proxy sends `X-Forwarded-User` as `<scim_id>@<ws_id>` (`config.py:212-214`) while the Apps API `creator` is a username, and JWKS checks `sub == userName` (`jwks.py:197`); `config.py:269-272` fails closed without `CODAF_JWKS_URL`, which `app.yaml` does not set. Bind both id and username; default JWKS to `auto`.
+1. **Issue 3, owner match** *(resolved in #189: claim via the verified JWT `sub`, both ids bound, JWKS `auto` by default)*: the Apps proxy sends `X-Forwarded-User` as `<scim_id>@<ws_id>` (`config.py:212-214`) while the Apps API `creator` is a username, and JWKS checks `sub == userName` (`jwks.py:197`); `config.py:269-272` fails closed without `CODAF_JWKS_URL`, which `app.yaml` does not set. Bind both id and username; default JWKS to `auto`.
 2. **Issue 7, forged approval hash:** `approval_requests.jsonl` is agent-writable. The app must recompute `sha256` from the command text it displays and never trust a supplied hash.
 3. **Issue 7, Codex approvals:** execpolicy `forbidden` rules (§9.3) still block an owner-approved command; generate rules per attempt with approved commands left out.
 4. **Issue 2 scope:** removing WebAuthn also touches `config.py`, `runtime.py`, `api/attention.py`, `api/auth.py`, `app.py`, `server.py`, `protocols.py`. Re-split or sequence it after 3, 4, 7, 8.

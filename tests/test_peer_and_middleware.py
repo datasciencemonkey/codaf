@@ -213,8 +213,8 @@ async def test_trust_boundary_enforces_owner_origin_csrf_body_limit_and_csp() ->
 
 
 async def test_jwks_verifier_hook_rejects_invalid_access_token() -> None:
-    async def reject_bad_token(token: str) -> bool:
-        return token == "valid-jwt"
+    async def reject_bad_token(token: str) -> dict[str, str] | None:
+        return {"sub": "owner-uid-42"} if token == "valid-jwt" else None
 
     settings = _prod_settings(CODAF_PEER_POLICY="off")
     app = _build_test_app(settings, local_ips=frozenset(), jwks_verifier=reject_bad_token)

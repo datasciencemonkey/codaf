@@ -47,6 +47,8 @@ WEBAUTHN_EXEMPT_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/a2ui/turn"),
         ("POST", "/api/a2ui/event"),
         ("POST", "/api/github/auth/poll"),
+        # #189: the install claim happens before there is an owner to hold a passkey
+        ("POST", "/api/install/claim"),
     }
 )
 

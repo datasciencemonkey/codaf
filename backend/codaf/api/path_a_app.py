@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from codaf.auth.install_owner import InstallOwnerBinding
 from codaf.config import Settings
 from codaf.db.pool import request_db_connection
 from codaf.db.repos import FactoryRepo, IntakeRepo
@@ -39,10 +40,20 @@ PATH_A_ROUTES: tuple[tuple[str, str], ...] = (
 
 
 class _PathAGuardMiddleware:
-    """Strips X-Forwarded-* headers, stamps principal=loopback_cli & caps body size."""
+    """Strips X-Forwarded-* headers, stamps principal=loopback_cli & caps body size.
 
-    def __init__(self, app: ASGIApp, *, max_body_bytes: int = PATH_A_MAX_BODY_BYTES) -> None:
+    Path A acts for the bound install owner; until the install is claimed it answers 403 (#189).
+    """
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        install_owner: InstallOwnerBinding,
+        max_body_bytes: int = PATH_A_MAX_BODY_BYTES,
+    ) -> None:
         self.app = app
+        self.install_owner = install_owner
         self.max_body_bytes = max_body_bytes
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -56,8 +67,19 @@ class _PathAGuardMiddleware:
             if not k.decode("latin1").lower().startswith("x-forwarded-")
         ]
         scope = {**scope, "headers": clean_headers}
+        owner = await self.install_owner.owner()
+        if owner is None:
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 4403})
+                return
+            denied: Any = JSONResponse(
+                {"detail": "This install has not been claimed yet"}, status_code=403
+            )
+            await denied({"type": "http"}, receive, send)
+            return
         state = scope.setdefault("state", {})
         state["principal"] = "loopback_cli"
+        state["owner_user"] = owner.proxy_user
 
         if scope["type"] == "http" and scope.get("method", "").upper() in {"POST", "PUT", "PATCH"}:
             chunks: list[bytes] = []
@@ -110,9 +132,14 @@ class _AskRequest(BaseModel):
     query: str = Field(min_length=1, max_length=8000)
 
 
+def _owner(request: Request) -> str:
+    return str(request.scope["state"]["owner_user"])
+
+
 def create_path_a_app(
     settings: Settings,
     broker: CredentialBroker | None = None,
+    install_owner: InstallOwnerBinding | None = None,
 ) -> FastAPI:
     """Create the isolated 6-route Path A ASGI app (privileged routes do not exist here)."""
     app = FastAPI(
@@ -124,7 +151,10 @@ def create_path_a_app(
     app.state.settings = settings
     app.state.broker = broker or FakeCredentialBroker()
     ask_semaphore = asyncio.Semaphore(PATH_A_ASK_MAX_CONCURRENCY)
-    app.add_middleware(_PathAGuardMiddleware)
+    app.add_middleware(
+        _PathAGuardMiddleware,
+        install_owner=install_owner or InstallOwnerBinding.from_settings(settings),
+    )
 
     async def _require_broker_for_write(request: Request) -> None:
         state = await request.app.state.broker.auth_state()
@@ -139,7 +169,7 @@ def create_path_a_app(
         factories: list[dict[str, Any]] = []
         async with request_db_connection(request, required=False) as conn:
             if conn is not None:
-                factories = await FactoryRepo(conn).list_factories(owner=settings.owner_user)
+                factories = await FactoryRepo(conn).list_factories(owner=_owner(request))
         return {"principal": request.scope["state"]["principal"], "factories": factories}
 
     @app.post("/path-a/tickets/draft")
@@ -150,7 +180,7 @@ def create_path_a_app(
         if orch is not None:
             try:
                 drafts = await orch.draft_structured_tickets(
-                    owner_user=settings.owner_user,
+                    owner_user=_owner(request),
                     factory_id=payload.factory_id,
                     user_request=payload.prompt,
                 )
@@ -170,7 +200,7 @@ def create_path_a_app(
                         prefs=PreferenceStore(conn),
                     )
                     drafts = await svc.draft_tickets(
-                        owner=settings.owner_user,
+                        owner=_owner(request),
                         factory_id=payload.factory_id,
                         factory_intent=str(factory["config"].get("intent") or ""),
                         user_request=payload.prompt,
@@ -219,7 +249,7 @@ def create_path_a_app(
                 else:
                     intake_id = await IntakeRepo(conn).enqueue(
                         team_id=str(fac["team_id"]),
-                        launched_by=settings.owner_user,
+                        launched_by=_owner(request),
                         factory_id=payload.factory_id,
                         source="path_a",
                         body=launch_body,
@@ -230,7 +260,7 @@ def create_path_a_app(
                         conn,
                         factory_id=payload.factory_id,
                         issue_number=issue_num,
-                        launched_by=settings.owner_user,
+                        launched_by=_owner(request),
                     )
                     queued_any = queued_any or launch.queued
                     # Path A reports unknown tickets as needing approval, as it always has
@@ -411,7 +441,7 @@ def create_path_a_app(
             orch = getattr(request.app.state, "orchestrator", None)
             if orch is not None:
                 res = await orch.run_turn(
-                    owner_user=settings.owner_user,
+                    owner_user=_owner(request),
                     mode="ask_genie",
                     prompt=payload.query,
                     factory_id=payload.factory_id,

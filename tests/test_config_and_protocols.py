@@ -16,14 +16,36 @@ from codaf.protocols import (
 )
 
 
-def test_prod_fails_closed_when_owner_user_unset() -> None:
-    with pytest.raises(ConfigurationError, match="CODAF_OWNER_USER"):
-        load_settings(
-            {
-                "CODAF_DEV_MODE": "false",
-                "CODAF_APP_HOST": "codaf.example.databricksapps.com",
-            }
-        )
+def test_marketplace_env_boots_with_runtime_owner_binding_and_jwks_auto() -> None:
+    """#189: app.yaml sets neither CODAF_OWNER_USER nor CODAF_JWKS_*; a DAB deploy's win."""
+    app_yaml_env = {
+        "DATABRICKS_HOST": "ws.cloud.databricks.com",
+        "DATABRICKS_APP_NAME": "codaf",
+        "DATABRICKS_APP_PORT": "8000",
+        "DATABRICKS_APP_URL": "https://codaf-7474645105283837.aws.databricksapps.com",
+        "CODAF_BUILD_VARIANT": "marketplace",
+        "CODAF_PEER_POLICY": "allow_cidrs",
+        "CODAF_ALLOWED_PEER_CIDRS": "127.0.0.1/32,::1/128",
+    }
+    cfg = load_settings(app_yaml_env)
+    assert cfg.owner_user == ""  # bound at runtime by the creator's claim
+    assert cfg.workspace_id == "7474645105283837"
+    assert cfg.jwks_url == "https://ws.cloud.databricks.com/oidc/.well-known/oauth-authorization-server"
+    assert cfg.jwks_issuer == "https://ws.cloud.databricks.com/oidc"
+    assert cfg.jwks_audience == "7474645105283837"
+
+    dab = load_settings(
+        {
+            **app_yaml_env,
+            "CODAF_OWNER_USER": "5584783103064141",
+            "CODAF_JWKS_URL": "https://ws.cloud.databricks.com/oidc/v1/keys",
+            "CODAF_JWKS_ISSUER": "https://issuer.example/oidc",
+            "CODAF_JWKS_AUDIENCE": "codaf",
+        }
+    )
+    assert dab.owner_user == "5584783103064141@7474645105283837"
+    assert dab.jwks_url == "https://ws.cloud.databricks.com/oidc/v1/keys"
+    assert (dab.jwks_issuer, dab.jwks_audience) == ("https://issuer.example/oidc", "codaf")
 
 
 def test_unconfigured_oauth_client_id_is_treated_as_absent() -> None:

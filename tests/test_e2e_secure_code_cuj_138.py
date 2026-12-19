@@ -423,3 +423,199 @@ def _launch_journey(
     )
     page.wait_for_function("() => window.__cspViolations.length === 1")
     ctx.close()
+
+
+# --- #189: claiming the install (runtime owner binding) ----------------------------------------
+
+CLAIM_VIEWS = [
+    ("desktop", {"width": 1440, "height": 900}),
+    ("phone", {"width": 390, "height": 844}),
+]
+CREATOR = "creator-189@example.com"
+CREATOR_PROXY = "5584783103064141@7474645105283837"
+OTHER = "someone-else@example.com"
+OTHER_PROXY = "6000000000000001@7474645105283837"
+_CSP_JS = """
+    window.__cspViolations = [];
+    document.addEventListener('securitypolicyviolation',
+        (e) => window.__cspViolations.push(`${e.violatedDirective} ${e.blockedURI}`));
+"""
+
+
+async def _fake_jwks(token: str) -> dict[str, str] | None:
+    """FAKE verifier: ``fake-jwt:<sub>`` verifies as <sub>; nothing else does."""
+    return {"sub": token.removeprefix("fake-jwt:")} if token.startswith("fake-jwt:") else None
+
+
+class _InstallServer:
+    """A fresh, unclaimed production-mode install (no CODAF_OWNER_USER) on a loopback port."""
+
+    def __init__(self, pg_dsn: str, tmp_path: Path, lookup: Any) -> None:
+        self.port = _free_port()
+        self._dsn, self._tmp, self._lookup = pg_dsn, tmp_path, lookup
+        self._started = threading.Event()
+        self._holder: dict[str, Any] = {}
+
+    def __enter__(self) -> _InstallServer:
+        async def _serve() -> None:
+            async with await psycopg.AsyncConnection.connect(self._dsn, autocommit=True) as prep:
+                await prep.execute("DROP SCHEMA IF EXISTS codaf CASCADE")
+            settings = load_settings(
+                {
+                    "CODAF_DEV_MODE": "false",
+                    "CODAF_APP_HOST": f"127.0.0.1:{self.port}",
+                    "CODAF_ALLOWED_ORIGINS": f"http://127.0.0.1:{self.port}",
+                    "CODAF_PORT": str(self.port),
+                    "CODAF_PATH_A_SOCKET": str(self._tmp / f"s{self.port}" / "a.sock"),
+                    "CODAF_PEER_POLICY": "off",
+                    "CODAF_REQUIRE_WEBAUTHN": "false",
+                    "CODAF_ENABLE_TERMINAL": "false",
+                }
+            )
+            async with bootstrap_runtime(
+                settings,
+                dsn=self._dsn,
+                workspace_host="http://127.0.0.1:9",
+                cred_key="v1:cuj-189-key",
+                creator_lookup=self._lookup,
+            ) as rt:
+                srv = DualListenerServer(
+                    settings=settings,
+                    webauthn_store=rt.webauthn_store,
+                    broker=rt.broker,
+                    jwks_verifier=_fake_jwks,
+                    install_owner=rt.install_owner,
+                )
+                rt.attach_to(srv.main_app, srv.path_a_app)
+                srv.main_app.state.frontend_dist_dir = REPO / "frontend" / "dist"
+                self._holder.update(loop=asyncio.get_running_loop(), srv=srv)
+                task = asyncio.create_task(srv.serve())
+                await asyncio.wait_for(srv.ready.wait(), timeout=5.0)
+                self._started.set()
+                await task
+
+        self._thread = threading.Thread(target=lambda: asyncio.run(_serve()), daemon=True)
+        self._thread.start()
+        assert self._started.wait(timeout=20.0)
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        srv = self._holder.get("srv")
+        if srv is not None:
+            self._holder["loop"].call_soon_threadsafe(srv.request_shutdown)
+        self._thread.join(timeout=15.0)
+
+
+def test_install_claim_states_in_real_chrome(
+    pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#189: Apps API failure -> not the creator -> the creator claims -> not your install."""
+    from playwright.sync_api import sync_playwright
+
+    import codaf.runtime as runtime
+    from codaf.auth.install_owner import CreatorLookupError
+
+    monkeypatch.setattr(runtime, "COMPONENTS", runtime.build_component_registry())
+    monkeypatch.delenv("CODAF_JUDGE_WAREHOUSE_ID", raising=False)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    shots = Path(os.environ.get("CODAF_CUJ_SCREENSHOT_DIR", str(tmp_path / "shots")))
+    shots.mkdir(parents=True, exist_ok=True)
+
+    async def creator_lookup() -> str:
+        return CREATOR
+
+    async def broken_lookup() -> str:
+        raise CreatorLookupError(
+            "The app's service principal is not allowed to read app 'codaf-cuj' (the Apps API "
+            "answered 403 PERMISSION_DENIED)."
+        )
+
+    errors: list[tuple[str, str]] = []
+    refused: set[str] = set()  # document loads answered 403 on purpose
+    with sync_playwright() as p:
+        browser = p.chromium.launch(
+            executable_path=CHROME_PATH, headless=True, args=["--no-sandbox"]
+        )
+
+        def _page(view: str, theme: str, proxy: str, sub: str) -> tuple[Any, Any]:
+            ctx = browser.new_context(
+                viewport=dict(CLAIM_VIEWS)[view],
+                device_scale_factor=2,
+                extra_http_headers={
+                    "X-Forwarded-User": proxy,
+                    "X-Forwarded-Access-Token": f"fake-jwt:{sub}",
+                },
+            )
+            ctx.add_init_script(f"window.localStorage.setItem('codaf-theme', '{theme}')")
+            ctx.add_init_script(_CSP_JS)
+            page = ctx.new_page()
+            page.on(
+                "console",
+                lambda m: errors.append((m.text, m.location.get("url", "")))
+                if m.type == "error"
+                else None,
+            )
+            page.on("pageerror", lambda e: errors.append((str(e), "")))
+            return ctx, page
+
+        def _at(page: Any, url: str, state: str) -> Any:
+            resp = page.goto(url, wait_until="networkidle")
+            page.locator(f'#claim[data-state="{state}"]').wait_for()
+            if resp.status == 403:
+                refused.add(url)
+            return resp
+
+        def _shoot(page: Any, name: str, view: str, theme: str) -> None:
+            page.wait_for_timeout(150)
+            assert page.evaluate("document.documentElement.dataset.theme") == theme
+            assert page.evaluate("() => window.__cspViolations") == []
+            assert "fake-jwt" not in page.content()
+            _assert_contained(page, f"claim {name} {view} {theme}")
+            page.screenshot(path=str(shots / f"189-claim-{name}-{view}-{theme}.png"))
+
+        for view, _ in views(CLAIM_VIEWS):
+            for theme in THEMES:
+                with _InstallServer(pg_dsn, tmp_path, broken_lookup) as srv:
+                    base = f"http://127.0.0.1:{srv.port}"
+                    ctx, page = _page(view, theme, CREATOR_PROXY, CREATOR)
+                    # The SPA entry is refused, and its body is the claim screen
+                    assert _at(page, f"{base}/", "unavailable").status == 403
+                    admin = page.get_by_role("region", name="For your workspace admin")
+                    assert "403 PERMISSION_DENIED" in (admin.text_content() or "")
+                    assert "CODAF_OWNER_USER" in (admin.text_content() or "")
+                    assert page.get_by_role("button").count() == 0
+                    _shoot(page, "apps-api-failure", view, theme)
+                    ctx.close()
+
+                with _InstallServer(pg_dsn, tmp_path, creator_lookup) as srv:
+                    base = f"http://127.0.0.1:{srv.port}"
+                    other_ctx, other = _page(view, theme, OTHER_PROXY, OTHER)
+                    _at(other, f"{base}/claim", "not_your_install")
+                    assert CREATOR in (other.locator(".claim-who").text_content() or "")
+                    assert other.get_by_role("button").count() == 0
+
+                    ctx, page = _page(view, theme, CREATOR_PROXY, CREATOR)
+                    _at(page, f"{base}/claim", "claimable")
+                    who = page.locator(".claim-who").text_content() or ""
+                    assert CREATOR in who
+                    _shoot(page, "unclaimed", view, theme)
+                    page.get_by_role("button", name="Claim this install").click()
+                    page.locator('#claim[data-state="yours"]').wait_for()
+                    assert page.get_by_role("heading", level=1).text_content() == "It's yours"
+                    _shoot(page, "claimed", view, theme)
+                    page.get_by_role("link", name="Open PartyFact").click()
+                    page.locator('.pf-page[data-page="home"]').wait_for()
+                    ctx.close()
+
+                    # Someone else, after the claim: the SPA entry is refused with the screen
+                    assert _at(other, f"{base}/", "not_your_install").status == 403
+                    assert CREATOR in (other.locator(".claim-who").text_content() or "")
+                    _shoot(other, "not-your-install", view, theme)
+                    other_ctx.close()
+        browser.close()
+
+    # Chrome logs each refused document load (the 403s above); nothing else may log an error
+    assert refused
+    assert [e for e in errors if not ("status of 403" in e[0] and e[1] in refused)] == [], errors

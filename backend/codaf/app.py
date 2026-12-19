@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import FastAPI
 
 from codaf.api.registry import register_routers
+from codaf.auth.install_owner import InstallOwnerBinding
 from codaf.auth.jwks import CachedJwksVerifier
 from codaf.auth.middleware import JwksVerifier, TrustBoundaryMiddleware
 from codaf.auth.peer import IPAddress, PeerPolicyMiddleware
@@ -29,9 +30,11 @@ def create_main_app(
     broker: CredentialBroker | None = None,
     local_ips: frozenset[IPAddress] | None = None,
     jwks_verifier: JwksVerifier | None = None,
+    install_owner: InstallOwnerBinding | None = None,
 ) -> FastAPI:
     """Assemble the main TCP FastAPI app with layered security middleware and auto-routers."""
     cfg = load_settings() if settings is None else settings
+    binding = install_owner or InstallOwnerBinding.from_settings(cfg)
     store = InMemoryWebAuthnStore() if webauthn_store is None else webauthn_store
     webauthn = WebAuthnService(settings=cfg, store=store)
 
@@ -43,9 +46,9 @@ def create_main_app(
     )
     resolved_jwks: JwksVerifier | None = jwks_verifier
     if resolved_jwks is None and not cfg.dev_mode and cfg.jwks_url:
+        # No expected_sub: the middleware compares `sub` with the bound owner (#189)
         resolved_jwks = CachedJwksVerifier(
             jwks_url=cfg.jwks_url,
-            expected_sub=cfg.jwks_subject or cfg.owner_user,
             expected_iss=cfg.jwks_issuer,
             expected_aud=cfg.jwks_audience,
         )
@@ -53,6 +56,7 @@ def create_main_app(
     app.state.settings = cfg
     app.state.webauthn = webauthn
     app.state.jwks_verifier = resolved_jwks
+    app.state.install_owner = binding
     app.state.broker = broker or FakeCredentialBroker()
     app.state.process_hardened = False
     app.state.enforce_process_hardening = not cfg.dev_mode
@@ -65,7 +69,12 @@ def create_main_app(
     # 3. TrustBoundaryMiddleware (owner, JWKS, Origin, CSRF, raw body hash <= 1MB, CSP)
     # 4. DefaultDenyWebAuthnMiddleware (innermost — verifies WebAuthn using body hash + owner)
     app.add_middleware(DefaultDenyWebAuthnMiddleware, settings=cfg, webauthn=webauthn)
-    app.add_middleware(TrustBoundaryMiddleware, settings=cfg, jwks_verifier=resolved_jwks)
+    app.add_middleware(
+        TrustBoundaryMiddleware,
+        settings=cfg,
+        jwks_verifier=resolved_jwks,
+        install_owner=binding,
+    )
     app.add_middleware(PeerPolicyMiddleware, settings=cfg, local_ips=local_ips)
     app.add_middleware(SecurityHeadersAndRequestIdMiddleware, settings=cfg)
 

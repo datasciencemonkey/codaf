@@ -78,8 +78,8 @@ async def env(db_conn: psycopg.AsyncConnection) -> AsyncIterator[_Env]:
     SecureCodeSignIn(workspace_host=HOST, broker=broker, transport=transport)
     cfg = _settings()
 
-    async def jwks(token: str) -> bool:
-        return token == GOOD_JWT
+    async def jwks(token: str) -> dict[str, str] | None:
+        return {"sub": OWNER} if token == GOOD_JWT else None
 
     app = create_main_app(
         settings=cfg,

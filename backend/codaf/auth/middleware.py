@@ -5,18 +5,29 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from codaf.auth.install_owner import BoundOwner, InstallOwnerBinding, normalize_identity
+from codaf.claim_page import claim_page_html
 from codaf.config import Settings
 
 logger = logging.getLogger(__name__)
 
 MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
-JwksVerifier = Callable[[str], Awaitable[bool]]
+# Verified JWT claims, or None. `sub` is compared with the bound owner here (#189).
+JwksVerifier = Callable[[str], Awaitable[Mapping[str, Any] | None]]
+
+# #189: the only routes open before the install is claimed (besides health). The page and its
+# two static files carry no data. The two API routes still parse identity and verify the JWT;
+# the claim POST also needs Origin and a claim-scoped CSRF token.
+CLAIM_PAGE_ROUTES = frozenset(
+    {("GET", "/claim"), ("GET", "/claim/claim.js"), ("GET", "/claim/claim.css")}
+)
+CLAIM_API_ROUTES = frozenset({("GET", "/api/install/status"), ("POST", "/api/install/claim")})
 
 
 def issue_csrf_token(secret: str, owner_user: str) -> str:
@@ -33,7 +44,16 @@ def verify_csrf_token(secret: str, owner_user: str, token: str | None) -> bool:
     if not token:
         return False
     expected = issue_csrf_token(secret, owner_user)
-    return hmac.compare_digest(expected, token.strip())
+    return hmac.compare_digest(expected.encode("ascii"), token.strip().encode("utf-8"))
+
+
+def _claim_csrf_subject(forwarded_user: str) -> str:
+    return f"install-claim:{normalize_identity(forwarded_user)}"
+
+
+def issue_claim_csrf_token(secret: str, forwarded_user: str) -> str:
+    """The CSRF token for POST /api/install/claim; never valid as an owner token."""
+    return issue_csrf_token(secret, _claim_csrf_subject(forwarded_user))
 
 
 def build_csp_header(app_host: str, *, dev_mode: bool = False) -> str:
@@ -82,10 +102,12 @@ class TrustBoundaryMiddleware:
         app: ASGIApp,
         settings: Settings,
         jwks_verifier: JwksVerifier | None = None,
+        install_owner: InstallOwnerBinding | None = None,
     ) -> None:
         self.app = app
         self.settings = settings
         self.jwks_verifier = jwks_verifier
+        self.install_owner = install_owner or InstallOwnerBinding.from_settings(settings)
         self._csp = build_csp_header(settings.app_host, dev_mode=settings.dev_mode).encode("latin1")
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -122,6 +144,12 @@ class TrustBoundaryMiddleware:
             await self.app(scope, receive, send_with_security_headers)
             return
 
+        route = (method, path) if scope_type == "http" else None
+        if route in CLAIM_PAGE_ROUTES:
+            state["principal"] = "anonymous_claim_page"
+            await self.app(scope, receive, send_with_security_headers)
+            return
+
         headers, dup_err = _parse_headers_checked(scope)
         if dup_err is not None:
             await self._deny(scope_type, receive, send_with_security_headers, 400, dup_err)
@@ -129,40 +157,55 @@ class TrustBoundaryMiddleware:
         forwarded_user = headers.get("x-forwarded-user", "").strip()
         if not forwarded_user and self.settings.dev_mode:
             forwarded_user = self.settings.owner_user
+        # The SPA entry answers a refusal with the claim screen as its body (#189)
+        html_denial = route == ("GET", "/")
 
-        if not forwarded_user or not hmac.compare_digest(forwarded_user, self.settings.owner_user):
+        async def deny(status_code: int, detail: str) -> None:
             await self._deny(
-                scope_type, receive, send_with_security_headers, 403, "Owner authentication failed"
+                scope_type, receive, send_with_security_headers, status_code, detail, html_denial
             )
-            return
 
+        claims: Mapping[str, Any] | None = None
         if self.jwks_verifier is not None:
             access_token = headers.get("x-forwarded-access-token", "").strip()
             if not access_token:
                 logger.warning("JWKS reject: missing x-forwarded-access-token header")
-                await self._deny(
-                    scope_type,
-                    receive,
-                    send_with_security_headers,
-                    403,
-                    "Access token JWKS verification failed",
-                )
+            claims = await self.jwks_verifier(access_token) if access_token else None
+            if claims is None:
+                await deny(403, "Access token JWKS verification failed")
                 return
-            if not await self.jwks_verifier(access_token):
-                await self._deny(
-                    scope_type,
-                    receive,
-                    send_with_security_headers,
-                    403,
-                    "Access token JWKS verification failed",
-                )
-                return
+        if not forwarded_user:
+            await deny(403, "Owner authentication failed")
+            return
 
-        state["principal"] = "owner_browser"
-        state["owner_user"] = forwarded_user
-        obo_cache = getattr(getattr(scope.get("app"), "state", None), "obo_token_cache", None)
-        if obo_cache is not None:
-            obo_cache.update(headers.get("x-forwarded-access-token"))
+        if route in CLAIM_API_ROUTES:
+            # Not the owner (yet): the claim routes decide what this identity may see or do.
+            state["principal"] = "install_visitor"
+            state["visitor_user"] = forwarded_user
+            sub = claims.get("sub") if claims is not None else None
+            if claims is not None and not (isinstance(sub, str) and sub.strip()):
+                await deny(403, "Access token JWKS verification failed")
+                return
+            state["visitor_sub"] = sub
+            csrf_subject = _claim_csrf_subject(forwarded_user)
+        else:
+            owner: BoundOwner | None = await self.install_owner.owner()
+            if owner is None:
+                await deny(403, "This install has not been claimed yet")
+                return
+            if not owner.matches_forwarded_user(forwarded_user):
+                await deny(403, "Owner authentication failed")
+                return
+            if claims is not None and not owner.matches_subject(claims.get("sub")):
+                logger.warning("JWKS reject: sub is not the bound owner")
+                await deny(403, "Access token JWKS verification failed")
+                return
+            state["principal"] = "owner_browser"
+            state["owner_user"] = owner.proxy_user
+            csrf_subject = owner.proxy_user
+            obo_cache = getattr(getattr(scope.get("app"), "state", None), "obo_token_cache", None)
+            if obo_cache is not None:
+                obo_cache.update(headers.get("x-forwarded-access-token"))
 
         is_mutating_http = scope_type == "http" and method in MUTATING_METHODS
         if scope_type == "websocket" or is_mutating_http:
@@ -179,7 +222,7 @@ class TrustBoundaryMiddleware:
 
         if is_mutating_http:
             csrf_token = headers.get("x-codaf-csrf")
-            if not verify_csrf_token(self.settings.csrf_secret, forwarded_user, csrf_token):
+            if not verify_csrf_token(self.settings.csrf_secret, csrf_subject, csrf_token):
                 await self._deny(
                     scope_type,
                     receive,
@@ -236,10 +279,20 @@ class TrustBoundaryMiddleware:
         send: Send,
         status_code: int,
         detail: str,
+        html: bool = False,
     ) -> None:
         if scope_type == "websocket":
             msg: Message = {"type": "websocket.close", "code": 4403, "reason": detail}
             await send(msg)
             return
-        response: Any = JSONResponse({"detail": detail}, status_code=status_code)
+        response: Any = (
+            Response(
+                claim_page_html(),
+                status_code=status_code,
+                media_type="text/html",
+                headers={"Cache-Control": "no-store"},
+            )
+            if html
+            else JSONResponse({"detail": detail}, status_code=status_code)
+        )
         await response({"type": "http"}, receive, send)
