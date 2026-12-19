@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { flushSync } from "react-dom";
 import { REDUCED_MOTION_QUERY } from "../../motion/gsapMotion";
 import { EventDisplaySvg } from "./EventDisplaySvg";
-import type { EventPalette, EventSceneHandle, LabelOffsets } from "./eventScene";
+import type { EventPalette, EventSceneHandle, LabelOffsets, MarkOpacity } from "./eventScene";
 import type { Point } from "./geometry";
 import type { EventModel } from "./model";
 
@@ -77,12 +77,24 @@ function placeLabels(svg: SVGSVGElement, offsets: LabelOffsets | null): void {
   }
 }
 
-/** Each run's or stop's group opacity, as whatever isolates it (package 3) has left it. */
-function readMarkOpacity(svg: SVGSVGElement): Record<string, number> {
-  const out: Record<string, number> = {};
+const opacityOf = (el: Element | null): number => {
+  const value = el ? parseFloat(getComputedStyle(el).opacity) : 1;
+  return Number.isFinite(value) ? value : 1;
+};
+
+/**
+ * Each run's or stop's opacity as the SVG draws it, however it was dimmed. Home's isolation
+ * (`data-dim`, home.css) fades a group's children and can keep a run's result block lit, so the
+ * line and the block are read separately, each times the group's own opacity. In WebGL mode the
+ * marks are painted transparent rather than hidden with opacity, so these values stay readable.
+ */
+function readMarkOpacity(svg: SVGSVGElement): Record<string, MarkOpacity> {
+  const out: Record<string, MarkOpacity> = {};
   svg.querySelectorAll<SVGGElement>("[data-mark]").forEach((g) => {
-    const value = parseFloat(getComputedStyle(g).opacity);
-    out[g.dataset.mark!] = Number.isFinite(value) ? value : 1;
+    const group = opacityOf(g);
+    const line = group * opacityOf(g.querySelector(".pf-det-run"));
+    const block = g.querySelector(".pf-det-hit, .pf-det-dep");
+    out[g.dataset.mark!] = { line, block: block ? group * opacityOf(block) : line };
   });
   return out;
 }
@@ -246,7 +258,8 @@ export function EventDisplay({ model, className }: EventDisplayProps) {
             attributes: true,
             attributeFilter: ["data-theme"],
           });
-          markObserver.observe(svg, { attributes: true, subtree: true });
+          // childList: a new model brings new mark groups to read
+          markObserver.observe(svg, { attributes: true, childList: true, subtree: true });
           svg.addEventListener("transitionrun", scheduleMarks);
           for (const type of MARK_TRIGGERS) document.addEventListener(type, scheduleMarks);
           document.addEventListener("visibilitychange", updateVisible);

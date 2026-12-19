@@ -75,6 +75,12 @@ export interface LabelOffsets {
   keys: Point[];
 }
 
+/** A mark's line, and its result block or stopped-action bars, can be dimmed separately. */
+export interface MarkOpacity {
+  line: number;
+  block: number;
+}
+
 export interface EventSceneOptions {
   canvas: HTMLCanvasElement;
   /** Created by the caller, so a missing WebGL2 context never reaches three's error path. */
@@ -96,8 +102,8 @@ export interface EventSceneHandle {
   setPointer(x: number, y: number): void;
   /** Drag distance as a fraction of the box, each axis in [-1, 1]; (0, 0) springs back. */
   setDrag(x: number, y: number): void;
-  /** Opacity per mark id (run or stop), as the SVG's `g[data-mark]` groups have it. */
-  setMarkOpacity(opacity: Record<string, number>): void;
+  /** Opacity per mark id (run or stop), as the SVG draws it (hover isolation). */
+  setMarkOpacity(opacity: Record<string, MarkOpacity>): void;
   dispose(): void;
 }
 
@@ -123,7 +129,10 @@ const BLOCK_DEPTH = 8;
 const CIRCLE_STEPS = 192;
 const BAND_STEPS = 8;
 const MAX_PIXEL_RATIO = 2;
-/** A drafted run is drawn at 55 % opacity (home.css `.pf-det-run-drafted`). */
+/**
+ * A drafted run is drawn at 55 % opacity (home.css `.pf-det-run-drafted`). The read-back SVG
+ * opacity already includes it; this is the value until the first read.
+ */
 const DRAFTED_ALPHA = 0.55;
 
 const rad = (deg: number) => (deg * Math.PI) / 180;
@@ -350,7 +359,7 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
   let painted = false;
   let frameId = 0;
   let lastTime = 0;
-  let markOpacity: Record<string, number> = {};
+  let markOpacity: Record<string, MarkOpacity> = {};
   const pointer = { x: 0, y: 0 };
   const drag = { x: 0, y: 0 };
   const pitch: Spring = { value: REST_PITCH, velocity: 0 };
@@ -533,16 +542,16 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
     strong.color.set(palette.ringStrong);
     dotted.color.set(palette.ring);
     if (!marks) return;
-    const alpha = (id: string) => clamp(markOpacity[id] ?? 1, 0, 1);
+    const alpha = (id: string, part: keyof MarkOpacity = "line", fallback = 1) =>
+      clamp(markOpacity[id]?.[part] ?? fallback, 0, 1);
     for (const run of marks.runs) {
       const colour = run.agent === "claude" ? palette.claude : palette.codex;
-      run.material.color.copy(
-        mix(palette.ground, colour, alpha(run.id) * (run.drafted ? DRAFTED_ALPHA : 1)),
-      );
+      const line = alpha(run.id, "line", run.drafted ? DRAFTED_ALPHA : 1);
+      run.material.color.copy(mix(palette.ground, colour, line));
     }
     const tint = (mesh: InstancedMesh | null, ids: string[], colour: string) => {
       if (!mesh) return;
-      ids.forEach((id, i) => mesh.setColorAt(i, mix(palette.ground, colour, alpha(id))));
+      ids.forEach((id, i) => mesh.setColorAt(i, mix(palette.ground, colour, alpha(id, "block"))));
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     };
     tint(marks.hitMesh, marks.hits, palette.hit);
@@ -691,7 +700,9 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
     },
     setMarkOpacity(next) {
       const ids = new Set([...Object.keys(next), ...Object.keys(markOpacity)]);
-      if ([...ids].every((id) => (next[id] ?? 1) === (markOpacity[id] ?? 1))) return;
+      const same = (id: string, part: keyof MarkOpacity) =>
+        (next[id]?.[part] ?? 1) === (markOpacity[id]?.[part] ?? 1);
+      if ([...ids].every((id) => same(id, "line") && same(id, "block"))) return;
       markOpacity = { ...next };
       applyColours();
       request();

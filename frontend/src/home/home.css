@@ -379,7 +379,7 @@
  * The renderer switch, eventDisplay/EventDisplay.tsx (§8.3). The box fills its parent as the SVG
  * does; the WebGL canvas sits under the SVG. Once the scene has painted (data-renderer="webgl"),
  * the SVG keeps its labels and stays the accessible image and the hit target, and the canvas
- * draws everything else. opacity (not visibility) keeps the hidden marks hoverable.
+ * draws everything else.
  */
 .pf-det-box {
   position: relative;
@@ -401,16 +401,25 @@
   position: relative;
 }
 
+/*
+ * Painted transparent, not hidden with opacity: a transparent paint still hit-tests, opacity stays
+ * free for hover isolation (which the scene reads back), and an animation of stroke (Launch's ring
+ * 1 pulse) still shows over the canvas.
+ */
 .pf-det-box[data-renderer="webgl"] .pf-det-ring,
 .pf-det-box[data-renderer="webgl"] .pf-det-ring-strong,
 .pf-det-box[data-renderer="webgl"] .pf-det-module,
-.pf-det-box[data-renderer="webgl"] .pf-det-core,
 .pf-det-box[data-renderer="webgl"] .pf-det-sector,
+.pf-det-box[data-renderer="webgl"] .pf-det-run {
+  stroke: transparent;
+}
+
+.pf-det-box[data-renderer="webgl"] .pf-det-core,
 .pf-det-box[data-renderer="webgl"] .pf-det-sector-on,
-.pf-det-box[data-renderer="webgl"] .pf-det-run,
 .pf-det-box[data-renderer="webgl"] .pf-det-hit,
 .pf-det-box[data-renderer="webgl"] .pf-det-dep {
-  opacity: 0;
+  fill: transparent;
+  stroke: transparent;
 }
 
 /* ---- Home stage (§6.2): the detector's box, shared with Launch (§7.1) ---- */

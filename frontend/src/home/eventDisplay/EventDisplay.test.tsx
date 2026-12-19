@@ -255,21 +255,21 @@ describe("EventDisplay renderer switch", () => {
     expect(scene.setPalette.mock.lastCall![0].claude).toBe("#00A972");
   });
 
-  it("mirrors the SVG marks' opacity into the scene, so hover isolation still shows", async () => {
+  it("mirrors each mark's line and block opacity into the scene, so hover isolation still shows", async () => {
     render(<EventDisplay model={ILLUSTRATIVE_EVENT} />);
     await sceneLoaded();
     const [scene] = sceneModule.scenes;
     firstFrame(scene);
 
-    // Whatever lowers the other [data-mark] groups (package 3's isolation) is read back
+    // Home's isolation (data-dim) fades a group's children and may keep the result block lit
     const other = box().querySelector<SVGGElement>('[data-mark="run-2"]')!;
     await act(async () => {
-      other.style.opacity = "0.25";
+      other.querySelector<SVGPathElement>(".pf-det-run")!.style.opacity = "0.25";
       await Promise.resolve();
-      await new Promise((resolve) => requestAnimationFrame(resolve));
+      await nextFrame();
     });
-    const opacity = scene.setMarkOpacity.mock.lastCall![0] as Record<string, number>;
-    expect(opacity["run-2"]).toBe(0.25);
-    expect(opacity["run-1"]).toBe(1);
+    const opacity = scene.setMarkOpacity.mock.lastCall![0];
+    expect(opacity["run-2"]).toEqual({ line: 0.25, block: 1 });
+    expect(opacity["run-1"]).toEqual({ line: 1, block: 1 });
   });
 });
