@@ -60,8 +60,9 @@ markers = [
 line-length = 100
 target-version = "py311"
 src = ["backend", "tests", "scripts"]
-# Design-reference build helpers (#146): documents, not app code, and never shipped
-extend-exclude = ["docs/design/home-launch/*.py"]
+# Design-reference build helpers (#146): documents, not app code, and never shipped.
+# Vendored upstream code (#181) stays byte-for-byte, so it is not linted (skills/partner/VENDORED.md).
+extend-exclude = ["docs/design/home-launch/*.py", "backend/codaf/evidence/pwaf/validator.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "S"]

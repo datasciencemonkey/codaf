@@ -1,0 +1,158 @@
+﻿Copyright (2026) Databricks, Inc.
+
+
+This Software includes software developed at Databricks (https://www.databricks.com/) and its use is subject to the included LICENSE file.
+
+
+________________
+
+
+
+
+Dependencies are grouped below by license. The full text of each license is available via the link in the section header.
+
+
+________________
+
+
+MIT License
+This Software contains code from the following open source projects, licensed under the MIT license (https://opensource.org/licenses/MIT). 
+
+
+Package: mcp (Model Context Protocol Python SDK)
+Version: >=1.0.0
+Project URL: https://github.com/modelcontextprotocol/python-sdk
+Copyright: Model Context Protocol Python SDK authors and contributors
+
+
+Package: SQLAlchemy
+Version: >=2.0.0
+Project URL: https://github.com/sqlalchemy/sqlalchemy
+Copyright: SQLAlchemy authors and contributors
+
+
+Package: node-fetch
+Version: ^2.7.0
+Project URL: https://github.com/node-fetch/node-fetch
+Copyright: node-fetch authors and contributors
+
+
+Package: open
+Version: ^8.4.2
+Project URL: https://github.com/sindresorhus/open
+Copyright: open authors and contributors
+
+
+________________
+
+
+Apache License 2.0
+This Software contains code from the following open source projects, licensed under the Apache 2.0  license (https://www.apache.org/licenses/LICENSE-2.0)
+
+
+Package: databricks-sql-connector (Python)
+Version: >=2.9.0
+Project URL: https://github.com/databricks/databricks-sql-python
+Copyright: Databricks, Inc.
+
+
+Package: databricks-sdk (Python)
+Version: >=0.20.0
+Project URL: https://github.com/databricks/databricks-sdk-py
+Copyright: Databricks, Inc.
+
+
+Package: databricks-sqlalchemy
+Version: >=0.1.0
+Project URL: https://github.com/databricks/databricks-sqlalchemy
+Copyright: Databricks, Inc.
+
+
+Package: requests
+Version: >=2.28.0
+Project URL: https://github.com/psf/requests
+Copyright: Requests authors and contributors
+
+
+Package: @databricks/sql
+Version: >=1.5.0
+Project URL: https://github.com/databricks/databricks-sql-nodejs
+Copyright: Databricks, Inc.
+
+
+Package: com.databricks:databricks-jdbc
+Version: 3.1.1
+Project URL: https://github.com/databricks/databricks-jdbc
+Copyright: Databricks, Inc.
+
+
+Package: com.databricks:databricks-sdk-java
+Version: 0.54.0
+Project URL: https://github.com/databricks/databricks-sdk-java
+Copyright: Databricks, Inc.
+
+
+Package: Apache Maven (core and plugins including maven-compiler-plugin, maven-surefire-plugin, and maven-jar-plugin)
+Version: 3.x
+Project URL: https://maven.apache.org
+Copyright: The Apache Software Foundation
+
+
+Package: org.codehaus.mojo:exec-maven-plugin
+Version: 3.1.0
+Project URL: https://www.mojohaus.org/exec-maven-plugin
+Copyright: MojoHaus Project contributors
+
+
+Package: github.com/databricks/databricks-sdk-go
+Version: v0.107.0
+Project URL: https://github.com/databricks/databricks-sdk-go
+Copyright: Databricks, Inc.
+
+
+Package: github.com/databricks/databricks-sql-go
+Version: v1.5.2
+Project URL: https://github.com/databricks/databricks-sql-go
+Copyright: Databricks, Inc.
+
+
+________________
+
+
+BSD 2-Clause License
+This Software contains code from the following open source projects, licensed under the BSD 2-Clause license (https://opensource.org/licenses/BSD-2-Clause)
+
+
+Package: dotenv
+Version: ^16.0.0
+Project URL: https://github.com/motdotla/dotenv
+Copyright: dotenv authors and contributors
+
+
+________________
+
+
+BSD 3-Clause License
+This Software contains code from the following open source projects, licensed under the BSD 3-Clause license (https://opensource.org/license/bsd-3-clause)
+
+
+Package: python-dotenv
+Version: >=1.0.0
+Project URL: https://github.com/theskumar/python-dotenv
+Copyright: python-dotenv authors and contributors
+
+
+________________
+
+
+Databricks (DB) LIcense
+This Software contains code from the following open source projects, licensed under the Databricks (DB) license (https://www.databricks.com/legal/db-license)
+
+
+Package: databricks-connect
+Version: 18.0.*
+Project URL: https://docs.databricks.com/dev-tools/databricks-connect.html
+Copyright: Databricks, Inc.
+
+
+________________
