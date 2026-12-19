@@ -1,10 +1,19 @@
-"""Single-writer fenced FactoryWorker joined on singleton codaf.leader.epoch (#55, #65)."""
+"""Single-writer fenced FactoryWorker joined on singleton codaf.leader.epoch (#55, #65, #139).
+
+#139 (PartyFact issue 5): the ``target_resolver`` slot is the SDK ``SandboxDispatcher``. The
+worker records every Sandbox it creates in ``codaf.sandbox_attempts`` (fenced), fails a launch
+cleanly when the secure-code sign-in or the ``prepare_worker`` slot is missing, fails an attempt
+whose hardening failed, treats everything read back from the run folder as hostile, and every
+``REAPER_INTERVAL_SECONDS`` asks the dispatcher to reap Sandboxes that it recorded and no live
+run uses.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import json
+import logging
 import shutil
 import tempfile
 import time
@@ -21,7 +30,14 @@ from codaf.db.repos import FactoryConfig, FactoryRepo, IntakeRepo
 from codaf.execution.artifacts import safe_read_run_report
 from codaf.execution.base import ExecutionTarget, TargetHandle
 from codaf.execution.compiler import RunBundleCompiler
+from codaf.execution.sandbox import (
+    REAPER_INTERVAL_SECONDS,
+    SANDBOX_MAX_AGE_SECONDS,
+    AttemptState,
+    SandboxAttemptRecord,
+)
 from codaf.gate.evaluator import GateContext, GateEvaluator, TicketGateInput
+from codaf.interfaces.worker import HardeningFailedError, WorkerHardeningUnavailableError
 from codaf.memory.preferences import PreferenceStore
 from codaf.protocols import CredentialBroker, LeaderLease
 from codaf.publisher.github_publisher import GitHubPublisher
@@ -32,10 +48,33 @@ DEFAULT_RUN_RETENTION_DAYS = 14
 TargetResolver = Callable[[str, dict[str, Any]], ExecutionTarget | None]
 OriginRepoResolver = Callable[[str, dict[str, Any]], Path | None]
 
+logger = logging.getLogger(__name__)
+
+_UPSERT_ATTEMPT_SQL = """
+INSERT INTO codaf.sandbox_attempts
+  (sandbox_id, sandbox_name, run_id, attempt_id, team_id, launched_by, factory_id,
+   created_with, state, failure_reason, created_at, prepared_at, launched_at, result_at,
+   ended_at, deleted_at, updated_at)
+SELECT %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW()
+FROM codaf.leader l
+WHERE l.id = 1 AND l.epoch = %s
+ON CONFLICT (sandbox_id) DO UPDATE
+SET state = EXCLUDED.state,
+    failure_reason = COALESCE(EXCLUDED.failure_reason, codaf.sandbox_attempts.failure_reason),
+    prepared_at = COALESCE(EXCLUDED.prepared_at, codaf.sandbox_attempts.prepared_at),
+    launched_at = COALESCE(EXCLUDED.launched_at, codaf.sandbox_attempts.launched_at),
+    result_at = COALESCE(EXCLUDED.result_at, codaf.sandbox_attempts.result_at),
+    ended_at = COALESCE(EXCLUDED.ended_at, codaf.sandbox_attempts.ended_at),
+    deleted_at = COALESCE(EXCLUDED.deleted_at, codaf.sandbox_attempts.deleted_at),
+    updated_at = NOW()
+"""
+
 
 @dataclass(slots=True)
 class _ActiveExecution:
     run_id: str
+    team_id: str
+    launched_by: str
     factory_id: str
     issue_number: int
     branch: str
@@ -74,6 +113,8 @@ class FactoryWorker:
         publisher: GitHubPublisher | None = None,
         origin_repo_resolver: OriginRepoResolver | None = None,
         workspace_host: str = "https://localhost",
+        reap_interval_seconds: float = REAPER_INTERVAL_SECONDS,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._conn = conn
         self._lease = lease
@@ -92,6 +133,9 @@ class FactoryWorker:
         self.degraded_reason: str | None = None
         self.wake_event = asyncio.Event()
         self._active: dict[str, _ActiveExecution] = {}
+        self._reap_interval = reap_interval_seconds
+        self._monotonic = monotonic
+        self._last_reap: float | None = None
 
     def wake(self) -> None:
         """Immediately wake the worker loop after intake, approval, or input events."""
@@ -107,6 +151,7 @@ class FactoryWorker:
             await active.task
         with contextlib.suppress(Exception):
             await active.target.cancel(active.handle)
+        await self._record_attempt(active.target, active=active)
         return True
 
     @property
@@ -133,6 +178,7 @@ class FactoryWorker:
                 await active.task
             with contextlib.suppress(Exception):
                 await active.target.cleanup(active.handle)
+            await self._record_attempt(active.target, active=active)
         self._active.clear()
         self._epoch = 0
         await self._lease.release()
@@ -409,7 +455,7 @@ class FactoryWorker:
                 if not decision.allowed:
                     continue
 
-                target = self._target_resolver(factory_id, factory)
+                target = self._target_resolver(cfg.execution_target, factory)
                 if target is None:
                     continue
 
@@ -484,11 +530,36 @@ class FactoryWorker:
                 previous_attempt_context=prev_ctx,
             )
 
-            handle = await target.create(
-                run_id=run_id,
-                factory_id=factory_id,
-                base_sha=str(base_sha),
+            try:
+                handle = await target.create(
+                    run_id=run_id,
+                    factory_id=factory_id,
+                    base_sha=str(base_sha),
+                )
+            except Exception as exc:
+                # Signed out, no prepare_worker, an unsupported repo or a create error: the
+                # launch fails cleanly with the reason; nothing is left running.
+                await self._fenced_transition(
+                    run_id,
+                    expected="dispatched",
+                    new_state="failed",
+                    summary=_launch_failure_summary(exc),
+                )
+                continue
+            recorded = await self._record_attempt(
+                target, team_id=str(_team_id), launched_by=str(owner), factory_id=factory_id
             )
+            if recorded is False:
+                # The reaper can only ever delete recorded Sandboxes: never run an unrecorded one.
+                with contextlib.suppress(Exception):
+                    await target.cleanup(handle)
+                await self._fenced_transition(
+                    run_id,
+                    expected="dispatched",
+                    new_state="failed",
+                    summary="Launch failed: could not record the Sandbox in Lakebase; deleted it",
+                )
+                continue
 
             async with acquire_connection(self._conn) as db:
                 await db.execute(
@@ -525,6 +596,8 @@ class FactoryWorker:
             task.add_done_callback(lambda _t: self.wake())
             self._active[run_id] = _ActiveExecution(
                 run_id=run_id,
+                team_id=str(_team_id),
+                launched_by=str(owner),
                 factory_id=factory_id,
                 issue_number=int(issue_num),
                 branch=branch,
@@ -551,6 +624,15 @@ class FactoryWorker:
 
         for run_id, active in list(self._active.items()):
             if not active.task.done():
+                await self._record_attempt(active.target, active=active)
+                record = getattr(active.target, "attempt", None)
+                if (
+                    isinstance(record, SandboxAttemptRecord)
+                    and record.state is AttemptState.LAUNCHED
+                ):
+                    # The dispatcher's wall-clock budget bounds a launched attempt, so its run is
+                    # not stalled while the poll task is alive.
+                    await self._touch_running(run_id)
                 status = await active.target.poll(active.handle)
                 if status.alive:
                     continue
@@ -559,6 +641,20 @@ class FactoryWorker:
             try:
                 if active.task.done() and not active.task.cancelled():
                     exc = active.task.exception()
+                    if isinstance(exc, HardeningFailedError | WorkerHardeningUnavailableError):
+                        label = (
+                            "hardening_failed"
+                            if isinstance(exc, HardeningFailedError)
+                            else "hardening_unavailable"
+                        )
+                        await self._fenced_transition(
+                            run_id,
+                            expected="running",
+                            new_state="failed",
+                            summary=f"{label}: {exc}",
+                        )
+                        reconciled.append({"run_id": run_id, "state": "failed"})
+                        continue
                     if exc is not None:
                         await self._fenced_transition(
                             run_id,
@@ -570,7 +666,17 @@ class FactoryWorker:
                         continue
 
                 artifacts_dir = active.run_folder / "artifacts"
-                artifacts = await active.target.download_artifacts(active.handle, artifacts_dir)
+                try:
+                    artifacts = await active.target.download_artifacts(active.handle, artifacts_dir)
+                except Exception as exc:
+                    await self._fenced_transition(
+                        run_id,
+                        expected="running",
+                        new_state="needs_human",
+                        summary=f"Run results rejected: {exc}",
+                    )
+                    reconciled.append({"run_id": run_id, "state": "needs_human"})
+                    continue
                 if artifacts.result_json_path is None or not artifacts.result_json_path.exists():
                     await self._fenced_transition(
                         run_id,
@@ -581,8 +687,17 @@ class FactoryWorker:
                     reconciled.append({"run_id": run_id, "state": "needs_human"})
                     continue
 
-                res_data = json.loads(artifacts.result_json_path.read_text(encoding="utf-8"))
-                status_str = str(res_data.get("status") or "failed")
+                res_data = _parse_result_json(artifacts.result_json_path)
+                if res_data is None:
+                    await self._fenced_transition(
+                        run_id,
+                        expected="running",
+                        new_state="needs_human",
+                        summary="Run wrote an unreadable result.json (not a JSON object)",
+                    )
+                    reconciled.append({"run_id": run_id, "state": "needs_human"})
+                    continue
+                status_str = str(res_data.get("status") or "failed")[:64]
                 exit_code = res_data.get("exit_code")
                 # Read report.json from downloaded artifacts (works for BOTH Sandbox & in_app!)
                 report_folder = (
@@ -590,9 +705,7 @@ class FactoryWorker:
                     if artifacts.report_json_path is not None
                     else active.run_folder
                 )
-                report_data = safe_read_run_report(
-                    report_folder, allowed_root=self.runs_root
-                )
+                report_data = safe_read_run_report(report_folder, allowed_root=self.runs_root)
                 if report_data is not None:
                     async with acquire_connection(self._conn) as db:
                         await db.execute(
@@ -607,7 +720,7 @@ class FactoryWorker:
                         expected="running",
                         new_state="awaiting_input",
                         summary=question,
-                        exit_code=int(exit_code) if exit_code is not None else 42,
+                        exit_code=_safe_int(exit_code, 42),
                     )
                     reconciled.append({"run_id": run_id, "state": "awaiting_input"})
                 elif status_str == "ok" and artifacts.bundle_path is not None:
@@ -616,7 +729,7 @@ class FactoryWorker:
                         active=active,
                         bundle_path=artifacts.bundle_path,
                         expected_sha=expected_sha,
-                        exit_code=int(exit_code) if exit_code is not None else 0,
+                        exit_code=_safe_int(exit_code, 0) or 0,
                     )
                     reconciled.append(outcome)
                 else:
@@ -625,14 +738,153 @@ class FactoryWorker:
                         expected="running",
                         new_state="needs_human",
                         summary=f"Run finished with status={status_str} (exit_code={exit_code})",
-                        exit_code=int(exit_code) if exit_code is not None else None,
+                        exit_code=_safe_int(exit_code),
                     )
                     reconciled.append({"run_id": run_id, "state": "needs_human"})
+            except Exception as exc:
+                # Whatever the run folder held, one bad run never aborts the tick or strands
+                # itself in `running`.
+                logger.exception("Reconcile of %s failed", run_id)
+                for expected in ("running", "publishing"):
+                    if await self._fenced_transition(
+                        run_id,
+                        expected=expected,
+                        new_state="needs_human",
+                        summary=f"Reconcile failed: {type(exc).__name__}",
+                    ):
+                        break
+                reconciled.append({"run_id": run_id, "state": "needs_human"})
             finally:
                 with contextlib.suppress(Exception):
                     await active.target.cleanup(active.handle)
+                await self._record_attempt(active.target, active=active)
 
         return reconciled
+
+    async def _record_attempt(
+        self,
+        target: ExecutionTarget,
+        *,
+        active: _ActiveExecution | None = None,
+        team_id: str | None = None,
+        launched_by: str | None = None,
+        factory_id: str | None = None,
+    ) -> bool | None:
+        """Upsert the target's Sandbox attempt into codaf.sandbox_attempts (fenced).
+
+        Returns None when ``target`` has no Sandbox attempt, True when the row was written and
+        False when it was not (lease lost, stale epoch or a database error).
+        """
+        record = getattr(target, "attempt", None)
+        if not isinstance(record, SandboxAttemptRecord):
+            return None
+        if active is not None:
+            team_id, launched_by, factory_id = active.team_id, active.launched_by, active.factory_id
+        if not await self._require_live_lease():
+            return False
+        try:
+            async with acquire_connection(self._conn) as db:
+                cur = await db.execute(
+                    _UPSERT_ATTEMPT_SQL,
+                    (
+                        record.sandbox_id,
+                        record.sandbox_name,
+                        record.run_id,
+                        record.attempt_id,
+                        team_id,
+                        launched_by,
+                        factory_id,
+                        record.created_with,
+                        record.state.value,
+                        record.failure_reason,
+                        record.created_at,
+                        record.prepared_at,
+                        record.launched_at,
+                        record.result_at,
+                        record.ended_at,
+                        record.deleted_at,
+                        self._epoch,
+                    ),
+                )
+        except Exception:
+            logger.exception("Could not record Sandbox attempt %s", record.sandbox_id)
+            return False
+        return cur.rowcount == 1
+
+    async def _touch_running(self, run_id: str) -> None:
+        if not await self._require_live_lease():
+            return
+        async with acquire_connection(self._conn) as db:
+            await db.execute(
+                """
+                UPDATE codaf.runs r
+                SET last_event_at = NOW()
+                FROM codaf.leader l
+                WHERE r.run_id = %s AND r.state = 'running' AND l.id = 1 AND l.epoch = %s
+                """,
+                (run_id, self._epoch),
+            )
+
+    async def reap_sandboxes(self) -> list[str]:
+        """Ask the dispatcher to delete recorded Sandboxes that no live run uses (§7.1).
+
+        Candidates are rows of codaf.sandbox_attempts not yet deleted whose run is not active
+        on this worker, or that are older than the 24 h Sandbox runtime cap. The dispatcher
+        re-checks each one (``pf-run-*`` only, secure-code credential only). Returns the ids
+        now recorded as deleted.
+        """
+        reap = getattr(self._target_resolver, "reap", None)
+        if reap is None or not await self._require_live_lease():
+            return []
+        async with acquire_connection(self._conn) as db:
+            cur = await db.execute(
+                """
+                SELECT a.sandbox_id, a.run_id,
+                       a.created_at < NOW() - make_interval(secs => %s),
+                       COALESCE(r.state IN ('running', 'publishing'), FALSE)
+                FROM codaf.sandbox_attempts a
+                LEFT JOIN codaf.runs r ON r.run_id = a.run_id
+                WHERE a.deleted_at IS NULL
+                ORDER BY a.created_at
+                """,
+                (SANDBOX_MAX_AGE_SECONDS,),
+            )
+            rows = await cur.fetchall()
+        # Spare a Sandbox whose run is live in memory or running/publishing in Lakebase (after a
+        # restart the stall detector ends such a run first). A Sandbox is created and its run
+        # moved past 'dispatched' within one dispatch pass, so a 'dispatched' row with no
+        # in-memory run is an orphan. Past the 24 h runtime cap nothing is spared.
+        candidates = [
+            str(sid)
+            for sid, run_id, too_old, run_live in rows
+            if too_old or (str(run_id) not in self._active and not run_live)
+        ]
+        if not candidates:
+            return []
+        result = await reap(candidates)
+        done = sorted({*result.deleted, *result.gone})
+        if done and await self._require_live_lease():
+            async with acquire_connection(self._conn) as db:
+                await db.execute(
+                    """
+                    UPDATE codaf.sandbox_attempts a
+                    SET deleted_at = NOW(), updated_at = NOW()
+                    FROM codaf.leader l
+                    WHERE a.sandbox_id = ANY(%s)
+                      AND a.deleted_at IS NULL
+                      AND l.id = 1
+                      AND l.epoch = %s
+                    """,
+                    (done, self._epoch),
+                )
+        return done
+
+    def _reap_due(self) -> bool:
+        now = self._monotonic()
+        if self._last_reap is not None and now - self._last_reap < self._reap_interval:
+            return False
+        self._last_reap = now
+        return True
 
     async def _publish_completed_run(
         self,
@@ -804,6 +1056,12 @@ class FactoryWorker:
         resumed = await self.resume_answered_runs()
         dispatched = await self.dispatch_queued_runs()
         stalled = await self.detect_stalls()
+        reaped: list[str] = []
+        if self._reap_due():
+            try:
+                reaped = await self.reap_sandboxes()
+            except Exception:
+                logger.exception("Sandbox reaper failed; retrying next interval")
         pruned = self.prune_old_run_folders()
         return {
             "status": "ok",
@@ -813,5 +1071,32 @@ class FactoryWorker:
             "resumed_runs": resumed,
             "dispatched_runs": dispatched,
             "stalled_runs": stalled,
+            "reaped_sandboxes": reaped,
             "pruned_folders": len(pruned),
         }
+
+
+def _launch_failure_summary(exc: BaseException) -> str:
+    reason = getattr(exc, "failure_reason", None)
+    prefix = f"{reason}: " if isinstance(reason, str) and reason else ""
+    return f"Launch failed: {prefix}{exc}"[:2000]
+
+
+def _parse_result_json(path: Path) -> dict[str, Any] | None:
+    """result.json is hostile input: only a JSON object is accepted."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _safe_int(value: object, default: int | None = None) -> int | None:
+    """An agent-supplied exit code as a bounded int, or ``default``."""
+    if isinstance(value, bool) or not isinstance(value, int | str):
+        return default
+    try:
+        number = int(value)
+    except ValueError:
+        return default
+    return number if -(2**31) <= number < 2**31 else default

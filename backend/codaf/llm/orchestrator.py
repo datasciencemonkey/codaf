@@ -236,6 +236,7 @@ class AnthropicOrchestrator:
         self._conn = conn
         self._github_host = github_host
         self._base_url = f"{workspace_host.rstrip('/')}/ai-gateway/anthropic"
+        self._workspace_host = workspace_host.rstrip("/")
         self._a2ui = a2ui_engine
         self._broker = broker
         self._genie = genie
@@ -788,8 +789,9 @@ class AnthropicOrchestrator:
 
         @beta_async_tool
         async def list_sandboxes() -> str:
-            """Check read-only Databricks Sandbox readiness & list active sandboxes in workspace."""
-            from codaf.execution.sandbox import SandboxCLIAdapter
+            """Check read-only Databricks Sandbox readiness & list PartyFact (pf-*) sandboxes."""
+            from codaf.execution.sandbox_sdk import SdkSandboxClient
+            from codaf.interfaces.credentials import BrokerCredentialProvider
 
             if self._broker is None:
                 return json.dumps(
@@ -819,10 +821,14 @@ class AnthropicOrchestrator:
                             ),
                         }
                     )
-                cli = SandboxCLIAdapter(
-                    workspace_host=self._workspace_host, broker=self._broker
+                client = SdkSandboxClient(
+                    workspace_host=self._workspace_host,
+                    credential_provider=BrokerCredentialProvider(self._broker),
                 )
-                items = await cli.list_sandboxes()
+                items = [
+                    {"sandbox_id": s.sandbox_id, "name": s.name, "state": s.state.value}
+                    for s in await client.list_sandboxes(name_prefix="pf-")
+                ]
                 return cap_tool_result(
                     json.dumps(
                         {

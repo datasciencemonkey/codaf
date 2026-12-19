@@ -124,9 +124,7 @@ class InAppWorktreeTarget:
 
         # Write 0700 ephemeral apiKeyHelper backed by short-lived model-serving-scoped token
         scoped_fn = getattr(self._broker, "get_model_serving_token", None)
-        token = (
-            await scoped_fn() if callable(scoped_fn) else await self._broker.get_access_token()
-        )
+        token = await scoped_fn() if callable(scoped_fn) else await self._broker.get_access_token()
         token_file = run_root / ".oauth_access_token"
         token_file.write_text(token, encoding="utf-8")
         os.chmod(token_file, 0o600)

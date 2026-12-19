@@ -169,14 +169,20 @@ def safe_iter_event_lines(
             if isinstance(parsed, dict):
                 yield seq, json.dumps(parsed, separators=(",", ":"), ensure_ascii=True)
             else:
-                yield seq, json.dumps(
-                    {"type": "event", "value": parsed},
-                    separators=(",", ":"),
-                    ensure_ascii=True,
+                yield (
+                    seq,
+                    json.dumps(
+                        {"type": "event", "value": parsed},
+                        separators=(",", ":"),
+                        ensure_ascii=True,
+                    ),
                 )
         except json.JSONDecodeError:
-            yield seq, json.dumps(
-                {"type": "raw", "text": decoded},
-                separators=(",", ":"),
-                ensure_ascii=True,
+            yield (
+                seq,
+                json.dumps(
+                    {"type": "raw", "text": decoded},
+                    separators=(",", ":"),
+                    ensure_ascii=True,
+                ),
             )

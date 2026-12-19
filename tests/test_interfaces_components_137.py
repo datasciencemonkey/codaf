@@ -160,10 +160,14 @@ def test_load_providers_surfaces_broken_imports_inside_a_provider(
         reg.load_providers(("codaf_test_broken_137",))
 
 
-def test_todays_provider_modules_register_nothing() -> None:
+def test_sandbox_provider_registers_only_its_two_slots() -> None:
+    # #139: codaf.execution.sandbox owns sandbox_client and target_resolver; nothing else.
     reg = ComponentRegistry(_defaults())
-    reg.load_providers()
-    assert not any(reg.is_overridden(slot) for slot in COMPONENT_SLOTS)
+    reg.load_providers(("codaf.execution.sandbox",))
+    assert {s for s in COMPONENT_SLOTS if reg.is_overridden(s)} == {
+        "sandbox_client",
+        "target_resolver",
+    }
 
 
 def test_a_hook_that_fails_partway_is_retried_on_the_next_load(

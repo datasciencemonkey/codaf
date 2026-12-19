@@ -14,7 +14,12 @@ import pytest
 import codaf.runtime as runtime
 from codaf.auth.broker import DatabricksCredentialBroker
 from codaf.config import load_settings
-from codaf.execution.sandbox import SandboxTarget, build_default_target_resolver
+from codaf.execution.sandbox import (
+    SandboxDispatcher,
+    SandboxTarget,
+    build_default_target_resolver,
+)
+from codaf.execution.sandbox_sdk import SdkSandboxClient
 from codaf.interfaces.components import (
     COMPONENT_SLOTS,
     ComponentConflictError,
@@ -44,11 +49,14 @@ def _broker_fields(b: DatabricksCredentialBroker) -> dict[str, Any]:
 
 
 def _target_fields(t: SandboxTarget) -> dict[str, Any]:
+    # #139: the CLI adapters are gone; the default resolver is the SDK dispatcher.
     return {
-        "owner": t._owner_ws_user,
-        "idle": t._idle_timeout,
-        "cli": (type(t._cli), t._cli._host, t._cli._broker),
-        "sdk": (type(t._sdk), t._sdk._host, t._sdk._broker),
+        "owner": t._owner,
+        "idle": t.idle_timeout_seconds,
+        "host": t._host,
+        "client": (type(t._client), t._client._host, t._client._provider._broker),
+        "credentials": (t._credentials.kind, t._credentials._broker),
+        "prepare": t._prepare_slot,
     }
 
 
@@ -154,9 +162,11 @@ async def _fresh_schema(pg_dsn: str) -> None:
         await prep.execute("DROP SCHEMA IF EXISTS codaf CASCADE")
 
 
-async def test_bootstrap_with_default_slots_wires_todays_objects(
+async def test_bootstrap_with_default_slots_wires_the_sdk_dispatcher(
     pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Only codaf.execution.sandbox (#139) exists among the providers here, so the broker and
+    # prepare_worker slots keep their defaults while sandbox_client/target_resolver are its own.
     monkeypatch.setattr(runtime, "COMPONENTS", runtime.build_component_registry())
     await _fresh_schema(pg_dsn)
     async with runtime.bootstrap_runtime(
@@ -167,12 +177,17 @@ async def test_bootstrap_with_default_slots_wires_todays_objects(
         assert rt.broker._store is rt.cred_store
         assert rt.genie._broker is rt.broker
         assert rt.worker.broker is rt.broker
-        assert rt.sandbox_client is None
-        assert rt.prepare_worker is None
-        target = rt.worker._target_resolver("sandbox", {})
+        assert isinstance(rt.sandbox_client, SdkSandboxClient)
+        assert rt.sandbox_client._provider._broker is rt.broker
+        resolver = rt.worker._target_resolver
+        assert isinstance(resolver, SandboxDispatcher)
+        assert resolver.client is rt.sandbox_client
+        assert resolver.prepare_worker is rt.prepare_worker
+        target = resolver("sandbox", {})
         assert isinstance(target, SandboxTarget)
-        assert target._owner_ws_user == "owner-137@example.com"
-        assert target._cli._broker is rt.broker
+        assert target._owner == "owner-137@example.com"
+        assert target._credentials._broker is rt.broker
+    assert rt.sandbox_client.closed
 
 
 async def test_bootstrap_builds_registered_slots_in_order_with_context(

@@ -488,6 +488,40 @@ MIGRATION_V5_SQL: tuple[str, ...] = (
     """,
 )
 
+# --- PartyFact build-plan issue 5 (#139): versions 151–159 ----------------------------------
+MIGRATION_V151_SQL: tuple[str, ...] = (
+    # One row per Sandbox this install created, written right after create. The reaper deletes
+    # only sandbox_ids found here (spec §7.1): a pf-run-* name alone is never enough.
+    """
+    CREATE TABLE IF NOT EXISTS codaf.sandbox_attempts (
+        sandbox_id TEXT PRIMARY KEY,
+        sandbox_name TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        attempt_id TEXT NOT NULL,
+        team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        factory_id TEXT NOT NULL,
+        created_with TEXT,
+        state TEXT NOT NULL DEFAULT 'created'
+            CHECK (state IN ('created', 'prepared', 'launched', 'result_ready',
+                             'hardening_failed', 'failed', 'lost', 'timed_out', 'cancelled')),
+        failure_reason TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        prepared_at TIMESTAMPTZ,
+        launched_at TIMESTAMPTZ,
+        result_at TIMESTAMPTZ,
+        ended_at TIMESTAMPTZ,
+        deleted_at TIMESTAMPTZ,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS sandbox_attempts_run_idx ON codaf.sandbox_attempts (run_id)",
+    """
+    CREATE INDEX IF NOT EXISTS sandbox_attempts_live_idx
+    ON codaf.sandbox_attempts (created_at) WHERE deleted_at IS NULL
+    """,
+)
+
 # --- Migration numbering (PartyFact spec §18, #137) -------------------------------------------
 # Versions 1..LEGACY_MAX_VERSION predate PartyFact and are frozen: never add another one there.
 # PartyFact build-plan issue N (the §18 build-plan number, NOT the GitHub issue number) appends
@@ -551,6 +585,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (4, "conversation_genie_id_and_surface_metadata", MIGRATION_V4_SQL),
     (5, "terminal_auth_mode", MIGRATION_V5_SQL),
     # PartyFact blocks go below, in ascending order (see the numbering rules above).
+    (151, "sandbox_attempts", MIGRATION_V151_SQL),
 )
 
 
