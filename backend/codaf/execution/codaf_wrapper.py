@@ -91,7 +91,7 @@ def build_harness_argv(manifest: dict[str, Any], instructions_text: str) -> list
     """Construct concrete CLI invocation passing the compiled instructions prompt."""
     override = manifest.get("harness_argv")
     if isinstance(override, list) and override:
-        return ensure_codex_can_write([str(x) for x in override])
+        return [str(x) for x in override]
     if manifest.get("harness") == "codex":
         model = manifest.get("model")
         if not isinstance(model, str) or not _MODEL_RE.match(model):
@@ -121,25 +121,6 @@ def build_harness_argv(manifest: dict[str, Any], instructions_text: str) -> list
         "--permission-mode",
         "bypassPermissions",
     ]
-
-
-_CODEX_SANDBOX_FLAGS = frozenset(
-    {"-s", "--sandbox", "--full-auto", "--dangerously-bypass-approvals-and-sandbox"}
-)
-
-
-def ensure_codex_can_write(argv: list[str]) -> list[str]:
-    """Add ``-s danger-full-access`` to a raw ``codex exec`` that names no sandbox mode.
-
-    ``codex exec`` defaults to a read-only sandbox, so the agent cannot edit or commit (verified
-    live, #140). The dispatcher (#139) builds the argv; this keeps runs working either way.
-    """
-    if not argv or argv[0] != CODEX_BINARY or "exec" not in argv:
-        return argv
-    if any(a in _CODEX_SANDBOX_FLAGS or a.startswith("--sandbox=") for a in argv):
-        return argv
-    at = argv.index("exec") + 1
-    return [*argv[:at], "-s", "danger-full-access", *argv[at:]]
 
 
 def _real_home() -> str:

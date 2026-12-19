@@ -236,8 +236,20 @@ def test_agent_argv_starts_with_the_raw_binary() -> None:
     checks = tuple(PreflightCheck(n, True) for n in REQUIRED_PREFLIGHT_CHECKS)
     codex = PreparedWorker(attempt, checks, AGENT_BINARIES[AgentHarness.CODEX])
     argv = agent_argv(codex, "prompt; rm -rf /")
-    assert argv[0] == "/usr/local/libexec/codex-package/bin/codex"
-    assert argv[-1] == "prompt; rm -rf /"
+    # #145: without -s, codex exec runs read-only and cannot edit or commit (verified live, #140).
+    assert argv == [
+        "/usr/local/libexec/codex-package/bin/codex",
+        "exec",
+        "--json",
+        "--skip-git-repo-check",
+        "-s",
+        "danger-full-access",
+        "-m",
+        "system.ai.gpt-5-6-sol",
+        "-c",
+        'approval_policy="never"',
+        "prompt; rm -rf /",
+    ]
     claude_attempt = WorkerAttempt(
         run_id=RUN,
         attempt_id="att-1",

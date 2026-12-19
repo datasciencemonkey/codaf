@@ -266,6 +266,10 @@ def agent_argv(prepared: PreparedWorker, prompt: str) -> list[str]:
             "exec",
             "--json",
             "--skip-git-repo-check",
+            # Without -s, codex exec runs its read-only sandbox and cannot edit or commit
+            # (verified live, #140). The Sandbox plus the root-owned hooks are the boundary.
+            "-s",
+            "danger-full-access",
             "-m",
             CODEX_MODEL,
             "-c",
