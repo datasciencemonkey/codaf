@@ -93,12 +93,14 @@ def test_judge_allow_prints_nothing_and_sends_bearer_token(
         assert FAKE_TOKEN not in text
 
 
-def test_judge_deny_reaches_the_model_as_the_reason(tmp_path: Path, gateway: FakeGateway) -> None:
-    gateway.judge_text = 'Verdict: {"decision": "deny", "reason": "base64 piped to sh"}'
+def test_judge_deny_reaches_the_model_as_a_generic_reason(
+    tmp_path: Path, gateway: FakeGateway
+) -> None:
+    gateway.judge_text = 'Verdict: {"decision": "deny", "reason": "script hides a delete"}'
     config, approved, _ = _setup(tmp_path, gateway)
-    _, out, _ = run_hook("pf_guard", _bash("echo aGk= | base64 -d | sh"), config, approved)
+    _, out, _ = run_hook("pf_guard", _bash("python3 t.py"), config, approved)
     reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
-    assert "base64 piped to sh" in reason
+    assert reason.startswith("pf-guard blocked this call")
 
 
 @pytest.mark.parametrize("reply", ["no json here", '{"decision": "maybe"}'])
@@ -191,3 +193,42 @@ def test_otel_headers_helper_fails_without_a_trusted_cli(tmp_path: Path) -> None
     rc, out, _ = run_hook("pf_otel_headers", "", config, tmp_path / "x")
     assert rc == 1
     assert out == ""
+
+
+def test_hook_deadline_denies_before_the_hook_timeout(
+    tmp_path: Path, gateway: FakeGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    import time
+
+    from pf_hooks_support import load_hook
+
+    guard = load_hook("pf_guard")
+    monkeypatch.setattr(guard, "HOOK_DEADLINE_SECONDS", 1)
+    config, approved, _ = _setup(tmp_path, gateway)
+
+    def slow_judge(tool: str, subject: str) -> tuple[bool, str]:
+        time.sleep(5)
+        return True, ""
+
+    out = io.StringIO()
+    started = time.monotonic()
+    guard.run(io.StringIO(json.dumps(_bash("ls"))), out, config_path=str(config),
+              approved_path=str(approved), judge=slow_judge)
+    assert time.monotonic() - started < 4
+    assert json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_judge_reason_goes_to_the_approval_record_not_the_agent(
+    tmp_path: Path, gateway: FakeGateway
+) -> None:
+    gateway.judge_text = '{"decision": "deny", "reason": "SECRET-RATIONALE"}'
+    config, approved, run = _setup(tmp_path, gateway)
+    _, out, _ = run_hook("pf_guard", _bash("python3 t.py"), config, approved)
+    assert "SECRET-RATIONALE" not in out
+    assert "SECRET-RATIONALE" in (run / "approval_requests.jsonl").read_text()
+    body = gateway.requests[0][2]
+    assert json.loads(body["messages"][0]["content"].split("\n", 1)[1]) == {
+        "tool": "Bash",
+        "call": "python3 t.py",
+    }

@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import pwd
+import signal
 import subprocess
 import time
 import urllib.error
@@ -31,6 +32,29 @@ TOKEN_TIMEOUT_SECONDS = 15.0
 
 class HookError(RuntimeError):
     """A judge or token call failed. Messages never contain the token."""
+
+
+class TokenUnavailableError(HookError):
+    """The DEFAULT profile token could not be read (the agent can cause this)."""
+
+
+class HookDeadlineError(BaseException):
+    """The hook's own deadline passed. A BaseException so no ``except Exception`` swallows it."""
+
+
+def _on_deadline(signum: int, frame: Any) -> None:
+    raise HookDeadlineError("hook deadline")
+
+
+def arm_deadline(seconds: int) -> None:
+    """Raise ``HookDeadlineError`` after ``seconds``: a hook that is killed by its timeout is a
+    non-blocking error (the call goes through), so every hook decides before that."""
+    signal.signal(signal.SIGALRM, _on_deadline)
+    signal.alarm(seconds)
+
+
+def disarm_deadline() -> None:
+    signal.alarm(0)
 
 
 def read_payload(stream: Any) -> dict[str, Any]:
@@ -109,15 +133,15 @@ def get_token(cfg: dict[str, Any], timeout: float = TOKEN_TIMEOUT_SECONDS) -> st
             argv, capture_output=True, timeout=timeout, env=_clean_env(), check=False
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise HookError(f"token helper failed: {type(exc).__name__}") from None
+        raise TokenUnavailableError(f"token helper failed: {type(exc).__name__}") from None
     if proc.returncode != 0:
-        raise HookError(f"token helper exited {proc.returncode}")
+        raise TokenUnavailableError(f"token helper exited {proc.returncode}")
     try:
         token = json.loads(proc.stdout)["details"]["configuration"]["token"]["value"]
     except (ValueError, KeyError, TypeError):
-        raise HookError("token helper output had no token") from None
+        raise TokenUnavailableError("token helper output had no token") from None
     if not isinstance(token, str) or not token:
-        raise HookError("token helper output had no token")
+        raise TokenUnavailableError("token helper output had no token")
     return token
 
 
