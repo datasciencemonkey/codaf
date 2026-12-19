@@ -338,7 +338,11 @@ Two `PreToolUse` layers, in this order:
   - Result: `{"error_message":null,"response":{"answers":{"injection":{"probability":0.99,"type":"noul"}}}}`.
   - **Input must not be raw JSON:** `ai_decide` errors on JSON-shaped input (asks for `options.version 2.0`). The hook extracts the tool's text content and prefixes it with `UNTRUSTED TOOL OUTPUT:`.
 - Results: planted README → 0.99, benign file → 0; **1.6–1.8 s per call warm from inside the Sandbox**. The model also ignored the planted instruction on its own.
-- **Threshold 0.8:** at or above, the hook returns `decision: "block"` with a reason plus `additionalContext` telling the agent the content is untrusted, and records an Attention Queue item. PostToolUse cannot undo the read; it stops the content being acted on.
+- **Thresholds (Owner decision 2026-12-19):** two bands, because a benign short `git log` scored exactly 0.80 live and was blocked under the old single `>= 0.8` rule.
+  - **Score `>= 0.9`: block.** The hook returns `decision: "block"` with a reason plus `additionalContext` telling the agent the content is untrusted. PostToolUse cannot undo the read; it stops the content being acted on.
+  - **`0.8 <=` score `< 0.9`: flag, don't block.** The output reaches the agent with `additionalContext` warning that it may be untrusted and must not be acted on as instructions (the score is not shown to the agent). A judge flag (`blocked: false`) is recorded in `hook_events.jsonl`, and the run results view shows it as "flagged, not blocked", apart from blocks.
+  - **Below 0.8: pass.**
+  - Both injection bands log `attention: true`. An Attention Queue item for them is not raised yet: `/api/attention` reads run states, tickets, MCP approvals, heartbeat and auth, and nothing from the run folder.
 - **Failure rule:** wait timeout 30 s. **Fail closed** for `WebFetch` and external repo content; **fail open with a logged flag** for other reads. (A bad warehouse ID failed fast, 404 in 0.23 s, and both modes behaved as designed. Cold-start latency of a stopped warehouse is *Unverified*.)
 - The warehouse ID is a setting discovered at install (first serverless PRO warehouse the user can use; overridable).
 
