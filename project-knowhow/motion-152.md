@@ -8,7 +8,7 @@ Verified while adding the §9 motion and the §10 Rive slots to Home and Launch.
 ## Files
 - `frontend/src/home/motion.ts`: `PF_EASE` (CSS's `cubic-bezier(0.16, 1, 0.3, 1)`, bisected, for
   GSAP), `BEAT_MS`, `COLLISION` timings, `collisionTimeline()`, `useCollision()`, `fireVertex()`,
-  `launchFromHome()` + `peekArrival()` / `clearArrival()`, `flashSignIn()`, `watchMiddleRow()`.
+  `launchFromHome()` + `peekArrival()` / `clearArrival()`, `SIGNIN_FLASH_MS`, `watchMiddleRow()`.
 - `frontend/src/home/MotionSlot.tsx`: `<MotionSlot name inputs>` clones its one fallback child with
   `data-motion-slot`; no wrapper, no runtime (O-5). `MotionSlotInputs` types the §10 contract.
   Slots: the vertex buttons (Home stage, close, Launch), Launch's step-1 circle, the five
@@ -24,12 +24,14 @@ Verified while adding the §9 motion and the §10 Rive slots to Home and Launch.
 - **Hide before first paint, in a layout effect.** GSAP is a lazy chunk, so starting from it alone
   shows the finished picture for a frame or more, then blanks it. The hook paints frame 0 (and sets
   `data-collision="playing"` on `.pf-stage-detector`) synchronously, then plays when GSAP arrives.
-  If GSAP fails to load or motion is off, `settle()` shows the finished picture. If GSAP took
-  longer than 250 ms, the timeline is seeked to 250 ms so the first run starts at once.
+  If GSAP fails to load, has not arrived within 1.5 s (a stalled request), or motion is off,
+  `settle()` shows the finished picture. If GSAP took longer than 250 ms, the timeline is seeked
+  to 250 ms so the first run starts at once.
 - SVG paint: `stroke-dasharray: L 2L` with offset `(L + 1)(1 − f)` (the +1 hides the round start
   cap at f = 0; the 2L gap keeps the next dash off the path). Blocks use **`fill-opacity`**, not
   `opacity`, so Home's `data-dim` isolation (children's `opacity`) still works mid-sequence and the
-  scene's `readMarkOpacity` is untouched. Everything is cleared at the end (`clearProps` rule).
+  scene's `readMarkOpacity` is untouched. A drafted run fades in (`stroke-opacity`) instead, so it
+  keeps its `3 6` dashes. Everything is cleared at the end (`clearProps` rule).
 - Progress is also written as `data-draw` / `data-land` on each `g[data-mark]`. `EventDisplay`
   reads those with its existing mark mirror (mutation → next frame), and the scene draws a line's
   first `ceil(f · 44)` segments via `LineGeometry.instanceCount` (`visible = false` at 0) and hides
@@ -48,7 +50,11 @@ Verified while adding the §9 motion and the §10 Rive slots to Home and Launch.
   `detector width × 392 / 820` and `data-fire` on `.pf-beam`. A pseudo-element, so CSS, not GSAP.
   The button never scales.
 - Sign-in success (Launch, only from `code` → `signed_in`, never on load): `data-flash="signin"`
-  on `.pf-stage` for 650 ms. Rings 1–5 run `pf-ring-flash` (strong for 70 of 370 ms) at delays
+  on `.pf-stage` for 650 ms, **derived during render** (state set while rendering), so it lands in
+  the same commit as `.is-done`. A first version set it from a layout effect after a
+  `void offsetWidth` restart: that reflow resolved the filled circle before the transition rule
+  existed, so the 300 ms fill never ran (review finding; the CUJ now waits for a real
+  `transitionrun` on `.pf-step-n`, which timed out with the old code). Rings 1–5 run `pf-ring-flash` (strong for 70 of 370 ms) at delays
   0/70/140/210/280 ms; the step circle's fill transitions 300 ms. **No `backwards` fill**: it would
   light every ring at once during its delay. Kept under reduced motion (a colour change). Ring 5 is
   already `--pf-ring-strong`, so its flash shows no change.
@@ -75,6 +81,24 @@ Verified while adding the §9 motion and the §10 Rive slots to Home and Launch.
   (StrictMode-safe), then `fireVertex()` (the ring plays in the live new view during the
   transition).
 
+## #169's marks in the scene (after #170 merged)
+- #170 drew a `stopped` run's halt block (`.pf-det-halt`) and judge flags (`.pf-det-flag-run`
+  branch, `.pf-det-flag` outline bars) only in the SVG, flat, so under tilt and drag they came
+  10–20 px loose from their run. The scene now draws them on the helix: halt blocks join the
+  amber instanced mesh at the run's end depth; each flag is a branch `Line2` plus one
+  `LineSegments2` of its two outlines at 1.5 CSS px, **not** scaled with the box (the SVG stroke
+  is `vector-effect: non-scaling-stroke`). Flag keys are anchored after the stops', matching the
+  DOM order. The three classes joined the WebGL-transparent list, and `readMarkOpacity` reads
+  `.pf-det-flag-run` as the line and `.pf-det-halt` / `.pf-det-flag` as the block.
+- Checked on a throwaway dev-server page (removed): at rest, pointer tilt and a full drag, the
+  marks stay on their run ends.
+
+## Launch.test focus race (on main too)
+- `mount()` returned once the step's `data-state` left `loading`, but the first-status focus
+  (§7.4) is a passive effect that can run after that DOM change. Under load it overtook a row's
+  own `.focus()` ("signed out with Sign out", "sign-out that fails" failed at random, seen on main
+  b3390c7). `mount()` now also waits until something has focus.
+
 ## Flaky `gsapMotion.test.ts` (fixed)
 - Cause: GSAP's `_lastRenderedFrame` is `undefined` until its ticker has dispatched one frame, and
   until then `_attemptInitTween` lazy-renders a tween's `startAt` (the from-state) on the next tick.
@@ -90,12 +114,13 @@ Verified while adding the §9 motion and the §10 Rive slots to Home and Launch.
 - Playwright's `page.clock.install(time=…)` alone lets time run; add `page.clock.pause_at(…)` and
   step with `run_for(ms)` to capture GSAP frames deterministically (GSAP uses `Date.now` + rAF).
 - End states (settled) at 1440×900 and 390×844, light and dark, Home and Launch: pixel-identical to
-  main 149d07b. Reduced dark Home: 15 px of anti-aliasing on the vertex edge (1 over 40/255).
+  main 149d07b (measured before the rebase onto #170, which does not touch Home or Launch). Reduced dark Home: 15 px of anti-aliasing on the vertex edge (1 over 40/255).
 - Captures: `.factory/code-a-f/152/frames.py` (fake-clock frames), `endstate.py` (branch vs main
   diff) and `transition.py` were throwaway scripts; the CUJ is `tests/test_e2e_home_shell_147.py`
   (collision, chip, scroll ring, view transition, reduced motion) and
   `tests/test_e2e_secure_code_cuj_138.py` (sign-in flash, submit ring).
 
-## Bundle (against main 149d07b)
-- Main JS gzip 129.88 → 131.76 kB (+1.88), CSS gzip 15.88 → 16.29 kB (+0.41); `eventScene`
-  3.79 → 4.11 kB (lazy). Packages 1–6 together: about 20.4 of the §8.4 25 kB.
+## Bundle (against main b3390c7, after #170)
+- Main JS gzip 128.22 → 130.31 kB (+2.09), CSS gzip 15.74 → 16.16 kB (+0.42); `eventScene`
+  3.79 → 4.31 kB (lazy). This package: +2.51 kB of the §8.4 25 kB (packages 1–5 used about 18.1;
+  #170 then removed 1.80).
