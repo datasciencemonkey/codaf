@@ -144,6 +144,12 @@ add-skill UI are A2. Code: `backend/codaf/skills/` (mapping, archive), `executio
     served from Lakebase.
   - The workspace copy is written while the Sandbox still exists (before `cleanup`), and the run
     folder is agent-writable, so the app never serves from it.
+- **One reader (`evidence/store.py`):** `await load_evidence_summary(conn, run_id)` returns the
+  re-validated summary, without contents, or None. `await load_evidence_files(conn, run_id)` returns
+  `{index: (name, media_type, bytes)}`, all sha256-checked, else `EvidenceUnavailableError`. The
+  API uses both. The main agent's `read_evidence` stub (`codaf.agentbricks.tools`, #183) should
+  call `load_evidence_summary(conn, run_id=...)`: `build_new_tools` already has `conn`. Wiring it
+  is A2's job.
 - **API:**
   - `results.evidence` is re-validated: names are `[^/\\\0-\x1f]{1,200}`, kinds come from the
     enum, sha256 must be hex, and the PR link must be on `https://github.com/`. The list query uses

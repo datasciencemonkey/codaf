@@ -7,6 +7,11 @@ and names the files with the run's track template (``templates``, ``pack``).
 """
 
 from codaf.evidence.pack import EvidenceFile, EvidencePack, build_evidence_pack
+from codaf.evidence.store import (
+    EvidenceUnavailableError,
+    load_evidence_files,
+    load_evidence_summary,
+)
 from codaf.evidence.templates import TEMPLATES, EvidenceKind, EvidenceTemplate
 from codaf.evidence.tree import EvidenceTreeError, HeadTree, TreeLimits, materialize_head_tree
 from codaf.evidence.user_agent import user_agent_proof
@@ -19,9 +24,12 @@ __all__ = [
     "EvidencePack",
     "EvidenceTemplate",
     "EvidenceTreeError",
+    "EvidenceUnavailableError",
     "HeadTree",
     "TreeLimits",
     "build_evidence_pack",
+    "load_evidence_files",
+    "load_evidence_summary",
     "materialize_head_tree",
     "run_validate_pwaf",
     "user_agent_proof",

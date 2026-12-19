@@ -110,3 +110,18 @@ async def test_a_file_whose_stored_hash_does_not_match_is_not_served(
     await _event(db_conn, data)
     assert (await _get(db_conn, "/api/runs/r_ev/evidence/0")).status_code == 404
     assert (await _get(db_conn, "/api/runs/r_ev/evidence.zip")).status_code == 404
+
+
+async def test_load_evidence_summary_reads_only_this_runs_worker_pack(
+    db_conn: psycopg.AsyncConnection, tmp_path: Path
+) -> None:
+    from codaf.evidence import load_evidence_summary
+
+    await _insert_run(db_conn, "r_ev", state="in_review", pr_url=PR)
+    assert await load_evidence_summary(db_conn, "r_ev") is None
+    data, files = _pack_data(tmp_path)
+    await _event(db_conn, data)
+    summary = await load_evidence_summary(db_conn, "r_ev")
+    assert summary is not None and [f["name"] for f in summary["files"]] == [n for n, _ in files]
+    assert "contents" not in summary
+    assert await load_evidence_summary(db_conn, "other") is None

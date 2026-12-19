@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import binascii
-import hashlib
 import io
 import json
 import re
@@ -22,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from codaf.auth.secure_code import secure_code_credential_provider
 from codaf.db.pool import request_db_connection
-from codaf.evidence.templates import MEDIA_TYPES, EvidenceKind
+from codaf.evidence.store import EvidenceUnavailableError, evidence_summary, load_evidence_files
 from codaf.execution.artifacts import ArtifactSecurityError, safe_iter_event_lines
 from codaf.execution.worker_bootstrap.files import INJECTION_BLOCK_THRESHOLD
 
@@ -133,64 +130,7 @@ def judge_flags_and_totals(data: Any) -> tuple[list[dict[str, Any]], int, int]:
 
 # --- Evidence pack (#181) ------------------------------------------------------------------
 # The newest `evidence_pack` event (source worker, app-built after the bundle check) is joined
-# as `ep` without its `contents`. Downloads read the contents and re-check each sha256.
-_PWAF_OVERALL = frozenset({"PASS", "WARN", "FAIL"})
-_PWAF_COUNTS = ("PASS", "FAIL", "WARN", "SKIP")
-_EVIDENCE_NAME = re.compile(r"[^/\\\x00-\x1f\x7f]{1,200}")
-
-
-def _evidence_files(data: dict[str, Any]) -> list[tuple[int, dict[str, Any]]]:
-    """``(index, file)`` for each well-formed listed file; the index addresses ``contents``."""
-    files = data.get("files")
-    out: list[tuple[int, dict[str, Any]]] = []
-    for i, f in enumerate(files if isinstance(files, list) else []):
-        if not isinstance(f, dict) or not isinstance(f.get("name"), str):
-            continue
-        if not _EVIDENCE_NAME.fullmatch(f["name"]) or f["name"] in {".", ".."}:
-            continue
-        if f.get("kind") not in {k.value for k in EvidenceKind}:
-            continue
-        sha = f.get("sha256")
-        if not (isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha)):
-            continue
-        out.append((i, f))
-    return out
-
-
-def _evidence(run_id: str, data: Any) -> dict[str, Any] | None:
-    if not isinstance(data, dict):
-        return None
-    pwaf = data.get("pwaf") if isinstance(data.get("pwaf"), dict) else {}
-    counts = pwaf.get("summary") if isinstance(pwaf.get("summary"), dict) else {}
-    ua = data.get("user_agent") if isinstance(data.get("user_agent"), dict) else {}
-    pr_url = _str(data.get("pr_url"), 300)
-    base = f"/api/runs/{quote(run_id, safe='')}/evidence"
-    return {
-        "title": _str(data.get("title"), 120),
-        "track": _str(data.get("track"), 32),
-        "programme": _str(data.get("programme"), 16),
-        "pr_url": pr_url if pr_url and pr_url.startswith("https://github.com/") else None,
-        "pwaf": {
-            "overall": pwaf.get("overall") if pwaf.get("overall") in _PWAF_OVERALL else None,
-            "summary": {k: _count(counts.get(k), 0) for k in _PWAF_COUNTS},
-        },
-        "user_agent": {
-            "found": ua.get("found") is True,
-            "hits_total": _count(ua.get("hits_total"), 0),
-        },
-        "build_report": "found" if data.get("build_report") == "found" else "missing",
-        "files": [
-            {
-                "name": f["name"],
-                "kind": f["kind"],
-                "size": _count(f.get("size"), 0),
-                "url": f"{base}/{i}",
-            }
-            for i, f in _evidence_files(data)
-        ],
-        "zip_url": f"{base}.zip",
-        "stored_in": _str(data.get("stored_in"), 400),
-    }
+# as `ep` without its `contents`; `codaf.evidence.store` validates it and serves the downloads.
 
 
 def _run_results(
@@ -244,7 +184,7 @@ def _run_results(
         "judge_blocked_total": blocked_total,
         "sign_in_required": sign_in,
         "convenience_only": True,
-        "evidence": _evidence(run_id, evidence),
+        "evidence": evidence_summary(run_id, evidence),
     }
 
 
@@ -393,39 +333,12 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
 
 
 async def _evidence_contents(request: Request, run_id: str) -> dict[int, tuple[str, str, bytes]]:
-    """``{index: (name, media type, bytes)}`` of every verified file of the run's newest pack.
-
-    404 when there is no worker-recorded pack or any listed file fails its sha256 check (a pack
-    is served whole or not at all).
-    """
     async with request_db_connection(request) as conn:
         assert conn is not None
-        cur = await conn.execute(
-            """
-            SELECT e.data FROM codaf.events e
-            WHERE e.run_id = %s AND e.type = 'evidence_pack' AND e.source = 'worker'
-            ORDER BY e.event_id DESC LIMIT 1
-            """,
-            (run_id,),
-        )
-        row = await cur.fetchone()
-    data = row[0] if row is not None else None
-    contents = data.get("contents") if isinstance(data, dict) else None
-    if not isinstance(contents, list):
-        raise HTTPException(status_code=404, detail="No evidence pack for this run")
-    out: dict[int, tuple[str, str, bytes]] = {}
-    for i, f in _evidence_files(data):
-        raw = contents[i] if i < len(contents) else None
         try:
-            blob = base64.b64decode(raw, validate=True) if isinstance(raw, str) else None
-        except (binascii.Error, ValueError):
-            blob = None
-        if blob is None or hashlib.sha256(blob).hexdigest() != f["sha256"]:
-            raise HTTPException(status_code=404, detail="The evidence pack failed its check")
-        out[i] = (f["name"], MEDIA_TYPES[EvidenceKind(f["kind"])], blob)
-    if not out:
-        raise HTTPException(status_code=404, detail="No evidence pack for this run")
-    return out
+            return await load_evidence_files(conn, run_id)
+        except EvidenceUnavailableError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
 
 
 def _attachment(name: str, media_type: str, body: bytes) -> Response:
