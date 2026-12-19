@@ -185,25 +185,19 @@
   --rr-judge-tone: var(--warn);
   --rr-judge-tint: var(--warn-tint);
   --rr-judge-border: var(--warn-border);
+  --rr-judge-pill-ink: var(--rr-judge-tone);
   border-left: 3px solid var(--rr-judge-tone);
 }
 
 /* A block is a stop: solid amber with Navy text. A flag that let the output through is the amber
-   outline. Fill versus outline keeps the two apart in both themes, not only the label. */
+   outline. Fill versus outline keeps the two apart in both themes, not only the label. The pill
+   ink is a variable, not a descendant rule, so the nearest judge wins: a flagged entry listed
+   inside a blocked Attention Queue card (#175) keeps the outline's amber text. */
 .codaf-rr-judge.is-blocked {
   --rr-judge-tone: var(--warn-fill);
   --rr-judge-tint: var(--warn-fill);
   --rr-judge-border: var(--warn-fill);
-}
-
-.codaf-rr-judge.is-blocked .codaf-rr-pill {
-  color: var(--on-warn);
-}
-
-/* A flag listed inside a blocked Attention Queue card (#175) keeps the outline's amber text:
-   same specificity as the rule above and later, so the nearest judge wins */
-.codaf-rr-judge.is-flagged .codaf-rr-pill {
-  color: var(--rr-judge-tone);
+  --rr-judge-pill-ink: var(--on-warn);
 }
 
 .codaf-rr-judge-row {
@@ -221,7 +215,7 @@
   background: var(--rr-judge-tint);
   font-size: 0.75rem;
   font-weight: 650;
-  color: var(--rr-judge-tone);
+  color: var(--rr-judge-pill-ink);
   white-space: nowrap;
 }
 
