@@ -53,11 +53,15 @@ backend/codaf/          # Python >=3.11,<3.13 FastAPI app, domain modules, CLI
   memory/               # Anti-injection PreferenceStore (partial-unique active, 800-token cap)
   omnigent/             # Opt-in advisory-locked omni host supervisor (spike-gated)
   publisher/            # Hardened bare-repo BundleChecker, in-process GitHubPublisher, `publisher` slot (RunPublisher)
+  skills/               # Track -> skills mapping and the worker skills archive (#181)
+  evidence/             # Evidence pack: hostile-safe head tree, vendored validate_pwaf, track templates (#181)
   terminal/             # Deny-by-default PTY env builder, cgroup guard, WS PTY manager (off by default; OBO only)
   worker/               # Single-writer fenced advisory-locked background loop
 shared/                 # Canonical schemas (a2ui-catalog.json)
 frontend/               # React + TypeScript + Vite + Vitest SPA (@a2ui/react, xterm.js)
 skills/codaf/           # Packaged Path A Omnigent skill (SKILL.md)
+skills/partner/         # Vendored Partner AI Dev-Kit skills, pinned (VENDORED.md); per-track worker skills
+skills/databricks/      # Vendored Databricks agent skills, pinned (VENDORED.md); every worker gets them
 scripts/                # Tool provisioning, Phase 0 spikes, Marketplace build audit
 project-knowhow/        # Durable Markdown learnings captured before EVERY PR (project harness)
 docs/superpowers/specs/ # Approved design specification(s)

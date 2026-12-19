@@ -356,7 +356,7 @@ export function RunsPanel({
         const factory = factoryNames.get(r.factory_id) || r.factory_id;
         const heading = `${factory} #${r.issue_number}${r.title ? `: ${r.title}` : ""}`;
         const ago = formatRelativeTime(r.last_event_at, clockNow);
-        const results = parseRunResults(r.results);
+        const results = parseRunResults(r.results, r.run_id);
         // With results (#145) the results view owns the reason and the PR link
         const explained = !results && EXPLAINED.has(r.state) && Boolean(r.summary);
         const prUrl =

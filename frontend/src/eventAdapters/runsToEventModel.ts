@@ -166,7 +166,7 @@ export function runsToEventModel(
       rho: -Math.sign(offset) * 900,
     });
     const marks: LiveMark[] = [];
-    const results = parseRunResults(r.results);
+    const results = parseRunResults(r.results, r.run_id);
     if (results) {
       const denied = results.hook_denials_total;
       const blocked = results.judge_blocked_total;

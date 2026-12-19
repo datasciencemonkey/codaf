@@ -229,3 +229,106 @@
   font-size: 0.75rem;
   color: var(--ink-muted);
 }
+
+/* Evidence pack (#181): app-built, so it sits on the plain surface, apart from the run-folder
+   copy below it. The validate_pwaf pill: PASS ok, WARN the amber outline, FAIL solid amber. */
+.codaf-rr-evidence {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.codaf-rr-evidence-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  min-width: 0;
+}
+
+.codaf-rr-evidence-title {
+  margin: 0;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.codaf-rr-evidence-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 0.8125rem;
+  color: var(--ink-secondary);
+}
+
+.codaf-rr-pwaf {
+  --rr-pwaf-ink: var(--ink-secondary);
+  --rr-pwaf-tint: var(--surface-subtle);
+  --rr-pwaf-border: var(--rule);
+  padding: 1px 8px;
+  border: 1px solid var(--rr-pwaf-border);
+  border-radius: 999px;
+  background: var(--rr-pwaf-tint);
+  font-size: 0.75rem;
+  font-weight: 650;
+  color: var(--rr-pwaf-ink);
+  white-space: nowrap;
+}
+
+.codaf-rr-pwaf.is-pass {
+  --rr-pwaf-ink: var(--ok);
+  --rr-pwaf-tint: var(--ok-tint);
+  --rr-pwaf-border: var(--ok-border);
+}
+
+.codaf-rr-pwaf.is-warn {
+  --rr-pwaf-ink: var(--warn);
+  --rr-pwaf-tint: var(--warn-tint);
+  --rr-pwaf-border: var(--warn-border);
+}
+
+.codaf-rr-pwaf.is-fail {
+  --rr-pwaf-ink: var(--on-warn);
+  --rr-pwaf-tint: var(--warn-fill);
+  --rr-pwaf-border: var(--warn-fill);
+}
+
+.codaf-rr-evidence-files {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.codaf-rr-evidence-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 12px;
+  min-width: 0;
+}
+
+.codaf-rr-evidence-file a {
+  font-size: 0.8125rem;
+  color: var(--accent-ink);
+  overflow-wrap: anywhere;
+}
+
+.codaf-rr-evidence-size {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.codaf-rr-evidence-zip {
+  max-width: 100%;
+}

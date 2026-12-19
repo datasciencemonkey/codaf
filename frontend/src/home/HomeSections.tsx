@@ -187,7 +187,6 @@ function BackSection() {
         </div>
         <div className="pf-col" data-part="evidence-pack">
           <span className="pf-label">Result 2</span>
-          <NotInThisBuild />
           <h3 className="pf-h3">An evidence pack</h3>
           <p>Named to match Partner Engineering's PIRR file conventions.</p>
           <ul>

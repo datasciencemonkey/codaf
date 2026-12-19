@@ -3,19 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import re
 import time
+import zipfile
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from codaf.auth.secure_code import secure_code_credential_provider
 from codaf.db.pool import request_db_connection
+from codaf.evidence.store import EvidenceUnavailableError, evidence_summary, load_evidence_files
 from codaf.execution.artifacts import ArtifactSecurityError, safe_iter_event_lines
 from codaf.execution.worker_bootstrap.files import INJECTION_BLOCK_THRESHOLD
 
@@ -124,6 +128,12 @@ def judge_flags_and_totals(data: Any) -> tuple[list[dict[str, Any]], int, int]:
     return flags, flags_total, blocked_total
 
 
+# --- Evidence pack (#181) ------------------------------------------------------------------
+# The newest `evidence_pack` event (source worker, app-built after the bundle check) is joined
+# as `ep` (it holds no file contents: those are in `evidence_files`, which no list or tail
+# reads); `codaf.evidence.store` validates it and serves the downloads.
+
+
 def _run_results(
     *,
     state: str,
@@ -132,6 +142,8 @@ def _run_results(
     pr_url: str | None,
     data: Any,
     signed_out: bool,
+    run_id: str = "",
+    evidence: Any = None,
 ) -> dict[str, Any]:
     """``worker_summary`` is ``runs.summary`` only (worker-written): agent report text never
     picks the outcome or shows as the reason."""
@@ -173,6 +185,7 @@ def _run_results(
         "judge_blocked_total": blocked_total,
         "sign_in_required": sign_in,
         "convenience_only": True,
+        "evidence": evidence_summary(run_id, evidence),
     }
 
 
@@ -197,7 +210,8 @@ async def list_runs(request: Request) -> dict[str, Any]:
                    t.title,
                    GREATEST(r.last_event_at, ev.newest_at),
                    rr.data,
-                   r.summary
+                   r.summary,
+                   ep.data
             FROM recent r
             LEFT JOIN codaf.tickets t
               ON t.factory_id = r.factory_id AND t.issue_number = r.issue_number
@@ -209,6 +223,11 @@ async def list_runs(request: Request) -> dict[str, Any]:
                 WHERE e.run_id = r.run_id AND e.type = 'run_results' AND e.source = 'run_folder'
                 ORDER BY e.event_id DESC LIMIT 1
             ) rr ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT e.data FROM codaf.events e
+                WHERE e.run_id = r.run_id AND e.type = 'evidence_pack' AND e.source = 'worker'
+                ORDER BY e.event_id DESC LIMIT 1
+            ) ep ON TRUE
             ORDER BY r.started_at DESC
             """
         )
@@ -237,6 +256,8 @@ async def list_runs(request: Request) -> dict[str, Any]:
                     pr_url=r[7],
                     data=r[12],
                     signed_out=signed_out,
+                    run_id=str(r[0]),
+                    evidence=r[14],
                 ),
             }
             for r in rows
@@ -257,7 +278,8 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
                    t.title,
                    GREATEST(r.last_event_at, ev.newest_at),
                    rr.data,
-                   r.summary
+                   r.summary,
+                   ep.data
             FROM codaf.runs r
             LEFT JOIN codaf.tickets t
               ON t.factory_id = r.factory_id AND t.issue_number = r.issue_number
@@ -269,6 +291,11 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
                 WHERE e.run_id = r.run_id AND e.type = 'run_results' AND e.source = 'run_folder'
                 ORDER BY e.event_id DESC LIMIT 1
             ) rr ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT e.data FROM codaf.events e
+                WHERE e.run_id = r.run_id AND e.type = 'evidence_pack' AND e.source = 'worker'
+                ORDER BY e.event_id DESC LIMIT 1
+            ) ep ON TRUE
             WHERE r.run_id = %s
             """,
             (run_id,),
@@ -300,8 +327,54 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
             pr_url=r[9],
             data=r[16],
             signed_out=await _secure_code_signed_out(request),
+            run_id=str(r[0]),
+            evidence=r[18],
         ),
     }
+
+
+async def _evidence_contents(request: Request, run_id: str) -> dict[int, tuple[str, str, bytes]]:
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        try:
+            return await load_evidence_files(conn, run_id)
+        except EvidenceUnavailableError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+
+
+def _attachment(name: str, media_type: str, body: bytes) -> Response:
+    ascii_name = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "evidence"
+    return Response(
+        content=body,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": (
+                f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name, safe='')}"
+            ),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get("/{run_id}/evidence.zip")
+async def download_evidence_pack(run_id: str, request: Request) -> Response:
+    files = await _evidence_contents(request, run_id)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, _media, blob in files.values():
+            info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            zf.writestr(info, blob)
+    return _attachment(f"evidence-{run_id}.zip", "application/zip", buf.getvalue())
+
+
+@router.get("/{run_id}/evidence/{index}")
+async def download_evidence_file(run_id: str, index: int, request: Request) -> Response:
+    files = await _evidence_contents(request, run_id)
+    if index not in files:
+        raise HTTPException(status_code=404, detail="No such evidence file")
+    return _attachment(*files[index])
 
 
 @router.get("/{run_id}/stream")
@@ -368,7 +441,7 @@ async def stream_run_events(run_id: str, request: Request) -> StreamingResponse:
                         """
                         SELECT event_id, at, source, type, data
                         FROM codaf.events
-                        WHERE run_id = %s AND event_id > %s
+                        WHERE run_id = %s AND event_id > %s AND type <> 'evidence_files'
                         ORDER BY event_id ASC
                         LIMIT 101
                         """,

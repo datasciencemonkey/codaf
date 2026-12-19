@@ -69,3 +69,6 @@ ignore = ["S101"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S105", "S106", "S107", "S108"]
+# Vendored byte-for-byte (#181, skills/partner/VENDORED.md): only upstream's own style findings
+# are ignored; every other rule still runs.
+"backend/codaf/evidence/pwaf/validator.py" = ["I001", "F401", "E501", "S110", "S112"]

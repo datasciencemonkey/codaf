@@ -17,9 +17,10 @@ Division of work:
 
 What ``prepare_worker`` does, in order (§9.0):
 
-1. Upload ``BOOTSTRAP_SCRIPT_PATH``. It installs **only PartyFact's own fixed files** (skills,
-   settings, hook scripts, rules). No input from the run plan, the repo or the agent ever runs
-   as root; repo dependencies are installed later by the agent in user space.
+1. Upload ``BOOTSTRAP_SCRIPT_PATH``. It installs **only PartyFact's own fixed files** (settings,
+   hook scripts, rules). No input from the run plan, the repo or the agent ever runs as root;
+   repo dependencies are installed later by the agent in user space. The track's partner skills
+   (also fixed files, #181) are unpacked after preflight as ``sandbox-agent``, never as root.
 2. Start it with ``nohup sudo …`` (``exec`` stops at ~45 s) and poll for
    ``BOOTSTRAP_SENTINEL_PATH``, whose content must equal ``attempt.attempt_id``. The script:
    writes the Claude drop-in ``CLAUDE_MANAGED_SETTINGS_DROPIN`` (hooks,
@@ -48,6 +49,7 @@ from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
 from codaf.interfaces.sandbox import SandboxClient
+from codaf.skills.partner import Track
 
 WORKER_USER = "sandbox-agent"
 PARTYFACT_ROOT = "/opt/partyfact"
@@ -118,6 +120,8 @@ class WorkerAttempt:
 
     ``approved_command_hashes`` are lowercase ``sha256(command)`` hex digests the owner approved
     for this attempt only (§9.5); always empty in v1 (no approve-and-resume until issue 7).
+    ``track`` (the factory's validation track, #181) picks the partner skills ``prepare_worker``
+    uploads; None uploads none.
     """
 
     run_id: str
@@ -127,6 +131,7 @@ class WorkerAttempt:
     workspace_host: str
     run_folder: str
     approved_command_hashes: frozenset[str] = field(default_factory=frozenset)
+    track: Track | None = None
 
     def __post_init__(self) -> None:
         for name in ("run_id", "attempt_id"):
@@ -135,6 +140,8 @@ class WorkerAttempt:
         if not self.sandbox_id:
             raise ValueError("sandbox_id is required")
         object.__setattr__(self, "harness", AgentHarness(self.harness))
+        if self.track is not None:
+            object.__setattr__(self, "track", Track(self.track))
         if not self.workspace_host.startswith("https://"):
             raise ValueError("workspace_host must be an https:// URL")
         match = _RUN_FOLDER_RE.match(self.run_folder)

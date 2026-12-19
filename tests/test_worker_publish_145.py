@@ -49,9 +49,13 @@ async def _no_sleep(_s: float) -> None:
 class _Folder:
     def __init__(self) -> None:
         self.files: dict[str, bytes] = {}
+        self.written: dict[str, bytes] = {}
 
     async def read_file(self, path: str, *, max_bytes: int) -> bytes | None:
         return self.files.get(path)
+
+    async def write_file(self, path: str, data: bytes) -> None:
+        self.written[path] = data
 
 
 class _Rig:
@@ -136,7 +140,9 @@ def _committing_agent(rig: _Rig) -> Any:
     return agent
 
 
-async def _seed(db: psycopg.AsyncConnection, *, base_sha: str = "HEAD") -> None:
+async def _seed(
+    db: psycopg.AsyncConnection, *, base_sha: str = "HEAD", track: str | None = None
+) -> None:
     await FactoryRepo(db).upsert_factory(
         factory_id="f-pub",
         team_id="t1",
@@ -149,6 +155,8 @@ async def _seed(db: psycopg.AsyncConnection, *, base_sha: str = "HEAD") -> None:
             default_branch="main",
             execution_target="sandbox",
             wall_clock_limit_minutes=30,
+            track=track,
+            tps_ticket="TPS-42" if track else None,
         ),
     )
     await db.execute(
@@ -241,6 +249,51 @@ async def test_a_finished_sandbox_run_opens_the_pr_and_records_its_outcome(
         assert res["judge_flags"] == [{"tool": "Read", "probability": 0.99, "blocked": True}]
         assert res["convenience_only"] is True
         assert rig.client.list_all() == []
+        assert await _evidence(db_conn) == []  # no track, no evidence pack
+    finally:
+        await worker.stop()
+
+
+async def _evidence(db: psycopg.AsyncConnection) -> list[dict[str, Any]]:
+    cur = await db.execute(
+        "SELECT source, data FROM codaf.events WHERE run_id='run_p1' AND type='evidence_pack'"
+    )
+    rows = await cur.fetchall()
+    assert all(src == "worker" for src, _ in rows)
+    return [dict(data) for _, data in rows]
+
+
+async def test_a_tracked_run_records_its_evidence_pack_and_stores_it_in_the_run_folder(
+    pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Path
+) -> None:
+    await _seed(db_conn, track="connected_isv")
+    rig = _Rig(tmp_path)
+    rig.agent = _committing_agent(rig)
+    worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
+    try:
+        await _drive(worker)
+        assert (await _run(db_conn))["state"] == "in_review"
+        await asyncio.gather(*worker._evidence_tasks)
+        [pack] = await _evidence(db_conn)
+        assert "contents" not in pack and pack["status"] == "built"
+        cur = await db_conn.execute(
+            "SELECT data FROM codaf.events WHERE run_id='run_p1' AND type='evidence_files'"
+        )
+        [(files,)] = await cur.fetchall()
+        assert len(files["contents"]) == 3
+        assert pack["track"] == "connected_isv" and pack["programme"] == "PIRR"
+        assert pack["pr_url"] == f"https://github.com/{REPO}/pull/7"
+        assert pack["pwaf"]["overall"] == "FAIL"  # src/app.py is not a PWAF connector
+        names = [f["name"] for f in pack["files"]]
+        assert names == [
+            "04 — acme — Integration Overview — TPS-42.md",
+            "04a — acme — PWAF Validation — TPS-42.json",
+            "04c — acme — User-Agent Proof — TPS-42.md",
+        ]
+        folder = f"/Workspace/Users/{OWNER}/.partyfact/runs/run_p1/evidence"
+        assert pack["stored_in"] == folder
+        assert sorted(rig.folder.written) == sorted(f"{folder}/{n}" for n in names)
+        assert not list((tmp_path / "runs" / "run_p1").glob("evidence*"))  # tree removed
     finally:
         await worker.stop()
 
@@ -371,3 +424,58 @@ async def test_an_explicit_base_sha_is_kept(
         assert res["result_status"] == "failed" and res["exit_code"] == 1
     finally:
         await worker.stop()
+
+
+async def test_a_stalled_evidence_build_never_holds_up_reconcile_and_its_failure_is_shown(
+    pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Path, monkeypatch: Any
+) -> None:
+    import codaf.worker.loop as loop_mod
+    from codaf.evidence.tree import EvidenceTreeError
+
+    release = asyncio.Event()
+
+    async def _stalled(*_a: object) -> dict[str, Any]:
+        await release.wait()
+        raise EvidenceTreeError("evidence build timed out after 120 s")
+
+    monkeypatch.setattr(loop_mod, "_build_evidence_pack", _stalled)
+    await _seed(db_conn, track="mcpm")
+    rig = _Rig(tmp_path)
+    rig.agent = _committing_agent(rig)
+    worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
+    try:
+        await _drive(worker)  # returns while the build is still stuck
+        assert (await _run(db_conn))["state"] == "in_review"
+        assert await _evidence(db_conn) == [] and len(worker._evidence_tasks) == 1
+        release.set()
+        await asyncio.gather(*worker._evidence_tasks)
+        [pack] = await _evidence(db_conn)
+        assert pack["status"] == "failed" and "timed out" in pack["reason"]
+        assert rig.folder.written == {}
+    finally:
+        release.set()
+        await worker.stop()
+
+
+async def test_stopping_the_worker_mid_build_records_the_pack_as_interrupted(
+    pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Path, monkeypatch: Any
+) -> None:
+    import codaf.worker.loop as loop_mod
+
+    started = asyncio.Event()
+
+    async def _forever(*_a: object) -> dict[str, Any]:
+        started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr(loop_mod, "_build_evidence_pack", _forever)
+    await _seed(db_conn, track="mcpm")
+    rig = _Rig(tmp_path)
+    rig.agent = _committing_agent(rig)
+    worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
+    await _drive(worker)
+    await asyncio.wait_for(started.wait(), 5)
+    await worker.stop()
+    [pack] = await _evidence(db_conn)
+    assert pack["status"] == "failed" and pack["reason"].startswith("interrupted")

@@ -332,7 +332,7 @@ def create_path_a_app(
                     """
                     SELECT event_id, at, source, type, data
                     FROM codaf.events
-                    WHERE run_id = %s AND event_id > %s
+                    WHERE run_id = %s AND event_id > %s AND type <> 'evidence_files'
                     ORDER BY event_id ASC
                     LIMIT 101
                     """,

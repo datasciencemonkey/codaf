@@ -454,6 +454,16 @@ class _FakeWorkspace:
     def __init__(self) -> None:
         self.objects: dict[str, tuple[Any, bytes]] = {}
         self.downloads: list[str] = []
+        self.made: list[str] = []
+        self.uploads: list[tuple[str, bytes, Any, bool]] = []
+
+    def mkdirs(self, path: str) -> None:
+        self.made.append(path)
+
+    def upload(
+        self, path: str, content: Any, *, format: Any = None, overwrite: bool = False
+    ) -> None:
+        self.uploads.append((path, content.read(), format, overwrite))
 
     def get_status(self, path: str) -> Any:
         from databricks.sdk.service.workspace import ObjectInfo
@@ -509,6 +519,28 @@ async def test_run_folder_reader_refuses_non_files_oversize_and_bad_paths() -> N
     for bad in ("/etc/passwd", f"{base}/../x", "relative"):
         with pytest.raises(ValueError):
             await reader.read_file(bad, max_bytes=64)
+
+
+async def test_run_folder_writer_puts_evidence_files_only_under_a_run_evidence_dir() -> None:
+    from databricks.sdk.service.workspace import ImportFormat
+
+    ws = _FakeWorkspace()
+    reader = _reader(ws)
+    base = "/Workspace/Users/u@x.com/.partyfact/runs/r1/evidence"
+    await reader.write_file(f"{base}/04 — acme — Integration Overview.md", b"# hi")
+    assert ws.made == ["/Users/u@x.com/.partyfact/runs/r1/evidence"]
+    assert ws.uploads == [
+        ("/Users/u@x.com/.partyfact/runs/r1/evidence/04 — acme — Integration Overview.md",
+         b"# hi", ImportFormat.RAW, True)
+    ]
+    for bad in (
+        "/Workspace/Users/u@x.com/.partyfact/runs/r1/result.json",
+        "/Workspace/Users/u@x.com/notes/evidence/x.md",
+        f"{base}/../result.json",
+        f"{base}/sub/x.md",
+    ):
+        with pytest.raises(ValueError):
+            await reader.write_file(bad, b"x")
 
 
 async def test_a_failing_running_poll_still_deletes_the_new_sandbox() -> None:
