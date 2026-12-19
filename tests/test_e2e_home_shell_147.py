@@ -10,6 +10,8 @@ Serves the built SPA from the live ``DualListenerServer`` (real CSP) and drives 
   product name -> Home, keeping the theme the owner picked.
 - Home (#149): the Tab order and the 2px focus outline (§15), isolate-on-hover from the
   keyboard and the pointer, and the request carried to ``#launch``.
+- The event display upgrades to its WebGL renderer (#151), stays the same named image, and
+  issues no GL draw calls once nothing moves (design spec §8.4).
 """
 
 from __future__ import annotations
@@ -135,6 +137,19 @@ window.__csp = [];
 document.addEventListener('securitypolicyviolation', (e) => window.__csp.push(e.violatedDirective));
 """
 
+# Counts every WebGL2 draw call the page issues (§8.4: none per second at rest).
+_DRAW_PROBE = """
+window.__draws = 0;
+for (const name of ['drawArrays', 'drawElements', 'drawArraysInstanced',
+                    'drawElementsInstanced', 'drawRangeElements']) {
+    const draw = WebGL2RenderingContext.prototype[name];
+    WebGL2RenderingContext.prototype[name] = function (...args) {
+        window.__draws += 1;
+        return draw.apply(this, args);
+    };
+}
+"""
+
 
 def test_home_and_launch_shell_in_real_chrome(
     pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -196,8 +211,11 @@ def test_home_and_launch_shell_in_real_chrome(
         csp: list[str] = []
         try:
             with sync_playwright() as p:
+                # SwiftShader keeps WebGL2 available in headless Chrome (frontend-motion-3d.md)
                 browser = p.chromium.launch(
-                    executable_path=CHROME_PATH, headless=True, args=["--no-sandbox"]
+                    executable_path=CHROME_PATH,
+                    headless=True,
+                    args=["--no-sandbox", "--enable-unsafe-swiftshader"],
                 )
 
                 def _open(size: tuple[int, int], theme: str | None, path: str) -> Any:
@@ -207,6 +225,7 @@ def test_home_and_launch_shell_in_real_chrome(
                             f"window.localStorage.setItem('codaf-theme', '{theme}')"
                         )
                     ctx.add_init_script(_CSP_PROBE)
+                    ctx.add_init_script(_DRAW_PROBE)
                     page = ctx.new_page()
                     page.on(
                         "console",
@@ -341,7 +360,23 @@ def test_home_and_launch_shell_in_real_chrome(
                             name = f"{page_id}-{view}-{theme}"
                             ctx, page = _open(size, theme, path)
                             assert page.locator(".pf-page").get_attribute("data-page") == page_id
+                            if page_id == "home":
+                                # The lazy three.js scene takes over the detector's box (#151)
+                                page.locator('.pf-det-box[data-renderer="webgl"]').wait_for()
                             _check_shell(page, name, theme, phone=size[0] <= 900)
+                            if page_id == "home" and view == "1440x900" and theme == "light":
+                                # Still one named image: the SVG, with the canvas hidden from AT
+                                det = page.locator(".pf-det-box")
+                                assert det.get_by_role("img").evaluate("e => e.tagName") == "svg"
+                                assert "Illustrative run" in det.get_by_role("img").get_attribute(
+                                    "aria-label"
+                                )
+                                assert det.locator("canvas").get_attribute("aria-hidden") == "true"
+                                # Nothing moves at rest, so nothing is drawn
+                                drawn = page.evaluate("window.__draws")
+                                page.wait_for_timeout(1000)
+                                assert drawn > 0
+                                assert page.evaluate("window.__draws") == drawn, "draws at rest"
                             page.screenshot(path=str(shots / f"147-{name}.png"))
                             if page_id == "home":
                                 page.screenshot(
