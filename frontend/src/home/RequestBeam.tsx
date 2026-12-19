@@ -1,3 +1,5 @@
+import { MotionSlot } from "./MotionSlot";
+
 /**
  * The request line (design spec §6.2): a field from the left margin into the detector centre,
  * joined by a hairline to the round Lava vertex button at the collision point. Home draws it on
@@ -50,9 +52,11 @@ export function RequestBeam({ text, onText, placeholder, onSubmit }: RequestBeam
           onChange={(e) => onText(e.target.value)}
         />
       </label>
-      <button type="submit" className="pf-vertex" aria-label="Launch the agent">
-        <VertexArrow />
-      </button>
+      <MotionSlot name="vertex" inputs={{ armed: text.trim().length > 0 }}>
+        <button type="submit" className="pf-vertex" aria-label="Launch the agent">
+          <VertexArrow />
+        </button>
+      </MotionSlot>
     </form>
   );
 }

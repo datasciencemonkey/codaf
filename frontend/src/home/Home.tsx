@@ -4,6 +4,7 @@ import { ILLUSTRATIVE_EVENT, type Track } from "./eventDisplay/model";
 import { goToLaunch } from "./handoff";
 import { HomeReadout, applyIsolation, markKey, readoutRows, type IsolateKey } from "./HomeReadout";
 import { HomeSections } from "./HomeSections";
+import { launchFromHome, useCollision } from "./motion";
 import { PageShell } from "./PageShell";
 import { FIELD_NAME, RequestBeam } from "./RequestBeam";
 import { TRACKS, trackInfo } from "./tracks";
@@ -30,12 +31,21 @@ export function Home() {
   const model = useMemo(() => ({ ...ILLUSTRATIVE_EVENT, track }), [track]);
   const rows = useMemo(() => readoutRows(model), [model]);
   const placeholder = trackInfo(track)?.placeholder ?? FIELD_NAME;
-  const launch = () => goToLaunch({ text, track });
+  // From the stage, Launch takes over the same detector, field, vertex and chips (§9)
+  const launch = (fromStage: boolean) =>
+    launchFromHome(() => goToLaunch({ text, track }), fromStage);
 
   useLayoutEffect(() => applyIsolation(detectorRef.current, isolated), [isolated, model]);
+  // The collision: once per session, from the first paint (§9)
+  useCollision(detectorRef);
 
-  const beam = (
-    <RequestBeam text={text} onText={setText} placeholder={placeholder} onSubmit={launch} />
+  const beam = (fromStage: boolean) => (
+    <RequestBeam
+      text={text}
+      onText={setText}
+      placeholder={placeholder}
+      onSubmit={() => launch(fromStage)}
+    />
   );
 
   return (
@@ -55,7 +65,7 @@ export function Home() {
         </div>
 
         <div className="pf-label pf-beam-cap">Your request</div>
-        {beam}
+        {beam(true)}
         <div className="pf-vertex-label" aria-hidden="true">
           Launch the agent
         </div>
@@ -91,7 +101,7 @@ export function Home() {
         <HomeReadout rows={rows} isolated={isolated} onHover={setHovered} onFocus={setFocused} />
       </div>
 
-      <HomeSections onPickTrack={(picked) => goToLaunch({ text, track: picked })} close={beam} />
+      <HomeSections onPickTrack={(picked) => goToLaunch({ text, track: picked })} close={beam(false)} />
     </PageShell>
   );
 }
