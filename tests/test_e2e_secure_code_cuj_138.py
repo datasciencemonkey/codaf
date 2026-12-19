@@ -298,7 +298,7 @@ def _launch_journey(
     user_code = page.get_by_test_id("launch-user-code")
     user_code.wait_for()
     code_text = (user_code.text_content() or "").strip()
-    assert page.locator(".pf-detector").get_attribute("data-pulse") == "ring-1"
+    assert page.locator(".pf-stage-detector").get_attribute("data-pulse") == "ring-1"
     box = page.get_by_label("Confirmation code")
     page.wait_for_function("() => document.activeElement?.ariaLabel === 'Confirmation code'")
     _no_secrets("Launch code issued")

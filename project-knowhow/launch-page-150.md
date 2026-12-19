@@ -1,9 +1,20 @@
 # Home/Launch Package 4: the Launch Page (#150)
 
 Design spec `docs/superpowers/specs/2026-12-18-partyfact-home-launch-design.md` §7. Files:
-`frontend/src/home/{Launch,SignInStep,LaunchDetector}.tsx`, `secureCodeClient.ts` (+ `.fake.ts`),
-`handoff.ts`, `tracks.ts`, the Launch section of `home.css`, the `#launch` branch in `Root.tsx`
-and one hand-off hook in `App.tsx`.
+`frontend/src/home/{Launch,SignInStep}.tsx`, `secureCodeClient.ts` (+ `.fake.ts`), `handoff.ts`,
+`tracks.ts` (chip order and placeholders; the `Track` type is `eventDisplay/model.ts`'s), the
+Launch section of `home.css`, the `#launch` branch in `Root.tsx` and one hand-off hook in
+`App.tsx`. Built on #148's event display (PR #159).
+
+## Detector
+- Launch draws `<EventDisplaySvg model={{ ...EMPTY_EVENT, track }} />` inside the Home stage's
+  `.pf-stage` / `.pf-stage-detector`, so the detector sits exactly where it does on Home (§7.1).
+  The wrapper carries `data-track` and, while a code is issued, `data-pulse="ring-1"`. The pulse
+  CSS targets ring 1 as `.pf-det > g:first-of-type > .pf-det-ring` (the first ring group in
+  EventDisplaySvg's markup); keep that in step if the SVG's structure changes.
+- A fixed 820px detector centred at 66 % runs off the right edge below about 1240px, and the
+  shell probe (`test_e2e_home_shell_147.py`, 901px) fails. `.pf-stage-detector` is
+  `min(820px, 66vw)` for this reason; do not give Launch its own fixed-size box.
 
 ## The request hand-off (Home → Launch → Chat)
 - Root swaps Home, Launch and `App` on the hash, so they are never mounted together and React
@@ -40,7 +51,7 @@ and one hand-off hook in `App.tsx`.
 - `useSignIn(client)` is the state machine. `SignInStep` renders it with `data-state`:
   `signed-out | starting | code | wrong-code | not-enabled | signed-in | expired`, plus `loading`,
   `unavailable` and `unreachable`. `data-done="true"` fills the step circle with Lava. The detector
-  gets `data-pulse="ring-1"` while a code is issued.
+  wrapper gets `data-pulse="ring-1"` while a code is issued.
 - Any failure with `restart: true` (invalid device code, three wrong tries, an expired or unknown
   flow) reads the same to the owner: signed out plus "That sign-in expired. Start again." A wrong
   code with tries left reads "That code didn't match. N tries left." ("1 try left"), and the input
@@ -56,10 +67,6 @@ and one hand-off hook in `App.tsx`.
 ## CSS and real-Chrome findings
 - Keyframe steps (`to`, `50%`) are not selectors. `homeStyles.test.ts` now drops `@keyframes`
   blocks before its "every selector contains `.pf-`" scan.
-- A **rotated** SVG circle's `getBoundingClientRect()` is the rotated square's box, about 1.37× its
-  diameter. The reference rotates each module band `11n`°, which made the containment probe report
-  spills at 390px. Shift the dashes with `stroke-dashoffset = −11n/360 × circumference` instead: it
-  draws the same picture with a square box.
 - A real verification URL (`https://adb-<16 digits>.<n>.azuredatabricks.net/device/verification`) is
   far longer than the reference's `https://<workspace>/…`. With `overflow-wrap: anywhere` it broke
   at the hyphen and took three lines, which pushed the panel into the "2 · Your request" label.

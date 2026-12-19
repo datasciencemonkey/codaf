@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatRenewsUntil } from "../auth/SecureCodeSignIn";
 import { handOffToChat, readLaunchDraft, saveLaunchDraft } from "./handoff";
-import { LaunchDetector } from "./LaunchDetector";
+import { EventDisplaySvg } from "./eventDisplay/EventDisplaySvg";
+import { EMPTY_EVENT } from "./eventDisplay/model";
 import { PageShell } from "./PageShell";
 import { createSecureCodeClient, type SecureCodeClient } from "./secureCodeClient";
 import { SignInStep, useSignIn, type SignInView } from "./SignInStep";
@@ -99,6 +100,8 @@ export function Launch({ client: given }: LaunchProps) {
   // Keep the draft in step, so a reload of #launch keeps what the owner typed
   useEffect(() => saveLaunchDraft({ text, track }), [text, track]);
 
+  // §7.1: the detector is empty until there is something true to show; only the quadrant moves
+  const model = useMemo(() => ({ ...EMPTY_EVENT, track }), [track]);
   const placeholder = trackInfo(track)?.placeholder ?? FIELD_NAME;
   const hasText = text.trim().length > 0;
   const signedOut = SIGNED_OUT_KINDS.has(view.kind);
@@ -157,7 +160,14 @@ export function Launch({ client: given }: LaunchProps) {
           {signedOut && <p className="pf-hint">You can chat now. Starting a run needs the secure-code sign-in.</p>}
         </div>
 
-        <LaunchDetector track={track} pulse={view.kind === "code"} />
+        {/* Ring 1 pulses while a sign-in code is issued (§7.2) */}
+        <div
+          className="pf-stage-detector"
+          data-track={track ?? "none"}
+          data-pulse={view.kind === "code" ? "ring-1" : undefined}
+        >
+          <EventDisplaySvg model={model} />
+        </div>
 
         {rows.length > 0 && (
           <table className="pf-readout">

@@ -220,7 +220,7 @@ describe("Launch sign-in states (design spec §7.2)", () => {
       expect(button).toHaveProperty("disabled", row.button.disabled);
     }
     expect(step().dataset.done, "step circle filled with Lava").toBe(String(row.done));
-    expect(container.querySelector(".pf-detector")?.getAttribute("data-pulse"), "ring 1 pulses").toBe(
+    expect(container.querySelector(".pf-stage-detector")?.getAttribute("data-pulse"), "ring 1 pulses").toBe(
       row.pulse ? "ring-1" : null
     );
     if (row.focus) await waitFor(() => expect(document.activeElement).toBe(row.focus!()));
@@ -252,13 +252,16 @@ describe("Launch request (design spec §7.4)", () => {
   it("moves the highlighted quadrant and the placeholder with the track; Not sure yet lights none", async () => {
     const { container } = await mount(createFakeSecureCodeClient());
     const field = screen.getByLabelText("What do you want validated?") as HTMLInputElement;
-    const lit = () => container.querySelector(".pf-detector")?.getAttribute("data-track");
-    expect(lit()).toBe("connected_isv");
+    // The detector lights the pressed track's quadrant and name; there are no runs on Launch
+    const lit = () => container.querySelector(".pf-det-label-on")?.textContent ?? null;
+    expect(lit()).toBe("CONNECTED ISV");
+    expect(container.querySelectorAll("[data-mark]")).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Delta Sharing" }));
     expect(field.placeholder).toBe("Validate my share for Delta Sharing");
-    expect(lit()).toBe("delta_sharing");
+    expect(lit()).toBe("DELTA SHARING");
     fireEvent.click(screen.getByRole("button", { name: "Not sure yet" }));
-    expect(lit()).toBe("none");
+    expect(lit()).toBeNull();
+    expect(container.querySelector(".pf-det-sector-on")).toBeNull();
   });
 
   it("enables the vertex with text and hands {text, track} to Chat, signed out too", async () => {

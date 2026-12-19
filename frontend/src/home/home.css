@@ -410,17 +410,11 @@
 /* ---- Launch (§7) ---- */
 
 /*
- * Launch is the Home stage with the headline swapped for the sign-in step (§7.1). The detector,
- * the request field, the vertex button and the chips are placed exactly as on Home (§6.2): the
- * detector centre is at 66 % / 55.5 % of the stage and every control is placed from it.
+ * Launch is the Home stage with the headline swapped for the sign-in step (§7.1). It reuses
+ * .pf-stage and .pf-stage-detector from the Home stage above, so the detector sits where it sits
+ * on Home; the request field, the vertex button and the chips are placed from its centre at
+ * 66 % / 55.5 % of the stage, as on Home (§6.2).
  */
-.pf-stage {
-  position: relative;
-  height: max(100vh, 760px);
-  min-height: 760px;
-  max-height: 1000px;
-  overflow: hidden;
-}
 
 .pf-label {
   font-weight: 600;
@@ -867,82 +861,9 @@ a.pf-code-url:hover {
   overflow-wrap: anywhere;
 }
 
-/* The empty detector (§8.1) */
-.pf-detector {
-  position: absolute;
-  left: 66%;
-  top: 55.5%;
-  width: 820px;
-  height: 820px;
-  transform: translate(-50%, -50%);
-}
-
-.pf-detector svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-}
-
-.pf-det-sector {
-  fill: var(--pf-ring-strong);
-  opacity: 0;
-  transition: opacity 200ms var(--pf-ease);
-}
-
-.pf-det-sector.is-on {
-  opacity: 0.09;
-}
-
-.pf-det-module {
-  fill: none;
-  stroke: var(--pf-fill);
-  stroke-width: 13;
-}
-
-.pf-det-ring {
-  fill: none;
-  stroke: var(--pf-ring);
-  stroke-width: 1;
-}
-
-.pf-det-ring.is-strong {
-  stroke: var(--pf-ring-strong);
-  stroke-width: 1.5;
-}
-
-.pf-det-divider {
-  stroke: var(--pf-ring);
-  stroke-width: 1;
-  stroke-dasharray: 2 6;
-}
-
-.pf-det-ringno {
-  font-family: var(--pf-mono);
-  font-size: 10px;
-  fill: var(--pf-ink-3);
-}
-
-.pf-det-name {
-  font-family: var(--pf-sans);
-  font-weight: 600;
-  font-size: 11.5px;
-  letter-spacing: 0.12em;
-  fill: var(--pf-ink-3);
-}
-
-.pf-det-name.is-on {
-  fill: var(--pf-ink);
-}
-
-.pf-det-core {
-  fill: var(--pf-fill);
-  stroke: var(--pf-ring-strong);
-}
-
 /* Code issued: ring 1 pulses between --pf-ring and --pf-ring-strong on a 1.6 s loop (§7.2) */
 @media (prefers-reduced-motion: no-preference) {
-  .pf-detector[data-pulse="ring-1"] .pf-det-ring.is-first {
+  .pf-stage-detector[data-pulse="ring-1"] .pf-det > g:first-of-type > .pf-det-ring {
     animation: pf-ring-pulse 1.6s ease-in-out infinite;
   }
 }
@@ -953,24 +874,13 @@ a.pf-code-url:hover {
   }
 }
 
-/* Phone (§6.4): the stage becomes one column, the detector full bleed and square */
+/* Phone (§6.4): the stage is one column (the detector rules are with the Home stage above) */
 @media (max-width: 900px) {
-  .pf-stage {
-    display: flex;
-    flex-direction: column;
-    height: auto;
-    min-height: 0;
-    max-height: none;
-    padding: 92px var(--pf-pad) 28px;
-    overflow: visible;
-  }
-
   .pf-steps,
   .pf-beam-cap,
   .pf-beam,
   .pf-under,
-  .pf-readout,
-  .pf-detector {
+  .pf-readout {
     position: static;
     width: auto;
     max-width: none;
@@ -1031,17 +941,6 @@ a.pf-code-url:hover {
 
   .pf-under {
     margin-top: 14px;
-  }
-
-  .pf-detector {
-    width: calc(100% + 2 * var(--pf-pad));
-    height: auto;
-    aspect-ratio: 1;
-    margin: 10px calc(-1 * var(--pf-pad)) 0;
-  }
-
-  .pf-detector svg {
-    overflow: hidden;
   }
 
   .pf-readout {
