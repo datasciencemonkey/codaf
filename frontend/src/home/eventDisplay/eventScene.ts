@@ -11,7 +11,8 @@
  * depth is added. Labels stay in the DOM: the scene reports how far each label's anchor has moved.
  *
  * The scene renders on demand. A frame is drawn only when something changed or is still moving
- * (the camera's spring); at rest the page issues no GL draw calls at all.
+ * (the camera's spring); at rest the page issues no GL draw calls at all. Motion the SVG plays
+ * (Home's collision draw-on, a quadrant's cross-fade) is mirrored in: one frame per change.
  */
 import {
   BoxGeometry,
@@ -51,7 +52,7 @@ import {
   type Point,
   type RingNumber,
 } from "./geometry";
-import { TRACKS, type Agent, type EventModel } from "./model";
+import { TRACKS, type Agent, type EventModel, type Track } from "./model";
 
 /** Solid sRGB hex colours read from the --pf-* tokens. */
 export interface EventPalette {
@@ -81,6 +82,15 @@ export interface MarkOpacity {
   block: number;
 }
 
+/**
+ * How far a mark is drawn on (Home's collision, design spec §9): the share of its line drawn
+ * out from the centre, and its result block's or amber bars' opacity, each 0–1.
+ */
+export interface MarkDraw {
+  line: number;
+  block: number;
+}
+
 export interface EventSceneOptions {
   canvas: HTMLCanvasElement;
   /** Created by the caller, so a missing WebGL2 context never reaches three's error path. */
@@ -104,6 +114,10 @@ export interface EventSceneHandle {
   setDrag(x: number, y: number): void;
   /** Opacity per mark id (run or stop), as the SVG draws it (hover isolation). */
   setMarkOpacity(opacity: Record<string, MarkOpacity>): void;
+  /** Draw-on per mark id; a mark that is not listed is drawn in full. */
+  setMarkDraw(draw: Record<string, MarkDraw>): void;
+  /** Each quadrant highlight's opacity as the SVG draws it (0.09 when pressed, 0 otherwise). */
+  setSectorOpacity(opacity: Partial<Record<Track, number>>): void;
   dispose(): void;
 }
 
@@ -134,6 +148,10 @@ const MAX_PIXEL_RATIO = 2;
  * opacity already includes it; this is the value until the first read.
  */
 const DRAFTED_ALPHA = 0.55;
+/** The pressed quadrant: --pf-ring-strong at 9 % (home.css `.pf-det-sector-on`). */
+const SECTOR_ALPHA = 0.09;
+/** An instance matrix that draws nothing: a block that has not landed yet. */
+const HIDDEN = new Matrix4().makeScale(0, 0, 0);
 
 const rad = (deg: number) => (deg * Math.PI) / 180;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -295,6 +313,19 @@ function helix(arc: Arc): { positions: number[]; endZ: number } {
   return { positions, endZ: -RUN_DRIFT * arc.length };
 }
 
+/** A placed rectangle's outline (a judge flag's bar, #169) as four segments at depth z. */
+function outline(at: Placement, z: number, out: number[]): void {
+  const [c, s] = polar(1, at.rotation);
+  const corner = (lx: number, ly: number): Point => [lx * c - ly * s, lx * s + ly * c];
+  const corners = [
+    corner(at.x, at.y),
+    corner(at.x + at.width, at.y),
+    corner(at.x + at.width, at.y + at.height),
+    corner(at.x, at.y + at.height),
+  ];
+  corners.forEach((p, i) => out.push(...world(p, z), ...world(corners[(i + 1) % 4], z)));
+}
+
 /** A placed rectangle of the SVG (in its turned frame) as a box matrix at depth z. */
 function blockMatrix(at: Placement, z: number, out: Matrix4): Matrix4 {
   const [cx, cy] = polar(1, at.rotation);
@@ -330,11 +361,24 @@ function stepSpring(s: Spring, target: number, dt: number): void {
 }
 
 interface Marks {
-  objects: (Line2 | InstancedMesh | Mesh)[];
-  runs: { id: string; agent: Agent; drafted: boolean; material: LineMaterial; width: number }[];
+  objects: (LineSegments2 | InstancedMesh | Mesh)[];
+  runs: {
+    id: string;
+    agent: Agent;
+    drafted: boolean;
+    material: LineMaterial;
+    width: number;
+    line: Line2;
+    segments: number;
+  }[];
   /** Instance index → mark id, for the result blocks and the stopped-action bars. */
   hits: string[];
   bars: string[];
+  /** Each instance's resting matrix, restored once its block has landed. */
+  hitMatrices: Matrix4[];
+  barMatrices: Matrix4[];
+  /** Judge flags' amber outline bars (#169), one fat-line object per flag. */
+  outlines: { id: string; line: LineSegments2; material: LineMaterial }[];
   hitMesh: InstancedMesh | null;
   barMesh: InstancedMesh | null;
   /** Anchors of the stop keys, in world space. */
@@ -360,6 +404,9 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
   let frameId = 0;
   let lastTime = 0;
   let markOpacity: Record<string, MarkOpacity> = {};
+  let markDraw: Record<string, MarkDraw> = {};
+  // Until the SVG's own values are read, the pressed quadrant is lit and the others are not
+  let sectorOpacity: Partial<Record<Track, number>> | null = null;
   const pointer = { x: 0, y: 0 };
   const drag = { x: 0, y: 0 };
   const pitch: Spring = { value: REST_PITCH, velocity: 0 };
@@ -380,8 +427,17 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
   const bandFront = new MeshBasicMaterial(offset);
   const bandSides = new MeshBasicMaterial(offset);
   const core = new MeshBasicMaterial({ ...offset, polygonOffsetFactor: 2, polygonOffsetUnits: 2 });
-  // The pressed quadrant: --pf-ring-strong at 9 % over the ground, pre-mixed and drawn first
-  const highlight = new MeshBasicMaterial({ side: DoubleSide, depthWrite: false });
+  // The quadrant highlights: --pf-ring-strong at up to 9 % over the ground, pre-mixed and drawn
+  // first. All four are built once, so pressing a chip cross-fades one into the other (§9)
+  const sectors = TRACKS.map(({ id }) => {
+    const out: number[] = [];
+    const [a0, a1] = quadrantSpan(id);
+    sector(out, CORE_RADIUS, OUTER_BAND.outer, a0, a1, 0);
+    const mesh = new Mesh(soup(out), new MeshBasicMaterial({ side: DoubleSide, depthWrite: false }));
+    mesh.renderOrder = -3;
+    mesh.visible = false;
+    return { id, mesh, material: mesh.material as MeshBasicMaterial };
+  });
   const thin = new LineMaterial({ linewidth: 1 });
   const rim = new LineMaterial({ linewidth: 1 });
   const strong = new LineMaterial({ linewidth: 1.5 });
@@ -406,6 +462,7 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
   const dottedLines = new LineSegments2(rules.dotted, dotted);
   dottedLines.computeLineDistances();
   scene.add(
+    ...sectors.map((q) => q.mesh),
     wallMesh,
     new Mesh(bands.front, bandFront),
     new Mesh(bands.sides, bandSides),
@@ -416,6 +473,7 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
     dottedLines,
   );
   const staticGeometries = [
+    ...sectors.map((q) => q.mesh.geometry),
     wallMesh.geometry,
     bands.front,
     bands.sides,
@@ -439,10 +497,9 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
   });
 
   let marks: Marks | null = null;
-  let highlightMesh: Mesh | null = null;
 
   function buildMarks(next: EventModel): Marks {
-    const { runs, stops } = layoutEvent(next);
+    const { runs, stops, flags } = layoutEvent(next);
     const objects: Marks["objects"] = [];
     const lines: Marks["runs"] = [];
     const line = (id: string, agent: Agent, arc: Arc, drafted: boolean) => {
@@ -459,7 +516,15 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
       object.renderOrder = 10 + objects.length;
       if (drafted) object.computeLineDistances();
       objects.push(object);
-      lines.push({ id, agent, drafted, material, width: lineWidth });
+      lines.push({
+        id,
+        agent,
+        drafted,
+        material,
+        width: lineWidth,
+        line: object,
+        segments: arc.points.length - 1,
+      });
       return endZ;
     };
 
@@ -472,8 +537,15 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
         hitMatrices.push(blockMatrix(run.result, endZ, new Matrix4()));
       }
     }
+    // Amber instances: a stop's two bars, and a stopped run's halt block where its results
+    // would have landed (#169)
     const bars: string[] = [];
     const barMatrices: Matrix4[] = [];
+    for (const run of runs) {
+      if (!run.halt) continue;
+      bars.push(run.id);
+      barMatrices.push(blockMatrix(run.halt, -RUN_DRIFT * run.arc.length, new Matrix4()));
+    }
     const keys: Vector3[] = [];
     for (const stop of stops) {
       const endZ = line(stop.id, stop.agent, stop.arc, false);
@@ -483,6 +555,21 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
       }
       keys.push(new Vector3(...world(stop.keyAt, endZ)));
     }
+    // Judge flags (#169): a branch to ring 3 ending in amber outline bars at 1.5 CSS px, which
+    // the SVG draws with a non-scaling stroke, so they are not scaled with the box. Their keys
+    // follow the stops' in the DOM, and so here.
+    const outlines: Marks["outlines"] = [];
+    for (const flag of flags) {
+      const endZ = line(flag.id, flag.agent, flag.arc, false);
+      const positions: number[] = [];
+      for (const bar of flag.bars) outline(bar, endZ, positions);
+      const material = new LineMaterial({ linewidth: 1.5, depthTest: false });
+      const object = new LineSegments2(segments(positions), material);
+      object.renderOrder = 100;
+      objects.push(object);
+      outlines.push({ id: flag.id, line: object, material });
+      keys.push(new Vector3(...world(flag.keyAt, endZ)));
+    }
     const instanced = (material: MeshBasicMaterial, list: Matrix4[]) => {
       if (list.length === 0) return null;
       const mesh = new InstancedMesh(boxGeometry, material, list.length);
@@ -491,12 +578,25 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
         mesh.setColorAt(i, new Color());
       });
       mesh.renderOrder = 100;
+      // Instances are hidden and shown while the collision plays; never cull on a stale sphere
+      mesh.frustumCulled = false;
       objects.push(mesh);
       return mesh;
     };
     const hitMesh = instanced(hitMaterial, hitMatrices);
     const barMesh = instanced(barMaterial, barMatrices);
-    return { objects, runs: lines, hits, bars, hitMesh, barMesh, keys };
+    return {
+      objects,
+      runs: lines,
+      hits,
+      bars,
+      hitMatrices,
+      barMatrices,
+      outlines,
+      hitMesh,
+      barMesh,
+      keys,
+    };
   }
 
   function destroyMarks(): void {
@@ -507,29 +607,39 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
       else object.geometry.dispose();
     }
     for (const run of marks.runs) run.material.dispose();
+    for (const flag of marks.outlines) flag.material.dispose();
     marks = null;
   }
 
   function applyModel(): void {
     destroyMarks();
-    if (highlightMesh) {
-      scene.remove(highlightMesh);
-      highlightMesh.geometry.dispose();
-      highlightMesh = null;
-    }
-    if (model.track) {
-      const [a0, a1] = quadrantSpan(model.track);
-      const out: number[] = [];
-      sector(out, CORE_RADIUS, OUTER_BAND.outer, a0, a1, 0);
-      highlightMesh = new Mesh(soup(out), highlight);
-      highlightMesh.renderOrder = -3;
-      scene.add(highlightMesh);
-    }
     marks = buildMarks(model);
     // An empty model (Launch) has no marks, and three logs an error for add() with no object
     if (marks.objects.length > 0) scene.add(...marks.objects);
     applyColours();
+    applyDraw();
     applyLineScale();
+  }
+
+  const landed = (id: string) => clamp(markDraw[id]?.block ?? 1, 0, 1);
+
+  /** The collision's draw-on: a line's first segments, and only the blocks that have landed. */
+  function applyDraw(): void {
+    if (!marks) return;
+    for (const run of marks.runs) {
+      const share = clamp(markDraw[run.id]?.line ?? 1, 0, 1);
+      run.line.visible = share > 0;
+      run.line.geometry.instanceCount =
+        share >= 1 ? run.segments : Math.max(1, Math.ceil(share * run.segments));
+    }
+    const place = (mesh: InstancedMesh | null, ids: string[], rest: Matrix4[]) => {
+      if (!mesh) return;
+      ids.forEach((id, i) => mesh.setMatrixAt(i, landed(id) > 0 ? rest[i] : HIDDEN));
+      mesh.instanceMatrix.needsUpdate = true;
+    };
+    place(marks.hitMesh, marks.hits, marks.hitMatrices);
+    place(marks.barMesh, marks.bars, marks.barMatrices);
+    for (const flag of marks.outlines) flag.line.visible = landed(flag.id) > 0;
   }
 
   function applyColours(): void {
@@ -538,7 +648,15 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
     bandFront.color.set(palette.fill);
     bandSides.color.copy(mix(palette.fill, palette.ring, 0.2));
     core.color.set(palette.fill);
-    highlight.color.copy(mix(palette.ground, palette.ringStrong, 0.09));
+    for (const q of sectors) {
+      const alpha = sectorOpacity
+        ? clamp(sectorOpacity[q.id] ?? 0, 0, 1)
+        : q.id === model.track
+          ? SECTOR_ALPHA
+          : 0;
+      q.mesh.visible = alpha > 0.001;
+      q.material.color.copy(mix(palette.ground, palette.ringStrong, alpha));
+    }
     thin.color.set(palette.ring);
     strong.color.set(palette.ringStrong);
     dotted.color.set(palette.ring);
@@ -552,11 +670,18 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
     }
     const tint = (mesh: InstancedMesh | null, ids: string[], colour: string) => {
       if (!mesh) return;
-      ids.forEach((id, i) => mesh.setColorAt(i, mix(palette.ground, colour, alpha(id, "block"))));
+      ids.forEach((id, i) =>
+        mesh.setColorAt(i, mix(palette.ground, colour, alpha(id, "block") * landed(id))),
+      );
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     };
     tint(marks.hitMesh, marks.hits, palette.hit);
     tint(marks.barMesh, marks.bars, palette.deposit);
+    for (const flag of marks.outlines) {
+      flag.material.color.copy(
+        mix(palette.ground, palette.deposit, alpha(flag.id, "block") * landed(flag.id)),
+      );
+    }
   }
 
   /** Lines are in CSS px; the SVG's strokes scale with the box, so these do too. */
@@ -708,11 +833,26 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
       applyColours();
       request();
     },
+    setMarkDraw(next) {
+      const ids = new Set([...Object.keys(next), ...Object.keys(markDraw)]);
+      const same = (id: string, part: keyof MarkDraw) =>
+        (next[id]?.[part] ?? 1) === (markDraw[id]?.[part] ?? 1);
+      if ([...ids].every((id) => same(id, "line") && same(id, "block"))) return;
+      markDraw = { ...next };
+      applyColours();
+      applyDraw();
+      request();
+    },
+    setSectorOpacity(next) {
+      if (sectorOpacity && TRACKS.every(({ id }) => next[id] === sectorOpacity![id])) return;
+      sectorOpacity = { ...next };
+      applyColours();
+      request();
+    },
     dispose() {
       disposed = true;
       if (frameId) cancelAnimationFrame(frameId);
       destroyMarks();
-      highlightMesh?.geometry.dispose();
       warmLine.geometry.dispose();
       warmDash.geometry.dispose();
       warmInstanced.dispose();
@@ -724,7 +864,7 @@ export function createEventScene(options: EventSceneOptions): EventSceneHandle {
         bandFront,
         bandSides,
         core,
-        highlight,
+        ...sectors.map((q) => q.material),
         thin,
         strong,
         dotted,

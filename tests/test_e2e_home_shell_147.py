@@ -12,6 +12,11 @@ Serves the built SPA from the live ``DualListenerServer`` (real CSP) and drives 
   keyboard and the pointer, and the request carried to ``#launch``.
 - The event display upgrades to its WebGL renderer (#151), stays the same named image, and
   issues no GL draw calls once nothing moves (design spec §8.4).
+- Motion (#152, design spec §9): the collision draws the runs on once and is still by about
+  2 s; a chip cross-fades the quadrant; a guardrail row at mid-viewport lights its ring; the
+  vertex press switches to Launch in a view transition with the detector, field, vertex and
+  chips left in place and the vertex ring expanding. Under reduced motion: the finished
+  picture at once, the SVG renderer only, and an instant switch.
 """
 
 from __future__ import annotations
@@ -142,6 +147,41 @@ window.__csp = [];
 document.addEventListener('securitypolicyviolation', (e) => window.__csp.push(e.violatedDirective));
 """
 
+# Records the motion (§9): data-collision changes (with times), every draw-on fraction written,
+# vertex ring expansions (data-fire) and view transitions started.
+_MOTION_PROBE = """
+window.__motion = {collision: [], draws: [], fire: 0, vt: 0};
+new MutationObserver((records) => {
+    for (const m of records) {
+        const el = m.target;
+        if (m.attributeName === 'data-collision') {
+            window.__motion.collision.push([el.dataset.collision ?? null, performance.now()]);
+        } else if (m.attributeName === 'data-draw' && el.dataset.draw) {
+            window.__motion.draws.push(Number(el.dataset.draw));
+        } else if (m.attributeName === 'data-fire' && el.hasAttribute('data-fire')) {
+            window.__motion.fire += 1;
+        }
+    }
+}).observe(document, {attributes: true, subtree: true,
+    attributeFilter: ['data-collision', 'data-draw', 'data-fire']});
+const start = Document.prototype.startViewTransition;
+if (start) {
+    Document.prototype.startViewTransition = function (...args) {
+        window.__motion.vt += 1;
+        return start.apply(this, args);
+    };
+}
+"""
+
+_COLLISION_SETTLED_JS = "() => !document.querySelector('[data-collision]')"
+
+# Where the four elements Home hands to Launch sit (§9: they do not move)
+_STAGE_BOXES_JS = """() => Object.fromEntries(['.pf-stage-detector', '.pf-stage .pf-field',
+    '.pf-stage .pf-vertex', '.pf-stage .pf-chips'].map((s) => {
+        const r = document.querySelector(s).getBoundingClientRect();
+        return [s, [r.left, r.top, r.width, r.height].map((n) => Math.round(n))];
+    }))"""
+
 # Counts every WebGL2 draw call the page issues (§8.4: none per second at rest).
 _DRAW_PROBE = """
 window.__draws = 0;
@@ -223,14 +263,20 @@ def test_home_and_launch_shell_in_real_chrome(
                     args=["--no-sandbox", "--enable-unsafe-swiftshader"],
                 )
 
-                def _open(size: tuple[int, int], theme: str | None, path: str) -> Any:
-                    ctx = browser.new_context(viewport={"width": size[0], "height": size[1]})
+                def _open(
+                    size: tuple[int, int], theme: str | None, path: str, reduced: bool = False
+                ) -> Any:
+                    ctx = browser.new_context(
+                        viewport={"width": size[0], "height": size[1]},
+                        reduced_motion="reduce" if reduced else "no-preference",
+                    )
                     if theme:
                         ctx.add_init_script(
                             f"window.localStorage.setItem('codaf-theme', '{theme}')"
                         )
                     ctx.add_init_script(_CSP_PROBE)
                     ctx.add_init_script(_DRAW_PROBE)
+                    ctx.add_init_script(_MOTION_PROBE)
                     page = ctx.new_page()
                     page.on(
                         "console",
@@ -346,13 +392,61 @@ def test_home_and_launch_shell_in_real_chrome(
                     page.mouse.move(1, 880)
                     on.first.wait_for(state="detached")
 
-                    # Submit carries the typed text and the pressed track to Launch (#150 reads it)
+                    # A guardrail row crossing the middle of the viewport lights its ring (§6.3)
+                    page.locator(".pf-layer").nth(1).evaluate(
+                        """(el) => window.scrollTo(0, el.getBoundingClientRect().top + scrollY
+                            - innerHeight / 2 + el.offsetHeight / 2)"""
+                    )
+                    page.wait_for_function(
+                        "() => document.querySelector('.pf-wedge').dataset.ring === '2'"
+                    )
+                    ring = ".pf-wedge .pf-det > g:nth-of-type(2) > .pf-det-ring"
+                    page.wait_for_function(
+                        f"() => document.querySelector('{ring}').getAnimations().length === 0"
+                    )
+                    lit_ring = page.evaluate(
+                        f"""() => {{ const cs = getComputedStyle(document.querySelector('{ring}'));
+                            return [cs.stroke, cs.strokeWidth]; }}"""
+                    )
+                    assert lit_ring == [INK[theme], "2px"], lit_ring
+                    page.evaluate("window.scrollTo(0, 0)")
+                    page.wait_for_function("() => !document.querySelector('.pf-wedge[data-ring]')")
+
+                    # A chip cross-fades the quadrant highlight in 200 ms (§9)
                     page.get_by_role("button", name="MCPM").click()
+                    quads = ".pf-stage .pf-det-quad"
+                    page.wait_for_function(
+                        f"() => [...document.querySelectorAll('{quads}')]"
+                        ".every((q) => q.getAnimations().length === 0)"
+                    )
+                    lit_quads = page.evaluate(
+                        f"""() => Object.fromEntries([...document.querySelectorAll('{quads}')]
+                            .map((q) => [q.dataset.track, getComputedStyle(q).opacity,
+                                         getComputedStyle(q).transitionDuration])
+                            .map(([t, o, d]) => [t, `${{o}} ${{d}}`]))"""
+                    )
+                    assert lit_quads == {
+                        "connected_isv": "0 0.2s",
+                        "mcpm": "0.09 0.2s",
+                        "built_on": "0 0.2s",
+                        "delta_sharing": "0 0.2s",
+                    }, lit_quads
+
+                    # Submit carries the typed text and the pressed track to Launch (#150 reads
+                    # it), in a view transition that leaves the detector, the field, the vertex
+                    # and the chips where they are while the vertex ring expands (§9)
                     field = page.get_by_role("textbox", name="What do you want validated?").first
                     field.fill("Validate my MCP server for acme")
+                    boxes = page.evaluate(_STAGE_BOXES_JS)
                     field.press("Enter")
-                    page.wait_for_function("location.hash === '#launch'")
+                    page.wait_for_function("() => location.hash === '#launch'")
                     page.locator('.pf-page[data-page="launch"]').wait_for()
+                    motion = page.evaluate("window.__motion")
+                    assert (motion["vt"], motion["fire"]) == (1, 1), motion
+                    after = page.evaluate(_STAGE_BOXES_JS)
+                    # Launch's chip row has a fifth chip ("Not sure yet"), so only its width grows
+                    after[".pf-stage .pf-chips"][2] = boxes[".pf-stage .pf-chips"][2]
+                    assert after == boxes, (boxes, after)
                     draft = page.evaluate("sessionStorage.getItem('pf-launch-draft')")
                     assert json.loads(draft) == {
                         "text": "Validate my MCP server for acme",
@@ -368,6 +462,8 @@ def test_home_and_launch_shell_in_real_chrome(
                             if page_id == "home":
                                 # The lazy three.js scene takes over the detector's box (#151)
                                 page.locator('.pf-det-box[data-renderer="webgl"]').wait_for()
+                                # The collision plays once, then everything is still (§9)
+                                page.wait_for_function(_COLLISION_SETTLED_JS)
                             _check_shell(page, name, theme, phone=size[0] <= 900)
                             if page_id == "home" and view == "1440x900" and theme == "light":
                                 # Still one named image: the SVG, with the canvas hidden from AT
@@ -377,6 +473,17 @@ def test_home_and_launch_shell_in_real_chrome(
                                     "aria-label"
                                 )
                                 assert det.locator("canvas").get_attribute("aria-hidden") == "true"
+                                # The collision drew the runs on once and was still by about 2 s.
+                                # The timeline is 1.92 s from the layout effect that sets
+                                # data-collision; the observer records it only at the end of
+                                # that commit task, which a slow runner stretches (1.78 s seen in
+                                # CI), and GSAP's chunk and software GL can add time at the end.
+                                motion = page.evaluate("window.__motion")
+                                states = [state for state, _ in motion["collision"]]
+                                assert states == ["playing", None], motion["collision"]
+                                took = motion["collision"][1][1] - motion["collision"][0][1]
+                                assert 1500 <= took < 8000, took
+                                assert any(0 < d < 1 for d in motion["draws"]), "nothing drew on"
                                 # Nothing moves at rest, so nothing is drawn
                                 drawn = page.evaluate("window.__draws")
                                 page.wait_for_timeout(1000)
@@ -391,6 +498,24 @@ def test_home_and_launch_shell_in_real_chrome(
                                 _check_home(page, theme)
                             csp.extend(page.evaluate("window.__csp"))
                             ctx.close()
+
+                # Reduced motion (§9): the finished picture at once on the SVG renderer, no draw-on,
+                # and the vertex switches to Launch with no transition and no ring expansion
+                ctx, page = _open((1440, 900), "light", "/", reduced=True)
+                page.wait_for_timeout(500)
+                assert page.locator(".pf-det-box").first.get_attribute("data-renderer") == "svg"
+                assert page.locator(".pf-det-box canvas").count() == 0
+                assert page.evaluate("window.__draws") == 0
+                assert page.locator(".pf-det [data-draw], .pf-det [style*='dash']").count() == 0
+                page.screenshot(path=str(shots / "152-home-1440x900-light-reduced.png"))
+                field = page.get_by_role("textbox", name="What do you want validated?").first
+                field.fill("Validate acme")
+                page.get_by_role("button", name="Launch the agent").first.click()
+                page.locator('.pf-page[data-page="launch"]').wait_for()
+                motion = page.evaluate("window.__motion")
+                assert motion == {"collision": [], "draws": [], "fire": 0, "vt": 0}, motion
+                csp.extend(page.evaluate("window.__csp"))
+                ctx.close()
 
                 # Between the two breakpoints the bar still fits (links hidden or not)
                 for path in ("/", "/#launch"):

@@ -1,6 +1,8 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { EventDisplaySvg } from "./eventDisplay/EventDisplaySvg";
 import { ILLUSTRATIVE_EVENT, type EventModel, type Track } from "./eventDisplay/model";
+import { watchMiddleRow } from "./motion";
+import { MotionSlot } from "./MotionSlot";
 import { PAGE_HASH } from "./routes";
 import { TRACKS } from "./tracks";
 
@@ -62,7 +64,9 @@ function RunSection() {
       <ol className="pf-record">
         {STEPS.map(([heading, text], i) => (
           <li key={heading}>
-            <span className="pf-num pf-record-n">{String(i + 1).padStart(2, "0")}</span>
+            <MotionSlot name="run-record">
+              <span className="pf-num pf-record-n">{String(i + 1).padStart(2, "0")}</span>
+            </MotionSlot>
             <h3 className="pf-h3">{heading}</h3>
             <p>{text}</p>
           </li>
@@ -101,6 +105,14 @@ const LAYERS: { heading: string; text: string; example?: string }[] = [
 const WEDGE_EVENT: EventModel = { ...ILLUSTRATIVE_EVENT, track: null };
 
 function LayersSection() {
+  const listRef = useRef<HTMLOListElement | null>(null);
+  // The ring of the row crossing the middle of the viewport (§6.3), or none
+  const [ring, setRing] = useState<number | null>(null);
+  useEffect(() => {
+    const rows = [...(listRef.current?.children ?? [])];
+    return watchMiddleRow(rows, (i) => setRing(i === null ? null : i + 1));
+  }, []);
+
   return (
     <section className="pf-section" id="layers" aria-labelledby="layers-title">
       <SectionHead
@@ -115,11 +127,11 @@ function LayersSection() {
       />
       <div className="pf-layers">
         {/* The right half of the stage's detector; the stage's readout already states it */}
-        <div className="pf-wedge" aria-hidden="true">
+        <div className="pf-wedge" aria-hidden="true" data-ring={ring ?? undefined}>
           <EventDisplaySvg model={WEDGE_EVENT} />
         </div>
         <div>
-          <ol className="pf-layer-list">
+          <ol ref={listRef} className="pf-layer-list">
             {LAYERS.map((layer, i) => (
               <li className="pf-layer" key={layer.heading}>
                 <span className="pf-num pf-layer-n">{i + 1}</span>

@@ -111,7 +111,10 @@ describe("EventDisplaySvg mark encodings (§3)", () => {
     [null, null],
   ] as const)("highlights the pressed track's quadrant (%s)", (track, name) => {
     const { container } = render(<EventDisplaySvg model={{ ...EMPTY_EVENT, track }} />);
-    expect(container.querySelectorAll(".pf-det-sector-on")).toHaveLength(name ? 1 : 0);
+    // Every quadrant is drawn, so a chip can cross-fade; only the pressed one is lit
+    expect(container.querySelectorAll(".pf-det-quad")).toHaveLength(4);
+    const lit = [...container.querySelectorAll(".pf-det-sector-on")];
+    expect(lit.map((q) => q.getAttribute("data-track"))).toEqual(track ? [track] : []);
     const on = [...container.querySelectorAll(".pf-det-label-on")].map((l) => l.textContent);
     expect(on).toEqual(name ? [name] : []);
     // Launch's empty detector draws no runs at all

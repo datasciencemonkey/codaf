@@ -28,6 +28,8 @@ const sceneModule = vi.hoisted(() => {
         setPointer: vi.fn(),
         setDrag: vi.fn(),
         setMarkOpacity: vi.fn(),
+        setMarkDraw: vi.fn(),
+        setSectorOpacity: vi.fn(),
         dispose: vi.fn(),
       } as FakeScene;
       scenes.push(scene);
@@ -271,5 +273,72 @@ describe("EventDisplay renderer switch", () => {
     const opacity = scene.setMarkOpacity.mock.lastCall![0];
     expect(opacity["run-2"]).toEqual({ line: 0.25, block: 1 });
     expect(opacity["run-1"]).toEqual({ line: 1, block: 1 });
+  });
+
+  it("mirrors a stopped run's halt block and a judge flag's branch and outlines too (#169)", async () => {
+    const model = {
+      ...EMPTY_EVENT,
+      runs: [{ id: "r", agent: "codex" as const, heading: -40, rho: 900, state: "stopped" as const }],
+      flags: [{ id: "f", agent: "claude" as const, heading: -60, rho: 900, key: "A" }],
+    };
+    render(<EventDisplay model={model} />);
+    await sceneLoaded();
+    const [scene] = sceneModule.scenes;
+    await act(async () => {
+      box().querySelector<SVGElement>(".pf-det-halt")!.style.opacity = "0.5";
+      box().querySelector<SVGElement>(".pf-det-flag-run")!.style.opacity = "0.25";
+      await Promise.resolve();
+      await nextFrame();
+    });
+    const opacity = scene.setMarkOpacity.mock.lastCall![0];
+    expect(opacity.r).toEqual({ line: 1, block: 0.5 });
+    expect(opacity.f).toEqual({ line: 0.25, block: 1 });
+  });
+
+  it("mirrors the collision's draw-on into the scene, from its first frame until the marks settle", async () => {
+    render(<EventDisplay model={ILLUSTRATIVE_EVENT} />);
+    const run1 = box().querySelector<SVGGElement>('[data-mark="run-1"]')!;
+    // Home's collision (home/motion.ts) is under way when the scene arrives
+    run1.dataset.draw = "0.4";
+    run1.dataset.land = "0";
+    await sceneLoaded();
+    const [scene] = sceneModule.scenes;
+    expect(scene.setMarkDraw.mock.lastCall![0]).toEqual({ "run-1": { line: 0.4, block: 0 } });
+
+    await act(async () => {
+      run1.dataset.draw = "1";
+      run1.dataset.land = "0.5";
+      await Promise.resolve();
+      await nextFrame();
+    });
+    expect(scene.setMarkDraw.mock.lastCall![0]).toEqual({ "run-1": { line: 1, block: 0.5 } });
+
+    await act(async () => {
+      delete run1.dataset.draw;
+      delete run1.dataset.land;
+      await Promise.resolve();
+      await nextFrame();
+    });
+    expect(scene.setMarkDraw.mock.lastCall![0]).toEqual({});
+  });
+
+  it("mirrors each quadrant's highlight opacity into the scene, so a chip's cross-fade shows", async () => {
+    render(<EventDisplay model={{ ...EMPTY_EVENT, track: "mcpm" }} />);
+    await sceneLoaded();
+    const [scene] = sceneModule.scenes;
+    const quad = (track: string) =>
+      box().querySelector<SVGPathElement>(`.pf-det-quad[data-track="${track}"]`)!;
+
+    // Mid cross-fade (home.css transitions each quadrant's opacity over 200 ms)
+    await act(async () => {
+      quad("mcpm").style.opacity = "0.03";
+      quad("built_on").style.opacity = "0.06";
+      await Promise.resolve();
+      await nextFrame();
+    });
+    const opacity = scene.setSectorOpacity.mock.lastCall![0];
+    expect(opacity.mcpm).toBeCloseTo(0.03);
+    expect(opacity.built_on).toBeCloseTo(0.06);
+    expect(Object.keys(opacity).sort()).toEqual(["built_on", "connected_isv", "delta_sharing", "mcpm"]);
   });
 });
