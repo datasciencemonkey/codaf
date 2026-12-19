@@ -11,7 +11,7 @@ import type {
  *
  * It behaves like the backend's two-code flow: `start` issues a code, `confirm` takes the
  * matching confirmation code, a wrong code uses one of three tries, the third ends the flow, and
- * sign-out returns to signed out. Set `startFailure` / `confirmFailure` to answer with a fixed
+ * sign-out returns to signed out. Set `startFailure` / `confirmFailure` / `signOutFailure` to answer with a fixed
  * backend error instead (device code not enabled, invalid device code, …). `hold()` keeps the
  * next call pending until `release()`, to see in-between states such as Starting.
  */
@@ -20,6 +20,7 @@ export interface FakeSecureCodeClient extends SecureCodeClient {
   owner: string | null;
   startFailure: SecureCodeFailure | null;
   confirmFailure: SecureCodeFailure | null;
+  signOutFailure: SecureCodeFailure | null;
   readonly calls: string[];
   /** The confirmation code the fake IdP accepts for the current flow. */
   readonly confirmationCode: string;
@@ -53,6 +54,7 @@ export function createFakeSecureCodeClient(
     owner: init.owner === undefined ? "owner@partner.com" : init.owner,
     startFailure: null,
     confirmFailure: null,
+    signOutFailure: null,
     calls: [],
     confirmationCode: "CONF0001",
     hold() {
@@ -112,6 +114,7 @@ export function createFakeSecureCodeClient(
     async signOut(): Promise<Result<SecureCodeStatus>> {
       fake.calls.push("signOut");
       await gate;
+      if (fake.signOutFailure) return { ok: false, error: fake.signOutFailure };
       fake.session = SIGNED_OUT;
       return { ok: true, value: SIGNED_OUT };
     },

@@ -20,7 +20,7 @@ const NOT_ENABLED =
 
 const step = () => screen.getByRole("region", { name: "Sign in" });
 const signInButton = () => screen.getByRole("button", { name: /^Sign in (with secure code|again)$/ });
-const confirmBox = () => screen.getByLabelText("Confirmation code");
+const confirmBox = () => screen.getByLabelText(/confirmation code/i);
 
 async function mount(fake: FakeSecureCodeClient) {
   const view = render(<Launch client={fake} />);
@@ -157,6 +157,40 @@ const TABLE: Row[] = [
     button: { name: "Sign in with secure code", disabled: true },
     done: false,
     pulse: false,
+    // The only button is disabled, so focus goes to the reason
+    focus: () => within(step()).getByText(NOT_ENABLED),
+    readout: SIGNED_OUT_READOUT,
+  },
+  {
+    state: "wrong confirmation code, last try",
+    reach: async () => {
+      await openCode();
+      await finish("WRONG1");
+      await finish("WRONG2");
+    },
+    shows: ["That code didn't match. 1 try left."],
+    button: { name: "Finish sign-in", disabled: false },
+    done: false,
+    pulse: true,
+    focus: confirmBox,
+    readout: SIGNED_OUT_READOUT,
+  },
+  {
+    state: "sign-in that cannot be saved (a restart that is not an expiry)",
+    reach: async (fake) => {
+      await openCode();
+      fake.confirmFailure = fakeFailure("store_error", "CoDAF couldn't save the sign-in. Start again.", {
+        restart: true,
+      });
+      fireEvent.change(confirmBox(), { target: { value: fake.confirmationCode } });
+      fireEvent.click(screen.getByRole("button", { name: "Finish sign-in" }));
+      await waitFor(() => expect(step().dataset.state).toBe("signed-out"));
+    },
+    shows: ["Workers: running as you (OBO, limited)", "CoDAF couldn't save the sign-in. Start again."],
+    button: { name: "Sign in with secure code", disabled: false },
+    done: false,
+    pulse: false,
+    focus: signInButton,
     readout: SIGNED_OUT_READOUT,
   },
   {
@@ -168,6 +202,43 @@ const TABLE: Row[] = [
     done: true,
     pulse: false,
     focus: () => screen.getByLabelText("What do you want validated?"),
+    readout: [
+      ["Identity", "owner@partner.com"],
+      ["Reach", "all-apis"],
+      ["Renews until", formatRenewsUntil(RENEWS, new Date())],
+    ],
+  },
+  {
+    state: "signed out with Sign out",
+    session: "signed_in",
+    reach: async () => {
+      // A real click focuses the button; jsdom's does not
+      screen.getByRole("button", { name: "Sign out" }).focus();
+      fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+      await waitFor(() => expect(step().dataset.state).toBe("signed-out"));
+    },
+    shows: ["Workers: running as you (OBO, limited)"],
+    button: { name: "Sign in with secure code", disabled: false },
+    done: false,
+    pulse: false,
+    focus: signInButton,
+    readout: SIGNED_OUT_READOUT,
+  },
+  {
+    state: "sign-out that fails",
+    session: "signed_in",
+    reach: async (fake) => {
+      fake.signOutFailure = fakeFailure("server", "PartyFact had a problem. Try again.");
+      // A real click focuses the button; jsdom's does not
+      screen.getByRole("button", { name: "Sign out" }).focus();
+      fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+      await within(step()).findByText("PartyFact had a problem. Try again.");
+    },
+    shows: ["PartyFact had a problem. Try again."],
+    button: { name: "Sign out", disabled: false },
+    done: true,
+    pulse: false,
+    focus: () => screen.getByRole("button", { name: "Sign out" }),
     readout: [
       ["Identity", "owner@partner.com"],
       ["Reach", "all-apis"],

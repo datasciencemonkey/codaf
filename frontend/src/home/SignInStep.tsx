@@ -20,11 +20,19 @@ export type SignInView =
   | { kind: "starting"; again: boolean }
   | { kind: "code"; flow: CodeFlow; error: string | null; busy: boolean }
   | { kind: "not_enabled"; message: string }
-  | { kind: "signed_in"; renewsUntil: number; scopes: string[]; busy: boolean }
+  | { kind: "signed_in"; renewsUntil: number; scopes: string[]; busy: boolean; note: string | null }
   | { kind: "expired"; note: string | null };
 
 /** §7.2: a dead flow (invalid device code, three wrong tries, expired) reads the same to the owner. */
 export const RESTART_NOTE = "That sign-in expired. Start again.";
+
+/** The backend codes for a flow that is gone. Other restarts keep their own reason. */
+const EXPIRED_FLOW: ReadonlySet<string> = new Set([
+  "invalid_device_code",
+  "too_many_tries",
+  "flow_expired",
+  "unknown_flow",
+]);
 
 function fromStatus(status: SecureCodeStatus | null, note: string | null = null): SignInView {
   if (status === null) return { kind: "unreachable" };
@@ -32,7 +40,13 @@ function fromStatus(status: SecureCodeStatus | null, note: string | null = null)
     case "signed_in":
       return status.renewsUntil === null
         ? { kind: "signed_out", note }
-        : { kind: "signed_in", renewsUntil: status.renewsUntil, scopes: status.scopes, busy: false };
+        : {
+            kind: "signed_in",
+            renewsUntil: status.renewsUntil,
+            scopes: status.scopes,
+            busy: false,
+            note: null,
+          };
     case "sign_in_again":
       return { kind: "expired", note };
     case "signed_out":
@@ -112,7 +126,9 @@ export function useSignIn(client: SecureCodeClient, onSignedIn?: () => void): Si
           setView(next);
           if (next.kind === "signed_in") onSignedInRef.current?.();
         } else if (result.error.restart) {
-          setView({ kind: "signed_out", note: RESTART_NOTE });
+          // A store failure or a declined sign-in is not an expiry: say what the backend said
+          const note = EXPIRED_FLOW.has(result.error.code) ? RESTART_NOTE : result.error.message;
+          setView({ kind: "signed_out", note });
         } else {
           setView({ ...from, busy: false, error: wrongCodeNote(result.error) });
         }
@@ -128,7 +144,7 @@ export function useSignIn(client: SecureCodeClient, onSignedIn?: () => void): Si
     setView({ ...from, busy: true });
     void client.signOut().then((result) => {
       if (gen !== generation.current) return;
-      setView(result.ok ? fromStatus(result.value) : { ...from, busy: false });
+      setView(result.ok ? fromStatus(result.value) : { ...from, busy: false, note: result.error.message });
     });
   }, [client]);
 
@@ -199,8 +215,9 @@ function StatusLine({ text, ok = false }: { text: string; ok?: boolean }) {
 }
 
 function Note({ text }: { text: string | null }) {
+  // tabIndex -1: when the only button is disabled (not enabled), focus can land on the reason
   return text ? (
-    <p className="pf-note" role="alert">
+    <p className="pf-note" role="alert" tabIndex={-1}>
       {text}
     </p>
   ) : null;
@@ -261,7 +278,6 @@ function CodePanel({
             ref={inputRef}
             id={inputId}
             className="pf-code-input"
-            aria-label="Confirmation code"
             autoComplete="off"
             spellCheck={false}
             value={code}
@@ -287,14 +303,19 @@ export function SignInStep({ signIn, buttonRef }: SignInStepProps) {
   const { view } = signIn;
   const inputRef = useRef<HTMLInputElement | null>(null);
   const titleId = useId();
+  const stepRef = useRef<HTMLElement | null>(null);
   const done = view.kind === "signed_in";
-  // When the panel or Sign out goes away under the owner's focus, hand focus to the sign-in button
-  const previous = useRef(view.kind);
+  const name = stateName(view);
+  // When a step change takes focus away (the panel unmounts, a busy button is disabled), give it
+  // to the step's control, or to the reason when there is no usable control
   useEffect(() => {
-    const was = previous.current;
-    previous.current = view.kind;
-    if ((was === "code" || was === "signed_in") && view.kind === "signed_out") buttonRef?.current?.focus();
-  }, [view.kind, buttonRef]);
+    if (name === "loading" || name === "code" || name === "wrong-code") return;
+    const active = document.activeElement as HTMLElement | null;
+    const lost =
+      !active || active === document.body || !active.isConnected || (active as HTMLButtonElement).disabled;
+    if (!lost) return;
+    stepRef.current?.querySelector<HTMLElement>("button:not(:disabled), .pf-note")?.focus();
+  }, [name]);
 
   let body: ReactNode = null;
   switch (view.kind) {
@@ -359,6 +380,7 @@ export function SignInStep({ signIn, buttonRef }: SignInStepProps) {
           >
             Sign out
           </button>
+          <Note text={view.note} />
         </>
       );
       break;
@@ -367,9 +389,10 @@ export function SignInStep({ signIn, buttonRef }: SignInStepProps) {
 
   return (
     <section
+      ref={stepRef}
       className={done ? "pf-step is-done" : "pf-step"}
       aria-labelledby={titleId}
-      data-state={stateName(view)}
+      data-state={name}
       data-done={String(done)}
     >
       <span className="pf-step-n" aria-hidden="true">
