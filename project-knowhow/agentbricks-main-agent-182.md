@@ -89,6 +89,19 @@ Marketplace target) stays `orchestrator` (`llm/orchestrator.py`); the `dev` targ
 - `codaf.llm_calls.latency_ms` is the turn time split evenly across its model calls: the Agents
   SDK does not report per-call latency.
 
+## Review fixes worth remembering (#182)
+- **Spend:** record `result.raw_responses` after the run whether it succeeded or failed
+  (`MaxTurnsExceeded`, a 429 after a paid call): Gate #5 reads chat spend from
+  `codaf.llm_calls WHERE run_id IS NULL`. A usage-write failure is logged, never fails the turn.
+- **Token redaction:** an upstream error can echo the bearer, and tool output is stored in
+  `agentbricks.agent_messages`; every bridged tool result is redacted of the turn's tokens.
+- **MCP read allowlist** (`genie/client.py`) applies to `system.ai.genie_one_mcp` only;
+  `genie_cancel_response` is not a read. Any other service waits for owner approval.
+- **800-token cap:** `estimate_tokens` was ~4 chars/token for everything, ~6.7x under real
+  cl100k for emoji. Non-word bytes now count one token each (byte-level BPE bound).
+- **Markdown images** in model text made the A2UI validator fail the whole turn; the adapter
+  escapes `![` so the turn survives and no image renders.
+
 ## Testing
 - `tests/agentbricks_support.py::FakeGateway` is an `httpx2.MockTransport` that streams OpenAI
   chat-completion chunks (tool call or text, plus a usage chunk), so the real
