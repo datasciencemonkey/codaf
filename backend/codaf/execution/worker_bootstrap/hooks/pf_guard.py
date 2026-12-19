@@ -5,7 +5,8 @@ Installed root-owned (0755) at ``/opt/partyfact/hooks/pf-guard``. Reads the hook
 stdin and prints a deny decision, or nothing to let the call through. Checks:
 
 1. **Approved allowlist** (``/opt/partyfact/approved.json``): an exact ``sha256`` match for this
-   attempt skips the destructive regex and the judge. Always empty in v1.
+   attempt skips the destructive regex and the judge. Only owner-approved texts land there
+   (#191), and never the mandatory set, which is checked first.
 2. **Destructive regex set**: DROP/TRUNCATE/unbounded DELETE, ``databricks … delete``,
    recursive ``rm`` on ``/Workspace`` or ``/Volumes`` and similar.
 3. **MANDATORY self-protection set** (never approvable, so it is checked even for an approved

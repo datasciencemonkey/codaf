@@ -305,7 +305,7 @@ function BlockedCallsCard({
                 <div className="codaf-input-row">
                   <input
                     aria-label="Note for the agent"
-                    placeholder="Optional note for the agent if you reject"
+                    placeholder="Note for the agent (optional)"
                     value={notes[call.request_id] ?? ""}
                     onChange={(e) =>
                       setNotes((prev) => ({ ...prev, [call.request_id]: e.target.value }))

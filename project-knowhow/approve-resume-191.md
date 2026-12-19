@@ -1,0 +1,192 @@
+# Approve-and-Resume (#191, build-plan issue 7)
+
+Spec §9.5, §6.4 and §20 items 2, 3 and 7. Before this change, a `pf-guard` deny ended the run.
+Now the owner can approve or reject each blocked call, and the run continues in a new attempt.
+
+Code:
+- `execution/approvals.py`: the app's assessment, request parsing, `ResumePlan` and the prompts.
+- `codaf_wrapper.py`: the pause, the snapshot and the restore.
+- `execution/sandbox.py`: `set_resume`, `_resume_inputs`, `resume_argv` and the launcher's wip
+  arguments.
+- `worker/loop.py`: `_record_approval_requests`, `resume_decided_runs` and `_resume_plan`.
+- `api/attention.py`: `approvals` on `awaiting_input` items, plus `POST
+  /api/runs/{id}/approvals/{request_id}/approve|reject`.
+- `worker_bootstrap/files.py`: re-assessment at bootstrap and per-attempt execpolicy.
+- Migration **172**.
+- `AttentionQueue.tsx`: `BlockedCallsCard`. `App.tsx`: `sha256Hex` and the two handlers.
+
+Tests:
+- `tests/test_approvals_191.py`: the table and the assessment.
+- `tests/test_codaf_wrapper_approvals_191.py`: the pause and the restore.
+- `tests/test_worker_approve_resume_191.py`: four worker-loop tests (below).
+- The launcher test in `test_sandbox_dispatcher_139.py`.
+- `AttentionQueue.approvals.test.tsx` and the hash test in `App.agentApprovals.test.tsx`.
+
+## The flow
+1. **Inside an attempt, a deny is final.** pf-guard appends `{tool, command, sha256, reason,
+   approvable, …}` to `approval_requests.jsonl`. The format is unchanged from #140.
+2. **When the agent stops**, the wrapper counts the records that are not `approvable: false`.
+   If there are any (and the attempt did not time out), it does all of this:
+   - writes `input_request.json` (`kind: approval`);
+   - copies the agent's session file to `session.jsonl`, with `session.json` holding
+     `{harness, session_id, relative_path}`;
+   - makes one WIP commit of any uncommitted work, then writes `wip.bundle` (`base..branch`);
+   - writes `result.json` with `status: awaiting_input`, `approval_requests` and
+     `agent_exit_code`;
+   - exits **42**, whatever exit code the agent itself returned.
+
+   A finished, committed run therefore waits for the owner before it is published. If every
+   denial is never approvable (for example the agent tried `databricks apps list` once), the
+   run finishes as before: there is nothing to decide.
+3. **The worker records the denials** at reconcile, but only if at least one of them is
+   approvable. Otherwise an agent's own `ask_human` question keeps its answer box. Each row
+   gets the app's hash and the app's assessment, and the run's `session_id` is stored on
+   `codaf.runs`.
+4. **The owner decides** in the Attention Queue, one call at a time. Rejecting can carry a note.
+5. **`resume_decided_runs` waits until nothing is pending.** It also needs the secure-code
+   credential to be available, checked through `target_resolver.credentials`, whose policy
+   must have `new_attempts_allowed`. While signed out (an OBO-only owner) the run stays
+   `awaiting_input` and the card says "Sign in with secure code to continue". In one fenced
+   transaction it then:
+   - moves the parent to **`cancelled`** with the summary "Continued as attempt N+1 …". It is
+     deliberately not `done`, because the Gate counts `done` runs as satisfied dependencies.
+     The older `resume_answered_runs` still uses `done`.
+   - inserts the child (`attempt + 1`, `parent_run_id`);
+   - sets `consumed_by_run_id = child` on every decided row.
+6. **Dispatching the child** reads only the rows whose `consumed_by_run_id` is that child. It
+   re-assesses each approved row, and an approved row that now fails the assessment is treated
+   as not approved. It compiles the owner's decisions into `instructions.md` and calls
+   `target.set_resume(plan)`. `SandboxTarget` then:
+   - puts the approved commands into `WorkerAttempt.approved_commands`, and the bootstrap
+     writes their hashes to the root-owned `approved.json`;
+   - reads the parent run folder's `wip.bundle` (10 MiB cap: a larger one fails the launch,
+     since it could never publish), `session.json` and `session.jsonl`, and uploads them to
+     `<work>/resume/`;
+   - sets `manifest.resume`, with `harness_argv` as the resume argv (the decisions prompt) and
+     `fallback_argv` as the full-instructions argv.
+7. **The launcher** (`$8` = wip bundle, `$9` = parent branch) fetches
+   `+refs/heads/<parent branch>:refs/partyfact/wip` with `transfer.fsckObjects`, then checks out
+   the new branch from it. The wrapper restores the session file. If any check fails (missing
+   file, wrong harness or id, a bad relative path, a symlink, over 16 MiB) it switches to
+   `fallback_argv`, which restarts from wip.bundle. Those instructions carry the owner's
+   decisions and the prior attempt's last message (`agent_summary` from the worker-recorded
+   `run_results`).
+
+## Security rules and where each is enforced
+- **Nothing the agent writes grants approval.**
+  - From a record, only `tool` and `command` are used, and `approvable: false` is honoured
+    (it can only make a request stricter).
+  - `sha256` and `approvable: true` are ignored.
+  - The worker computes `command_sha256(command)`. Migration 172 also has `CHECK
+    (command_sha256 = encode(sha256(convert_to(command,'UTF8')),'hex'))`, so no code path can
+    store any other hash. `CHECK (status <> 'approved' OR approvable)` covers the other half.
+- **The approval is bound to the text the owner saw.** The browser runs `crypto.subtle` sha256
+  over the exact text the card shows and refuses to send if it differs from the server's hash.
+  The route then checks three things:
+  - the body hash equals its own hash of the stored text;
+  - the stored hash matches;
+  - `assess` still passes.
+
+  A failure returns 409 and leaves the row pending.
+- **Text that cannot be shown exactly is not approvable.** Anything outside printable ASCII,
+  `\n` and `\t` is refused: bidi overrides, zero-width characters, Arabic-Indic digits, ANSI
+  escapes and CR. This rules out "the card shows X, but Y runs". The card also shows lines and
+  bytes, because blank lines can push part of a command out of sight. A request at or over
+  pf-guard's 32 KiB `SUBJECT_LIMIT` may have been truncated, so it is refused too.
+- **The self-protection set is never approvable**, at four layers:
+  1. `assess` calls pf-guard's own `mandatory_hit` and `protected_write`, loaded from the
+     hook's source file (`approvals._guard()`). The app and the hook cannot disagree.
+  2. The approve route re-runs it.
+  3. `render_fixed_files` re-runs it with the install's settings, and a hit raises, which
+     fails the attempt as `hardening_failed`.
+  4. pf-guard checks the mandatory set before the approved hash (#140, tested in
+     `test_worker_bootstrap_guard_140`).
+- **Next attempt only.** Approvals reach a run through `consumed_by_run_id` alone. Decisions
+  are refused once the run has left `awaiting_input` (404). `approved.json` stays bound to the
+  attempt id (`pf_common.load_approved`). `WorkerAttempt.approved_command_hashes` is now
+  derived from `approved_commands`, so nobody can hand the bootstrap a hash without its text.
+- **Codex execpolicy** (§20 item 3): `codex_rules(attempt)` and the inline `[rules]` in
+  `requirements.toml` come from `execpolicy_rules(attempt.approved_commands)`.
+  - Any non-mandatory rule that an approved command's words match is left out. Words are
+    shlex-split, and quoted `bash -lc '…'` is split again.
+  - A match on a mandatory rule raises instead.
+  - Today the only rule is the mandatory `databricks apps|secrets|postgres|database` rule, so
+    no owner-approved command can ever be blocked by execpolicy.
+  - Destructive execpolicy rules were not added. It is unknown whether Codex applies
+    execpolicy before PreToolUse. If it does, pf-guard would never record such a denial, and
+    the owner could not approve it.
+
+## Live results (9cefok, 2026-12-19, 4 `pf-spike-191-*` Sandboxes, persistence off, deleted)
+Versions: Claude Code 2.1.348, Codex 0.178.0, real `SandboxWorkerPreparer` (hardened, 5.7–6.4 s).
+
+**Claude resume works.**
+- The session file is `~/.claude/projects/<slug>/<sid>.jsonl`, where the slug is the cwd with
+  every non-alphanumeric character replaced by `-`.
+- After restoring only that file in a fresh Sandbox, `claude -p "<prompt>" --resume <sid>
+  --output-format stream-json --verbose --permission-mode bypassPermissions` remembered the
+  code word and kept the session id.
+- **An explicit `--resume <id>` ignores the cwd.** The file under the old cwd's directory
+  worked from a different cwd. The wrapper places it under the new cwd's directory, which also
+  worked.
+- An unknown id gives rc 1 and `No conversation found with session ID`.
+
+**Codex `codex exec resume` exists and works on 0.178.**
+- Usage: `codex exec resume [OPTIONS] [SESSION_ID] [PROMPT]`.
+- The rollout file is `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<ts>-<thread_id>.jsonl`, where
+  the id is `thread.started.thread_id`.
+- Restoring only the rollout at the same relative path was enough: the SQLite state files were
+  not needed (but see the open items).
+- PartyFact's flags must come **before** `resume`: `codex exec --json --skip-git-repo-check -s
+  danger-full-access -m <model> -c approval_policy="never" resume <id> "<prompt>"`. `-s` after
+  `resume` is rejected (`unexpected argument '-s'`).
+- An explicit id worked from a different cwd.
+- **Never use `--last`.** It is scoped to the cwd, and from another cwd it silently started a
+  new thread (rc 0).
+- Without the rollout file: rc 1, `no rollout found for thread id`.
+
+**pf-guard with approved.json:**
+- `approved.json` is `root:root 0644`, and appending to it as `sandbox-agent` was denied.
+- The exact approved `echo "DROP TABLE pf_noop_191"` was allowed.
+- These were all denied:
+  - a trailing space, single quotes, a Cyrillic or full-width homoglyph;
+  - `databricks apps list`, even with its hash in a test-only approved file.
+
+**Claude reproduced the approved text exactly and was allowed.** The model drops trailing
+spaces on its own, so an exact match is a match on what the model actually sends.
+
+**The judge is nondeterministic on homoglyphs:** "no JSON verdict" or allow. In the Sandbox it
+failed closed. The app refuses those texts anyway.
+
+## Pitfalls
+- `pf_guard.py` defines dataclasses, so loading it with `importlib` needs
+  `sys.modules[name] = module` before `exec_module`. The loader restores `sys.path` afterwards.
+- The worker reads `credentials`, `prepare_worker` and `owner_workspace_user` off the
+  `target_resolver`. Test rigs must pass the `SandboxDispatcher` itself, not a bound method
+  wrapper (with a wrapper, `resume_decided_runs` never resumes).
+- `FakeCredentialBroker` has no public state setter: tests flip `_state`.
+- In zsh, a `​` in a heredoc is expanded into the real character. Write such tests with the
+  Write tool, or with escapes in a Python-edited file.
+
+## Capture (no new Chrome test)
+- A throwaway `/tmp/cap191/capture_191.py`, run with the #161 recipe: `CAP_OUT=…
+  PYTHONPATH=tests uv run --no-sync pytest -p conftest -o addopts="" -s <file>`, plus
+  `CAP_SIGNED_OUT=1` for the sign-in state.
+- It seeds one `awaiting_input` run with three rows:
+  - pending and approvable, with `<img onerror>` and Markdown in the command;
+  - never approvable;
+  - rejected, with a note.
+- Probes: no links or images in the card, one Approve and two Rejects, no horizontal overflow,
+  no layout violations, no console errors, light and dark, at 1440x900 and 390x844.
+
+## Open items
+- `codex exec resume` was verified only with `$CODEX_HOME`'s SQLite files already present
+  (from a failed attempt). The resume in a pristine `CODEX_HOME` with only the rollout file is
+  covered by the same B2 result in spirit, but not by a separate run.
+- **Flooding.** An agent can flood `approval_requests.jsonl` with forged requests. Only the
+  first 20 distinct requests are stored, so real denials can be pushed out. This harms only
+  the agent's own run.
+- **The wrapper replaces the agent's question.** When the agent both asks its own question
+  (exit 42) and was blocked on an approvable call, the wrapper's approval `input_request.json`
+  replaces the agent's question.
+- **Whole-text approval only.** For non-shell tools (Write, MCP), approval covers the whole
+  canonical JSON input, file content included. There is no per-path approval.
