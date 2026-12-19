@@ -57,6 +57,12 @@ Tests: `tests/test_skill*_187.py`, `test_skills_*_187.py`, `test_url_scan_187.py
   `skills.service.SkillsAccess.signed_in()` is false with no secure-code broker, so writes fail
   closed. Every write route answers 403 `{"error":{"code":"sign_in_required","message":"Sign in
   with secure code to add skills"}}` before any UC call or token request. No new app scope.
+- **Schema ownership (review B1):** `UcSkillsClient.ensure_owned_schema` creates the schema or
+  accepts an existing one only when `GET /api/2.1/unity-catalog/schemas/<c>.<s>` `owner` equals
+  SCIM `/api/2.0/preview/scim/v2/Me` `userName` (`SchemaNotOwnedError`, API 409
+  `schema_not_owned`). It runs on catalog save, the bundled publish and every approval: a schema
+  someone else pre-created under our name (or a second owner whose email local part maps to the
+  same `partyfact_<user_short>`) would otherwise feed the main agent skills nobody approved.
 - **Where:** `<catalog>.partyfact_<user_short>`, `user_short` from `jwks_subject` (the DAB binds
   it to `userName`), falling back to `owner_user`. The catalog is picked once
   (`PUT /api/skills/settings`, prefilled from the default-namespace setting) and kept in
@@ -69,14 +75,25 @@ Tests: `tests/test_skill*_187.py`, `test_skills_*_187.py`, `test_url_scan_187.py
 - **Add skill:** validate → `codaf.skill_additions` row `pending` (contents as base64 JSONB;
   lists never select it) → the owner approves with `expected_sha256` → `claim_for_publish`
   (`pending → publishing` only for that sha, then re-validates the stored bytes and recomputes the
-  hash) → `publish_bundle` → `published`. A bundled skill's id or SKILL.md name is refused.
+  hash) → `publish_bundle` → `published`. A bundled skill's id or SKILL.md name is refused (at add
+  and again at approve). **Any** publish failure (an expired token between the sign-in check and
+  the call, a transport error, a schema we no longer own) marks the row `failed` (review S2); a
+  row stuck in `publishing` for 10 minutes (a restart mid-publish) can be rejected.
+  `POST /additions/{id}/remove` deletes a published skill in UC and sets `removed`, which also
+  keeps it out of later worker archives (review S4).
 - **Validation (`bundle.py`), all in memory:** parts `[A-Za-z0-9_][A-Za-z0-9._-]*` (no `..`,
-  dotfiles, `.git`, backslash, absolute), depth ≤ 8, 200 files, 1 MiB/file, 8 MiB total, SKILL.md
-  ≤ 256 KiB; regular files only, no exec bit, no symlink/hard link; UTF-8 text without NUL or
-  magic-checked png/jpeg/gif; frontmatter through a `SafeLoader` subclass that refuses anchors and
-  aliases; agentskills.io name; description ≤ 1024 chars, no control or bidi characters.
-  Zip: declared and actual size capped (`read(cap+1)`), encrypted entries refused, one top folder
-  stripped. Every vendored skill passes the same checks (test).
+  backslash, absolute), depth ≤ 8; dotfiles, `.git`/`.github` trees and `__MACOSX` are **skipped**
+  (never published) rather than fatal. Added skills (`ADDED_LIMITS`): 200 files, 512 KiB/file (the
+  worker archive's cap), 1 MiB total, SKILL.md ≤ 64 KiB, so the preview shows every text file in
+  full and the owner reads every byte they approve. Regular files only, no exec bit, no
+  symlink/hard link, no duplicate zip member; UTF-8 text without NUL, control or bidi characters
+  (Trojan Source) or magic-checked png/jpeg/gif. Frontmatter through a `SafeLoader` subclass that
+  refuses anchors and aliases (deep nesting's `RecursionError` is a validation error);
+  agentskills.io name; description ≤ 1024 chars; no `hooks`/`allowed-tools`/`model` keys.
+  Vendored skills use `VENDORED_LIMITS` (the archive caps, no text review) and all pass.
+- **Upload cap pitfall (review S1):** the app's middleware caps every mutating body at 1 MiB
+  (`config.max_body_bytes`); base64 inflates by 4/3, so uploads are capped at 700 KiB. A larger
+  body is a plain 413 `{"detail": ...}` (the view shows `detail` too).
 - **Git URL (`sources.py`):** only `https://github.com/<owner>/<repo>[.git]` or
   `.../tree/<ref>/<folder>` (ref = one segment). No userinfo, port, query or fragment. Fetched
   anonymously in process from `https://codeload.github.com/<o>/<r>/tar.gz/<ref>` (`HEAD` works),
@@ -118,7 +135,7 @@ Tests: `tests/test_skill*_187.py`, `test_skills_*_187.py`, `test_url_scan_187.py
 ## Follow-ups not done here
 - Approval rows carry no row HMAC (the MCP write queue does): a DB writer could swap a pending
   bundle and its sha together. The claim re-validates and re-hashes, but against the same row.
-- A skill published from another PartyFact install, or deleted in UC directly, is not reconciled;
-  removing an added skill from UC is not in the UI yet.
+- A skill published from another PartyFact install, or deleted in UC directly, is not reconciled.
+  Changing the catalog leaves earlier added skills published in the old schema (workers keep them).
 - Non-github.com git hosts are refused (in-process fetch relies on codeload tarballs).
 - The Skills MCP with an OBO token, and non-owner grants, are unverified live.
