@@ -358,6 +358,116 @@ async def attention_queue(request: Request) -> dict[str, Any]:
     return {"items": items, "worker_paused": bool(getattr(worker, "paused", False))}
 
 
+async def approve_and_launch_ticket(
+    conn: psycopg.AsyncConnection,
+    *,
+    owner: str,
+    factory_id: str,
+    issue_number: int,
+    expected_body_hash: str,
+    expected_paths: list[str] | None,
+    expected_depends_on: list[int] | None,
+) -> dict[str, Any]:
+    """Approve one ticket at the reviewed hash and queue its run for the Gate, in the caller's tx.
+
+    The one approval path: Approve & Launch and an approved `dispatch_run` proposal both use it.
+    Raises 404/409 (rolling the caller's transaction back) when the ticket is gone or changed.
+    """
+    cur = await conn.execute(
+        """
+        UPDATE codaf.tickets
+        SET approved_by = %s,
+            approved_at = NOW(),
+            approved_body_hash = body_hash,
+            approved_paths = paths,
+            approved_depends_on = depends_on,
+            gate_state = 'approved',
+            updated_at = NOW()
+        WHERE factory_id = %s
+          AND issue_number = %s
+          AND body_hash = %s
+          AND (%s::text[] IS NULL OR paths = %s::text[])
+          AND (%s::int[] IS NULL OR depends_on = %s::int[])
+        RETURNING factory_id, issue_number, approved_by, approved_body_hash,
+                  approved_paths, approved_depends_on, team_id
+        """,
+        (
+            owner,
+            factory_id,
+            issue_number,
+            expected_body_hash,
+            expected_paths,
+            expected_paths,
+            expected_depends_on,
+            expected_depends_on,
+        ),
+    )
+    row = await cur.fetchone()
+    if row is None:
+        exists_cur = await conn.execute(
+            "SELECT body_hash FROM codaf.tickets "
+            "WHERE factory_id = %s AND issue_number = %s",
+            (factory_id, issue_number),
+        )
+        if await exists_cur.fetchone() is None:
+            raise HTTPException(status_code=404, detail="Ticket not found")
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Ticket changed since review "
+                "(expected_body_hash/paths/depends_on mismatch); "
+                "re-review before approving"
+            ),
+        )
+    await conn.execute(
+        """
+        INSERT INTO codaf.events (team_id, launched_by, factory_id, source, type, data)
+        VALUES (%s, %s, %s, 'human', 'ticket_approved', %s::jsonb)
+        """,
+        (
+            str(row[6]),
+            owner,
+            factory_id,
+            json.dumps({"issue_number": int(row[1]), "body_hash": row[3]}),
+        ),
+    )
+    # Approve & Launch: enqueue (or return the active) run in the SAME transaction, so a
+    # failed launch rolls the approval back and a 409 above launches nothing.
+    launch = await enqueue_approved_ticket_run(
+        conn,
+        factory_id=factory_id,
+        issue_number=issue_number,
+        launched_by=owner,
+    )
+    if launch.queued:
+        await conn.execute(
+            """
+            INSERT INTO codaf.events
+              (team_id, launched_by, factory_id, run_id, source, type, data)
+            VALUES (%s, %s, %s, %s, 'human', 'run_launched', %s::jsonb)
+            """,
+            (
+                str(row[6]),
+                owner,
+                factory_id,
+                launch.run_id,
+                json.dumps({"issue_number": int(row[1]), "body_hash": row[3]}),
+            ),
+        )
+    return {
+        "factory_id": row[0],
+        "issue_number": int(row[1]),
+        "approved_by": row[2],
+        "approved_body_hash": row[3],
+        "approved_paths": list(row[4] or []),
+        "approved_depends_on": [int(x) for x in (row[5] or [])],
+        "launch_status": launch.status,
+        "run_id": launch.run_id,
+        "run_state": launch.run_state,
+        "already_active": launch.already_active,
+    }
+
+
 @router.post("/api/tickets/{factory_id}/{issue_number}/approve")
 async def approve_ticket(
     factory_id: str,
@@ -383,99 +493,15 @@ async def approve_ticket(
                 )
                 if not reserved and cached is not None:
                     return cached
-            cur = await conn.execute(
-                """
-                UPDATE codaf.tickets
-                SET approved_by = %s,
-                    approved_at = NOW(),
-                    approved_body_hash = body_hash,
-                    approved_paths = paths,
-                    approved_depends_on = depends_on,
-                    gate_state = 'approved',
-                    updated_at = NOW()
-                WHERE factory_id = %s
-                  AND issue_number = %s
-                  AND body_hash = %s
-                  AND (%s::text[] IS NULL OR paths = %s::text[])
-                  AND (%s::int[] IS NULL OR depends_on = %s::int[])
-                RETURNING factory_id, issue_number, approved_by, approved_body_hash,
-                          approved_paths, approved_depends_on, team_id
-                """,
-                (
-                    owner,
-                    factory_id,
-                    issue_number,
-                    payload.expected_body_hash,
-                    payload.expected_paths,
-                    payload.expected_paths,
-                    payload.expected_depends_on,
-                    payload.expected_depends_on,
-                ),
-            )
-            row = await cur.fetchone()
-            if row is None:
-                exists_cur = await conn.execute(
-                    "SELECT body_hash FROM codaf.tickets "
-                    "WHERE factory_id = %s AND issue_number = %s",
-                    (factory_id, issue_number),
-                )
-                if await exists_cur.fetchone() is None:
-                    raise HTTPException(status_code=404, detail="Ticket not found")
-                raise HTTPException(
-                    status_code=409,
-                    detail=(
-                        "Ticket changed since review "
-                        "(expected_body_hash/paths/depends_on mismatch); "
-                        "re-review before approving"
-                    ),
-                )
-            await conn.execute(
-                """
-                INSERT INTO codaf.events (team_id, launched_by, factory_id, source, type, data)
-                VALUES (%s, %s, %s, 'human', 'ticket_approved', %s::jsonb)
-                """,
-                (
-                    str(row[6]),
-                    owner,
-                    factory_id,
-                    json.dumps({"issue_number": int(row[1]), "body_hash": row[3]}),
-                ),
-            )
-            # Approve & Launch: enqueue (or return the active) run in the SAME transaction, so a
-            # failed launch rolls the approval back and a 409 above launches nothing.
-            launch = await enqueue_approved_ticket_run(
+            result = await approve_and_launch_ticket(
                 conn,
+                owner=owner,
                 factory_id=factory_id,
                 issue_number=issue_number,
-                launched_by=owner,
+                expected_body_hash=payload.expected_body_hash,
+                expected_paths=payload.expected_paths,
+                expected_depends_on=payload.expected_depends_on,
             )
-            if launch.queued:
-                await conn.execute(
-                    """
-                    INSERT INTO codaf.events
-                      (team_id, launched_by, factory_id, run_id, source, type, data)
-                    VALUES (%s, %s, %s, %s, 'human', 'run_launched', %s::jsonb)
-                    """,
-                    (
-                        str(row[6]),
-                        owner,
-                        factory_id,
-                        launch.run_id,
-                        json.dumps({"issue_number": int(row[1]), "body_hash": row[3]}),
-                    ),
-                )
-            result = {
-                "factory_id": row[0],
-                "issue_number": int(row[1]),
-                "approved_by": row[2],
-                "approved_body_hash": row[3],
-                "approved_paths": list(row[4] or []),
-                "approved_depends_on": [int(x) for x in (row[5] or [])],
-                "launch_status": launch.status,
-                "run_id": launch.run_id,
-                "run_state": launch.run_state,
-                "already_active": launch.already_active,
-            }
             if idem_key:
                 await finalize_idempotency(
                     conn,
