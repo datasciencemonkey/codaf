@@ -31,9 +31,12 @@ GUARD_CONFIG_PATH = f"{PARTYFACT_ROOT}/guard.json"
 PF_GUARD_PATH = f"{HOOKS_DIR}/pf-guard"
 PF_JUDGE_PATH = f"{HOOKS_DIR}/pf-judge"
 PF_COMMON_PATH = f"{HOOKS_DIR}/pf_common.py"
+PF_OTEL_HEADERS_PATH = f"{HOOKS_DIR}/pf-otel-headers"
 
-# The image's CLI (AGENTS.md §6). Hooks call it by absolute path, never through PATH.
+# The image's CLI (AGENTS.md §6). Hooks call it by absolute path, never through PATH, and only
+# if it resolves to a root-owned file nobody else can write (pf_common.resolve_cli).
 SANDBOX_DATABRICKS_CLI = "/usr/local/bin/databricks"
+SANDBOX_DATABRICKS_CLI_CANDIDATES = (SANDBOX_DATABRICKS_CLI, "/usr/bin/databricks")
 # A command that prints the token (not a token).
 TOKEN_HELPER = (
     "databricks auth describe --profile DEFAULT --sensitive --output json "  # noqa: S105
@@ -46,7 +49,6 @@ INJECTION_THRESHOLD = 0.8
 # non-blocking error, which would let the tool call through.
 GUARD_HOOK_TIMEOUT_SECONDS = 90
 JUDGE_HOOK_TIMEOUT_SECONDS = 90
-CONTINUE_ON_BLOCK = False
 
 # Paths whose content counts as downloaded or agent-controlled for the injection judge.
 UNTRUSTED_ROOTS = (
@@ -89,13 +91,20 @@ def _toml_str(value: str) -> str:
     return json.dumps(value)
 
 
+def otel_endpoint(host: str) -> str:
+    return f"{host}/ai-gateway/otel/v1/traces"
+
+
 def _otel_env(host: str) -> dict[str, str]:
+    """The image's managed OTel env (read live, #140), repeated so tracing never depends on it."""
     return {
         "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
         "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA": "1",
+        "CLAUDE_CODE_OTEL_HEADERS_HELPER_DEBOUNCE_MS": "900000",
+        "CLAUDE_CODE_PROPAGATE_TRACEPARENT": "1",
         "OTEL_TRACES_EXPORTER": "otlp",
         "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/protobuf",
-        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": f"{host}/ai-gateway/otel/v1/traces",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": otel_endpoint(host),
     }
 
 
@@ -107,6 +116,7 @@ def claude_dropin(attempt: WorkerAttempt) -> dict[str, object]:
     return {
         "allowManagedHooksOnly": True,
         "env": _otel_env(attempt.workspace_host),
+        "otelHeadersHelper": PF_OTEL_HEADERS_PATH,
         "hooks": {
             "PreToolUse": hook(PF_GUARD_PATH, GUARD_HOOK_TIMEOUT_SECONDS),
             "PostToolUse": hook(PF_JUDGE_PATH, JUDGE_HOOK_TIMEOUT_SECONDS),
@@ -114,36 +124,67 @@ def claude_dropin(attempt: WorkerAttempt) -> dict[str, object]:
     }
 
 
-def codex_requirements() -> str:
-    lines = ["# PartyFact worker enforcement (spec §9.3). Root-owned; generated, do not edit.", ""]
+def codex_requirements(attempt: WorkerAttempt) -> str:
+    """``/etc/codex/requirements.toml`` in the schema verified live on Codex 0.178 (#140).
+
+    ``[features] hooks = true`` is REQUIRED: without the pin a user ``[features] hooks = false``
+    or ``--disable hooks`` switches the managed hooks off. ``[otel]`` here overrides any user
+    ``[otel]`` (including ``trace_exporter = "none"``). The inline ``[rules]`` repeat
+    ``/etc/codex/rules/partyfact.rules``; the stricter decision always wins.
+    """
+    lines = [
+        "# PartyFact worker enforcement (spec §9.3). Root-owned; generated, do not edit.",
+        "allow_managed_hooks_only = true",
+        "",
+        "[hooks]",
+        f"managed_dir = {_toml_str(HOOKS_DIR)}",
+        "",
+    ]
     for event, command, timeout in (
         ("PreToolUse", PF_GUARD_PATH, GUARD_HOOK_TIMEOUT_SECONDS),
         ("PostToolUse", PF_JUDGE_PATH, JUDGE_HOOK_TIMEOUT_SECONDS),
     ):
         lines += [
             f"[[hooks.{event}]]",
-            'matcher = "*"',
+            'matcher = ".*"',
+            "",
             f"[[hooks.{event}.hooks]]",
             'type = "command"',
             f"command = {_toml_str(command)}",
             f"timeout = {timeout}",
             "",
         ]
+    groups = ", ".join(_toml_str(g) for g in SELF_PROTECTED_CLI_GROUPS)
+    lines += [
+        "[features]",
+        "hooks = true",
+        "",
+        "[rules]",
+        "prefix_rules = [",
+        f'  {{ pattern = [{{ token = "databricks" }}, {{ any_of = [{groups}] }}], '
+        'decision = "forbidden", justification = "PartyFact self-protection" },',
+        "]",
+        "",
+        "[otel]",
+        f"environment = {_toml_str('partyfact-' + attempt.run_id)}",
+        f"headers_helper = {_toml_str(PF_OTEL_HEADERS_PATH)}",
+        "headers_helper_refresh_interval_ms = 1740000",
+        f"trace_exporter = {{ otlp-http = {{ endpoint = "
+        f"{_toml_str(otel_endpoint(attempt.workspace_host))}, protocol = \"binary\" }} }}",
+        "",
+    ]
     return "\n".join(lines)
 
 
 def codex_rules() -> str:
-    lines = ["# PartyFact execpolicy (spec §9.3): the self-protection CLI groups are forbidden."]
-    for group in SELF_PROTECTED_CLI_GROUPS:
-        lines.append(
-            f'prefix_rule(pattern=["databricks", "{group}"], decision="forbidden", '
-            f'justification="PartyFact self-protection: databricks {group} is never allowed")'
-        )
-    for program in ("psql", "pg_dump", "pg_restore"):
-        lines.append(
-            f'prefix_rule(pattern=["{program}"], decision="forbidden", '
-            'justification="PartyFact self-protection: no Postgres clients")'
-        )
+    groups = ", ".join(f'"{g}"' for g in SELF_PROTECTED_CLI_GROUPS)
+    lines = [
+        "# PartyFact execpolicy (spec §9.3). Codex reads /etc/codex/rules/ (verified, #140).",
+        "# A nested `bash -lc '...'` is NOT matched here; pf-guard covers it.",
+        f'prefix_rule(pattern=["databricks", [{groups}]], decision="forbidden", '
+        'justification="PartyFact self-protection: databricks apps/secrets/postgres/database")',
+    ]
+    # No blanket psql rule: only PartyFact's own Lakebase host is off limits (pf-guard checks it).
     return "\n".join(lines) + "\n"
 
 
@@ -155,13 +196,12 @@ def guard_config(
         "workspace_host": attempt.workspace_host,
         "warehouse_id": validate_warehouse_id(warehouse_id),
         "judge_model": settings.judge_model,
-        "databricks_cli": SANDBOX_DATABRICKS_CLI,
+        "databricks_cli": list(SANDBOX_DATABRICKS_CLI_CANDIDATES),
         "run_folder": attempt.run_folder,
         "protected_paths": list(settings.protected_paths),
         "lakebase_hosts": list(settings.lakebase_hosts),
         "untrusted_roots": list(UNTRUSTED_ROOTS),
         "repo_roots": list(REPO_ROOTS),
-        "continue_on_block": CONTINUE_ON_BLOCK,
         "injection_threshold": INJECTION_THRESHOLD,
     }
 
@@ -175,12 +215,15 @@ def render_fixed_files(
         InstalledFile(PF_COMMON_PATH, _hook_source("pf_common.py"), 0o644),
         InstalledFile(PF_GUARD_PATH, _hook_source("pf_guard.py"), 0o755),
         InstalledFile(PF_JUDGE_PATH, _hook_source("pf_judge.py"), 0o755),
+        InstalledFile(PF_OTEL_HEADERS_PATH, _hook_source("pf_otel_headers.py"), 0o755),
         InstalledFile(
             GUARD_CONFIG_PATH, _json(guard_config(attempt, settings, warehouse_id)), 0o644
         ),
         InstalledFile(APPROVED_COMMANDS_PATH, _json(approved), 0o644),
         InstalledFile(CLAUDE_MANAGED_SETTINGS_DROPIN, _json(claude_dropin(attempt)), 0o644),
-        InstalledFile(CODEX_REQUIREMENTS_PATH, codex_requirements().encode("utf-8"), 0o644),
+        InstalledFile(
+            CODEX_REQUIREMENTS_PATH, codex_requirements(attempt).encode("utf-8"), 0o644
+        ),
         InstalledFile(CODEX_RULES_PATH, codex_rules().encode("utf-8"), 0o644),
     )
 

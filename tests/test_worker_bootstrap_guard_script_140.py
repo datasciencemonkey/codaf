@@ -66,12 +66,13 @@ def test_destructive_command_prints_a_claude_deny_and_records_an_approval_reques
     assert gateway.requests == []
 
 
-def test_continue_on_block_is_emitted_only_when_configured(
+def test_deny_output_is_a_plain_deny_without_continue_on_block(
     tmp_path: Path, gateway: FakeGateway
 ) -> None:
-    config, approved, _ = _setup(tmp_path, gateway, continue_on_block=True)
+    # Verified live (#140): continueOnBlock is ignored by Claude; a plain deny lets the agent go on.
+    config, approved, _ = _setup(tmp_path, gateway)
     _, out, _ = run_hook("pf_guard", _bash("databricks apps list"), config, approved)
-    assert json.loads(out)["continueOnBlock"] is True
+    assert set(json.loads(out)) == {"hookSpecificOutput"}
 
 
 def test_judge_allow_prints_nothing_and_sends_bearer_token(
@@ -155,3 +156,38 @@ def test_read_only_tool_needs_no_network(tmp_path: Path, gateway: FakeGateway) -
     }
     assert run_hook("pf_guard", payload, config, approved)[1] == ""
     assert gateway.requests == []
+
+
+def test_a_cli_the_agent_could_replace_is_never_used(tmp_path: Path, gateway: FakeGateway) -> None:
+    config, approved, _ = _setup(tmp_path, gateway)
+    cfg = json.loads(config.read_text())
+    cfg["databricks_cli_trust_any_owner"] = False  # production: root-owned candidates only
+    config.write_text(json.dumps(cfg))
+    _, out, _ = run_hook("pf_guard", _bash("ls"), config, approved)
+    assert "judge unavailable" in json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert gateway.requests == []
+
+
+def test_codex_nested_shell_is_caught_by_the_hook(tmp_path: Path, gateway: FakeGateway) -> None:
+    # Verified live (#140): Codex execpolicy misses `bash -lc '…'` nested inside a command, and
+    # Codex hands the hook the inner command string.
+    config, approved, _ = _setup(tmp_path, gateway)
+    nested = _bash("bash -lc 'databricks secrets list-scopes'")
+    _, out, _ = run_hook("pf_guard", nested, config, approved)
+    assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_otel_headers_helper_prints_one_bearer_header(tmp_path: Path, gateway: FakeGateway) -> None:
+    config, approved, _ = _setup(tmp_path, gateway)
+    rc, out, err = run_hook("pf_otel_headers", "", config, approved)
+    assert rc == 0
+    assert json.loads(out) == {"Authorization": f"Bearer {FAKE_TOKEN}"}
+    assert FAKE_TOKEN not in err
+
+
+def test_otel_headers_helper_fails_without_a_trusted_cli(tmp_path: Path) -> None:
+    config = write_config(tmp_path, guard_config(tmp_path, databricks_cli_trust_any_owner=False,
+                                                 databricks_cli=str(fake_cli(tmp_path))))
+    rc, out, _ = run_hook("pf_otel_headers", "", config, tmp_path / "x")
+    assert rc == 1
+    assert out == ""

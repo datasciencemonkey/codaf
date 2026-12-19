@@ -36,12 +36,13 @@ def guard_config(tmp_path: Path, **overrides: object) -> dict[str, object]:
         "warehouse_id": "abcdef0123456789",
         "judge_model": "system.ai.claude-haiku-5-5",
         "databricks_cli": "/usr/bin/false",
+        # Test-only: the fake CLI is owned by the test user, not root.
+        "databricks_cli_trust_any_owner": True,
         "run_folder": str(run_folder),
         "protected_paths": ["/Workspace/Users/owner@example.com/.bundle", "/Workspace/Apps/pf"],
         "lakebase_hosts": ["instance-1234.database.example.com"],
         "untrusted_roots": ["/workspace", "/tmp", "/Workspace", "/Volumes"],
         "repo_roots": ["/workspace/codaf/repo"],
-        "continue_on_block": False,
         "injection_threshold": 0.8,
     }
     cfg.update(overrides)

@@ -375,7 +375,9 @@ def model_judge(cfg: dict[str, Any]) -> Judge:
 # --- entry point -----------------------------------------------------------------------------
 
 
-def deny_output(decision: Decision, event: str, continue_on_block: bool) -> dict[str, Any]:
+def deny_output(decision: Decision, event: str) -> dict[str, Any]:
+    """A plain deny. ``continueOnBlock`` is not a hook field (verified live, #140): Claude logs it
+    as an unrecognized key, and a plain deny already blocks only this one call."""
     out: dict[str, Any] = {
         "hookSpecificOutput": {
             "hookEventName": event,
@@ -383,8 +385,6 @@ def deny_output(decision: Decision, event: str, continue_on_block: bool) -> dict
             "permissionDecisionReason": decision.reason,
         }
     }
-    if continue_on_block:
-        out["continueOnBlock"] = True
     return out
 
 
@@ -436,7 +436,7 @@ def run(
             },
         )
     event = str(payload.get("hook_event_name") or "PreToolUse")
-    stdout.write(json.dumps(deny_output(decision, event, bool(cfg.get("continue_on_block")))))
+    stdout.write(json.dumps(deny_output(decision, event)))
     stdout.flush()
     return 0
 

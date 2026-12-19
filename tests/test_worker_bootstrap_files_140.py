@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import tomllib
 
 import pytest
@@ -57,6 +56,7 @@ def test_installs_exactly_partyfacts_fixed_files(installed: dict[str, files.Inst
         f"{HOOKS_DIR}/pf-guard",
         f"{HOOKS_DIR}/pf-judge",
         f"{HOOKS_DIR}/pf_common.py",
+        f"{HOOKS_DIR}/pf-otel-headers",
         files.GUARD_CONFIG_PATH,
         APPROVED_COMMANDS_PATH,
         CLAUDE_MANAGED_SETTINGS_DROPIN,
@@ -69,14 +69,19 @@ def test_modes_are_0755_for_scripts_and_0644_otherwise(
     installed: dict[str, files.InstalledFile],
 ) -> None:
     for path, item in installed.items():
-        expected = 0o755 if path in {f"{HOOKS_DIR}/pf-guard", f"{HOOKS_DIR}/pf-judge"} else 0o644
+        scripts = {f"{HOOKS_DIR}/pf-guard", f"{HOOKS_DIR}/pf-judge", f"{HOOKS_DIR}/pf-otel-headers"}
+        expected = 0o755 if path in scripts else 0o644
         assert item.mode == expected, path
 
 
 def test_hook_scripts_are_the_package_sources_with_an_isolated_shebang(
     installed: dict[str, files.InstalledFile],
 ) -> None:
-    for name, src in (("pf-guard", "pf_guard.py"), ("pf-judge", "pf_judge.py")):
+    for name, src in (
+        ("pf-guard", "pf_guard.py"),
+        ("pf-judge", "pf_judge.py"),
+        ("pf-otel-headers", "pf_otel_headers.py"),
+    ):
         content = installed[f"{HOOKS_DIR}/{name}"].content
         assert content == (HOOKS_SRC / src).read_bytes()
         assert content.startswith(b"#!/usr/bin/python3 -I\n")
@@ -93,7 +98,11 @@ def test_claude_dropin_locks_managed_hooks_and_sets_otel(
     assert [h["command"] for m in post for h in m["hooks"]] == [f"{HOOKS_DIR}/pf-judge"]
     assert all(m["matcher"] == "*" for m in pre + post)
     assert all(h["type"] == "command" for m in pre + post for h in m["hooks"])
-    assert f"{HOST}/ai-gateway/otel/v1/traces" in json.dumps(dropin["env"])
+    endpoint = dropin["env"]["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"]
+    assert endpoint == f"{HOST}/ai-gateway/otel/v1/traces"
+    assert dropin["env"]["OTEL_EXPORTER_OTLP_TRACES_PROTOCOL"] == "http/protobuf"
+    assert dropin["env"]["CLAUDE_CODE_ENABLE_TELEMETRY"] == "1"
+    assert dropin["otelHeadersHelper"] == f"{HOOKS_DIR}/pf-otel-headers"
 
 
 def test_guard_config_carries_install_settings_not_run_plan_input(
@@ -111,7 +120,9 @@ def test_guard_config_carries_install_settings_not_run_plan_input(
     ]
     assert cfg["lakebase_hosts"] == ["inst.database.example.com"]
     assert cfg["injection_threshold"] == 0.8
-    assert cfg["databricks_cli"].startswith("/")
+    assert cfg["databricks_cli"][0] == "/usr/local/bin/databricks"
+    assert all(c.startswith("/") for c in cfg["databricks_cli"])
+    assert "databricks_cli_trust_any_owner" not in cfg
 
 
 def test_approved_json_is_empty_in_v1_and_bound_to_the_attempt() -> None:
@@ -126,22 +137,42 @@ def test_approved_json_is_empty_in_v1_and_bound_to_the_attempt() -> None:
     assert json.loads(with_hash[APPROVED_COMMANDS_PATH].content)["sha256"] == [DIGEST]
 
 
-def test_codex_requirements_enforce_the_same_two_hooks(
+def test_codex_requirements_use_the_live_verified_schema(
     installed: dict[str, files.InstalledFile],
 ) -> None:
     req = tomllib.loads(installed[CODEX_REQUIREMENTS_PATH].content.decode())
-    text = json.dumps(req)
-    assert f"{HOOKS_DIR}/pf-guard" in text
-    assert f"{HOOKS_DIR}/pf-judge" in text
+    assert req["allow_managed_hooks_only"] is True
+    assert req["features"]["hooks"] is True  # without the pin a user can disable hooks
+    assert req["hooks"]["managed_dir"] == HOOKS_DIR
+    for event, command in (("PreToolUse", "pf-guard"), ("PostToolUse", "pf-judge")):
+        (entry,) = req["hooks"][event]
+        assert entry["matcher"] == ".*"
+        assert entry["hooks"] == [
+            {"type": "command", "command": f"{HOOKS_DIR}/{command}", "timeout": 90}
+        ]
+    (rule,) = req["rules"]["prefix_rules"]
+    assert rule["decision"] == "forbidden"
+    assert rule["pattern"] == [
+        {"token": "databricks"},
+        {"any_of": ["apps", "secrets", "postgres", "database"]},
+    ]
+    otel = req["otel"]
+    assert otel["headers_helper"] == f"{HOOKS_DIR}/pf-otel-headers"
+    assert otel["environment"] == "partyfact-r1"
+    assert otel["trace_exporter"] == {
+        "otlp-http": {"endpoint": f"{HOST}/ai-gateway/otel/v1/traces", "protocol": "binary"}
+    }
 
 
 def test_codex_rules_forbid_the_self_protection_cli_groups(
     installed: dict[str, files.InstalledFile],
 ) -> None:
     rules = installed[CODEX_RULES_PATH].content.decode()
-    for group in ("apps", "secrets", "postgres", "database"):
-        assert re.search(rf'prefix_rule\(pattern=\["databricks", "{group}"\], '
-                         r'decision="forbidden"', rules), group
+    assert (
+        'prefix_rule(pattern=["databricks", ["apps", "secrets", "postgres", "database"]], '
+        'decision="forbidden"' in rules
+    )
+    assert "psql" not in rules
 
 
 def test_no_rendered_file_contains_marketplace_banned_strings(

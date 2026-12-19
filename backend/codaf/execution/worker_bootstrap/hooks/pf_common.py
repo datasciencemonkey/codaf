@@ -77,11 +77,32 @@ def _clean_env() -> dict[str, str]:
     return {"HOME": home, "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}
 
 
+def resolve_cli(cfg: dict[str, Any]) -> str:
+    """The first ``databricks_cli`` candidate that resolves to a root-owned, unwritable file.
+
+    A candidate the agent could replace (writable, or not owned by root) is skipped, so a
+    planted binary can never receive the hook's token request. Tests may configure a single
+    non-root path through ``databricks_cli_trust_any_owner``.
+    """
+    raw = cfg.get("databricks_cli")
+    candidates = [raw] if isinstance(raw, str) else list(raw or [])
+    trust_any = bool(cfg.get("databricks_cli_trust_any_owner"))
+    for cand in candidates:
+        if not isinstance(cand, str) or not cand.startswith("/"):
+            continue
+        real = os.path.realpath(cand)
+        try:
+            st = os.stat(real)
+        except OSError:
+            continue
+        if trust_any or (st.st_uid == 0 and not st.st_mode & 0o022):
+            return real
+    raise HookError("no trusted databricks CLI found")
+
+
 def get_token(cfg: dict[str, Any], timeout: float = TOKEN_TIMEOUT_SECONDS) -> str:
     """The DEFAULT profile's token via ``databricks auth describe`` (AGENTS.md §6 helper)."""
-    cli = str(cfg.get("databricks_cli") or "")
-    if not cli.startswith("/"):
-        raise HookError("databricks_cli must be an absolute path")
+    cli = resolve_cli(cfg)
     argv = [cli, "auth", "describe", "--profile", "DEFAULT", "--sensitive", "--output", "json"]
     try:
         proc = subprocess.run(  # noqa: S603
