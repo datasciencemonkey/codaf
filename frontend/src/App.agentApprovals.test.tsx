@@ -16,6 +16,34 @@ const MCP_WRITE = {
   mcp_service: "main.tools.jira_mcp",
 };
 
+const PROPOSAL = {
+  kind: "proposed_run",
+  id: "proposal:12",
+  intake_id: 12,
+  factory_id: "codaf-live",
+  tickets: [
+    {
+      issue_number: 7,
+      title: "Add a health route",
+      body_hash: "h7",
+      paths: ["backend/"],
+      depends_on: [],
+      est_usd: 1.5,
+      approved: true,
+    },
+    {
+      issue_number: 8,
+      title: "Ship it",
+      body_hash: "h8",
+      paths: ["frontend/"],
+      depends_on: [7],
+      est_usd: 2,
+      approved: false,
+    },
+  ],
+  unknown_issues: [],
+};
+
 function stubBackend(attention: unknown[], routes: Record<string, Handler> = {}) {
   const calls: { method: string; url: string; body?: string }[] = [];
   vi.stubGlobal(
@@ -61,5 +89,52 @@ describe("Approvals for the main agent's requests (#184)", () => {
       expected_args_sha256: "abc123def4567890",
       expected_mcp_service: "main.tools.jira_mcp",
     });
+  });
+
+  it("approves a proposal with every ticket's reviewed hash, paths and dependencies", async () => {
+    const calls = stubBackend([PROPOSAL], {
+      "POST /api/proposals/12/approve": () =>
+        json({
+          intake_id: 12,
+          state: "approved",
+          tickets: [
+            { issue_number: 7, launch_status: "queued_for_gate", run_id: "run_a" },
+            { issue_number: 8, launch_status: "queued_for_gate", run_id: "run_b" },
+          ],
+        }),
+    });
+    await renderLive();
+    fireEvent.click(await screen.findByRole("button", { name: "Approve & Launch" }));
+    await waitFor(() => expect(posts(calls, "/api/proposals/12/approve")).toHaveLength(1));
+    expect(JSON.parse(posts(calls, "/api/proposals/12/approve")[0].body!)).toEqual({
+      tickets: [
+        {
+          issue_number: 7,
+          expected_body_hash: "h7",
+          expected_paths: ["backend/"],
+          expected_depends_on: [],
+        },
+        {
+          issue_number: 8,
+          expected_body_hash: "h8",
+          expected_paths: ["frontend/"],
+          expected_depends_on: [7],
+        },
+      ],
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("action-banner").textContent).toBe(
+        "Approved proposal: 2 runs queued for the 6-check Gate"
+      )
+    );
+  });
+
+  it("dismisses a proposal", async () => {
+    const calls = stubBackend([PROPOSAL], {
+      "POST /api/proposals/12/dismiss": () => json({ intake_id: 12, state: "rejected" }),
+    });
+    await renderLive();
+    fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(posts(calls, "/api/proposals/12/dismiss")).toHaveLength(1));
   });
 });

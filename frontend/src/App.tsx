@@ -1351,6 +1351,58 @@ export function App({
     }
   };
 
+  const handleApproveProposal = async (item: AttentionItem) => {
+    if (!isLiveMode || !csrfToken || item.intake_id === undefined) return;
+    const tickets = item.tickets ?? [];
+    const path = `/api/proposals/${item.intake_id}/approve`;
+    // Every ticket at the hash, paths and dependencies the owner just read (all or none)
+    const rawBody = JSON.stringify({
+      tickets: tickets.map((t) => ({
+        issue_number: t.issue_number,
+        expected_body_hash: t.body_hash,
+        expected_paths: t.paths,
+        expected_depends_on: t.depends_on,
+      })),
+    });
+    const label =
+      `Approve & launch proposal for ${item.factory_id}: ` +
+      tickets.map((t) => `#${t.issue_number}`).join(", ");
+    const resp = await fetch(path, {
+      method: "POST",
+      headers: await mutatingHeaders("POST", path, rawBody, label),
+      body: rawBody,
+    });
+    if (resp.ok) {
+      const data = (await resp.json()) as { tickets?: { run_id?: string | null }[] };
+      const runs = (data.tickets ?? []).filter((t) => t.run_id).length;
+      const queued = `Approved proposal: ${runs} ${plural(runs, "run", "runs")} queued`;
+      const notice = workerHold(workerTruth)
+        ? queuedRunNotice(queued, workerTruth)
+        : { text: `${queued} for the 6-check Gate`, tone: "ok" as const };
+      showNotice(notice.text, notice.tone);
+    } else if (resp.status === 409) {
+      showNotice("Proposal or a ticket changed since review — refresh and re-inspect", "err");
+    } else {
+      showNotice(await readErrorDetail(resp), "err");
+    }
+    await refreshLiveState();
+  };
+
+  const handleDismissProposal = async (item: AttentionItem) => {
+    if (!isLiveMode || !csrfToken || item.intake_id === undefined) return;
+    const path = `/api/proposals/${item.intake_id}/dismiss`;
+    const resp = await fetch(path, {
+      method: "POST",
+      headers: await mutatingHeaders("POST", path, "", `Dismiss proposal for ${item.factory_id}`),
+    });
+    if (resp.ok) {
+      showNotice(`Dismissed the proposed run for ${item.factory_id}`);
+      await refreshLiveState();
+    } else {
+      showNotice(await readErrorDetail(resp), "err");
+    }
+  };
+
   const handleRejectMcp = async (item: AttentionItem) => {
     const approvalId = item.approval_id ?? item.id;
     if (!isLiveMode || !csrfToken) return;
@@ -2438,6 +2490,8 @@ export function App({
               onReplyInput={(item, answer) => void runGuarded(() => handleReplyInput(item, answer))}
               onApproveMcp={(item) => void runGuarded(() => handleApproveMcp(item))}
               onRejectMcp={(item) => void runGuarded(() => handleRejectMcp(item))}
+              onApproveProposal={(item) => void runGuarded(() => handleApproveProposal(item))}
+              onDismissProposal={(item) => void runGuarded(() => handleDismissProposal(item))}
               onRetryRun={(runId) => void runGuarded(() => handleRetryRun(runId))}
               onOpenSetup={() => openSettings("connections")}
               onInspectRun={(runId) => {
