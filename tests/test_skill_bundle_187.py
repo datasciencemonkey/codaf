@@ -104,6 +104,9 @@ def test_zip_bomb_stops_at_the_file_cap() -> None:
         (b"---\nname: x\nn: " + b"[" * 5000 + b"\n---\n", "valid YAML"),
         (b"---\nname: pf-x\ndescription: y\nhooks: {}\n---\n", "may not set hooks"),
     ],
+    # Explicit ids: a bytes value becomes the test id (5 KB here; see test_skill_sources_187)
+    ids=["no-frontmatter", "unclosed", "list", "bad-name", "blank-description", "bidi",
+         "anchors", "bad-yaml", "deep-yaml", "hooks-key"],
 )
 def test_skill_md_frontmatter_is_checked(skill_md: bytes, message: str) -> None:
     with pytest.raises(SkillBundleError, match=message):

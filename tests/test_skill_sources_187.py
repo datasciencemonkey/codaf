@@ -83,6 +83,8 @@ async def test_github_fetch_is_anonymous_https_and_leaves_no_files(tmp_path: Pat
         (b"", 404, "HTTP 404"),
         (b"x" * (MAX_TARBALL_BYTES + 1), 200, "too large"),
     ],
+    # Explicit ids: a bytes value becomes the test id, and a 32 MiB one hung `pytest -v` in CI
+    ids=["redirect", "not-found", "oversized"],
 )
 async def test_github_fetch_refuses_redirects_errors_and_oversized_archives(
     tmp_path: Path, body: bytes, status: int, message: str

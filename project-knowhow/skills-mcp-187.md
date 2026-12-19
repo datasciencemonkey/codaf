@@ -135,6 +135,13 @@ Tests: `tests/test_skill*_187.py`, `test_skills_*_187.py`, `test_url_scan_187.py
 - **Pitfall found there:** the global `input { flex: 1 1 200px }` becomes a 200 px *height* in a
   column flex label. Set `flex: 0 0 auto` on inputs inside column fields.
 
+## CI pitfall: a bytes parameter is the test id
+- `@pytest.mark.parametrize` turns a `bytes` value into the node id. `b"x" * (32 MiB + 1)` made
+  a 33,554,547-character id; CI's `uv run pytest -v` prints every id to the step log pipe, and
+  the backend job hung for over an hour (locally, and in CI with output to a file or with `-q`,
+  the suite passes in about 50 s). Give hostile-input parametrizations explicit `ids=`. Check
+  with `pytest --collect-only -q | awk '{print length($0)}' | sort -n | tail -1`.
+
 ## Follow-ups not done here
 - Approval rows carry no row HMAC (the MCP write queue does): a DB writer could swap a pending
   bundle and its sha together. The claim re-validates and re-hashes, but against the same row.
