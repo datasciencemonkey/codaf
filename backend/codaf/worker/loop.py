@@ -966,39 +966,44 @@ class FactoryWorker:
                 if origin_for is None:
                     raise EvidenceTreeError("the publisher cannot provide the origin")
                 origin = await origin_for(active.repo, active.base_sha)
-            data = await asyncio.to_thread(
-                _build_evidence_pack, active, origin, bundle_path, expected_sha, pr_url
+            data = await _build_evidence_pack(
+                active, origin, bundle_path, expected_sha, pr_url
             )
             contents = data.pop("contents")
         except asyncio.CancelledError:
+            # Worker stop: the child is already killed; say so on the card, then stop.
+            await self._insert_evidence(
+                active, _failed_evidence(active, template, pr_url, "interrupted: the worker "
+                                         "stopped before the evidence pack was built"), None
+            )
             raise
         except Exception as exc:
             logger.warning("Could not build the evidence pack of %s: %s", active.run_id, exc)
             reason = str(exc) if isinstance(exc, EvidenceTreeError) else type(exc).__name__
-            data = {
-                "version": 1,
-                "status": "failed",
-                "reason": reason[:300],
-                "track": template.track.value,
-                "title": template.title,
-                "programme": template.programme,
-                "run_id": active.run_id,
-                "repo": active.repo,
-                "pr_url": pr_url,
-            }
+            data = _failed_evidence(active, template, pr_url, reason)
+        stored: str | None = None
+        store = getattr(active.target, "store_evidence", None)
+        if contents is not None and store is not None:
+            files = [
+                (str(f["name"]), base64.b64decode(c))
+                for f, c in zip(data["files"], contents, strict=True)
+            ]
+            try:
+                for one in files:  # the lease is checked before every workspace write
+                    if not await self._require_live_lease():
+                        stored = None
+                        break
+                    stored = await store(active.handle, [one])
+            except Exception as exc:  # the Lakebase copy is the one the app serves
+                logger.warning("Could not copy the evidence of %s: %s", active.run_id, exc)
+                stored = None
+        data["stored_in"] = stored
+        await self._insert_evidence(active, data, contents)
+
+    async def _insert_evidence(
+        self, active: _ActiveExecution, data: dict[str, Any], contents: list[str] | None
+    ) -> None:
         try:
-            stored: str | None = None
-            store = getattr(active.target, "store_evidence", None)
-            if contents is not None and store is not None and await self._require_live_lease():
-                files = [
-                    (str(f["name"]), base64.b64decode(c))
-                    for f, c in zip(data["files"], contents, strict=True)
-                ]
-                try:
-                    stored = await store(active.handle, files)
-                except Exception as exc:  # the Lakebase copy is the one the app serves
-                    logger.warning("Could not copy the evidence of %s: %s", active.run_id, exc)
-            data["stored_in"] = stored
             if not await self._require_live_lease():
                 return
             row = (active.team_id, active.launched_by, active.factory_id, active.run_id)
@@ -1302,7 +1307,7 @@ class FactoryWorker:
         }
 
 
-def _build_evidence_pack(
+async def _build_evidence_pack(
     active: _ActiveExecution,
     origin: Path,
     bundle_path: Path,
@@ -1315,7 +1320,7 @@ def _build_evidence_pack(
     active.run_folder.mkdir(parents=True, exist_ok=True)
     holder = Path(tempfile.mkdtemp(prefix="evidence_", dir=active.run_folder))
     try:
-        return build_evidence_in_subprocess(
+        return await build_evidence_in_subprocess(
             EvidenceSpec(
                 origin_bare_path=origin,
                 bundle_path=bundle_path,
@@ -1333,6 +1338,23 @@ def _build_evidence_pack(
         )
     finally:
         shutil.rmtree(holder, ignore_errors=True)
+
+
+def _failed_evidence(
+    active: _ActiveExecution, template: Any, pr_url: str | None, reason: str
+) -> dict[str, Any]:
+    return {
+        "version": 1,
+        "status": "failed",
+        "reason": reason[:300],
+        "track": template.track.value,
+        "title": template.title,
+        "programme": template.programme,
+        "run_id": active.run_id,
+        "repo": active.repo,
+        "pr_url": pr_url,
+        "stored_in": None,
+    }
 
 
 def _launch_failure_summary(exc: BaseException) -> str:

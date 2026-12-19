@@ -72,10 +72,11 @@ GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
       clone --depth 1 --no-recurse-submodules \
       https://github.com/databricks-solutions/partner-ai-dev-kit.git "$D/src"
 PIN=<the commit you mean to pin>
-test "$(git -C "$D/src" rev-parse HEAD)" = "$PIN" || echo "STOP: HEAD is not $PIN"
-test -z "$(find "$D/src/skills" "$D/src/mcp" -type l)" || echo "STOP: symlinks"
-test -z "$(find "$D/src/skills" -type f -perm -u+x)" || echo "STOP: executables"
-diff "$D/src/LICENSE.md" skills/partner/LICENSE.md || echo "STOP: the licence changed"
+stop() { echo "STOP: $1"; exit 1; }
+test "$(git -C "$D/src" rev-parse HEAD)" = "$PIN" || stop "HEAD is not $PIN"
+test -z "$(find "$D/src/skills" "$D/src/mcp" -type l)" || stop "symlinks"
+test -z "$(find "$D/src/skills" -type f -perm -u+x)" || stop "executables"
+diff "$D/src/LICENSE.md" skills/partner/LICENSE.md || stop "the licence changed"
 ```
 
 Then, from the repo root:

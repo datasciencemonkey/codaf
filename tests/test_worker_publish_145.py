@@ -429,15 +429,13 @@ async def test_an_explicit_base_sha_is_kept(
 async def test_a_stalled_evidence_build_never_holds_up_reconcile_and_its_failure_is_shown(
     pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Path, monkeypatch: Any
 ) -> None:
-    import threading
-
     import codaf.worker.loop as loop_mod
     from codaf.evidence.tree import EvidenceTreeError
 
-    release = threading.Event()
+    release = asyncio.Event()
 
-    def _stalled(*_a: object) -> dict[str, Any]:
-        release.wait(10)
+    async def _stalled(*_a: object) -> dict[str, Any]:
+        await release.wait()
         raise EvidenceTreeError("evidence build timed out after 120 s")
 
     monkeypatch.setattr(loop_mod, "_build_evidence_pack", _stalled)
@@ -457,3 +455,27 @@ async def test_a_stalled_evidence_build_never_holds_up_reconcile_and_its_failure
     finally:
         release.set()
         await worker.stop()
+
+
+async def test_stopping_the_worker_mid_build_records_the_pack_as_interrupted(
+    pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Path, monkeypatch: Any
+) -> None:
+    import codaf.worker.loop as loop_mod
+
+    started = asyncio.Event()
+
+    async def _forever(*_a: object) -> dict[str, Any]:
+        started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr(loop_mod, "_build_evidence_pack", _forever)
+    await _seed(db_conn, track="mcpm")
+    rig = _Rig(tmp_path)
+    rig.agent = _committing_agent(rig)
+    worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
+    await _drive(worker)
+    await asyncio.wait_for(started.wait(), 5)
+    await worker.stop()
+    [pack] = await _evidence(db_conn)
+    assert pack["status"] == "failed" and pack["reason"].startswith("interrupted")

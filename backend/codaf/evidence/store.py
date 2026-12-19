@@ -76,7 +76,11 @@ def evidence_summary(run_id: str, data: Any) -> dict[str, Any] | None:
     """The stored payload re-validated for display, with this run's download URLs."""
     if not isinstance(data, dict):
         return None
-    failed = data.get("status") == "failed"
+    files = data.get("files")
+    listed = listed_files(data)
+    # A malformed listing is served as nothing (load_evidence_files refuses it), so it shows none.
+    intact = isinstance(files, list) and len(listed) == len(files) and bool(listed)
+    failed = data.get("status") == "failed" or not intact
     pwaf = data.get("pwaf") if isinstance(data.get("pwaf"), dict) else {}
     counts = pwaf.get("summary") if isinstance(pwaf.get("summary"), dict) else {}
     ua = data.get("user_agent") if isinstance(data.get("user_agent"), dict) else {}
@@ -84,11 +88,14 @@ def evidence_summary(run_id: str, data: Any) -> dict[str, Any] | None:
     base = f"/api/runs/{quote(run_id, safe='')}/evidence"
     return {
         "status": "failed" if failed else "built",
-        "reason": _str(data.get("reason"), 300) if failed else None,
+        "reason": (_str(data.get("reason"), 300) or "the evidence pack failed its check")
+        if failed
+        else None,
         "title": _str(data.get("title"), 120),
         "track": _str(data.get("track"), 32),
         "programme": _str(data.get("programme"), 16),
-        "pr_url": pr_url if pr_url and pr_url.startswith("https://github.com/") else None,
+        # Shown as text only; the card's PR button comes from runs.pr_url and its allowlist.
+        "pr_url": pr_url if pr_url and pr_url.startswith("https://") else None,
         "pwaf": {
             "overall": pwaf.get("overall") if pwaf.get("overall") in _PWAF_OVERALL else None,
             "summary": {k: _count(counts.get(k)) for k in _PWAF_COUNTS},
@@ -101,7 +108,7 @@ def evidence_summary(run_id: str, data: Any) -> dict[str, Any] | None:
         "files": [
             {"name": f["name"], "kind": f["kind"], "size": _count(f.get("size")),
              "url": f"{base}/{i}"}
-            for i, f in ([] if failed else listed_files(data))
+            for i, f in ([] if failed else listed)
         ],
         "zip_url": None if failed else f"{base}.zip",
         "stored_in": _str(data.get("stored_in"), 400),

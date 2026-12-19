@@ -170,8 +170,9 @@ def _fail_if_incomplete(pwaf: dict[str, Any], tree: HeadTree) -> dict[str, Any]:
     check = {
         "status": "FAIL",
         "item": "evidence-tree-complete",
-        "detail": f"{tree.incomplete} file(s) were over the evidence size or count caps, so "
-        "validate_pwaf could not check the whole commit",
+        "detail": f"{tree.incomplete} file(s) could not be checked (over the evidence size or "
+        "count caps, or an unsafe or undecodable name), so validate_pwaf did not see the whole "
+        "commit",
     }
     checks = [*pwaf.get("checks", []), check]
     summary = {k: sum(1 for c in checks if c.get("status") == k)

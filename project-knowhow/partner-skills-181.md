@@ -84,15 +84,24 @@ add-skill UI are A2. Code: `backend/codaf/skills/` (mapping, archive), `executio
 
 ## Evidence pack
 - **When:** only after `in_review`, meaning the bundle check passed and the PR opened, and only
-  for a factory with a track. It is a **background task** (`FactoryWorker._evidence_tasks`, cancelled
-  on `stop`), so a slow repo never holds up reconcile of other runs. It runs in the app, never in
+  for a factory with a track. It is a **background task** (`FactoryWorker._evidence_tasks`), so a
+  slow repo never holds up reconcile of other runs.
+  - The child is an **asyncio subprocess**, so it holds no thread of the shared default executor.
+    The review measured 12 stalled `to_thread` builds delaying BundleChecker and the SDK calls by
+    6 s.
+  - `stop` cancels the task. The child's process group is killed, and the pack is recorded as
+    `failed` ("interrupted …").
+  - A restart does not retry a pack; that is a follow-up. It runs in the app, never in
   the Sandbox. A build that fails or times out is recorded as `status: failed` with a token-free
   reason, and the card says so: a repo cannot hide its evidence by breaking the build. The run's
   outcome never changes.
-- **Fail closed:** if any file validate_pwaf would have read was left out (over 1 MiB, or past
-  the 5000-file or 32 MiB caps; `HeadTree.incomplete`), the pack adds an `evidence-tree-complete`
-  FAIL check and the overall result is FAIL. The review showed that 4995 padding files pushed a
-  hard-coded token out of the tree and left a PASS. Trees over 50k entries are refused before
+- **Fail closed:** if any file validate_pwaf would have read was left out (over 1 MiB, past the
+  5000-file or 32 MiB caps, an unsafe path such as one over 1024 bytes, an undecodable name, or an
+  odd mode; `HeadTree.incomplete`), the pack adds an `evidence-tree-complete`
+  FAIL check and the overall result is FAIL. The reviews showed that 4995 padding files, and
+  separately a non-UTF-8 file name, hid a hard-coded value and left a PASS. Symlinks, submodules
+  and validate_pwaf's own excluded dirs do not count: they are not files it reads from the
+  commit. Trees over 50k entries are refused before
   parsing (1M entries used 685 MB RSS). An upstream crash (a directory named `run_tests.sh`
   raises `IsADirectoryError`) becomes a `validate-pwaf-error` FAIL check.
 - **Head tree (`evidence/tree.py`), hostile input:**
@@ -190,6 +199,11 @@ add-skill UI are A2. Code: `backend/codaf/skills/` (mapping, archive), `executio
   - The Home page's evidence-pack column lost its "Not in this build yet" marker.
 
 ## Open items
+- **Upstream validate_pwaf's URL check never fires:** any line containing `//`, which includes every
+  `https://` line, counts as an example, so `ENDPOINT = "https://acme-prod.azuredatabricks.net"`
+  passes "no-hardcoded-credentials". BundleChecker does not scan URLs either. The options are to
+  report it upstream (vendored byte-for-byte, so we do not patch it), add an app-side URL and
+  warehouse scanner, or accept it. **Owner decision.**
 - **Images (Marketplace):** `skills/databricks/*/assets/*.png|svg` (Codex icons) ship byte-for-byte.
   We read "no prebuilt binaries" as executables only. Confirm with the Marketplace PM; the
   options are in `skills/databricks/VENDORED.md`.

@@ -15,12 +15,12 @@ payload as JSON on stdout (exit 0), or a one-line error on stderr (exit 1).
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import os
 import shutil
 import signal
-import subprocess
 import sys
 import tempfile
 from dataclasses import asdict, dataclass
@@ -103,30 +103,44 @@ def child_argv() -> list[str]:
     return [sys.executable, "-I", "-c", code]
 
 
-def build_evidence_in_subprocess(
+def _kill_group(pid: int) -> None:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pid, signal.SIGKILL)
+
+
+async def build_evidence_in_subprocess(
     spec: EvidenceSpec, *, timeout: float = EVIDENCE_TIMEOUT_SECONDS
 ) -> dict[str, Any]:
-    """Run ``build_evidence`` in a child; raise ``EvidenceTreeError`` on failure or timeout."""
+    """Run ``build_evidence`` in a child; raise ``EvidenceTreeError`` on failure or timeout.
+
+    An asyncio subprocess, so no executor thread is held while repo content is checked. On the
+    wall-clock limit, and when the awaiting task is cancelled (worker stop), the child's whole
+    process group is killed before this returns or re-raises.
+    """
     spec.work_dir.mkdir(mode=0o700)
     cwd = tempfile.mkdtemp(prefix="codaf_evidence_cwd_")
+    proc: asyncio.subprocess.Process | None = None
     try:
-        proc = subprocess.Popen(  # noqa: S603 - fixed argv; the spec travels on stdin
-            child_argv(),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+        proc = await asyncio.create_subprocess_exec(
+            *child_argv(),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
             env=child_env(),
             cwd=cwd,
             start_new_session=True,
         )
         try:
-            out, err = proc.communicate(spec.to_json().encode(), timeout=timeout)
-        except subprocess.TimeoutExpired:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            proc.communicate()
+            out, err = await asyncio.wait_for(
+                proc.communicate(spec.to_json().encode()), timeout=timeout
+            )
+        except TimeoutError:
             raise EvidenceTreeError(f"evidence build timed out after {timeout:.0f} s") from None
     finally:
+        if proc is not None and proc.returncode is None:
+            _kill_group(proc.pid)
+            with contextlib.suppress(Exception):
+                await asyncio.shield(asyncio.wait_for(proc.wait(), timeout=5))
         shutil.rmtree(cwd, ignore_errors=True)
     if proc.returncode != 0:
         detail = err.decode(errors="replace").strip().splitlines()[-1:] or ["no output"]

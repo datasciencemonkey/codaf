@@ -36,6 +36,10 @@ _FILE_MODES = frozenset({"100644", "100755"})
 _MAX_PATH_BYTES = 1024
 _MAX_PART_BYTES = 255
 _MAX_SKIPPED_LISTED = 50
+# Skips validate_pwaf would not have read either (it ignores these dirs), or whose content is not
+# a file of the commit (a symlink's target, a submodule's commit). Every other skip (size, cap,
+# unsafe or undecodable name, odd mode) is a file it would have read: the pack fails closed.
+_NOT_READ_BY_VALIDATOR = frozenset({"excluded directory", "symlink", "submodule"})
 
 
 class EvidenceTreeError(RuntimeError):
@@ -64,8 +68,9 @@ class HeadTree:
     skipped: tuple[tuple[str, str], ...]
     skipped_total: int
     truncated: bool
-    # Files left out that validate_pwaf would have read (over the size or count caps): the result
-    # cannot speak for the whole commit, so the pack fails closed (``codaf.evidence.pack``).
+    # Files left out that validate_pwaf would have read (over a cap, an unsafe or undecodable
+    # name, an odd mode): the result cannot speak for the whole commit, so the pack fails closed
+    # (``codaf.evidence.pack``).
     incomplete: int = 0
 
 
@@ -216,7 +221,7 @@ def materialize_head_tree(
                 reason = "over the evidence tree cap"
             if reason is not None:
                 skipped_total += 1
-                if reason.startswith(("larger than", "over the evidence tree cap")):
+                if reason not in _NOT_READ_BY_VALIDATOR:
                     incomplete += 1
                 if len(skipped) < _MAX_SKIPPED_LISTED:
                     skipped.append((path, reason))

@@ -47,20 +47,26 @@ repo's MIT licence does not cover these files.
   `databricks-sandbox` and `databricks-serverless-migration-api`.
 
 ## Non-text files (open question for the Marketplace review)
-Each skill has `assets/databricks.png` and `assets/databricks.svg` (39 of each, 624 KB of PNG in
-all), the icons that `agents/openai.yaml` names as `icon_large` and `icon_small` for Codex. They
+Each skill has `assets/databricks.png` and `assets/databricks.svg` (39 of each; 599,274 bytes
+of PNG in all, and the SVGs are plain paths with no script or links), the icons that `agents/openai.yaml` names as `icon_large` and `icon_small` for Codex. They
 are images, not executables. We read the build-to rule "no prebuilt binaries" (spec §11) as
 executable code, which these are not. They stay byte-for-byte, because the yaml refers to them
 and dropping them would make these files differ from upstream. The same reading would cover the
 Partner AI Dev-Kit's `.xlsx` sample, which is left out for scope reasons, not for this rule (see
-`skills/partner/VENDORED.md`). **Confirm with the Marketplace PM** (alongside spec §16 O1). If
-images count, drop the `assets/` folders and the `interface` icon keys, regenerate
-`UPSTREAM.sha256` and mark those files modified.
+`skills/partner/VENDORED.md`). **Confirm with the Marketplace PM.** This question is not yet in
+spec §16 (O1 is the device-code login): add it there as an open item. If images count, drop the
+`assets/` folders and the `interface` icon keys, regenerate `UPSTREAM.sha256` and mark those
+files modified.
 
 ## Marketplace audit
 The audit bans `all-apis`, `databricks-cli` and token-create strings under `backend/codaf` only.
 Several skills document the CLI and its OAuth client, which is fine here because `skills/` is
-outside `backend/codaf`. The staged-tree checks (internal proxy hosts, Night Owl) pass on these
+outside `backend/codaf`. `skills/**` does ship (the marketplace target does not exclude it).
+Spec §11 plans to move the audit to the release-tag tree (`git ls-tree -r <tag>`). If that scan
+applies the same core patterns everywhere, these vendored texts (about 20 files name
+`databricks-cli`, about 32 `all-apis`) must be treated as data: exempt `skills/databricks/**` and
+`skills/partner/**` by path, as the audit already does for `auth/secure_code.py`. Decide that in
+the same change. The staged-tree checks (internal proxy hosts, Night Owl) pass on these
 files. The `.py` and `.sh` files are skill examples the agent may read or run inside its Sandbox;
 the app never imports or runs them, and ruff and pytest do not collect `skills/`.
 
@@ -76,11 +82,12 @@ GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
       clone --depth 1 --branch "$TAG" --no-recurse-submodules \
       https://github.com/databricks/databricks-agent-skills.git "$D/src"
 COMMIT=<the commit the tag must point at>      # a tag can move; check it
-test "$(git -C "$D/src" rev-parse HEAD)" = "$COMMIT" || echo "STOP: $TAG is not $COMMIT"
+stop() { echo "STOP: $1"; exit 1; }
+test "$(git -C "$D/src" rev-parse HEAD)" = "$COMMIT" || stop "$TAG is not $COMMIT"
 S="$D/src/plugins/databricks/claude/skills"
-test -z "$(find "$S" -type l)" || echo "STOP: symlinks"
-test -z "$(find "$S" -type f -perm -u+x)" || echo "STOP: executables"
-diff "$D/src/LICENSE" skills/databricks/LICENSE || echo "STOP: the licence changed"
+test -z "$(find "$S" -type l)" || stop "symlinks"
+test -z "$(find "$S" -type f -perm -u+x)" || stop "executables"
+diff "$D/src/LICENSE" skills/databricks/LICENSE || stop "the licence changed"
 ```
 
 Then, from the repo root:

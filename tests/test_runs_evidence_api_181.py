@@ -60,11 +60,7 @@ async def test_run_results_carry_the_evidence_summary_and_links_not_the_contents
 ) -> None:
     await _insert_run(db_conn, "r_ev", state="in_review", summary="Opened PR #7", pr_url=PR)
     data, files = _pack_data(tmp_path)
-    data["files"].insert(0, {"name": "../../etc/passwd", "kind": "overview", "size": 1})
-    data["contents"].insert(0, "")
     await _event(db_conn, data)
-    # A malformed listing is never served, even partly (whole pack or nothing).
-    assert (await _get(db_conn, "/api/runs/r_ev/evidence/2")).status_code == 404
     body = (await _get(db_conn, "/api/runs")).json()
     [run] = body["runs"]
     ev = run["results"]["evidence"]
@@ -76,7 +72,7 @@ async def test_run_results_carry_the_evidence_summary_and_links_not_the_contents
     assert ev["user_agent"] == {"found": True, "hits_total": 1}
     assert ev["build_report"] == "found" and ev["pr_url"] == PR
     assert [f["name"] for f in ev["files"]] == [name for name, _ in files]
-    assert ev["files"][1]["url"] == "/api/runs/r_ev/evidence/2"  # indexes skip the bad entry
+    assert ev["files"][1]["url"] == "/api/runs/r_ev/evidence/1"
     assert ev["zip_url"] == "/api/runs/r_ev/evidence.zip"
     assert ev["stored_in"].endswith("/runs/r_ev/evidence")
     single = (await _get(db_conn, "/api/runs/r_ev")).json()
@@ -170,3 +166,17 @@ async def test_a_failed_build_shows_its_reason_and_has_nothing_to_download(
     assert ev["status"] == "failed" and ev["reason"] == "evidence build timed out after 120 s"
     assert ev["files"] == [] and ev["zip_url"] is None
     assert (await _get(db_conn, "/api/runs/r_ev/evidence.zip")).status_code == 404
+
+
+async def test_a_malformed_listing_shows_and_serves_nothing(
+    db_conn: psycopg.AsyncConnection, tmp_path: Path
+) -> None:
+    await _insert_run(db_conn, "r_ev", state="in_review", pr_url=PR)
+    data, _ = _pack_data(tmp_path)
+    data["files"].insert(0, {"name": "../../etc/passwd", "kind": "overview", "size": 1})
+    data["contents"].insert(0, "")
+    await _event(db_conn, data)
+    ev = (await _get(db_conn, "/api/runs/r_ev")).json()["results"]["evidence"]
+    assert ev["status"] == "failed" and ev["files"] == [] and ev["zip_url"] is None
+    assert ev["reason"] == "the evidence pack failed its check"
+    assert (await _get(db_conn, "/api/runs/r_ev/evidence/1")).status_code == 404

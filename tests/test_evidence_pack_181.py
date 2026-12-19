@@ -261,7 +261,7 @@ def _spec(repo: _Repo, bundle: Path, sha: str, work: Path) -> EvidenceSpec:
     )
 
 
-def test_the_pack_is_built_in_an_isolated_child_that_imports_nothing_planted(
+async def test_the_pack_is_built_in_an_isolated_child_that_imports_nothing_planted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import codaf.evidence.runner as runner
@@ -276,21 +276,23 @@ def test_the_pack_is_built_in_an_isolated_child_that_imports_nothing_planted(
     (tmp_path / "r").mkdir()
     repo = _Repo(tmp_path / "r", {"README.md": "base\n"})
     bundle, sha = repo.bundle(dict(GOOD_CONNECTOR))
-    data = build_evidence_in_subprocess(_spec(repo, bundle, sha, tmp_path / "w"), timeout=60)
+    data = await build_evidence_in_subprocess(
+        _spec(repo, bundle, sha, tmp_path / "w"), timeout=60
+    )
     assert data["pwaf"]["overall"] == "PASS" and data["track"] == "mcpm"
     assert [f["name"] for f in data["files"]][0] == "mcpm-evidence-overview.md"
     assert not marker.exists()
     assert set(child_env()) == {"PATH", "LANG"}
 
 
-def test_a_repo_that_stalls_validate_pwaf_is_cut_off(tmp_path: Path) -> None:
+async def test_a_repo_that_stalls_validate_pwaf_is_cut_off(tmp_path: Path) -> None:
     # validate_pwaf's hard-coded-URL lookahead backtracks quadratically on a whitespace run
     # (128 Ki spaces took 45 s): a hostile repo must not stall the worker.
     repo = _Repo(tmp_path, {"README.md": "base\n"})
     slow = 'u = "https://abc.azuredatabricks.net' + " " * 200_000 + 'x"\n'
     bundle, sha = repo.bundle({"c.py": slow})
     with pytest.raises(EvidenceTreeError, match="timed out"):
-        build_evidence_in_subprocess(_spec(repo, bundle, sha, tmp_path / "w"), timeout=2)
+        await build_evidence_in_subprocess(_spec(repo, bundle, sha, tmp_path / "w"), timeout=2)
 
 
 def test_a_commit_over_the_caps_fails_closed_instead_of_passing_the_rest(tmp_path: Path) -> None:
@@ -321,3 +323,62 @@ def test_a_repo_that_crashes_validate_pwaf_gets_a_fail_not_silence(tmp_path: Pat
         "status": "FAIL", "item": "validate-pwaf-error",
         "detail": "validate_pwaf could not check this commit (IsADirectoryError)",
     }]
+
+
+async def test_a_cancelled_build_kills_its_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    import codaf.evidence.runner as runner
+
+    spawned: list[asyncio.subprocess.Process] = []
+    real = asyncio.create_subprocess_exec
+
+    async def _capture(*args: object, **kw: object) -> asyncio.subprocess.Process:
+        proc = await real(*args, **kw)  # type: ignore[arg-type]
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(runner.asyncio, "create_subprocess_exec", _capture)
+    repo = _Repo(tmp_path, {"README.md": "base\n"})
+    slow = 'u = "https://abc.azuredatabricks.net' + " " * 400_000 + 'x"\n'
+    bundle, sha = repo.bundle({"c.py": slow})
+    task = asyncio.create_task(
+        build_evidence_in_subprocess(_spec(repo, bundle, sha, tmp_path / "w"), timeout=60)
+    )
+    await asyncio.sleep(1.5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    [proc] = spawned
+    assert proc.returncode is not None  # reaped, not left running
+    with pytest.raises(ProcessLookupError):
+        os.killpg(proc.pid, 0)  # and no process of its group survives
+
+
+@pytest.mark.parametrize(
+    "name",
+    [b"\xffconfig.py", ("d" * 200 + "/") * 6 + "w.py"],
+    ids=["undecodable-name", "path-over-1024-bytes"],
+)
+def test_a_file_hidden_by_its_name_fails_the_pack_closed(tmp_path: Path, name: object) -> None:
+    # The skipped file would have failed validate_pwaf on a checkout (hard-coded warehouse id).
+    repo = _Repo(tmp_path, dict(GOOD_CONNECTOR))
+    body = 'WAREHOUSE = "/sql/1.0/warehouses/0123456789abcdef"\n'
+    _git(repo.work, "checkout", "-qB", "codaf/7-run", repo.base)
+    path = os.path.join(os.fsencode(repo.work), name) if isinstance(name, bytes) else str(
+        repo.work / str(name))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as fh:
+        fh.write(body)
+    _git(repo.work, "add", "-A")
+    _git(repo.work, "commit", "-qm", "agent")
+    out = tmp_path / "result.bundle"
+    _git(repo.work, "bundle", "create", "-q", str(out), f"{repo.base}..codaf/7-run")
+    sha = hashlib.sha256(out.read_bytes()).hexdigest()
+    tree = repo.tree(out, sha, tmp_path / "tree")
+    assert tree.incomplete == 1
+    pack = build_evidence_pack(track=Track.MCPM, tree=tree, run_id="r", repo="acme/c",
+                               base_sha=repo.base, pr_url=None)
+    assert pack.summary["pwaf"]["overall"] == "FAIL"

@@ -16,6 +16,15 @@ from codaf.skills.partner import Track
 ROOT = Path(__file__).resolve().parents[1]
 PIN = "16d7c18a823c75c60b5df07fcdf07847259e20e3"
 DATABRICKS_PIN = "be3d63652d5eb42da856acd925858cec15d5d089"
+NOTICE_HEADER = (
+    b"# Vendored from github.com/databricks-solutions/partner-ai-dev-kit at commit\n"
+    b"# 16d7c18a823c75c60b5df07fcdf07847259e20e3, file mcp/tools/validator.py.\n"
+    b"# Copyright (2026) Databricks, Inc. Subject to the Databricks License: see LICENSE.md and\n"
+    b"# NOTICE.txt in this directory.\n"
+    b"# MODIFIED by PartyFact (datasciencemonkey/codaf #181): only these six comment lines were "
+    b"added;\n"
+    b"# everything below is byte-for-byte upstream. Re-sync with skills/partner/VENDORED.md.\n"
+)
 # sha256 of upstream mcp/tools/validator.py at PIN (recorded in skills/partner/VENDORED.md).
 VALIDATOR_UPSTREAM_SHA256 = "5162c28f384943613b10cd2b5a673662c17f729d9f987298ab9539f8d2259f73"
 
@@ -102,12 +111,13 @@ def test_vendored_files_are_byte_for_byte_upstream(root: Path) -> None:
         if p.is_file() and p.name not in {"VENDORED.md", "UPSTREAM.sha256"}
     }
     assert local == manifest
+    assert not [p for p in root.rglob("*") if p.is_symlink()]
 
 
 def test_vendored_validator_is_upstream_below_its_six_line_notice() -> None:
     pwaf = ROOT / "backend/codaf/evidence/pwaf"
     lines = (pwaf / "validator.py").read_bytes().split(b"\n")
-    assert all(line.startswith(b"# ") for line in lines[:6])
+    assert b"\n".join(lines[:6]) + b"\n" == NOTICE_HEADER  # exact: no hidden \r statements
     body = b"\n".join(lines[6:])
     assert hashlib.sha256(body).hexdigest() == VALIDATOR_UPSTREAM_SHA256
     assert VALIDATOR_UPSTREAM_SHA256 in (partner.PARTNER_SKILLS_ROOT / "VENDORED.md").read_text()

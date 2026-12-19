@@ -301,15 +301,17 @@ describe("RunResults", () => {
   });
 
   it("says why the evidence pack could not be built, with nothing to download", () => {
-    renderResults({
-      evidence: {
-        ...EVIDENCE,
-        status: "failed",
-        reason: "evidence build timed out after 120 s",
-        files: [],
-        zip_url: null,
+    // Through the parser: a failed pack keeps its reason and drops any files or links it lists.
+    const parsed = parseRunResults(
+      {
+        ...BASE,
+        evidence: { ...EVIDENCE, status: "failed", reason: "evidence build timed out after 120 s" },
       },
-    });
+      "run_1"
+    );
+    expect(parsed?.evidence?.files).toEqual([]);
+    expect(parsed?.evidence?.zip_url).toBeNull();
+    renderResults({ evidence: parsed?.evidence ?? null });
     const pack = screen.getByTestId("run-evidence-run_1");
     expect(within(pack).getByTestId("evidence-failed").textContent).toBe(
       "The evidence pack could not be built: evidence build timed out after 120 s"
