@@ -112,6 +112,7 @@ SANDBOX_MAX_AGE_SECONDS = 24 * 3600
 RESULT_JSON_MAX_BYTES = 64 * 1024
 # The Workspace export API serves files up to 10 MiB; larger bundles fail closed.
 RESULT_BUNDLE_MAX_BYTES = 10 * 1024 * 1024
+HOOK_LOG_MAX_BYTES = 2 * 1024 * 1024
 
 # (file name, cap, required for a usable result). Optional files that are too large or not
 # regular files are skipped; a bad required file rejects the whole result.
@@ -121,6 +122,9 @@ RUN_FOLDER_FILES: tuple[tuple[str, int, bool], ...] = (
     ("events.jsonl", MAX_EVENTS_TOTAL_BYTES, False),
     ("input_request.json", MAX_INPUT_REQUEST_BYTES, False),
     ("report.json", MAX_REPORT_JSON_BYTES, False),
+    # The hooks' own logs (#140), shown in the results view as convenience (#145).
+    ("hook_events.jsonl", HOOK_LOG_MAX_BYTES, False),
+    ("approval_requests.jsonl", HOOK_LOG_MAX_BYTES, False),
 )
 
 # Linux caps one argv string at 128 KiB (MAX_ARG_STRLEN); the prompt travels as one item.
@@ -638,6 +642,8 @@ class SandboxTarget:
             events_path=written.get("events.jsonl"),
             input_request_path=written.get("input_request.json"),
             report_json_path=written.get("report.json"),
+            hook_events_path=written.get("hook_events.jsonl"),
+            approval_requests_path=written.get("approval_requests.jsonl"),
         )
 
     async def cancel(self, handle: TargetHandle) -> None:
