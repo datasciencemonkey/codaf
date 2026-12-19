@@ -153,6 +153,7 @@ async def test_an_added_skill_is_published_only_after_the_owner_approves_that_bu
 
     preview = (await api.call("GET", f"/api/skills/additions/{added['addition_id']}")).json()
     assert preview["skill_md"] == GOOD_MD.decode()
+    assert preview["text_files"] == [{"path": "ref.md", "text": "r\n"}]  # every byte reviewed
     path = f"/api/skills/additions/{added['addition_id']}/approve"
     stale = await api.call("POST", path, {"expected_sha256": "f" * 64})
     assert stale.status_code == 409 and fake.skills == {}

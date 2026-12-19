@@ -16,7 +16,6 @@ from typing import Any
 from codaf.skills.bundle import SKILL_MD, SkillBundle, SkillBundleError, validate_bundle
 
 MAX_LISTED_ADDITIONS = 50
-MAX_PREVIEW_CHARS = 64 * 1024
 
 
 
@@ -123,28 +122,36 @@ async def list_additions(conn: Any, owner: str) -> list[dict[str, Any]]:
 
 
 async def get_addition(conn: Any, owner: str, addition_id: str) -> dict[str, Any] | None:
-    """One addition plus its SKILL.md text (capped) for the approval preview."""
+    """One addition plus, while pending, every text file in full for the approval preview.
+
+    An added skill is at most 1 MiB (``bundle.MAX_TOTAL_BYTES``), so the owner can read every
+    byte they approve (#187 review): ``skill_md`` and ``text_files[{path, text}]`` (images are
+    listed by name only).
+    """
     cur = await conn.execute(
         """
         SELECT addition_id, source_kind, source_ref, skill_name, description,
                bundle_sha256, files,
                status, failure_reason, published_name, approved_at, created_at,
-               contents ->> %s
+               CASE WHEN status = 'pending' THEN contents END
         FROM codaf.skill_additions
         WHERE launched_by = %s AND addition_id = %s
         """,
-        (SKILL_MD, owner, addition_id),
+        (owner, addition_id),
     )
     row = await cur.fetchone()
     if row is None:
         return None
     out = _addition(row[:-1])
-    try:
-        text = base64.b64decode(row[-1] or "", validate=True).decode("utf-8")
-    except (binascii.Error, ValueError):
-        text = ""
-    out["skill_md"] = text[:MAX_PREVIEW_CHARS]
-    out["skill_md_truncated"] = len(text) > MAX_PREVIEW_CHARS
+    texts: list[dict[str, str]] = []
+    for path, raw in sorted((row[-1] or {}).items()):
+        try:
+            text = base64.b64decode(raw, validate=True).decode("utf-8")
+        except (binascii.Error, ValueError, TypeError):
+            continue  # an image (listed by name only)
+        texts.append({"path": path, "text": text})
+    out["skill_md"] = next((t["text"] for t in texts if t["path"] == SKILL_MD), "")
+    out["text_files"] = [t for t in texts if t["path"] != SKILL_MD]
     return out
 
 

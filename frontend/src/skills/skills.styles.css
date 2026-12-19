@@ -156,3 +156,16 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* Each other text file of a pending skill, collapsed until the owner opens it. */
+.codaf-skill-file {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.codaf-skill-file > summary {
+  cursor: pointer;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}

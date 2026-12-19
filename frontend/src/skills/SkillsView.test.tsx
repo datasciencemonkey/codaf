@@ -98,7 +98,11 @@ describe("SkillsView", () => {
     const md = '---\nname: pf-hello\ndescription: x\n---\n<img src=x onerror="alert(1)"> **bold** [link](https://evil.example)';
     const { api, sent } = fakeApi({
       "/api/skills": page({ additions: [PENDING] }),
-      [`/api/skills/additions/${PENDING.addition_id}`]: { ...PENDING, skill_md: md, skill_md_truncated: false },
+      [`/api/skills/additions/${PENDING.addition_id}`]: {
+        ...PENDING,
+        skill_md: md,
+        text_files: [{ path: "ref/a.md", text: "<script>x()</script> see [docs](https://evil.example)" }],
+      },
       [`POST /api/skills/additions/${PENDING.addition_id}/approve`]: { addition: { ...PENDING, status: "published" } },
     });
     const { container } = render(<SkillsView api={api} />);
@@ -108,7 +112,14 @@ describe("SkillsView", () => {
     expect(within(card).getByText("Says <b>hello</b>")).toBeTruthy();
     expect(container.querySelector("img")).toBeNull();
     expect(within(card).queryByRole("link")).toBeNull();
-    expect(within(card).getByText("ref/a.md")).toBeTruthy();
+    expect(within(card).getAllByText("ref/a.md").length).toBeGreaterThan(0);
+    // every text file is shown in full, as text, before the owner approves
+    await waitFor(() =>
+      expect(within(card).getByTestId("skill-file-ref/a.md").textContent).toBe(
+        "<script>x()</script> see [docs](https://evil.example)",
+      ),
+    );
+    expect(container.querySelector("script")).toBeNull();
     await act(async () => {
       fireEvent.click(within(card).getByRole("button", { name: /Approve & publish/ }));
     });
@@ -117,6 +128,20 @@ describe("SkillsView", () => {
       `/api/skills/additions/${PENDING.addition_id}/approve`,
       { expected_sha256: SHA },
     ]);
+  });
+
+  it("removes a published added skill", async () => {
+    const published = { ...PENDING, status: "published", published_name: "main.partyfact_owner.pf-hello" };
+    const { api, sent } = fakeApi({
+      "/api/skills": page({ additions: [published] }),
+      [`POST /api/skills/additions/${PENDING.addition_id}/remove`]: { addition: { ...published, status: "removed" } },
+    });
+    render(<SkillsView api={api} />);
+    const card = await screen.findByTestId(`skill-addition-${PENDING.addition_id}`);
+    await act(async () => {
+      fireEvent.click(within(card).getByRole("button", { name: /Remove/ }));
+    });
+    expect(sent).toContainEqual(["POST", `/api/skills/additions/${PENDING.addition_id}/remove`, undefined]);
   });
 
   it("validates a git URL and shows the server's reason as text", async () => {

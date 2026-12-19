@@ -24,7 +24,7 @@ interface Addition {
   description: string;
   bundle_sha256: string;
   files: Array<{ path: string; size: number }>;
-  status: "pending" | "publishing" | "published" | "rejected" | "failed";
+  status: "pending" | "publishing" | "published" | "rejected" | "failed" | "removed";
   failure_reason: string | null;
   published_name: string | null;
   created_at: string | null;
@@ -63,6 +63,7 @@ const STATUS_PILLS: Record<Addition["status"], [string, string]> = {
   published: ["Published", "codaf-pill is-ok"],
   rejected: ["Rejected", "codaf-pill"],
   failed: ["Publish failed", "codaf-pill is-err"],
+  removed: ["Removed", "codaf-pill"],
 };
 
 function kib(bytes: number): string {
@@ -72,7 +73,7 @@ function kib(bytes: number): string {
 async function errorText(resp: Response, fallback: string): Promise<string> {
   try {
     const body = await resp.json();
-    const msg = body?.error?.message;
+    const msg = body?.error?.message ?? body?.detail;
     return typeof msg === "string" && msg ? msg : fallback;
   } catch {
     return fallback;
@@ -100,7 +101,7 @@ function AdditionCard({
   onDecided: (message: string, ok: boolean) => void;
 }) {
   const [skillMd, setSkillMd] = useState<string | null>(null);
-  const [truncated, setTruncated] = useState(false);
+  const [textFiles, setTextFiles] = useState<Array<{ path: string; text: string }>>([]);
   const [busy, setBusy] = useState(false);
   const pending = item.status === "pending";
 
@@ -112,7 +113,15 @@ function AdditionCard({
       const body = await resp.json().catch(() => null);
       if (live && resp.ok && body && typeof body.skill_md === "string") {
         setSkillMd(body.skill_md);
-        setTruncated(body.skill_md_truncated === true);
+        const files = Array.isArray(body.text_files) ? body.text_files : [];
+        setTextFiles(
+          files.filter(
+            (f: unknown): f is { path: string; text: string } =>
+              typeof f === "object" && f !== null &&
+              typeof (f as { path?: unknown }).path === "string" &&
+              typeof (f as { text?: unknown }).text === "string",
+          ),
+        );
       }
     })();
     return () => {
@@ -120,7 +129,7 @@ function AdditionCard({
     };
   }, [api, item.addition_id, pending]);
 
-  const decide = async (action: "approve" | "reject") => {
+  const decide = async (action: "approve" | "reject" | "remove") => {
     setBusy(true);
     try {
       const path = `/api/skills/additions/${encodeURIComponent(item.addition_id)}/${action}`;
@@ -131,7 +140,8 @@ function AdditionCard({
       );
       if (resp.ok) {
         await resp.json().catch(() => null);
-        onDecided(action === "approve" ? `Published ${item.skill_name}` : `Rejected ${item.skill_name}`, true);
+        const done = { approve: "Published", reject: "Rejected", remove: "Removed" }[action];
+        onDecided(`${done} ${item.skill_name}`, true);
       } else {
         onDecided(await errorText(resp, "That did not work; reload and try again"), false);
       }
@@ -149,6 +159,18 @@ function AdditionCard({
           <span className={pillClass}>{label}</span>
           <span className="codaf-pill">{SOURCE_LABELS[item.source_kind] ?? item.source_kind}</span>
         </div>
+        {item.status === "published" && (
+          <button
+            type="button"
+            className="btn-danger-ghost"
+            disabled={!canWrite || busy}
+            onClick={() => void decide("remove")}
+            title="Delete it from Unity Catalog; later worker runs will not get it"
+          >
+            <CloseIcon size={13} />
+            <span>Remove</span>
+          </button>
+        )}
         {pending && (
           <div className="codaf-input-row">
             <button
@@ -207,7 +229,14 @@ function AdditionCard({
           <pre className="codaf-skill-md" data-testid="skill-md-preview" tabIndex={0}>
             {skillMd ?? "Loading SKILL.md…"}
           </pre>
-          {truncated && <p className="codaf-muted">Preview shows the first 64 KiB.</p>}
+          {textFiles.map((f) => (
+            <details key={f.path} className="codaf-skill-file">
+              <summary className="codaf-mono">{f.path}</summary>
+              <pre className="codaf-skill-md" data-testid={`skill-file-${f.path}`} tabIndex={0}>
+                {f.text}
+              </pre>
+            </details>
+          ))}
         </>
       )}
     </>
@@ -218,8 +247,8 @@ function AdditionCard({
       <div role="note" className="codaf-untrusted-head" data-testid="untrusted-agent-banner">
         <AlertIcon size={15} />
         <span>
-          <strong>Untrusted Skill</strong> — review the files before publishing; shown as plain
-          text only (no formatting or links)
+          <strong>Untrusted Skill</strong> — review every file before publishing; shown as
+          plain text only (no formatting or links)
         </span>
       </div>
       {body}
@@ -508,8 +537,8 @@ export function SkillsView({ api }: { api: SkillsApi }) {
           </button>
         </div>
         <p className="codaf-muted">
-          PartyFact checks the files (SKILL.md, size, no executables or links) and never runs
-          them. You approve before anything is published.
+          PartyFact checks the files (SKILL.md, at most 1 MiB, no executables, links or hidden
+          characters) and never runs them. You approve before anything is published.
         </p>
       </form>
 
