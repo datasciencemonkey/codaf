@@ -185,4 +185,13 @@ describe("workstation palette (#161)", () => {
     expect(declarations(".codaf-pill.is-stopped")).toMatch(/border-color:\s*var\(--warn-border\)/);
     expect(declarations(".codaf-pill.is-drafted")).toMatch(/border-style:\s*dashed/);
   });
+
+  it("keeps a judge block (solid amber) apart from a flag that let the output through (outline)", () => {
+    const rr = componentCss["./runs/runResults.styles.css"];
+    const rule = (sel: string) =>
+      new RegExp(`(?:^|\\n)${sel.replace(/\./g, "\\.")}\\s*\\{([^}]*)\\}`).exec(rr)?.[1] ?? "";
+    expect(rule(".codaf-rr-judge.is-blocked")).toMatch(/--rr-judge-tint:\s*var\(--warn-fill\)/);
+    expect(rule(".codaf-rr-judge")).toMatch(/--rr-judge-tint:\s*var\(--warn-tint\)/);
+    expect(rule(".codaf-rr-pill")).toMatch(/background:\s*var\(--rr-judge-tint\)/);
+  });
 });

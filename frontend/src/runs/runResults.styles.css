@@ -15,16 +15,17 @@
   background: var(--rr-tint);
 }
 
-.codaf-rr.is-ok {
-  --rr-tone: var(--ok);
-  --rr-tint: var(--ok-tint);
-  --rr-border: var(--ok-border);
+/* The event display's encoding (design spec §3, §14): results landed carry the solid --hit bar,
+   a stopped run is amber, a run waiting on the owner is dashed. */
+.codaf-rr.is-landed {
+  --rr-tone: var(--hit);
+  --rr-border: var(--rule-strong);
 }
 
-.codaf-rr.is-err {
-  --rr-tone: var(--err);
-  --rr-tint: var(--err-tint);
-  --rr-border: var(--err-border);
+.codaf-rr.is-drafted {
+  --rr-tone: var(--ink-secondary);
+  --rr-border: var(--ink-muted);
+  border-style: dashed;
 }
 
 .codaf-rr.is-warn {
@@ -187,10 +188,16 @@
   border-left: 3px solid var(--rr-judge-tone);
 }
 
+/* A block is a stop: solid amber with Navy text. A flag that let the output through is the amber
+   outline. Fill versus outline keeps the two apart in both themes, not only the label. */
 .codaf-rr-judge.is-blocked {
-  --rr-judge-tone: var(--err);
-  --rr-judge-tint: var(--err-tint);
-  --rr-judge-border: var(--err-border);
+  --rr-judge-tone: var(--warn-border);
+  --rr-judge-tint: var(--warn-fill);
+  --rr-judge-border: var(--warn-fill);
+}
+
+.codaf-rr-judge.is-blocked .codaf-rr-pill {
+  color: var(--on-warn);
 }
 
 .codaf-rr-judge-row {
