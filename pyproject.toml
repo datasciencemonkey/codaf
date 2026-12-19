@@ -47,6 +47,8 @@ asyncio_mode = "auto"
 line-length = 100
 target-version = "py311"
 src = ["backend", "tests", "scripts"]
+# Design-reference build helpers (#146): documents, not app code, and never shipped
+extend-exclude = ["docs/design/home-launch/*.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "S"]
