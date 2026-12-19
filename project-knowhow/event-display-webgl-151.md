@@ -21,6 +21,8 @@ Verified while building the three.js upgrade of the detector. Design spec:
     still shows over the canvas.
   - The first version used `opacity: 0`. Once #166 landed, isolation dims a group's *children*
     (`[data-dim] > *`), and `opacity: 0` overrode them, so nothing could read the isolation back.
+- Home's stage and Launch mount `EventDisplay`. The guardrails wedge in `HomeSections` stays on
+  `EventDisplaySvg`: it is `aria-hidden` and does not need a second WebGL context.
 - `eventScene.ts` is the only Home/Launch module that imports `three`. Its surface is
   `createEventScene({ canvas, context, palette, model, size, onFirstFrame, onLabels })` and the
   handle `setModel` / `setPalette` / `setSize` / `setVisible` / `setPointer` / `setDrag` /
@@ -95,6 +97,11 @@ Verified while building the three.js upgrade of the detector. Design spec:
   software GL at about 10 fps, semi-implicit Euler ran at half speed and took over 2 s to settle,
   which showed up as 153 draws/s "at rest". The closed form `(c1 + c2·t)·e^(−ωt)` (ω = 14.5,
   done at 0.02° and 0.5°/s) settles in about 0.6 s of wall-clock time at any frame rate.
+
+- **An empty model must not call `scene.add()`.** Spreading Launch's empty mark list into
+  `scene.add(...[])` makes three log "Object3D.add: object not an instance of THREE.Object3D" to
+  the console. The secure-code CUJ and the Home shell CUJ (zero console errors) caught it once
+  Launch mounted `EventDisplay`.
 
 ## Bundles
 - A second lazy module importing `three` makes Rollup split it into a shared chunk, named after
