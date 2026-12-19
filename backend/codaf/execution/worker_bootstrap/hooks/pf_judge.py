@@ -177,7 +177,10 @@ def classify(payload: dict[str, Any], cfg: dict[str, Any]) -> Untrusted | None:
         return Untrusted(f"file:{tool}", False)
     full = posixpath.normpath(path if path.startswith("/") else posixpath.join(cwd or "/", path))
     forms = {full, os.path.realpath(full)}
-    repo_roots = _roots(list(cfg.get("repo_roots") or []) + [cwd])
+    # PF_REPO_DIR (set by the wrapper) can only add a root, never remove the configured ones.
+    repo_roots = _roots(
+        list(cfg.get("repo_roots") or []) + [cwd, os.environ.get("PF_REPO_DIR") or ""]
+    )
     if any(_under(f, repo_roots) for f in forms):
         return Untrusted(f"repo:{tool}", True)
     home = os.path.expanduser("~")

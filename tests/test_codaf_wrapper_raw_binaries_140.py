@@ -150,3 +150,24 @@ def test_installed_manifest_detects_tampering_and_non_root_files(tmp_path: Path)
     assert codaf_wrapper.installed_files_intact(str(manifest)) is False
     manifest.write_text("")
     assert codaf_wrapper.installed_files_intact(str(manifest)) is False
+
+
+def test_dispatcher_codex_argv_gets_a_writable_sandbox() -> None:
+    # #139's agent_argv() has no -s; codex exec would then run read-only (live, #140).
+    dispatcher = [codaf_wrapper.CODEX_BINARY, "exec", "--json", "-m", "m", "do it"]
+    argv = codaf_wrapper.build_harness_argv({"harness_argv": dispatcher}, "ignored")
+    assert argv[:4] == [codaf_wrapper.CODEX_BINARY, "exec", "-s", "danger-full-access"]
+    explicit = [codaf_wrapper.CODEX_BINARY, "exec", "-s", "workspace-write", "x"]
+    assert codaf_wrapper.build_harness_argv({"harness_argv": explicit}, "") == explicit
+    other = ["/usr/bin/python3", "exec"]
+    assert codaf_wrapper.build_harness_argv({"harness_argv": other}, "") == other
+
+
+def test_dispatcher_raw_argv_still_gets_the_agent_env_and_hardening_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(codaf_wrapper, "HARDENING_FILES", (str(tmp_path / "missing"),))
+    monkeypatch.setenv("CODAF_RUN_FOLDER", str(tmp_path / "run"))
+    raw = [codaf_wrapper.CLAUDE_BINARY, "-p", "x"]
+    rc = codaf_wrapper.run_manifest(_manifest(tmp_path, harness_argv=raw), work_dir=tmp_path / "r")
+    assert rc == codaf_wrapper.HARDENING_MISSING_EXIT_CODE

@@ -67,7 +67,10 @@ UNTRUSTED_ROOTS = (
     "/Workspace",
     "/Volumes",
 )
-REPO_ROOTS = ("/workspace/codaf/repo",)
+# The dispatcher's per-run work dirs (#139: /home/sandbox-agent/.partyfact/<run>/repo; the older
+# SandboxTarget used /workspace/codaf/repo). pf-judge also counts the hook's cwd and the
+# wrapper's PF_REPO_DIR as repo content.
+REPO_ROOTS = ("/home/sandbox-agent/.partyfact", "/workspace/codaf/repo")
 
 SELF_PROTECTED_CLI_GROUPS = ("apps", "secrets", "postgres", "database")
 

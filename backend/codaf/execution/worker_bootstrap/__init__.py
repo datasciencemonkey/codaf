@@ -38,4 +38,7 @@ def build_prepare_worker(ctx: ComponentContext) -> SandboxWorkerPreparer:
 
 
 def register_components(registry: ComponentRegistry) -> None:
-    registry.register(SLOT_PREPARE_WORKER, build_prepare_worker)
+    """Own the ``prepare_worker`` slot. A slot someone already overrode (e.g. a test) keeps
+    theirs, the same rule as ``codaf.execution.sandbox`` (#139)."""
+    if not registry.is_overridden(SLOT_PREPARE_WORKER):
+        registry.register(SLOT_PREPARE_WORKER, build_prepare_worker)

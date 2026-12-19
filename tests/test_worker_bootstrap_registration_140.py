@@ -35,6 +35,17 @@ def test_register_components_owns_only_the_prepare_worker_slot() -> None:
     assert [s for s in others if reg.is_overridden(s)] == []
 
 
+def test_an_already_overridden_slot_keeps_its_factory() -> None:
+    reg = runtime.build_component_registry()
+
+    def mine(ctx: ComponentContext) -> None:
+        return None
+
+    reg.register(SLOT_PREPARE_WORKER, mine)
+    register_components(reg)
+    assert reg.factory_for(SLOT_PREPARE_WORKER) is mine
+
+
 def test_factory_builds_a_preparer_from_the_app_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CODAF_JUDGE_WAREHOUSE_ID", "abcdef0123456789")
     monkeypatch.setenv("CODAF_APP_SOURCE_PATH", "/Workspace/Apps/pf")
