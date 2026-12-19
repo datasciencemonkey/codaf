@@ -184,6 +184,9 @@ class BootstrappedRuntime:
         main_app.state.worker = self.worker
         main_app.state.omnigent_supervisor = self.omnigent_supervisor
         main_app.state.oidc_client = self.oidc_client
+        # Read by /api/setup/status for the Launch readout (#163)
+        main_app.state.sandbox_client = self.sandbox_client
+        main_app.state.prepare_worker = self.prepare_worker
         if self.obo_token_cache is not None:
             main_app.state.obo_token_cache = self.obo_token_cache
         if self.bearer_sidecar is not None:
