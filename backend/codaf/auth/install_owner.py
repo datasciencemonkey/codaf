@@ -33,6 +33,7 @@ from typing import Any, Literal
 
 from codaf.config import Settings
 from codaf.db.pool import DbTarget, acquire_connection
+from codaf.observability import emit_security_audit
 
 logger = logging.getLogger(__name__)
 
@@ -179,7 +180,8 @@ class InstallOwnerBinding:
         try:
             creator = await _lookup_with_retries(lookup, sleep)
         except CreatorLookupError as exc:
-            logger.warning("Install owner: creator lookup failed; the install stays unclaimable")
+            # The reason carries an exception type and a checked error code, never a body
+            logger.warning("Install owner: creator lookup failed, install locked: %s", exc.reason)
             return cls(unavailable_reason=f"{exc.reason} {_FIX_HINT}", **common)
         problem = _unclaimable_creator(creator)
         if problem is not None:
@@ -245,25 +247,27 @@ class InstallOwnerBinding:
     # --- claim ---------------------------------------------------------------------------------
 
     def claimant(self, forwarded_user: str, verified_sub: str | None) -> tuple[str, str] | None:
-        """``(proxy_user, user_name)`` when this request proves it is the creator, else None."""
+        """``(proxy_user, user_name)`` when this request proves it is the creator, else None.
+
+        Proof is always the verified JWT ``sub``: a header alone never claims. Behind the Apps
+        proxy (workspace id known) the header must be a proxy id from this workspace, so a
+        creator-token holder inside the container cannot pin a made-up username-form id.
+        """
         creator = normalize_identity(self._creator)
         header = normalize_identity(forwarded_user)
-        if not creator or not header:
-            return None
-        proxy = PROXY_ID_RE.match(header)
-        if verified_sub is None:
-            # No verified token (no JWKS verifier configured): only a username-form header that
-            # is itself the creator. A bare proxy id proves nothing about who is behind it.
-            if proxy is not None or not identities_equal(header, creator):
-                return None
-            return header, header
         sub = normalize_identity(verified_sub)
+        if not creator or not header or not sub:
+            return None
+        # ASCII only: Python and Postgres lowercase non-ASCII text differently
+        if not (header.isascii() and sub.isascii()):
+            return None
         if not identities_equal(sub, creator) or not _USER_NAME_RE.match(sub):
             return None
-        if proxy is not None:
-            if self._workspace_id is not None and proxy.group(2) != self._workspace_id:
+        proxy = PROXY_ID_RE.match(header)
+        if self._workspace_id is not None:
+            if proxy is None or proxy.group(2) != self._workspace_id:
                 return None
-        elif not identities_equal(header, sub):
+        elif proxy is None and not identities_equal(header, sub):
             return None
         return header, sub
 
@@ -276,6 +280,10 @@ class InstallOwnerBinding:
             return ClaimResult("unavailable")
         claimant = self.claimant(forwarded_user, verified_sub)
         if claimant is None:
+            emit_security_audit(
+                "install_claim_refused",
+                actor=normalize_identity(verified_sub or forwarded_user)[:256] or None,
+            )
             return ClaimResult("not_your_install", existing)
         proxy_user, user_name = claimant
         if existing is None:
@@ -296,7 +304,9 @@ class InstallOwnerBinding:
             self._claimed, self._claimed_creator = row
             existing = self._claimed
             if won:
-                logger.info("Install owner: install claimed by its creator")
+                emit_security_audit(
+                    "install_claimed", actor=user_name, details={"proxy_user": proxy_user}
+                )
                 return ClaimResult("claimed", existing)
         if existing.matches_forwarded_user(proxy_user) and existing.matches_subject(user_name):
             return ClaimResult("already_yours", existing)

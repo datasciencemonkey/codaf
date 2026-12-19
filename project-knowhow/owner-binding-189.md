@@ -24,10 +24,15 @@ app's creator then claims the install at first visit (PartyFact spec §4). Code:
   `creator` (raw, as the API spelt it), `claimed_at`. Claim =
   `INSERT … ON CONFLICT (id) DO NOTHING RETURNING`: only a returned row is a win. The race test
   boots 12 bindings on 12 connections and `gather`s their claims: exactly one `claimed`.
-- Claim rules (`InstallOwnerBinding.claimant`): normalised verified `sub` == normalised creator;
-  then the header is either a proxy id (`^\d+@\d+$`, workspace part checked when known) or the
-  same userName. With no JWKS verifier configured, only a username-form header equal to the
-  creator can claim; a bare proxy id proves nothing.
+- Claim rules (`InstallOwnerBinding.claimant`): a header alone never claims; the normalised,
+  ASCII-only verified `sub` must equal the normalised creator. Behind the Apps proxy (workspace
+  id known) the header must be a proxy id (`^\d+@\d+$`) from this workspace: a username-form
+  header is refused even with the creator's token, so a token holder inside the container cannot
+  pin a made-up id and lock the creator out. With no workspace id (local, tests) the header may
+  instead be the same userName. Non-ASCII is refused because Python and Postgres lowercase it
+  differently (the table CHECK would raise).
+- Audit: `install_claimed` (actor = userName, proxy id in details) and `install_claim_refused`
+  go to the `codaf.audit` logger; a lookup failure logs its (token-free) reason.
 - Precedence: `CODAF_OWNER_USER` set (DAB deploys, dev mode) = config owner, `user_name` =
   `CODAF_JWKS_SUBJECT or CODAF_OWNER_USER`; the claim API answers 409 `owner_fixed`.
 - Boot (`InstallOwnerBinding.boot`, called in `bootstrap_runtime`): config owner, else the stored

@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
+import logging
 import re
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import ANY
 
 import httpx
 import psycopg
@@ -127,7 +130,10 @@ async def test_concurrent_claims_have_exactly_one_winner_decided_by_the_database
         assert owner is not None and owner.proxy_user == f"{100 + winner}@{WS_ID}", i
 
 
-async def test_only_the_creator_can_claim(db_conn: psycopg.AsyncConnection) -> None:
+async def test_only_the_creator_can_claim(
+    db_conn: psycopg.AsyncConnection, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="codaf.audit")
     binding = await _boot(db_conn)
     proxy = f"5584783103064141@{WS_ID}"
     refused = [
@@ -139,8 +145,14 @@ async def test_only_the_creator_can_claim(db_conn: psycopg.AsyncConnection) -> N
         ("mallory@example.com", CREATOR),
         # A proxy id from another workspace
         ("5584783103064141@999", CREATOR),
-        # No verified identity: a proxy id proves nothing on its own
+        # No verified identity: a header proves nothing on its own, in either form
         (proxy, None),
+        (CREATOR, None),
+        # Behind the Apps proxy (workspace id known) the header is always a proxy id, so a
+        # username-form header is refused even with the matching token: it could pin a fake id
+        (CREATOR, CREATOR),
+        # Non-ASCII look-alikes are refused before they reach the database
+        (proxy, CREATOR.replace("a", "\u0430", 1)),
         # Not an identity at all
         ("", CREATOR),
         ("creator@example.com@123", CREATOR),
@@ -155,6 +167,11 @@ async def test_only_the_creator_can_claim(db_conn: psycopg.AsyncConnection) -> N
     # The creator, whatever the case and padding, with the proxy id form
     won = await binding.claim(forwarded_user=f" {proxy} ", verified_sub="  sathish.g@EXAMPLE.com")
     assert won.outcome == "claimed"
+    audit = [json.loads(r.getMessage()) for r in caplog.records if r.name == "codaf.audit"]
+    assert [(a["audit_event"], a["actor"]) for a in audit] == [
+        *[("install_claim_refused", ANY)] * len(refused),
+        ("install_claimed", CREATOR.lower()),
+    ]
     owner = await binding.owner()
     assert owner is not None
     assert (owner.proxy_user, owner.user_name, owner.source) == (proxy, CREATOR.lower(), "claim")
@@ -166,14 +183,18 @@ async def test_only_the_creator_can_claim(db_conn: psycopg.AsyncConnection) -> N
     assert late.outcome == "not_your_install"
 
 
-async def test_username_form_header_claims_without_a_verifier_only_when_it_is_the_creator(
+async def test_outside_apps_a_username_form_header_claims_only_with_the_matching_token(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
-    binding = await _boot(db_conn)
-    assert (await binding.claim(forwarded_user="someone@else.com", verified_sub=None)).outcome == (
-        "not_your_install"
-    )
-    result = await binding.claim(forwarded_user=CREATOR.upper(), verified_sub=None)
+    # No workspace id (not running behind the Apps proxy, e.g. local or a test server): the
+    # header may be the userName itself, but it must equal the verified sub.
+    settings = load_settings({"CODAF_DEV_MODE": "false", "CODAF_APP_HOST": "127.0.0.1:8000"})
+    binding = await InstallOwnerBinding.boot(settings, db=db_conn, creator_lookup=_lookup())
+    for forwarded, sub in ((CREATOR, None), ("someone@else.com", CREATOR)):
+        assert (await binding.claim(forwarded_user=forwarded, verified_sub=sub)).outcome == (
+            "not_your_install"
+        )
+    result = await binding.claim(forwarded_user=CREATOR.upper(), verified_sub=CREATOR)
     assert result.outcome == "claimed"
     owner = await binding.owner()
     assert owner is not None and owner.proxy_user == owner.user_name == CREATOR.lower()
