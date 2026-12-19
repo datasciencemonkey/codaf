@@ -104,7 +104,7 @@
     if (status.state === "not_your_install") {
       const owner = status.owner || status.creator;
       render("not_your_install", {
-        eyebrow: "Not your install",
+        eyebrow: status.owner ? "Claimed install" : "Unclaimed install",
         title: "Not your install",
         focus: Boolean(extra && extra.refused),
         children: [
