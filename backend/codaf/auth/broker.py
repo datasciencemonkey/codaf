@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -319,7 +320,13 @@ class DatabricksCredentialBroker:
             except Exception:  # noqa: S110
                 pass
         if resp.status_code >= 400:
-            raise RuntimeError(f"Databricks OIDC refresh failed ({resp.status_code}): {resp.text}")
+            # Never echo the IdP body: it reaches every broker consumer's exception text.
+            try:
+                err = str(resp.json().get("error") or "")
+            except Exception:
+                err = ""
+            code = err if re.fullmatch(r"[a-z_]{1,40}", err) else "unknown"
+            raise RuntimeError(f"Databricks OIDC refresh failed ({resp.status_code}, {code})")
         data = resp.json()
         now = self._clock()
         expires_in = int(data.get("expires_in", 3600))

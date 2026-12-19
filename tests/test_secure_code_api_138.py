@@ -227,6 +227,24 @@ async def test_without_a_secure_code_broker_the_routes_report_unavailable() -> N
         transport=httpx.ASGITransport(app=app, client=("203.0.113.5", 44444)),
         base_url="http://localhost:8000",
     ) as client:
+        # A 200 so the browser logs no failed-resource console error on every page load.
         r = await client.get("/api/auth/secure-code", headers={"X-Forwarded-User": OWNER})
+        assert r.status_code == 200
+        assert r.json() == {"state": "unavailable", "renews_until": None, "scopes": []}
+        csrf = issue_csrf_token(cfg.csrf_secret, OWNER)
+        r = await client.post(
+            "/api/auth/secure-code/start",
+            headers={"X-Forwarded-User": OWNER, "Origin": "http://localhost:8000",
+                     "X-CoDAF-CSRF": csrf},
+        )
         assert r.status_code == 503
         assert r.json()["error"]["code"] == "unavailable"
+
+
+async def test_a_non_ascii_flow_id_is_rejected_cleanly(env: _Env) -> None:
+    r = await env.client.post(
+        "/api/auth/secure-code/confirm",
+        json={"flow_id": "flöw-ïd-ünicode-xx", "confirmation_code": "A1B2"},
+        headers=env.headers(),
+    )
+    assert r.status_code in {400, 422}

@@ -61,8 +61,16 @@ def _helper_bearer(env: dict[str, str]) -> str:
 def test_night_owl_knob_device_code_rotation_pause_and_off_in_real_chrome(
     pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # #138: the secure-code provider now owns the broker slot and keeps its session in its own
+    # row, which the legacy Night Owl device client does not write. This CUJ covers the legacy
+    # plugin on the legacy broker, so stub the provider out (Night Owl is retired by PartyFact).
     from playwright.sync_api import sync_playwright
 
+    import codaf.auth.secure_code as secure_code
+    import codaf.runtime as runtime
+
+    monkeypatch.setattr(runtime, "COMPONENTS", runtime.build_component_registry())
+    monkeypatch.setattr(secure_code, "register_components", lambda registry: None)
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))  # never the developer's real ~/.databrickscfg

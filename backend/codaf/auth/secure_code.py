@@ -1,4 +1,4 @@
-""""Sign in with secure code": the owner's device-code login, held only by the backend (#138).
+"""'Sign in with secure code': the owner's device-code login, held only by the backend (#138).
 
 PartyFact spec §6.2, AGENTS.md invariant 5. This is the ONE identity module allowed to name the
 public ``databricks-cli`` OAuth client and the ``all-apis`` scope; the Marketplace audit rejects
@@ -24,9 +24,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import secrets
 import time
-import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -118,15 +118,22 @@ def _oauth_error(resp: httpx.Response) -> tuple[str, str]:
     return str(body.get("error") or ""), str(body.get("error_description") or "")
 
 
-_SERVICES: weakref.WeakKeyDictionary[Any, SecureCodeSignIn] = weakref.WeakKeyDictionary()
+_SERVICE_ATTR = "_secure_code_sign_in"
+_PLAIN_OAUTH_CODE = re.compile(r"[a-z_]{1,40}")
+_FLOW_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
+_MIN_FLOW_SECONDS = 60
+_MAX_FLOW_SECONDS = 1800
+
+
+def _log_code(err: str) -> str:
+    """An IdP ``error`` value safe for a log line (no newlines, bounded): else ``other``."""
+    return err if _PLAIN_OAUTH_CODE.fullmatch(err) else ("unknown" if not err else "other")
 
 
 def sign_in_for(broker: Any) -> SecureCodeSignIn | None:
     """The sign-in service bound to ``broker`` (the ``broker`` slot object), if any."""
-    try:
-        return _SERVICES.get(broker)
-    except TypeError:  # not weak-referenceable: never a secure-code broker
-        return None
+    service = getattr(broker, _SERVICE_ATTR, None)
+    return service if isinstance(service, SecureCodeSignIn) else None
 
 
 def secure_code_credential_provider(broker: Any) -> CredentialProvider | None:
@@ -185,7 +192,8 @@ class SecureCodeSignIn:
         self._lock = asyncio.Lock()
         self._flow: _PendingFlow | None = None
         self.credential_provider: CredentialProvider = BrokerCredentialProvider(broker)
-        _SERVICES[broker] = self
+        # Bound on the broker so routes find it from ``app.state.broker`` without runtime edits.
+        setattr(broker, _SERVICE_ATTR, self)
 
     @property
     def broker(self) -> DatabricksCredentialBroker:
@@ -253,7 +261,7 @@ class SecureCodeSignIn:
                 err, _ = _oauth_error(resp)
                 logger.warning(
                     "Secure-code device authorization failed (%s, %s)",
-                    resp.status_code, err or "unknown",
+                    resp.status_code, _log_code(err),
                 )
                 raise SecureCodeError(
                     "idp_error", "Databricks didn't start the sign-in. Try again.",
@@ -263,7 +271,8 @@ class SecureCodeSignIn:
                 data = resp.json()
                 device_code = str(data["device_code"])
                 user_code = str(data["user_code"])
-            except (ValueError, KeyError, TypeError) as exc:
+                expires_in = int(data.get("expires_in") or 600)
+            except (ValueError, KeyError, TypeError, AttributeError) as exc:
                 raise SecureCodeError(
                     "idp_error", "The workspace sign-in service sent an unreadable reply.",
                     http_status=502,
@@ -271,7 +280,7 @@ class SecureCodeSignIn:
             verification_uri = str(data.get("verification_uri") or "").strip()
             if not self._same_origin(verification_uri):
                 verification_uri = f"{self._host}/device/verification"
-            expires_in = int(data.get("expires_in") or 600)
+            expires_in = min(max(expires_in, _MIN_FLOW_SECONDS), _MAX_FLOW_SECONDS)
             flow = _PendingFlow(
                 flow_id=secrets.token_urlsafe(16),
                 device_code=device_code,
@@ -291,7 +300,11 @@ class SecureCodeSignIn:
 
     def _pending(self, flow_id: str) -> _PendingFlow:
         flow = self._flow
-        if flow is None or not secrets.compare_digest(flow.flow_id, flow_id):
+        if (
+            flow is None
+            or not _FLOW_ID.fullmatch(flow_id)
+            or not secrets.compare_digest(flow.flow_id, flow_id)
+        ):
             raise SecureCodeError(
                 "unknown_flow", "This sign-in is no longer active. Start again.", restart=True
             )
@@ -348,14 +361,23 @@ class SecureCodeSignIn:
                     restart=True, http_status=502,
                 )
             now = self._clock()
-            await self._broker.adopt_session(
-                OAuthTokenBundle(
-                    access_token=access_token,
-                    refresh_token=refresh_token,
-                    access_expires_at=now + expires_in,
-                    session_expires_at=now + SESSION_SECONDS,
+            try:
+                await self._broker.adopt_session(
+                    OAuthTokenBundle(
+                        access_token=access_token,
+                        refresh_token=refresh_token,
+                        access_expires_at=now + expires_in,
+                        session_expires_at=now + SESSION_SECONDS,
+                    )
                 )
-            )
+            except Exception as exc:
+                # The exception text may quote the payload: log only its type.
+                logger.warning("Secure-code sign-in could not be stored (%s)", type(exc).__name__)
+                raise SecureCodeError(
+                    "store_error",
+                    "CoDAF couldn't save the sign-in. Start again.",
+                    restart=True, http_status=503,
+                ) from None
             logger.info("Secure-code sign-in completed")
         return await self.status()
 
@@ -400,7 +422,7 @@ class SecureCodeSignIn:
                 restart=True,
             )
         logger.warning(
-            "Secure-code token request failed (%s, %s)", resp.status_code, err or "unknown"
+            "Secure-code token request failed (%s, %s)", resp.status_code, _log_code(err)
         )
         if resp.status_code >= 500:
             return SecureCodeError(

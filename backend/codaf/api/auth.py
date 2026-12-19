@@ -168,7 +168,7 @@ async def poll_device_code(
 class SecureCodeConfirmRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    flow_id: str = Field(..., min_length=8, max_length=64)
+    flow_id: str = Field(..., min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     confirmation_code: str = Field(..., min_length=1, max_length=64, pattern=r"^[\sA-Za-z0-9-]+$")
 
 
@@ -187,8 +187,12 @@ def _secure_code(request: Request) -> SecureCodeSignIn:
 
 @router.get("/secure-code", response_model=None)
 async def secure_code_status(request: Request) -> dict[str, Any] | JSONResponse:
+    service = sign_in_for(request.app.state.broker)
+    if service is None:
+        # 200, not 503: the header polls this on every page load and hides itself.
+        return {"state": "unavailable", "renews_until": None, "scopes": []}
     try:
-        return await _secure_code(request).status()
+        return await service.status()
     except SecureCodeError as exc:
         return _secure_code_error(exc)
 

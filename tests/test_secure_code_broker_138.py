@@ -118,3 +118,28 @@ async def test_adopt_session_persists_before_use_and_clears_paused_auth(
     assert raw is not None and raw["refresh_token"] == "rt-new"
     assert await broker.auth_state() == "RUNNING"
     assert await broker.get_access_token() == "at-new"
+
+
+async def test_refresh_failure_never_echoes_the_idp_body(db_conn: psycopg.AsyncConnection) -> None:
+    now = 1_000_000.0
+    store = _store(db_conn)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, json={"error": "server_error", "detail": "IDP-SECRET-BODY"})
+
+    broker = DatabricksCredentialBroker(
+        conn=db_conn,
+        cred_store=store,
+        token_endpoint=TOKEN_EP,
+        credential_key=ROW,
+        transport=httpx.MockTransport(handler),
+        clock=lambda: now,
+    )
+    await store.save(ROW, _bundle(now, access_left=10).to_dict())
+    try:
+        await broker.get_access_token()
+    except RuntimeError as exc:
+        assert "IDP-SECRET-BODY" not in str(exc)
+        assert "500" in str(exc) and "server_error" in str(exc)
+    else:
+        raise AssertionError("refresh failure must raise")

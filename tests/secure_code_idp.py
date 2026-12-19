@@ -44,6 +44,9 @@ class SecureCodeIdP:
         self.auto_approve = True
         self.omit_refresh_token = False
         self.start_error: tuple[int, dict] | None = None
+        self.token_error: tuple[int, dict] | None = None
+        self.verification_uri_override: str | None = None
+        self.expires_in_override: object = None
         self._seq = itertools.count(1)
         # device_code -> {"user_code", "confirmation_code", "approved"}
         self.devices: dict[str, dict[str, object]] = {}
@@ -114,8 +117,12 @@ class SecureCodeIdP:
                 return 200, {
                     "device_code": device_code,
                     "user_code": user_code,
-                    "verification_uri": f"{self.base}/device/verification",
-                    "expires_in": 600,
+                    "verification_uri": (
+                        self.verification_uri_override or f"{self.base}/device/verification"
+                    ),
+                    "expires_in": (
+                        600 if self.expires_in_override is None else self.expires_in_override
+                    ),
                     "interval": 5,
                 }
             if method == "POST" and path == "/oidc/v1/token":
@@ -137,6 +144,8 @@ class SecureCodeIdP:
     def _token(self, form: dict[str, str]) -> tuple[int, dict]:
         grant = form.get("grant_type")
         if grant == DEVICE_GRANT:
+            if self.token_error is not None:
+                return self.token_error
             entry = self.devices.get(form.get("device_code", ""))
             if entry is None:
                 return 400, {"error": "invalid_request", "error_description": "Invalid device code"}

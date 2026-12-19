@@ -163,9 +163,10 @@ def _stub_secure_code_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     A test that registers its own broker first stubs that provider out, or the two owners
     conflict (``ComponentConflictError``), as the one-owner-per-slot rule intends.
     """
-    monkeypatch.setitem(
-        sys.modules, "codaf.auth.secure_code", types.ModuleType("codaf.auth.secure_code")
-    )
+    import codaf.auth.secure_code as secure_code
+
+    # Disable only the hook: other modules import names from codaf.auth.secure_code.
+    monkeypatch.setattr(secure_code, "register_components", lambda registry: None)
 
 
 async def _fresh_schema(pg_dsn: str) -> None:

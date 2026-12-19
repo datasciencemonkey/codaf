@@ -49,6 +49,9 @@ def test_secure_code_sign_in_states_in_real_chrome(
 ) -> None:
     from playwright.sync_api import sync_playwright
 
+    import codaf.runtime as runtime
+
+    monkeypatch.setattr(runtime, "COMPONENTS", runtime.build_component_registry())
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))

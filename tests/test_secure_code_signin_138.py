@@ -356,3 +356,100 @@ async def test_sign_in_for_finds_the_service_of_a_broker(
     _, broker, sign_in = _make(db_conn, idp, clock)
     assert sign_in_for(broker) is sign_in
     assert sign_in_for(object()) is None
+
+
+async def test_an_off_origin_verification_uri_falls_back_to_the_workspace_page(
+    db_conn: psycopg.AsyncConnection, idp: SecureCodeIdP, clock: _Clock
+) -> None:
+    idp.verification_uri_override = "https://phish.example/device"
+    _, _, sign_in = _make(db_conn, idp, clock)
+    started = await sign_in.start()
+    assert started["verification_uri"] == f"{HOST}/device/verification"
+
+
+@pytest.mark.parametrize("expires_in", ["soon", -5, 10**9])
+async def test_a_bad_expires_in_is_clamped_or_refused(
+    db_conn: psycopg.AsyncConnection, idp: SecureCodeIdP, clock: _Clock, expires_in: object
+) -> None:
+    idp.expires_in_override = expires_in
+    _, _, sign_in = _make(db_conn, idp, clock)
+    if isinstance(expires_in, str):
+        with pytest.raises(SecureCodeError) as info:
+            await sign_in.start()
+        assert info.value.code == "idp_error"
+        return
+    started = await sign_in.start()
+    assert 60 <= started["expires_in"] <= 1800
+
+
+@pytest.mark.parametrize(
+    ("reply", "code", "restart", "tries"),
+    [
+        ((400, {"error": "access_denied"}), "access_denied", True, None),
+        ((400, {"error": "expired_token"}), "flow_expired", True, None),
+        ((503, {"error": "temporarily_unavailable"}), "idp_error", False, 3),
+    ],
+)
+async def test_other_token_errors_map_to_restart_or_retry(
+    db_conn: psycopg.AsyncConnection,
+    idp: SecureCodeIdP,
+    clock: _Clock,
+    reply: tuple[int, dict],
+    code: str,
+    restart: bool,
+    tries: int | None,
+) -> None:
+    _, _, sign_in = _make(db_conn, idp, clock)
+    started = await sign_in.start()
+    idp.token_error = reply
+    with pytest.raises(SecureCodeError) as info:
+        await sign_in.confirm(started["flow_id"], "CONF0001")
+    assert (info.value.code, info.value.restart) == (code, restart)
+    if tries is not None:
+        assert info.value.tries_left == tries
+
+
+async def test_a_non_ascii_flow_id_is_an_unknown_flow_not_a_crash(
+    db_conn: psycopg.AsyncConnection, idp: SecureCodeIdP, clock: _Clock
+) -> None:
+    _, _, sign_in = _make(db_conn, idp, clock)
+    await sign_in.start()
+    with pytest.raises(SecureCodeError) as info:
+        await sign_in.confirm("flöw-ïd-ünicode", "CONF0001")
+    assert info.value.code == "unknown_flow"
+
+
+async def test_a_store_failure_after_the_token_reply_is_a_restart_error(
+    db_conn: psycopg.AsyncConnection,
+    idp: SecureCodeIdP,
+    clock: _Clock,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _, broker, sign_in = _make(db_conn, idp, clock)
+    started = await sign_in.start()
+
+    async def broken(bundle: OAuthTokenBundle) -> int:
+        raise psycopg.OperationalError(f"db down while saving {bundle.refresh_token}")
+
+    monkeypatch.setattr(broker, "adopt_session", broken)
+    with pytest.raises(SecureCodeError) as info:
+        await sign_in.confirm(started["flow_id"], idp.confirmation_code_for(started["user_code"]))
+    assert info.value.code == "store_error" and info.value.restart
+    assert info.value.http_status == 503
+    for secret in idp.issued:
+        assert secret not in caplog.text and secret not in str(info.value)
+
+
+async def test_logged_idp_error_codes_are_sanitized(
+    db_conn: psycopg.AsyncConnection,
+    idp: SecureCodeIdP,
+    clock: _Clock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    idp.start_error = (400, {"error": "bad\nFORGED log line " + "x" * 200})
+    _, _, sign_in = _make(db_conn, idp, clock)
+    with pytest.raises(SecureCodeError):
+        await sign_in.start()
+    assert "FORGED" not in caplog.text
+    assert "other" in caplog.text
