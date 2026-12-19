@@ -48,6 +48,9 @@ def test_zip_upload_with_one_top_folder_becomes_a_bundle() -> None:
     assert again.sha256 == bundle.sha256
     with pytest.raises(SkillBundleError, match="no SKILL.md"):
         bundle_from_zip(_zip([("README.md", b"no skill\n", REG)]))
+    litter = bundle_from_zip(_zip([("SKILL.md", GOOD_MD, REG), (".gitignore", b"x", REG),
+                                   ("__MACOSX/._SKILL.md", b"\0", REG)]))
+    assert sorted(litter.files) == ["SKILL.md"]  # dotfiles and zip litter are skipped
 
 
 @pytest.mark.parametrize(
@@ -56,7 +59,8 @@ def test_zip_upload_with_one_top_folder_becomes_a_bundle() -> None:
         ([("../evil.md", b"x", REG)], "unsafe path"),
         ([("/etc/passwd", b"x", REG)], "unsafe path"),
         ([("a\\..\\b.md", b"x", REG)], "unsafe path"),
-        ([(".hidden", b"x", REG)], "unsafe path"),
+        ([("notes.md", "ok \u202e evil".encode(), REG)], "control or bidi"),
+        ([("SKILL.md", GOOD_MD, REG)], "duplicate path"),
         ([("link.md", b"/etc/passwd", stat.S_IFLNK | 0o777)], "symlink"),
         ([("run.sh", b"#!/bin/sh\n", stat.S_IFREG | 0o755)], "executable"),
         ([("tool.bin", b"\x7fELF\x02\x01\x00", REG)], "binary"),
@@ -65,6 +69,7 @@ def test_zip_upload_with_one_top_folder_becomes_a_bundle() -> None:
         ([(f"f{i}.md", b"x", REG) for i in range(MAX_FILES + 1)], "at most"),
     ],
 )
+@pytest.mark.filterwarnings("ignore:Duplicate name")  # zipfile warns while writing the test zip
 def test_zip_upload_refuses_hostile_entries(
     entries: list[tuple[str, bytes, int]], message: str
 ) -> None:
@@ -95,6 +100,8 @@ def test_zip_bomb_stops_at_the_file_cap() -> None:
         (b"---\nname: pf-x\ndescription: \"ok \\u202e evil\"\n---\n", "bidi"),
         (b"---\na: &x [1, 2]\nb: *x\nname: pf-x\ndescription: y\n---\n", "anchors"),
         (b"---\nname: [unclosed\n---\n", "valid YAML"),
+        (b"---\nname: x\nn: " + b"[" * 5000 + b"\n---\n", "valid YAML"),
+        (b"---\nname: pf-x\ndescription: y\nhooks: {}\n---\n", "may not set hooks"),
     ],
 )
 def test_skill_md_frontmatter_is_checked(skill_md: bytes, message: str) -> None:
@@ -125,17 +132,22 @@ def test_git_tarball_keeps_only_the_skill_folder_and_refuses_links_in_it() -> No
         outside,
         ("repo-abc/skills/pf-hello/SKILL.md", GOOD_MD),
         ("repo-abc/skills/pf-hello/notes.md", b"n\n"),
+        ("repo-abc/skills/pf-hello/.github/x.yml", b"y\n"),
+        ("repo-abc/.claude/skills/pf-hello/SKILL.md", GOOD_MD),
     ]
     bundle = bundle_from_tarball(_tarball(base), "skills/pf-hello")
     assert sorted(bundle.files) == ["SKILL.md", "notes.md"]
+    assert sorted(bundle_from_tarball(_tarball(base), ".claude/skills/pf-hello").files) == [
+        "SKILL.md"]
 
     inside = tarfile.TarInfo("repo-abc/skills/pf-hello/hard")
     inside.type = tarfile.LNKTYPE
     inside.linkname = "repo-abc/README.md"
     with pytest.raises(SkillBundleError, match="link"):
         bundle_from_tarball(_tarball([*base, inside]), "skills/pf-hello")
-    with pytest.raises(SkillBundleError, match="unsafe path"):
-        bundle_from_tarball(_tarball(base), "skills/../etc")
+    for bad in ("skills/../etc", ".git/hooks"):
+        with pytest.raises(SkillBundleError, match="unsafe path"):
+            bundle_from_tarball(_tarball(base), bad)
 
 
 def test_git_tarball_decompression_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:

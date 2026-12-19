@@ -7,7 +7,8 @@ runs it, imports it or renders it. The checks:
 * **Paths:** relative POSIX names made of ``[A-Za-z0-9_][A-Za-z0-9._-]*`` parts (no ``..``,
   no absolute path, no backslash, no dotfile, no ``.git``), at most ``MAX_DEPTH`` deep, unique
   case-insensitively. Archives are read in memory, so a zip-slip name has nowhere to land; it
-  is still refused.
+  is still refused. Dotfiles, ``.git``/``.github`` trees and ``__MACOSX`` litter are skipped
+  (never published) rather than failing the bundle.
 * **Files:** regular files only (no symlink, hard link, device or directory entry with data), no
   executable bit, at most ``MAX_FILES`` files, ``MAX_FILE_BYTES`` each and ``MAX_TOTAL_BYTES``
   in all. Content must be UTF-8 text without NUL, or a PNG/JPEG/GIF image whose magic bytes
@@ -38,10 +39,14 @@ from typing import IO, Any
 import yaml
 
 MAX_FILES = 200
-MAX_FILE_BYTES = 1024 * 1024
-MAX_TOTAL_BYTES = 8 * 1024 * 1024
-MAX_SKILL_MD_BYTES = 256 * 1024
-MAX_ARCHIVE_BYTES = 8 * 1024 * 1024
+# Added skills are small enough that the owner can read every byte before approving (#187
+# review): the preview shows every text file in full. 512 KiB per file is the worker archive's
+# own cap, so an approved skill always reaches workers.
+MAX_FILE_BYTES = 512 * 1024
+MAX_TOTAL_BYTES = 1024 * 1024
+MAX_SKILL_MD_BYTES = 64 * 1024
+# The base64 JSON body must fit the app's 1 MiB request cap (``config.max_body_bytes``).
+MAX_ARCHIVE_BYTES = 700 * 1024
 MAX_FRONTMATTER_BYTES = 16 * 1024
 MAX_DEPTH = 8
 MAX_PATH_CHARS = 255
@@ -61,7 +66,23 @@ _IMAGE_MAGIC: dict[str, tuple[bytes, ...]] = {
     ".jpeg": (b"\xff\xd8\xff",),
     ".gif": (b"GIF87a", b"GIF89a"),
 }
-_BIDI = frozenset("‪‫‬‭‮⁦⁧⁨⁩‎‏")
+_BIDI = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200e\u200f")
+
+
+@dataclass(frozen=True, slots=True)
+class BundleLimits:
+    max_file: int
+    max_total: int
+    max_skill_md: int
+    review: bool  # added skills: refuse control/bidi text and agent-config frontmatter keys
+
+
+ADDED_LIMITS = BundleLimits(MAX_FILE_BYTES, MAX_TOTAL_BYTES, MAX_SKILL_MD_BYTES, review=True)
+# Vendored skills are fixed repo files; the worker archive's caps apply to them.
+VENDORED_LIMITS = BundleLimits(512 * 1024, 16 * 1024 * 1024, 256 * 1024, review=False)
+# Frontmatter keys that configure the agent rather than describe the skill (Claude Code reads
+# them from ~/.claude/skills): an added skill may not carry them.
+_AGENT_CONFIG_KEYS = frozenset({"hooks", "allowed-tools", "allowed_tools", "model"})
 
 
 class SkillBundleError(ValueError):
@@ -112,7 +133,7 @@ def _clean_untrusted(value: str, field: str) -> str:
     return value.strip()
 
 
-def parse_frontmatter(text: str) -> tuple[str, str]:
+def parse_frontmatter(text: str, *, review: bool = False) -> tuple[str, str]:
     """``(name, description)`` from SKILL.md's YAML frontmatter, or ``SkillBundleError``."""
     lines = text.split("\n")
     if not lines or lines[0].rstrip("\r") != "---":
@@ -125,10 +146,14 @@ def parse_frontmatter(text: str) -> tuple[str, str]:
         raise SkillBundleError("SKILL.md frontmatter is too large")
     try:
         meta = yaml.load(block, Loader=_NoAliasLoader)  # noqa: S506 - safe loader subclass
-    except yaml.YAMLError:
+    except (yaml.YAMLError, RecursionError):  # deep nesting recurses in the composer
         raise SkillBundleError("SKILL.md frontmatter is not valid YAML") from None
     if not isinstance(meta, dict):
         raise SkillBundleError("SKILL.md frontmatter must be a mapping")
+    if review and _AGENT_CONFIG_KEYS & {str(k).lower() for k in meta}:
+        raise SkillBundleError(
+            "SKILL.md frontmatter may not set hooks, allowed-tools or model for an added skill"
+        )
     name, description = meta.get("name"), meta.get("description")
     if not isinstance(name, str) or len(name) > MAX_NAME_CHARS or not SKILL_NAME_RE.fullmatch(
         name
@@ -143,6 +168,27 @@ def parse_frontmatter(text: str) -> tuple[str, str]:
     return name, _clean_untrusted(description, "description")
 
 
+def _ignored(path: str) -> bool:
+    """Dotfiles, ``.git``/``.github`` trees and macOS zip litter: skipped, never published."""
+    return any(
+        (p.startswith(".") and p not in {".", ".."}) or p == "__MACOSX"
+        for p in path.split("/")
+    )
+
+
+def check_subdir(path: str) -> str:
+    """A GitHub folder may sit under a dot folder (``.claude/skills/x``), never ``.git``."""
+    parts = path.split("/")
+    if (
+        not path or len(path) > MAX_PATH_CHARS or "\\" in path or path.startswith("/")
+        or len(parts) > MAX_DEPTH
+        or not all(re.fullmatch(r"[A-Za-z0-9_.][A-Za-z0-9._-]{0,127}", p) for p in parts)
+        or any(p in {".", ".."} or p.lower() == ".git" for p in parts)
+    ):
+        raise SkillBundleError(f"unsafe path in bundle: {path[:80]!r}")
+    return path
+
+
 def check_path(path: str) -> str:
     if not path or len(path) > MAX_PATH_CHARS or "\\" in path or path.startswith("/"):
         raise SkillBundleError(f"unsafe path in bundle: {path[:80]!r}")
@@ -154,7 +200,7 @@ def check_path(path: str) -> str:
     return path
 
 
-def _check_content(path: str, data: bytes) -> None:
+def _check_content(path: str, data: bytes, *, review: bool = True) -> None:
     suffix = Path(path).suffix.lower()
     if suffix in _IMAGE_MAGIC:
         if not data.startswith(_IMAGE_MAGIC[suffix]):
@@ -163,14 +209,22 @@ def _check_content(path: str, data: bytes) -> None:
     if b"\0" in data:
         raise SkillBundleError(f"{path} is a binary file (only text and images are allowed)")
     try:
-        data.decode("utf-8")
+        text = data.decode("utf-8")
     except UnicodeDecodeError:
         raise SkillBundleError(
             f"{path} is a binary file (only text and images are allowed)"
         ) from None
+    if review and any(
+        ch in _BIDI or (unicodedata.category(ch) == "Cc" and ch not in "\n\r\t\f")
+        for ch in text
+    ):
+        # Hidden text could reach the agent unseen in the owner's review (Trojan Source).
+        raise SkillBundleError(f"{path} contains control or bidi characters")
 
 
-def validate_bundle(files: dict[str, bytes]) -> SkillBundle:
+def validate_bundle(
+    files: dict[str, bytes], limits: BundleLimits = ADDED_LIMITS
+) -> SkillBundle:
     """Validate ``files`` (paths relative to the skill root) and parse its SKILL.md."""
     if len(files) > MAX_FILES:
         raise SkillBundleError(f"a skill may have at most {MAX_FILES} files")
@@ -181,19 +235,19 @@ def validate_bundle(files: dict[str, bytes]) -> SkillBundle:
         if path.lower() in seen:
             raise SkillBundleError(f"duplicate path in bundle: {path}")
         seen.add(path.lower())
-        if len(data) > MAX_FILE_BYTES:
-            raise SkillBundleError(f"{path} is over {MAX_FILE_BYTES // 1024} KiB")
+        if len(data) > limits.max_file:
+            raise SkillBundleError(f"{path} is over {limits.max_file // 1024} KiB")
         total += len(data)
-        _check_content(path, data)
-    if total > MAX_TOTAL_BYTES:
-        raise SkillBundleError(f"a skill may be at most {MAX_TOTAL_BYTES // (1024 * 1024)} MiB")
+        _check_content(path, data, review=limits.review)
+    if total > limits.max_total:
+        raise SkillBundleError(f"a skill may be at most {limits.max_total // 1024} KiB in all")
     if SKILL_MD not in files:
         raise SkillBundleError("the bundle has no SKILL.md at its root")
     if any(p.lower() == "skill.md" and p != SKILL_MD for p in files):
         raise SkillBundleError("SKILL.md must be named exactly SKILL.md")
-    if len(files[SKILL_MD]) > MAX_SKILL_MD_BYTES:
-        raise SkillBundleError(f"SKILL.md is over {MAX_SKILL_MD_BYTES // 1024} KiB")
-    name, description = parse_frontmatter(files[SKILL_MD].decode("utf-8"))
+    if len(files[SKILL_MD]) > limits.max_skill_md:
+        raise SkillBundleError(f"SKILL.md is over {limits.max_skill_md // 1024} KiB")
+    name, description = parse_frontmatter(files[SKILL_MD].decode("utf-8"), review=limits.review)
     return SkillBundle(name=name, description=description, files=dict(sorted(files.items())))
 
 
@@ -232,7 +286,7 @@ def bundle_from_zip(data: bytes) -> SkillBundle:
         for info in infos:
             mode = info.external_attr >> 16
             kind = stat.S_IFMT(mode)
-            if info.is_dir():
+            if info.is_dir() or _ignored(info.filename):
                 continue
             if kind == stat.S_IFLNK:
                 raise SkillBundleError(f"{info.filename[:80]} is a symlink")
@@ -253,8 +307,10 @@ def bundle_from_zip(data: bytes) -> SkillBundle:
             total += len(blob)
             if total > MAX_TOTAL_BYTES:
                 raise SkillBundleError(
-                    f"a skill may be at most {MAX_TOTAL_BYTES // (1024 * 1024)} MiB"
+                    f"a skill may be at most {MAX_TOTAL_BYTES // 1024} KiB in all"
                 )
+            if info.filename in files:
+                raise SkillBundleError(f"duplicate path in bundle: {info.filename[:80]}")
             files[info.filename] = blob
     return validate_bundle(_strip_single_root(files))
 
@@ -284,7 +340,7 @@ def bundle_from_tarball(fh: IO[bytes], subdir: str = "") -> SkillBundle:
     Only members under ``subdir`` are kept; a symlink, hard link or special file there fails
     the bundle (elsewhere in the repo they are ignored, like every other file outside it).
     """
-    prefix = f"{check_path(subdir)}/" if subdir else ""
+    prefix = f"{check_subdir(subdir)}/" if subdir else ""
     stream = _CountingReader(gzip.GzipFile(fileobj=fh), MAX_TARBALL_DECOMPRESSED_BYTES)
     files: dict[str, bytes] = {}
     total = 0
@@ -300,6 +356,8 @@ def bundle_from_tarball(fh: IO[bytes], subdir: str = "") -> SkillBundle:
                 if not rel.startswith(prefix) or member.isdir() or rel == prefix:
                     continue
                 inner = rel[len(prefix) :]
+                if _ignored(inner):
+                    continue
                 if member.issym() or member.islnk():
                     raise SkillBundleError(f"{inner[:80]} is a link")
                 if not member.isreg():
@@ -316,7 +374,7 @@ def bundle_from_tarball(fh: IO[bytes], subdir: str = "") -> SkillBundle:
                 total += len(blob)
                 if total > MAX_TOTAL_BYTES:
                     raise SkillBundleError(
-                        f"a skill may be at most {MAX_TOTAL_BYTES // (1024 * 1024)} MiB"
+                        f"a skill may be at most {MAX_TOTAL_BYTES // 1024} KiB in all"
                     )
                 files[inner] = blob
     except (tarfile.TarError, OSError, EOFError):
@@ -341,4 +399,4 @@ def bundle_from_directory(root: Path) -> SkillBundle:
         if not stat.S_ISREG(mode):
             raise SkillBundleError(f"{rel} is not a regular file")
         files[rel] = path.read_bytes()
-    return validate_bundle(files)
+    return validate_bundle(files, VENDORED_LIMITS)
