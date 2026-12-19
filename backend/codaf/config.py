@@ -70,6 +70,8 @@ def _parse_origins(raw: str | None, app_host: str) -> tuple[str, ...]:
 class Settings:
     """Validated runtime settings for a CoDAF Industry instance."""
 
+    # Empty = runtime owner binding (#189): the app's creator claims the install at first visit
+    # (codaf.auth.install_owner). Set (a DAB deploy, or dev mode) = this owner, fixed.
     owner_user: str
     dev_mode: bool = False
     peer_policy: PeerPolicy = PeerPolicy.REJECT_LOCAL
@@ -89,6 +91,7 @@ class Settings:
     jwks_issuer: str | None = None
     jwks_audience: str | None = None
     jwks_subject: str | None = None
+    workspace_id: str | None = None
     allow_unverified_proxy: bool = False
     enable_terminal: bool = False
     enable_in_app: bool = False
@@ -126,14 +129,12 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
             "CODAF_DEV_MODE=true is forbidden when DATABRICKS_APP_* runtime variables are present."
         )
 
+    # #189: boot never fails closed on a missing owner. Without CODAF_OWNER_USER (a Marketplace
+    # or Labs install cannot pass variables) the owner is bound at runtime: until the app's
+    # creator claims the install, every route except the claim screen and health returns 403.
     owner_user = (source.get("CODAF_OWNER_USER") or "").strip()
-    if not owner_user:
-        if dev_mode:
-            owner_user = "dev-owner"
-        else:
-            raise ConfigurationError(
-                "CODAF_OWNER_USER must be set in production (fail-closed single-owner boundary)."
-            )
+    if not owner_user and dev_mode:
+        owner_user = "dev-owner"
 
     raw_policy = (source.get("CODAF_PEER_POLICY") or PeerPolicy.REJECT_LOCAL.value).strip().lower()
     try:
@@ -192,7 +193,8 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
     if raw_ws_host and not raw_ws_host.startswith(("http://", "https://")):
         raw_ws_host = f"https://{raw_ws_host}"
 
-    raw_jwks_url = (source.get("CODAF_JWKS_URL") or "").strip()
+    # #189: JWKS defaults to `auto` (app.yaml sets none of these); an explicit value wins.
+    raw_jwks_url = (source.get("CODAF_JWKS_URL") or "auto").strip()
     if raw_jwks_url.lower() == "auto":
         jwks_url = (
             f"{raw_ws_host}/oidc/.well-known/oauth-authorization-server" if raw_ws_host else None
@@ -200,7 +202,7 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
     else:
         jwks_url = raw_jwks_url or None
 
-    raw_jwks_iss = (source.get("CODAF_JWKS_ISSUER") or "").strip()
+    raw_jwks_iss = (source.get("CODAF_JWKS_ISSUER") or "auto").strip()
     if raw_jwks_iss.lower() == "auto":
         jwks_issuer = f"{raw_ws_host}/oidc" if raw_ws_host else None
     else:
@@ -218,7 +220,7 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
     if in_databricks_apps and owner_user.isdigit() and ws_id:
         owner_user = f"{owner_user}@{ws_id}"
 
-    raw_jwks_aud = (source.get("CODAF_JWKS_AUDIENCE") or "").strip()
+    raw_jwks_aud = (source.get("CODAF_JWKS_AUDIENCE") or "auto").strip()
     if raw_jwks_aud.lower() == "auto":
         jwks_audience = ws_id or None
     else:
@@ -305,6 +307,7 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
         jwks_issuer=jwks_issuer,
         jwks_audience=jwks_audience,
         jwks_subject=jwks_subject,
+        workspace_id=ws_id or None,
         allow_unverified_proxy=allow_unverified_proxy,
         enable_terminal=enable_terminal,
         enable_in_app=enable_in_app,
