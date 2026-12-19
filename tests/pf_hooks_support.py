@@ -52,3 +52,97 @@ def write_config(tmp_path: Path, cfg: dict[str, object]) -> Path:
     path = tmp_path / "guard.json"
     path.write_text(json.dumps(cfg), encoding="utf-8")
     return path
+
+
+FAKE_TOKEN = "fake-token-never-printed-0123456789"
+
+
+def fake_cli(tmp_path: Path, *, token: str = FAKE_TOKEN, exit_code: int = 0) -> Path:
+    """A stand-in ``databricks`` that answers ``auth describe`` like the real CLI."""
+    path = tmp_path / "fake-databricks"
+    body = json.dumps({"details": {"configuration": {"token": {"value": token}}}})
+    path.write_text(
+        f"#!/bin/sh\nprintf '%s' '{body}'\nexit {exit_code}\n", encoding="utf-8"
+    )
+    path.chmod(0o755)
+    return path
+
+
+class FakeGateway:
+    """Local HTTP stand-in for ``/ai-gateway/anthropic/v1/messages`` and the SQL statements API.
+
+    ``judge_text`` is the model's reply text; ``statement`` is the full statements response
+    body (or an int HTTP status). Every request is recorded (path, headers, JSON body).
+    """
+
+    def __init__(self) -> None:
+        import http.server
+        import threading
+
+        self.requests: list[tuple[str, dict[str, str], dict[str, object]]] = []
+        self.judge_text = '{"decision": "allow", "reason": "ok"}'
+        self.statement: dict[str, object] | int = statement_result(0.0)
+        gateway = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length) or b"{}")
+                gateway.requests.append((self.path, dict(self.headers.items()), body))
+                if self.path.endswith("/v1/messages"):
+                    out: object = {"content": [{"type": "text", "text": gateway.judge_text}]}
+                    status = 200
+                elif isinstance(gateway.statement, int):
+                    out, status = {"error_code": "X"}, gateway.statement
+                else:
+                    out, status = gateway.statement, 200
+                raw = json.dumps(out).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *args: object) -> None:
+                return
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+def statement_result(probability: float) -> dict[str, object]:
+    answer = {
+        "error_message": None,
+        "response": {"answers": {"injection": {"probability": probability, "type": "noul"}}},
+    }
+    return {
+        "statement_id": "s1",
+        "status": {"state": "SUCCEEDED"},
+        "result": {"data_array": [[json.dumps(answer)]]},
+    }
+
+
+def run_hook(
+    stem: str, payload: object, config: Path, approved: Path, *, timeout: float = 30
+) -> tuple[int, str, str]:
+    """Run ``hooks/<stem>.py`` the way the agent does: ``python3 -I`` with JSON on stdin."""
+    import subprocess
+
+    stdin = payload if isinstance(payload, str) else json.dumps(payload)
+    proc = subprocess.run(  # noqa: S603
+        [sys.executable, "-I", str(HOOKS_SRC / f"{stem}.py"), "--config", str(config),
+         "--approved", str(approved)],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        env={"PATH": "/usr/bin:/bin"},
+        check=False,
+    )
+    return proc.returncode, proc.stdout, proc.stderr
