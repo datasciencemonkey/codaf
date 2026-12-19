@@ -1,0 +1,112 @@
+name: Release
+
+# Cuts a release ref for a Marketplace or Labs listing, which ships `git_url@tag` (PartyFact §11).
+# `frontend/dist/` is gitignored on main, so the release commit force-adds it on its own branch.
+#
+# Start it either way (docs/INSTALL.md, "Cutting a release"):
+#   - Actions -> Release -> Run workflow, with a version such as 1.0.0, on the commit to release;
+#   - or push a tag `v1.0.0` on that commit.
+# It produces branch `release/<version>` and tag `release-<version>`, whose tree carries the
+# built dist and has passed the tag-tree Marketplace audit. It never moves an existing ref.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, e.g. 1.0.0 (makes branch release/<version>, tag release-<version>)"
+        required: true
+        type: string
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    # The full CI (fast suite, real-Chrome CUJs, terminal tests, ruff, both audits, vitest and
+    # the frontend build) on the commit being released.
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # push the release branch and tag; the default GITHUB_TOKEN, no other secret
+    env:
+      DISPATCH_VERSION: ${{ inputs.version }}
+      EVENT_NAME: ${{ github.event_name }}
+      REF_NAME: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Resolve the version
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            version="$DISPATCH_VERSION"
+          else
+            version="${REF_NAME#v}"
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$'; then
+            echo "::error::Invalid release version '$version' (letters, digits, '.', '_', '-')"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Refuse to move an existing release ref
+        run: |
+          if git ls-remote --exit-code origin "refs/heads/release/$VERSION" "refs/tags/release-$VERSION" >/dev/null; then
+            echo "::error::release/$VERSION or release-$VERSION already exists; pick a new version"
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend/dist
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+          test -f dist/index.html
+
+      - name: Commit dist on release/<version>
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "release/$VERSION"
+          git add -f frontend/dist
+          git commit -m "Release $VERSION: add built frontend/dist" -m "Source commit: $GITHUB_SHA"
+          git ls-tree -r --name-only HEAD | grep -qx 'frontend/dist/index.html'
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+      - run: uv sync --python 3.11 --dev --frozen
+
+      - name: Tag-tree Marketplace audit on the release commit
+        run: uv run python scripts/audit_marketplace_build.py --git-ref HEAD
+
+      - name: Tag and push
+        run: |
+          git tag -a "release-$VERSION" -m "Release $VERSION"
+          git push --atomic origin "refs/heads/release/$VERSION" "refs/tags/release-$VERSION"
+          {
+            echo "### Release $VERSION"
+            echo ""
+            echo "- Source commit: \`$GITHUB_SHA\`"
+            echo "- Release commit: \`$(git rev-parse HEAD)\`"
+            echo "- Branch: \`release/$VERSION\`, tag: \`release-$VERSION\`"
+          } >> "$GITHUB_STEP_SUMMARY"

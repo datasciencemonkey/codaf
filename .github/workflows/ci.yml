@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # The release workflow (release.yml) runs this whole CI on the commit it releases.
+  workflow_call:
   workflow_dispatch:
     inputs:
       run_live_evals:
