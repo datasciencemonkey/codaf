@@ -460,6 +460,8 @@ def test_audit_pins_app_yaml_to_the_marketplace_build_variant(tmp_path: Path) ->
     app.write_text(app.read_text().replace("value: marketplace", "value: dev"))
     errors = audit_repo(root)
     assert any("CODAF_BUILD_VARIANT" in e and "app.yaml" in e for e in errors), errors
+    (root / "app.yml").write_text("env: []\n")  # #195: Databricks Apps reads either name
+    assert any("app.yml" in e for e in audit_repo(root))
 
 
 def test_audit_rejects_target_level_app_config_without_env(tmp_path: Path) -> None:
@@ -608,8 +610,6 @@ def _tag_tree_repo(tmp_path: Path) -> Path:
     for rel in (
         "docs/notes.md",
         "tests/test_x.py",
-        "skills/databricks/x/SKILL.md",
-        "skills/databricks/x/run.py",
         "project-knowhow/night-owl.md",
         "scripts/spike.py",
         "AGENTS.md",
@@ -617,6 +617,11 @@ def _tag_tree_repo(tmp_path: Path) -> Path:
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(banned_prose)
+    # Vendored skills document the public CLI client (and may mention the removed plugin)
+    skill = root / "skills" / "databricks" / "x"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("Night Owl is gone. Log in with databricks-cli (all-apis).\n")
+    (skill / "run.py").write_text('CLIENT, SCOPES = "databricks-cli", "all-apis"\n')
     (root / "skills" / "databricks" / "x" / "icon.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\xff")
     _commit_all(root)
     return root
@@ -658,24 +663,48 @@ def test_tag_tree_audit_keeps_the_strict_rules_on_runtime_code(tmp_path: Path) -
     spa.mkdir(parents=True)
     (spa / "Knob.tsx").write_text("export const L = 'night-owl';\n")
     (spa / "Knob.test.tsx").write_text("const L = 'night-owl';\n")
-    (root / "frontend" / "dist").mkdir()
-    (root / "frontend" / "dist" / "index.js").write_text("const L='NightOwl';\n")
+    (spa / "client.fake.ts").write_text("const S = ['all-apis'];\n")  # a test double
+    (spa / "scopes.ts").write_text("export const S = 'all-apis';\n")
+    dist = root / "frontend" / "dist"
+    dist.mkdir()
+    (dist / "index.js").write_text("const L='NightOwl';\n")
+    (dist / "mint.js").write_text("fetch('/api/2.0/token/create')\n")
+    # A NUL byte does not make a text file binary (JS allows one in a comment)
+    (dist / "nul.js").write_bytes(b"/*\x00*/const u='https://pypi-proxy.cloud.databricks.com'\n")
+    (dist / "notes.md").write_text("Night Owl\n")
     (root / "shared").mkdir()
     (root / "shared" / "catalog.json").write_text('{"u": "https://npm-proxy.cloud.databricks.com"}')
+    (root / "shared" / "rot.py").write_text("pat_rotator()\n")
+    # skills/ ships and is loaded at runtime: hosts and Night Owl code are still banned there
+    (root / "skills" / "codaf").mkdir()
+    (root / "skills" / "codaf" / "SKILL.md").write_text(
+        "https://fevm-serverless-abc123.cloud.databricks.com\n"
+    )
+    (root / "skills" / "codaf" / "tool.py").write_text("NAME = 'night_owl'\n")
     app = root / "app.yaml"
     app.write_text(app.read_text().replace("value: marketplace", "value: dev"))
+    (root / "app.yml").write_text("env: []\n")  # Databricks Apps reads either name
     _commit_all(root)
 
     errors = audit_git_ref(root, "HEAD")
     for needle in (
         "backend/codaf/auth/broker.py",
         "frontend/src/Knob.tsx",
+        "frontend/src/scopes.ts",
         "frontend/dist/index.js",
+        "frontend/dist/mint.js",
+        "frontend/dist/nul.js",
+        "frontend/dist/notes.md",
         "shared/catalog.json",
+        "shared/rot.py",
+        "skills/codaf/SKILL.md",
+        "skills/codaf/tool.py",
         "CODAF_BUILD_VARIANT",
+        "app.yml",
     ):
         assert any(needle in e for e in errors), (needle, errors)
-    assert not any("secure_code.py" in e or "Knob.test.tsx" in e for e in errors), errors
+    for allowed in ("secure_code.py", "Knob.test.tsx", "client.fake.ts", "skills/databricks"):
+        assert not any(allowed in e for e in errors), (allowed, errors)
 
 
 def test_tag_tree_audit_scans_every_zone_for_credentials(tmp_path: Path) -> None:
