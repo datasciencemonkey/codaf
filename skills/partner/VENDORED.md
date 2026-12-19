@@ -44,9 +44,11 @@ This repo's MIT licence does not cover these files.
   server for this; the main agent's Skills MCP is a later issue (A2).
 
 ## Where the files go
-- Workers: `prepare_worker` uploads a track's skills to `~/.claude/skills/<skill>/` (Claude Code)
-  and `~/.agents/skills/<skill>/` (Codex) as `sandbox-agent`. The track to skills mapping is in
-  `backend/codaf/skills/partner.py`.
+- Workers: `prepare_worker` unpacks a track's skills, together with the Databricks agent skills
+  every worker gets (`skills/databricks/VENDORED.md`), into `~/.claude/skills/<skill>/` (Claude
+  Code) and `~/.agents/skills/<skill>/` (Codex) as `sandbox-agent`. That bootstrap copy is the
+  install. The track to skills mapping is in `backend/codaf/skills/partner.py`, the archive in
+  `backend/codaf/skills/archive.py`.
 - The Marketplace audit scans every file under `backend/codaf`. The skill texts contain the strings
   it bans there (they document the public `databricks-cli` OAuth client and the `all-apis` scope),
   which is why they live here, outside `backend/codaf`. `validator.py` contains none of them.
@@ -72,6 +74,7 @@ Then, from the repo root:
 2. Copy `LICENSE.md` and `NOTICE.txt` into `skills/partner/` and `backend/codaf/evidence/pwaf/`.
 3. Rebuild `validator.py`: keep its six header lines (update the SHA), then append
    `"$D/src/mcp/tools/validator.py"` unchanged.
-4. Update the commit row above, then run `uv run --no-sync pytest -q tests/test_partner_skills_181.py
-   tests/test_evidence_pack_181.py` and the Marketplace audit.
+4. Update the commit row above and the pin in `tests/test_worker_skills_181.py`, then run
+   `uv run --no-sync pytest -q tests/test_worker_skills_181.py tests/test_evidence_pack_181.py`
+   and the Marketplace audit.
 5. `rm -rf "$D"`.

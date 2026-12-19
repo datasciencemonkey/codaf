@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import json
+import os
 import re
 import subprocess
+import tarfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -27,6 +30,8 @@ from codaf.interfaces.worker import (
     WorkerAttempt,
     run_folder_path,
 )
+from codaf.skills.databricks import ALL_DATABRICKS_SKILLS
+from codaf.skills.partner import TRACK_SKILLS, Track
 
 HOST = "https://example.cloud.databricks.com"
 _PF_FILE = re.compile(r"^pf_file '([^']+)' (0[0-7]{3}) '([^']*)'$", re.M)
@@ -48,9 +53,12 @@ class SimImage:
     tamper: str = ""
     install_exit: int = 0
     workdir_ok: bool = True
+    skills_exit: int = 0
+    skills_tamper: bool = False
     script: str = ""
     installed: dict[str, tuple[int, bytes]] = field(default_factory=dict)
     user_files: dict[str, bytes] = field(default_factory=dict)
+    skills: dict[str, bytes] = field(default_factory=dict)
     polls: int = 0
 
     def __call__(self, call: ExecCall) -> ExecResult | None:
@@ -118,7 +126,31 @@ class SimImage:
         if tag == "pf-user":
             self.user_files[argv[-2]] = base64.b64decode(argv[-1])
             return ExecResult(0, "", "")
+        if tag == "pf-skills":
+            return self._skills(call)
         raise AssertionError(f"unexpected command: {argv}")
+
+
+    def _skills(self, call: ExecCall) -> ExecResult:
+        """Unpack the uploaded tar into both skill dirs and print the script's hash listing."""
+        argv = call.argv
+        digest, staged, *names = argv[argv.index("pf-skills") + 1 :]
+        data, mode = self.client._live(call.sandbox_id).files[staged]
+        assert mode == 0o600
+        if hashlib.sha256(data).hexdigest() != digest or self.skills_exit:
+            return ExecResult(self.skills_exit or 1, "", "sha256sum: FAILED")
+        out = []
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            files = {m.name: tar.extractfile(m).read() for m in tar.getmembers() if m.isfile()}
+        assert {n.split("/")[0] for n in files} == set(names)
+        for d in (".claude/skills", ".agents/skills"):
+            out.append(f"DIR /home/sandbox-agent/{d}")
+            for rel, content in sorted(files.items()):
+                self.skills[f"{d}/{rel}"] = content
+                if self.skills_tamper and d.startswith(".agents"):
+                    content = b"tampered"
+                out.append(f"{hashlib.sha256(content).hexdigest()}  {rel}")
+        return ExecResult(0, "\n".join(out) + "\n", "")
 
 
 async def _setup(**sim: object) -> tuple[InMemorySandboxClient, SimImage, WorkerAttempt]:
@@ -185,6 +217,27 @@ def _fields(attempt: WorkerAttempt) -> dict[str, object]:
     return {k: getattr(attempt, k) for k in attempt.__dataclass_fields__}
 
 
+async def test_track_skills_land_in_both_skill_dirs_as_the_agent_after_preflight() -> None:
+    client, image, attempt = await _setup()
+    attempt = WorkerAttempt(**{**_fields(attempt), "track": Track.DELTA_SHARING})
+    await _preparer()(client, attempt)
+    skills = {k.split("/")[2] for k in image.skills}
+    assert skills == {*ALL_DATABRICKS_SKILLS, *TRACK_SKILLS[Track.DELTA_SHARING]}
+    assert {k.split("/")[0] for k in image.skills} == {".claude", ".agents"}
+    tags = [next((a for a in c.argv if a.startswith("pf-")), "") for c in client.exec_calls]
+    # After the bootstrap's privilege drop and the preflight; before the launch file.
+    assert tags.index("pf-skills") > tags.index("pf-workdir") > tags.index("pf-probe")
+    assert tags.index("pf-skills") < tags.index("pf-user")
+    skills_call = client.exec_calls[tags.index("pf-skills")]
+    assert skills_call.argv[:4] == ("/bin/sh", "-c", preparer.SKILLS_SH, "pf-skills")
+
+
+async def test_attempt_without_a_track_gets_only_the_databricks_skills() -> None:
+    client, image, attempt = await _setup()
+    await _preparer()(client, attempt)
+    assert {k.split("/")[2] for k in image.skills} == set(ALL_DATABRICKS_SKILLS)
+
+
 async def test_only_the_install_and_start_steps_run_as_root() -> None:
     client, _, attempt = await _setup()
     await _preparer()(client, attempt)
@@ -236,10 +289,13 @@ async def test_no_usable_warehouse_fails_hardening(warehouse: str) -> None:
         ({"tamper": "content:/opt/partyfact/hooks/pf-guard"}, "/opt/partyfact/hooks/pf-guard"),
         ({"tamper": "mode:/etc/codex/requirements.toml"}, "/etc/codex/requirements.toml"),
         ({"tamper": "owner:/opt/partyfact/guard.json"}, "/opt/partyfact/guard.json"),
+        ({"skills_exit": 1}, "skills install failed"),
+        ({"skills_tamper": True}, "skills do not match"),
     ],
 )
 async def test_bootstrap_problems_fail_hardening(sim: dict[str, object], detail: str) -> None:
     client, image, attempt = await _setup(**sim)
+    attempt = WorkerAttempt(**{**_fields(attempt), "track": Track.MCPM})
     with pytest.raises(HardeningFailedError) as exc:
         await _preparer()(client, attempt)
     assert detail in str(exc.value)
@@ -335,6 +391,26 @@ def test_write_probe_detects_writable_files_and_dirs(tmp_path: Path) -> None:
 )
 def test_write_probe_passes_on_a_root_owned_file() -> None:
     assert _sh(preflight.write_probe_argv("/etc/hostname")) == "PF_OK"
+
+
+def test_skills_script_unpacks_into_both_dirs_and_lists_hashes(tmp_path: Path) -> None:
+    from codaf.skills.archive import build_worker_skills_archive
+
+    archive = build_worker_skills_archive(Track.MCPM)
+    staged = tmp_path / "skills.tar.gz"
+    staged.write_bytes(archive.data)
+    stale = tmp_path / ".claude/skills/u2m/OLD.md"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("stale")
+    argv = ["/bin/sh", "-c", preparer.SKILLS_SH, "pf-skills", archive.sha256, str(staged),
+            *archive.skills]
+    out = subprocess.run(  # noqa: S603
+        argv, capture_output=True, text=True, check=True, env={**os.environ, "HOME": str(tmp_path)}
+    ).stdout
+    assert not staged.exists() and not stale.exists()
+    for d in (".claude/skills", ".agents/skills"):
+        assert (tmp_path / d / "u2m/SKILL.md").read_bytes() == archive.files["u2m/SKILL.md"]
+    preparer.check_skills_listing(out, archive)  # raises on any mismatch
 
 
 def test_verify_script_reports_owner_mode_and_hash(tmp_path: Path) -> None:

@@ -93,6 +93,7 @@ from codaf.interfaces.worker import (
     run_folder_path,
 )
 from codaf.protocols import CredentialBroker
+from codaf.skills.partner import Track
 
 logger = logging.getLogger(__name__)
 
@@ -322,6 +323,7 @@ class SandboxTarget:
         owner_workspace_user: str,
         harness: str = AgentHarness.CLAUDE.value,
         repo: str = "",
+        track: Track | None = None,
         wall_clock_limit_seconds: int = DEFAULT_WALL_CLOCK_SECONDS,
         poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -336,6 +338,7 @@ class SandboxTarget:
         self._owner = owner_workspace_user
         self._harness = AgentHarness(harness)
         self._repo = repo
+        self.track = Track(track) if track is not None else None
         self._wall_clock = max(60, int(wall_clock_limit_seconds))
         self._poll_interval = poll_interval_seconds
         self._sleep = sleep
@@ -463,6 +466,7 @@ class SandboxTarget:
             harness=self._harness,
             workspace_host=self._host,
             run_folder=self.run_folder(handle.run_id),
+            track=self.track,
         )
         try:
             prepared = await self._bounded(
@@ -702,6 +706,9 @@ class SandboxDispatcher:
         harness = str(cfg.get("harness") or AgentHarness.CLAUDE.value)
         if harness not in AGENT_BINARIES:
             harness = AgentHarness.CLAUDE.value
+        raw_track = cfg.get("track")
+        known = {t.value for t in Track}
+        track = Track(raw_track) if isinstance(raw_track, str) and raw_track in known else None
         return SandboxTarget(
             client=self.client,
             credentials=self.credentials,
@@ -711,6 +718,7 @@ class SandboxDispatcher:
             owner_workspace_user=self.owner_workspace_user,
             harness=harness,
             repo=str(cfg.get("repo") or ""),
+            track=track,
             wall_clock_limit_seconds=int(minutes) * 60,
             poll_interval_seconds=self._poll_interval,
             sleep=self._sleep,

@@ -8,6 +8,8 @@ from typing import Any, Literal
 import psycopg
 from pydantic import BaseModel, Field
 
+from codaf.skills.partner import Track
+
 
 class FactoryConfig(BaseModel):
     """Versioned factory configuration enforcing the 5 required fields from v4 spec."""
@@ -24,6 +26,8 @@ class FactoryConfig(BaseModel):
     max_concurrency: int = Field(default=4, ge=1, le=20)
     daily_spend_cap_usd: float = Field(default=25.0, gt=0)
     allowed_paths: list[str] = Field(default_factory=lambda: ["**"])
+    # Validation track (#181): picks the workers' partner skills and the evidence-pack template.
+    track: Track | None = None
 
 
 class FactoryRepo:

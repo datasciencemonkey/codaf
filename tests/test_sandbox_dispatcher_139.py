@@ -53,6 +53,7 @@ from codaf.interfaces.worker import (
     WorkerHardeningUnavailableError,
 )
 from codaf.protocols import FakeCredentialBroker
+from codaf.skills.partner import Track
 
 HOST = "https://ws-139.cloud.databricks.com"
 OWNER = "owner@example.com"
@@ -205,6 +206,15 @@ def test_resolver_builds_sandbox_targets_only() -> None:
     assert dispatcher("in_app", FACTORY) is None
     assert dispatcher("other", FACTORY) is None
     assert target.idle_timeout_seconds == 30 * 60 + 600
+
+
+@pytest.mark.parametrize(
+    ("track", "expected"), [("delta_sharing", Track.DELTA_SHARING), (None, None), ("bogus", None)]
+)
+def test_resolver_gives_the_target_the_factory_track(track: str | None, expected: Track) -> None:
+    dispatcher, _, _ = _dispatcher()
+    target = _target(dispatcher, {"config": {**FACTORY["config"], "track": track}})
+    assert target.track is expected
 
 
 def test_public_clone_url_accepts_slugs_and_plain_github_https_only() -> None:
@@ -368,6 +378,7 @@ async def test_full_attempt_prepares_launches_polls_and_downloads(tmp_path: Path
     assert attempt.sandbox_id == handle.sandbox_id and attempt.run_folder == FOLDER
     assert attempt.attempt_id == target.attempt.attempt_id  # type: ignore[union-attr]
     assert attempt.harness is AgentHarness.CLAUDE and attempt.workspace_host == HOST
+    assert attempt.track is None  # FACTORY has no track
 
     # launcher: nohup through sh -c with positional args only
     [launch] = agent.launches
