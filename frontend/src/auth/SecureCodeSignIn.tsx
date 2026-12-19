@@ -53,7 +53,7 @@ const SIGN_OUT_PATH = "/api/auth/secure-code/sign-out";
 const STATUS_REFRESH_MS = 60_000;
 const FALLBACK_ERROR: FlowError = {
   code: "network",
-  message: "Couldn't reach CoDAF. Check your connection and try again.",
+  message: "Couldn't reach PartyFact. Check your connection and try again.",
   tries_left: null,
   restart: false,
 };

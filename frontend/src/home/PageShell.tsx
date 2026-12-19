@@ -1,4 +1,5 @@
 import { createContext, useContext, type ReactNode } from "react";
+import { PartyFactMark } from "../components/PartyFactMark";
 import { ThemeToggle } from "../components/ThemeToggle";
 import { PAGE_HASH, WORKSTATION_HASH, type ShellPage } from "./routes";
 import { useThemeMode, type ThemeMode } from "./theme";
@@ -36,25 +37,6 @@ export function usePageTheme(): PageTheme {
   return value;
 }
 
-/** The PartyFact mark: three concentric circles (reference.html). */
-function Mark() {
-  return (
-    <svg
-      className="pf-mark-icon"
-      viewBox="0 0 22 22"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      aria-hidden="true"
-      focusable="false"
-    >
-      <circle cx="11" cy="11" r="10" />
-      <circle cx="11" cy="11" r="5.5" />
-      <circle cx="11" cy="11" r="1.8" fill="currentColor" stroke="none" />
-    </svg>
-  );
-}
-
 export interface PageShellProps {
   page: ShellPage;
   /** The page itself (Home's stage and sections, Launch's stage), drawn under the top bar. */
@@ -74,7 +56,7 @@ export function PageShell({ page, children }: PageShellProps) {
       <div className="pf-page" data-page={page}>
         <header className="pf-bar">
           <a className="pf-mark" href={PAGE_HASH.home}>
-            <Mark />
+            <PartyFactMark className="pf-mark-icon" />
             PartyFact
           </a>
           <nav className="pf-bar-nav" aria-label={nav.label}>

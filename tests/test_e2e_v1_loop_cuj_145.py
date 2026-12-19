@@ -418,7 +418,7 @@ def test_v1_loop_sign_in_chat_approve_run_results_in_real_chrome(
                 # 3. Chat with the agent (mock Unity Gateway reply through the real orchestrator).
                 page.get_by_role("button", name="Chat", exact=True).click()
                 page.get_by_role("button", name="Plan Coding Task").click()
-                page.get_by_label("Unified CoDAF Prompt").fill(
+                page.get_by_label("Unified PartyFact Prompt").fill(
                     "Validate my connector repo acme/connector for Connected ISV"
                 )
                 page.get_by_role("button", name="Submit").click()

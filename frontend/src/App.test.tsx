@@ -33,8 +33,8 @@ describe("CoDAF Control Plane SPA", () => {
       />
     );
 
-    expect(screen.getByRole("heading", { name: /CoDAF/i })).toBeTruthy();
-    expect(screen.getByText(/Control Plane Shell/i)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: /PartyFact/i })).toBeTruthy();
+    expect(screen.getByText("Partner validation factory")).toBeTruthy();
 
     // Untrusted Agent Question rendered strictly as plain text with zero HTML/links!
     expect(screen.getByTestId("untrusted-agent-banner")).toBeTruthy();
@@ -54,7 +54,7 @@ describe("CoDAF Control Plane SPA", () => {
     expect(newThreadBtn.disabled).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: /Plan Coding Task/i }));
-    fireEvent.change(screen.getByLabelText("Unified CoDAF Prompt"), {
+    fireEvent.change(screen.getByLabelText("Unified PartyFact Prompt"), {
       target: { value: "Build Gate Check #6" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Submit" }));
@@ -211,7 +211,7 @@ describe("CoDAF Control Plane SPA", () => {
         expect(screen.getByTestId("status-bar").textContent).toContain("RUNNING")
       );
       fireEvent.click(screen.getByRole("button", { name: "Chat" }));
-      fireEvent.change(screen.getByLabelText("Unified CoDAF Prompt"), {
+      fireEvent.change(screen.getByLabelText("Unified PartyFact Prompt"), {
         target: { value: "Summarize active factories" },
       });
       fireEvent.click(screen.getByRole("button", { name: "Submit" }));

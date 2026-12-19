@@ -11,6 +11,7 @@ import { ChatStarterChips } from "./components/ChatStarterChips";
 import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
 import { LiveEventStrip } from "./components/LiveEventStrip";
 import { NoticeBanner } from "./components/NoticeBanner";
+import { PartyFactMark } from "./components/PartyFactMark";
 import {
   RunsPanel,
   parseSseTranscript,
@@ -985,7 +986,7 @@ export function App({
       setLoadError(null);
       setLoadState("ready");
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : "Unable to reach CoDAF backend");
+      setLoadError(err instanceof Error ? err.message : "Unable to reach PartyFact backend");
       setLoadState("error");
     } finally {
       setRefreshing(false);
@@ -1714,7 +1715,7 @@ export function App({
 
     if (isLiveMode) {
       if (!csrfToken) {
-        setTurnError("Session not ready yet. Retry loading CoDAF before submitting a turn.");
+        setTurnError("Session not ready yet. Retry loading PartyFact before submitting a turn.");
         return;
       }
       // One turn at a time: its stream may still be finishing in a thread the user left
@@ -2154,10 +2155,8 @@ export function App({
           <header className="codaf-brand">
             <div className="codaf-brand-row">
               <a className="codaf-brand-ident codaf-brand-home" href="#home" title="Home">
-                <span className="codaf-mark" aria-hidden="true">
-                  CF
-                </span>
-                <h1 className="codaf-rail-label">CoDAF</h1>
+                <PartyFactMark className="codaf-mark" />
+                <h1 className="codaf-rail-label">PartyFact</h1>
               </a>
               <button
                 type="button"
@@ -2183,7 +2182,7 @@ export function App({
                 </svg>
               </button>
             </div>
-            <p className="codaf-subtitle codaf-rail-label">Control Plane Shell</p>
+            <p className="codaf-subtitle codaf-rail-label">Partner validation factory</p>
           </header>
 
           <nav className="codaf-nav" aria-label="Control Plane Views" ref={navRef}>
@@ -2580,7 +2579,7 @@ export function App({
                   )}
                   <textarea
                     ref={composerRef}
-                    aria-label="Unified CoDAF Prompt"
+                    aria-label="Unified PartyFact Prompt"
                     rows={1}
                     value={prompt}
                     disabled={liveTurnOnScreen}

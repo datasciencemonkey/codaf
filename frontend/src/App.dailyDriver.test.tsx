@@ -102,7 +102,7 @@ async function renderLive(hash = "#attention") {
 
 const section = () => screen.getByRole("region", { name: "Factories and Live Runs" });
 const registerToggle = () => screen.getByRole("button", { name: "+ Register a factory" });
-const composer = () => screen.getByLabelText("Unified CoDAF Prompt") as HTMLTextAreaElement;
+const composer = () => screen.getByLabelText("Unified PartyFact Prompt") as HTMLTextAreaElement;
 const banner = () => screen.getByTestId("action-banner").textContent ?? "";
 
 function openPalette(query: string) {

@@ -8,7 +8,7 @@ import { STARTER_PROMPTS } from "./components/ChatStarterChips";
 
 const starters = () => screen.getByTestId("chat-starters");
 const starter = (text: string) => within(starters()).getByRole("button", { name: text });
-const composer = () => screen.getByLabelText("Unified CoDAF Prompt") as HTMLTextAreaElement;
+const composer = () => screen.getByLabelText("Unified PartyFact Prompt") as HTMLTextAreaElement;
 const turnPrompts = () =>
   [...document.querySelectorAll(".codaf-turn-prompt")].map((el) => el.textContent);
 

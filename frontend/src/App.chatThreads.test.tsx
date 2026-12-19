@@ -116,7 +116,7 @@ function installBackend() {
 }
 
 const thread = () => document.querySelector(".codaf-thread")?.textContent ?? "";
-const composer = () => screen.getByLabelText("Unified CoDAF Prompt") as HTMLTextAreaElement;
+const composer = () => screen.getByLabelText("Unified PartyFact Prompt") as HTMLTextAreaElement;
 const historyButton = (title: string) =>
   within(screen.getByTestId("history-rail")).getByRole("button", { name: new RegExp(title) });
 const highlighted = () =>

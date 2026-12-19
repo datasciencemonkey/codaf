@@ -393,19 +393,12 @@ h4 {
   border-bottom: 1px solid var(--rule);
 }
 
+/* The PartyFact mark (components/PartyFactMark.tsx), drawn in Lava as on Home's top bar */
 .codaf-mark {
   flex-shrink: 0;
   width: 22px;
   height: 22px;
-  border-radius: 5px;
-  background: var(--accent);
-  color: var(--on-accent);
-  font-weight: 800;
-  font-size: 0.75rem;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  letter-spacing: -0.04em;
+  color: var(--accent);
 }
 
 .codaf-brand h1 {
