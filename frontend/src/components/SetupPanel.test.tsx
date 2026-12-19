@@ -83,3 +83,26 @@ describe("SetupPanel truthful readiness & auth UX (C3/C4/C5)", () => {
     expect(screen.getByTestId("github-user-code").textContent).toBe("WXYZ-1234");
   });
 });
+
+describe("SetupPanel offline OAuth pointer", () => {
+  it("names the DAB vars for overnight factory runs, not env-var jargon", () => {
+    render(
+      <SetupPanel
+        devMode={false}
+        setup={{
+          min_databricks_cli: "1.31.0",
+          databricks_auth_state: "INTERACTIVE_OBO_ONLY",
+          github_authenticated: false,
+          github_login: null,
+          tools: {},
+        }}
+        omnigent={{ enabled: false, running: false, paused_for_auth: false, server_url: null }}
+      />
+    );
+    const db = screen.getByTestId("setup-databricks-card").textContent ?? "";
+    expect(db).not.toContain("CODAF_ENABLE_OFFLINE_OAUTH");
+    expect(db).toContain("enable_offline_oauth=true");
+    expect(db).toContain("oauth_client_id");
+    expect(db).not.toContain("Unattended");
+  });
+});

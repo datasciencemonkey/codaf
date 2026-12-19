@@ -46,22 +46,31 @@ it), and the in-app terminal stays behind its off-by-default `enable_terminal` f
   `tests/test_e2e_terminal_*.py` has `pytestmark = [pytest.mark.chrome, pytest.mark.terminal]`.
   `conftest.pytest_itemcollected` adds the marker to a file that forgets it.
 - **Run once, not twice:** `conftest.pytest_collection_modifyitems` deselects terminal items
-  unless the `-m` expression contains `terminal`. So `-m chrome` (the `chrome` job) leaves the
+  unless the `-m` expression names `terminal` (a `\bterminal\b` regex). So `-m chrome` (the `chrome` job) leaves the
   terminal CUJs to `-m terminal` (the `terminal` job). The default `addopts` already names
   `terminal`, so the hook does nothing there.
 - Gotcha: `pytest tests/test_terminal.py` alone collects nothing, because the default `-m`
-  deselects it. Use `uv run --no-sync pytest -q -m terminal tests/test_terminal.py`.
+  deselects it. Use `uv run --no-sync pytest -q -m terminal tests/test_terminal.py`. An empty
+  `-m ""` also drops the terminal tests; to run everything use `-m "chrome or terminal or not
+  chrome"`.
 - CI `terminal` job: builds `frontend/dist`, `uv sync --frozen`, checks `/usr/bin/google-chrome`,
   then `CODAF_REQUIRE_CHROME=1 uv run pytest -v -rA -m terminal`. The chrome skip-is-failure
   hooks apply to the terminal CUJs, as in the `chrome` job.
 - Frontend terminal vitest files are unchanged and still run in the normal `npm test`.
-- Tests that touch the terminal but are not named for it stay in the default run:
-  `test_security_cycle5a_process_isolation.py` (terminal routes refused without process
-  hardening) and the terminal step in `test_e2e_playwright_cuj.py`.
+- The **terminal-off guarantees** guard the shipped default, so they stay in the default run in
+  `tests/test_marketplace_terminal_off.py` (deliberately not named `test_terminal*`): status
+  reads `disabled` without probing, setup and sessions answer 503, and `bootstrap_runtime` opens
+  no bearer socket or metadata listener. Also in the default run:
+  `test_security_cycle5a_process_isolation.py` and the terminal step in
+  `test_e2e_playwright_cuj.py`.
 
-## Measured on the Arca (`-n 4`, other worktrees busy, so treat times as rough)
-| Run | Before (main 9578f03) | After |
-| --- | --- | --- |
-| default `pytest -q` | 1195 passed, 40.3 s | 1005 passed, see PR |
-| `-m chrome` | 8 passed, 97.1 s | 4 passed, see PR |
-| `-m terminal` | (no marker) | 108 passed (105 backend + 3 CUJs), see PR |
+## Measured on the Arca (`-n 4`; times swing 2x with other worktrees' load)
+| Run | Before (main 9578f03, load ~moderate) | After, light load | After, final run (load avg 41 on 8 cores) |
+| --- | --- | --- | --- |
+| default `pytest -q` | 1195 passed, 40.3 s | 1005 passed, 44.7 s | 1007 passed, 93.2 s |
+| `-m chrome` | 8 passed, 97.1 s | 4 passed, 43.2 s | 4 passed, 85.6 s |
+| `-m terminal` | (no marker) | 108 passed, 41.9 s | 106 passed, 110.8 s |
+
+Counts: -190 default (126 terminal tests moved out, ~66 Night Owl / plugin / knob tests deleted,
++2 terminal-off tests moved in), chrome 8 -> 4 (Night Owl CUJ deleted, 3 terminal CUJs moved to
+`-m terminal`). Compare times only within one column.

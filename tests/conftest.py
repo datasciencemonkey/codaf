@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import shutil
 import tempfile
 from collections.abc import AsyncIterator, Iterator
@@ -61,7 +62,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     So ``-m chrome`` leaves out the terminal Chrome CUJs, which the ``-m terminal`` run (the
     CI ``terminal`` job) owns: a test that is both runs once, not in two jobs.
     """
-    if "terminal" in (config.option.markexpr or ""):
+    if re.search(r"\bterminal\b", config.option.markexpr or ""):
         return
     dropped = [i for i in items if i.get_closest_marker("terminal") is not None]
     if dropped:
