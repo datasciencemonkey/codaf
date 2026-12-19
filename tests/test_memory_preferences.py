@@ -165,3 +165,12 @@ async def test_preference_ttl_expiry_and_800_token_budget_preserves_factory_firs
     rendered = await store.format_prompt_context(owner="u1", factory_id="f1", max_tokens=800)
     assert "FACTORY_MUST_SURVIVE_BUDGET" in rendered
     assert estimate_tokens(rendered) <= 800
+
+
+def test_token_estimate_never_undercounts_non_ascii() -> None:
+    """#182 review: cl100k_base is byte-level BPE, so a non-ASCII byte is at most one token.
+    ~4 letters/digits/spaces per token; ASCII punctuation, emoji and CJK count one per byte."""
+    assert estimate_tokens("abcd" * 50) == 50
+    assert estimate_tokens("!@#$" * 25) == 100
+    assert estimate_tokens("\U0001f600" * 200) == 800  # 4 UTF-8 bytes each
+    assert estimate_tokens("漢" * 10 + "abcd") == 31  # 3 bytes each, plus one ASCII token

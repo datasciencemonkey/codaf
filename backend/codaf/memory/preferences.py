@@ -86,10 +86,17 @@ def sanitize_preference_text(raw: str) -> str:
 
 
 def estimate_tokens(text: str) -> int:
-    """Deterministic offline token estimate (~4 chars/token; zero runtime network downloads)."""
+    """Deterministic offline cl100k_base token bound (zero runtime network downloads).
+
+    ASCII letters, digits and whitespace keep the ~4 chars/token estimate. Every other byte (ASCII
+    punctuation, and each UTF-8 byte of emoji or CJK) counts as one token: the tokenizer is
+    byte-level BPE, so that part never undercounts (#182 review).
+    """
     if not text:
         return 0
-    return max(1, (len(text) + 3) // 4)
+    wordish = sum(1 for ch in text if ord(ch) < 128 and (ch.isalnum() or ch.isspace()))
+    other_bytes = len(text.encode("utf-8")) - wordish
+    return max(1, (wordish + 3) // 4 + other_bytes)
 
 
 def _row_to_dict(row: tuple[Any, ...]) -> dict[str, Any]:
