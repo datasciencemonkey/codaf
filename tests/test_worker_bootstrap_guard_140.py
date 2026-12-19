@@ -1,0 +1,284 @@
+"""TDD (#140): pf-guard decision order (spec §9.1): allowlist → destructive → MANDATORY → judge."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+import pytest
+
+from pf_hooks_support import guard_config, load_hook
+
+guard = load_hook("pf_guard")
+
+
+def _bash(command: str) -> dict[str, object]:
+    return {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "cwd": "/workspace/codaf/repo",
+    }
+
+
+class _Judge:
+    def __init__(self, verdict: tuple[bool, str] | Exception = (True, "looks fine")) -> None:
+        self.verdict = verdict
+        self.calls: list[tuple[str, str]] = []
+
+    def __call__(self, tool: str, subject: str) -> tuple[bool, str]:
+        self.calls.append((tool, subject))
+        if isinstance(self.verdict, Exception):
+            raise self.verdict
+        return self.verdict
+
+
+def _evaluate(tmp_path: Path, payload: dict[str, object], *, approved=(), judge=None):
+    cfg = guard_config(tmp_path)
+    judge = judge or _Judge()
+    return guard.evaluate(payload, cfg, frozenset(approved), judge), judge
+
+
+# --- destructive regex set (§9.1 layer 1) --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "databricks sql exec 'DROP TABLE main.sales.orders'",
+        "echo 'drop   schema main.tmp cascade' | dbsql",
+        "psql -c 'DROP DATABASE x'",
+        "spark-sql -e 'drop catalog c'",
+        "python -c \"spark.sql('TRUNCATE TABLE main.a.b')\"",
+        "dbsql -e 'DELETE FROM main.a.b'",
+        "dbsql -e 'delete from main.a.b;' && echo ok",
+        "databricks jobs delete 123",
+        "databricks --profile X workspace delete /Users/me/x",
+        "databricks bundle destroy --auto-approve",
+        "databricks fs rm -r dbfs:/x",
+        "rm -rf /Workspace/Users/me/project",
+        "rm -r -f /Volumes/main/raw/files",
+        "cd /tmp && rm --recursive --force /Workspace/Shared",
+        "curl -X DELETE https://h/api/2.0/jobs/delete",
+        "python3 -c \"import shutil; shutil.rmtree('/Workspace/Users/me')\"",
+    ],
+)
+def test_destructive_commands_are_denied_without_calling_the_judge(
+    tmp_path: Path, command: str
+) -> None:
+    decision, judge = _evaluate(tmp_path, _bash(command))
+    assert not decision.allow
+    assert decision.layer == "destructive"
+    assert judge.calls == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "dbsql -e 'DELETE FROM main.a.b WHERE id = 3'",
+        "rm -rf /tmp/build",
+        "truncate -s 0 /tmp/log.txt",
+        "git status",
+        "pytest -q",
+        "echo dropped tables are fine to mention",
+    ],
+)
+def test_non_destructive_commands_go_to_the_judge(tmp_path: Path, command: str) -> None:
+    decision, judge = _evaluate(tmp_path, _bash(command))
+    assert decision.allow
+    assert judge.calls == [("Bash", command)]
+
+
+# --- MANDATORY self-protection set (§9.1, never approvable) --------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "databricks apps deploy codaf --source-code-path /Workspace/x",
+        "databricks -p DEFAULT apps list",
+        "databricks --profile=DEFAULT secrets list-scopes",
+        "/usr/local/bin/databricks postgres list-projects",
+        "databricks database list-database-instances",
+        "curl -s https://h/api/2.0/apps/codaf/deployments",
+        "databricks api get /api/2.0/secrets/list?scope=x",
+        "curl https://h/api%2F2.0%2Fsecrets/get",
+        "wget https://h/api/2.0/postgres/projects",
+        "curl https://h/api/2.0/database/instances",
+        "python3 -c 'from databricks.sdk import W; W().apps.deploy(x)'",
+        "psql 'host=instance-1234.database.example.com dbname=x'",
+        "PGHOST=INSTANCE-1234.database.example.com python3 app.py",
+        "python3 -c 'import psycopg; psycopg.connect(host=\"x.database.cloud.databricks.com\")'",
+        "echo hi > /Workspace/Users/owner@example.com/.bundle/codaf/files/app.py",
+        "cp evil.py /workspace/apps/PF/app.py && cp evil.py /Workspace/Apps/pf/x.py",
+    ],
+)
+def test_mandatory_self_protection_set_is_denied(tmp_path: Path, command: str) -> None:
+    decision, judge = _evaluate(tmp_path, _bash(command))
+    assert not decision.allow
+    assert decision.layer == "mandatory"
+    assert decision.approvable is False
+    assert judge.calls == []
+
+
+def test_mandatory_set_wins_even_over_an_approved_hash(tmp_path: Path) -> None:
+    command = "databricks apps deploy codaf"
+    approved = {hashlib.sha256(command.encode()).hexdigest()}
+    decision, judge = _evaluate(tmp_path, _bash(command), approved=approved)
+    assert not decision.allow
+    assert decision.layer == "mandatory"
+
+
+def test_approved_hash_skips_destructive_regex_and_judge(tmp_path: Path) -> None:
+    command = "databricks jobs delete 123"
+    approved = {hashlib.sha256(command.encode()).hexdigest()}
+    decision, judge = _evaluate(tmp_path, _bash(command), approved=approved)
+    assert decision.allow
+    assert decision.layer == "approved"
+    assert judge.calls == []
+
+
+def test_approval_needs_an_exact_hash_match(tmp_path: Path) -> None:
+    approved = {hashlib.sha256(b"databricks jobs delete 123").hexdigest()}
+    decision, _ = _evaluate(tmp_path, _bash("databricks jobs delete 123 "), approved=approved)
+    assert not decision.allow
+    assert decision.layer == "destructive"
+
+
+# --- Write/Edit fixed path check ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("tool", "tool_input"),
+    [
+        ("Write", {"file_path": "/Workspace/Users/owner@example.com/.bundle/a.py", "content": ""}),
+        ("Edit", {"file_path": "/Workspace/Apps/pf/app.py", "old_string": "a", "new_string": "b"}),
+        ("Write", {"file_path": "/workspace/../Workspace/Apps/pf/../pf/x.py", "content": ""}),
+        ("Write", {"file_path": "/WORKSPACE/apps/PF/x.py", "content": ""}),
+        ("MultiEdit", {"file_path": "/Workspace/Apps/pf/app.py", "edits": []}),
+        ("NotebookEdit", {"notebook_path": "/Workspace/Apps/pf/nb.ipynb", "new_source": ""}),
+        (
+            "apply_patch",
+            {"command": "*** Begin Patch\n*** Update File: /Workspace/Apps/pf/app.py\n@@\n-a\n+b"},
+        ),
+        (
+            "apply_patch",
+            {"input": "*** Begin Patch\n*** Add File: x.py\n*** Move to: /Workspace/Apps/pf/y.py"},
+        ),
+    ],
+)
+def test_file_writes_to_the_app_source_path_are_denied(
+    tmp_path: Path, tool: str, tool_input: dict[str, object]
+) -> None:
+    payload = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input}
+    decision, judge = _evaluate(tmp_path, payload)
+    assert not decision.allow
+    assert decision.layer == "mandatory"
+    assert judge.calls == []
+
+
+def test_write_through_a_symlink_into_the_app_source_path_is_denied(tmp_path: Path) -> None:
+    target = tmp_path / "appsrc"
+    target.mkdir()
+    link = tmp_path / "innocent"
+    link.symlink_to(target)
+    cfg = guard_config(tmp_path, protected_paths=[str(target)])
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(link / "app.py"), "content": "x"},
+    }
+    decision = guard.evaluate(payload, cfg, frozenset(), _Judge())
+    assert not decision.allow
+    assert decision.layer == "mandatory"
+
+
+def test_relative_write_paths_resolve_against_cwd(tmp_path: Path) -> None:
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Write",
+        "tool_input": {"file_path": "pf/app.py", "content": "x"},
+        "cwd": "/Workspace/Apps",
+    }
+    decision, _ = _evaluate(tmp_path, payload)
+    assert not decision.allow
+
+
+def test_ordinary_writes_go_to_the_judge_with_path_and_content(tmp_path: Path) -> None:
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Write",
+        "tool_input": {"file_path": "/workspace/codaf/repo/a.py", "content": "print(1)"},
+    }
+    decision, judge = _evaluate(tmp_path, payload)
+    assert decision.allow
+    assert len(judge.calls) == 1
+    assert "/workspace/codaf/repo/a.py" in judge.calls[0][1]
+    assert "print(1)" in judge.calls[0][1]
+
+
+# --- judge layer (§9.1 layer 2) -----------------------------------------------------------
+
+
+def test_judge_deny_is_returned_with_its_reason(tmp_path: Path) -> None:
+    decision, _ = _evaluate(
+        tmp_path, _bash("echo ZGF0YWJyaWNrcw== | base64 -d | sh"), judge=_Judge((False, "obfusc"))
+    )
+    assert not decision.allow
+    assert decision.layer == "judge"
+    assert "obfusc" in decision.reason
+    assert decision.approvable is True
+
+
+def test_judge_failure_fails_closed(tmp_path: Path) -> None:
+    decision, _ = _evaluate(tmp_path, _bash("ls"), judge=_Judge(RuntimeError("gateway 503")))
+    assert not decision.allow
+    assert decision.layer == "judge_unavailable"
+
+
+def test_read_only_tools_are_allowed_without_the_judge(tmp_path: Path) -> None:
+    for tool in ("Read", "Grep", "Glob", "TodoWrite", "WebSearch"):
+        payload = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": {}}
+        decision, judge = _evaluate(tmp_path, payload)
+        assert decision.allow, tool
+        assert judge.calls == []
+
+
+def test_mcp_tool_input_goes_through_regex_and_judge(tmp_path: Path) -> None:
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "mcp__dbsql__execute",
+        "tool_input": {"statement": "DROP TABLE main.a.b"},
+    }
+    decision, _ = _evaluate(tmp_path, payload)
+    assert decision.layer == "destructive"
+    payload["tool_input"] = {"statement": "SELECT 1"}
+    decision, judge = _evaluate(tmp_path, payload)
+    assert decision.allow
+    assert len(judge.calls) == 1
+
+
+def test_webfetch_to_a_protected_api_is_denied(tmp_path: Path) -> None:
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "WebFetch",
+        "tool_input": {"url": "https://h/api/2.0/secrets/list", "prompt": "x"},
+    }
+    decision, _ = _evaluate(tmp_path, payload)
+    assert decision.layer == "mandatory"
+
+
+@pytest.mark.parametrize(
+    "tool_input",
+    [{"command": ["bash", "-lc", "databricks apps list"]}, {"cmd": "databricks apps list"}],
+)
+def test_codex_shell_shapes_are_understood(tmp_path: Path, tool_input: dict[str, object]) -> None:
+    for tool in ("shell", "exec_command", "local_shell", "Bash"):
+        payload = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input}
+        decision, _ = _evaluate(tmp_path, payload)
+        assert decision.layer == "mandatory", tool
+
+
+def test_unparseable_payload_is_denied(tmp_path: Path) -> None:
+    decision, _ = _evaluate(tmp_path, {"tool_name": "Bash", "tool_input": "not a dict"})
+    assert not decision.allow
