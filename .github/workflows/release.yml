@@ -33,10 +33,42 @@ jobs:
     # the frontend build) on the commit being released.
     uses: ./.github/workflows/ci.yml
 
-  package:
+  build:
+    # Builds dist without write access: npm install scripts never see a token that can push.
     needs: ci
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build frontend/dist
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+          test -f dist/index.html
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  package:
+    # The only job that can push. It installs no npm packages and runs only this repo's audit
+    # (with PyYAML, a wheel with no install hooks) before it tags.
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write # push the release branch and tag; the default GITHUB_TOKEN, no other secret
     env:
@@ -56,8 +88,9 @@ jobs:
           else
             version="${REF_NAME#v}"
           fi
-          if ! printf '%s' "$version" | grep -Eq '^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$'; then
-            echo "::error::Invalid release version '$version' (letters, digits, '.', '_', '-')"
+          # Whole-string match (grep would accept a second line, which could inject into GITHUB_ENV)
+          if [[ ! "$version" =~ ^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$ ]]; then
+            echo "::error::Invalid release version (letters, digits, '.', '_', '-'; max 64)"
             exit 1
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
@@ -69,18 +102,10 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/setup-node@v4
+      - uses: actions/download-artifact@v4
         with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Build frontend/dist
-        working-directory: frontend
-        run: |
-          npm ci
-          npm run build
-          test -f dist/index.html
+          name: frontend-dist
+          path: frontend/dist/
 
       - name: Commit dist on release/<version>
         run: |
@@ -94,10 +119,9 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.11"
-      - run: uv sync --python 3.11 --dev --frozen
 
       - name: Tag-tree Marketplace audit on the release commit
-        run: uv run python scripts/audit_marketplace_build.py --git-ref HEAD
+        run: uv run --no-project --with pyyaml==6.0.4 python scripts/audit_marketplace_build.py --git-ref HEAD
 
       - name: Tag and push
         run: |
@@ -108,5 +132,5 @@ jobs:
             echo ""
             echo "- Source commit: \`$GITHUB_SHA\`"
             echo "- Release commit: \`$(git rev-parse HEAD)\`"
-            echo "- Branch: \`release/$VERSION\`, tag: \`release-$VERSION\`"
+            echo "- Branch: \`release/$VERSION\`, tag: \`release-$VERSION\` (list the tag, not \`v$VERSION\`)"
           } >> "$GITHUB_STEP_SUMMARY"

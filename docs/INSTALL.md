@@ -37,6 +37,9 @@ Open the app. You see the claim screen.
   says what, for example that the app could not create its secret scope and no
   `codaf-cred-key` secret is bound. Fix it and restart the app. Nothing opens while it is
   locked.
+- **Locked because the key changed** means the app found a different encryption key from the
+  one that sealed its data (a secret was replaced, or the `codaf-cred-key` binding changed).
+  Put the original key back and restart. The screen says how to accept the loss instead.
 
 ## Sign in with secure code
 
@@ -67,4 +70,5 @@ A listing installs from a git tag, and the tag has to carry the built frontend. 
 3. The workflow runs the full CI, builds `frontend/dist/`, commits it on a new branch
    `release/1.0.0`, runs the Marketplace audit on that commit's whole tree, then pushes the
    branch and the tag `release-1.0.0`. It refuses to reuse a version.
-4. Point the listing at `release-1.0.0`.
+4. Point the listing at `release-1.0.0`, never at `v1.0.0`: only the release tag carries the
+   built frontend.
