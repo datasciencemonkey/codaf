@@ -191,7 +191,7 @@
 /* A block is a stop: solid amber with Navy text. A flag that let the output through is the amber
    outline. Fill versus outline keeps the two apart in both themes, not only the label. */
 .codaf-rr-judge.is-blocked {
-  --rr-judge-tone: var(--warn-border);
+  --rr-judge-tone: var(--warn-fill);
   --rr-judge-tint: var(--warn-fill);
   --rr-judge-border: var(--warn-fill);
 }

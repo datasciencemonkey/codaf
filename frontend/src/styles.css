@@ -822,7 +822,9 @@ h4 {
   color: var(--ok);
 }
 
-.codaf-pill.is-warn {
+/* A stopped run (#161) is the same amber as a warning */
+.codaf-pill.is-warn,
+.codaf-pill.is-stopped {
   background: var(--warn-tint);
   border-color: var(--warn-border);
   color: var(--warn);
@@ -847,17 +849,12 @@ h4 {
 }
 
 /* Run status pills use the event display's encoding (design spec §3, §14): results landed are a
-   solid block, a stopped run is amber, a drafted run (or one waiting on the owner) is dashed. */
+   solid block, a stopped run is amber (.is-stopped, with .is-warn above), a drafted run (or one
+   waiting on the owner) is dashed. */
 .codaf-pill.is-landed {
   background: var(--hit);
   border-color: var(--hit);
   color: var(--on-hit);
-}
-
-.codaf-pill.is-stopped {
-  background: var(--warn-tint);
-  border-color: var(--warn-border);
-  color: var(--warn);
 }
 
 .codaf-pill.is-drafted {
@@ -1737,7 +1734,7 @@ input::placeholder {
   border-radius: 999px;
   font-family: var(--font-mono);
   font-size: 0.7rem;
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: 0.04em;
   line-height: 1.5;
 }
@@ -2379,7 +2376,7 @@ code {
 .codaf-pref-key {
   font-family: var(--font-mono);
   font-size: 0.84375rem;
-  font-weight: 650;
+  font-weight: 500;
   color: var(--ink);
   max-width: 100%;
   min-width: 0;

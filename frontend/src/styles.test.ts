@@ -164,7 +164,9 @@ describe("workstation palette (#161)", () => {
       }
       // Toned text on its own tint, over every surface
       for (const [fg, tint] of [["accent-ink", "accent-tint"], ["ok", "ok-tint"], ["warn", "warn-tint"],
-        ["err", "err-tint"], ["info", "info-tint"], ["ink-muted", "warn-tint"]]) {
+        ["err", "err-tint"], ["info", "info-tint"],
+        // Labels and meta text sit on every toned card too
+        ...["accent-tint", "ok-tint", "warn-tint", "err-tint", "info-tint"].map((tint) => ["ink-muted", tint])]) {
         for (const [name, bg] of base) check(fg, `${tint} on ${name}`, over(rgba(t[tint]), bg));
       }
       // Text on fills: Navy on Lava (and its hover), the landed block, the solid amber block
@@ -176,13 +178,24 @@ describe("workstation palette (#161)", () => {
     expect(failures).toEqual([]);
   });
 
-  it("sets figures and codes in the self-hosted DM Mono", () => {
+  it("sets figures and codes in the self-hosted DM Mono, at the weights it ships", () => {
     expect(light["font-mono"]).toMatch(/^"dm mono",/);
+    // main.tsx imports DM Mono 400 and 500 only: anything heavier is a synthesised bold
+    const heavy: string[] = [];
+    for (const [file, src] of Object.entries({ "./styles.css": css, ...componentCss })) {
+      for (const m of src.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+        const weight = /font-weight:\s*(\d+)/.exec(m[2]);
+        if (m[2].includes("var(--font-mono)") && weight && Number(weight[1]) > 500) {
+          heavy.push(`${file} ${m[1].trim()}`);
+        }
+      }
+    }
+    expect(heavy).toEqual([]);
   });
 
   it("draws run pills in the event display encoding: landed solid, stopped amber, drafted dashed", () => {
     expect(declarations(".codaf-pill.is-landed")).toMatch(/background:\s*var\(--hit\)/);
-    expect(declarations(".codaf-pill.is-stopped")).toMatch(/border-color:\s*var\(--warn-border\)/);
+    expect(declarations(".codaf-pill.is-warn,\n.codaf-pill.is-stopped")).toMatch(/border-color:\s*var\(--warn-border\)/);
     expect(declarations(".codaf-pill.is-drafted")).toMatch(/border-style:\s*dashed/);
   });
 
