@@ -148,7 +148,7 @@ function outcomeView(outcome: string, state: string, target?: string): OutcomeVi
 }
 
 /** Two decimals, truncated: a 0.8999 flag must never read as a blocking "0.90". */
-function judgeScore(p: number): string {
+export function judgeScore(p: number): string {
   return (Math.floor(p * 100 + 1e-6) / 100).toFixed(2);
 }
 
