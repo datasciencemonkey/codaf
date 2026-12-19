@@ -204,13 +204,16 @@ describe("runsToEventModel (#169)", () => {
     expect(rows.map((r) => r.runId)).toEqual(model.runs.map((r) => r.id));
     const keys = [...model.stops, ...(model.flags ?? [])].map((m) => m.key).sort();
     expect(rows.flatMap((r) => r.marks.map((m) => m.key)).sort()).toEqual(keys);
-    // A run keeps its heading however the list around it changes (no jumping on refresh)
-    for (const mark of model.runs) {
-      const alone = runsToEventModel(
-        runs.filter((r) => r.run_id === mark.id),
-        FACTORIES,
-      ).model.runs[0];
-      expect(alone.heading).toBe(mark.heading);
+    // A newer run never moves a run already on the detector, and none land on top of another
+    if (runs.length < MAX_LIVE_RUNS) {
+      const later = runsToEventModel([run("r-newer", "running"), ...runs], FACTORIES).model;
+      expect(later.runs.slice(1).map((r) => r.heading)).toEqual(model.runs.map((r) => r.heading));
+    }
+    for (const a of model.runs) {
+      for (const b of model.runs) {
+        const gap = Math.abs((((a.heading - b.heading) % 360) + 540) % 360 - 180);
+        if (a !== b) expect(gap).toBeGreaterThanOrEqual(24);
+      }
     }
   });
 });

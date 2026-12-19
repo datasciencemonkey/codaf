@@ -29,6 +29,14 @@ const STATUS_CLASS: Record<EventRun["state"], string> = {
   stopped: "codaf-live-status is-stopped",
 };
 
+/** The head's tally, in the encoding's order. */
+const TALLY: Record<EventRun["state"], string> = {
+  running: "running",
+  drafted: "waiting for you",
+  landed: "landed",
+  stopped: "stopped",
+};
+
 const MARK_CLASS: Record<LiveMarkKind, string> = {
   hook_denied: "codaf-live-key",
   judge_blocked: "codaf-live-key",
@@ -73,10 +81,17 @@ export function LiveEventStrip({
   const stableModel = useMemo(() => model, [modelKey]);
 
   const count = rows.length + omitted;
+  const tally = (Object.keys(TALLY) as EventRun["state"][])
+    .map((mark) => [rows.filter((r) => r.mark === mark).length, TALLY[mark]] as const)
+    .filter(([n]) => n > 0)
+    .map(([n, words]) => `${n} ${words}`);
   const summary =
     count === 0
       ? "No runs yet"
-      : `${count} ${count === 1 ? "run" : "runs"}${omitted ? `, newest ${rows.length} drawn` : ""}`;
+      : [
+          `${count} ${count === 1 ? "run" : "runs"}${omitted ? `, newest ${rows.length} drawn` : ""}`,
+          ...tally,
+        ].join(" · ");
 
   return (
     <section
@@ -97,14 +112,16 @@ export function LiveEventStrip({
           <div className="codaf-live-readout">
             <p className="codaf-live-head">
               <strong>Live event</strong>
-              <span>{summary}</span>
+              {/* With no runs the note below says it */}
+              {count > 0 && <span>{summary}</span>}
             </p>
             {rows.length === 0 ? (
               <p className="codaf-live-empty" data-testid="live-event-empty">
                 No runs yet. Each approved run draws one line here.
               </p>
             ) : (
-              <ul className="codaf-live-list" aria-label="Runs in the live event">
+              // Focusable: on a phone the list scrolls inside the strip
+              <ul className="codaf-live-list" aria-label="Runs in the live event" tabIndex={0}>
                 {rows.map((row) => (
                   <li key={row.runId} className="codaf-live-row" data-run={row.runId}>
                     <Swatch row={row} />

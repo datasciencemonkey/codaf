@@ -86,6 +86,9 @@ const STATES: Record<string, [EventRun["state"], string]> = {
 };
 const NOT_IN_EVENT = new Set(["cancelled", "closed_unmerged"]);
 
+/** Runs closer than this read as one bundle of lines, and their guardrail keys collide. */
+const MIN_SEPARATION = 24;
+
 /** FNV-1a: a run's heading and curvature follow from its id, so it never moves on a refresh. */
 function hash(text: string): number {
   let h = 0x811c9dc5;
@@ -118,18 +121,42 @@ export function runsToEventModel(
   const rows: LiveEventRow[] = [];
   let nextKey = 0;
 
+  // Place the oldest first: a newer run steps clear of the older ones, so a run already on the
+  // detector never moves when another lands. 15 steps of 24° always find a free heading for 8
+  // (each placed run rules out at most two of them).
+  const headings = new Map<string, number>();
+  for (const r of [...shown].reverse()) {
+    const home = hash(r.run_id) % 360;
+    const clear = (a: number) =>
+      [...headings.values()].every((b) => {
+        const gap = Math.abs(((a - b + 540) % 360) - 180);
+        return gap >= MIN_SEPARATION;
+      });
+    let heading = home;
+    for (let step = 0; step * MIN_SEPARATION < 360 && !clear(heading); step++) {
+      heading = (home + (step + 1) * MIN_SEPARATION) % 360;
+    }
+    headings.set(r.run_id, clear(heading) ? heading : home);
+  }
+
   for (const r of shown) {
     const agent = agentOf(r.factory_id, factories);
     const [mark, status] = STATES[r.state] ?? ["running", r.state.replace(/_/g, " ")];
     const h = hash(r.run_id);
-    const heading = (h % 360) - 180;
+    const heading = headings.get(r.run_id)! - 180;
     // Alternate the bend by a second slice of the hash, 380 to 920 units of curvature
     const bend = h & 0x10000 ? 1 : -1;
     const rho = bend * (380 + ((h >>> 20) % 10) * 60);
     eventRuns.push({ id: r.run_id, agent, heading, rho, state: mark });
 
-    // Branches leave beside the run and curve away from it, as Home's A and B do
-    const branch = (offset: number) => ({ agent, heading: heading + offset, rho: -bend * 160 });
+    // Branches leave beside the run, nearly straight (curvature 900, bending back toward the
+    // run) so each key stays within 9° of the run's heading: the hook and judge stops on one
+    // side, the judge flag on the other
+    const branch = (offset: number) => ({
+      agent,
+      heading: heading + offset,
+      rho: -Math.sign(offset) * 900,
+    });
     const marks: LiveMark[] = [];
     const results = parseRunResults(r.results);
     if (results) {
@@ -138,7 +165,7 @@ export function runsToEventModel(
       const flagged = results.judge_flags_total - blocked;
       if (denied > 0) {
         const key = KEYS[nextKey++];
-        stops.push({ id: `${r.run_id}:hook`, ...branch(bend * 7), layer: 2, key });
+        stops.push({ id: `${r.run_id}:hook`, ...branch(bend * 10), layer: 2, key });
         marks.push({
           key,
           kind: "hook_denied",
@@ -149,7 +176,7 @@ export function runsToEventModel(
       }
       if (blocked > 0) {
         const key = KEYS[nextKey++];
-        stops.push({ id: `${r.run_id}:judge`, ...branch(bend * 13), layer: 3, key });
+        stops.push({ id: `${r.run_id}:judge`, ...branch(bend * 16), layer: 3, key });
         marks.push({
           key,
           kind: "judge_blocked",
@@ -160,7 +187,7 @@ export function runsToEventModel(
       }
       if (flagged > 0) {
         const key = KEYS[nextKey++];
-        flags.push({ id: `${r.run_id}:flag`, ...branch(-bend * 9), key });
+        flags.push({ id: `${r.run_id}:flag`, ...branch(-bend * 16), key });
         marks.push({
           key,
           kind: "judge_flagged",
