@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PartyFact — Home and Launch reference</title>
+<!--
+  DESIGN REFERENCE ONLY. Not shipped. Static picture of the Home and Launch pages for
+  docs/superpowers/specs/2026-12-18-partyfact-home-launch-design.md.
+  URL params: ?page=home|launch  &theme=dark|light  &state=signedout|code|signedin  &still=1
+  All event data drawn here is synthetic.
+-->
+<style>
+/*FONTS*/
+:root{
+  --ground:#0B2026; --panel:#11292F; --fill:#1B3139;
+  --ink:#F9F7F4; --ink-2:#C2CCD0; --ink-3:#8FA3AB;
+  --ring:#3A535D; --ring-strong:#7C959D;
+  --lava:#FF3621; --on-lava:#0B2026;
+  --claude:#00A972; --codex:#4BA3E3; --deposit:#FFAB00; --deposit-ink:#FFAB00; --hit:#F9F7F4;
+  --rule:rgba(124,149,157,.30);
+  --sans:"DM Sans",system-ui,sans-serif; --mono:"DM Mono",ui-monospace,monospace;
+  --ease:cubic-bezier(.16,1,.3,1);
+  --pad:clamp(20px,3.9vw,56px);
+}
+[data-theme="light"]{
+  --ground:#F9F7F4; --panel:#FFFFFF; --fill:#EEEDE9;
+  --ink:#0B2026; --ink-2:#303F47; --ink-3:#5A6F77;
+  --ring:#BCC6CA; --ring-strong:#6B8088;
+  --lava:#FF3621; --on-lava:#0B2026;
+  --claude:#00875C; --codex:#2272B4; --deposit:#A86B00; --deposit-ink:#8A5800; --hit:#0B2026;
+  --rule:rgba(107,128,136,.34);
+}
+*{box-sizing:border-box;margin:0}
+html{background:var(--ground);color:var(--ink);font-family:var(--sans);-webkit-font-smoothing:antialiased}
+body{min-height:100vh;overflow-x:hidden;font-size:17px;line-height:1.55}
+a{color:inherit}
+button,input{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+.label{font-weight:600;font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3)}
+.num{font-family:var(--mono);font-feature-settings:"tnum";font-size:.92em}
+.display{font-weight:600;letter-spacing:-.04em;line-height:.96}
+h2{font-weight:600;letter-spacing:-.03em;line-height:1.02;font-size:clamp(30px,3.5vw,52px);max-width:17ch}
+p{max-width:62ch}
+.lede{color:var(--ink-2);font-size:clamp(17px,1.25vw,19px);line-height:1.5;max-width:44ch}
+
+/* top bar */
+.bar{position:absolute;inset:0 0 auto 0;height:68px;display:flex;align-items:center;gap:28px;padding:0 var(--pad);z-index:5}
+.mark{display:flex;align-items:center;gap:10px;font-weight:700;font-size:18px;letter-spacing:-.01em;text-decoration:none}
+.mark svg{width:22px;height:22px;color:var(--lava)}
+.bar nav{display:flex;gap:26px;margin-left:auto;font-size:15px;font-weight:500;color:var(--ink-2)}
+.bar nav a{text-decoration:none;padding:8px 0}
+.bar .ghost{font-size:15px;font-weight:600;text-decoration:none;border:1px solid var(--rule);padding:9px 14px;border-radius:3px}
+
+/* hero stage: one detector, shared by Home and Launch */
+.stage{position:relative;height:max(100vh,760px);min-height:760px;max-height:1000px;overflow:hidden}
+.detector{position:absolute;left:66%;top:55.5%;width:820px;height:820px;transform:translate(-50%,-50%)}
+.detector svg{width:100%;height:100%;overflow:visible}
+.copy{position:absolute;left:var(--pad);top:104px;width:min(760px,60vw);z-index:2}
+.copy h1{font-size:clamp(48px,5.4vw,80px)}
+.copy .lede{margin-top:20px;max-width:min(430px,34vw)}
+/* beamline composer: runs from the left edge into the collision point */
+.beam{position:absolute;left:var(--pad);top:55.5%;right:34%;transform:translateY(-50%);z-index:4;display:flex;align-items:center}
+.beam .field{flex:1;height:64px;display:flex;align-items:center;background:var(--panel);border:1px solid var(--ring-strong);border-right:0;border-radius:3px 0 0 3px;padding:0 20px;margin-right:36px;position:relative}
+.beam .field::after{content:"";position:absolute;left:100%;top:50%;width:36px;border-top:1px solid var(--ring-strong)}
+.beam input{flex:1;background:none;border:0;outline:0;font-size:19px;min-width:0}
+.beam input::placeholder{color:var(--ink-3)}
+.vertex{flex:none;width:76px;height:76px;margin-right:-38px;border-radius:50%;border:0;background:var(--lava);color:var(--on-lava);display:grid;place-items:center;cursor:pointer;position:relative}
+.vertex svg{width:26px;height:26px}
+.vertex::before{content:"";position:absolute;inset:-9px;border-radius:50%;border:1px solid var(--lava);opacity:.6}
+.beam-cap{position:absolute;left:var(--pad);top:calc(55.5% - 62px);z-index:4}
+.beam-go{position:absolute;left:66%;top:calc(55.5% + 52px);transform:translateX(-50%);z-index:4;font-weight:600;font-size:14px;letter-spacing:.02em;background:var(--ground);padding:2px 8px}
+.chips{position:absolute;left:var(--pad);top:calc(55.5% + 46px);z-index:4;display:flex;flex-wrap:wrap;gap:8px;max-width:46vw}
+.chip{font-size:14px;font-weight:500;padding:7px 12px;border:1px solid var(--rule);border-radius:3px;background:var(--ground);color:var(--ink-2);cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--ink);color:var(--ink)}
+/* readout */
+.readout{position:absolute;left:var(--pad);bottom:34px;z-index:3;width:min(430px,44vw);border-top:1px solid var(--ring-strong)}
+.readout .row{display:flex;justify-content:space-between;gap:16px;padding:7px 0;border-bottom:1px solid var(--rule);font-size:14.5px;color:var(--ink-2)}
+.readout .row b{font-weight:500;color:var(--ink)}
+.readout .head{display:flex;justify-content:space-between;padding:9px 0 7px}
+.sw{display:inline-block;width:14px;height:3px;vertical-align:middle;margin-right:7px}
+.pin{position:absolute;z-index:3;font-size:13.5px;line-height:1.35;color:var(--ink-2);width:190px}
+.pin b{display:block;color:var(--ink);font-weight:600}
+.pin .label{display:block;margin-bottom:2px}
+
+/* detector drawing */
+.ring{fill:none;stroke:var(--ring);stroke-width:1}
+.ring.strong{stroke:var(--ring-strong);stroke-width:1.5}
+.module{fill:none;stroke:var(--fill);stroke-width:13}
+.core{fill:var(--fill);stroke:var(--ring-strong)}
+.sector{stroke:var(--ring);stroke-width:1;stroke-dasharray:2 6}
+.sector-on{fill:var(--ring-strong);opacity:.09}
+.trk{fill:none;stroke-width:2;stroke-linecap:round}
+.trk.c{stroke:var(--claude)} .trk.x{stroke:var(--codex)}
+.trk.ghost{stroke-dasharray:3 6;opacity:.55;stroke-width:1.5}
+.dep{fill:var(--deposit)} .hit{fill:var(--hit)}
+.lead{stroke:var(--ink-3);stroke-width:1;fill:none}
+.ringno{font-family:var(--mono);font-size:10px;fill:var(--ink-3)}
+.key{font-family:var(--mono);font-size:11px;font-weight:600;fill:var(--deposit-ink)}
+.arc-label{font-family:var(--sans);font-weight:600;font-size:11.5px;letter-spacing:.12em;fill:var(--ink-3)}
+.arc-label.on{fill:var(--ink)}
+@media (prefers-reduced-motion:no-preference){
+  .anim .trk{stroke-dasharray:var(--len);stroke-dashoffset:var(--len);animation:fly .9s var(--ease) forwards;animation-delay:calc(var(--i)*70ms + 250ms)}
+  .anim .dep,.anim .hit{opacity:0;animation:land .25s linear forwards;animation-delay:calc(var(--i)*70ms + 1000ms)}
+  @keyframes fly{to{stroke-dashoffset:0}} @keyframes land{to{opacity:1}}
+}
+
+/* launch stations */
+.stations{position:absolute;left:var(--pad);top:104px;width:min(520px,46vw);z-index:4;display:none}
+.station{display:grid;grid-template-columns:34px 1fr;gap:0 14px;padding-bottom:18px;position:relative}
+
+.station .n{width:34px;height:34px;border-radius:50%;border:1px solid var(--ring-strong);display:grid;place-items:center;font-family:var(--mono);font-size:12px;background:var(--ground)}
+.station.done .n{background:var(--lava);color:var(--on-lava);border-color:var(--lava)}
+.station h3{font-size:19px;font-weight:600;line-height:34px}
+.station .body{grid-column:2;color:var(--ink-2);font-size:15.5px}
+.btn{display:inline-flex;align-items:center;height:44px;padding:0 18px;border-radius:3px;border:1px solid var(--lava);background:var(--lava);color:var(--on-lava);font-weight:600;font-size:15.5px;cursor:pointer;margin-top:10px}
+.btn.quiet{background:none;color:var(--ink);border-color:var(--rule);height:36px;padding:0 12px;font-size:14px;margin-top:0}
+.code-steps{margin-top:10px;padding:0;border:1px solid var(--rule);border-radius:3px;background:var(--panel)}
+.code-steps li{list-style:none;display:flex;align-items:center;gap:12px;padding:9px 14px;border-bottom:1px solid var(--rule);font-size:15px}
+.code-steps li:last-child{border:0}
+.code-steps .big{font-family:var(--mono);font-size:21px;letter-spacing:.08em;color:var(--ink)}
+.code-steps input{display:block;height:38px;width:190px;border:1px solid var(--ring-strong);border-radius:3px;background:var(--ground);padding:0 10px;font-family:var(--mono)}
+.code-steps .sp{margin-left:auto;flex:none;align-self:flex-end}
+.code-steps .k{display:block;font-size:13.5px;color:var(--ink-3);margin-bottom:3px}
+.status-line{display:flex;align-items:center;gap:8px;color:var(--ink)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--ink-3)} .dot.ok{background:var(--hit);box-shadow:0 0 0 3px var(--rule)}
+[data-page="launch"] .copy,[data-page="launch"] .pin,[data-page="launch"] .below{display:none}
+[data-page="launch"] .stations{display:block}
+.launch-only{display:none} [data-page="launch"] .launch-only{display:inline}
+[data-state="signedout"] .when-code,[data-state="signedout"] .when-in,[data-state="code"] .when-out,[data-state="code"] .when-in,[data-state="signedin"] .when-out,[data-state="signedin"] .when-code{display:none}
+
+/* sections below the hero */
+.below section{padding:clamp(72px,9vw,128px) var(--pad);border-top:1px solid var(--rule);position:relative}
+.below .head{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:40px;align-items:end;margin-bottom:56px}
+.record{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border-top:1px solid var(--ring-strong)}
+.record div{padding:18px 22px 6px 0;border-right:1px solid var(--rule);margin-right:22px}
+.record div:last-child{border:0;margin:0}
+.record .num{color:var(--ink-3);display:block;margin-bottom:26px}
+.record h3{font-size:20px;font-weight:600;line-height:1.15;margin-bottom:10px}
+.record p{font-size:15.5px;color:var(--ink-2)}
+.layers{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:40px}
+.layers .wedge{position:sticky;top:40px;align-self:start;aspect-ratio:500/840;max-width:440px}
+.layer{display:grid;grid-template-columns:52px 1fr;padding:22px 0;border-top:1px solid var(--rule)}
+.layer:first-child{border-top:1px solid var(--ring-strong)}
+.layer .num{font-size:15px;color:var(--ink)}
+.layer h3{font-size:22px;font-weight:600;line-height:1.15;margin-bottom:8px}
+.layer p{color:var(--ink-2);font-size:16px}
+.layer .ev{margin-top:12px;font-family:var(--mono);font-size:12.5px;display:flex;gap:10px;align-items:center;color:var(--ink-2)}
+.layer .ev i{flex:none;width:26px;height:8px;background:var(--deposit)}
+.limits{margin-top:34px;padding:22px 24px;background:var(--panel);border:1px solid var(--rule);border-radius:3px}
+.limits h3{font-size:18px;font-weight:600;margin-bottom:8px}
+.limits li{margin-left:18px;color:var(--ink-2);font-size:15.5px;padding:3px 0}
+.cols{display:grid;gap:0;border-top:1px solid var(--ring-strong)}
+.cols.three{grid-template-columns:repeat(3,minmax(0,1fr))} .cols.four{grid-template-columns:repeat(4,minmax(0,1fr))}
+.cols>div{padding:20px 24px 4px 0;border-right:1px solid var(--rule);margin-right:24px}
+.cols>div:last-child{border:0;margin:0}
+.cols h3{font-size:22px;font-weight:600;margin:14px 0 8px;line-height:1.15}
+.cols p,.cols li{font-size:15.5px;color:var(--ink-2)} .cols ul{margin-left:18px;margin-top:6px}
+.pre{columns:2;column-gap:56px;border-top:1px solid var(--ring-strong);padding-top:8px}
+.pre li{list-style:none;break-inside:avoid;display:grid;grid-template-columns:34px 1fr;padding:12px 0;border-bottom:1px solid var(--rule);font-size:16px;color:var(--ink-2)}
+.pre li b{color:var(--ink);font-weight:600}
+.close{min-height:440px}
+.close .beam{position:relative;left:auto;right:auto;top:auto;transform:none;margin-top:44px;max-width:900px}
+footer{padding:28px var(--pad);border-top:1px solid var(--rule);display:flex;gap:24px;justify-content:space-between;font-size:14px;color:var(--ink-3)}
+.syn{font-size:12.5px;color:var(--ink-3);margin-top:8px}
+
+@media (max-width:900px){
+  .bar nav{display:none} .bar .ghost{margin-left:auto}
+  .stage{height:auto;min-height:0;max-height:none;padding:92px var(--pad) 28px;display:flex;flex-direction:column;overflow:visible}
+  .copy,.beam,.beam-cap,.chips,.readout,.detector,.stations{position:static;transform:none;width:auto;max-width:none}
+  .copy h1{font-size:clamp(40px,11.5vw,56px)}
+  .beam-cap{margin-top:26px;margin-bottom:8px}
+  .beam{margin-right:38px}
+  .beam .field{height:58px;padding:0 14px;margin-right:18px} .beam .field::after{width:18px}
+  .beam input{font-size:16px}
+  .vertex{width:60px;height:60px;margin-right:-38px}
+  .beam-go,.pin{display:none}
+  .chips{margin-top:14px}
+  .detector{order:5;width:calc(100% + 2*var(--pad));margin:10px calc(-1*var(--pad)) 0;height:auto;aspect-ratio:1}
+  .readout{order:6;margin-top:-8px}
+  .stations{order:-1;margin-bottom:6px}
+  .station{grid-template-columns:34px minmax(0,1fr)} .station .body{grid-column:1 / -1;margin-top:10px}
+  .code-steps li{flex-wrap:wrap} .code-steps li>span{min-width:0;flex:1 1 100%} .code-steps .num{overflow-wrap:anywhere} .code-steps .sp{margin-left:0}
+  .code-steps input{width:100%}
+  .below .head,.layers{grid-template-columns:1fr;gap:20px} .below .head{margin-bottom:32px}
+  .record,.cols.three,.cols.four{grid-template-columns:1fr}
+  .record div,.cols>div{border-right:0;margin:0;border-bottom:1px solid var(--rule);padding:16px 0}
+  .record .num{margin-bottom:8px}
+  .layers .wedge{position:static;max-width:240px}
+  .pre{columns:1}
+  footer{flex-direction:column;gap:6px}
+}
+</style>
+</head>
+<body data-page="home" data-state="signedout">
+
+<header class="bar">
+  <a class="mark" href="?page=home"><svg viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="11" cy="11" r="10"/><circle cx="11" cy="11" r="5.5"/><circle cx="11" cy="11" r="1.8" fill="currentColor" stroke="none"/></svg>PartyFact</a>
+  <nav><a href="#run">How a run goes</a><a href="#layers">Guardrails</a><a href="#back">What comes back</a><a href="#tracks">Tracks</a><a href="#before">Before you start</a></nav>
+  <a class="ghost" href="#">Open workstation</a>
+</header>
+
+<main>
+<div class="stage" id="stage">
+  <div class="copy">
+    <h1 class="display">One request in.<br>Evidence out.</h1>
+    <p class="lede">PartyFact is the partner validation factory for Databricks. Tell one agent what you need validated. It runs coding agents in guarded Sandboxes inside your own workspace and comes back with a pull request, an evidence pack and a trace.</p>
+  </div>
+
+  <div class="stations">
+    <div class="station" id="st1">
+      <span class="n">1</span><h3>Sign in</h3>
+      <div class="body">
+        <div class="when-out"><div class="status-line"><span class="dot"></span>Workers: running as you (OBO, limited)</div>
+          <button class="btn">Sign in with secure code</button></div>
+        <div class="when-code"><ol class="code-steps">
+          <li><span><span class="k">1. Open</span><span class="num">https://&lt;workspace&gt;/device/verification</span></span><button class="btn quiet sp">Copy</button></li>
+          <li><span><span class="k">2. Enter this code</span><span class="big">WXYZ-1234</span></span><button class="btn quiet sp">Copy</button></li>
+          <li><span><span class="k">3. Paste the confirmation code Databricks shows you</span><input aria-label="Confirmation code"></span><button class="btn sp" style="margin:0;height:38px">Finish sign-in</button></li></ol></div>
+        <div class="when-in"><div class="status-line"><span class="dot ok"></span>Signed in as you · all-apis · renews until 14:05 tomorrow</div>
+          <button class="btn quiet" style="margin-top:10px">Sign out</button></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="label beam-cap"><span class="launch-only num">2 · </span>Your request</div>
+  <form class="beam" onsubmit="return false">
+    <label class="field"><input placeholder="Validate my connector repo for Connected ISV" aria-label="What do you want validated?"></label>
+    <button class="vertex" aria-label="Launch the agent"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15M13 5.5 19.5 12 13 18.5"/></svg></button>
+  </form>
+  <div class="beam-go">Launch the agent</div>
+  <div class="chips">
+    <button class="chip" aria-pressed="true">Connected ISV</button><button class="chip" aria-pressed="false">MCPM</button><button class="chip" aria-pressed="false">Built-On</button><button class="chip" aria-pressed="false">Delta Sharing</button>
+  </div>
+
+  <div class="detector"><svg id="det" viewBox="-410 -410 820 820" role="img" aria-label="Illustrative run: five coding-agent runs leave one request, pass five guardrail rings, two actions are stopped, results land on the outer ring."></svg></div>
+
+
+  <div class="readout" id="readout"></div>
+</div>
+
+<div class="below">
+<section id="run">
+  <div class="head"><h2>How a run goes</h2><p class="lede">Five steps. You are in two of them: you ask, and you approve.</p></div>
+  <div class="record">
+    <div><span class="num">01</span><h3>Sign in with secure code</h3><p>One button, once a day. Workers then run as you, with the reach you have on your laptop. No PAT, no OAuth app, no service principal.</p></div>
+    <div><span class="num">02</span><h3>Tell the agent</h3><p>Say what you want validated or built. The agent drafts a plan using the skills for your track.</p></div>
+    <div><span class="num">03</span><h3>You approve</h3><p>Nothing launches until you approve it. The agent can draft a run. It cannot approve one.</p></div>
+    <div><span class="num">04</span><h3>Agents run in a guarded Sandbox</h3><p>Claude Code or Codex works in a fresh Databricks Sandbox that is ready in about a second and deleted when the run ends.</p></div>
+    <div><span class="num">05</span><h3>Results come back</h3><p>The agent reports in chat with the pull request, the evidence pack and a link to the trace.</p></div>
+  </div>
+</section>
+
+<section id="layers">
+  <div class="head"><h2>Five layers between an agent and your workspace</h2><p class="lede">A worker has your permissions, the same as a script on your laptop. These layers sit around it, from the inside out.</p></div>
+  <div class="layers">
+    <div class="wedge"><svg id="wedge" viewBox="-76 -420 500 840" style="width:100%;height:100%;overflow:hidden"></svg></div>
+    <div>
+      <div class="layer"><span class="num">1</span><div><h3>No way back into PartyFact</h3><p>A Sandbox token gets a 401 from the app. Results travel one way, through the run folder.</p></div></div>
+      <div class="layer"><span class="num">2</span><div><h3>Locked hooks on destructive actions</h3><p>pf-guard denies drops, truncates, unscoped deletes and deletes under /Workspace and /Volumes. Anything that touches PartyFact's own app, secrets or database is never approvable. The agent cannot edit the hooks: its sudo is removed before it starts.</p><div class="ev"><i></i>DROP SCHEMA main.sales · denied · synthetic example</div></div></div>
+      <div class="layer"><span class="num">3</span><div><h3>A judge on what the agent reads</h3><p>Untrusted tool output goes to ai_decide. At 0.8 or above the content is blocked and flagged to you. In testing a planted README scored 0.99 and a harmless file scored 0.</p><div class="ev"><i></i>README.md · injection 0.99 · blocked · synthetic example</div></div></div>
+      <div class="layer"><span class="num">4</span><div><h3>Every call traced</h3><p>Model and tool calls land in the Unity Gateway trace table. The platform writes those records, so the agent cannot edit them.</p></div></div>
+      <div class="layer"><span class="num">5</span><div><h3>Unity Catalog grants and Gateway policies</h3><p>The real boundary. A worker can do what you can do, and nothing more.</p></div></div>
+      <div class="limits"><h3>What these layers do not catch</h3><ul>
+        <li>Hooks are defense-in-depth, not a security boundary.</li>
+        <li>A command hook misses the same action done through a script. The judge and your Unity Catalog grants cover that case.</li>
+        <li>The worker's token is readable by any process the agent runs.</li></ul></div>
+    </div>
+  </div>
+</section>
+
+<section id="back">
+  <div class="head"><h2>What comes back</h2><p class="lede">Every finished run lands on the outer ring as things you can open, review and file.</p></div>
+  <div class="cols three">
+    <div><span class="label">Result 1</span><h3>A pull request</h3><p>Published by the app after the bundle check. Workers never hold your git credentials.</p></div>
+    <div><span class="label">Result 2</span><h3>An evidence pack</h3><p>Named to match Partner Engineering's PIRR file conventions.</p><ul><li>validate_pwaf JSON</li><li>Build report</li><li>User-Agent proof</li></ul></div>
+    <div><span class="label">Result 3</span><h3>A trace</h3><p>The run page links to the run's traces by session ID.</p></div>
+  </div>
+</section>
+
+<section id="tracks">
+  <div class="head"><h2>Four validation tracks, preloaded</h2><p class="lede">Each track is a skill bundle plus an evidence-pack template. You can add skills at any time without a redeploy.</p></div>
+  <div class="cols four">
+    <div><span class="label">Sector 1</span><h3>Connected ISV</h3><p>PIRR</p></div>
+    <div><span class="label">Sector 2</span><h3>MCPM</h3><p>&nbsp;</p></div>
+    <div><span class="label">Sector 3</span><h3>Built-On</h3><p>&nbsp;</p></div>
+    <div><span class="label">Sector 4</span><h3>Delta Sharing</h3><p>PWAF</p></div>
+  </div>
+</section>
+
+<section id="before">
+  <div class="head"><h2>Before you start</h2><p class="lede">A workspace admin sets these up once.</p></div>
+  <ol class="pre">
+    <li><span class="num">1</span><span><b>Device code authorization</b> turned on in Workspace settings, Previews.</span></li>
+    <li><span class="num">2</span><span><b>Databricks Sandboxes</b> (Beta) enabled, on AWS or Azure.</span></li>
+    <li><span class="num">3</span><span><b>Unity Gateway</b> and system.ai models reachable by you.</span></li>
+    <li><span class="num">4</span><span><b>A serverless PRO SQL warehouse</b> you can use.</span></li>
+    <li><span class="num">5</span><span><b>A Lakebase database</b> bound as an app resource.</span></li>
+    <li><span class="num">+</span><span><b>Optional:</b> the Unity Gateway trace table, for full tracing.</span></li>
+  </ol>
+</section>
+
+<section class="close">
+  <h2 style="max-width:14ch">What do you want validated?</h2>
+  <form class="beam" onsubmit="return false">
+    <label class="field"><input placeholder="Validate my connector repo for Connected ISV" aria-label="What do you want validated?"></label>
+    <button class="vertex" aria-label="Launch the agent"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15M13 5.5 19.5 12 13 18.5"/></svg></button>
+  </form>
+</section>
+<footer><span>PartyFact · a Databricks Labs project</span><span>The run drawn on this page is illustrative. Its data is synthetic.</span></footer>
+</div>
+</main>
+
+<script>
+(function(){
+  var q=new URLSearchParams(location.search), page=q.get('page')||'home', state=q.get('state')||'signedout';
+  document.documentElement.dataset.theme=q.get('theme')||'dark';
+  document.body.dataset.page=page; document.body.dataset.state=state;
+  if(page==='launch'){var s1=document.getElementById('st1'); if(state==='signedin'){s1.classList.add('done');}}
+  var R=[64,118,172,226,280,334], OUT=[352,392], rad=function(d){return d*Math.PI/180};
+  function P(r,a){return [r*Math.cos(rad(a)),r*Math.sin(rad(a))]}
+  function f(n){return n.toFixed(1)}
+  // a track is a circle arc leaving the vertex: heading a (deg), curvature radius rho (signed), stopping at radius rEnd
+  function track(a,rho,rEnd){var s=2*Math.abs(rho)*Math.asin(Math.min(.999,rEnd/(2*Math.abs(rho)))),d='',N=44,sg=rho<0?-1:1,ar=Math.abs(rho),ca=Math.cos(rad(a)),sa=Math.sin(rad(a)),end;
+    for(var i=0;i<=N;i++){var t=s*i/N,x=ar*Math.sin(t/ar),y=sg*ar*(1-Math.cos(t/ar)),X=x*ca-y*sa,Y=x*sa+y*ca;d+=(i?'L':'M')+f(X)+' '+f(Y);end=[X,Y]}
+    return {d:d,len:Math.ceil(s),end:end}}
+  function detector(withEvent,sectorOn){var h='';
+    // sector highlight (validation track): Connected ISV is the upper-right quadrant
+    if(sectorOn){var a0=-90,a1=0,p0=P(OUT[1],a0),p1=P(OUT[1],a1),q0=P(R[0],a1),q1=P(R[0],a0);
+      h+='<path class="sector-on" d="M'+f(p0[0])+' '+f(p0[1])+'A'+OUT[1]+' '+OUT[1]+' 0 0 1 '+f(p1[0])+' '+f(p1[1])+'L'+f(q0[0])+' '+f(q0[1])+'A'+R[0]+' '+R[0]+' 0 0 0 '+f(q1[0])+' '+f(q1[1])+'Z"/>'}
+    // guardrail rings: a ruled circle plus a segmented module band, as in a barrel detector seen end-on
+    for(var i=1;i<R.length;i++){var n=10+i*6,c=2*Math.PI*(R[i]+10),seg=c/n;
+      h+='<circle class="module" r="'+(R[i]+10)+'" stroke-dasharray="'+f(seg*.78)+' '+f(seg*.22)+'" transform="rotate('+(i*11)+')"/>';
+      h+='<circle class="ring'+(i===5?' strong':'')+'" r="'+R[i]+'"/>';
+      var lp=P(R[i]+3,90);h+='<text class="ringno" x="'+f(lp[0]+5)+'" y="'+f(lp[1]+13)+'">'+i+'</text>'}
+    h+='<circle class="ring strong" r="'+OUT[0]+'"/><circle class="ring" r="'+OUT[1]+'"/>';
+    for(var k=0;k<48;k++){var a=k*7.5,pa=P(OUT[0],a),pb=P(OUT[1],a);h+='<path class="ring" d="M'+f(pa[0])+' '+f(pa[1])+'L'+f(pb[0])+' '+f(pb[1])+'"/>'}
+    [0,90,180,270].forEach(function(a){var pa=P(R[0],a),pb=P(OUT[1]+14,a);h+='<path class="sector" d="M'+f(pa[0])+' '+f(pa[1])+'L'+f(pb[0])+' '+f(pb[1])+'"/>'});
+    // sector names on the outer arc
+    h+='<defs><path id="arcT" d="M-404 0A404 404 0 0 1 404 0"/><path id="arcB" d="M-418 0A418 418 0 0 0 418 0"/></defs>';
+    h+='<text class="arc-label"><textPath href="#arcT" startOffset="25%" text-anchor="middle">MCPM</textPath></text><text class="arc-label'+(sectorOn?' on':'')+'"><textPath href="#arcT" startOffset="75%" text-anchor="middle">CONNECTED ISV</textPath></text>';
+    h+='<text class="arc-label"><textPath href="#arcB" startOffset="25%" text-anchor="middle">BUILT-ON</textPath></text><text class="arc-label"><textPath href="#arcB" startOffset="75%" text-anchor="middle">DELTA SHARING</textPath></text>';
+    h+='<circle class="core" r="'+R[0]+'"/>';
+    if(withEvent){
+      // five runs: three Claude Code, two Codex. All land. Two denied actions branch off and stop at a ring.
+      var runs=[['c',-78,520],['c',-52,-430],['x',-34,610],['c',-14,-380],['x',-66,-900]],i2=0;
+      runs.forEach(function(r){var t=track(r[1],r[2],OUT[0]+2);h+='<path class="trk '+r[0]+'" style="--len:'+t.len+';--i:'+i2+'" d="'+t.d+'"/>';
+        var ang=Math.atan2(t.end[1],t.end[0])*180/Math.PI;h+='<rect class="hit" style="--i:'+i2+'" x="'+(OUT[0]+6)+'" y="-9" width="28" height="18" transform="rotate('+f(ang)+')"/>';i2++});
+      var b1=track(-6,150,R[2]),b2=track(-96,-170,R[3]);
+      h+='<path class="trk c" style="--len:'+b1.len+';--i:5" d="'+b1.d+'"/><path class="trk x" style="--len:'+b2.len+';--i:6" d="'+b2.d+'"/>';
+      [[b1,R[2],5,'A'],[b2,R[3],6,'B']].forEach(function(b){var ang=Math.atan2(b[0].end[1],b[0].end[0])*180/Math.PI,kp=P(b[1]+64,ang);
+        h+='<text class="key" text-anchor="middle" x="'+f(kp[0])+'" y="'+f(kp[1]+4)+'">'+b[3]+'</text>';
+        h+='<rect class="dep" style="--i:'+b[2]+'" x="'+(b[1]+2)+'" y="-15" width="44" height="13" transform="rotate('+f(ang)+')"/><rect class="dep" style="--i:'+b[2]+'" x="'+(b[1]+2)+'" y="2" width="27" height="13" transform="rotate('+f(ang)+')"/>'});
+    }
+    return h}
+  var det=document.getElementById('det');
+  det.innerHTML=detector(page==='home',true);
+  if(!q.get('still'))det.classList.add('anim');
+  // wedge for the guardrail section: one quadrant, enlarged
+  document.getElementById('wedge').innerHTML=detector(true,false);
+  var ro=document.getElementById('readout');
+  if(page==='home'){ro.innerHTML='<div class="head"><span class="label">Illustrative run</span><span class="label">Synthetic data</span></div>'
+    +'<div class="row"><span><i class="sw" style="background:var(--claude)"></i>Claude Code</span><b>3 runs</b></div>'
+    +'<div class="row"><span><i class="sw" style="background:var(--codex)"></i>Codex</span><b>2 runs</b></div>'
+    +'<div class="row"><span><i class="sw" style="background:var(--deposit);height:8px"></i><span class="num">A</span> DROP SCHEMA</span><b>Denied at layer 2</b></div>'
+    +'<div class="row"><span><i class="sw" style="background:var(--deposit);height:8px"></i><span class="num">B</span> README, injection <span class="num">0.99</span></span><b>Blocked at layer 3</b></div>'
+    +'<div class="row"><span><i class="sw" style="background:var(--hit);height:8px"></i>Results landed</span><b>5</b></div>'}
+  else{var rows=state==='signedin'?[['Identity','you@partner.com'],['Reach','all-apis'],['Renews until','14:05 tomorrow'],['Sandboxes','Enabled'],['Injection judge','Warehouse found'],['Tracing','On']]:[['Identity','you@partner.com'],['Reach','OBO, limited'],['Runs','Need the secure-code sign-in'],['Sandboxes','Enabled'],['Injection judge','Warehouse found'],['Tracing','On']];
+    ro.innerHTML='<div class="head"><span class="label">This install</span><span class="label">Sample values</span></div>'+rows.map(function(r){return '<div class="row"><span>'+r[0]+'</span><b>'+r[1]+'</b></div>'}).join('')}
+})();
+</script>
+</body>
+</html>
