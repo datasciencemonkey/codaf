@@ -2181,12 +2181,12 @@ export function App({
         <div className="codaf-rail-top">
           <header className="codaf-brand">
             <div className="codaf-brand-row">
-              <div className="codaf-brand-ident">
+              <a className="codaf-brand-ident codaf-brand-home" href="#home" title="Home">
                 <span className="codaf-mark" aria-hidden="true">
                   CF
                 </span>
                 <h1 className="codaf-rail-label">CoDAF</h1>
-              </div>
+              </a>
               <button
                 type="button"
                 className="btn-icon codaf-rail-collapse-btn"

@@ -203,6 +203,13 @@ h4 {
   min-width: 0;
 }
 
+/* The product name links back to Home (#147) without looking like a link */
+.codaf-brand-home {
+  color: inherit;
+  text-decoration: none;
+  border-radius: 6px;
+}
+
 .codaf-brand-row .codaf-rail-collapse-btn {
   flex-shrink: 0;
   width: 28px;
