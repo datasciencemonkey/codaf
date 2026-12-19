@@ -63,7 +63,8 @@ def _agent(folder: _Folder, result: Any) -> Any:
             folder.files[f"{run_folder}/result.json"] = raw
             return ExecResult(exit_code=0, stdout="99\n", stderr="")
         if call.argv[:2] == ("kill", "-0"):
-            return ExecResult(exit_code=0, stdout="", stderr="")
+            done = any(k.endswith("/result.json") for k in folder.files)
+            return ExecResult(exit_code=1 if done else 0, stdout="", stderr="")
         return None
 
     return handler
@@ -411,5 +412,75 @@ async def test_a_polling_sandbox_run_is_not_flagged_as_stalled(
         assert t2["stalled_runs"] == []
         state, _, _, _ = await _run(db_conn)
         assert state == "running"
+    finally:
+        await worker.stop()
+
+
+@pytest.mark.parametrize(
+    "hostile",
+    [
+        {"status": "failed", "exit_code": "abc"},
+        {"status": "awaiting_input", "exit_code": [1]},
+        b"[" * 100_000 + b"]" * 100_000,
+    ],
+    ids=["str-exit-code", "list-exit-code", "deep-nesting"],
+)
+async def test_hostile_result_values_never_abort_the_tick(
+    pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any, hostile: Any
+) -> None:
+    await _seed(db_conn)
+    rig = _Rig(result=hostile)
+    worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
+    try:
+        await worker.tick()
+        await _settle(worker)
+        t2 = await worker.tick()
+        assert t2["status"] == "ok"
+        state, _, _, _ = await _run(db_conn)
+        assert state in {"needs_human", "awaiting_input"}
+        assert rig.client.list_all() == []
+    finally:
+        await worker.stop()
+
+
+async def test_an_unrecordable_sandbox_is_deleted_and_the_launch_fails(
+    pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any
+) -> None:
+    await _seed(db_conn)
+    await db_conn.execute("ALTER TABLE codaf.sandbox_attempts RENAME TO sandbox_attempts_off")
+    rig = _Rig(result={"status": "ok"})
+    worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
+    try:
+        t1 = await worker.tick()
+        assert t1["dispatched_runs"] == []
+        state, summary, _, _ = await _run(db_conn)
+        assert state == "failed" and "record" in summary
+        assert rig.client.list_all() == []
+        assert rig.prepare.calls == 0
+    finally:
+        await worker.stop()
+        await db_conn.execute("ALTER TABLE codaf.sandbox_attempts_off RENAME TO sandbox_attempts")
+
+
+async def test_reaper_spares_a_running_run_after_a_worker_restart(
+    pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any
+) -> None:
+    # A fresh worker has nothing in memory, but Lakebase still says the run is running.
+    await _seed(db_conn)
+    await db_conn.execute("UPDATE codaf.runs SET state = 'running' WHERE run_id = 'run_s1'")
+    rig = _Rig()
+    box = await rig.client.create(SandboxSpec(name="pf-run-run_s1", idle_timeout_seconds=600))
+    await _record(db_conn, box.sandbox_id, "run_s1", "pf-run-run_s1")
+    worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
+    worker._target_resolver = rig.dispatcher
+    try:
+        t1 = await worker.tick()
+        assert t1["reaped_sandboxes"] == []
+        assert [s.sandbox_id for s in rig.client.list_all()] == [box.sandbox_id]
+        # Once the run is terminal (stall detector / reconcile), the next sweep collects it.
+        await db_conn.execute("UPDATE codaf.runs SET state = 'needs_human' WHERE run_id = 'run_s1'")
+        worker._last_reap = None
+        t2 = await worker.tick()
+        assert t2["reaped_sandboxes"] == [box.sandbox_id]
     finally:
         await worker.stop()
