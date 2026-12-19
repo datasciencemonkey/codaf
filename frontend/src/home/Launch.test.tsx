@@ -320,6 +320,13 @@ describe("Launch request (design spec §7.4)", () => {
     expect(screen.getByText("You can chat now. Starting a run needs the secure-code sign-in.")).toBeTruthy();
   });
 
+  it("accepts Home's bare {text} draft on the default track", async () => {
+    window.sessionStorage.setItem("pf-launch-draft", JSON.stringify({ text: "Validate acme" }));
+    await mount(createFakeSecureCodeClient());
+    expect((screen.getByLabelText("What do you want validated?") as HTMLInputElement).value).toBe("Validate acme");
+    expect(screen.getByRole("button", { name: "Connected ISV" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("moves the highlighted quadrant and the placeholder with the track; Not sure yet lights none", async () => {
     const { container } = await mount(createFakeSecureCodeClient());
     const field = screen.getByLabelText("What do you want validated?") as HTMLInputElement;

@@ -7,7 +7,8 @@ import { isTrack, trackInfo, type Track } from "./tracks";
  * Home, Launch and the workstation are never mounted together (Root swaps them on the hash), so
  * the request is parked outside React while the next page mounts. Nothing goes in the URL.
  *
- * - Home → Launch: a draft in sessionStorage, so the typed text survives a reload of #launch
+ * - Home → Launch: a draft in sessionStorage (`pf-launch-draft`, JSON `{text, track}`; a bare
+ *   `{text}` opens on Connected ISV), so the typed text survives a reload of #launch
  *   (the owner leaves for Databricks to approve the sign-in). It is request text, never a
  *   credential.
  * - Launch → Chat: module memory only, taken once by the workstation and sent through its
@@ -26,11 +27,11 @@ export function readLaunchDraft(): LaunchRequest | null {
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return null;
-    const { text, track } = parsed as Record<string, unknown>;
-    return {
-      text: typeof text === "string" ? text : "",
-      track: isTrack(track) ? track : null,
-    };
+    const draft = parsed as Record<string, unknown>;
+    const text = typeof draft.text === "string" ? draft.text : "";
+    // A draft without a track (a plain {text}) opens on the default chip; null is "Not sure yet"
+    if (!("track" in draft)) return { text, track: "connected_isv" };
+    return { text, track: isTrack(draft.track) ? draft.track : null };
   } catch {
     return null;
   }

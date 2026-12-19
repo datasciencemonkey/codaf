@@ -22,7 +22,8 @@ Launch section of `home.css`, the `#launch` branch in `Root.tsx` and one hand-of
 - **Home → Launch:** `goToLaunch({text, track})` writes the draft to `sessionStorage`
   (`pf-launch-draft`) and sets `#launch`. Launch reads it on mount and keeps it updated as the owner
   types, so a reload of `#launch` (the owner goes to Databricks to approve the code) keeps the text.
-  It holds request text only, never a credential. **Package 3:** Home's vertex button and Enter in
+  It holds request text only, never a credential. A bare `{text}` (no `track` key) opens on
+  Connected ISV; `track: null` is "Not sure yet". **Package 3:** Home's vertex button and Enter in
   its field must call `goToLaunch`. Until Home has a field, the CUJ performs the same hand-off by
   writing the draft and setting the hash.
 - **Launch → Chat:** `handOffToChat()` puts `{text, track}` in **module memory**, clears the draft,
