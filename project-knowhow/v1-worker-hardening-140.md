@@ -173,9 +173,9 @@ asserts this.
     (web/repo/background content, token, deadline) fail closed exactly as before.
   - Records from before the decision used `injection_flagged` with `blocked: true`. Readers key
     on `blocked`, not on the outcome name.
-  - **Not raised as an Attention Queue item.** `/api/attention` has no item kind for judge events
-    and does not read `hook_events.jsonl` or the `run_results` event (it reads the run folder only
-    for an awaiting-input question). The flag is in the run results view only.
+  - **Attention Queue (#157):** each listed flag in the recorded `run_results` event is an
+    `injection` item; `/api/attention` still never reads `hook_events.jsonl`. See
+    `attention-judge-157.md`.
   - **Unverified live:** Codex 0.178 honouring a PostToolUse `additionalContext` without a
     `decision`. Claude documents it. No live call was made for this change.
 

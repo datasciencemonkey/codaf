@@ -1,5 +1,7 @@
 import { useMemo, useState } from "react";
 import { isAllowedOpenUrl } from "../a2ui/A2UISurface";
+// Also brings in runResults.styles.css: injection items reuse the judge pill styles
+import { judgeScore } from "../runs/RunResults";
 import { AlertIcon, CheckIcon, CloseIcon, ShieldIcon } from "./Icons";
 
 export type KnownAttentionKind =
@@ -12,7 +14,8 @@ export type KnownAttentionKind =
   | "mcp_write_approval"
   | "auth_warning"
   | "stale_heartbeat"
-  | "getting_started";
+  | "getting_started"
+  | "injection";
 
 const KNOWN_KINDS: ReadonlySet<string> = new Set<KnownAttentionKind>([
   "needs_human",
@@ -25,6 +28,7 @@ const KNOWN_KINDS: ReadonlySet<string> = new Set<KnownAttentionKind>([
   "auth_warning",
   "stale_heartbeat",
   "getting_started",
+  "injection",
 ]);
 
 export interface AttentionItem {
@@ -55,9 +59,13 @@ export interface AttentionItem {
   age_seconds?: number;
   last_seen?: string | null;
   github_signed_in?: boolean;
+  /** injection (#157): an injection-judge flag from the worker-recorded run_results; `tool` is agent-written */
+  tool?: string | null;
+  probability?: number | null;
+  blocked?: boolean;
 }
 
-type FilterKey = "all" | "questions" | "tickets" | "mcp" | "runs";
+type FilterKey = "all" | "questions" | "tickets" | "mcp" | "judge" | "runs";
 type BucketKey = Exclude<FilterKey, "all">;
 
 /** Every item lands in exactly one bucket, so the filter counts always add up to All. */
@@ -65,6 +73,7 @@ function bucketOf(kind: string): BucketKey {
   if (kind === "awaiting_input") return "questions";
   if (kind === "ticket_approval") return "tickets";
   if (kind === "mcp_write_approval") return "mcp";
+  if (kind === "injection") return "judge";
   // Runs, worker and auth health, first-run guidance, and any kind this build does not know
   return "runs";
 }
@@ -93,6 +102,14 @@ function failedSummary(item: AttentionItem): string {
   if (item.summary) return item.summary;
   const which = typeof item.attempt === "number" ? `Attempt ${item.attempt}` : "This run";
   return `${which} failed without a summary. Inspect the stream to see why.`;
+}
+
+function articleClass(item: AttentionItem): string {
+  if (item.kind === "awaiting_input") return "codaf-untrusted";
+  if (item.kind === "injection") {
+    return `codaf-item codaf-rr-judge ${item.blocked === true ? "is-blocked" : "is-flagged"}`;
+  }
+  return "codaf-item";
 }
 
 interface Props {
@@ -133,6 +150,7 @@ export function AttentionQueue({
       questions: 0,
       tickets: 0,
       mcp: 0,
+      judge: 0,
       runs: 0,
     };
     for (const item of items) tally[bucketOf(item.kind)] += 1;
@@ -155,6 +173,7 @@ export function AttentionQueue({
               ["questions", "Questions"],
               ["tickets", "Tickets"],
               ["mcp", "MCP Writes"],
+              ["judge", "Judge"],
               ["runs", "Runs & Auth"],
             ] as const
           ).map(([key, label]) => (
@@ -191,7 +210,7 @@ export function AttentionQueue({
         visibleItems.map((item) => (
           <article
             key={item.id}
-            className={item.kind === "awaiting_input" ? "codaf-untrusted" : "codaf-item"}
+            className={articleClass(item)}
             data-testid={`attention-${item.kind}`}
           >
             {item.kind === "awaiting_input" && (
@@ -384,6 +403,40 @@ export function AttentionQueue({
                 ) : (
                   item.summary && <p className="codaf-item-summary">{item.summary}</p>
                 )}
+              </>
+            )}
+
+            {item.kind === "injection" && (
+              <>
+                <div className="codaf-item-row">
+                  <div className="codaf-item-title-group">
+                    <span className="codaf-rr-pill">
+                      {item.blocked === true ? "Blocked" : "Flagged, not blocked"}
+                    </span>
+                    <strong>
+                      {item.factory_id} #{item.issue_number} ({item.run_id ?? item.id})
+                    </strong>
+                  </div>
+                  {item.run_id && (
+                    <button type="button" onClick={() => onInspectRun?.(item.run_id!)}>
+                      Open run
+                    </button>
+                  )}
+                </div>
+                <p className="codaf-item-summary codaf-mono">
+                  {item.tool || "unknown tool"}
+                  {typeof item.probability === "number"
+                    ? ` · score ${judgeScore(item.probability)}`
+                    : ""}
+                </p>
+                <span className="codaf-rr-judge-note">
+                  {item.blocked === true
+                    ? "The injection judge blocked this tool output; the agent was told not to act on it."
+                    : "Not blocked: the tool output reached the agent with an untrusted-content warning."}
+                </span>
+                <span className="codaf-muted">
+                  Guardrail activity: convenience copy from the run folder, not an audit record.
+                </span>
               </>
             )}
 

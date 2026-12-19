@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -16,6 +17,7 @@ from pydantic import BaseModel, Field
 from codaf.auth.secure_code import secure_code_credential_provider
 from codaf.db.pool import request_db_connection
 from codaf.execution.artifacts import ArtifactSecurityError, safe_iter_event_lines
+from codaf.execution.worker_bootstrap.files import INJECTION_BLOCK_THRESHOLD
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
 
@@ -42,6 +44,9 @@ _NEEDS_SIGN_IN_STATES = frozenset({"dispatched", "running"})
 _IN_PROGRESS_STATES = frozenset({"dispatched", "running", "publishing", "paused_auth"})
 _HARDENING_MARKERS = ("hardening_failed", "hardening_unavailable")
 _MAX_LISTED = 20
+# Claude / Codex / MCP tool names. Anything else (markup, bidi overrides, "· score 0.12") is
+# agent text posing as a tool name and is dropped.
+_TOOL_NAME = re.compile(r"[A-Za-z0-9_.:\-]{1,64}")
 
 
 async def _secure_code_signed_out(request: Request) -> bool:
@@ -82,6 +87,24 @@ def _listed(value: object, keys: tuple[str, ...]) -> list[dict[str, Any]]:
     return out
 
 
+def listed_judge_flags(data: Any) -> list[dict[str, Any]]:
+    """The listed pf-judge flags of a stored ``run_results`` event, re-validated.
+
+    Shared with the Attention Queue's ``injection`` items (#157).
+    """
+    rr = data if isinstance(data, dict) else {}
+    flags = _listed(rr.get("judge_flags"), ("tool", "probability", "blocked"))
+    for flag in flags:
+        if flag["tool"] is not None and not _TOOL_NAME.fullmatch(flag["tool"]):
+            flag["tool"] = None
+        # The agent can rewrite its hook log, but not the fixed block band: a score at or above
+        # it is never presented as "flagged, not blocked".
+        p = flag["probability"]
+        if p is not None and p >= INJECTION_BLOCK_THRESHOLD:
+            flag["blocked"] = True
+    return flags
+
+
 def _run_results(
     *,
     state: str,
@@ -96,7 +119,7 @@ def _run_results(
     summary = worker_summary if isinstance(worker_summary, str) and worker_summary else None
     rr = data if isinstance(data, dict) else {}
     denials = _listed(rr.get("hook_denials"), ("tool", "layer", "reason", "command"))
-    flags = _listed(rr.get("judge_flags"), ("tool", "probability", "blocked"))
+    flags = listed_judge_flags(rr)
     flags_total = max(_count(rr.get("judge_flags_total"), 0), len(flags))
     listed_blocked = sum(1 for f in flags if f["blocked"])
     # Bounded by what is listed: at least the listed blocks, at most the total minus the listed
@@ -173,7 +196,7 @@ async def list_runs(request: Request) -> dict[str, Any]:
             ) ev ON TRUE
             LEFT JOIN LATERAL (
                 SELECT e.data FROM codaf.events e
-                WHERE e.run_id = r.run_id AND e.type = 'run_results'
+                WHERE e.run_id = r.run_id AND e.type = 'run_results' AND e.source = 'run_folder'
                 ORDER BY e.event_id DESC LIMIT 1
             ) rr ON TRUE
             ORDER BY r.started_at DESC
@@ -233,7 +256,7 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
             ) ev ON TRUE
             LEFT JOIN LATERAL (
                 SELECT e.data FROM codaf.events e
-                WHERE e.run_id = r.run_id AND e.type = 'run_results'
+                WHERE e.run_id = r.run_id AND e.type = 'run_results' AND e.source = 'run_folder'
                 ORDER BY e.event_id DESC LIMIT 1
             ) rr ON TRUE
             WHERE r.run_id = %s
