@@ -87,6 +87,14 @@ function readMarkOpacity(svg: SVGSVGElement): Record<string, number> {
   return out;
 }
 
+/** Whether a mark's opacity is mid-animation (a ring pulse elsewhere in the SVG does not count). */
+function marksAnimating(svg: SVGSVGElement): boolean {
+  return (svg.getAnimations?.({ subtree: true }) ?? []).some((animation) => {
+    const target = (animation.effect as KeyframeEffect | null)?.target;
+    return Boolean(target?.closest("[data-mark]"));
+  });
+}
+
 export interface EventDisplayProps {
   model: EventModel;
   className?: string;
@@ -193,13 +201,11 @@ export function EventDisplay({ model, className }: EventDisplayProps) {
       // It is read on the next frame after anything that could change it (an attribute inside
       // the SVG, a transition starting, or pointer and focus moving anywhere, which covers an
       // isolation class set on an ancestor and an instant 0 ms fade-out), and then every frame
-      // for as long as an animation is running inside the SVG.
+      // for as long as an animation is running on a mark.
       const readMarks = () => {
         markFrame = 0;
         scene?.setMarkOpacity(readMarkOpacity(svg));
-        if (svg.getAnimations?.({ subtree: true }).length) {
-          markFrame = requestAnimationFrame(readMarks);
-        }
+        if (marksAnimating(svg)) markFrame = requestAnimationFrame(readMarks);
       };
       const scheduleMarks = () => {
         if (!markFrame) markFrame = requestAnimationFrame(readMarks);

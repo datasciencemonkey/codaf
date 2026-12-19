@@ -5,11 +5,12 @@ Verified while building the three.js upgrade of the detector. Design spec:
 `event-display-148.md` (geometry and the SVG renderer) and follows `frontend-motion-3d.md`.
 
 ## API (`frontend/src/home/eventDisplay/`)
-- `EventDisplay({ model, className? })` is a drop-in for `EventDisplaySvg`. Swap the import and the
-  tag. One difference: `className` goes on the box, not on the `svg`, so a selector such as
-  `.x.pf-det` would no longer match. Descendant selectors (`.x .pf-det-run`) still work. It renders `div.pf-det-box[data-renderer=svg|webgl]` (which carries
-  `className` and fills its parent exactly as the SVG does), with the full `EventDisplaySvg`
-  inside it, and, while WebGL is live, `canvas.pf-det-gl[aria-hidden]` under the SVG.
+- `EventDisplay({ model, className? })` is a drop-in for `EventDisplaySvg`: swap the import and
+  the tag. It renders `div.pf-det-box[data-renderer=svg|webgl]`, which fills its parent exactly as
+  the SVG does, with the full `EventDisplaySvg` inside it and, while WebGL is live,
+  `canvas.pf-det-gl[aria-hidden]` under the SVG.
+  - One difference: `className` goes on the box, not on the `svg`. A selector such as `.x.pf-det`
+    would no longer match; descendant selectors (`.x .pf-det-run`) still work.
 - The SVG is always mounted. It is the first paint and the fallback, and it stays the `role="img"`
   picture with the `describeEvent()` name in both modes. Once the scene has painted,
   `[data-renderer="webgl"]` rules in `home.css` set the SVG's drawn marks to `opacity: 0`. The
@@ -39,27 +40,28 @@ Verified while building the three.js upgrade of the detector. Design spec:
   (custom properties inherit from `.pf-page`) and recolours the materials. Nothing is rebuilt, so
   no shader is relinked.
 - **Hover isolation, mirrored:** whatever lowers the SVG's `g[data-mark]` groups (package 3) is
-  read back with `getComputedStyle(g).opacity`. A read is scheduled on the next frame after any
-  attribute change inside the SVG, any `transitionrun`, or any `pointerover` / `pointerout` /
-  `focusin` / `focusout` on the document. The document events cover an isolation class set on an
-  ancestor and the §9 0 ms fade-out, which fires neither a transition nor a mutation inside the
-  SVG. Reads repeat every frame while `svg.getAnimations({ subtree: true })` is non-empty. An
-  earlier version counted transition events instead, and that count stuck above zero when a mark
-  was removed mid-fade. The scene
-  dims a run's line and its blocks by mixing them toward `--pf-ground`, which equals CSS opacity
-  over the ground. Limit: over a surface other than the ground (for example a detector on
-  `--pf-fill`), a dimmed or drafted run shows a ground-tinted stripe where it crosses a filled
-  area.
+  read back with `getComputedStyle(g).opacity`.
+  - A read is scheduled on the next frame after any attribute change inside the SVG, any
+    `transitionrun`, or any `pointerover` / `pointerout` / `focusin` / `focusout` on the document.
+    The document events cover an isolation class set on an ancestor and the §9 0 ms fade-out,
+    which fires neither a transition nor a mutation inside the SVG.
+  - Reads repeat every frame while an animation runs on or inside a `[data-mark]` group. An
+    infinite pulse elsewhere in the SVG, such as Launch's ring-1 `pf-ring-pulse`, does not keep
+    that loop alive. An earlier version counted transition events, and that count stuck above zero
+    when a mark was removed mid-fade.
+  - The scene dims a run's line and its blocks by mixing them toward `--pf-ground`, which equals
+    CSS opacity over the ground. Limit: over another surface (for example a detector on
+    `--pf-fill`), a dimmed or drafted run shows a ground-tinted stripe where it crosses a fill.
 - Picking stays with the DOM. The hidden SVG run paths are the hover targets (`opacity: 0` keeps
   their hit testing). At the 7° / −5° rest tilt a run's end drifts at most a few px from its path.
   A three.js ray test was not built, because isolation is owned by package 3.
-
 - `.pf-det-gl` has `pointer-events: none` and the SVG is stacked above it in both modes. During
   the chunk download the canvas would otherwise have covered the SVG's hit targets.
-- **For package 6:** in WebGL mode the SVG's drawn marks are at `opacity: 0`. Motion that tweens
-  them (run draw-on, the ring flash at sign-in, the guardrail-row ring colour) will not show
-  until the scene has matching hooks. The other option is to play the collision before the
-  renderer flips, which happens at least two frames after first paint plus the chunk load.
+- **For package 6 and #150:** in WebGL mode the SVG's drawn marks are at `opacity: 0`. Motion that
+  tweens them (run draw-on, the ring flash at sign-in, the guardrail-row ring colour, and Launch's
+  ring-1 `stroke` pulse from #150) will not show until the scene has matching hooks. The
+  alternatives are to keep that page on `EventDisplaySvg`, or to play the motion before the
+  renderer flips (at least two frames after first paint, plus the chunk load).
 
 ## Scene, as built
 - World units are viewBox units, x right, y up (the SVG's y negated), with the front rim in the
