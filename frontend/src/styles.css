@@ -1253,6 +1253,40 @@ h4 {
   font-size: 0.8125rem;
 }
 
+/* Proposed run (#184): the agent-drafted tickets inside the untrusted banner */
+.codaf-proposal-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.codaf-proposal-ticket {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  padding: 10px 12px;
+}
+
+.codaf-proposal-head {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.codaf-proposal-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .codaf-plain-pre,
 .codaf-code-pre {
   margin: 0;

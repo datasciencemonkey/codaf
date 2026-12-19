@@ -15,7 +15,8 @@ export type KnownAttentionKind =
   | "auth_warning"
   | "stale_heartbeat"
   | "getting_started"
-  | "injection";
+  | "injection"
+  | "proposed_run";
 
 const KNOWN_KINDS: ReadonlySet<string> = new Set<KnownAttentionKind>([
   "needs_human",
@@ -29,7 +30,21 @@ const KNOWN_KINDS: ReadonlySet<string> = new Set<KnownAttentionKind>([
   "stale_heartbeat",
   "getting_started",
   "injection",
+  "proposed_run",
 ]);
+
+/** One ticket of a `dispatch_run` proposal (#184); `title` is agent-drafted, untrusted text */
+export interface ProposalTicket {
+  issue_number: number;
+  title: string;
+  body_hash: string;
+  paths: string[];
+  depends_on: number[];
+  est_usd: number;
+  approved: boolean;
+  /** Built server-side from the owner-registered factory repo, never from ticket text */
+  issue_url?: string | null;
+}
 
 export interface AttentionItem {
   /** Open union: a newer backend may send a kind this build does not know (generic card). */
@@ -49,6 +64,8 @@ export interface AttentionItem {
   tool_name?: string;
   args_json?: Record<string, unknown>;
   args_sha256?: string;
+  /** The MCP service the write runs on (#184); null for a write queued before it (reject only) */
+  mcp_service?: string | null;
   auth_state?: string;
   pr_url?: string | null;
   /** Built server-side from the owner-registered factory repo, never from ticket text */
@@ -66,6 +83,12 @@ export interface AttentionItem {
   top?: JudgeFlag[];
   /** Results recorded in the last 24 h (database clock): only then does the card count in (N) */
   recent?: boolean;
+  /** proposed_run (#184): a main-agent `dispatch_run` request waiting for the owner */
+  intake_id?: number;
+  tickets?: ProposalTicket[];
+  /** Proposed issues with no ticket any more: the proposal can only be dismissed */
+  unknown_issues?: number[];
+  created_at?: string;
 }
 
 type FilterKey = "all" | "questions" | "tickets" | "mcp" | "judge" | "runs";
@@ -74,7 +97,7 @@ type BucketKey = Exclude<FilterKey, "all">;
 /** Every item lands in exactly one bucket, so the filter counts always add up to All. */
 function bucketOf(kind: string): BucketKey {
   if (kind === "awaiting_input") return "questions";
-  if (kind === "ticket_approval") return "tickets";
+  if (kind === "ticket_approval" || kind === "proposed_run") return "tickets";
   if (kind === "mcp_write_approval") return "mcp";
   if (kind === "injection") return "judge";
   // Runs, worker and auth health, first-run guidance, and any kind this build does not know
@@ -108,7 +131,7 @@ function failedSummary(item: AttentionItem): string {
 }
 
 function articleClass(item: AttentionItem): string {
-  if (item.kind === "awaiting_input") return "codaf-untrusted";
+  if (item.kind === "awaiting_input" || item.kind === "proposed_run") return "codaf-untrusted";
   if (item.kind === "injection") {
     return `codaf-item codaf-rr-judge ${(item.blocked_total ?? 0) > 0 ? "is-blocked" : "is-flagged"}`;
   }
@@ -175,6 +198,106 @@ function InjectionCard({
   );
 }
 
+/** A main-agent `dispatch_run` proposal (#184): approve every ticket at its hash, or dismiss. */
+function ProposedRunCard({
+  item,
+  workspaceHost,
+  stepUp,
+  onApprove,
+  onDismiss,
+}: {
+  item: AttentionItem;
+  workspaceHost: string;
+  stepUp: string;
+  onApprove?: (item: AttentionItem) => void;
+  onDismiss?: (item: AttentionItem) => void;
+}) {
+  const tickets = item.tickets ?? [];
+  const unknown = item.unknown_issues ?? [];
+  const links = tickets.filter((t) => t.issue_url && isAllowedOpenUrl(t.issue_url, workspaceHost));
+  return (
+    <>
+      <div role="alert" className="codaf-untrusted-head" data-testid="untrusted-agent-banner">
+        <AlertIcon size={15} />
+        <span>
+          <strong>Untrusted Agent Proposal</strong> — the main agent asks to launch these
+          tickets; plain text only (no formatting or links)
+        </span>
+        {item.factory_id && <span className="codaf-pill">{item.factory_id}</span>}
+      </div>
+      <ul className="codaf-proposal-list">
+        {tickets.map((t) => (
+          // Ticket titles are agent-drafted: React text nodes only, never markup or a link
+          <li key={t.issue_number} className="codaf-proposal-ticket" data-testid="proposal-ticket">
+            <span className="codaf-proposal-head">
+              <span className="codaf-tabular">#{t.issue_number}</span>
+              <span className="codaf-proposal-title">{t.title}</span>
+            </span>
+            <span className="codaf-meta-strip">
+              <span className={t.approved ? "codaf-pill is-ok" : "codaf-pill is-drafted"}>
+                {t.approved ? "Approved" : "Needs approval"}
+              </span>
+              <span className="codaf-pill codaf-tabular">Est. ${t.est_usd.toFixed(2)}</span>
+              <span className="codaf-pill codaf-mono" title={t.body_hash}>
+                hash {t.body_hash.slice(0, 10)}
+              </span>
+              {t.paths.map((p) => (
+                <code key={p}>{p}</code>
+              ))}
+              {t.depends_on.length > 0 && (
+                <span className="codaf-muted">
+                  Depends on {t.depends_on.map((d) => `#${d}`).join(", ")}
+                </span>
+              )}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {unknown.length > 0 && (
+        <span className="codaf-muted">
+          Not found: {unknown.map((n) => `#${n}`).join(", ")}. This proposal can only be dismissed.
+        </span>
+      )}
+      {links.length > 0 && (
+        <div className="codaf-meta-strip">
+          {links.map((t) => (
+            <a
+              key={t.issue_number}
+              className="codaf-md-link"
+              href={t.issue_url!}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              View issue #{t.issue_number} on GitHub ↗
+            </a>
+          ))}
+        </div>
+      )}
+      <div className="codaf-item-row">
+        <span className="codaf-muted">
+          Approving approves each ticket at the hash shown. Every run still waits for the 6-check
+          Gate.
+        </span>
+        <div className="codaf-input-row">
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={tickets.length === 0 || unknown.length > 0}
+            onClick={() => onApprove?.(item)}
+          >
+            <CheckIcon size={14} />
+            <span>Approve &amp; Launch{stepUp}</span>
+          </button>
+          <button type="button" onClick={() => onDismiss?.(item)}>
+            <CloseIcon size={14} />
+            <span>Dismiss</span>
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}
+
 interface Props {
   items: AttentionItem[];
   workspaceHost?: string;
@@ -183,6 +306,8 @@ interface Props {
   onReplyInput?: (item: AttentionItem, answer: string) => void;
   onApproveMcp?: (item: AttentionItem) => void;
   onRejectMcp?: (item: AttentionItem) => void;
+  onApproveProposal?: (item: AttentionItem) => void;
+  onDismissProposal?: (item: AttentionItem) => void;
   onRetryRun?: (runId: string) => void;
   onOpenSetup?: () => void;
   onInspectRun?: (runId: string) => void;
@@ -198,6 +323,8 @@ export function AttentionQueue({
   onReplyInput,
   onApproveMcp,
   onRejectMcp,
+  onApproveProposal,
+  onDismissProposal,
   onRetryRun,
   onOpenSetup,
   onInspectRun,
@@ -370,6 +497,16 @@ export function AttentionQueue({
               </>
             )}
 
+            {item.kind === "proposed_run" && (
+              <ProposedRunCard
+                item={item}
+                workspaceHost={workspaceHost}
+                stepUp={stepUp}
+                onApprove={onApproveProposal}
+                onDismiss={onDismissProposal}
+              />
+            )}
+
             {item.kind === "mcp_write_approval" && (
               <>
                 <div className="codaf-item-row">
@@ -385,6 +522,7 @@ export function AttentionQueue({
                     <button
                       type="button"
                       className="btn-primary"
+                      disabled={!item.mcp_service}
                       onClick={() => onApproveMcp?.(item)}
                     >
                       Approve &amp; Execute{stepUp}
@@ -395,13 +533,22 @@ export function AttentionQueue({
                     </button>
                   </div>
                 </div>
-                {item.args_sha256 && (
-                  <div className="codaf-meta-strip">
+                <div className="codaf-meta-strip">
+                  {item.mcp_service ? (
+                    <span className="codaf-pill codaf-mono" data-testid="mcp-service">
+                      Runs on {item.mcp_service}
+                    </span>
+                  ) : (
+                    <span className="codaf-pill is-warn" data-testid="mcp-service">
+                      No MCP service recorded: reject it and ask again
+                    </span>
+                  )}
+                  {item.args_sha256 && (
                     <span className="codaf-pill codaf-mono" title={item.args_sha256}>
                       sha256 {item.args_sha256.slice(0, 14)}…
                     </span>
-                  </div>
-                )}
+                  )}
+                </div>
                 {item.args_json && (
                   <details className="codaf-details">
                     <summary>Inspect tool arguments</summary>

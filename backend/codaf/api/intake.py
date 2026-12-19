@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from codaf.db.idempotency import (
@@ -14,7 +14,7 @@ from codaf.db.idempotency import (
     reserve_or_replay_idempotency,
 )
 from codaf.db.pool import request_db_connection
-from codaf.db.repos import IntakeRepo
+from codaf.db.repos import MAIN_AGENT_INTAKE_SOURCE, IntakeRepo
 
 router = APIRouter(prefix="/api/intake", tags=["intake"])
 
@@ -28,6 +28,9 @@ class EnqueueIntakeRequest(BaseModel):
 
 @router.post("")
 async def enqueue_intake(payload: EnqueueIntakeRequest, request: Request) -> dict[str, Any]:
+    if payload.source.strip().lower() == MAIN_AGENT_INTAKE_SOURCE:
+        # Only `dispatch_run` files main-agent proposals, so a Proposed run card is truthful
+        raise HTTPException(status_code=422, detail="source 'main_agent' is reserved")
     owner = str(request.scope["state"]["owner_user"])
     idem_key = extract_idempotency_key(request)
     body_sha = request_body_sha256(request)

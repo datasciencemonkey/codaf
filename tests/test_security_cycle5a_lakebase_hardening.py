@@ -243,6 +243,7 @@ async def test_row_hmac_detects_tampering_on_webauthn_credentials_and_mcp_approv
             approver="owner-42",
             fresh_obo_token="obo-tok",
             expected_args_sha256=req["args_sha256"],
+            expected_mcp_service="system.ai.genie_one_mcp",
         )
 
     # Tampered row transaction MUST roll back (status stays 'pending', never flipped to 'approved')

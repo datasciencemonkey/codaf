@@ -395,6 +395,7 @@ async def test_mcp_approval_execute_and_reject_write_codaf_events(
     await genie.approve_and_execute_write(
         approval_id=q1["approval_id"],
         expected_args_sha256=q1["args_sha256"],
+        expected_mcp_service="system.ai.genie_one_mcp",
         approver="owner-42",
         fresh_obo_token="fresh-obo",
     )

@@ -23,6 +23,7 @@ from codaf.db.idempotency import (
     store_idempotency,
 )
 from codaf.db.pool import request_db_connection
+from codaf.db.repos import MAIN_AGENT_INTAKE_SOURCE, MAX_PENDING_PROPOSALS, MAX_PROPOSAL_ISSUES
 from codaf.execution.artifacts import safe_read_input_question
 from codaf.genie.client import GenieAuthRequiredError, GenieOneClient
 from codaf.github.links import trusted_issue_url
@@ -44,6 +45,8 @@ INJECTION_RUN_LIMIT = 50
 INJECTION_TOP = 3
 # A card counts in the (N) title and nav badge only this long after the results were recorded
 INJECTION_RECENT_WINDOW = "24 hours"
+# Pending `dispatch_run` proposals listed at once (#184); dispatch_run never files more
+PROPOSAL_LIMIT = MAX_PENDING_PROPOSALS
 GETTING_STARTED_SUMMARY = (
     "No factories yet. Ask Genie about your data, plan a coding task, "
     "or register a factory to start shipping PRs."
@@ -95,6 +98,25 @@ async def latest_worker_heartbeat(conn: psycopg.AsyncConnection) -> WorkerHeartb
     )
 
 
+def proposal_issues(body: str) -> list[int] | None:
+    """The sorted issue numbers of a `dispatch_run` intake body, or None when it is malformed."""
+    try:
+        data = json.loads(body)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("action") != "launch":
+        return None
+    issues = data.get("issues")
+    if (
+        not isinstance(issues, list)
+        or not 1 <= len(issues) <= MAX_PROPOSAL_ISSUES
+        or any(type(i) is not int or i <= 0 for i in issues)
+        or issues != sorted(set(issues))
+    ):
+        return None
+    return list(issues)
+
+
 def _github_signed_in(vault: Any) -> bool:
     status = getattr(vault, "status", None)
     if not callable(status):
@@ -108,9 +130,23 @@ class ApproveTicketRequest(BaseModel):
     expected_depends_on: list[int] | None = None
 
 
+class ProposalTicketApproval(BaseModel):
+    issue_number: int
+    expected_body_hash: str = Field(min_length=1)
+    expected_paths: list[str]
+    expected_depends_on: list[int]
+
+
+class ApproveProposalRequest(BaseModel):
+    """The reviewed hash, paths and dependencies of every ticket in the proposal."""
+
+    tickets: list[ProposalTicketApproval] = Field(min_length=1, max_length=MAX_PROPOSAL_ISSUES)
+
+
 class ApproveMcpWriteRequest(BaseModel):
     expected_args_sha256: str = Field(min_length=1)
-    mcp_service: str = "system.ai.genie_one_mcp"
+    # The service shown on the card (#184). Required: there is no default service
+    expected_mcp_service: str = Field(min_length=1)
 
 
 @router.get("/api/attention")
@@ -147,13 +183,48 @@ async def attention_queue(request: Request) -> dict[str, Any]:
 
         cur_mcp = await conn.execute(
             """
-            SELECT approval_id, factory_id, tool_name, args_json, args_sha256
+            SELECT approval_id, factory_id, tool_name, args_json, args_sha256, mcp_service
             FROM codaf.mcp_write_approvals
             WHERE status = 'pending'
             ORDER BY created_at DESC
             """
         )
         mcp_rows = await cur_mcp.fetchall()
+
+        # `dispatch_run` proposals (#184): pending until the owner approves or dismisses them
+        cur_prop = await conn.execute(
+            """
+            SELECT intake_id, factory_id, body, created_at
+            FROM codaf.intake
+            WHERE source = %s AND state = 'queued'
+            ORDER BY intake_id DESC
+            LIMIT %s
+            """,
+            (MAIN_AGENT_INTAKE_SOURCE, PROPOSAL_LIMIT),
+        )
+        proposals = [
+            (int(r[0]), str(r[1]), issues, r[3])
+            for r in await cur_prop.fetchall()
+            if (issues := proposal_issues(str(r[2]))) is not None
+        ]
+        proposal_tickets: dict[tuple[str, int], tuple[Any, ...]] = {}
+        if proposals:
+            cur_pt = await conn.execute(
+                """
+                SELECT t.factory_id, t.issue_number, t.title, t.est_usd, t.body_hash, t.paths,
+                       t.depends_on,
+                       t.approved_by IS NOT NULL AND t.approved_body_hash = t.body_hash,
+                       f.config->>'repo'
+                FROM codaf.tickets t
+                LEFT JOIN codaf.factories f ON f.factory_id = t.factory_id
+                WHERE t.factory_id = ANY(%s::text[]) AND t.issue_number = ANY(%s::int[])
+                """,
+                (
+                    sorted({p[1] for p in proposals}),
+                    sorted({n for p in proposals for n in p[2]}),
+                ),
+            )
+            proposal_tickets = {(str(r[0]), int(r[1])): r for r in await cur_pt.fetchall()}
 
         heartbeat = await latest_worker_heartbeat(conn)
 
@@ -265,7 +336,39 @@ async def attention_queue(request: Request) -> dict[str, Any]:
             }
         )
 
-    for approval_id, factory_id, tool_name, args_json, args_sha256 in mcp_rows:
+    for intake_id, factory_id, issues, created_at in proposals:
+        tickets: list[dict[str, Any]] = []
+        for n in issues:
+            t = proposal_tickets.get((factory_id, n))
+            if t is None:
+                continue
+            tickets.append(
+                {
+                    "issue_number": n,
+                    # Agent-drafted text: the card shows it as untrusted plain text
+                    "title": t[2],
+                    "est_usd": float(t[3]),
+                    "body_hash": t[4],
+                    "paths": list(t[5] or []),
+                    "depends_on": [int(x) for x in (t[6] or [])],
+                    "approved": bool(t[7]),
+                    "issue_url": trusted_issue_url(t[8], n, host=github_host),
+                }
+            )
+        items.append(
+            {
+                "id": f"proposal:{intake_id}",
+                "kind": "proposed_run",
+                "intake_id": intake_id,
+                "factory_id": factory_id,
+                "tickets": tickets,
+                # A proposal naming a ticket that no longer exists can only be dismissed
+                "unknown_issues": [n for n in issues if (factory_id, n) not in proposal_tickets],
+                "created_at": created_at.isoformat(),
+            }
+        )
+
+    for approval_id, factory_id, tool_name, args_json, args_sha256, mcp_service in mcp_rows:
         items.append(
             {
                 "id": approval_id,
@@ -275,6 +378,8 @@ async def attention_queue(request: Request) -> dict[str, Any]:
                 "tool_name": tool_name,
                 "args_json": dict(args_json or {}),
                 "args_sha256": args_sha256,
+                # None for a row queued before #184: it can only be rejected
+                "mcp_service": mcp_service,
             }
         )
 
@@ -355,6 +460,116 @@ async def attention_queue(request: Request) -> dict[str, Any]:
     return {"items": items, "worker_paused": bool(getattr(worker, "paused", False))}
 
 
+async def approve_and_launch_ticket(
+    conn: psycopg.AsyncConnection,
+    *,
+    owner: str,
+    factory_id: str,
+    issue_number: int,
+    expected_body_hash: str,
+    expected_paths: list[str] | None,
+    expected_depends_on: list[int] | None,
+) -> dict[str, Any]:
+    """Approve one ticket at the reviewed hash and queue its run for the Gate, in the caller's tx.
+
+    The one approval path: Approve & Launch and an approved `dispatch_run` proposal both use it.
+    Raises 404/409 (rolling the caller's transaction back) when the ticket is gone or changed.
+    """
+    cur = await conn.execute(
+        """
+        UPDATE codaf.tickets
+        SET approved_by = %s,
+            approved_at = NOW(),
+            approved_body_hash = body_hash,
+            approved_paths = paths,
+            approved_depends_on = depends_on,
+            gate_state = 'approved',
+            updated_at = NOW()
+        WHERE factory_id = %s
+          AND issue_number = %s
+          AND body_hash = %s
+          AND (%s::text[] IS NULL OR paths = %s::text[])
+          AND (%s::int[] IS NULL OR depends_on = %s::int[])
+        RETURNING factory_id, issue_number, approved_by, approved_body_hash,
+                  approved_paths, approved_depends_on, team_id
+        """,
+        (
+            owner,
+            factory_id,
+            issue_number,
+            expected_body_hash,
+            expected_paths,
+            expected_paths,
+            expected_depends_on,
+            expected_depends_on,
+        ),
+    )
+    row = await cur.fetchone()
+    if row is None:
+        exists_cur = await conn.execute(
+            "SELECT body_hash FROM codaf.tickets "
+            "WHERE factory_id = %s AND issue_number = %s",
+            (factory_id, issue_number),
+        )
+        if await exists_cur.fetchone() is None:
+            raise HTTPException(status_code=404, detail="Ticket not found")
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Ticket changed since review "
+                "(expected_body_hash/paths/depends_on mismatch); "
+                "re-review before approving"
+            ),
+        )
+    await conn.execute(
+        """
+        INSERT INTO codaf.events (team_id, launched_by, factory_id, source, type, data)
+        VALUES (%s, %s, %s, 'human', 'ticket_approved', %s::jsonb)
+        """,
+        (
+            str(row[6]),
+            owner,
+            factory_id,
+            json.dumps({"issue_number": int(row[1]), "body_hash": row[3]}),
+        ),
+    )
+    # Approve & Launch: enqueue (or return the active) run in the SAME transaction, so a
+    # failed launch rolls the approval back and a 409 above launches nothing.
+    launch = await enqueue_approved_ticket_run(
+        conn,
+        factory_id=factory_id,
+        issue_number=issue_number,
+        launched_by=owner,
+    )
+    if launch.queued:
+        await conn.execute(
+            """
+            INSERT INTO codaf.events
+              (team_id, launched_by, factory_id, run_id, source, type, data)
+            VALUES (%s, %s, %s, %s, 'human', 'run_launched', %s::jsonb)
+            """,
+            (
+                str(row[6]),
+                owner,
+                factory_id,
+                launch.run_id,
+                json.dumps({"issue_number": int(row[1]), "body_hash": row[3]}),
+            ),
+        )
+    return {
+        "factory_id": row[0],
+        "issue_number": int(row[1]),
+        "approved_by": row[2],
+        "approved_body_hash": row[3],
+        "approved_paths": list(row[4] or []),
+        "approved_depends_on": [int(x) for x in (row[5] or [])],
+        "launch_status": launch.status,
+        "run_id": launch.run_id,
+        "run_state": launch.run_state,
+        "already_active": launch.already_active,
+    }
+
+
 @router.post("/api/tickets/{factory_id}/{issue_number}/approve")
 async def approve_ticket(
     factory_id: str,
@@ -380,98 +595,118 @@ async def approve_ticket(
                 )
                 if not reserved and cached is not None:
                     return cached
+            result = await approve_and_launch_ticket(
+                conn,
+                owner=owner,
+                factory_id=factory_id,
+                issue_number=issue_number,
+                expected_body_hash=payload.expected_body_hash,
+                expected_paths=payload.expected_paths,
+                expected_depends_on=payload.expected_depends_on,
+            )
+            if idem_key:
+                await finalize_idempotency(
+                    conn,
+                    key=idem_key,
+                    status_code=200,
+                    response_json=result,
+                )
+    wake_worker(getattr(request.app.state, "worker", None))
+    return result
+
+
+@router.post("/api/proposals/{intake_id}/approve")
+async def approve_proposal(
+    intake_id: int,
+    payload: ApproveProposalRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Approve a `dispatch_run` proposal: every ticket through Approve & Launch, all or none.
+
+    Each ticket is approved at the hash the owner reviewed and its run is only queued: the
+    worker's 6-check Gate still decides whether it starts. A changed ticket, a missing one, or
+    a ticket list that is not exactly the proposal's rolls everything back (409/404).
+    """
+    owner = str(request.scope["state"]["owner_user"])
+    idem_key = extract_idempotency_key(request)
+    body_sha = request_body_sha256(request)
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        async with conn.transaction():
+            if idem_key:
+                reserved, cached = await reserve_or_replay_idempotency(
+                    conn,
+                    key=idem_key,
+                    owner_user=owner,
+                    method="POST",
+                    path=request.url.path,
+                    body_sha256=body_sha,
+                )
+                if not reserved and cached is not None:
+                    return cached
             cur = await conn.execute(
                 """
-                UPDATE codaf.tickets
-                SET approved_by = %s,
-                    approved_at = NOW(),
-                    approved_body_hash = body_hash,
-                    approved_paths = paths,
-                    approved_depends_on = depends_on,
-                    gate_state = 'approved',
-                    updated_at = NOW()
-                WHERE factory_id = %s
-                  AND issue_number = %s
-                  AND body_hash = %s
-                  AND (%s::text[] IS NULL OR paths = %s::text[])
-                  AND (%s::int[] IS NULL OR depends_on = %s::int[])
-                RETURNING factory_id, issue_number, approved_by, approved_body_hash,
-                          approved_paths, approved_depends_on, team_id
+                SELECT team_id, factory_id, body FROM codaf.intake
+                WHERE intake_id = %s AND source = %s AND state = 'queued'
+                FOR UPDATE
                 """,
-                (
-                    owner,
-                    factory_id,
-                    issue_number,
-                    payload.expected_body_hash,
-                    payload.expected_paths,
-                    payload.expected_paths,
-                    payload.expected_depends_on,
-                    payload.expected_depends_on,
-                ),
+                (intake_id, MAIN_AGENT_INTAKE_SOURCE),
             )
             row = await cur.fetchone()
             if row is None:
-                exists_cur = await conn.execute(
-                    "SELECT body_hash FROM codaf.tickets "
-                    "WHERE factory_id = %s AND issue_number = %s",
-                    (factory_id, issue_number),
-                )
-                if await exists_cur.fetchone() is None:
-                    raise HTTPException(status_code=404, detail="Ticket not found")
+                raise HTTPException(status_code=404, detail="Pending proposal not found")
+            team_id, factory_id = str(row[0]), str(row[1])
+            issues = proposal_issues(str(row[2]))
+            requested = sorted(t.issue_number for t in payload.tickets)
+            if issues is None or requested != issues:
                 raise HTTPException(
                     status_code=409,
-                    detail=(
-                        "Ticket changed since review "
-                        "(expected_body_hash/paths/depends_on mismatch); "
-                        "re-review before approving"
-                    ),
+                    detail="Proposal changed since review: approve exactly its tickets",
+                )
+            launched: list[dict[str, Any]] = []
+            for t in sorted(payload.tickets, key=lambda t: t.issue_number):
+                res = await approve_and_launch_ticket(
+                    conn,
+                    owner=owner,
+                    factory_id=factory_id,
+                    issue_number=t.issue_number,
+                    expected_body_hash=t.expected_body_hash,
+                    expected_paths=t.expected_paths,
+                    expected_depends_on=t.expected_depends_on,
+                )
+                launched.append(
+                    {
+                        "issue_number": res["issue_number"],
+                        "launch_status": res["launch_status"],
+                        "run_id": res["run_id"],
+                        "run_state": res["run_state"],
+                        "already_active": res["already_active"],
+                    }
                 )
             await conn.execute(
                 """
+                UPDATE codaf.intake SET state = 'approved', resolved_at = NOW()
+                WHERE intake_id = %s
+                """,
+                (intake_id,),
+            )
+            await conn.execute(
+                """
                 INSERT INTO codaf.events (team_id, launched_by, factory_id, source, type, data)
-                VALUES (%s, %s, %s, 'human', 'ticket_approved', %s::jsonb)
+                VALUES (%s, %s, %s, 'human', 'run_proposal_approved', %s::jsonb)
                 """,
                 (
-                    str(row[6]),
+                    team_id,
                     owner,
                     factory_id,
-                    json.dumps({"issue_number": int(row[1]), "body_hash": row[3]}),
+                    json.dumps({"intake_id": intake_id, "issues": issues}),
                 ),
             )
-            # Approve & Launch: enqueue (or return the active) run in the SAME transaction, so a
-            # failed launch rolls the approval back and a 409 above launches nothing.
-            launch = await enqueue_approved_ticket_run(
-                conn,
-                factory_id=factory_id,
-                issue_number=issue_number,
-                launched_by=owner,
-            )
-            if launch.queued:
-                await conn.execute(
-                    """
-                    INSERT INTO codaf.events
-                      (team_id, launched_by, factory_id, run_id, source, type, data)
-                    VALUES (%s, %s, %s, %s, 'human', 'run_launched', %s::jsonb)
-                    """,
-                    (
-                        str(row[6]),
-                        owner,
-                        factory_id,
-                        launch.run_id,
-                        json.dumps({"issue_number": int(row[1]), "body_hash": row[3]}),
-                    ),
-                )
             result = {
-                "factory_id": row[0],
-                "issue_number": int(row[1]),
-                "approved_by": row[2],
-                "approved_body_hash": row[3],
-                "approved_paths": list(row[4] or []),
-                "approved_depends_on": [int(x) for x in (row[5] or [])],
-                "launch_status": launch.status,
-                "run_id": launch.run_id,
-                "run_state": launch.run_state,
-                "already_active": launch.already_active,
+                "intake_id": intake_id,
+                "state": "approved",
+                "factory_id": factory_id,
+                "tickets": launched,
             }
             if idem_key:
                 await finalize_idempotency(
@@ -484,13 +719,41 @@ async def approve_ticket(
     return result
 
 
+@router.post("/api/proposals/{intake_id}/dismiss")
+async def dismiss_proposal(intake_id: int, request: Request) -> dict[str, Any]:
+    """Mark a pending `dispatch_run` proposal rejected. Tickets and runs are left untouched."""
+    owner = str(request.scope["state"]["owner_user"])
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        async with conn.transaction():
+            cur = await conn.execute(
+                """
+                UPDATE codaf.intake SET state = 'rejected', resolved_at = NOW()
+                WHERE intake_id = %s AND source = %s AND state = 'queued'
+                RETURNING team_id, factory_id
+                """,
+                (intake_id, MAIN_AGENT_INTAKE_SOURCE),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail="Pending proposal not found")
+            await conn.execute(
+                """
+                INSERT INTO codaf.events (team_id, launched_by, factory_id, source, type, data)
+                VALUES (%s, %s, %s, 'human', 'run_proposal_dismissed', %s::jsonb)
+                """,
+                (str(row[0]), owner, str(row[1]), json.dumps({"intake_id": intake_id})),
+            )
+    return {"intake_id": intake_id, "state": "rejected"}
+
+
 @router.post("/api/mcp-approvals/{approval_id}/approve")
 async def approve_mcp_write(
     approval_id: str,
     payload: ApproveMcpWriteRequest,
     request: Request,
 ) -> dict[str, Any]:
-    """WebAuthn-guarded hash-bound execution of a queued MCP write strictly with fresh OBO."""
+    """Execute a queued MCP write, bound to its args hash and MCP service, with fresh OBO."""
     genie: GenieOneClient | None = getattr(request.app.state, "genie_client", None)
     if genie is None:
         raise HTTPException(status_code=503, detail="Genie One client not configured")
@@ -520,9 +783,9 @@ async def approve_mcp_write(
         res = await genie.approve_and_execute_write(
             approval_id=approval_id,
             expected_args_sha256=payload.expected_args_sha256,
+            expected_mcp_service=payload.expected_mcp_service,
             approver=owner,
             fresh_obo_token=fresh_obo,
-            mcp_service=payload.mcp_service,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

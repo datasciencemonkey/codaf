@@ -125,6 +125,13 @@ class FactoryRepo:
         }
 
 
+# `dispatch_run` proposals (#182, #184): resolved only by the owner in the Attention Queue
+MAIN_AGENT_INTAKE_SOURCE = "main_agent"
+MAX_PROPOSAL_ISSUES = 50
+# Pending proposals at once: the Attention Queue lists exactly this many, so none is hidden
+MAX_PENDING_PROPOSALS = 50
+
+
 class IntakeRepo:
     """Intake queue with atomic FOR UPDATE SKIP LOCKED claiming."""
 
@@ -153,12 +160,13 @@ class IntakeRepo:
         return int(row[0])
 
     async def claim_next(self) -> dict[str, Any] | None:
+        """Claim the oldest queued row, never a main-agent proposal (only the owner resolves it)."""
         cur = await self._conn.execute(
             """
             WITH next_item AS (
                 SELECT intake_id
                 FROM codaf.intake
-                WHERE state = 'queued'
+                WHERE state = 'queued' AND source <> %s
                 ORDER BY intake_id ASC
                 FOR UPDATE SKIP LOCKED
                 LIMIT 1
@@ -168,7 +176,8 @@ class IntakeRepo:
             FROM next_item n
             WHERE i.intake_id = n.intake_id
             RETURNING i.intake_id, i.team_id, i.launched_by, i.factory_id, i.source, i.body, i.state
-            """
+            """,
+            (MAIN_AGENT_INTAKE_SOURCE,),
         )
         row = await cur.fetchone()
         if row is None:

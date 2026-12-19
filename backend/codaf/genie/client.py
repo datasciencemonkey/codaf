@@ -18,9 +18,11 @@ from codaf.auth.cred_store import compute_row_hmac_ring, verify_row_hmac_ring
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.protocols import CredentialBroker
 
-MCP_APPROVAL_HMAC_DOMAIN = "codaf.mcp_write_approvals.v1"
+# v2 (#184) also binds the MCP service the write was queued for
+MCP_APPROVAL_HMAC_DOMAIN = "codaf.mcp_write_approvals.v2"
 
-_MCP_SERVICE_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+# A name character first (".", "-x" would let httpx rewrite the URL path), at most 128 chars
+_MCP_SERVICE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 MCP_PROTOCOL_VERSION = "2025-03-26"
 
 
@@ -29,6 +31,14 @@ def _validate_mcp_service(mcp_service: str) -> str:
     if not cleaned or ".." in cleaned or not _MCP_SERVICE_RE.fullmatch(cleaned):
         raise ValueError(f"Invalid mcp_service identifier: {mcp_service!r}")
     return cleaned
+
+
+def mcp_approval_hmac_fields(
+    approval_id: str, tool_name: str, args_sha256: str, launched_by: str, mcp_service: str | None
+) -> tuple[str, ...]:
+    """The row-HMAC'd fields of a queued MCP write (a NULL service, pre-#184, signs as "")."""
+    return (approval_id, tool_name, args_sha256, launched_by, mcp_service or "")
+
 
 # The read allowlist applies to the Genie One MCP service only (#182 review): the same tool name on
 # any other service is a write until the owner approves it. Cancelling a response changes state,
@@ -558,7 +568,7 @@ class GenieOneClient:
                     self._active_hmac_key_id,
                     self._hmac_keys[self._active_hmac_key_id],
                     MCP_APPROVAL_HMAC_DOMAIN,
-                    (approval_id, tool_name, args_sha, owner_user),
+                    mcp_approval_hmac_fields(approval_id, tool_name, args_sha, owner_user, service),
                 )
                 if self._hmac_keys is not None
                 else None
@@ -568,8 +578,8 @@ class GenieOneClient:
                     """
                     INSERT INTO codaf.mcp_write_approvals
                       (approval_id, team_id, launched_by, factory_id, tool_name,
-                       args_json, args_sha256, status, row_hmac)
-                    VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, 'pending', %s)
+                       args_json, args_sha256, status, row_hmac, mcp_service)
+                    VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, 'pending', %s, %s)
                     """,
                     (
                         approval_id,
@@ -580,6 +590,7 @@ class GenieOneClient:
                         json.dumps(arguments, sort_keys=True),
                         args_sha,
                         row_hmac,
+                        service,
                     ),
                 )
             return {
@@ -587,6 +598,7 @@ class GenieOneClient:
                 "approval_id": approval_id,
                 "tool_name": tool_name,
                 "args_sha256": args_sha,
+                "mcp_service": service,
             }
 
         token = await self._resolve_token(obo_token)
@@ -598,12 +610,17 @@ class GenieOneClient:
         *,
         approval_id: str,
         expected_args_sha256: str,
+        expected_mcp_service: str,
         approver: str,
         fresh_obo_token: str,
-        mcp_service: str = "system.ai.genie_one_mcp",
     ) -> dict[str, Any]:
-        """Atomically claim pending approval, verify SHA-256 binding, and execute with fresh OBO."""
-        service = _validate_mcp_service(mcp_service)
+        """Claim a pending approval bound to (args hash, MCP service) and run it with fresh OBO.
+
+        The write runs only on the service stored when it was queued, which must equal the one
+        the owner approved (``expected_mcp_service``). There is no default service: a mismatch,
+        or a row queued before #184 with no service, is refused and stays pending.
+        """
+        expected_service = _validate_mcp_service(expected_mcp_service)
         if not fresh_obo_token.strip():
             raise GenieAuthRequiredError("Fresh OBO token required to execute approved MCP write")
 
@@ -617,21 +634,29 @@ class GenieOneClient:
                 WHERE approval_id = %s
                   AND status = 'pending'
                   AND args_sha256 = %s
+                  AND mcp_service = %s
                 RETURNING tool_name, args_json, args_sha256, launched_by, row_hmac,
-                          team_id, factory_id
+                          team_id, factory_id, mcp_service
                 """,
-                (approver, approval_id, expected_args_sha256),
+                (approver, approval_id, expected_args_sha256, expected_service),
             )
             claimed = await claim_cur.fetchone()
             if claimed is None:
                 check_cur = await db.execute(
-                    "SELECT status, args_sha256 FROM codaf.mcp_write_approvals "
+                    "SELECT status, args_sha256, mcp_service FROM codaf.mcp_write_approvals "
                     "WHERE approval_id = %s",
                     (approval_id,),
                 )
                 existing = await check_cur.fetchone()
                 if existing is None or existing[0] != "pending":
                     raise PermissionError(f"Pending MCP write approval {approval_id!r} not found")
+                if existing[2] is None:
+                    raise PermissionError(
+                        "MCP write approval has no bound MCP service (queued before #184); "
+                        "reject it and ask again"
+                    )
+                if existing[2] != expected_service:
+                    raise PermissionError("MCP write approval service mismatch; execution refused")
                 raise PermissionError("MCP write approval hash mismatch; execution refused")
 
             tool_name = str(claimed[0])
@@ -641,17 +666,21 @@ class GenieOneClient:
             stored_hmac = str(claimed[4]) if claimed[4] is not None else None
             team_id = str(claimed[5])
             factory_id = str(claimed[6] or "global")
+            service = _validate_mcp_service(str(claimed[7]))
             if self._hmac_keys is not None:
                 verify_row_hmac_ring(
                     self._hmac_keys,
                     MCP_APPROVAL_HMAC_DOMAIN,
-                    (approval_id, tool_name, stored_sha, launched_by),
+                    mcp_approval_hmac_fields(
+                        approval_id, tool_name, stored_sha, launched_by, service
+                    ),
                     stored_hmac,
                 )
         recomputed = canonical_tool_hash(tool_name, args)
         if not (
             hmac.compare_digest(stored_sha, expected_args_sha256)
             and hmac.compare_digest(recomputed, expected_args_sha256)
+            and hmac.compare_digest(service, expected_service)
         ):
             async with acquire_connection(self._conn) as db:
                 await db.execute(
@@ -681,10 +710,21 @@ class GenieOneClient:
                     team_id,
                     approver,
                     factory_id,
-                    json.dumps({"approval_id": approval_id, "tool_name": tool_name}),
+                    json.dumps(
+                        {
+                            "approval_id": approval_id,
+                            "tool_name": tool_name,
+                            "mcp_service": service,
+                        }
+                    ),
                 ),
             )
-        return {"status": "executed", "approval_id": approval_id, "result": result}
+        return {
+            "status": "executed",
+            "approval_id": approval_id,
+            "mcp_service": service,
+            "result": result,
+        }
 
     async def _call_mcp(
         self,

@@ -20,11 +20,17 @@ from typing import Any
 from agents import FunctionTool, RunContextWrapper
 
 from codaf.db.pool import DbTarget, acquire_connection
-from codaf.db.repos import FactoryRepo, IntakeRepo
+from codaf.db.repos import (
+    MAIN_AGENT_INTAKE_SOURCE,
+    MAX_PENDING_PROPOSALS,
+    MAX_PROPOSAL_ISSUES,
+    FactoryRepo,
+    IntakeRepo,
+)
 from codaf.llm.orchestrator import cap_tool_result
 
-DISPATCH_SOURCE = "main_agent"
-MAX_DISPATCH_ISSUES = 50
+DISPATCH_SOURCE = MAIN_AGENT_INTAKE_SOURCE
+MAX_DISPATCH_ISSUES = MAX_PROPOSAL_ISSUES
 
 
 REDACTED = "[REDACTED]"
@@ -116,7 +122,10 @@ async def dispatch_run(
     owner still approves each ticket in the Attention Queue, and the 6-check Gate runs as today.
     """
     fid = (factory_id or "").strip()
-    wanted = sorted({int(i) for i in issues})
+    if not isinstance(issues, list) or any(type(i) is not int for i in issues):
+        # No coercion (#184 review): "78" or True must not become a different issue list
+        raise ValueError("issues must be a list of integer issue numbers")
+    wanted = sorted(set(issues))
     if not fid:
         raise ValueError("factory_id is required")
     if not wanted or len(wanted) > MAX_DISPATCH_ISSUES or any(i <= 0 for i in wanted):
@@ -147,6 +156,19 @@ async def dispatch_run(
             (fid, DISPATCH_SOURCE, body),
         )
         row = await cur.fetchone()
+        if row is None:
+            cur = await db.execute(
+                "SELECT count(*) FROM codaf.intake WHERE source = %s AND state = 'queued'",
+                (DISPATCH_SOURCE,),
+            )
+            pending = await cur.fetchone()
+            if pending is not None and int(pending[0]) >= MAX_PENDING_PROPOSALS:
+                # The Attention Queue lists this many; one more would be hidden from the owner
+                return {
+                    "status": "too_many_pending_proposals",
+                    "pending": int(pending[0]),
+                    "note": "Ask the owner to approve or dismiss pending proposals first.",
+                }
         intake_id = (
             int(row[0])
             if row is not None
@@ -173,8 +195,8 @@ async def dispatch_run(
         "unknown_issues": [n for n in wanted if n not in known],
         "note": (
             "Pending launch request recorded. Nothing has been approved or launched: the owner "
-            "approves each ticket with Approve & Launch in the Attention Queue, then the 6-check "
-            "Gate runs."
+            "approves or dismisses it as a Proposed run in the Attention Queue, and every "
+            "approved ticket still waits for the 6-check Gate."
         ),
     }
 
@@ -221,7 +243,7 @@ def build_new_tools(
             conn,
             owner_user=owner_user,
             factory_id=str(args.get("factory_id") or ""),
-            issues=list(args.get("issues") or []),
+            issues=args.get("issues"),  # type-checked in dispatch_run, never coerced
         )
 
     async def _status(args: dict[str, Any]) -> dict[str, Any]:
