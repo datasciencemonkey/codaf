@@ -12,11 +12,15 @@ Verified while building Home on top of the shell (#147) and the SVG detector (#1
   `markKey(g)` and `applyIsolation(root, key)`.
 - `HomeSections.tsx`: the five sections, the close and the footer. All copy follows §6.3 with the
   judge-band correction.
-- `handoff.ts`: `goToLaunch({ text, track })`. `tracks.ts` is byte-identical to #150's.
+- From #150: `handoff.ts` (`goToLaunch`) and `tracks.ts` (chip labels and per-track placeholders).
+- `home.css`: Home's own rules sit after the Launch section. The request line, the vertex, the
+  chips and the readout base are shared with Launch and are defined once, in the Launch section.
+  #149 changed three of them to match the shots, and Launch gets the same fixes: the label line
+  height, the input padding and the vertex border.
 
 ## Home → Launch hand-off
 - `goToLaunch` writes `sessionStorage["pf-launch-draft"] = JSON.stringify({ text, track })` and
-  sets `location.hash = "#launch"`. Launch (#150) reads it. Home only writes.
+  sets `location.hash = "#launch"`. Launch reads it with `readLaunchDraft`. Home only writes.
 - `track` is a `Track` from `eventDisplay/model.ts`, or `null` (Launch's "Not sure yet").
 - The tracks section's column headings use `goToLaunch` too: the current text, with that track.
 
@@ -88,5 +92,7 @@ Verified while building Home on top of the shell (#147) and the SVG detector (#1
   - A hovered stop row isolates `stop-a`, and a hovered run lights "Claude Code".
   - Enter carries `{text, track}` to `#launch`.
 - The matrix adds `149-home-{view}-{theme}-full.png`.
-- Bundle delta against 9578f03: main JS +3.79 kB gzip (121.61 → 125.40), CSS +1.79 kB gzip
-  (13.52 → 15.31). Packages 1 to 3 together have now used about 10.6 of the §8.4 25 kB.
+- Bundle delta against 0e5ccab (main with Launch): main JS +3.38 kB gzip (126.32 → 129.70), CSS
+  +1.14 kB gzip (14.90 → 16.04).
+- Packages 1 to 4 together have now used about 15.6 of the §8.4 25 kB: #147 2.05, #148 2.95,
+  #150 6.09 (measured 9578f03 → 0e5ccab) and #149 4.52.
