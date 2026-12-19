@@ -33,8 +33,9 @@ Verified while building Home on top of the shell (#147) and the SVG detector (#1
   state. Removing the attribute therefore restores at once.
 - The attribute is written imperatively from a layout effect: `EventDisplaySvg` is not touched.
   The WebGL renderer (#151) must read the same key (or the same `data-dim` contract) to isolate.
-- Rows are `<tr tabIndex=0>` with `<th scope=row>`. Pointer enter, leave, focus and blur all set
-  the key.
+- Rows are `<tr tabIndex=0>` with `<th scope=row>`. The pointer key and the focus key are kept
+  apart (`hovered ?? focused`), so moving the pointer off a row falls back to the focused row
+  instead of clearing it.
 - The detector listens to `pointerover`: `closest("[data-mark]")` → `markKey`, otherwise `null`.
   So moving onto a ring clears the highlight, and the row gets `.is-on`.
 - In Chrome the row update after `pointerover` is not synchronous (continuous event priority).
@@ -52,8 +53,6 @@ Verified while building Home on top of the shell (#147) and the SVG detector (#1
     The reference keeps the browser's own `1px 2px`.
 - The button reset's transparent 1px border shrinks a `::before` ring by 1px, because `inset` is
   measured from the padding box. `.pf-vertex` sets `border-width: 0` so the ring sits 9px out.
-- The reference sets labels on the body's 1.55 line height, not the spec table's 1.2. `.pf-label`
-  uses 1.55 to match the shots.
 - Its `ol`/`ul` keep the browser's 40px padding: the before-you-start list and both bullet lists
   are indented by that amount.
 - `.pf-section p` (0,1,1) would beat `.pf-lede`'s 44ch. The section rule is `:where(.pf-section) p`.
@@ -64,8 +63,12 @@ Verified while building Home on top of the shell (#147) and the SVG detector (#1
   selectors, each with `.pf-page`.
 
 ## Deliberate departures (stated in the PR)
-- **Phone lede.** The reference's `max-width: min(430px, 34vw)` is not reset below 900px, so the
-  shots show a 133px lede column. Home uses the full column, capped at 44ch.
+- **Phone lede (gap raised, not departed from).** The reference's `max-width: min(430px, 34vw)`
+  is not reset below 900px, so its shots show a 133px, 17-line lede column at 390. §2's rule
+  ("match the reference and raise the gap") applies, so Home matches it. The one-line fix for the
+  owner is `.pf-copy .pf-lede { max-width: 44ch }` in the phone block.
+- **Label line height.** The spec table says 1.2 and the reference renders 1.55. `.pf-label` is
+  1.55, which is shared with Launch: Launch's phone stack moves down about 4px.
 - **O-4.** "Not in this build yet" appears on the evidence pack, the trace result and the tracks
   section. The reference has no such label.
 - `/api/setup/status` reports none of the six prerequisites, so "Before you start" shows text
@@ -81,7 +84,8 @@ Verified while building Home on top of the shell (#147) and the SVG detector (#1
   `margin-top: 2%`, all of the box width. That reproduces the reference's
   `viewBox="-76 -420 500 840"` crop without changing the renderer's fixed viewBox.
 - The containment probe in `tests/test_e2e_home_shell_147.py` now intersects each rect with its
-  overflow-clipping ancestors. Otherwise the clipped SVG reports spills.
+  overflow-clipping ancestors. Otherwise the clipped SVG reports spills. The general CUJ's probe
+  (`tests/test_e2e_playwright_cuj.py`) also opens Home, so it skips `.pf-wedge`.
 - The close's beam keeps a 38px right margin, because the vertex hangs 38px past the field's line.
   At 901px it otherwise spilled off the page. The reference has the same bug.
 
