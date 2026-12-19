@@ -44,10 +44,14 @@ packages = ["backend/codaf"]
 pythonpath = ["backend", "."]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-# The default run is the fast suite; real-Chrome CUJs run with `pytest -m chrome`
-# (a later `-m` on the command line replaces this one). `-n 4` = pytest-xdist workers.
-addopts = ["-m", "not chrome", "-n", "4"]
-markers = ["chrome: real-Chrome Playwright CUJ"]
+# The default run is the fast suite; real-Chrome CUJs run with `pytest -m chrome` and the
+# Browser Terminal (off by default) with `pytest -m terminal` (a later `-m` on the command line
+# replaces this one). `-n 4` = pytest-xdist workers.
+addopts = ["-m", "not chrome and not terminal", "-n", "4"]
+markers = [
+    "chrome: real-Chrome Playwright CUJ",
+    "terminal: Browser Terminal test (off-by-default feature; runs only with -m terminal)",
+]
 
 [tool.ruff]
 line-length = 100

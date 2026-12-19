@@ -6,6 +6,7 @@ import base64
 import json
 from pathlib import Path
 
+import pytest
 import yaml
 
 from codaf.protocols import FakeCredentialBroker
@@ -18,6 +19,8 @@ from codaf.terminal.bearer_source import (
     jwt_expiry,
     obo_bearer_source,
 )
+
+pytestmark = pytest.mark.terminal
 
 WALL = 1_900_000_000.0
 

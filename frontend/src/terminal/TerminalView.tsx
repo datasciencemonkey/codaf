@@ -5,19 +5,12 @@ import { useEffect, useRef, useState } from "react";
 import { mintTerminalWsTicket } from "../auth/webauthn";
 import { CloseIcon, TerminalIcon } from "../components/Icons";
 import {
-  AuthModeKnob,
-  type AuthModeAction,
-  type AuthModeKnobStatus,
-} from "./AuthModeKnob";
-import {
-  PAUSED_LABEL,
   WAITING_LABEL,
   derivePhase,
   readinessLabel,
   type UgPhase,
 } from "./readiness";
 
-export type { AuthModeKnobStatus, AuthModeOption } from "./AuthModeKnob";
 export { derivePhase, type UgPhase } from "./readiness";
 
 export interface TerminalTab {
@@ -36,14 +29,10 @@ export interface TerminalAuthStatus {
   cli_auth?: string;
   scopes?: string[];
   ready?: boolean;
-  /** #126: the selected plugin mode's session ended; it serves nothing until a re-login. */
-  paused?: boolean;
   /** Where the served bearer came from ("obo", "broker", ...). */
   origin?: string | null;
   /** e.g. "default_profile": a ~/.databrickscfg default profile outranks this wiring. */
   conflict?: string | null;
-  /** #122: OBO <-> plugin-mode knob; null when no auth plugin is installed (Marketplace). */
-  knob?: AuthModeKnobStatus | null;
 }
 
 export interface UgTerminalStatus {
@@ -114,12 +103,6 @@ interface Props {
   onSetupUg?: () => Promise<void> | void;
   onCreateSession?: (sshCommand?: string) => Promise<TerminalTab | void> | TerminalTab | void;
   onCloseSession?: (sessionId: string) => Promise<void> | void;
-  onSelectAuthMode?: AuthModeAction;
-  onForgetAuthMode?: AuthModeAction;
-  authModeBusy?: boolean;
-  authModeError?: string | null;
-  /** Fixed clock for tests; live views tick on their own. */
-  nowSeconds?: number;
 }
 
 export function TerminalView({
@@ -135,11 +118,6 @@ export function TerminalView({
   onSetupUg,
   onCreateSession,
   onCloseSession,
-  onSelectAuthMode,
-  onForgetAuthMode,
-  authModeBusy = false,
-  authModeError = null,
-  nowSeconds,
 }: Props) {
   const requiresWsTicket = wsTicketRequired ?? !devMode;
   const [tabs, setTabs] = useState<TerminalTab[]>(initialTabs);
@@ -402,39 +380,23 @@ export function TerminalView({
           ? `${ugStatus.step}…`
           : "Preparing…";
   const ugPillLabel = readinessLabel(ugPhase, modelLocation);
-  const toolsInstalled = (["ug", "databricks_cli", "claude", "codex"] as const).every((k) =>
-    Boolean(ugStatus?.components?.[k]?.ready)
-  );
-  // A setup error stays visible (with Retry) even while a paused mode owns the pill
-  const setupFailed =
-    ugPhase === "error" || (ugPhase === "paused_auth" && Boolean(ugStatus?.error));
-  // Set up is offered whenever tools are missing and nothing is running (incl. while paused)
-  const offerSetup =
-    ugPhase === "idle" || (ugPhase === "paused_auth" && !toolsInstalled && !setupFailed);
+  const setupFailed = ugPhase === "error";
+  const offerSetup = ugPhase === "idle";
   const terminalOff = ugPhase === "disabled";
   const launchDisabled = atCapacity && !active;
   const auth = ugStatus?.auth ?? null;
   const authReady = Boolean(auth?.ready);
   const authConflict = Boolean(auth?.conflict);
-  const authPaused = !authReady && (Boolean(auth?.paused) || ugPhase === "paused_auth");
-  const authState = authConflict
-    ? "conflict"
-    : authReady
-      ? "ready"
-      : authPaused
-        ? "paused"
-        : "pending";
+  const authState = authConflict ? "conflict" : authReady ? "ready" : "pending";
   const scopeList = auth?.scopes ?? [];
   const authScopes = scopeList.join(", ");
   const authText = authConflict
     ? "A default profile in ~/.databrickscfg overrides this"
-    : authPaused
-      ? PAUSED_LABEL
-      : !authReady
-        ? WAITING_LABEL
-        : auth?.origin === "broker"
-          ? "databricks runs as you · offline session"
-          : "databricks runs as you";
+    : !authReady
+      ? WAITING_LABEL
+      : auth?.origin === "broker"
+        ? "databricks runs as you · offline session"
+        : "databricks runs as you";
   const authTitle = auth
     ? authConflict
       ? "The Databricks CLI picks the [__settings__] default_profile in ~/.databrickscfg " +
@@ -583,7 +545,7 @@ export function TerminalView({
               </span>
               <span className="codaf-ug-auth-text">
                 {authText}
-                {authScopes && !authConflict && !authPaused && (
+                {authScopes && !authConflict && (
                   <>
                     {" · "}
                     <span data-testid="terminal-auth-scopes">
@@ -598,17 +560,6 @@ export function TerminalView({
                 )}
               </span>
             </p>
-          )}
-          {auth?.knob && (
-            <AuthModeKnob
-              knob={auth.knob}
-              busy={authModeBusy}
-              clientError={authModeError}
-              touchIdSuffix={touchIdSuffix}
-              nowSeconds={nowSeconds}
-              onSelect={onSelectAuthMode}
-              onForget={onForgetAuthMode}
-            />
           )}
           {setupFailed && (
             <p className="codaf-ug-error" role="alert" data-testid="terminal-ug-error">

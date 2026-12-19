@@ -30,16 +30,13 @@ variables:
     description: "Zero-click boot install of ug, Databricks CLI, Claude Code & Codex (rootless, checksum-verified) wired to system.ai for Browser Terminal ('true' for dev; 'false' in Marketplace, where the owner opts in via the Set up button; inert while enable_terminal is false)"
     default: "true"
   build_variant:
-    description: "CoDAF build variant ('marketplace' never loads optional auth plugins; 'dev' may)"
+    description: "CoDAF build variant ('marketplace' or 'dev')"
     default: marketplace
-  auth_plugin_paths:
-    description: "Comma-separated unpacked codaf.auth_plugins projects to load in a dev build (e.g. a plugin project under extras/); 'none' loads nothing"
-    default: none
   enable_offline_oauth:
     description: "Opt in to the device-code offline OAuth broker ('true' needs oauth_client_id)"
     default: "false"
   oauth_client_id:
-    description: "Registered custom OAuth app client ID for device-code offline OAuth (for unattended terminal auth on a dev deploy, Databricks support must enable device code for the app and it needs scopes model-serving ai-gateway genie files offline_access; sessions end after 24 h); 'unconfigured' disables it"
+    description: "Registered custom OAuth app client ID for the legacy device-code offline OAuth broker (Databricks support must enable device code for the app; sessions end after 24 h); 'unconfigured' disables it"
     default: unconfigured
   orchestrator_model:
     description: "Unity AI Gateway 3-part UC model service name for Plan Coding orchestrator"
@@ -85,8 +82,6 @@ resources:
             value: backend
           - name: CODAF_BUILD_VARIANT
             value: ${var.build_variant}
-          - name: CODAF_AUTH_PLUGIN_PATHS
-            value: ${var.auth_plugin_paths}
           - name: CODAF_ENABLE_OFFLINE_OAUTH
             value: ${var.enable_offline_oauth}
           - name: CODAF_OAUTH_CLIENT_ID
@@ -173,7 +168,6 @@ targets:
       enable_in_app: "false"
       auto_install_ug: "false"
       build_variant: "marketplace"
-      auth_plugin_paths: "none"
     sync:
       include:
         - app.yaml

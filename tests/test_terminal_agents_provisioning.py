@@ -7,8 +7,12 @@ import os
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from codaf.terminal.bearer_sidecar import OboTokenCache
 from codaf.terminal.ug_wiring import UgTerminalProvisioner
+
+pytestmark = pytest.mark.terminal
 
 WS = "https://fevm-serverless-9cefok.cloud.databricks.com"
 FORBIDDEN_ENV = (

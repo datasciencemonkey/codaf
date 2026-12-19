@@ -1,5 +1,5 @@
 ---
-description: One truthful Browser Terminal readiness signal (#126) and the disabled terminal + friendly setup errors (#128) - phase rules, the shared readiness vocabulary, core-side badge gating, the PTY killpg self-SIGTERM bug, and the CUJ recipe
+description: One truthful Browser Terminal readiness signal (#126) and the disabled terminal + friendly setup errors (#128) - phase rules, the shared readiness vocabulary, the PTY killpg self-SIGTERM bug, and the CUJ recipe
 ---
 
 # Browser Terminal: truthful readiness (#126) and disabled/friendly errors (#128)
@@ -7,19 +7,17 @@ description: One truthful Browser Terminal readiness signal (#126) and the disab
 ## Phase rules (`UgTerminalProvisioner.status()`)
 Evaluated in order, and the first match wins:
 1. `provisioning`: an install is running.
-2. `paused_auth`: the knob's **selected** option reports `state == "paused_auth"` and no bearer is
-   served. This wins over `error` and `idle`, so the pill and the auth line always agree.
-   - A stored setup error stays in `error`, and the bar shows it with Retry.
-   - The bar offers Set up while any tool is missing.
-3. `error`: `_last_error` is set.
-4. `ready`: the tools are installed and configured, **and the seam serves a bearer right now**.
+2. `error`: `_last_error` is set.
+3. `ready`: the tools are installed and configured, **and the seam serves a bearer right now**.
    If the seam serves none, the phase is `awaiting_session`.
-5. `awaiting_bearer`: configure is deferred, then `idle`.
+4. `awaiting_bearer`: configure is deferred, then `idle`.
+
+(#160 removed the `paused_auth` phase and `auth.paused`: only a Night Owl knob mode could report
+them, and the terminal is OBO only now.)
 
 - The seam (`TerminalBearerSource`) is called once per status read, and it drives `phase`,
   `bearer_ready`, `auth.ready` and `auth.origin`. Before this fix `phase` ignored the bearer, so
   green "Ready" sat beside "Waiting for your session".
-- `auth.paused` mirrors rule 2 for the auth line.
 - `disabled`: with `enable_terminal=false`, `GET /api/terminal/ug/status` returns the static
   `disabled_terminal_status()`. It never builds a provisioner and never probes binaries. Guarded
   routes still 503, now with an admin sentence. Keep that detail under 123 bytes, because the WS
@@ -35,20 +33,12 @@ Evaluated in order, and the first match wins:
 
 Poll intervals:
 
-| Phase / knob state | Interval |
+| Phase | Interval |
 | --- | --- |
-| Moving, or a plugin mode is `enabling` | 3 s |
+| `provisioning` | 3 s |
 | `awaiting_bearer` / `awaiting_session` | 15 s |
-| `ready` / `paused_auth` / knob `active` | 60 s |
+| `ready` | 60 s |
 | `idle` / `error` / `disabled` | none |
-
-## Badge claims gated from core (plugin copy untouched)
-`_without_agent_claims` in `ug_wiring.py` rewrites the badges when neither `claude` nor `codex`
-is on the PTY PATH:
-- `active` becomes "On · the terminal stays signed in while you're away".
-- `off` becomes "Off · the terminal uses your browser session".
-
-These are neutral strings, so the audit (`night[\s_-]?owl` in `backend/codaf/**`) stays green.
 
 ## Friendly setup errors (`codaf.terminal.setup_errors`)
 - Install steps raise `SetupStepError.from_failure(what, exc, detail=stderr, npm_missing=...)`.
@@ -66,7 +56,6 @@ These are neutral strings, so the audit (`night[\s_-]?owl` in `backend/codaf/**`
   are.
 - Two agents failing for the same reason read as one sentence (`combine`). Different causes name
   both agents and point to the logs.
-- With no agents installed, a paused knob `error` that mentions agents is rewritten too.
 - `ensure_ready` logs `%r` of the raw exception and stores only `friendly_setup_error(exc)`.
 - Every step/reason line must fit **whole** in 160 chars. A test covers every pair, because the
   first TLS line was cut to "then Retr".
@@ -85,19 +74,19 @@ matches, and kills, your own shell.
 
 ## CUJ and live-server recipe
 - `tests/test_e2e_terminal_truthful_readiness_cuj.py` swaps in each scenario on the server loop.
-  The scenarios are ready, waiting, paused, on with/without agents, disabled (via
+  The scenarios are ready, waiting, no agents set up, disabled (via
   `dataclasses.replace(settings, enable_terminal=False)` on `app.state.settings`) and the five
   errors.
-- Its Night Owl stand-in imports the plugin's real `_BADGES`/`LABEL` (test files may name it).
-- It writes 64 screenshots: `126-<state>-<view>-<theme>.png` plus `126-topology-*`.
+- It writes `126-<state>-<view>-<theme>.png` plus `126-topology-*` screenshots.
+- It is `chrome` + `terminal`, so it runs with `-m terminal` (see `remove-night-owl-160.md`).
 - The mid-token check walks `Range.getClientRects()` over `.codaf-ug-scope` and single-word pills
   and buttons.
 - The cause of the "ai-gateway" wrap was `overflow-wrap: anywhere` on `.codaf-ug-auth-text`. The
   fix uses `break-word`, plus one nowrap span per scope.
 - Run pytest with a scrubbed env: `env -i HOME=<tmp> PATH=/usr/bin:/bin .venv/bin/python -m
   pytest`. pgserver and Chrome both work there.
-- To launch a real dev server, copy the critic's `launch.py` (pgserver + `night_owl_idp` mock,
-  temp HOME, `PATH=/usr/bin:/bin`).
+- To launch a real dev server, copy the critic's `launch.py` (pgserver, temp HOME,
+  `PATH=/usr/bin:/bin`).
   - With no `uv` on PATH, Set up shows the friendly uv line.
   - With `terminal_off`, the bar shows the single disabled line.
 - Background `&` children ignore SIGINT in a non-interactive shell. Stop the `codaf.server` child

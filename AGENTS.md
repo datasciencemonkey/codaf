@@ -7,7 +7,7 @@ This is the **single canonical instruction file** for every coding agent and hum
 ## 1. What This Repo Is
 **CoDAF (CoDA Factory)** is an Arca-like, long-running personal AI workstation running as a single-user **Databricks App** packaged via a root **Databricks Asset Bundle (DAB)** for eventual **Databricks Marketplace** distribution.
 
-- **Architecture specs:** `docs/superpowers/specs/2026-12-18-partyfact-design.md` (**PartyFact v1 — authoritative; wins on conflict**) and `docs/superpowers/specs/2026-12-13-codaf-design.md` (CoDAF v4 — still authoritative where PartyFact is silent). Where an invariant below conflicts with PartyFact (WebAuthn step-up, Night Owl exclusion, `all-apis`/`databricks-cli` audit ban), follow PartyFact and the issue you are working on.
+- **Architecture specs:** `docs/superpowers/specs/2026-12-18-partyfact-design.md` (**PartyFact v1 — authoritative; wins on conflict**) and `docs/superpowers/specs/2026-12-13-codaf-design.md` (CoDAF v4 — still authoritative where PartyFact is silent). Where an invariant below conflicts with PartyFact (WebAuthn step-up, `all-apis`/`databricks-cli` audit ban), follow PartyFact and the issue you are working on.
 - **Project harness learnings:** `project-knowhow/` — **read `project-knowhow/README.md` before starting any issue**, and add durable learnings there before cutting any PR.
 - **Reference app:** `databrickslabs/coding-agents-databricks-apps` (CoDA).
 
@@ -23,7 +23,7 @@ Violating any of these is a build/review failure:
    - **Path A ASGI app** (`loopback_cli`): separate ASGI app pre-bound on a `0600` Unix socket inside a `0700` dir (`umask 077`, passed via `sockets=[sock]` so uvicorn cannot `chmod 0666`), stripping/ignoring all `X-Forwarded-*` headers, mounting **ONLY the 6 non-privileged Path A routes** (`list_factories`, `draft_tickets`, `request_launch`, `run_status`, `follow_run`, `ask_non_code`).
 3. **Single Process, Dedicated Advisory Locks & `codaf.leader` Fencing:** Custom `codaf.server` runs one process with worker outside both apps' lifespans. Worker (`0x434F44410001`) and opt-in Omnigent supervisor (`0x434F44410002`) hold advisory locks on dedicated direct Postgres connections. Worker increments single-row `codaf.leader(id=1, epoch)` on acquire; every CAS update joins against `codaf.leader`: `UPDATE codaf.runs r ... FROM codaf.leader l WHERE r.run_id=$id AND r.state=$expected AND l.id=1 AND l.epoch=$epoch`. Halt all writes immediately if the lock connection drops.
 4. **Zero-Trust Hardened `BundleChecker`:** Runs git with `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, temp `HOME`, `-c transfer.fsckObjects=true`, `-c core.hooksPath=/dev/null` into a **bare quarantine repo** (zero checkout). Verifies bundle prerequisites == `base_sha` and `sha256(result.bundle) == result.json.bundle_sha256`. Case-insensitively denies `.github/**`, `CODEOWNERS`, `docs/CODEOWNERS`, `.gitmodules`, `.gitattributes`, `.pre-commit-config.yaml`, `.devcontainer/**`, `.vscode/**`, `.husky/**`, symlinks (`120000`), submodules (`160000`), and LFS pointers. Enforces `ticket.paths ∩ factory.allowed_paths`, secret-scans **every commit** in `base..head`, and normalizes author/committer metadata on Git Data API push.
-5. **Secure-Code Sign-In Is Core; Its Credential Never Leaves the Backend:** The "Sign in with secure code" device-code flow (`databricks-cli` public client, `all-apis offline_access`) is a core PartyFact feature (spec §6), superseding the old Night Owl build exclusion. Its code lives in ONE dedicated identity module, and `scripts/audit_marketplace_build.py` allows the `all-apis`/`databricks-cli` strings only in that module (audit change is a build issue; until it lands, the existing audit still applies). The refresh token is stored only encrypted in its own Lakebase credential row and used only in the backend: never sent to the browser, written to disk, put in a subprocess env, or logged. `extras/codaf_night_owl/` is legacy and is not extended.
+5. **Secure-Code Sign-In Is Core; Its Credential Never Leaves the Backend:** The "Sign in with secure code" device-code flow (`databricks-cli` public client, `all-apis offline_access`) is a core PartyFact feature (spec §6). Its code lives in ONE dedicated identity module, and `scripts/audit_marketplace_build.py` allows the `all-apis`/`databricks-cli` strings only in that module (audit change is a build issue; until it lands, the existing audit still applies). The refresh token is stored only encrypted in its own Lakebase credential row and used only in the backend: never sent to the browser, written to disk, put in a subprocess env, or logged. Night Owl, which secure-code sign-in replaced, is removed (#160) together with the `codaf.auth_plugins` seam: core loads no auth plugins, and the audit still bans the Night Owl name in everything Marketplace ships.
 6. **Single `codaf` Postgres Schema — Python `>=3.11,<3.13` & Real `pgserver` Dev-Only Tests:** Every PartyFact operational table lives in `codaf.*` and carries `team_id`, `launched_by`, and `factory_id`. **One written exception:** the embedded Agent Bricks `DurableAgentServer` keeps its runtime and memory tables in its own `agentbricks` schema (or the schema the library requires), which PartyFact code never writes directly (PartyFact spec §5). Test against **real embedded Postgres (`pgserver==0.1.4` dev-only)** — zero SQLite shims. Active preferences enforce `UNIQUE NULLS NOT DISTINCT (scope, factory_id, pref_key) WHERE status = 'active'`.
 7. **Anti-Injection Preference Store:** Accepts distillation strictly from `owner_browser` signals (never Path A, agent diffs, or tool outputs). Suggestions start `quarantined` at `factory` scope (`<= 200` chars + `raw_signal`, verbatim text shown before confirm); promotion to `global` requires an explicit `owner_browser` confirmation. Prompt injection hard-capped at `800` tokens (`tiktoken` `cl100k_base`).
 8. **Custom-Catalog A2UI v1.0 (`@a2ui/react@0.17.0`) Safety:** Canonical custom catalog `shared/a2ui-catalog.json` (parity-tested with TypeScript Zod & Python `agent_to_renderer.json` validation) — **NEVER register `basicCatalog`**. Standard v1.0 messages inside `envelope_seq` SSE envelope (`Cache-Control: no-cache`, `X-Accel-Buffering: no`, `Last-Event-ID`, 20s `: keepalive`), custom Markdown with images disabled & zero raw HTML, custom host-allowlisted `openUrl`, strict CSP (`script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'none'; connect-src 'self' wss:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`), and `invoke_codaf_action` blocked from privileged actions.
@@ -37,7 +37,7 @@ Violating any of these is a build/review failure:
 ```text
 databricks.yml          # Root Databricks Asset Bundle (Labs/PE deploys; a Marketplace listing ships the git tag tree, so sync.exclude does not apply there)
 app.yaml                # Root Databricks App runtime config (codaf.server dual-listener)
-.github/workflows/ci.yml# CI: fast pytest (xdist), real-Chrome CUJs (chrome job), ruff, Marketplace audit, vitest, frontend build
+.github/workflows/ci.yml# CI: fast pytest (xdist), real-Chrome CUJs (chrome job), terminal tests (terminal job), ruff, Marketplace audit, vitest, frontend build
 backend/codaf/          # Python >=3.11,<3.13 FastAPI app, domain modules, CLI
   server.py             # Custom single-process dual-listener entrypoint (TCP + pre-bound Unix sock)
   api/                  # Auto-registered FastAPI routers (registry.py) + 6-route path_a_app.py
@@ -53,9 +53,8 @@ backend/codaf/          # Python >=3.11,<3.13 FastAPI app, domain modules, CLI
   memory/               # Anti-injection PreferenceStore (partial-unique active, 800-token cap)
   omnigent/             # Opt-in advisory-locked omni host supervisor (spike-gated)
   publisher/            # Hardened bare-repo BundleChecker, in-process GitHubPublisher, `publisher` slot (RunPublisher)
-  terminal/             # Deny-by-default PTY env builder, cgroup guard, WS PTY manager
+  terminal/             # Deny-by-default PTY env builder, cgroup guard, WS PTY manager (off by default; OBO only)
   worker/               # Single-writer fenced advisory-locked background loop
-extras/codaf_night_owl/ # Legacy plugin, retired by PartyFact (do not extend); ships in the tag tree, so the audit scans it
 shared/                 # Canonical schemas (a2ui-catalog.json)
 frontend/               # React + TypeScript + Vite + Vitest SPA (@a2ui/react, xterm.js)
 skills/codaf/           # Packaged Path A Omnigent skill (SKILL.md)
@@ -74,14 +73,16 @@ Pass internal Databricks proxies strictly via environment variables on this Arca
 ```bash
 # Backend deps & tests (Python 3.11 + uv + real pgserver Postgres)
 UV_DEFAULT_INDEX="https://pypi-proxy.cloud.databricks.com/simple" uv sync --python 3.11 --dev
-# Fast suite: pyproject addopts = -m "not chrome" -n 4 (pytest-xdist); add -n 0 to debug serially
+# Fast suite: pyproject addopts = -m "not chrome and not terminal" -n 4 (pytest-xdist); add -n 0 to debug serially
 uv run --no-sync pytest -q
+# Browser Terminal tests (off-by-default feature): backend test_terminal*.py + terminal Chrome CUJs
+CODAF_REQUIRE_CHROME=1 uv run --no-sync pytest -q -m terminal
 
 # Marketplace exclusion audit (must pass on every PR)
 uv run python scripts/audit_marketplace_build.py
 
 # Backend lint
-uv run ruff check backend extras tests
+uv run ruff check backend scripts tests
 
 # Frontend deps, unit tests & production build
 cd frontend && npm ci && npm test -- --run && npm run build
@@ -109,7 +110,7 @@ databricks bundle validate
 7. **No PR Pollution:** Never commit `.factory/`, `.human_docs/`, `.omc/`, or temporary worktree artifacts (ignored via both `.gitignore` and `.git/info/exclude`).
 8. **Ready PRs, No Auto-Merge:** Link `Closes #<N>` in every PR description; never auto-merge.
 9. **Live tests and spikes run in a background subagent; record findings here via PR.** Never block the main (Director) session on live code. Spike Sandboxes are prefixed (`pf-spike-*`), created with persistence off, and deleted in `try/finally`; never touch Sandboxes you did not create.
-10. **Testing discipline.** One behaviour, one test, at the lowest layer that proves it. Contract tests are replaced, not kept, when the implementation lands. Don't re-assert another file's rule; link to it. Parametrize only inputs that take different code paths. Real-Chrome CUJs are `@pytest.mark.chrome`, at most one per user flow, and extend an existing CUJ rather than adding a file. Run the screenshot matrix only for visual verification. Deleting a feature deletes its tests in the same PR. Any PR that adds more than 25 tests or 10 s of runtime states why in the PR body.
+10. **Testing discipline.** One behaviour, one test, at the lowest layer that proves it. Contract tests are replaced, not kept, when the implementation lands. Don't re-assert another file's rule; link to it. Parametrize only inputs that take different code paths. Real-Chrome CUJs are `@pytest.mark.chrome`, at most one per user flow, and extend an existing CUJ rather than adding a file. Browser Terminal tests (`test_terminal*.py`, `test_e2e_terminal_*.py`) are also `@pytest.mark.terminal` and run only with `-m terminal` (a chrome + terminal CUJ runs in the `terminal` CI job, not the `chrome` one). Run the screenshot matrix only for visual verification. Deleting a feature deletes its tests in the same PR. Any PR that adds more than 25 tests or 10 s of runtime states why in the PR body.
 
 ---
 

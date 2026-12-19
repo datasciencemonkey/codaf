@@ -25,7 +25,7 @@ const READY: UgTerminalStatus = {
     configured: { ready: true },
     bearer: { ready: true },
   },
-  auth: { mode: "OBO", cli_auth: "metadata-service", scopes: SCOPES, ready: true, paused: false },
+  auth: { mode: "OBO", cli_auth: "metadata-service", scopes: SCOPES, ready: true },
 };
 
 const pill = () => screen.getByTestId("terminal-ug-status-pill").textContent ?? "";
@@ -49,72 +49,6 @@ describe("one truthful readiness signal (#126)", () => {
     // Nothing to launch while no bearer is served
     expect(screen.queryByRole("button", { name: /^Launch claude/i })).toBeNull();
     expect(screen.queryByTestId("terminal-ug-components")).toBeNull();
-  });
-
-  it("paused plugin mode reads 'Paused · Sign in again' in both the pill and the auth line", () => {
-    render(
-      <TerminalView
-        ugStatus={{
-          ...READY,
-          phase: "paused_auth",
-          bearer_ready: false,
-          auth: { ...READY.auth!, mode: "Unattended", ready: false, paused: true, scopes: [] },
-        }}
-      />
-    );
-    expect(pill()).toBe("Paused · Sign in again");
-    expect(authLine().getAttribute("data-state")).toBe("paused");
-    expect(authLine().textContent).toContain("Paused · Sign in again");
-    expect(authLine().textContent).not.toMatch(/waiting/i);
-    expect(screen.queryByRole("button", { name: /^Launch claude/i })).toBeNull();
-  });
-
-  it("paused before agents were ever set up still offers Set up (never a dead end)", () => {
-    const onSetupUg = vi.fn();
-    render(
-      <TerminalView
-        onSetupUg={onSetupUg}
-        ugStatus={{
-          phase: "paused_auth",
-          installed: false,
-          configured: false,
-          components: { ug: { ready: false }, claude: { ready: false }, codex: { ready: false } },
-          auth: { mode: "Unattended", ready: false, paused: true, scopes: [] },
-        }}
-      />
-    );
-    expect(pill()).toBe("Paused · Sign in again");
-    screen.getByTestId("terminal-ug-setup-btn").click();
-    expect(onSetupUg).toHaveBeenCalledTimes(1);
-  });
-
-  it("paused with every tool installed offers no Set up (sign in again is the action)", () => {
-    render(
-      <TerminalView
-        onSetupUg={vi.fn()}
-        ugStatus={{ ...READY, phase: "paused_auth", auth: { ...READY.auth!, ready: false, paused: true } }}
-      />
-    );
-    expect(screen.queryByTestId("terminal-ug-setup-btn")).toBeNull();
-  });
-
-  it("paused with a stored setup error: pill reads Paused, the error and Retry stay visible", () => {
-    const onSetupUg = vi.fn();
-    render(
-      <TerminalView
-        onSetupUg={onSetupUg}
-        ugStatus={{
-          ...READY,
-          phase: "paused_auth",
-          error: "Couldn't install Codex. Retry; details are in the app logs.",
-          auth: { ...READY.auth!, ready: false, paused: true },
-        }}
-      />
-    );
-    expect(pill()).toBe("Paused · Sign in again");
-    expect(screen.getByTestId("terminal-ug-error").textContent).toContain("Couldn't install Codex");
-    screen.getByTestId("terminal-ug-retry-btn").click();
-    expect(onSetupUg).toHaveBeenCalledTimes(1);
   });
 
   it("Ready only with a served bearer: pill and auth line agree", () => {

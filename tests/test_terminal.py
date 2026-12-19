@@ -20,6 +20,8 @@ from codaf.terminal.capacity import (
 from codaf.terminal.env import build_safe_pty_env
 from codaf.terminal.manager import PtySessionManager
 
+pytestmark = pytest.mark.terminal
+
 
 def test_pty_env_builder_strips_secrets_tokens_and_credential_urls() -> None:
     dirty = {

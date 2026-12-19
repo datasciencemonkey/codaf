@@ -22,8 +22,8 @@ Before deploying CoDAF into a Databricks workspace:
    - Python **`>=3.11,<3.13`** (matches verified `pgserver==0.1.4` dev wheels).
    - `ug` (Unity Gateway CLI) is **optional / dev-only**; the Marketplace build operates cleanly in zero-PAT mode without requiring `ug`.
 3. **Marketplace vs. Dev Build Variants:**
-   - Default **`marketplace` target** in `databricks.yml` uses `sync.exclude: ["extras/**"]` so zero optional Night Owl plugin code ships in Marketplace artifacts (enforced by CI via `scripts/audit_marketplace_build.py`).
-   - Dev-only **Night Owl** (unattended terminal auth: device-code refresh tokens, at most 24 h per sign-in, then one re-login) lives strictly in the separate package `extras/codaf_night_owl/` and loads via `codaf.auth_plugins` only on a dev deploy with `build_variant=dev`, `auth_plugin_paths=extras/codaf_night_owl`, `enable_offline_oauth=true` and `oauth_client_id=<custom OAuth app>`. That app needs device-code authorization enabled by Databricks support and the scopes `model-serving ai-gateway genie files offline_access`; Setup & Auth shows which of these are missing.
+   - Default **`marketplace` target** in `databricks.yml` uses `sync.exclude` to keep `docs/`, `tests/`, `scripts/`, `project-knowhow/` and any `extras/` out of the synced app, enforced in CI by `scripts/audit_marketplace_build.py`.
+   - **Night Owl** (the old unattended terminal-auth plugin) was removed (#160). "Sign in with secure code" replaces it, and the Browser Terminal, off by default, uses OBO only.
 4. **FEVM Arca IP Allowlist (Databricks-Internal Dev Only):**
    - FEVM workspaces block Arca egress IPs by default (`FEVM-514`). Never disable IP ACL or edit `fevm-managed-allowlist-DoNotModify`. Add a separate `/32` `ALLOW` list for Arca's 4 egress IPs from your laptop on VPN.
 
@@ -48,7 +48,7 @@ Because CoDAF pushes agent-produced branches to the factory repository (after pa
 uv run --no-sync pytest -v
 
 # Lint & Marketplace exclusion audit
-uv run --no-sync ruff check backend extras scripts tests
+uv run --no-sync ruff check backend scripts tests
 uv run --no-sync python scripts/audit_marketplace_build.py
 
 # Frontend tests & production build

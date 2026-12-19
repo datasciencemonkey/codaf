@@ -121,7 +121,6 @@ const GATEWAY_TONES: Record<UgPhase, FabricTone> = {
   provisioning: "idle",
   awaiting_bearer: "idle",
   awaiting_session: "warn",
-  paused_auth: "warn",
   idle: "warn",
   error: "err",
   disabled: "idle",

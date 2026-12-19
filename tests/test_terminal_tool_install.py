@@ -25,6 +25,8 @@ from codaf.terminal.tool_install import (
     parse_sha256sums,
 )
 
+pytestmark = pytest.mark.terminal
+
 
 def _cli_zip(payload: bytes = b"#!/bin/sh\necho 'Databricks CLI v1.31.0'\n") -> bytes:
     buf = io.BytesIO()

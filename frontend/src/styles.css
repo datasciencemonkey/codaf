@@ -1708,12 +1708,6 @@ input::placeholder {
   color: var(--warn);
 }
 
-.codaf-ug-auth.is-paused .codaf-ug-auth-badge {
-  background: var(--warn-tint);
-  border-color: var(--warn-border);
-  color: var(--warn);
-}
-
 /* #126: wrap between words and scopes only, never inside "ai-gateway" or "model-serving". */
 .codaf-ug-auth-text {
   min-width: 0;
@@ -1735,123 +1729,6 @@ input::placeholder {
   color: var(--ink-muted);
   font-size: 0.85rem;
   line-height: 1.5;
-}
-
-/* #122: OBO <-> plugin-mode knob. Calm segmented toggle; labels and badge come from the server. */
-.codaf-auth-knob {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-  font-size: 0.78rem;
-  color: var(--ink-muted);
-}
-
-.codaf-auth-knob-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.codaf-auth-knob-toggle {
-  display: inline-flex;
-  flex-shrink: 0;
-  padding: 2px;
-  border: 1px solid var(--rule);
-  border-radius: 999px;
-  background: var(--surface-subtle);
-}
-
-.codaf-auth-knob-toggle button {
-  min-height: 28px;
-  padding: 2px 12px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--ink-secondary);
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  box-shadow: none;
-}
-
-.codaf-auth-knob-toggle button.is-on {
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: 0 0 0 1px var(--rule);
-}
-
-.codaf-auth-knob[data-state="active"] .codaf-auth-knob-toggle button.is-on[data-mode]:not([data-mode="obo"]) {
-  background: var(--ok-tint);
-  color: var(--ok);
-  box-shadow: 0 0 0 1px var(--ok-border);
-}
-
-.codaf-auth-knob[data-state="paused_auth"] .codaf-auth-knob-toggle button.is-on:not([data-mode="obo"]),
-.codaf-auth-knob[data-state="enabling"] .codaf-auth-knob-toggle button.is-on:not([data-mode="obo"]) {
-  background: var(--warn-tint);
-  color: var(--warn);
-  box-shadow: 0 0 0 1px var(--warn-border);
-}
-
-.codaf-auth-knob-toggle button:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.codaf-auth-knob-badge {
-  min-width: 0;
-  overflow-wrap: break-word;
-}
-
-.codaf-auth-knob-code,
-.codaf-auth-knob-detail {
-  margin: 0;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.codaf-auth-knob-code a {
-  color: var(--ink);
-  font-weight: 600;
-  text-underline-offset: 2px;
-}
-
-.codaf-auth-knob-code code {
-  padding: 1px 6px;
-  border: 1px solid var(--warn-border);
-  border-radius: 6px;
-  background: var(--warn-tint);
-  color: var(--ink);
-  font-family: var(--font-mono);
-  font-weight: 700;
-  letter-spacing: 0.08em;
-}
-
-.codaf-auth-knob-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.codaf-auth-knob-forget {
-  padding: 2px 4px;
-  border: 0;
-  background: transparent;
-  color: var(--ink-muted);
-  font-size: 0.75rem;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  box-shadow: none;
-}
-
-.codaf-auth-knob-error {
-  margin: 0;
-  color: var(--err);
-  overflow-wrap: break-word;
 }
 
 .codaf-ug-launchers {
@@ -2504,42 +2381,7 @@ code {
   gap: 8px;
 }
 
-/* #127: unattended terminal auth prerequisites. Each var, value and scope stays one unbroken
-   token (a var may break only at "=" when its configured value is long). */
-.codaf-prereq-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 12px 0 0;
-  padding: 0;
-  list-style: none;
-  font-size: 0.84rem;
-  line-height: 1.6;
-}
-
-.codaf-prereq-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  gap: 4px 10px;
-  min-width: 0;
-}
-
-.codaf-prereq-row > :first-child {
-  justify-self: start;
-  min-width: 0;
-}
-
-.codaf-prereq-row > .codaf-pill {
-  justify-self: end;
-}
-
-.codaf-prereq-var {
-  font-size: 0.75rem;
-}
-
-.codaf-prereq-var > span,
-.codaf-prereq-scope,
+/* An inline DAB var stays one unbroken token. */
 .codaf-prereq-cmd {
   white-space: nowrap;
 }

@@ -171,7 +171,7 @@ UI (from the owner conversation):
 ```
 
 ### 6.3 What this replaces
-- The Night Owl plugin's device-code flow moves into core as this button. `extras/codaf_night_owl/` and its `build_variant=dev` gate are retired by the build issues; `scripts/audit_marketplace_build.py`'s ban on `all-apis` / `databricks-cli` strings in `backend/codaf/` is relaxed to allow exactly the identity module that implements §6.2.
+- The Night Owl plugin's device-code flow moves into core as this button. `extras/codaf_night_owl/`, its `build_variant=dev` gate and the `codaf.auth_plugins` seam are removed (#160); `scripts/audit_marketplace_build.py`'s ban on `all-apis` / `databricks-cli` strings in `backend/codaf/` is relaxed to allow exactly the identity module that implements §6.2.
 - The custom-OAuth-app prerequisite and copy are removed.
 
 ### 6.4 Background identity matrix *(Decided: owner decision, 2026-12-18)*
@@ -406,7 +406,7 @@ This extends the CoDAF spec's Claude-only `ask_human` resume (§5.4) to Codex an
 - **Human approval** in the Gate (CoDAF Gate #1), Attention Queue answers, retry and cancel no longer require "WebAuthn-verified" `owner_browser`; they require an authenticated `owner_browser` request (owner + JWKS + `Origin` + CSRF).
 - **`ug configure` in the app / terminal:** not used. Workers call agents directly (§7.3).
 - **State:** Lakebase (unchanged).
-- **Night Owl:** replaced by §6.2.
+- **Night Owl:** replaced by §6.2 and removed (#160, owner decision 2026-12-19), together with the `codaf.auth_plugins` seam and the terminal auth-mode knob. The in-app terminal stays behind its off-by-default `enable_terminal` flag and uses OBO only; its tests are the opt-in `terminal` pytest group, run by the CI `terminal` job.
 
 ---
 
@@ -482,7 +482,7 @@ This extends the CoDAF spec's Claude-only `ask_human` resume (§5.4) to Codex an
 | # | Issue | File scope |
 |---|---|---|
 | 0 | Interfaces: `CredentialProvider` (OBO vs secure-code, §6.4), `SandboxClient` (create/exec/upload/download/delete, with a fake), `MainAgent` (§5.1), and `prepare_worker(sandbox_client, attempt) -> PreparedWorker` (bootstrap + preflight contract, §9.0). The registration hook exposes named slots: `broker` (built at `runtime.py:348`), `target_resolver` (`:395`), `sandbox_client`, `prepare_worker` | new `backend/codaf/interfaces/**`, the `runtime.py` registration hook, `db/migrations.py` reservation scheme |
-| 1 | Targets and packaging: scopes, terminal off, `app.yaml` resources, tag-tree audit, release-tag job with `frontend/dist`, retire `extras/codaf_night_owl/` | `databricks.yml`, `app.yaml`, `scripts/audit_marketplace_build.py`, `.github/workflows/**`, `extras/**` |
+| 1 | Targets and packaging: scopes, terminal off, `app.yaml` resources, tag-tree audit, release-tag job with `frontend/dist` (`extras/codaf_night_owl/` already removed in #160) | `databricks.yml`, `app.yaml`, `scripts/audit_marketplace_build.py`, `.github/workflows/**`, `extras/**` |
 | 2 | Remove passkeys | `auth/webauthn.py`, `api/webauthn.py`, `db/webauthn_store.py`, WebAuthn parts of `auth/middleware.py`, frontend passkey UI |
 | 3 | Runtime owner binding (§4) | `config.py`, `auth/middleware.py` (owner compare), `codaf.install_owner` migration, frontend claim screen |
 | 4 | Secure-code sign-in and key bootstrap (§6.2, §6.5) | new `auth/secure_code.py`, `api/auth.py`, `auth/broker.py` (reuse), `auth/cred_store.py`, header button and states |
@@ -518,8 +518,8 @@ This extends the CoDAF spec's Claude-only `ask_human` resume (§5.4) to Codex an
 2. **Issue 7, forged approval hash:** `approval_requests.jsonl` is agent-writable. The app must recompute `sha256` from the command text it displays and never trust a supplied hash.
 3. **Issue 7, Codex approvals:** execpolicy `forbidden` rules (§9.3) still block an owner-approved command; generate rules per attempt with approved commands left out.
 4. **Issue 2 scope:** removing WebAuthn also touches `config.py`, `runtime.py`, `api/attention.py`, `api/auth.py`, `app.py`, `server.py`, `protocols.py`. Re-split or sequence it after 3, 4, 7, 8.
-5. **Tag-tree audit (§11):** today's `audit_marketplace_build.py` rules fail on any `extras/`, `docs/`, `tests/` path and on Night Owl text in `.md` files, all present in a tag tree. Say which rules change.
-6. **§6.5 claim is wrong:** losing `CODAF_CRED_KEY` loses more than the secure-code credential; it also derives HMAC keys for Genie approvals and the terminal auth mode (`runtime.py:282,371,442`). Correct before cutting the key-bootstrap work.
+5. **Tag-tree audit (§11):** today's `audit_marketplace_build.py` rules fail on any `extras/`, `docs/`, `tests/` path, all present in a tag tree (`extras/` itself is gone since #160), and the Night Owl name ban would hit the docs and tests that still record its removal. Say which rules change.
+6. **§6.5 claim is wrong:** losing `CODAF_CRED_KEY` loses more than the secure-code credential; it also derives the row-HMAC keys for WebAuthn credentials and Genie approvals (`runtime.py`, `derive_keyring`; the terminal auth-mode row lost its last reader in #160). Correct before cutting the key-bootstrap work.
 7. **Signed-out runs (§6.4):** "create inside the approving request" changes the approval route (`attention.py:306`) and the Gate path; assign it to issues 5 and 7 explicitly.
 8. **Cross-run forgery:** a worker can write other runs' folders under the same user and forge their `result.json`. Mitigated by BundleChecker and no auto-merge; consider per-run signed results.
 9. **Unverified items** now owned by issue 6 (see §18): group removal, Codex `/etc/codex/rules/`, Codex `[otel]`, `continueOnBlock`.

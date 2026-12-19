@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Any
 
 from codaf.security.child_env import build_child_env
-from codaf.terminal.auth_modes import TerminalAuthModes
 from codaf.terminal.bearer_sidecar import OboTokenCache
 from codaf.terminal.bearer_source import (
     OBO_MODE,
@@ -278,47 +277,6 @@ BearerProbe = Callable[[], Awaitable[bool]]
 _MAX_ERROR_CHARS = 160
 
 
-# Neutral badge copy for knob states whose plugin badge may promise coding agents (#126).
-_NO_AGENT_BADGES = {
-    "active": "On · the terminal stays signed in while you're away",
-    "off": "Off · the terminal uses your browser session",
-}
-
-
-_NO_AGENT_PAUSED_ERROR = (
-    "Databricks ended this session. Sign in again to keep the terminal signed in."
-)
-
-
-def _without_agent_claims(knob: dict[str, Any]) -> dict[str, Any]:
-    """With neither claude nor codex installed, no knob copy may claim agents are running."""
-    options = []
-    for o in knob.get("options") or []:
-        if not isinstance(o, Mapping):
-            options.append(o)
-            continue
-        o = dict(o)
-        badge = _NO_AGENT_BADGES.get(str(o.get("state")))
-        if badge and o.get("badge"):
-            o["badge"] = badge
-        if o.get("state") == "paused_auth" and "agent" in str(o.get("error") or "").lower():
-            o["error"] = _NO_AGENT_PAUSED_ERROR
-        options.append(o)
-    return {**knob, "options": options}
-
-
-def _selected_mode_paused(knob: Mapping[str, Any] | None) -> bool:
-    """The knob's selected plugin mode reports `paused_auth` (its session needs a re-login)."""
-    if not knob:
-        return False
-    selected = knob.get("selected")
-    return any(
-        o.get("id") == selected and o.get("state") == "paused_auth"
-        for o in knob.get("options") or []
-        if isinstance(o, Mapping)
-    )
-
-
 def _log_detail(text: str) -> str:
     return " | ".join(line.strip() for line in (text or "").splitlines() if line.strip())[-500:]
 
@@ -367,7 +325,6 @@ class UgTerminalProvisioner:
         bearer_socket: Path | None = None,
         metadata_service_url: str | None = None,
         bearer_source: TerminalBearerSource | None = None,
-        auth_modes: TerminalAuthModes | None = None,
         obo_cache: OboTokenCache | None = None,
         claude_model: str = DEFAULT_SYSTEM_AI_CLAUDE_MODEL,
         codex_model: str = DEFAULT_SYSTEM_AI_CODEX_MODEL,
@@ -388,7 +345,6 @@ class UgTerminalProvisioner:
         self._bearer_socket = bearer_socket
         self._metadata_service_url = metadata_service_url
         self._bearer_source = bearer_source
-        self.auth_modes = auth_modes
         self._obo_cache = obo_cache
         self._claude_model = claude_model
         self._codex_model = codex_model
@@ -490,17 +446,13 @@ class UgTerminalProvisioner:
             self._cli_probed = cli_bin  # probe each binary once, not on every 3s poll
             self._cli_version = self._format_semver(await self._probe_version(cli_bin))
         agents = self._detect_agents()
-        # The selected mode's seam is the truth: Ready means a bearer is being served right now.
+        # The bearer seam is the truth: Ready means a bearer is being served right now.
         serving: Bearer | None = None
         if self._bearer_source is not None:
             serving = await self._bearer_source()
             bearer_ready = serving is not None
         else:
             bearer_ready = await self._bearer_ready()
-        knob = await self.auth_modes.knob() if self.auth_modes is not None else None
-        if knob is not None and not (agents["claude"] or agents["codex"]):
-            knob = _without_agent_claims(knob)
-        paused = not bearer_ready and _selected_mode_paused(knob)
         components = {
             "ug": {"ready": ug_bin is not None, "version": self._ug_version if ug_bin else None},
             "databricks_cli": {
@@ -516,10 +468,6 @@ class UgTerminalProvisioner:
         all_ready = all(components[k]["ready"] for k in required)
         if self._installing:
             phase = "provisioning"
-        elif paused:
-            # The selected unattended mode needs one re-login; a stored setup error stays in
-            # `error` so the bar shows it beside Retry, but the pill and auth line agree.
-            phase = "paused_auth"
         elif self._last_error:
             phase = "error"
         elif all_ready:
@@ -547,18 +495,11 @@ class UgTerminalProvisioner:
             "agents_detected": agents,
             "installing": self._installing,
             "last_error": self._last_error,
-            "auth": self._auth_status(
-                bearer_ready, serving=serving, knob=knob, paused=paused
-            ),
+            "auth": self._auth_status(bearer_ready, serving=serving),
         }
 
     def _auth_status(
-        self,
-        bearer_ready: bool,
-        *,
-        serving: Bearer | None,
-        knob: dict[str, Any] | None,
-        paused: bool,
+        self, bearer_ready: bool, *, serving: Bearer | None
     ) -> dict[str, Any] | None:
         """Terminal auth indicator: active bearer mode, origin, scope limits (#121). No secrets."""
         if not self._metadata_service_url or not self._workspace_url:
@@ -575,12 +516,8 @@ class UgTerminalProvisioner:
             "cli_auth": METADATA_SERVICE_AUTH_TYPE,
             "scopes": scopes,
             "ready": ready,
-            # The selected plugin mode's session ended and it serves nothing until a re-login.
-            "paused": paused,
             "origin": origin,
             "conflict": self._cli_profile_conflict(),
-            # The OBO <-> plugin-mode knob (#122); None when no auth plugin added a mode.
-            "knob": knob,
         }
 
     def _cli_profile_conflict(self) -> str | None:

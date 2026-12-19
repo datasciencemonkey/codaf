@@ -3,10 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
-
-if TYPE_CHECKING:
-    from fastapi import APIRouter
+from typing import Protocol, runtime_checkable
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,23 +53,6 @@ class WebAuthnCredentialStore(Protocol):
     async def update_sign_count(self, cred_id: str, new_sign_count: int) -> None: ...
 
     async def delete_credential(self, owner_user: str, cred_id: str) -> bool: ...
-
-
-@runtime_checkable
-class AuthPlugin(Protocol):
-    """Optional entry-point plugin contract (codaf.auth_plugins) for non-Marketplace extras.
-
-    Every hook is optional except ``name``: ``get_router() -> APIRouter`` mounts routes on the
-    main app, ``async start(ctx: AuthPluginContext)`` runs at runtime boot (e.g. to register a
-    terminal bearer mode), and ``async aclose()`` runs at shutdown.
-    """
-
-    name: str
-
-
-@runtime_checkable
-class RouterAuthPlugin(AuthPlugin, Protocol):
-    def get_router(self) -> APIRouter: ...
 
 
 class FakeCredentialBroker:

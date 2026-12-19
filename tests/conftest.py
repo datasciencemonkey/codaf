@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import shutil
 import tempfile
 from collections.abc import AsyncIterator, Iterator
@@ -39,10 +40,34 @@ def _is_chrome_module(path: Path) -> bool:
     return path.name.startswith("test_e2e_")
 
 
+def _is_terminal_module(path: Path) -> bool:
+    return path.name.startswith(("test_terminal", "test_e2e_terminal_"))
+
+
 def pytest_itemcollected(item: pytest.Item) -> None:
-    """Safety net: a ``test_e2e_*.py`` file that forgot its ``pytestmark`` is still a chrome CUJ."""
+    """Safety net for a file that forgot its ``pytestmark``.
+
+    A ``test_e2e_*.py`` file is still a chrome CUJ, and a ``test_terminal*.py`` or
+    ``test_e2e_terminal_*.py`` file is still a terminal test.
+    """
     if _is_chrome_module(item.path) and item.get_closest_marker("chrome") is None:
         item.add_marker(pytest.mark.chrome)
+    if _is_terminal_module(item.path) and item.get_closest_marker("terminal") is None:
+        item.add_marker(pytest.mark.terminal)
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Terminal tests run only when the ``-m`` expression names ``terminal``.
+
+    So ``-m chrome`` leaves out the terminal Chrome CUJs, which the ``-m terminal`` run (the
+    CI ``terminal`` job) owns: a test that is both runs once, not in two jobs.
+    """
+    if re.search(r"\bterminal\b", config.option.markexpr or ""):
+        return
+    dropped = [i for i in items if i.get_closest_marker("terminal") is not None]
+    if dropped:
+        config.hook.pytest_deselected(items=dropped)
+        items[:] = [i for i in items if i.get_closest_marker("terminal") is None]
 
 
 @pytest.hookimpl(hookwrapper=True)

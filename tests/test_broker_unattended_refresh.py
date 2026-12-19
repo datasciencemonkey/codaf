@@ -1,4 +1,4 @@
-"""TDD: neutral broker seams an unattended bearer mode needs (#122).
+"""TDD: broker refresh and sign-out seams (#122; secure-code sign-out uses `forget_session`).
 
 `get_access_bearer(min_valid_seconds=...)` lets a background refresher rotate the single-use refresh
 token *before* consumers' caches could outlive the access token, and `forget_session()` wipes the

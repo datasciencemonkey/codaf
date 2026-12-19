@@ -13,6 +13,8 @@ from codaf.config import load_settings
 from codaf.protocols import FakeCredentialBroker
 from codaf.runtime import bootstrap_runtime
 
+pytestmark = pytest.mark.terminal
+
 WS = "https://ws-121.cloud.databricks.com"
 
 
@@ -65,19 +67,6 @@ async def test_runtime_serves_cli_bearer_through_the_same_seam_as_ug(
             assert resp.json()["access_token"] == "runtime-obo-121"
             assert await rt.bearer_sidecar.resolve_bearer() == "runtime-obo-121"
     assert rt.metadata_service.url is None
-
-
-async def test_terminal_off_means_no_metadata_service(pg_dsn: str, tmp_path: Path) -> None:
-    await _fresh_schema(pg_dsn)
-    async with bootstrap_runtime(
-        _settings(tmp_path, terminal=False),  # type: ignore[arg-type]
-        dsn=pg_dsn,
-        workspace_host=WS,
-        cred_key="v1:test-key-121",
-        broker_override=FakeCredentialBroker(),
-    ) as rt:
-        assert rt.metadata_service is None
-        assert rt.bearer_sidecar is None
 
 
 async def test_failed_terminal_setup_never_leaks_the_sidecar_socket(

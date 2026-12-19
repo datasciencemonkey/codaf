@@ -3,8 +3,8 @@
 Every Browser Terminal consumer of the owner's Databricks bearer — the `0600` Unix-socket sidecar
 behind `DATABRICKS_BEARER_COMMAND` (`ug`, claude, codex) and the loopback metadata-service endpoint
 behind `DATABRICKS_AUTH_TYPE=metadata-service` (plain `databricks` CLI / SDKs) — resolves it through
-one `TerminalBearerSource`. Swapping where terminal bearers come from (e.g. a plugin-provided
-unattended source) is one `TerminalBearerSource.use(...)` call; nothing else changes.
+one `TerminalBearerSource`. Today it always serves OBO (with the CredentialBroker fallback);
+swapping where terminal bearers come from is one `TerminalBearerSource.use(...)` call.
 """
 
 from __future__ import annotations

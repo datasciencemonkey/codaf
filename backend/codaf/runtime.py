@@ -17,7 +17,6 @@ from psycopg.conninfo import make_conninfo
 from psycopg_pool import AsyncConnectionPool
 
 from codaf.a2ui.engine import A2UIEngine
-from codaf.api.registry import load_auth_plugins
 from codaf.auth.broker import DatabricksCredentialBroker
 from codaf.auth.cred_store import (
     EncryptedCredentialStore,
@@ -25,7 +24,6 @@ from codaf.auth.cred_store import (
     derive_legacy_sha256_keys,
 )
 from codaf.auth.databricks_oidc import DatabricksDeviceCodeClient
-from codaf.auth.plugin_context import AuthPluginContext
 from codaf.config import ConfigurationError, Settings
 from codaf.db.lakebase import (
     LakebaseOAuthCredentialProvider,
@@ -58,7 +56,6 @@ from codaf.interfaces.worker import PrepareWorker
 from codaf.llm.orchestrator import AnthropicOrchestrator
 from codaf.omnigent.supervisor import OmnigentHostSupervisor
 from codaf.protocols import CredentialBroker
-from codaf.terminal.auth_modes import PostgresTerminalAuthModeStore, TerminalAuthModes
 from codaf.terminal.bearer_sidecar import OboTokenCache, TerminalBearerSidecar
 from codaf.terminal.bearer_source import TerminalBearerSource, obo_bearer_source
 from codaf.terminal.manager import PtySessionManager
@@ -172,8 +169,6 @@ class BootstrappedRuntime:
     metadata_service: TerminalMetadataService | None = None
     ug_provisioner: UgTerminalProvisioner | None = None
     terminal_manager: PtySessionManager | None = None
-    terminal_auth_modes: TerminalAuthModes | None = None
-    auth_plugins: list[Any] = field(default_factory=list)
     sandbox_client: SandboxClient | None = None
     prepare_worker: PrepareWorker | None = None
 
@@ -201,9 +196,6 @@ class BootstrappedRuntime:
             main_app.state.ug_provisioner = self.ug_provisioner
         if self.terminal_manager is not None:
             main_app.state.terminal_manager = self.terminal_manager
-        if self.terminal_auth_modes is not None and self.terminal_auth_modes.has_modes:
-            # Only when a plugin contributed a mode: otherwise the knob routes stay 404.
-            main_app.state.terminal_auth_modes = self.terminal_auth_modes
 
     async def run_worker_loop(
         self,
@@ -293,33 +285,6 @@ class BootstrappedRuntime:
                     await asyncio.wait_for(self.omnigent_supervisor.stop(), timeout=5.0)
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(self.worker.stop(), timeout=5.0)
-
-
-async def _start_auth_plugins(settings: Settings, ctx: AuthPluginContext) -> list[Any]:
-    """Start optional `codaf.auth_plugins` (never in marketplace builds); a failure is not fatal."""
-    started: list[Any] = []
-    for name, plugin in load_auth_plugins(
-        settings.build_variant, plugin_paths=settings.auth_plugin_paths
-    ):
-        start = getattr(plugin, "start", None)
-        if not callable(start):
-            continue
-        try:
-            await start(ctx)
-        except Exception:
-            logger.exception("Auth plugin %s failed to start; continuing without it", name)
-            continue
-        started.append(plugin)
-        logger.info("Auth plugin %s started", name)
-    return started
-
-
-async def _close_auth_plugins(plugins: list[Any]) -> None:
-    for plugin in reversed(plugins):
-        aclose = getattr(plugin, "aclose", None)
-        if callable(aclose):
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(aclose(), timeout=5.0)
 
 
 @contextlib.asynccontextmanager
@@ -504,7 +469,6 @@ async def bootstrap_runtime(
         metadata_service: TerminalMetadataService | None = None
         ug_provisioner: UgTerminalProvisioner | None = None
         terminal_manager: PtySessionManager | None = None
-        auth_modes: TerminalAuthModes | None = None
         if settings.enable_terminal:
             try:
                 # One bearer seam (#121) for both terminal auth paths: the 0600 socket behind
@@ -512,15 +476,6 @@ async def bootstrap_runtime(
                 # endpoint behind DATABRICKS_AUTH_TYPE=metadata-service (plain `databricks`, SDKs).
                 obo_source = obo_bearer_source(obo_token_cache, broker)
                 terminal_bearer = TerminalBearerSource(obo_source)
-                # The OBO <-> plugin-mode knob (#122). Plugins register their modes below.
-                auth_modes = TerminalAuthModes(
-                    terminal_bearer,
-                    obo_source=obo_source,
-                    store=PostgresTerminalAuthModeStore(
-                        pool, hmac_keys=hmac_keys, active_hmac_key_id=active_key_id
-                    ),
-                    owner_user=settings.owner_user,
-                )
                 bearer_sidecar = TerminalBearerSidecar(
                     obo_cache=obo_token_cache, broker=broker, bearer_source=terminal_bearer
                 )
@@ -540,7 +495,6 @@ async def bootstrap_runtime(
                     bearer_socket=sock_path,
                     metadata_service_url=metadata_url,
                     bearer_source=terminal_bearer,
-                    auth_modes=auth_modes,
                     obo_cache=obo_token_cache,
                     claude_model=orchestrator_model,
                     bearer_probe=bearer_sidecar.has_bearer,
@@ -561,28 +515,7 @@ async def bootstrap_runtime(
                 if bearer_sidecar is not None:
                     await bearer_sidecar.aclose()
                 raise
-        started_plugins: list[Any] = []
         try:
-            started_plugins = await _start_auth_plugins(
-                settings,
-                AuthPluginContext(
-                    settings=settings,
-                    workspace_host=ws_host,
-                    db=pool,
-                    cred_store=cred_store,
-                    broker=broker,
-                    device_code_client=oidc_client,
-                    terminal_modes=auth_modes,
-                ),
-            )
-            if auth_modes is not None:
-                if auth_modes.has_modes:
-                    # A plugin offers an explicit unattended mode, so OBO means OBO only: its
-                    # broker fallback would otherwise keep serving that mode's stored credential
-                    # after the owner turned it OFF.
-                    auth_modes.use_obo_source(obo_bearer_source(obo_token_cache, None))
-                # Unattended agents keep their mode across restarts and redeploys.
-                await auth_modes.restore()
             yield BootstrappedRuntime(
                 dsn=effective_dsn,
                 redacted_dsn=redact_dsn(effective_dsn),
@@ -603,13 +536,10 @@ async def bootstrap_runtime(
                 metadata_service=metadata_service,
                 ug_provisioner=ug_provisioner,
                 terminal_manager=terminal_manager,
-                terminal_auth_modes=auth_modes,
-                auth_plugins=started_plugins,
                 sandbox_client=sandbox_client,
                 prepare_worker=prepare_worker,
             )
         finally:
-            await _close_auth_plugins(started_plugins)
             if ug_provisioner is not None:
                 await ug_provisioner.aclose()
             if metadata_service is not None:

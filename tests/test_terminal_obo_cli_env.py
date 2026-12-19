@@ -8,12 +8,16 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 from codaf.security.child_env import build_child_env
 from codaf.terminal.bearer_sidecar import OboTokenCache
 from codaf.terminal.bearer_source import Bearer, TerminalBearerSource
 from codaf.terminal.env import build_safe_pty_env
 from codaf.terminal.manager import PtySessionManager
 from codaf.terminal.ug_wiring import UgTerminalProvisioner, build_terminal_ug_env
+
+pytestmark = pytest.mark.terminal
 
 WS_BARE = "dbc-env-121.cloud.databricks.com"
 WS = f"https://{WS_BARE}"
@@ -149,10 +153,8 @@ async def test_status_reports_obo_auth_mode_scopes_and_readiness(tmp_path: Path)
         "cli_auth": "metadata-service",
         "scopes": ["model-serving", "ai-gateway", "genie", "files"],
         "ready": False,
-        "paused": False,
         "origin": None,
         "conflict": None,
-        "knob": None,  # no auth plugin -> OBO is the only mode (#122)
     }
     bearer.append(Bearer(token="t", expires_on=int(time.time()) + 60))
     status = await prov.status()

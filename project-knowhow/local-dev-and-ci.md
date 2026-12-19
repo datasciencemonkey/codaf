@@ -11,7 +11,7 @@ Verified lessons from Issue #1 on this Databricks Arca host.
 
 ## Clean Public Lockfiles (`scripts/rewrite_lockfiles.py`)
 - Both `uv lock` (with `UV_DEFAULT_INDEX`) and `npm install` (with Arca's global `/usr/local/etc/npmrc`) write `pypi-proxy.cloud.databricks.com` / `npm-proxy.cloud.databricks.com` URLs into `uv.lock` and `frontend/package-lock.json`.
-- Always run `uv run --no-sync python scripts/rewrite_lockfiles.py` before committing lockfile updates, then run `uv run --no-sync python scripts/audit_marketplace_build.py` (which fails CI if any `cloud.databricks.com` hostname remains in a lockfile or if Night Owl/PAT code enters `backend/codaf/`).
+- Always run `uv run --no-sync python scripts/rewrite_lockfiles.py` before committing lockfile updates, then run `uv run --no-sync python scripts/audit_marketplace_build.py` (which fails CI if any `cloud.databricks.com` hostname remains in a lockfile or if Night Owl or PAT-minting code enters `backend/codaf/`).
 
 ## DAB Schema Placement
 - `user_api_scopes` (`model-serving`, `sql`, `genie`, `files`, `vector-search`) belongs on the `resources.apps.<name>` object in root `databricks.yml`, **not** in `app.yaml`.

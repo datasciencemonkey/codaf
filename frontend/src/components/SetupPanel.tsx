@@ -10,117 +10,6 @@ export interface SetupStatusData {
     string,
     { binary: string; required: boolean; min_version: string; installed: boolean; path: string | null }
   >;
-  unattended_auth?: UnattendedAuthStatus;
-}
-
-/** Locally checkable unattended-terminal-auth config from /api/setup/status (#127). */
-export interface UnattendedAuthStatus {
-  build_variant: string;
-  plugin_paths: string[];
-  plugin_mode_loaded: boolean;
-  offline_oauth_enabled: boolean;
-  oauth_client_configured: boolean;
-}
-
-const UNATTENDED_SCOPES = ["model-serving", "ai-gateway", "genie", "files", "offline_access"];
-const SESSION_CAP_HOURS = 24;
-
-interface DabVarRow {
-  name: string;
-  value: string;
-  ok: boolean | null;
-}
-
-/** Set/Missing only where it can be true: a Marketplace build never loads the plugin at all. */
-function checkable(u: UnattendedAuthStatus | undefined): u is UnattendedAuthStatus {
-  return Boolean(u) && u?.build_variant !== "marketplace";
-}
-
-function dabVarRows(u: UnattendedAuthStatus | undefined): DabVarRow[] {
-  const paths = u?.plugin_paths ?? [];
-  const c = checkable(u);
-  return [
-    { name: "build_variant", value: "dev", ok: c ? u.build_variant === "dev" : null },
-    {
-      name: "auth_plugin_paths",
-      value: paths.length > 0 ? paths.join(",") : "extras/<plugin>",
-      // An installed (entry-point) plugin loads without a path.
-      ok: c ? paths.length > 0 || u.plugin_mode_loaded : null,
-    },
-    { name: "enable_offline_oauth", value: "true", ok: c ? u.offline_oauth_enabled : null },
-    { name: "oauth_client_id", value: "CLIENT_ID", ok: c ? u.oauth_client_configured : null },
-  ];
-}
-
-function PrereqState({ ok }: { ok: boolean | null }) {
-  if (ok === null) return null;
-  return <span className={ok ? "codaf-pill is-ok" : "codaf-pill is-warn"}>{ok ? "Set" : "Missing"}</span>;
-}
-
-function UnattendedAuthCard({ status }: { status: UnattendedAuthStatus | undefined }) {
-  const rows = dabVarRows(status);
-  const missing = rows.filter((r) => r.ok === false).length;
-  const c = checkable(status);
-  let summary: { text: string; tone: "ok" | "warn" | "neutral" } | null = null;
-  if (status && !c) summary = { text: "Dev deploys only", tone: "neutral" };
-  else if (c && missing > 0) summary = { text: `${missing} missing`, tone: "warn" };
-  else if (c && status.plugin_mode_loaded) summary = { text: "Ready in Terminal", tone: "ok" };
-  else if (c) summary = { text: "Not loaded", tone: "warn" };
-  return (
-    <article className="codaf-item" data-testid="setup-unattended-auth-card">
-      <div className="codaf-item-row">
-        <div className="codaf-item-copy">
-          <strong>Unattended Terminal Auth (Optional · dev deploys)</strong>
-          <div className="codaf-muted">
-            {c && missing === 0 && !status.plugin_mode_loaded
-              ? "Every var is set but no unattended mode loaded. Check the app logs (the Browser Terminal must be on)."
-              : "Keeps the terminal's CLIs and coding agents signed in while you're away. Once all of this is in place, turn it on from the Terminal bar."}
-          </div>
-        </div>
-        {summary && (
-          <span className={summary.tone === "neutral" ? "codaf-pill" : `codaf-pill is-${summary.tone}`}>
-            {summary.text}
-          </span>
-        )}
-      </div>
-      <ul className="codaf-prereq-list">
-        <li className="codaf-muted">
-          DAB vars for <code className="codaf-prereq-cmd">databricks bundle deploy -t dev</code>:
-        </li>
-        {rows.map((r) => (
-          <li key={r.name} className="codaf-prereq-row" data-testid={`unattended-prereq-${r.name}`}>
-            <code className="codaf-prereq-var">
-              <span>{r.name}=</span>
-              <wbr />
-              <span>{r.value}</span>
-            </code>
-            <PrereqState ok={r.ok} />
-          </li>
-        ))}
-        <li className="codaf-prereq-row" data-testid="unattended-prereq-oauth_app">
-          <span>
-            A custom OAuth app that Databricks support has enabled for device code authorization
-          </span>
-          {c && <span className="codaf-pill">Checked at login</span>}
-        </li>
-        <li className="codaf-prereq-row" data-testid="unattended-scopes">
-          <span>
-            Scopes on that app:{" "}
-            {UNATTENDED_SCOPES.map((scope, i) => (
-              <span key={scope}>
-                {i > 0 ? " " : ""}
-                <code className="codaf-prereq-scope">{scope}</code>
-              </span>
-            ))}
-          </span>
-          {c && <span className="codaf-pill">Checked at login</span>}
-        </li>
-        <li className="codaf-prereq-row codaf-muted">
-          Each session lasts at most {`${SESSION_CAP_HOURS}\u00a0h`}; then sign in again from the Terminal bar.
-        </li>
-      </ul>
-    </article>
-  );
 }
 
 export interface OmnigentStatusData {
@@ -313,8 +202,7 @@ export function SetupPanel({
                 <>
                   Signed in via Databricks SSO (interactive OBO). Overnight factory runs need
                   offline OAuth (<code className="codaf-prereq-cmd">enable_offline_oauth=true</code>{" "}
-                  + <code className="codaf-prereq-cmd">oauth_client_id</code>); for terminal agents,
-                  see Unattended Terminal Auth below.
+                  + <code className="codaf-prereq-cmd">oauth_client_id</code>).
                 </>
               )}
             </div>
@@ -328,8 +216,6 @@ export function SetupPanel({
           )}
         </div>
       </article>
-
-      <UnattendedAuthCard status={setup?.unattended_auth} />
 
       <article className="codaf-item" data-testid="setup-github-card">
         <div className="codaf-item-row">
