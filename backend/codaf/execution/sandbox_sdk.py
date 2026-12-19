@@ -21,7 +21,7 @@ import secrets
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
-from datetime import timedelta
+from datetime import UTC, timedelta
 from typing import Any, Protocol, TypeVar
 
 from codaf.interfaces.credentials import CredentialProvider
@@ -177,7 +177,7 @@ class SdkSandboxClient:
 
         try:
             return await asyncio.to_thread(run)
-        except (SandboxClientError, ValueError, TypeError):
+        except SandboxClientError:
             raise
         except Exception as exc:
             if on_not_found is not None and _is_not_found(exc):
@@ -194,7 +194,9 @@ class SdkSandboxClient:
             timeout = getattr(getattr(spec, "compute", None), "inactivity_timeout", None)
             idle = int(timeout.seconds) if timeout is not None else 0
         created = getattr(sandbox, "create_time", None)
-        created_at = created.ToDatetime().timestamp() if created is not None else time.time()
+        created_at = (
+            created.ToDatetime(tzinfo=UTC).timestamp() if created is not None else time.time()
+        )
         return SandboxInfo(
             sandbox_id=str(sandbox.name or "").removeprefix("sandboxes/"),
             name=str(sandbox.display_name or ""),
@@ -235,6 +237,18 @@ class SdkSandboxClient:
             ),
         )
         await self._call("create", lambda api: api.create_sandbox(body, sandbox_id))
+        try:
+            info = await self._wait_running(spec, sandbox_id)
+        except BaseException:
+            # Never leave an unreturned (so unrecordable, so unreapable) Sandbox behind.
+            try:
+                await self.delete(sandbox_id)
+            except Exception:  # noqa: S110 - the original failure is what the caller needs
+                pass
+            raise
+        return info
+
+    async def _wait_running(self, spec: SandboxSpec, sandbox_id: str) -> SandboxInfo:
         deadline = time.monotonic() + self._create_timeout
         state = SandboxState.PROVISIONING
         while True:
@@ -252,7 +266,6 @@ class SdkSandboxClient:
             if state is not SandboxState.PROVISIONING or time.monotonic() >= deadline:
                 break
             await asyncio.sleep(self._create_poll)
-        await self.delete(sandbox_id)
         raise SandboxClientError(
             f"sandbox {spec.name} did not reach RUNNING (last state {state.value}); deleted"
         )
@@ -493,7 +506,7 @@ class WorkspaceRunFolderReader:
 
         try:
             return await asyncio.to_thread(run)
-        except (SandboxClientError, ValueError):
+        except SandboxClientError:
             raise
         except Exception as exc:
             message = _redact(str(exc), token)

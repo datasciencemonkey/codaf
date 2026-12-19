@@ -101,9 +101,14 @@ class _Prepare:
 
 
 class _Agent:
-    """Exec handler: the launcher 'runs' and writes the run folder; ``kill -0`` reports liveness."""
+    """Exec handler: the launcher 'runs' and writes the run folder; ``kill -0`` reports liveness.
 
-    def __init__(self, folder: _RunFolder, *, result: dict[str, Any] | None, alive: bool = True):
+    ``alive=None`` (default): the worker is alive until result.json exists, as with the wrapper.
+    """
+
+    def __init__(
+        self, folder: _RunFolder, *, result: dict[str, Any] | None, alive: bool | None = None
+    ):
         self.folder = folder
         self.result = result
         self.alive = alive
@@ -119,7 +124,10 @@ class _Agent:
                 self.folder.files[f"{run_folder}/events.jsonl"] = b'{"type":"x"}\n'
             return ExecResult(exit_code=0, stdout="4242\n", stderr="")
         if call.argv[:2] == ("kill", "-0"):
-            return ExecResult(exit_code=0 if self.alive else 1, stdout="", stderr="")
+            alive = self.alive
+            if alive is None:
+                alive = not any(k.endswith("/result.json") for k in self.folder.files)
+            return ExecResult(exit_code=0 if alive else 1, stdout="", stderr="")
         return None
 
 
@@ -512,7 +520,7 @@ async def test_transient_poll_errors_are_tolerated_but_not_forever(tmp_path: Pat
 
 async def test_signed_out_mid_run_keeps_waiting(tmp_path: Path) -> None:
     dispatcher, client, folder = _dispatcher()
-    client.add_exec_handler(_Agent(folder, result=None, alive=True))
+    client.add_exec_handler(_Agent(folder, result=None))
     target = _target(dispatcher)
     handle = await target.create(run_id=RUN, factory_id="f", base_sha=BASE)
     calls = {"n": 0}
@@ -747,3 +755,124 @@ def test_launch_script_writes_a_failed_result_when_clone_fails(tmp_path: Path) -
         "exit_code": 3,
         "reason": "clone_failed",
     }
+
+
+# --- review fixes: lifecycle races, completion, deadlines --------------------------------------
+
+
+async def test_poll_stays_alive_until_start_has_returned(tmp_path: Path) -> None:
+    import asyncio
+
+    dispatcher, client, _ = _dispatcher(prepare=_Prepare(fail=True))
+    gate = asyncio.Event()
+    original = client.delete
+
+    async def slow_delete(sandbox_id: str) -> None:
+        await gate.wait()
+        await original(sandbox_id)
+
+    client.delete = slow_delete  # type: ignore[method-assign]
+    target = _target(dispatcher)
+    handle = await target.create(run_id=RUN, factory_id="f", base_sha=BASE)
+    task = asyncio.create_task(
+        target.start(
+            handle, run_bundle_dir=_bundle(tmp_path), repo_bundle_path=None, run_folder=tmp_path
+        )
+    )
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert target.attempt is not None and target.attempt.state is AttemptState.HARDENING_FAILED
+    assert (await target.poll(handle)).alive is True  # delete still in flight
+    gate.set()
+    with pytest.raises(HardeningFailedError):
+        await task
+    assert (await target.poll(handle)).alive is False
+
+
+async def test_a_failing_delete_does_not_mask_the_hardening_error(tmp_path: Path) -> None:
+    dispatcher, client, _ = _dispatcher(prepare=_Prepare(fail=True))
+
+    async def broken_delete(sandbox_id: str) -> None:
+        raise SandboxClientError("delete failed")
+
+    client.delete = broken_delete  # type: ignore[method-assign]
+    target = _target(dispatcher)
+    handle = await target.create(run_id=RUN, factory_id="f", base_sha=BASE)
+    with pytest.raises(HardeningFailedError):
+        await target.start(
+            handle, run_bundle_dir=_bundle(tmp_path), repo_bundle_path=None, run_folder=tmp_path
+        )
+
+
+async def test_result_json_counts_only_once_the_worker_has_exited(tmp_path: Path) -> None:
+    dispatcher, client, folder = _dispatcher()
+    agent = _Agent(folder, result={"status": "ok"}, alive=True)
+    kills = {"n": 0}
+
+    def liveness(call: ExecCall) -> ExecResult | None:
+        if call.argv[:2] == ("kill", "-0"):
+            kills["n"] += 1
+            return ExecResult(exit_code=0 if kills["n"] < 4 else 1, stdout="", stderr="")
+        return None
+
+    client.add_exec_handler(liveness)
+    client.add_exec_handler(agent)
+    target = _target(dispatcher)
+    handle = await target.create(run_id=RUN, factory_id="f", base_sha=BASE)
+    await target.start(
+        handle, run_bundle_dir=_bundle(tmp_path), repo_bundle_path=None, run_folder=tmp_path
+    )
+    assert kills["n"] == 4  # kept polling while the worker was alive
+    assert target.attempt is not None and target.attempt.state is AttemptState.RESULT_READY
+
+
+async def test_early_result_with_a_worker_that_never_exits_times_out(tmp_path: Path) -> None:
+    dispatcher, client, folder = _dispatcher()
+    client.add_exec_handler(_Agent(folder, result={"status": "ok"}, alive=True))
+    target = _target(dispatcher)
+    ticks = iter(range(0, 10**9, 10_000))
+    target._monotonic = lambda: float(next(ticks))  # noqa: SLF001
+    handle = await target.create(run_id=RUN, factory_id="f", base_sha=BASE)
+    with pytest.raises(SandboxRunError) as info:
+        await target.start(
+            handle, run_bundle_dir=_bundle(tmp_path), repo_bundle_path=None, run_folder=tmp_path
+        )
+    assert info.value.failure_reason == "timed_out"
+
+
+async def test_a_hung_prepare_worker_is_bounded_by_the_attempt_deadline(tmp_path: Path) -> None:
+    import asyncio
+
+    class _Hang(_Prepare):
+        async def __call__(self, client: Any, attempt: WorkerAttempt) -> PreparedWorker:
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+    dispatcher, client, _ = _dispatcher(prepare=_Hang())
+    target = _target(dispatcher)
+    clock = {"t": 0.0}
+    target._monotonic = lambda: clock["t"]  # noqa: SLF001
+    handle = await target.create(run_id=RUN, factory_id="f", base_sha=BASE)
+    clock["t"] = 30 * 60 + 600 - 0.05  # 50 ms of the attempt budget left
+    with pytest.raises(SandboxRunError) as info:
+        await target.start(
+            handle, run_bundle_dir=_bundle(tmp_path), repo_bundle_path=None, run_folder=tmp_path
+        )
+    assert info.value.failure_reason == "timed_out"
+    assert target.attempt is not None and target.attempt.state is AttemptState.TIMED_OUT
+    assert client.list_all() == []
+
+
+async def test_an_oversize_prompt_fails_the_launch_cleanly(tmp_path: Path) -> None:
+    dispatcher, client, folder = _dispatcher()
+    client.add_exec_handler(_Agent(folder, result={"status": "ok"}))
+    bundle = _bundle(tmp_path)
+    (bundle / "instructions.md").write_text("x" * (200 * 1024), encoding="utf-8")
+    target = _target(dispatcher)
+    handle = await target.create(run_id=RUN, factory_id="f", base_sha=BASE)
+    with pytest.raises(SandboxRunError) as info:
+        await target.start(
+            handle, run_bundle_dir=bundle, repo_bundle_path=None, run_folder=tmp_path
+        )
+    assert info.value.failure_reason == "launch_failed"
+    assert "too large" in str(info.value)

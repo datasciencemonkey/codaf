@@ -509,3 +509,50 @@ async def test_run_folder_reader_refuses_non_files_oversize_and_bad_paths() -> N
     for bad in ("/etc/passwd", f"{base}/../x", "relative"):
         with pytest.raises(ValueError):
             await reader.read_file(bad, max_bytes=64)
+
+
+async def test_a_failing_running_poll_still_deletes_the_new_sandbox() -> None:
+    api = _FakeSdkSandbox(pending_polls=10)
+    client, _ = _client(api)
+    calls = {"n": 0}
+    original = api.get_sandbox
+
+    def flaky(name: str) -> sdk.Sandbox:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("transport reset")
+        return original(name)
+
+    api.get_sandbox = flaky  # type: ignore[method-assign]
+    with pytest.raises(SandboxClientError):
+        await _running(client)
+    assert api.boxes == {} and api.deleted
+
+
+async def test_sdk_value_errors_are_redacted_too() -> None:
+    api = _FakeSdkSandbox()
+    client, _ = _client(api)
+
+    def bad(name: str) -> sdk.Sandbox:
+        raise ValueError(f"bad config with {TOKEN}")
+
+    api.get_sandbox = bad  # type: ignore[method-assign]
+    with pytest.raises(SandboxClientError) as info:
+        await client.get("x")
+    assert TOKEN not in str(info.value)
+
+
+async def test_created_at_is_read_as_utc() -> None:
+    from datetime import UTC, datetime
+
+    from google.protobuf.timestamp_pb2 import Timestamp
+
+    api = _FakeSdkSandbox()
+    client, _ = _client(api)
+    sandbox_id = await _running(client)
+    ts = Timestamp()
+    ts.FromDatetime(datetime(2026, 12, 19, 12, 0, tzinfo=UTC))
+    api.boxes[f"sandboxes/{sandbox_id}"].create_time = ts
+    info = await client.get(sandbox_id)
+    assert info is not None
+    assert info.created_at == datetime(2026, 12, 19, 12, 0, tzinfo=UTC).timestamp()

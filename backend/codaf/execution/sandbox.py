@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import urlsplit
 
 from codaf.execution.artifacts import (
@@ -96,6 +96,8 @@ from codaf.protocols import CredentialBroker
 
 logger = logging.getLogger(__name__)
 
+T = TypeVar("T")
+
 WORK_ROOT = f"/home/{WORKER_USER}/.partyfact"
 """Per-run inputs live in ``WORK_ROOT/<run_id>/`` inside the Sandbox (never in the run folder)."""
 
@@ -120,6 +122,9 @@ RUN_FOLDER_FILES: tuple[tuple[str, int, bool], ...] = (
     ("input_request.json", MAX_INPUT_REQUEST_BYTES, False),
     ("report.json", MAX_REPORT_JSON_BYTES, False),
 )
+
+# Linux caps one argv string at 128 KiB (MAX_ARG_STRLEN); the prompt travels as one item.
+MAX_PROMPT_BYTES = 96 * 1024
 
 # Pinned worker models (spec §7.3).
 CODEX_MODEL = "system.ai.gpt-5-6-sol"
@@ -330,7 +335,8 @@ class SandboxTarget:
         self._clone_url: str | None = None
         self._base_sha: str | None = None
         self._pid: str | None = None
-        self._done = False
+        self._deadline: float | None = None
+        self._finished = False
         self.attempt: SandboxAttemptRecord | None = None
 
     @property
@@ -375,6 +381,8 @@ class SandboxTarget:
         spec = SandboxSpec(
             name=run_sandbox_name(run_id), idle_timeout_seconds=self.idle_timeout_seconds
         )
+        # One budget bounds the whole attempt (prepare, launch, poll): wall clock + grace.
+        self._deadline = self._monotonic() + self._wall_clock + RESULT_GRACE_SECONDS
         try:
             info = await self._client.create(spec)
         except CredentialUnavailableError as exc:
@@ -398,6 +406,37 @@ class SandboxTarget:
         repo_bundle_path: Path | None,
         run_folder: Path,
     ) -> TargetHandle:
+        try:
+            return await self._start(handle, run_bundle_dir, repo_bundle_path)
+        finally:
+            # poll() reports alive until here, so the worker never reconciles an attempt whose
+            # start (including a hardening-failure delete) is still in flight.
+            self._finished = True
+
+    def _remaining(self) -> float:
+        assert self._deadline is not None
+        return self._deadline - self._monotonic()
+
+    async def _bounded(self, handle: TargetHandle, phase: str, aw: Awaitable[T]) -> T:
+        """Await ``aw`` within the attempt budget; on expiry mark timed_out and delete."""
+        try:
+            return await asyncio.wait_for(aw, timeout=max(self._remaining(), 0.01))
+        except TimeoutError:
+            self._mark(AttemptState.TIMED_OUT, "timed_out")
+            await self._cleanup_quietly(handle)
+            raise SandboxRunError(
+                "timed_out", f"{phase} did not finish within the attempt's wall-clock budget"
+            ) from None
+
+    async def _cleanup_quietly(self, handle: TargetHandle) -> None:
+        try:
+            await self.cleanup(handle)
+        except Exception as exc:  # the original failure matters more; the reaper retries
+            logger.warning("Could not delete Sandbox %s: %s", handle.sandbox_id, exc)
+
+    async def _start(
+        self, handle: TargetHandle, run_bundle_dir: Path, repo_bundle_path: Path | None
+    ) -> TargetHandle:
         if self.attempt is None or self._prepare is None or handle.sandbox_id is None:
             raise SandboxRunError("not_created", "start called before create")
         if repo_bundle_path is not None:
@@ -414,22 +453,31 @@ class SandboxTarget:
             run_folder=self.run_folder(handle.run_id),
         )
         try:
-            prepared = await self._prepare(self._client, attempt)
+            prepared = await self._bounded(
+                handle, "prepare_worker", self._prepare(self._client, attempt)
+            )
             if not isinstance(prepared, PreparedWorker) or prepared.attempt != attempt:
                 raise HardeningFailedError(
                     attempt.attempt_id, (), "prepare_worker did not return this attempt"
                 )
+        except SandboxRunError:
+            raise
         except HardeningFailedError:
             self._mark(AttemptState.HARDENING_FAILED, "hardening_failed")
-            await self.cleanup(handle)
+            await self._cleanup_quietly(handle)
             raise
         except Exception:
             self._mark(AttemptState.FAILED, "prepare_worker_error")
-            await self.cleanup(handle)
+            await self._cleanup_quietly(handle)
             raise
         self._mark(AttemptState.PREPARED)
         try:
-            await self._launch(handle, prepared, run_bundle_dir)
+            await self._bounded(handle, "launch", self._launch(handle, prepared, run_bundle_dir))
+        except SandboxRunError as exc:
+            if exc.failure_reason == "timed_out":
+                raise
+            self._mark(AttemptState.FAILED, "launch_failed")
+            raise SandboxRunError("launch_failed", f"agent launch failed: {exc}") from exc
         except Exception as exc:
             self._mark(AttemptState.FAILED, "launch_failed")
             raise SandboxRunError("launch_failed", f"agent launch failed: {exc}") from exc
@@ -453,6 +501,10 @@ class SandboxTarget:
         instr_name = str(manifest.get("instructions_file") or "instructions.md")
         instr_path = run_bundle_dir / Path(instr_name).name
         prompt = instr_path.read_text(encoding="utf-8") if instr_path.is_file() else ""
+        if len(prompt.encode()) > MAX_PROMPT_BYTES:
+            raise SandboxRunError(
+                "launch_failed", f"instructions are too large ({len(prompt.encode())} bytes)"
+            )
         manifest["harness_argv"] = agent_argv(prepared, prompt)
         branch = str(manifest["branch"])
         uploads: list[tuple[str, bytes, int]] = [
@@ -504,18 +556,16 @@ class SandboxTarget:
         return res.exit_code == 0
 
     async def _wait_for_result(self, handle: TargetHandle, run_folder: str) -> None:
+        """Done when result.json exists **and** the worker has exited (result.json is last)."""
         assert handle.sandbox_id is not None
         result_path = f"{run_folder}/result.json"
-        deadline = self._monotonic() + self._wall_clock + RESULT_GRACE_SECONDS
         errors = 0
         while True:
             try:
-                if await self._reader.read_file(result_path, max_bytes=RESULT_JSON_MAX_BYTES):
-                    self._mark(AttemptState.RESULT_READY)
-                    return
-                if not await self._worker_alive(handle.sandbox_id):
-                    # The wrapper writes result.json and then exits: look once more.
-                    if await self._reader.read_file(result_path, max_bytes=RESULT_JSON_MAX_BYTES):
+                alive = await self._worker_alive(handle.sandbox_id)
+                present = await self._reader.read_file(result_path, max_bytes=RESULT_JSON_MAX_BYTES)
+                if not alive:
+                    if present:
                         self._mark(AttemptState.RESULT_READY)
                         return
                     self._mark(AttemptState.LOST, "exited_without_result")
@@ -538,15 +588,16 @@ class SandboxTarget:
                     raise SandboxRunError(
                         "poll_failed", f"run folder polling failed: {exc}"
                     ) from exc
-            if self._monotonic() >= deadline:
+            if self._remaining() <= 0:
                 self._mark(AttemptState.TIMED_OUT, "timed_out")
-                raise SandboxRunError("timed_out", "no result.json before the wall-clock limit")
+                raise SandboxRunError(
+                    "timed_out", "the worker did not finish before the wall-clock limit"
+                )
             await self._sleep(self._poll_interval)
 
     async def poll(self, handle: TargetHandle) -> TargetStatus:
         # The start task does the remote polling; the worker only asks whether it is still busy.
-        state = self.attempt.state if self.attempt is not None else None
-        return TargetStatus(alive=state not in _ENDED_STATES, exit_code=None)
+        return TargetStatus(alive=not self._finished, exit_code=None)
 
     async def stream(self, handle: TargetHandle) -> AsyncIterator[str]:
         # No live stream in v1: agent events land in the run folder's events.jsonl.
