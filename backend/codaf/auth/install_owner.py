@@ -382,14 +382,18 @@ def app_service_principal_client(
 
     def _client() -> Any:
         from databricks.sdk import WorkspaceClient
+        from databricks.sdk.config import Config
 
+        # The timeouts are Config fields; WorkspaceClient(...) itself rejects them (TypeError).
         return WorkspaceClient(
-            host=host if host.startswith(("http://", "https://")) else f"https://{host}",
-            client_id=client_id,
-            client_secret=client_secret,
-            auth_type="oauth-m2m",
-            http_timeout_seconds=10,
-            retry_timeout_seconds=15,
+            config=Config(
+                host=host if host.startswith(("http://", "https://")) else f"https://{host}",
+                client_id=client_id,
+                client_secret=client_secret,
+                auth_type="oauth-m2m",
+                http_timeout_seconds=10,
+                retry_timeout_seconds=15,
+            )
         )
 
     return _client

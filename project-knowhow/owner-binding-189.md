@@ -80,3 +80,6 @@ app's creator then claims the install at first visit (PartyFact spec §4). Code:
 - Verify live that the app SP can read its own app; if not, document the grant in the install doc.
 - A creator lookup that failed at boot needs a restart; re-trying at runtime would also need
   `owner_workspace_user` to be late-bound.
+
+## Pitfall: SDK client timeouts (fixed after #196)
+- `WorkspaceClient(...)` does not accept `http_timeout_seconds` / `retry_timeout_seconds`; they are `Config` fields. Build `Config(...)` and pass `WorkspaceClient(config=cfg)`. Passing them directly raised `TypeError` on every app-SP call (creator lookup, credential-key read), and the dev install booted locked. Fakes hid it: `tests/test_sp_client_factory.py` now builds the real SDK client, stubbing only the network.
