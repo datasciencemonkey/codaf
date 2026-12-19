@@ -1,322 +1,393 @@
-"""Databricks SandboxTarget execution adapter (CLI v1.31+ lifecycle, fs/ssh & snapshot resume)."""
+"""PartyFact Sandbox dispatcher, run-folder results and reaper (spec §6.4, §7, §8; issue 5, #139).
+
+Provider module for the ``sandbox_client`` and ``target_resolver`` component slots (#137):
+``register_components`` wires an ``SdkSandboxClient`` over the secure-code credential and a
+``SandboxDispatcher`` (the ``target_resolver``) that builds one ``SandboxTarget`` per run and
+exposes ``reap`` for the worker loop's 15-minute reaper.
+
+One attempt, end to end (``SandboxTarget``):
+
+1. **create** (``create``): v1 runs require the secure-code sign-in; a missing or signed-out
+   credential fails the launch with "Sign in with secure code" and nothing is created. The
+   ``prepare_worker`` slot is checked (``require_prepare_worker``) before any Sandbox exists, so
+   an unhardened install never creates one. Then ``pf-run-<run_id>`` is created with persistence
+   off and an idle timeout of the factory wall clock plus a margin.
+2. **prepare** (``start``): ``prepare_worker(client, WorkerAttempt)`` (issue 6) hardens the
+   Sandbox. ``HardeningFailedError`` marks the attempt ``hardening_failed`` and deletes it.
+3. **launch**: uploads the run bundle, the wrapper and a fixed launcher, then starts the launcher
+   with ``nohup`` (``exec`` is capped at ~45 s). The launcher clones the **public** repo inside
+   the Sandbox, branches at ``base_sha`` and runs the wrapper, whose agent argv starts with
+   ``PreparedWorker.agent_binary``. Every value travels as a positional argument; nothing is
+   interpolated into shell text.
+4. **poll** the run folder ``/Workspace/Users/<u>/.partyfact/runs/<id>/`` for ``result.json``
+   (written last) while checking that the Sandbox and the launcher are alive.
+5. **download** (``download_artifacts``): every file is hostile: type and size checked remotely,
+   capped while reading, written locally with ``O_CREAT|O_EXCL|O_NOFOLLOW`` into a fresh
+   directory. The worker then runs ``BundleChecker`` through the publisher.
+6. **delete** (``cleanup``): idempotent.
+
+Private-repo bundles (§8) and signed-out OBO runs (§6.4) are deferred past v1.
+"""
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
-import posixpath
-import shutil
-import subprocess
-import uuid
-from collections.abc import AsyncIterator, Callable
+import logging
+import os
+import re
+import secrets
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any
+from urllib.parse import urlsplit
 
-import httpx
-
-from codaf.auth.databricks_oidc import ephemeral_cli_env
-from codaf.execution.base import ExecutionTarget, RunArtifacts, TargetHandle, TargetStatus
-from codaf.execution.wrapper import ASK_HUMAN_EXIT_CODE
+from codaf.execution.artifacts import (
+    MAX_EVENTS_TOTAL_BYTES,
+    MAX_INPUT_REQUEST_BYTES,
+    MAX_REPORT_JSON_BYTES,
+)
+from codaf.execution.base import RunArtifacts, TargetHandle, TargetStatus
+from codaf.execution.sandbox_sdk import (
+    RunFolderReader,
+    SdkSandboxClient,
+    WorkspaceRunFolderReader,
+)
+from codaf.interfaces.components import (
+    SLOT_SANDBOX_CLIENT,
+    SLOT_TARGET_RESOLVER,
+    ComponentContext,
+    ComponentRegistry,
+)
+from codaf.interfaces.credentials import (
+    BrokerCredentialProvider,
+    CredentialKind,
+    CredentialProvider,
+    CredentialUnavailableError,
+)
+from codaf.interfaces.sandbox import (
+    MAX_IDLE_TIMEOUT_SECONDS,
+    SandboxClient,
+    SandboxClientError,
+    SandboxFileTooLargeError,
+    SandboxNotFoundError,
+    SandboxNotRunningError,
+    SandboxSpec,
+    SandboxState,
+    is_reapable_sandbox_name,
+    run_sandbox_name,
+)
+from codaf.interfaces.worker import (
+    AGENT_BINARIES,
+    WORKER_USER,
+    AgentHarness,
+    HardeningFailedError,
+    PreparedWorker,
+    PrepareWorker,
+    WorkerAttempt,
+    require_prepare_worker,
+    run_folder_path,
+)
 from codaf.protocols import CredentialBroker
 
-_DELETED_STATES: frozenset[str] = frozenset(
-    {"DELETED", "DELETING", "SANDBOX_STATE_DELETED", "SANDBOX_STATE_DELETING"}
+logger = logging.getLogger(__name__)
+
+WORK_ROOT = f"/home/{WORKER_USER}/.partyfact"
+"""Per-run inputs live in ``WORK_ROOT/<run_id>/`` inside the Sandbox (never in the run folder)."""
+
+IDLE_MARGIN_SECONDS = 600
+RESULT_GRACE_SECONDS = 600
+DEFAULT_POLL_INTERVAL_SECONDS = 15.0
+DEFAULT_WALL_CLOCK_SECONDS = 240 * 60
+MAX_CONSECUTIVE_POLL_ERRORS = 5
+REAPER_INTERVAL_SECONDS = 15 * 60
+SANDBOX_MAX_AGE_SECONDS = 24 * 3600
+
+RESULT_JSON_MAX_BYTES = 64 * 1024
+# The Workspace export API serves files up to 10 MiB; larger bundles fail closed.
+RESULT_BUNDLE_MAX_BYTES = 10 * 1024 * 1024
+
+# (file name, cap, required for a usable result). Optional files that are too large or not
+# regular files are skipped; a bad required file rejects the whole result.
+RUN_FOLDER_FILES: tuple[tuple[str, int, bool], ...] = (
+    ("result.json", RESULT_JSON_MAX_BYTES, True),
+    ("result.bundle", RESULT_BUNDLE_MAX_BYTES, True),
+    ("events.jsonl", MAX_EVENTS_TOTAL_BYTES, False),
+    ("input_request.json", MAX_INPUT_REQUEST_BYTES, False),
+    ("report.json", MAX_REPORT_JSON_BYTES, False),
+)
+
+# Pinned worker models (spec §7.3).
+CODEX_MODEL = "system.ai.gpt-5-6-sol"
+
+SECURE_CODE_REQUIRED_MESSAGE = (
+    "Sign in with secure code to start runs: PartyFact v1 runs need the secure-code sign-in"
+)
+
+_SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
+_REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_URL_PATH_RE = re.compile(r"^/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?(\.git)?$")
+_PID_RE = re.compile(r"^[1-9][0-9]{0,9}$")
+
+# Started through ``sh -c``: ``$1`` is the log path, the rest is the command. Values are
+# positional parameters only.
+_NOHUP_SNIPPET = 'log=$1; shift; nohup "$@" >"$log" 2>&1 </dev/null & echo $!'
+
+LAUNCH_SCRIPT = b"""#!/bin/sh
+# PartyFact run launcher (#139). Every value is a positional argument; nothing is interpolated.
+# $1 clone URL  $2 base sha  $3 branch  $4 run folder  $5 work dir  $6 manifest  $7 wrapper
+set -u
+url=$1 base=$2 branch=$3 run_folder=$4 work=$5 manifest=$6 wrapper=$7
+fail() {
+  printf '{"status":"failed","exit_code":%s,"reason":"%s"}\\n' "$2" "$1" \\
+    >"$run_folder/result.json.tmp" && mv -f "$run_folder/result.json.tmp" "$run_folder/result.json"
+  exit "$2"
+}
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+mkdir -p "$run_folder" || exit 2
+git -c core.hooksPath=/dev/null clone --quiet -- "$url" "$work" || fail clone_failed 3
+git -C "$work" -c core.hooksPath=/dev/null checkout --quiet -b "$branch" "$base" \\
+  || fail checkout_failed 4
+CODAF_RUN_FOLDER=$run_folder exec python3 "$wrapper" --manifest "$manifest" --work-dir "$work"
+"""
+
+_WRAPPER_PATH = Path(__file__).resolve().with_name("codaf_wrapper.py")
+
+
+class AttemptState(StrEnum):
+    """``codaf.sandbox_attempts.state`` (migration 151)."""
+
+    CREATED = "created"
+    PREPARED = "prepared"
+    LAUNCHED = "launched"
+    RESULT_READY = "result_ready"
+    HARDENING_FAILED = "hardening_failed"
+    FAILED = "failed"
+    LOST = "lost"
+    TIMED_OUT = "timed_out"
+    CANCELLED = "cancelled"
+
+
+_ENDED_STATES = frozenset(
+    {
+        AttemptState.RESULT_READY,
+        AttemptState.HARDENING_FAILED,
+        AttemptState.FAILED,
+        AttemptState.LOST,
+        AttemptState.TIMED_OUT,
+        AttemptState.CANCELLED,
+    }
 )
 
 
-class SandboxError(RuntimeError):
-    """Raised when Databricks Sandbox CLI or SDK operations fail."""
+class SecureCodeSignInRequiredError(RuntimeError):
+    """v1 runs need the secure-code credential; there is no OBO run path (spec §19)."""
+
+    failure_reason = "secure_code_required"
+
+    def __init__(self, detail: str = "") -> None:
+        suffix = f" ({detail})" if detail else ""
+        super().__init__(f"{SECURE_CODE_REQUIRED_MESSAGE}{suffix}.")
 
 
-def _extract_sandbox_id(item: Any) -> str:
-    """Extract canonical sandbox ID from CLI v1.31 (`name: sandboxes/<id>`) or legacy `id`."""
-    if isinstance(item, dict):
-        if item.get("id"):
-            return str(item["id"]).strip()
-        raw_name = str(item.get("name") or "").strip()
-        if raw_name:
-            return raw_name.removeprefix("sandboxes/")
-    return str(item).strip().removeprefix("sandboxes/")
+class SandboxRunError(RuntimeError):
+    """An attempt failed for a reason other than hardening. ``failure_reason`` is stable."""
+
+    def __init__(self, failure_reason: str, message: str) -> None:
+        self.failure_reason = failure_reason
+        super().__init__(message)
 
 
-def _extract_sandbox_label(item: dict[str, Any]) -> str:
-    """Return display label from CLI v1.31 (`display_name`) or legacy (`name`)."""
-    disp = item.get("display_name")
-    if isinstance(disp, str) and disp.strip():
-        return disp.strip()
-    return str(item.get("name") or "").strip()
+def _now() -> datetime:
+    return datetime.now(UTC)
 
 
-def _extract_sandbox_state(item: dict[str, Any]) -> str:
-    """Return normalized uppercase sandbox state from CLI v1.31 (`status.state`) or legacy."""
-    status_obj = item.get("status")
-    if isinstance(status_obj, dict) and status_obj.get("state"):
-        return str(status_obj["state"]).strip().upper()
-    return str(item.get("state") or "").strip().upper()
+@dataclass(slots=True)
+class SandboxAttemptRecord:
+    """What the worker persists to ``codaf.sandbox_attempts`` for one Sandbox."""
 
-
-@runtime_checkable
-class SandboxSDKAdapter(Protocol):
-    """Minimal SDK/CLI surface wrapping Sandbox file transfer, execution & Workspace Files API."""
-
-    async def upload_file(self, sandbox_id: str, local_path: Path, remote_path: str) -> None: ...
-
-    async def execute_command(self, sandbox_id: str, command: str) -> str: ...
-
-    async def list_commands(self, sandbox_id: str) -> list[dict[str, Any]]: ...
-
-    def connect_command(self, sandbox_id: str, command_id: str) -> AsyncIterator[str]: ...
-
-    async def download_workspace_file(self, workspace_path: str, dest_path: Path) -> bool: ...
-
-    async def delete_sandbox(self, sandbox_id: str) -> None: ...
-
-
-class SandboxCLIAdapter:
-    """Invokes `databricks sandbox` CLI v1.31+ with ephemeral short-lived token handoff."""
-
-    def __init__(self, *, workspace_host: str, broker: CredentialBroker) -> None:
-        self._host = workspace_host
-        self._broker = broker
-
-    async def _run(self, *args: str) -> dict[str, Any] | list[Any] | str:
-        dbx = shutil.which("databricks") or "/usr/local/bin/databricks"
-        token = await self._broker.get_access_token()
-        with ephemeral_cli_env(workspace_host=self._host, access_token=token) as env:
-            proc = subprocess.run(  # noqa: S603
-                [dbx, "sandbox", *args, "-o", "json"],
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-        if proc.returncode != 0:
-            raise SandboxError(f"databricks sandbox {' '.join(args)} failed: {proc.stderr.strip()}")
-        out = proc.stdout.strip()
-        if not out:
-            return {}
-        try:
-            return json.loads(out)
-        except json.JSONDecodeError:
-            return out
-
-    async def list_sandboxes(self) -> list[dict[str, Any]]:
-        res = await self._run("list")
-        return list(res) if isinstance(res, list) else list((res or {}).get("sandboxes", []))
-
-    async def create_sandbox(self, *, display_name: str, idle_timeout_minutes: int) -> str:
-        res = await self._run(
-            "create", "--name", display_name, "--persistence-enabled=false", "--json"
-        )
-        sandbox_id = _extract_sandbox_id(res)
-        if not sandbox_id:
-            raise SandboxError(f"databricks sandbox create returned empty id: {res!r}")
-        await self._run("config", sandbox_id, "--idle-timeout", f"{idle_timeout_minutes}m")
-        return sandbox_id
-
-
-@dataclass
-class _TrackedCommand:
-    command_id: str
     sandbox_id: str
-    proc: asyncio.subprocess.Process
-    lines: list[str] = field(default_factory=list)
-    updated: asyncio.Event = field(default_factory=asyncio.Event)
-    done: bool = False
-    exit_code: int | None = None
-    reader_task: asyncio.Task[Any] | None = None
+    sandbox_name: str
+    run_id: str
+    attempt_id: str
+    created_with: str | None
+    state: AttemptState = AttemptState.CREATED
+    failure_reason: str | None = None
+    created_at: datetime = field(default_factory=_now)
+    prepared_at: datetime | None = None
+    launched_at: datetime | None = None
+    result_at: datetime | None = None
+    ended_at: datetime | None = None
+    deleted_at: datetime | None = None
 
 
-class DatabricksCLISandboxAdapter:
-    """Production SandboxSDKAdapter backed by Databricks CLI v1.31+ & Workspace Files REST API."""
+def public_clone_url(repo: str) -> str:
+    """HTTPS clone URL for a public GitHub repo given as ``owner/name`` or a plain https URL.
 
-    def __init__(
-        self,
-        *,
-        workspace_host: str,
-        broker: CredentialBroker,
-        http_transport: httpx.AsyncBaseTransport | None = None,
-    ) -> None:
-        self._host = workspace_host.rstrip("/")
-        self._broker = broker
-        self._http_transport = http_transport
-        self._commands: dict[str, dict[str, _TrackedCommand]] = {}
+    No credentials, query, fragment or custom port are accepted: workers never hold git
+    credentials, and private repos (the app-built bundle, spec §8) are deferred past v1.
+    """
+    repo = (repo or "").strip()
+    if _REPO_SLUG_RE.match(repo) and ".." not in repo:
+        return f"https://github.com/{repo.removesuffix('.git')}.git"
+    parts = urlsplit(repo)
+    if (
+        parts.scheme == "https"
+        and parts.hostname == "github.com"
+        and parts.username is None
+        and parts.password is None
+        and parts.port is None
+        and not parts.query
+        and not parts.fragment
+        and _URL_PATH_RE.match(parts.path)
+        and ".." not in parts.path
+    ):
+        return f"https://github.com{parts.path.removesuffix('.git')}.git"
+    raise SandboxRunError(
+        "unsupported_repo", f"only public GitHub repos are supported in v1, got {repo!r}"
+    )
 
-    async def _run_cli(self, *args: str) -> str:
-        dbx = shutil.which("databricks") or "/usr/local/bin/databricks"
-        token = await self._broker.get_access_token()
-        with ephemeral_cli_env(workspace_host=self._host, access_token=token) as env:
-            proc = subprocess.run(  # noqa: S603
-                [dbx, "sandbox", *args],
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-        if proc.returncode != 0:
-            raise SandboxError(f"databricks sandbox {' '.join(args)} failed: {proc.stderr.strip()}")
-        return proc.stdout.strip()
 
-    async def upload_file(self, sandbox_id: str, local_path: Path, remote_path: str) -> None:
-        parent = posixpath.dirname(remote_path)
-        if parent and parent != "/":
-            with contextlib.suppress(SandboxError):
-                await self._run_cli("fs", "mkdir", f"{sandbox_id}:{parent}")
-        await self._run_cli(
-            "fs", "cp", str(local_path), f"{sandbox_id}:{remote_path}", "--overwrite"
-        )
-
-    async def execute_command(self, sandbox_id: str, command: str) -> str:
-        dbx = shutil.which("databricks") or "/usr/local/bin/databricks"
-        token = await self._broker.get_access_token()
-        cmd_id = f"cmd_{uuid.uuid4().hex[:12]}"
-        # Hold ephemeral env vars in process environment (never written to ~/.databrickscfg)
-        with ephemeral_cli_env(workspace_host=self._host, access_token=token) as env:
-            proc = await asyncio.create_subprocess_exec(
-                dbx,
-                "sandbox",
-                "ssh",
-                sandbox_id,
-                "--",
-                "sh",
-                "-lc",
-                command,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
-                env=dict(env),
-            )
-        tracked = _TrackedCommand(command_id=cmd_id, sandbox_id=sandbox_id, proc=proc)
-
-        async def _pump() -> None:
-            try:
-                assert proc.stdout is not None
-                while True:
-                    raw = await proc.stdout.readline()
-                    if not raw:
-                        break
-                    tracked.lines.append(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
-                    if len(tracked.lines) > 2000:
-                        del tracked.lines[:500]
-                    tracked.updated.set()
-                tracked.exit_code = await proc.wait()
-            finally:
-                tracked.done = True
-                tracked.updated.set()
-
-        tracked.reader_task = asyncio.create_task(_pump(), name=f"codaf-sbx-{cmd_id}")
-        self._commands.setdefault(sandbox_id, {})[cmd_id] = tracked
-        return cmd_id
-
-    async def list_commands(self, sandbox_id: str) -> list[dict[str, Any]]:
-        tracked_map = self._commands.get(sandbox_id)
-        if not tracked_map:
-            # Verify sandbox still exists via CLI status
-            raw = await self._run_cli("status", sandbox_id, "--json")
-            data = json.loads(raw) if raw else {}
-            if _extract_sandbox_state(data) in _DELETED_STATES:
-                raise SandboxError(f"Sandbox {sandbox_id} is deleted")
-            return []
+def agent_argv(prepared: PreparedWorker, prompt: str) -> list[str]:
+    """The agent command for ``prepared`` (spec §7.3 recipes), always the raw binary."""
+    binary = prepared.agent_binary
+    if prepared.attempt.harness is AgentHarness.CODEX:
         return [
-            {
-                "command_id": tc.command_id,
-                "state": "FINISHED" if tc.done else "RUNNING",
-                "exit_code": tc.exit_code,
-            }
-            for tc in tracked_map.values()
+            binary,
+            "exec",
+            "--json",
+            "--skip-git-repo-check",
+            "-m",
+            CODEX_MODEL,
+            "-c",
+            'approval_policy="never"',
+            prompt,
         ]
+    return [
+        binary,
+        "-p",
+        prompt,
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-mode",
+        "bypassPermissions",
+    ]
 
-    async def connect_command(self, sandbox_id: str, command_id: str) -> AsyncIterator[str]:
-        tc = (self._commands.get(sandbox_id) or {}).get(command_id)
-        if tc is None:
-            return
-        cursor = 0
-        while True:
-            tc.updated.clear()
-            while cursor < len(tc.lines):
-                yield tc.lines[cursor]
-                cursor += 1
-            if tc.done:
-                return
-            await tc.updated.wait()
 
-    async def download_workspace_file(self, workspace_path: str, dest_path: Path) -> bool:
-        token = await self._broker.get_access_token()
-        url = f"{self._host}/api/2.0/workspace/export"
-        async with httpx.AsyncClient(transport=self._http_transport, timeout=30.0) as client:
-            resp = await client.get(
-                url,
-                params={"path": workspace_path, "format": "AUTO", "direct_download": "true"},
-                headers={"Authorization": f"Bearer {token}"},
-            )
-        if resp.status_code == 404:
-            return False
-        if resp.status_code >= 400:
-            raise SandboxError(
-                f"Workspace file download failed ({resp.status_code}) for {workspace_path}"
-            )
-        dest_path.parent.mkdir(parents=True, exist_ok=True)
-        dest_path.write_bytes(resp.content)
-        return True
+def _write_new_file(directory: Path, name: str, data: bytes) -> Path:
+    path = directory / name
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags | getattr(os, "O_CLOEXEC", 0), 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+    return path
 
-    async def delete_sandbox(self, sandbox_id: str) -> None:
-        tracked_map = self._commands.pop(sandbox_id, None) or {}
-        for tc in tracked_map.values():
-            if not tc.done and tc.proc.returncode is None:
-                with contextlib.suppress(ProcessLookupError, OSError):
-                    tc.proc.terminate()
-            if tc.reader_task is not None:
-                tc.reader_task.cancel()
-        await self._run_cli("delete", sandbox_id, "--auto-approve")
+
+def _factory_config(factory_cfg: dict[str, Any]) -> dict[str, Any]:
+    inner = factory_cfg.get("config") if isinstance(factory_cfg, dict) else None
+    if isinstance(inner, dict):
+        return inner
+    return factory_cfg if isinstance(factory_cfg, dict) else {}
 
 
 class SandboxTarget:
-    """Implements ExecutionTarget for ephemeral Databricks Sandboxes (zero GitHub creds)."""
+    """``ExecutionTarget`` for one run attempt in a fresh Databricks Sandbox (see module doc)."""
 
     def __init__(
         self,
         *,
-        cli: Any,
-        sdk: SandboxSDKAdapter,
+        client: SandboxClient,
+        credentials: CredentialProvider,
+        prepare_worker: PrepareWorker | None,
+        run_folder_reader: RunFolderReader,
+        workspace_host: str,
         owner_workspace_user: str,
-        idle_timeout_minutes: int = 260,
+        harness: str = AgentHarness.CLAUDE.value,
+        repo: str = "",
+        wall_clock_limit_seconds: int = DEFAULT_WALL_CLOCK_SECONDS,
+        poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._cli = cli
-        self._sdk = sdk
-        self._owner_ws_user = owner_workspace_user
-        self._idle_timeout = idle_timeout_minutes
-        self._run_folders: dict[str, str] = {}
+        self._client = client
+        self._credentials = credentials
+        self._prepare_slot = prepare_worker
+        self._prepare: PrepareWorker | None = None
+        self._reader = run_folder_reader
+        self._host = workspace_host.rstrip("/")
+        self._owner = owner_workspace_user
+        self._harness = AgentHarness(harness)
+        self._repo = repo
+        self._wall_clock = max(60, int(wall_clock_limit_seconds))
+        self._poll_interval = poll_interval_seconds
+        self._sleep = sleep
+        self._monotonic = monotonic
+        self._clone_url: str | None = None
+        self._base_sha: str | None = None
+        self._pid: str | None = None
+        self._done = False
+        self.attempt: SandboxAttemptRecord | None = None
 
-    def workspace_run_folder(self, run_id: str) -> str:
-        return f"/Workspace/Users/{self._owner_ws_user}/codaf/runs/{run_id}"
+    @property
+    def idle_timeout_seconds(self) -> int:
+        return min(self._wall_clock + IDLE_MARGIN_SECONDS, MAX_IDLE_TIMEOUT_SECONDS)
+
+    def run_folder(self, run_id: str) -> str:
+        return run_folder_path(self._owner, run_id)
+
+    def _mark(self, state: AttemptState, reason: str | None = None) -> None:
+        if self.attempt is None:
+            return
+        now = _now()
+        self.attempt.state = state
+        if reason is not None:
+            self.attempt.failure_reason = reason
+        if state is AttemptState.PREPARED:
+            self.attempt.prepared_at = now
+        elif state is AttemptState.LAUNCHED:
+            self.attempt.launched_at = now
+        elif state is AttemptState.RESULT_READY:
+            self.attempt.result_at = now
+        if state in _ENDED_STATES and self.attempt.ended_at is None:
+            self.attempt.ended_at = now
+
+    async def _require_secure_code(self) -> None:
+        if self._credentials.kind is not CredentialKind.SECURE_CODE:
+            raise SecureCodeSignInRequiredError(f"credential is {self._credentials.kind.value}")
+        if not await self._credentials.is_available():
+            raise SecureCodeSignInRequiredError("secure-code credential unavailable")
+
+    # --- ExecutionTarget -----------------------------------------------------------------------
 
     async def create(self, *, run_id: str, factory_id: str, base_sha: str) -> TargetHandle:
-        """Idempotently provision a Sandbox: list-by-label first, else create ephemeral."""
-        label = f"codaf-{run_id}"
-        existing = await self._cli.list_sandboxes()
-        for item in existing:
-            if (
-                isinstance(item, dict)
-                and _extract_sandbox_label(item) == label
-                and _extract_sandbox_state(item) not in _DELETED_STATES
-            ):
-                return TargetHandle(
-                    target="sandbox",
-                    run_id=run_id,
-                    sandbox_id=_extract_sandbox_id(item),
-                    sandbox_name=label,
-                )
-
-        sandbox_id = await self._cli.create_sandbox(
-            display_name=label,
-            idle_timeout_minutes=self._idle_timeout,
+        await self._require_secure_code()
+        self._prepare = require_prepare_worker(self._prepare_slot)
+        self._clone_url = public_clone_url(self._repo)
+        if not _SHA_RE.match(base_sha or ""):
+            raise SandboxRunError("bad_base_sha", f"base_sha must be a full hex sha: {base_sha!r}")
+        self._base_sha = base_sha
+        self.run_folder(run_id)  # validates the owner and run id before anything is created
+        spec = SandboxSpec(
+            name=run_sandbox_name(run_id), idle_timeout_seconds=self.idle_timeout_seconds
+        )
+        try:
+            info = await self._client.create(spec)
+        except CredentialUnavailableError as exc:
+            raise SecureCodeSignInRequiredError(exc.reason) from exc
+        self.attempt = SandboxAttemptRecord(
+            sandbox_id=info.sandbox_id,
+            sandbox_name=info.name,
+            run_id=run_id,
+            attempt_id=f"att-{secrets.token_hex(6)}",
+            created_with=info.created_with.value if info.created_with is not None else None,
         )
         return TargetHandle(
-            target="sandbox",
-            run_id=run_id,
-            sandbox_id=sandbox_id,
-            sandbox_name=label,
+            target="sandbox", run_id=run_id, sandbox_id=info.sandbox_id, sandbox_name=info.name
         )
 
     async def start(
@@ -327,102 +398,314 @@ class SandboxTarget:
         repo_bundle_path: Path | None,
         run_folder: Path,
     ) -> TargetHandle:
-        assert handle.sandbox_id is not None
-        ws_run_folder = self.workspace_run_folder(handle.run_id)
-        self._run_folders[handle.run_id] = ws_run_folder
-
-        remote_dir = "/workspace/codaf"
-        bundle_files = (
-            "manifest.json",
-            "instructions.md",
-            "mcp.json",
-            "wip.bundle",
-            "session_snapshot.json",
-            "resume_answer.json",
-        )
-        for fname in bundle_files:
-            fpath = run_bundle_dir / fname
-            if fpath.exists():
-                await self._sdk.upload_file(handle.sandbox_id, fpath, f"{remote_dir}/{fname}")
-        wrapper_path = Path(__file__).resolve().with_name("codaf_wrapper.py")
-        if wrapper_path.exists():
-            await self._sdk.upload_file(
-                handle.sandbox_id, wrapper_path, f"{remote_dir}/codaf_wrapper.py"
+        if self.attempt is None or self._prepare is None or handle.sandbox_id is None:
+            raise SandboxRunError("not_created", "start called before create")
+        if repo_bundle_path is not None:
+            self._mark(AttemptState.FAILED, "private_repo_unsupported")
+            raise SandboxRunError(
+                "private_repo_unsupported", "private-repo bundles are not supported in v1"
             )
-        if repo_bundle_path is not None and repo_bundle_path.exists():
-            await self._sdk.upload_file(
-                handle.sandbox_id, repo_bundle_path, f"{remote_dir}/repo.bundle"
-            )
-
-        # Foreground wrapper invocation (never detached `tmux new -d`)
-        cmd = (
-            f"CODAF_RUN_FOLDER='{ws_run_folder}' "
-            f"python3 {remote_dir}/codaf_wrapper.py --manifest {remote_dir}/manifest.json"
+        attempt = WorkerAttempt(
+            run_id=handle.run_id,
+            attempt_id=self.attempt.attempt_id,
+            sandbox_id=handle.sandbox_id,
+            harness=self._harness,
+            workspace_host=self._host,
+            run_folder=self.run_folder(handle.run_id),
         )
-        cmd_id = await self._sdk.execute_command(handle.sandbox_id, cmd)
+        try:
+            prepared = await self._prepare(self._client, attempt)
+            if not isinstance(prepared, PreparedWorker) or prepared.attempt != attempt:
+                raise HardeningFailedError(
+                    attempt.attempt_id, (), "prepare_worker did not return this attempt"
+                )
+        except HardeningFailedError:
+            self._mark(AttemptState.HARDENING_FAILED, "hardening_failed")
+            await self.cleanup(handle)
+            raise
+        except Exception:
+            self._mark(AttemptState.FAILED, "prepare_worker_error")
+            await self.cleanup(handle)
+            raise
+        self._mark(AttemptState.PREPARED)
+        try:
+            await self._launch(handle, prepared, run_bundle_dir)
+        except Exception as exc:
+            self._mark(AttemptState.FAILED, "launch_failed")
+            raise SandboxRunError("launch_failed", f"agent launch failed: {exc}") from exc
+        self._mark(AttemptState.LAUNCHED)
+        await self._wait_for_result(handle, attempt.run_folder)
         return TargetHandle(
-            target="sandbox",
+            target=handle.target,
             run_id=handle.run_id,
             sandbox_id=handle.sandbox_id,
             sandbox_name=handle.sandbox_name,
-            command_id=cmd_id,
+            command_id=self._pid,
         )
 
-    async def poll(self, handle: TargetHandle) -> TargetStatus:
-        """Use list_commands for liveness; exit code 42 triggers immediate teardown for resume."""
-        assert handle.sandbox_id is not None
-        try:
-            cmds = await self._sdk.list_commands(handle.sandbox_id)
-        except Exception:
-            return TargetStatus(alive=False, exit_code=None, lost=True)
+    async def _launch(
+        self, handle: TargetHandle, prepared: PreparedWorker, run_bundle_dir: Path
+    ) -> None:
+        assert handle.sandbox_id is not None and self._clone_url and self._base_sha
+        sid = handle.sandbox_id
+        work = f"{WORK_ROOT}/{handle.run_id}"
+        manifest = json.loads((run_bundle_dir / "manifest.json").read_text(encoding="utf-8"))
+        instr_name = str(manifest.get("instructions_file") or "instructions.md")
+        instr_path = run_bundle_dir / Path(instr_name).name
+        prompt = instr_path.read_text(encoding="utf-8") if instr_path.is_file() else ""
+        manifest["harness_argv"] = agent_argv(prepared, prompt)
+        branch = str(manifest["branch"])
+        uploads: list[tuple[str, bytes, int]] = [
+            (f"{work}/bundle/manifest.json", json.dumps(manifest).encode(), 0o644),
+            (f"{work}/codaf_wrapper.py", _WRAPPER_PATH.read_bytes(), 0o644),
+            (f"{work}/launch.sh", LAUNCH_SCRIPT, 0o755),
+        ]
+        for extra in (instr_path.name, "mcp.json"):
+            src = run_bundle_dir / extra
+            if src.is_file():
+                uploads.append((f"{work}/bundle/{extra}", src.read_bytes(), 0o644))
+        for remote, data, mode in uploads:
+            await self._client.upload(sid, remote, data, mode=mode)
+        res = await self._client.exec(
+            sid,
+            [
+                "sh",
+                "-c",
+                _NOHUP_SNIPPET,
+                "pf-launch",
+                f"{work}/launch.log",
+                "sh",
+                f"{work}/launch.sh",
+                self._clone_url,
+                self._base_sha,
+                branch,
+                self.run_folder(handle.run_id),
+                f"{work}/repo",
+                f"{work}/bundle/manifest.json",
+                f"{work}/codaf_wrapper.py",
+            ],
+            timeout_seconds=30,
+        )
+        pid = res.stdout.strip()
+        if res.exit_code != 0 or not _PID_RE.match(pid):
+            raise SandboxRunError("launch_failed", f"launcher did not start (exit {res.exit_code})")
+        self._pid = pid
 
-        for c in cmds:
-            if c.get("command_id") == handle.command_id:
-                state = str(c.get("state") or "").upper()
-                if state in {"RUNNING", "PENDING"}:
-                    return TargetStatus(alive=True, exit_code=None)
-                exit_code = c.get("exit_code")
-                parsed_code = int(exit_code) if exit_code is not None else None
-                if parsed_code == ASK_HUMAN_EXIT_CODE:
-                    # Snapshot already written to run folder -> tear down immediately (no idle burn)
-                    await self.cleanup(handle)
-                return TargetStatus(alive=False, exit_code=parsed_code)
-        return TargetStatus(alive=False, exit_code=None, lost=True)
+    async def _worker_alive(self, sandbox_id: str) -> bool:
+        info = await self._client.get(sandbox_id)
+        if info is None or info.state is not SandboxState.RUNNING:
+            return False
+        if self._pid is None:
+            return False
+        try:
+            res = await self._client.exec(sandbox_id, ["kill", "-0", self._pid], timeout_seconds=15)
+        except (SandboxNotRunningError, SandboxNotFoundError):
+            return False
+        return res.exit_code == 0
+
+    async def _wait_for_result(self, handle: TargetHandle, run_folder: str) -> None:
+        assert handle.sandbox_id is not None
+        result_path = f"{run_folder}/result.json"
+        deadline = self._monotonic() + self._wall_clock + RESULT_GRACE_SECONDS
+        errors = 0
+        while True:
+            try:
+                if await self._reader.read_file(result_path, max_bytes=RESULT_JSON_MAX_BYTES):
+                    self._mark(AttemptState.RESULT_READY)
+                    return
+                if not await self._worker_alive(handle.sandbox_id):
+                    # The wrapper writes result.json and then exits: look once more.
+                    if await self._reader.read_file(result_path, max_bytes=RESULT_JSON_MAX_BYTES):
+                        self._mark(AttemptState.RESULT_READY)
+                        return
+                    self._mark(AttemptState.LOST, "exited_without_result")
+                    raise SandboxRunError(
+                        "exited_without_result",
+                        "the worker stopped without writing result.json",
+                    )
+                errors = 0
+            except CredentialUnavailableError:
+                # Signed out mid-run: the agent keeps going on the Sandbox's own credential.
+                logger.info("Secure-code credential unavailable while polling %s", handle.run_id)
+            except SandboxFileTooLargeError as exc:
+                self._mark(AttemptState.FAILED, "result_too_large")
+                raise SandboxRunError("result_too_large", str(exc)) from exc
+            except SandboxClientError as exc:
+                errors += 1
+                logger.warning("Poll of %s failed (%d): %s", handle.run_id, errors, exc)
+                if errors >= MAX_CONSECUTIVE_POLL_ERRORS:
+                    self._mark(AttemptState.LOST, "poll_failed")
+                    raise SandboxRunError(
+                        "poll_failed", f"run folder polling failed: {exc}"
+                    ) from exc
+            if self._monotonic() >= deadline:
+                self._mark(AttemptState.TIMED_OUT, "timed_out")
+                raise SandboxRunError("timed_out", "no result.json before the wall-clock limit")
+            await self._sleep(self._poll_interval)
+
+    async def poll(self, handle: TargetHandle) -> TargetStatus:
+        # The start task does the remote polling; the worker only asks whether it is still busy.
+        state = self.attempt.state if self.attempt is not None else None
+        return TargetStatus(alive=state not in _ENDED_STATES, exit_code=None)
 
     async def stream(self, handle: TargetHandle) -> AsyncIterator[str]:
-        assert handle.sandbox_id is not None and handle.command_id is not None
-        async for line in self._sdk.connect_command(handle.sandbox_id, handle.command_id):
-            yield line
+        # No live stream in v1: agent events land in the run folder's events.jsonl.
+        return
+        yield  # pragma: no cover
 
     async def download_artifacts(self, handle: TargetHandle, dest_dir: Path) -> RunArtifacts:
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        ws_dir = self._run_folders.get(handle.run_id) or self.workspace_run_folder(handle.run_id)
-
-        async def _pull(name: str) -> Path | None:
-            dst = dest_dir / name
-            ok = await self._sdk.download_workspace_file(f"{ws_dir}/{name}", dst)
-            return dst if ok and dst.exists() else None
-
-        # Check result.json FIRST (written LAST by wrapper as primary completion signal)
-        result_json = await _pull("result.json")
-        bundle = await _pull("result.bundle")
-        events = await _pull("events.jsonl")
-        input_req = await _pull("input_request.json")
-        report_json = await _pull("report.json")
+        if self.attempt is None:
+            raise SandboxRunError("not_created", "download before create")
+        if dest_dir.is_symlink():
+            raise SandboxRunError("unsafe_destination", f"{dest_dir} is a symlink")
+        dest_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        out = dest_dir / self.attempt.attempt_id
+        out.mkdir(mode=0o700)  # fresh per attempt: O_EXCL below never meets an old file
+        folder = self.run_folder(handle.run_id)
+        written: dict[str, Path] = {}
+        for name, cap, required in RUN_FOLDER_FILES:
+            try:
+                data = await self._reader.read_file(f"{folder}/{name}", max_bytes=cap)
+            except (SandboxFileTooLargeError, SandboxClientError) as exc:
+                if required:
+                    raise SandboxRunError("result_rejected", f"{name}: {exc}") from exc
+                logger.warning("Skipping run-folder file %s for %s: %s", name, handle.run_id, exc)
+                continue
+            if data is not None:
+                written[name] = _write_new_file(out, name, data)
         return RunArtifacts(
-            result_json_path=result_json,
-            bundle_path=bundle,
-            events_path=events,
-            input_request_path=input_req,
-            report_json_path=report_json,
+            result_json_path=written.get("result.json"),
+            bundle_path=written.get("result.bundle"),
+            events_path=written.get("events.jsonl"),
+            input_request_path=written.get("input_request.json"),
+            report_json_path=written.get("report.json"),
         )
 
     async def cancel(self, handle: TargetHandle) -> None:
+        if self.attempt is not None and self.attempt.state not in _ENDED_STATES:
+            self._mark(AttemptState.CANCELLED, "cancelled")
         await self.cleanup(handle)
 
     async def cleanup(self, handle: TargetHandle) -> None:
-        if handle.sandbox_id:
-            await self._sdk.delete_sandbox(handle.sandbox_id)
+        if not handle.sandbox_id:
+            return
+        await self._client.delete(handle.sandbox_id)
+        if self.attempt is not None:
+            now = _now()
+            self.attempt.deleted_at = self.attempt.deleted_at or now
+            self.attempt.ended_at = self.attempt.ended_at or now
+
+
+@dataclass(frozen=True, slots=True)
+class ReapResult:
+    """``deleted``: removed now; ``gone``: already absent; ``skipped``: kept (and why)."""
+
+    deleted: tuple[str, ...] = ()
+    gone: tuple[str, ...] = ()
+    skipped: tuple[tuple[str, str], ...] = ()
+
+
+class SandboxDispatcher:
+    """The ``target_resolver`` slot: ``(target_name, factory) -> SandboxTarget | None`` + reaper."""
+
+    def __init__(
+        self,
+        *,
+        client: SandboxClient,
+        credentials: CredentialProvider,
+        prepare_worker: PrepareWorker | None,
+        run_folder_reader: RunFolderReader,
+        workspace_host: str,
+        owner_workspace_user: str,
+        poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self.client = client
+        self.credentials = credentials
+        self.prepare_worker = prepare_worker
+        self.run_folder_reader = run_folder_reader
+        self.workspace_host = workspace_host
+        self.owner_workspace_user = owner_workspace_user
+        self._poll_interval = poll_interval_seconds
+        self._sleep = sleep
+
+    def __call__(self, target_name: str, factory_cfg: dict[str, Any]) -> SandboxTarget | None:
+        if target_name != "sandbox":
+            return None
+        cfg = _factory_config(factory_cfg)
+        minutes = cfg.get("wall_clock_limit_minutes") or DEFAULT_WALL_CLOCK_SECONDS // 60
+        harness = str(cfg.get("harness") or AgentHarness.CLAUDE.value)
+        if harness not in AGENT_BINARIES:
+            harness = AgentHarness.CLAUDE.value
+        return SandboxTarget(
+            client=self.client,
+            credentials=self.credentials,
+            prepare_worker=self.prepare_worker,
+            run_folder_reader=self.run_folder_reader,
+            workspace_host=self.workspace_host,
+            owner_workspace_user=self.owner_workspace_user,
+            harness=harness,
+            repo=str(cfg.get("repo") or ""),
+            wall_clock_limit_seconds=int(minutes) * 60,
+            poll_interval_seconds=self._poll_interval,
+            sleep=self._sleep,
+        )
+
+    async def reap(self, recorded_sandbox_ids: Iterable[str]) -> ReapResult:
+        """Delete orphaned run Sandboxes among ``recorded_sandbox_ids``, and nothing else.
+
+        The caller passes only ids this install recorded in ``codaf.sandbox_attempts`` and no
+        live run is using (or older than 24 h). Each id is still re-checked here: a Sandbox whose
+        name is not ``pf-run-*`` is never deleted. The reaper runs only on the secure-code
+        credential (spec §6.4); signed out it does nothing.
+        """
+        ids = list(dict.fromkeys(i for i in recorded_sandbox_ids if i))
+        if not ids:
+            return ReapResult()
+        policy = self.credentials.policy
+        if not policy.reaper_enabled or not await self.credentials.is_available():
+            return ReapResult(skipped=tuple((i, "credential_unavailable") for i in ids))
+        deleted: list[str] = []
+        gone: list[str] = []
+        skipped: list[tuple[str, str]] = []
+        for sandbox_id in ids:
+            try:
+                info = await self.client.get(sandbox_id)
+                if info is None:
+                    gone.append(sandbox_id)
+                    continue
+                if not is_reapable_sandbox_name(info.name):
+                    skipped.append((sandbox_id, "not_a_run_sandbox"))
+                    continue
+                await self.client.delete(sandbox_id)
+                deleted.append(sandbox_id)
+            except Exception as exc:  # one failure must not stop the sweep
+                logger.warning("Reaper could not handle Sandbox %s: %s", sandbox_id, exc)
+                skipped.append((sandbox_id, type(exc).__name__))
+        return ReapResult(deleted=tuple(deleted), gone=tuple(gone), skipped=tuple(skipped))
+
+
+def build_sandbox_dispatcher(
+    *,
+    workspace_host: str,
+    broker: CredentialBroker,
+    owner_workspace_user: str,
+    client: SandboxClient | None = None,
+    prepare_worker: PrepareWorker | None = None,
+) -> SandboxDispatcher:
+    """A dispatcher over the secure-code broker; builds an ``SdkSandboxClient`` if none given."""
+    credentials = BrokerCredentialProvider(broker)
+    return SandboxDispatcher(
+        client=client
+        or SdkSandboxClient(workspace_host=workspace_host, credential_provider=credentials),
+        credentials=credentials,
+        prepare_worker=prepare_worker,
+        run_folder_reader=WorkspaceRunFolderReader(
+            workspace_host=workspace_host, credential_provider=credentials
+        ),
+        workspace_host=workspace_host,
+        owner_workspace_user=owner_workspace_user,
+    )
 
 
 def build_default_target_resolver(
@@ -431,21 +714,52 @@ def build_default_target_resolver(
     broker: CredentialBroker,
     owner_workspace_user: str,
     default_idle_timeout_minutes: int = 260,
-) -> Callable[[str, dict[str, Any]], ExecutionTarget | None]:
-    """Build default FactoryWorker target_resolver wiring live Databricks SandboxTarget."""
-    cli = SandboxCLIAdapter(workspace_host=workspace_host, broker=broker)
-    sdk = DatabricksCLISandboxAdapter(workspace_host=workspace_host, broker=broker)
+) -> SandboxDispatcher:
+    """``runtime``'s default ``target_resolver`` factory: the SDK dispatcher with no hardening.
 
-    def _resolve(target_name: str, factory_cfg: dict[str, Any]) -> ExecutionTarget | None:
-        if target_name == "sandbox":
-            raw_idle = factory_cfg.get("idle_timeout_minutes")
-            idle = int(raw_idle) if raw_idle is not None else default_idle_timeout_minutes
-            return SandboxTarget(
-                cli=cli,
-                sdk=sdk,
-                owner_workspace_user=owner_workspace_user,
-                idle_timeout_minutes=max(1, min(idle, 1440)),
-            )
-        return None
+    With an empty ``prepare_worker`` slot every launch fails closed before a Sandbox exists.
+    ``default_idle_timeout_minutes`` is kept for the call signature; idle now follows the
+    factory wall clock (spec §7.1).
+    """
+    del default_idle_timeout_minutes
+    return build_sandbox_dispatcher(
+        workspace_host=workspace_host, broker=broker, owner_workspace_user=owner_workspace_user
+    )
 
-    return _resolve
+
+# --- Component provider (#137 hook) -----------------------------------------------------------
+
+
+def _require_broker(ctx: ComponentContext) -> CredentialBroker:
+    if ctx.broker is None:  # the broker slot is always built first
+        raise ValueError("codaf.execution.sandbox needs ComponentContext.broker")
+    return ctx.broker
+
+
+def build_sandbox_client(ctx: ComponentContext) -> SdkSandboxClient:
+    """``sandbox_client`` slot: the SDK client over the secure-code credential."""
+    return SdkSandboxClient(
+        workspace_host=ctx.workspace_host,
+        credential_provider=BrokerCredentialProvider(_require_broker(ctx)),
+    )
+
+
+def build_target_resolver(ctx: ComponentContext) -> SandboxDispatcher:
+    """``target_resolver`` slot: the dispatcher over ``ctx.sandbox_client`` + ``prepare_worker``."""
+    return build_sandbox_dispatcher(
+        workspace_host=ctx.workspace_host,
+        broker=_require_broker(ctx),
+        owner_workspace_user=ctx.owner_workspace_user,
+        client=ctx.sandbox_client,
+        prepare_worker=ctx.prepare_worker,
+    )
+
+
+def register_components(registry: ComponentRegistry) -> None:
+    """Register this module's slots. A slot someone already overrode (e.g. a test) keeps theirs."""
+    for slot, factory in (
+        (SLOT_SANDBOX_CLIENT, build_sandbox_client),
+        (SLOT_TARGET_RESOLVER, build_target_resolver),
+    ):
+        if not registry.is_overridden(slot):
+            registry.register(slot, factory)
