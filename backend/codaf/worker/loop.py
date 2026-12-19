@@ -841,7 +841,7 @@ class FactoryWorker:
                 """
                 SELECT a.sandbox_id, a.run_id,
                        a.created_at < NOW() - make_interval(secs => %s),
-                       COALESCE(r.state IN ('dispatched', 'running', 'publishing'), FALSE)
+                       COALESCE(r.state IN ('running', 'publishing'), FALSE)
                 FROM codaf.sandbox_attempts a
                 LEFT JOIN codaf.runs r ON r.run_id = a.run_id
                 WHERE a.deleted_at IS NULL
@@ -850,8 +850,10 @@ class FactoryWorker:
                 (SANDBOX_MAX_AGE_SECONDS,),
             )
             rows = await cur.fetchall()
-        # Spare a Sandbox whose run is live in memory or in Lakebase (after a restart the stall
-        # detector ends such a run first); past the 24 h runtime cap nothing is spared.
+        # Spare a Sandbox whose run is live in memory or running/publishing in Lakebase (after a
+        # restart the stall detector ends such a run first). A Sandbox is created and its run
+        # moved past 'dispatched' within one dispatch pass, so a 'dispatched' row with no
+        # in-memory run is an orphan. Past the 24 h runtime cap nothing is spared.
         candidates = [
             str(sid)
             for sid, run_id, too_old, run_live in rows

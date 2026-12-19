@@ -72,8 +72,11 @@ the SDK), `backend/codaf/execution/sandbox.py` (dispatcher, target, reaper, comp
 - `poll()` says alive until `start()` has returned. Reporting "ended" as soon as the state is
   terminal let the worker reconcile a hardening failure while its delete was still in flight,
   misfiling it as "no result.json". A failing delete is logged; the original error wins.
-- `SdkSandboxClient.create` deletes the new Sandbox if the RUNNING poll fails: an id that is
-  never returned can never be recorded or reaped.
+- `SdkSandboxClient.create` deletes the new Sandbox if `create_sandbox` itself errors (it may
+  have been accepted) or the RUNNING poll fails: an id that is never returned can never be
+  recorded or reaped. The id is client-chosen, so the delete always has a target.
+- Phase budgets use `asyncio.timeout()` + `expired()`, so a `TimeoutError` raised by
+  `prepare_worker` itself stays a prepare failure rather than `timed_out`.
 - result.json is hostile: only a JSON object counts, exit codes go through `_safe_int`, deep
   nesting (`RecursionError`) is caught, and any per-run reconcile error moves that run to
   `needs_human` instead of aborting the tick.
@@ -83,7 +86,7 @@ the SDK), `backend/codaf/execution/sandbox.py` (dispatcher, target, reaper, comp
   and on every reconcile; `deleted_at` after cleanup, cancel, stop or reap. If the first upsert
   does not land (DB error, stale epoch) the Sandbox is deleted and the launch fails.
 - Every 15 min (`REAPER_INTERVAL_SECONDS`, first tick included) the worker passes undeleted rows
-  whose run is neither active on this worker nor `dispatched`/`running`/`publishing` in
+  whose run is neither active on this worker nor `running`/`publishing` in
   `codaf.runs` (a restarted worker must not kill a live run), or older than 24 h, to
   `SandboxDispatcher.reap`, which
   re-gets each id and deletes only `pf-run-*` names, only on the secure-code credential.

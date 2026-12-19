@@ -419,9 +419,13 @@ class SandboxTarget:
 
     async def _bounded(self, handle: TargetHandle, phase: str, aw: Awaitable[T]) -> T:
         """Await ``aw`` within the attempt budget; on expiry mark timed_out and delete."""
+        budget = asyncio.timeout(max(self._remaining(), 0.01))
         try:
-            return await asyncio.wait_for(aw, timeout=max(self._remaining(), 0.01))
+            async with budget:
+                return await aw
         except TimeoutError:
+            if not budget.expired():
+                raise  # the phase's own TimeoutError, not the attempt budget
             self._mark(AttemptState.TIMED_OUT, "timed_out")
             await self._cleanup_quietly(handle)
             raise SandboxRunError(

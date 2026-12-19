@@ -484,3 +484,20 @@ async def test_reaper_spares_a_running_run_after_a_worker_restart(
         assert t2["reaped_sandboxes"] == [box.sandbox_id]
     finally:
         await worker.stop()
+
+
+async def test_reaper_collects_a_sandbox_left_by_a_crash_in_dispatched(
+    pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any
+) -> None:
+    await _seed(db_conn)
+    await db_conn.execute("UPDATE codaf.runs SET state = 'dispatched' WHERE run_id = 'run_s1'")
+    rig = _Rig()
+    box = await rig.client.create(SandboxSpec(name="pf-run-run_s1", idle_timeout_seconds=600))
+    await _record(db_conn, box.sandbox_id, "run_s1", "pf-run-run_s1")
+    worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
+    worker._target_resolver = rig.dispatcher
+    try:
+        t1 = await worker.tick()
+        assert box.sandbox_id in t1["reaped_sandboxes"]
+    finally:
+        await worker.stop()

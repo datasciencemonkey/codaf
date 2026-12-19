@@ -236,8 +236,10 @@ class SdkSandboxClient:
                 storage=sdk.StorageSpec(persistence_enabled=spec.persistence_enabled),
             ),
         )
-        await self._call("create", lambda api: api.create_sandbox(body, sandbox_id))
         try:
+            # Inside the try: a create that errors after the platform accepted it (client
+            # timeout, 5xx after commit) still leaves a Sandbox under our client-chosen id.
+            await self._call("create", lambda api: api.create_sandbox(body, sandbox_id))
             info = await self._wait_running(spec, sandbox_id)
         except BaseException:
             # Never leave an unreturned (so unrecordable, so unreapable) Sandbox behind.

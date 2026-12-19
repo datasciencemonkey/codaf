@@ -876,3 +876,19 @@ async def test_an_oversize_prompt_fails_the_launch_cleanly(tmp_path: Path) -> No
         )
     assert info.value.failure_reason == "launch_failed"
     assert "too large" in str(info.value)
+
+
+async def test_a_timeout_raised_by_prepare_worker_itself_is_not_the_budget(tmp_path: Path) -> None:
+    class _Raises(_Prepare):
+        async def __call__(self, client: Any, attempt: WorkerAttempt) -> PreparedWorker:
+            raise TimeoutError("bootstrap sentinel never appeared")
+
+    dispatcher, client, _ = _dispatcher(prepare=_Raises())
+    target = _target(dispatcher)
+    handle = await target.create(run_id=RUN, factory_id="f", base_sha=BASE)
+    with pytest.raises(TimeoutError):
+        await target.start(
+            handle, run_bundle_dir=_bundle(tmp_path), repo_bundle_path=None, run_folder=tmp_path
+        )
+    assert target.attempt is not None and target.attempt.failure_reason == "prepare_worker_error"
+    assert client.list_all() == []

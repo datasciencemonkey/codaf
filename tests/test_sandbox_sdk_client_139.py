@@ -556,3 +556,18 @@ async def test_created_at_is_read_as_utc() -> None:
     info = await client.get(sandbox_id)
     assert info is not None
     assert info.created_at == datetime(2026, 12, 19, 12, 0, tzinfo=UTC).timestamp()
+
+
+async def test_a_create_that_errors_after_the_platform_accepted_it_is_deleted() -> None:
+    api = _FakeSdkSandbox()
+    client, _ = _client(api)
+    original = api.create_sandbox
+
+    def accepted_then_timeout(sandbox: sdk.Sandbox, sandbox_id: str) -> sdk.Sandbox:
+        original(sandbox, sandbox_id)
+        raise TimeoutError("read timed out")
+
+    api.create_sandbox = accepted_then_timeout  # type: ignore[method-assign]
+    with pytest.raises(SandboxClientError):
+        await _running(client)
+    assert api.boxes == {} and api.deleted
