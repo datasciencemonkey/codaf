@@ -1,6 +1,6 @@
 # Playwright Real-Browser CUJ Verification Know-How
 
-Every user-facing CoDAF feature and security boundary (CSP, Untrusted Agent Question rendering, A2UI surfaces, WebSocket terminal I/O, CSRF/WebAuthn flows, Postgres persistence) MUST be verified end-to-end in a **real headless Google Chrome browser via Playwright** — not jsdom mocks alone.
+Every user-facing CoDAF feature and security boundary (CSP, Untrusted Agent Question rendering, A2UI surfaces, WebSocket terminal I/O, CSRF flows, Postgres persistence) MUST be verified end-to-end in a **real headless Google Chrome browser via Playwright** — not jsdom mocks alone.
 
 ## Zero-Download Setup on Arca
 - `/usr/bin/google-chrome` (`/opt/google/chrome/google-chrome`) is pre-installed on Databricks Arcas. Do NOT run `playwright install chromium` (blocked by Arca's external egress firewall).

@@ -31,10 +31,8 @@ it), and the in-app terminal stays behind its off-by-default `enable_terminal` f
   them.
 - The `codaf.terminal_auth_mode` table (migration 5). Applied migrations are never rewritten, so
   the table stays, now with no reader or writer.
-- `config.py` offline-OAuth validation (`enable_offline_oauth`, `oauth_client_id`,
-  `validate_oauth_client_and_scopes`) and the legacy `/api/auth/device-code/*` routes. They predate
-  Night Owl and still serve the legacy broker path (see "Known follow-ups" in
-  `v1-secure-code-138.md`).
+- `config.py` offline-OAuth validation and the legacy `/api/auth/device-code/*` routes (both
+  removed later, in #193; see `remove-passkeys-193.md`).
 - Audit: the Night Owl name ban (core, shipped SPA, staged tree), the PAT bans and the flag rules
   are unchanged. The Marketplace target keeps `sync.exclude: extras/**` and the audit still
   requires it, so a future `extras/` cannot ship by accident.

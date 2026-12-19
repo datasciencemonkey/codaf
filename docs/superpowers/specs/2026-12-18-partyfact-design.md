@@ -35,7 +35,7 @@ Why now: partner validation cycles take months, and the biggest blockers are "wa
 ### Non-Goals (v1)
 - Multi-user / shared-team installs (one install per engineer; see §4).
 - The in-app browser terminal (kept behind a flag, OFF; see §11).
-- Passkeys / WebAuthn step-up (dropped for now; see §12).
+- Passkeys / WebAuthn step-up (dropped and removed, #193; see §12).
 - Custom Sandbox container images or egress policies.
 - A generic "run any factory" product competing with managed Omnigent.
 
@@ -196,9 +196,9 @@ An OBO token exists only while a browser request is in flight (`OboTokenCache`, 
 ### 6.5 Credential-encryption key *(Director's call)*
 - On first boot the app service principal creates a secret scope `partyfact-<app-name>`, generates a 32-byte AEAD key into key `cred-key`, and reads it back with the SDK secrets API. The key exists only in that scope and in app memory.
 - If the SP is not allowed to create scopes, the app uses the bound `codaf-cred-key` secret resource (§4 prerequisite 6) and shows an admin error naming it if neither exists. A bound resource, when present, always wins.
-- Losing the key loses only the stored secure-code credential; the user signs in again.
+- Losing the key loses the stored secure-code credential (the user signs in again) **and** the row-HMAC keys `derive_keyring` derives from it. Those sign MCP write approvals (`codaf.mcp_write_approvals`, HMAC v2 since #184): a pending approval signed under a lost key fails closed (`RowIntegrityError`) and must be proposed again. A rotation keeps the old key in the ring (`v2:…,v1:…`) so existing rows still verify.
 - *Unverified:* that an app SP can create a scope and read a secret value back from inside the Apps container. Checked in issue 4 (§18).
-- The `CODAF_WEBAUTHN_SETUP_CODE` secret is removed from the design; `app.yaml` still declares it and `codaf-cred-key` as required resources (build work, issue 1).
+- The `CODAF_WEBAUTHN_SETUP_CODE` secret and its `codaf-webauthn-setup-code` resource are gone from `app.yaml` and `databricks.yml` (#193). `app.yaml` still declares `codaf-cred-key` as a required resource (build work, issue 1).
 
 ---
 
@@ -390,8 +390,8 @@ This extends the CoDAF spec's Claude-only `ask_human` resume (§5.4) to Codex an
 ## 11. Packaging *(Decided)*
 
 - **Release tag** carries committed `frontend/dist/` (it is gitignored on `main`; a listing reads the tag, and DAB `sync` does not apply).
-- **`app.yaml`-safe defaults:** the app must boot from `app.yaml` alone (owner bound at runtime, §4; no required env vars without defaults; terminal flag off). Build work in `app.yaml`: drop the `CODAF_WEBAUTHN_SETUP_CODE` / `codaf-webauthn-setup-code` resource, and make `CODAF_CRED_KEY` / `codaf-cred-key` optional (§6.5).
-- **Stale `databricks.yml` settings** (build work, issue 1): `require_passkey` (and the marketplace target's `require_passkey: "true"`), `enable_terminal` defaulting to on outside marketplace, `enable_offline_oauth` and `oauth_client_id` (custom-OAuth-app device code), and the old `user_api_scopes` list. Replace them with the v1 scopes below and `enable_terminal: "false"` on every target.
+- **`app.yaml`-safe defaults:** the app must boot from `app.yaml` alone (owner bound at runtime, §4; no required env vars without defaults; terminal flag off). Build work in `app.yaml`: make `CODAF_CRED_KEY` / `codaf-cred-key` optional (§6.5). (The `CODAF_WEBAUTHN_SETUP_CODE` resource was dropped in #193.)
+- **Stale `databricks.yml` settings** (build work, issue 1): the old `user_api_scopes` list; replace it with the v1 scopes below. (`require_passkey`, `enable_offline_oauth` and `oauth_client_id` were removed in #193; `enable_terminal` is `"false"` on every target since #136.)
 - **Marketplace audit scans the git tag tree.** A listing ships `git_url@tag`, so DAB `sync.exclude` never applies and `extras/`, `docs/` and `scripts/` all ship. `scripts/audit_marketplace_build.py:62-75` today scans the marketplace target's DAB-synced file set; it changes to scan the tree at the release tag (`git ls-tree -r <tag>`), and the release job fails on any violation.
 - **v1 `user_api_scopes`:** `ai-gateway genie sandbox workspace.workspace files sql`. Add `vector-search` only if that MCP ships. Not used: `model-serving`, `postgres` (the app SP holds Lakebase). **Invalid for apps:** `unity-catalog` ("not a valid scope"), `all-apis` (not an app scope), `*`. Adding scopes later forces every user to re-consent and a Marketplace re-review, so the list is front-loaded.
 - **Build-to rules (Marketplace):** no PATs; no dynamic package installs at runtime in the app container; no prebuilt binaries; declared outbound endpoints; lockfiles with public registries only; no obfuscation. The Sandbox default image already has the agents, so the app installs nothing.
@@ -401,7 +401,7 @@ This extends the CoDAF spec's Claude-only `ask_human` resume (§5.4) to Codex an
 
 ## 12. Dropped or Changed from the CoDAF Spec *(Decided)*
 
-- **Passkeys / WebAuthn step-up: dropped entirely for now.** Mutating routes keep owner + JWKS verification, `Origin` checks and the HMAC CSRF header. Accepted residual risk: anything holding the owner's app-scoped browser token could call the app; Sandbox tokens are already rejected (401).
+- **Passkeys / WebAuthn step-up: dropped entirely, and the code removed in #193** (backend, frontend, settings, DAB variable, secret resource). Mutating routes keep owner + JWKS verification, `Origin` checks and the HMAC CSRF header; the terminal WebSocket upgrade keeps owner + JWKS + `Origin` (a browser WebSocket cannot send the CSRF header, and the single-use WS ticket went with WebAuthn). `tests/test_app_and_route_audit.py` proves this for every registered route. Accepted residual risk: anything holding the owner's app-scoped browser token could call the app; Sandbox tokens are already rejected (401). `codaf.webauthn_credentials` stays in the schema with no reader (no destructive migration).
 - **Unattended work = option A:** runs continue inside the Sandbox on the Sandbox's own credential after the user leaves; new runs need a valid secure-code sign-in or fall back to OBO under §6.4.
 - **Human approval** in the Gate (CoDAF Gate #1), Attention Queue answers, retry and cancel no longer require "WebAuthn-verified" `owner_browser`; they require an authenticated `owner_browser` request (owner + JWKS + `Origin` + CSRF).
 - **`ug configure` in the app / terminal:** not used. Workers call agents directly (§7.3).
@@ -483,7 +483,7 @@ This extends the CoDAF spec's Claude-only `ask_human` resume (§5.4) to Codex an
 |---|---|---|
 | 0 | Interfaces: `CredentialProvider` (OBO vs secure-code, §6.4), `SandboxClient` (create/exec/upload/download/delete, with a fake), `MainAgent` (§5.1), and `prepare_worker(sandbox_client, attempt) -> PreparedWorker` (bootstrap + preflight contract, §9.0). The registration hook exposes named slots: `broker` (built at `runtime.py:348`), `target_resolver` (`:395`), `sandbox_client`, `prepare_worker` | new `backend/codaf/interfaces/**`, the `runtime.py` registration hook, `db/migrations.py` reservation scheme |
 | 1 | Targets and packaging: scopes, terminal off, `app.yaml` resources, tag-tree audit, release-tag job with `frontend/dist` (`extras/codaf_night_owl/` already removed in #160) | `databricks.yml`, `app.yaml`, `scripts/audit_marketplace_build.py`, `.github/workflows/**`, `extras/**` |
-| 2 | Remove passkeys | `auth/webauthn.py`, `api/webauthn.py`, `db/webauthn_store.py`, WebAuthn parts of `auth/middleware.py`, frontend passkey UI |
+| 2 | Remove passkeys *(done, #193)* | `auth/webauthn.py`, `api/webauthn.py`, `db/webauthn_store.py`, WebAuthn parts of `auth/middleware.py`, frontend passkey UI |
 | 3 | Runtime owner binding (§4) | `config.py`, `auth/middleware.py` (owner compare), `codaf.install_owner` migration, frontend claim screen |
 | 4 | Secure-code sign-in and key bootstrap (§6.2, §6.5) | new `auth/secure_code.py`, `api/auth.py`, `auth/broker.py` (reuse), `auth/cred_store.py`, header button and states |
 | 5 | SDK Sandbox dispatcher, background-identity rules, reaper, private-repo bundle (§6.4, §7, §8). **Calls** `prepare_worker`; does not implement hardening. | `execution/sandbox.py`, `worker/loop.py`, new `github/fetch.py` |
@@ -502,7 +502,7 @@ This extends the CoDAF spec's Claude-only `ask_human` resume (§5.4) to Codex an
 | In v1 | Scope |
 |---|---|
 | Issue 0 | `CredentialProvider` (secure-code path only), `SandboxClient` + fake, `prepare_worker`, the `runtime.py` registration hook |
-| Issue 4 | Secure-code sign-in on `DatabricksCredentialBroker`, using the `codaf-cred-key` resource the DAB already binds (`databricks.yml:114-115,124-128`). The `broker` slot factory lives in `auth/secure_code.py` and builds `DatabricksCredentialBroker(client_id="databricks-cli", enable_offline_oauth=True, …)` directly, through the issue 0 registration hook's `broker` slot (today built in `runtime.py` ~:348). It does **not** read `settings.oauth_client_id` or `CODAF_ENABLE_OFFLINE_OAUTH` (when that flag is false `broker._valid_bundle` raises "disabled"; when true, `config.py` runs `validate_oauth_client_and_scopes`, which rejects `databricks-cli` and `all-apis`). Do not reuse `DatabricksDeviceCodeClient` (same validator). Leave `config.py` and `validate_oauth_client_and_scopes` unchanged. No secret-scope creation in v1 |
+| Issue 4 | Secure-code sign-in on `DatabricksCredentialBroker`, using the `codaf-cred-key` resource the DAB already binds (`databricks.yml:114-115,124-128`). The `broker` slot factory lives in `auth/secure_code.py` and builds `DatabricksCredentialBroker(client_id="databricks-cli", enable_offline_oauth=True, …)` directly, through the issue 0 registration hook's `broker` slot (today built in `runtime.py` ~:348). It does **not** read `settings.oauth_client_id` or `CODAF_ENABLE_OFFLINE_OAUTH` (when that flag is false `broker._valid_bundle` raises "disabled"; when true, `config.py` runs `validate_oauth_client_and_scopes`, which rejects `databricks-cli` and `all-apis`). Do not reuse `DatabricksDeviceCodeClient` (same validator). Leave `config.py` and `validate_oauth_client_and_scopes` unchanged (both went later, with the legacy path, in #193). No secret-scope creation in v1 |
 | Issue 5 | SDK dispatcher, run-folder poll + download, delete, reaper (`pf-run-*`). Public repos only |
 | Issue 6 | Bootstrap (§9.0 with the fixed-files-only rule), hardening, preflight, `pf-guard` (allowlist → regex incl. self-protection set → judge), `ai_decide` judge, raw-binary launch |
 | Issue 1, first slice (lands **before** issue 4) | Terminal flag and `in_app` off on all targets; `require_passkey: "false"` on every target (the `marketplace` target sets `"true"` at `databricks.yml:161`); `scripts/audit_marketplace_build.py` allows `all-apis` / `databricks-cli` in `backend/codaf/auth/secure_code.py` **only** (today banned everywhere in `backend/codaf`, `:20-21`, enforced in CI `ci.yml:27`) |
@@ -517,9 +517,9 @@ This extends the CoDAF spec's Claude-only `ask_human` resume (§5.4) to Codex an
 1. **Issue 3, owner match** *(resolved in #189: claim via the verified JWT `sub`, both ids bound, JWKS `auto` by default)*: the Apps proxy sends `X-Forwarded-User` as `<scim_id>@<ws_id>` (`config.py:212-214`) while the Apps API `creator` is a username, and JWKS checks `sub == userName` (`jwks.py:197`); `config.py:269-272` fails closed without `CODAF_JWKS_URL`, which `app.yaml` does not set. Bind both id and username; default JWKS to `auto`.
 2. **Issue 7, forged approval hash:** `approval_requests.jsonl` is agent-writable. The app must recompute `sha256` from the command text it displays and never trust a supplied hash.
 3. **Issue 7, Codex approvals:** execpolicy `forbidden` rules (§9.3) still block an owner-approved command; generate rules per attempt with approved commands left out.
-4. **Issue 2 scope:** removing WebAuthn also touches `config.py`, `runtime.py`, `api/attention.py`, `api/auth.py`, `app.py`, `server.py`, `protocols.py`. Re-split or sequence it after 3, 4, 7, 8.
+4. **Issue 2 scope** *(resolved in #193, after 3, 4, 7 and 8)*: removing WebAuthn also touched `config.py`, `runtime.py`, `api/attention.py`, `api/auth.py`, `app.py`, `server.py`, `protocols.py`, and the legacy offline-OAuth path (`auth/databricks_oidc.py`, `/api/auth/device-code/*`) went with it.
 5. **Tag-tree audit (§11):** today's `audit_marketplace_build.py` rules fail on any `extras/`, `docs/`, `tests/` path, all present in a tag tree (`extras/` itself is gone since #160), and the Night Owl name ban would hit the docs and tests that still record its removal. Say which rules change.
-6. **§6.5 claim is wrong:** losing `CODAF_CRED_KEY` loses more than the secure-code credential; it also derives the row-HMAC keys for WebAuthn credentials and Genie approvals (`runtime.py`, `derive_keyring`; the terminal auth-mode row lost its last reader in #160). Correct before cutting the key-bootstrap work.
+6. **§6.5 claim** *(corrected in #193)*: losing `CODAF_CRED_KEY` also loses the row-HMAC keys `derive_keyring` derives (`runtime.py`), which now sign only MCP write approvals (WebAuthn credentials lost their reader in #193, the terminal auth-mode row in #160). §6.5 says so; keep it in mind for the key-bootstrap work.
 7. **Signed-out runs (§6.4):** "create inside the approving request" changes the approval route (`attention.py:306`) and the Gate path; assign it to issues 5 and 7 explicitly.
 8. **Cross-run forgery:** a worker can write other runs' folders under the same user and forge their `result.json`. Mitigated by BundleChecker and no auto-merge; consider per-run signed results.
 9. **Unverified items** now owned by issue 6 (see §18): group removal, Codex `/etc/codex/rules/`, Codex `[otel]`, `continueOnBlock`.

@@ -1,5 +1,5 @@
 ---
-description: Verified browser delivery loop (shared idempotent run launch, atomic Approve & Launch, Sync GitHub Issues) and informed approvals (trusted issue_url, required step-up labels, honest Touch ID badges)
+description: Verified browser delivery loop (shared idempotent run launch, atomic Approve & Launch, Sync GitHub Issues) and informed approvals (trusted issue_url, honest action labels (step-up labels and Touch ID badges)
 ---
 
 # Delivery Loop & Informed Approvals Know-How
@@ -25,8 +25,8 @@ Chrome at 1440x900 and 1024x768 in light and dark).
 - The response keeps every old field and adds `launch_status`, `run_id`, `run_state` and
   `already_active`. Idempotency-Key replay returns the cached body, including the same `run_id`.
 - No new TCP route was needed. The behavioural route audit already hits every mutating route.
-  `test_app_and_route_audit.py` now also asserts approve and sync are in `checked_paths` and
-  outside `WEBAUTHN_EXEMPT_ROUTES`.
+  `test_app_and_route_audit.py` asserts approve and sync are among the checked routes (owner +
+  JWKS + Origin + CSRF since #193).
 
 ## Sync GitHub Issues
 - `/api/github/factories/{id}/sync` returns `repo`, `synced` and `needs_approval`. `needs_approval`
@@ -43,14 +43,9 @@ Chrome at 1440x900 and 1024x768 in light and dark).
   (GitHub issue text is attacker-influenced). The frontend still gates it with `isAllowedOpenUrl`,
   which only allows `github.com` and the workspace host, so GHE links are hidden in the UI today.
 
-## Step-up labels and honest badges
-- `mutatingHeaders(method, path, rawBody, actionLabel)` has no default parameters, so `tsc -b` (part
-  of `npm run build`) fails on any call site that does not name its action. There are 22 call sites.
-- Show `" (Touch ID)"` only for `webauthnActive && !devMode`, the same condition `mutatingHeaders`
-  uses to call `buildWebAuthnHeader`. `/api/me` reports `require_webauthn` (default true) even in dev
-  mode, so the passkey heading drops "Optional" whenever it is enforced.
-- `StepUpSheet` renders the label in its own `.codaf-stepup-action` line (`overflow-wrap: anywhere`).
-  This keeps long factory ids inside the 440px sheet.
+## Privileged handlers
+- The passkey step-up labels, the "(Touch ID)" badges and `StepUpSheet` were removed in #193;
+  `mutatingHeaders()` now takes no arguments and returns the JSON content type plus the CSRF header.
 - Run every privileged handler through `runGuarded`. A bare `void handleX()` turns a fetch rejection
   into an unhandled promise rejection, and the user sees no banner.
 
@@ -61,8 +56,5 @@ Chrome at 1440x900 and 1024x768 in light and dark).
   symptom was an approve response without `run_id`.
 - A `SIGTERM` or task kill stops a `pgserver` QA script before its `finally`, and the postgres child
   is orphaned. Stop it with `<venv>/site-packages/pgserver/pginstall/bin/pg_ctl -D <datadir> stop -m fast`.
-- To screenshot the passkey sheet in dev mode, Playwright can rewrite `/api/me` to
-  `dev_mode:false, webauthn_active:true` and never answer `/api/auth/webauthn/challenge`. The sheet
-  then stays in its waiting state, with no console errors.
 - Once Approve & Launch adds a second run card, page-wide `get_by_role("button", name="Stream SSE
   Transcript")` is ambiguous. Scope CUJ locators to the `run-<id>` / `factory-<id>` card.

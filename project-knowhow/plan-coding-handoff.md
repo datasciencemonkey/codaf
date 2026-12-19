@@ -51,13 +51,13 @@ Verified while building issue #106 (`backend/codaf/llm/plan_handoff.py`, `orches
 
 ## The sync action is client-side only
 - `allowedActions` feeds both Python `ALLOWED_ACTIONS` and TS `ALLOWED_CATALOG_ACTIONS`. Adding
-  `sync_factory_issues` also lets it through the WebAuthn-exempt `/api/a2ui/event` route, which
+  `sync_factory_issues` also lets it through the `/api/a2ui/event` route, which
   answers a generic no-op `ok` (tested). Privileged work must not happen there.
 - `handleA2UIAction` handles `sync_factory_issues` before the event POST. It picks
   `payload.factory_id`, then the selected factory, then the first one. Blocked by GitHub sign-in or
   configuration, it shows the same `syncBlockedReason` as an error banner. Otherwise it calls
   `setTab("attention")` and the existing guarded `handleSyncFactory`. The call site wraps it in
-  `runGuarded`, so a cancelled passkey is already handled.
+  `runGuarded`, so a failed request shows a banner.
 - Jumping straight to the Tickets filter is not wired. `AttentionQueue` keeps the filter in
   internal state, so that needs a new prop.
 
