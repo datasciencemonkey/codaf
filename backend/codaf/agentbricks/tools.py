@@ -8,7 +8,7 @@
   ``tests/test_orchestrator*.py`` and ``tests/test_genie_and_a2ui.py``.
 * **New tools**: ``dispatch_run`` (records a pending launch only; never approves, launches, or
   changes a Gate input), ``run_status`` (read-only), ``read_evidence`` (the stored evidence
-  pack summary, #187).
+  pack summary, #187), and the read-only Skills MCP tools (#187, ``build_skills_tools``).
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import httpx
 from agents import FunctionTool, RunContextWrapper
 
 from codaf.db.pool import DbTarget, acquire_connection
@@ -29,6 +30,7 @@ from codaf.db.repos import (
 )
 from codaf.evidence.store import load_evidence_summary
 from codaf.llm.orchestrator import cap_tool_result
+from codaf.skills.mcp import skills_tool_call
 
 DISPATCH_SOURCE = MAIN_AGENT_INTAKE_SOURCE
 MAX_DISPATCH_ISSUES = MAX_PROPOSAL_ISSUES
@@ -238,6 +240,61 @@ async def read_evidence(conn: DbTarget, *, run_id: str) -> dict[str, Any]:
     if summary is None:
         return {"status": "not_found", "run_id": rid, "reason": "No evidence pack for this run."}
     return {"run_id": rid, **summary}
+
+
+def build_skills_tools(
+    conn: DbTarget,
+    *,
+    owner_user: str,
+    token: str,
+    workspace_host: str,
+    transport: httpx.AsyncBaseTransport | None = None,
+    secrets: tuple[str, ...] = (),
+) -> list[FunctionTool]:
+    """#187: ``list_skills`` / ``load_skill`` / ``read_skill_files`` over the Skills MCP.
+
+    Read-only and pinned to the owner's UC skills schema (``codaf.skills.mcp``).
+    """
+
+    def _tool(name: str) -> Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]:
+        async def _run(args: dict[str, Any]) -> dict[str, Any]:
+            return await skills_tool_call(
+                conn, owner_user=owner_user, token=token, workspace_host=workspace_host,
+                transport=transport, tool=name, args=args,
+            )
+
+        return _run
+
+    name_prop = {"name": {"type": "string", "description": "Skill name from list_skills."}}
+    return [
+        _json_tool(
+            "list_skills",
+            "List the skills in the owner's PartyFact skills schema (name and description).",
+            {},
+            [],
+            _tool("list_skills"),
+            secrets,
+        ),
+        _json_tool(
+            "load_skill",
+            "Load one skill's SKILL.md. Use it when a skill's description matches the task.",
+            name_prop,
+            ["name"],
+            _tool("load_skill"),
+            secrets,
+        ),
+        _json_tool(
+            "read_skill_files",
+            "Read files a loaded SKILL.md refers to (paths relative to the skill, at most 10).",
+            {
+                **name_prop,
+                "paths": {"type": "array", "items": {"type": "string"}, "maxItems": 10},
+            },
+            ["name", "paths"],
+            _tool("read_skill_files"),
+            secrets,
+        ),
+    ]
 
 
 def build_new_tools(

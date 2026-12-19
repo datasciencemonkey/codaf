@@ -12,8 +12,9 @@ Invariants every implementation keeps:
 * **Tools.** Only names in ``MAIN_AGENT_TOOLS`` (``validate_main_agent_tools``). ``render_surface``
   still builds A2UI through ``backend/codaf/a2ui/engine.py`` against ``shared/a2ui-catalog.json``
   (AGENTS.md invariant 8). ``draft_tickets`` drafts, never approves. ``list_factories``,
-  ``query_runs``, ``get_run``, ``list_sandboxes``, ``run_status`` and ``read_evidence`` are
-  read-only. ``genie_ask`` uses the OBO token of the current request (``MainAgentTurn.obo_token``).
+  ``query_runs``, ``get_run``, ``list_sandboxes``, ``run_status``, ``read_evidence`` and the
+  skills tools (``list_skills``, ``load_skill``, ``read_skill_files``) are read-only.
+  ``genie_ask`` uses the OBO token of the current request (``MainAgentTurn.obo_token``).
   ``invoke_mcp_tool`` keeps the read-only allowlist; writes become Attention Queue items.
 * **The Gate is never skipped.** ``dispatch_run`` only creates a pending launch row; the owner
   approves in the UI and the 6-check Gate runs as today. No tool can approve, launch, or change
@@ -55,6 +56,10 @@ MAIN_AGENT_TOOLS: frozenset[str] = frozenset(
         "run_status",
         "read_evidence",
         "validate_pwaf",
+        # #187: skills through the Unity Gateway Skills MCP, read-only (codaf.skills.mcp).
+        "list_skills",
+        "load_skill",
+        "read_skill_files",
     }
 )
 
