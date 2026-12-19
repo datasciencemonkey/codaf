@@ -228,6 +228,20 @@
   display: block;
 }
 
+/*
+ * Home's five links need about 1040px next to the mark and the actions (the reference bar has
+ * no theme toggle and already overflows just above 900px), so they go first, below 1080px.
+ */
+@media (max-width: 1080px) {
+  .pf-page[data-page="home"] .pf-bar-nav {
+    display: none;
+  }
+
+  .pf-page[data-page="home"] .pf-bar-actions {
+    margin-left: auto;
+  }
+}
+
 /* Phone (§6.4): the in-page links go, "Open workstation" and the toggle stay */
 @media (max-width: 900px) {
   .pf-bar {
