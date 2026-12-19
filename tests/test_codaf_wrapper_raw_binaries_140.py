@@ -124,7 +124,11 @@ def test_agent_stdin_is_closed_so_codex_exec_never_waits_on_it(tmp_path: Path) -
         [sys.executable, codaf_wrapper.__file__, "--manifest", str(manifest),
          "--work-dir", str(tmp_path / "repo")],
         stdin=subprocess.PIPE,  # held open, like the streaming exec FIFO
-        env={**os.environ, "CODAF_RUN_FOLDER": str(tmp_path / "run")},
+        env={
+            **os.environ,
+            "CODAF_RUN_FOLDER": str(tmp_path / "run"),
+            codaf_wrapper.ALLOW_UNHARDENED_ENV: "1",
+        },
     )
     try:
         proc.wait(timeout=20)
@@ -180,4 +184,22 @@ def test_any_agent_program_is_gated(
     monkeypatch.setattr(codaf_wrapper, "HARDENING_FILES", (str(tmp_path / "missing"),))
     monkeypatch.setenv("CODAF_RUN_FOLDER", str(tmp_path / "run"))
     manifest = _manifest(tmp_path, harness_argv=[program, "-p", "x"])
+    assert codaf_wrapper.run_manifest(manifest, work_dir=tmp_path / "r") == 3
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["/bin/sh", "-c", "/usr/local/libexec/claude -p x"],
+        ["/usr/bin/env", "/usr/local/libexec/claude", "-p", "x"],
+        [sys.executable, "-c", "print('any program')"],
+    ],
+)
+def test_every_launch_is_gated_unless_tests_opt_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str]
+) -> None:
+    monkeypatch.setattr(codaf_wrapper, "HARDENING_FILES", (str(tmp_path / "missing"),))
+    monkeypatch.delenv(codaf_wrapper.ALLOW_UNHARDENED_ENV, raising=False)
+    monkeypatch.setenv("CODAF_RUN_FOLDER", str(tmp_path / "run"))
+    manifest = _manifest(tmp_path, harness_argv=argv)
     assert codaf_wrapper.run_manifest(manifest, work_dir=tmp_path / "r") == 3

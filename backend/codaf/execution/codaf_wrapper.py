@@ -12,9 +12,8 @@ wrote: ``~/.claude/settings.json`` (gateway env + ``apiKeyHelper``) and ``$HOME/
 for Codex, so the agent keeps the real ``$HOME``. A raw launch refuses to start unless the
 root-owned hardening files exist and every installed file still matches its sha256
 (``prepare_worker`` ran), so an unhardened Sandbox never runs an agent even if a caller skips
-``prepare_worker``. The gate applies to any argv whose program is an agent (raw binary, shim,
-``ug``/``ucode``); a ``harness_argv`` with another program (tests, the in-app target) is not
-gated.
+``prepare_worker``. The gate applies to every launch, whatever the argv; only local tests opt
+out with ``CODAF_WRAPPER_ALLOW_UNHARDENED=1``, which the Sandbox launcher never sets.
 """
 
 from __future__ import annotations
@@ -35,6 +34,7 @@ from typing import Any
 
 ASK_HUMAN_EXIT_CODE = 42
 HARDENING_MISSING_EXIT_CODE = 3
+ALLOW_UNHARDENED_ENV = "CODAF_WRAPPER_ALLOW_UNHARDENED"  # tests only
 
 # Repeated from codaf.interfaces.worker because this file is uploaded on its own.
 CLAUDE_BINARY = "/usr/local/libexec/claude"
@@ -233,14 +233,13 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None) -> int:
     branch = str(manifest["branch"])
     wall_clock = int(manifest.get("wall_clock_limit_seconds") or 14400)
     argv = build_harness_argv(manifest, instructions)
-    # Gate anything that is an agent (raw binary, shim or ug wrapper), however it was supplied.
     raw_launch = argv[0] in {CLAUDE_BINARY, CODEX_BINARY} or os.path.basename(argv[0]) in {
         "claude",
         "codex",
-        "ug",
-        "ucode",
     }
-    if raw_launch and not hardening_present():
+    # Every launch is gated: a harness_argv could wrap an agent in sh -c, env or python. Only
+    # local tests opt out, through an env var the Sandbox launcher never sets.
+    if os.environ.get(ALLOW_UNHARDENED_ENV) != "1" and not hardening_present():
         _write_result(
             run_folder,
             {

@@ -71,14 +71,17 @@ EXTERNAL_PROGRAMS = frozenset({"curl", "wget", "gh", "git"})
 # Shell output is judged by default. Only build/test runners and commands that print nothing
 # from files are exempt (spec §9.2: high-volume, and the content is the repo's own code).
 EXEMPT_PROGRAMS = frozenset(
-    {"pytest", "make", "ruff", "mypy", "tsc", "cargo", "go", "mvn", "gradle", "ls", "pwd", "cd",
+    {"pytest", "make", "ruff", "mypy", "tsc", "ls", "pwd", "cd",
      "mkdir", "touch", "cp", "mv", "rm", "true", "false", "echo", "printf", "chmod", "wc",
      "sleep", "which", "export", "test", "[", "set", "unset"}
 )
 EXEMPT_SUBCOMMANDS = {
-    "npm": frozenset({"test", "run", "ci", "install", "i", "build"}),
-    "yarn": frozenset({"test", "run", "install", "build"}),
-    "pnpm": frozenset({"test", "run", "install", "i", "build"}),
+    # `run <script>` executes arbitrary package scripts, so it is exempt only for test runners.
+    "npm": frozenset({"test", "ci", "install", "i"}),
+    "yarn": frozenset({"test", "install"}),
+    "pnpm": frozenset({"test", "install", "i"}),
+    "go": frozenset({"build", "test", "vet"}),
+    "cargo": frozenset({"build", "test", "check"}),
     "uv": frozenset({"sync", "lock", "add", "pip", "venv"}),
     "pip": frozenset({"install"}),
     "pip3": frozenset({"install"}),

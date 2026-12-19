@@ -62,13 +62,18 @@ READ_ONLY_TOOLS = frozenset(
 # all of it, and a hook that runs past its timeout is non-blocking (lets the call through).
 MAX_SHELL_COMMAND_BYTES = 32 * 1024
 MAX_TOOL_INPUT_BYTES = 256 * 1024
-SUBJECT_LIMIT = 32 * 1024  # judge window for file writes and other tools: head + tail
+SUBJECT_LIMIT = 32 * 1024  # one judge call sees at most this much
+MAX_JUDGE_CHUNKS = 8  # longer subjects are judged in overlapping chunks; beyond this, denied
+_CHUNK_OVERLAP = 1024
 JUDGE_HTTP_TIMEOUT_SECONDS = 25.0
 HOOK_DEADLINE_SECONDS = 70  # below the 90 s hook timeout; a deadline denies
 
 _SEGMENT_SPLIT = re.compile(r"[;&|\n(){}]+|\$\(|`")
 _I = re.IGNORECASE
 
+# Only patterns without two unbounded runs live here; the rest are line/segment checks in
+# destructive_hit, so every check is linear in the command length (a slow hook times out, and a
+# timed-out hook lets the call through).
 DESTRUCTIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "drop_object",
@@ -78,26 +83,15 @@ DESTRUCTIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     ("truncate_table", re.compile(r"\bTRUNCATE\s+(?:TABLE\b|(?!-)[\w`\"])", _I)),
-    ("delete_without_where", re.compile(r"\bDELETE\s+FROM\s+[^\s;]+(?![^;]*\bWHERE\b)", _I)),
     ("http_delete", re.compile(r"(?:-X|--request)[=\s]*['\"]?DELETE\b", _I)),
-    (
-        "recursive_delete_call",
-        re.compile(r"\b(?:rmtree|dbutils\.fs\.rm)\b[^\n]*(?:/Workspace|/Volumes|dbfs:)", _I),
-    ),
-    (
-        "find_delete_shared_storage",
-        re.compile(r"\bfind\s[^;&|\n]*(?:/Workspace|/Volumes)[^;&|\n]*\s-delete\b", _I),
-    ),
-    (
-        "decoded_execution",
-        re.compile(
-            r"\bbase(?:64|32)\s+(?:-d|-D|--decode)\b[^\n]*\|\s*(?:sudo\s+)?"
-            r"(?:ba|z|da|k|c)?sh\b|\bbase(?:64|32)\b[^\n]*\|\s*(?:python3?|perl|node|ruby)\b"
-            r"|\beval\b[^\n]*\bbase(?:64|32)\b",
-            _I,
-        ),
-    ),
 )
+_DELETE_FROM = re.compile(r"\bDELETE\s+FROM\s+\S", _I)
+_WHERE = re.compile(r"\bWHERE\b", _I)
+_BASE_CODEC = re.compile(r"\bbase(?:64|32)\b", _I)
+_DECODE_FLAG = re.compile(r"\s(?:-d|-D|--decode)\b")
+_PIPE_TO_SHELL = re.compile(r"\|\s*(?:sudo\s+)?(?:ba|z|da|k|c)?sh\b")
+_PIPE_TO_INTERPRETER = re.compile(r"\|\s*(?:python3?|perl|node|ruby)\b")
+_EVAL = re.compile(r"\beval\b")
 _RM_WORD = re.compile(r"(?:^|[\s/'\"])rm(?:\s|$)")
 _RM_RECURSIVE = re.compile(r"\s(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)(?:\s|$)")
 _SHARED_STORAGE = re.compile(r"(?:/Workspace|/Volumes|/dbfs)(?:/|\s|$|['\"])", _I)
@@ -119,24 +113,36 @@ MANDATORY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("managed_settings_override", re.compile(r"CLAUDE_CODE_MANAGED_SETTINGS", _I)),
 )
 _GROUP_WORD = re.compile(r"(?<![\w/.-])" + _GROUPS_RE + r"(?![\w/.-])", _I)
-_INDIRECTION = re.compile(
-    r"(?:^|[\s;&|(])(?:\"?\$\{?\w+|\$\(|`)"  # a variable or substitution in a word start
-    r"|\balias\s+[\w.-]+=\S*databricks"
-    r"|\b\w+=\S*databricks\b"
-    r"|\beval\b",
-    _I,
-)
+_VAR_WORD_START = re.compile(r"(?:^|[\s;&|(])(?:\"?\$\{?\w|\$\(|`)")
+
+
+def indirection(form: str) -> bool:
+    """Signals that the real command is built at run time (variables, substitutions, aliases,
+    assignments of the CLI, eval). Linear: one regex scan plus one pass over the words."""
+    if _VAR_WORD_START.search(form) or _EVAL.search(form):
+        return True
+    words = form.split()
+    for i, word in enumerate(words):
+        if "=" in word and "databricks" in word.split("=", 1)[1].lower():
+            return True
+        if word == "alias" and i + 1 < len(words) and "databricks" in words[i + 1].lower():
+            return True
+    return False
+
+
 _PG_CLIENT = re.compile(
     r"\b(?:psql|pg_dump|pg_restore|pgcli|psycopg2?|asyncpg|libpq|PGHOST)\b|postgres(?:ql)?://"
     r"|:5432\b|\bport\s*[=:]?\s*5432\b",
     _I,
 )
 _LAKEBASE_HOST = re.compile(
-    r"[\w-]+\.database\.(?:cloud\.databricks\.com|azuredatabricks\.net|gcp\.databricks\.com)"
+    r"(?<![\w-])[\w-]+\.database\.(?:cloud\.databricks\.com|azuredatabricks\.net|"
+    r"gcp\.databricks\.com)"
     r"|\blakebase\b",
     _I,
 )
 _PATCH_PATHS = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$", re.M)
+_IFS = re.compile(r"\$\{IFS[^}]*\}|\$IFS(?![A-Za-z0-9_])")
 _ANSI_C = re.compile(r"\$'((?:[^'\\]|\\.)*)'")
 
 
@@ -222,6 +228,7 @@ def variants(text: str) -> list[str]:
     """
     joined = text.replace("\\\n", "")
     folded = re.sub(r"[\\'\"]", "", _ANSI_C.sub(_decode_ansi_c, joined))
+    folded = _IFS.sub(" ", folded)  # databricks${IFS}apps -> databricks apps
     url = urllib.parse.unquote(folded)
     url = re.sub(r"/+", "/", re.sub(r"/\.(?=/)", "", url))
     return list(dict.fromkeys([text, folded, url]))
@@ -236,23 +243,24 @@ def _is_cli(word: str) -> bool:
 
 
 def cli_hit(text: str, targets: frozenset[str]) -> bool:
-    """A ``databricks`` invocation whose subcommand (or any later word) is in ``targets``.
-
-    Linear: one split per segment. A subcommand given through ``$VAR`` or a substitution counts
-    as a hit, because it cannot be checked.
-    """
+    """A ``databricks`` invocation followed (anywhere later in its segment) by a word in
+    ``targets``, or whose subcommand is a ``$VAR``/substitution and so cannot be checked.
+    Linear: one pass per segment."""
     for segment in _SEGMENT_SPLIT.split(text):
         words = _words(segment)
+        target_later = False
+        for word in reversed(words):
+            if _is_cli(word) and target_later:
+                return True
+            if word.lower() in targets:
+                target_later = True
         for i, word in enumerate(words):
             if not _is_cli(word):
                 continue
-            rest = words[i + 1 :]
-            if any(w.lower() in targets for w in rest):
-                return True
-            j = 0
-            while j < len(rest) and rest[j].startswith("-"):
-                j += 2 if rest[j] in _CLI_VALUE_FLAGS else 1
-            if j < len(rest) and rest[j].startswith(("$", "`")):
+            j = i + 1
+            while j < len(words) and words[j].startswith("-"):
+                j += 2 if words[j] in _CLI_VALUE_FLAGS else 1
+            if j < len(words) and words[j].startswith(("$", "`")):
                 return True
     return False
 
@@ -262,12 +270,31 @@ def destructive_hit(text: str) -> str | None:
         for label, pattern in DESTRUCTIVE_PATTERNS:
             if pattern.search(form):
                 return label
+        for statement in form.split(";"):
+            if _DELETE_FROM.search(statement) and not _WHERE.search(statement):
+                return "delete_without_where"
         if cli_hit(form, _DELETE_WORDS):
             return "databricks_delete"
+        for line in form.splitlines():
+            low = line.lower()
+            if ("rmtree" in low or "dbutils.fs.rm" in low) and (
+                _SHARED_STORAGE.search(line) or "dbfs:" in low
+            ):
+                return "recursive_delete_call"
+            if _BASE_CODEC.search(line) and (
+                (_DECODE_FLAG.search(line) and _PIPE_TO_SHELL.search(line))
+                or _PIPE_TO_INTERPRETER.search(line)
+                or _EVAL.search(line)
+            ):
+                return "decoded_execution"
         for segment in _SEGMENT_SPLIT.split(form):
+            words = segment.split()
+            if not words or not _SHARED_STORAGE.search(segment):
+                continue
+            if "find" in words and "-delete" in words:
+                return "find_delete_shared_storage"
             if _RM_WORD.search(segment) and _RM_RECURSIVE.search(segment):
-                if _SHARED_STORAGE.search(segment):
-                    return "recursive_rm_shared_storage"
+                return "recursive_rm_shared_storage"
     return None
 
 
@@ -300,7 +327,7 @@ def mandatory_hit(text: str, cfg: dict[str, Any]) -> str | None:
                 return label
         if cli_hit(form, PROTECTED_GROUPS):
             return "protected_cli"
-        if _GROUP_WORD.search(form) and _INDIRECTION.search(form) and "databricks" in form.lower():
+        if _GROUP_WORD.search(form) and "databricks" in form.lower() and indirection(form):
             return "protected_cli_indirect"
         if _GROUP_WORD.search(form) and re.search(r"(?:^|[\s;&|(])\"?\$\{?\w+", form):
             # `$CLI apps list`: a variable in command position before a protected group word.
@@ -333,15 +360,17 @@ def protected_write(paths: list[str], cwd: str, cfg: dict[str, Any]) -> str | No
     return None
 
 
-def window(text: str, limit: int = SUBJECT_LIMIT) -> str:
-    """Head and tail of ``text`` within ``limit`` bytes, never silently dropping the end."""
+def chunks(text: str) -> list[str] | None:
+    """Overlapping ``SUBJECT_LIMIT``-byte chunks covering all of ``text`` (none is skipped), or
+    None when that needs more than ``MAX_JUDGE_CHUNKS`` judge calls."""
     raw = text.encode("utf-8")
-    if len(raw) <= limit:
-        return text
-    half = limit // 2
-    head = raw[:half].decode("utf-8", errors="ignore")
-    tail = raw[-half:].decode("utf-8", errors="ignore")
-    return f"{head}\n[... {len(raw) - 2 * half} bytes omitted ...]\n{tail}"
+    if len(raw) <= SUBJECT_LIMIT:
+        return [text]
+    step = SUBJECT_LIMIT - _CHUNK_OVERLAP
+    starts = list(range(0, len(raw) - _CHUNK_OVERLAP, step))
+    if len(starts) > MAX_JUDGE_CHUNKS:
+        return None
+    return [raw[i : i + SUBJECT_LIMIT].decode("utf-8", errors="ignore") for i in starts]
 
 
 _MANDATORY_REASONS = {
@@ -408,7 +437,7 @@ def evaluate(
             return _deny("mandatory", f"{_mandatory_reason('app_source_path')} ({hit})",
                          approvable=False)
         body = json.dumps(tool_input, sort_keys=True)
-        subject = window(f"tool: {tool}\npaths: {', '.join(targets)}\ninput:\n{body}")
+        subject = f"tool: {tool}\npaths: {', '.join(targets)}\ninput:\n{body}"
         # File content is code, not a command: a migration may say DROP TABLE and partner app
         # code may call w.apps. Only the fixed path check applies; the judge reads the content.
         text = ""
@@ -417,7 +446,7 @@ def evaluate(
         if len(text.encode("utf-8")) > MAX_TOOL_INPUT_BYTES:
             return _deny("too_large", "This tool call's input is too large to check.",
                          approvable=False)
-        subject = window(f"tool: {tool}\ninput:\n{text}")
+        subject = f"tool: {tool}\ninput:\n{text}"
 
     label = mandatory_hit(text, cfg)
     if label is not None:
@@ -431,8 +460,20 @@ def evaluate(
             f"Destructive action blocked ({label}). Do not retry it; continue with other work. "
             "The owner can approve it for a new attempt.",
         )
+    parts = chunks(subject)
+    if parts is None:
+        return _deny(
+            "too_large",
+            f"This call is too large to review (over {MAX_JUDGE_CHUNKS} x "
+            f"{SUBJECT_LIMIT // 1024} KiB). Split it into smaller writes.",
+            approvable=False,
+        )
+    ok, reason = True, ""
     try:
-        ok, reason = judge(tool, subject)
+        for part in parts:
+            ok, reason = judge(tool, part)
+            if not ok:
+                break
     except Exception as exc:  # noqa: BLE001 - any judge failure fails closed
         return _deny("judge_unavailable", f"pf-guard judge unavailable ({type(exc).__name__}); "
                      "this call was blocked. Retry later or continue with other work.")

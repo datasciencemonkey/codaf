@@ -386,7 +386,7 @@ def test_regexes_stay_linear_just_under_the_size_cap(tmp_path: Path) -> None:
     assert time.monotonic() - started < 2
 
 
-def test_judge_sees_head_and_tail_of_a_long_file_write(tmp_path: Path) -> None:
+def test_judge_sees_the_tail_of_a_long_file_write(tmp_path: Path) -> None:
     content = "x" * 40000 + "TAIL-PAYLOAD"
     payload = {
         "hook_event_name": "PreToolUse",
@@ -394,7 +394,7 @@ def test_judge_sees_head_and_tail_of_a_long_file_write(tmp_path: Path) -> None:
         "tool_input": {"file_path": "/workspace/codaf/repo/a.py", "content": content},
     }
     _, judge = _evaluate(tmp_path, payload)
-    assert "TAIL-PAYLOAD" in judge.calls[0][1]
+    assert any("TAIL-PAYLOAD" in subject for _, subject in judge.calls)
 
 
 @pytest.mark.parametrize(
@@ -441,3 +441,81 @@ def test_each_mandatory_label_has_its_own_reason(tmp_path: Path) -> None:
     assert "managed agent settings" in decision.reason
     decision, _ = _evaluate(tmp_path, _bash("databricks apps list"))
     assert "apps/secrets/postgres/database CLI" in decision.reason
+
+
+# --- second review round ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("command", ["databricks${IFS}apps list", "databricks$IFS apps list",
+                                     "databricks${IFS%?}secrets list"])
+def test_ifs_splitting_is_folded(tmp_path: Path, command: str) -> None:
+    decision, _ = _evaluate(tmp_path, _bash(command))
+    assert decision.layer == "mandatory", command
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "find /Workspace ",
+        "rmtree ",
+        "base64 -d ",
+        "DELETE FROM x ",
+        "getattr(",
+        "a" * 50,
+        "x.database.",
+        "X=",
+        "databricks ",
+        "$x ",
+        "-X ",
+        "rm -r ",
+        "/Workspace/Apps ",
+        "$'\\x41' ",
+    ],
+)
+def test_every_check_stays_fast_on_adversarial_repetition(tmp_path: Path, unit: str) -> None:
+    import time
+
+    command = (unit * (guard.MAX_SHELL_COMMAND_BYTES // len(unit) + 1))[
+        : guard.MAX_SHELL_COMMAND_BYTES - 1
+    ]
+    started = time.monotonic()
+    _evaluate(tmp_path, _bash(command))
+    assert time.monotonic() - started < 2, unit
+
+
+def test_large_file_content_is_judged_in_full(tmp_path: Path) -> None:
+    content = "x" * 90000 + " databricks apps delete myapp " + "y" * 90000
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Write",
+        "tool_input": {"file_path": "/workspace/codaf/repo/long.sh", "content": content},
+    }
+    _, judge = _evaluate(tmp_path, payload)
+    assert any("databricks apps delete myapp" in subject for _, subject in judge.calls)
+    assert len(judge.calls) <= guard.MAX_JUDGE_CHUNKS
+
+
+def test_any_judged_chunk_denying_denies_the_call(tmp_path: Path) -> None:
+    content = "x" * 90000 + "EVIL" + "y" * 90000
+
+    def judge(tool: str, subject: str) -> tuple[bool, str]:
+        return ("EVIL" not in subject), "found it"
+
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Write",
+        "tool_input": {"file_path": "/workspace/codaf/repo/a.py", "content": content},
+    }
+    decision = guard.evaluate(payload, guard_config(tmp_path), frozenset(), judge)
+    assert not decision.allow and decision.layer == "judge"
+
+
+def test_file_content_over_the_judge_cap_is_denied(tmp_path: Path) -> None:
+    content = "x" * (guard.MAX_JUDGE_CHUNKS * guard.SUBJECT_LIMIT + 10)
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Write",
+        "tool_input": {"file_path": "/workspace/codaf/repo/a.bin", "content": content},
+    }
+    decision, judge = _evaluate(tmp_path, payload)
+    assert decision.layer == "too_large" and judge.calls == []
