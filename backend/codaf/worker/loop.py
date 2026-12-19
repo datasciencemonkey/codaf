@@ -116,6 +116,10 @@ ON CONFLICT (run_id, command_sha256) DO NOTHING
 """
 
 
+class _ResumeConflictError(RuntimeError):
+    """The child attempt's number is taken; the resume transaction rolls back."""
+
+
 @dataclass(slots=True)
 class _ActiveExecution:
     run_id: str
@@ -417,53 +421,70 @@ class FactoryWorker:
             for r in rows:
                 new_id = f"run_{uuid.uuid4().hex[:12]}"
                 next_attempt = int(r[5]) + 1
-                async with fenced_tx(db, expected_epoch=self._epoch) as tx:
-                    upd = await tx.execute(
-                        """
-                        UPDATE codaf.runs
-                        SET state = 'cancelled', ended_at = NOW(), last_event_at = NOW(),
-                            fencing_epoch = %s, summary = %s
-                        WHERE run_id = %s AND state = 'awaiting_input'
-                        RETURNING run_id
-                        """,
-                        (
-                            self._epoch,
-                            f"Continued as attempt {next_attempt} ({new_id}) after the owner's "
-                            "decision on the blocked calls",
-                            r[0],
-                        ),
+                try:
+                    done = await self._resume_one(db, r, new_id, next_attempt)
+                except _ResumeConflictError:
+                    logger.warning(
+                        "Attempt %d of %s already exists; not resumed", next_attempt, r[0]
                     )
-                    if await upd.fetchone() is None:
-                        continue
-                    await tx.execute(
-                        """
-                        INSERT INTO codaf.runs
-                          (run_id, team_id, launched_by, factory_id, issue_number, attempt,
-                           parent_run_id, target, base_sha, harness, state, fencing_epoch)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'queued', %s)
-                        """,
-                        (new_id, r[1], r[2], r[3], int(r[4]), next_attempt, r[0], r[6], r[7],
-                         r[8], self._epoch),
-                    )
-                    await tx.execute(
-                        """
-                        UPDATE codaf.run_approval_requests
-                        SET consumed_by_run_id = %s
-                        WHERE run_id = %s AND consumed_by_run_id IS NULL AND status <> 'pending'
-                        """,
-                        (new_id, r[0]),
-                    )
-                    await tx.execute(
-                        """
-                        INSERT INTO codaf.events
-                          (team_id, launched_by, factory_id, run_id, source, type, data)
-                        VALUES (%s, %s, %s, %s, 'worker', 'approvals_resumed', %s::jsonb)
-                        """,
-                        (r[1], r[2], r[3], r[0],
-                         json.dumps({"child_run_id": new_id, "attempt": next_attempt})),
-                    )
-                resumed.append(new_id)
+                    continue
+                if done:
+                    resumed.append(new_id)
         return resumed
+
+    async def _resume_one(self, db: Any, r: Any, new_id: str, next_attempt: int) -> bool:
+        """One fenced transaction: parent → cancelled, child queued, decisions bound to it."""
+        async with fenced_tx(db, expected_epoch=self._epoch) as tx:
+            upd = await tx.execute(
+                """
+                UPDATE codaf.runs
+                SET state = 'cancelled', ended_at = NOW(), last_event_at = NOW(),
+                    fencing_epoch = %s, summary = %s
+                WHERE run_id = %s AND state = 'awaiting_input'
+                RETURNING run_id
+                """,
+                (
+                    self._epoch,
+                    f"Continued as attempt {next_attempt} ({new_id}) after the owner's "
+                    "decision on the blocked calls",
+                    r[0],
+                ),
+            )
+            if await upd.fetchone() is None:
+                return False
+            ins = await tx.execute(
+                """
+                INSERT INTO codaf.runs
+                  (run_id, team_id, launched_by, factory_id, issue_number, attempt,
+                   parent_run_id, target, base_sha, harness, state, fencing_epoch)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'queued', %s)
+                ON CONFLICT DO NOTHING
+                RETURNING run_id
+                """,
+                (new_id, r[1], r[2], r[3], int(r[4]), next_attempt, r[0], r[6], r[7], r[8],
+                 self._epoch),
+            )
+            if await ins.fetchone() is None:
+                # That attempt number exists already: roll the parent's move back too
+                raise _ResumeConflictError(str(r[0]))
+            await tx.execute(
+                """
+                UPDATE codaf.run_approval_requests
+                SET consumed_by_run_id = %s
+                WHERE run_id = %s AND consumed_by_run_id IS NULL AND status <> 'pending'
+                """,
+                (new_id, r[0]),
+            )
+            await tx.execute(
+                """
+                INSERT INTO codaf.events
+                  (team_id, launched_by, factory_id, run_id, source, type, data)
+                VALUES (%s, %s, %s, %s, 'worker', 'approvals_resumed', %s::jsonb)
+                """,
+                (r[1], r[2], r[3], r[0],
+                 json.dumps({"child_run_id": new_id, "attempt": next_attempt})),
+            )
+        return True
 
     async def _resume_plan(
         self, db: Any, *, run_id: str, parent_run_id: str, issue_number: int

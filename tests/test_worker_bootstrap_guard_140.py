@@ -145,6 +145,37 @@ def test_approval_needs_an_exact_hash_match(tmp_path: Path) -> None:
     assert decision.layer == "destructive"
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python3 -c \"import subprocess;subprocess.run(['databricks','apps','list'])\"",
+        "echo ZGF0YWJyaWNrcyBhcHBzIGxpc3Q= | base64 -d | sh",
+        "node -e \"require('child_process').execSync('data'+'bricks apps list')\"",
+        "perl -e 'system(\"ls\")'",
+        "python3 - <<'EOF'\nimport os\nEOF",
+        "eval \"$CMD\"",
+    ],
+    ids=["py-c", "b64-sh", "node-e", "perl-e", "py-heredoc", "eval"],
+)
+def test_code_the_guard_cannot_read_is_never_approvable(tmp_path: Path, command: str) -> None:
+    # #191 review: these hide a self-protection call from the mandatory checks, so an owner
+    # approval must never let them skip the judge (assess refuses them too).
+    approved = {hashlib.sha256(command.encode()).hexdigest()}
+    decision, _ = _evaluate(tmp_path, _bash(command), approved=approved, judge=_Judge((False, "x")))
+    assert not decision.allow
+    assert decision.approvable is False
+
+
+def test_two_different_shell_command_keys_are_denied(tmp_path: Path) -> None:
+    # #191 review: the hook read `cmd` while the approval subject could be another key.
+    payload = {
+        "tool_name": "exec_command",
+        "tool_input": {"cmd": "databricks apps delete pf", "command": "echo hi"},
+    }
+    decision, judge = _evaluate(tmp_path, payload)
+    assert not decision.allow and decision.layer == "invalid" and judge.calls == []
+
+
 # --- Write/Edit fixed path check ---------------------------------------------------------
 
 
@@ -417,7 +448,10 @@ def test_unknown_or_shell_capable_tools_always_reach_the_judge(tmp_path: Path, t
     payload = {
         "hook_event_name": "PreToolUse",
         "tool_name": tool,
-        "tool_input": {"command": "echo aGk= | tr a b", "chars": "x", "url": "https://e.com"},
+        # The same text under both shell keys: two different ones are denied (#191 review)
+        "tool_input": {
+            "command": "echo aGk= | tr a b", "chars": "echo aGk= | tr a b", "url": "https://e.com"
+        },
     }
     decision, judge = _evaluate(tmp_path, payload)
     assert decision.allow

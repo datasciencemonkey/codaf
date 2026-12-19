@@ -316,6 +316,9 @@ async def test_a_forged_or_stale_hash_and_a_self_protection_command_are_refused(
             db_conn, rig, "run_a", never, "approve", expected_command_sha256=_sha(NEVER)
         )
         assert resp.status_code == 409
+        # A free-text answer cannot stand in for the decisions either.
+        resp = await _api(db_conn, rig, "POST", "/api/runs/run_a/input", {"answer": "approve all"})
+        assert resp.status_code == 409
         card = await _card(db_conn, rig, "run_a")
         assert {r["status"] for r in card["approvals"]} == {"pending"}
         assert await _children(db_conn, "run_a") == []

@@ -146,7 +146,7 @@ _PID_RE = re.compile(r"^[1-9][0-9]{0,9}$")
 _WIP_BRANCH_RE = re.compile(r"^codaf/[0-9]{1,9}-[A-Za-z0-9_-]{1,100}$")
 SESSION_SNAPSHOT_MAX_BYTES = 10 * 1024 * 1024  # the Workspace export cap
 SESSION_META_MAX_BYTES = 4096
-_CLAUDE_SESSION_PATH_RE = re.compile(r"^[A-Za-z0-9_.-]{1,255}/[0-9a-fA-F-]{36}\.jsonl$")
+_CLAUDE_SESSION_PATH_RE = re.compile(r"^[A-Za-z0-9-]{1,255}/[0-9a-fA-F-]{36}\.jsonl$")
 _CODEX_SESSION_PATH_RE = re.compile(
     r"^[0-9]{4}/[0-9]{2}/[0-9]{2}/rollout-[A-Za-z0-9T:._-]{1,200}\.jsonl$"
 )
@@ -660,8 +660,11 @@ class SandboxTarget:
             logger.warning("No session snapshot for %s: %s", plan.parent_run_id, exc)
             return uploads, wip_args
         rel = session_meta(meta, prepared.attempt.harness, plan.session_id)
-        argv = resume_argv(prepared, plan.session_id, approvals.resume_prompt(plan))
+        prompt_text = approvals.resume_prompt(plan)
+        argv = resume_argv(prepared, plan.session_id, prompt_text)
         if rel is None or not session or argv is None:
+            return uploads, wip_args
+        if len(prompt_text.encode()) > MAX_PROMPT_BYTES:  # one argv item (128 KiB Linux cap)
             return uploads, wip_args
         uploads.append((f"{work}/resume/session.jsonl", session, 0o644))
         manifest["resume"] = {

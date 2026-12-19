@@ -574,8 +574,8 @@ MIGRATION_V172_SQL: tuple[str, ...] = (
         team_id TEXT NOT NULL,
         launched_by TEXT NOT NULL,
         factory_id TEXT NOT NULL,
-        tool TEXT NOT NULL,
-        command TEXT NOT NULL,
+        tool TEXT NOT NULL CHECK (tool ~ '^[A-Za-z0-9_.:-]{1,64}$'),
+        command TEXT NOT NULL CHECK (length(command) BETWEEN 1 AND 32768),
         command_sha256 TEXT NOT NULL
             CHECK (command_sha256 = encode(sha256(convert_to(command, 'UTF8')), 'hex')),
         reason TEXT,

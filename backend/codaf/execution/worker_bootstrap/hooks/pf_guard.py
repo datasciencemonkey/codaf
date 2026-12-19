@@ -169,14 +169,19 @@ def _deny(layer: str, reason: str, *, approvable: bool = True, detail: str = "")
 
 
 def shell_command(tool_input: dict[str, Any]) -> str | None:
-    """The command text of a shell-capable call (string or argv list)."""
+    """The command text of a shell-capable call (string or argv list).
+
+    Two keys with different commands (``cmd`` and ``command``) give None, so the call is denied:
+    the checks, the judge and an approval must all see the one string that runs (#191 review).
+    """
+    found: list[str] = []
     for key in SHELL_KEYS:
         value = tool_input.get(key)
         if isinstance(value, str):
-            return value
-        if isinstance(value, list) and all(isinstance(v, str) for v in value):
-            return shlex.join(value)
-    return None
+            found.append(value)
+        elif isinstance(value, list) and all(isinstance(v, str) for v in value):
+            found.append(shlex.join(value))
+    return found[0] if len(set(found)) == 1 else None
 
 
 def approval_subject(tool_name: str, tool_input: dict[str, Any]) -> str:
@@ -189,7 +194,10 @@ def approval_subject(tool_name: str, tool_input: dict[str, Any]) -> str:
 
 
 def approval_hash(tool_name: str, tool_input: dict[str, Any]) -> str:
-    return hashlib.sha256(approval_subject(tool_name, tool_input).encode("utf-8")).hexdigest()
+    # surrogatepass: a lone surrogate in the payload must never raise here (a crashed hook lets
+    # the call through). Such text is never approvable, so its hash can never match one.
+    subject = approval_subject(tool_name, tool_input)
+    return hashlib.sha256(subject.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _patch_text(tool_input: dict[str, Any]) -> str:
@@ -315,6 +323,59 @@ def destructive_hit(text: str) -> str | None:
                 return "find_delete_shared_storage"
             if _RM_WORD.search(segment) and _RM_RECURSIVE.search(segment):
                 return "recursive_rm_shared_storage"
+    return None
+
+
+_INTERPRETERS = frozenset(
+    {"python", "python2", "python3", "perl", "ruby", "node", "nodejs", "php", "deno", "bun", "lua",
+     "rscript", "pwsh", "powershell", "osascript", "tclsh", "awk", "gawk"}
+)
+_INLINE_FLAGS = frozenset({"-c", "-e", "-E", "-p", "-r", "--eval", "--command", "--exec", "-"})
+_XXD_REVERSE = re.compile(r"\bxxd\b[^\n|;&]*\s-r", _I)
+
+
+def _interpreter(word: str) -> bool:
+    name = posixpath.basename(word.strip("'\"")).lower()
+    return name in _INTERPRETERS or bool(re.fullmatch(r"python[0-9.]+", name))
+
+
+def opaque_code(text: str) -> str | None:
+    """Code whose effect the guard cannot read from the text (#191): inline interpreter code,
+    heredocs or pipes into an interpreter or shell, decoders, eval, and a variable or command
+    substitution in command position. Such a call is still checked as usual, but an owner
+    approval never lets it skip the checks, because a self-protection call could hide inside.
+    Linear: one regex scan per form plus one pass over each segment's words."""
+    for form in variants(text):
+        if _EVAL.search(form) or _PIPE_TO_SHELL.search(form) or _PIPE_TO_INTERPRETER.search(form):
+            return "interpreter_or_eval"
+        if (_BASE_CODEC.search(form) and _DECODE_FLAG.search(form)) or _XXD_REVERSE.search(form):
+            return "decoded_text"
+        for segment in _SEGMENT_SPLIT.split(form):
+            words = segment.split()
+            while words and re.match(r"^[A-Za-z_]\w*=", words[0]):
+                words = words[1:]
+            if words and words[0].startswith(("$", '"$')):
+                return "built_command"
+            inline_later = False  # one right-to-left pass: an inline flag after an interpreter
+            for i in range(len(words) - 1, -1, -1):
+                word = words[i]
+                if _interpreter(word) and (
+                    inline_later
+                    # an awk program is always inline text
+                    or (posixpath.basename(word.strip("'\"")).lower() in {"awk", "gawk"}
+                        and i + 1 < len(words))
+                ):
+                    return "inline_code"
+                if word in _INLINE_FLAGS or word.startswith("<<"):
+                    inline_later = True
+        if re.search(r"\$\(|`", form):
+            # A substitution's output becomes part of the command: `$(printf '\x64…') apps`.
+            for match in re.finditer(r"\$\(|`", form):
+                j = match.start()
+                while j > 0 and form[j - 1] in " \t":
+                    j -= 1
+                if j == 0 or form[j - 1] in ";&|(\n":
+                    return "built_command"
     return None
 
 
@@ -474,14 +535,17 @@ def evaluate(
     label = mandatory_hit(text, cfg)
     if label is not None:
         return _deny("mandatory", _mandatory_reason(label), approvable=False)
-    if is_approved:
+    # Code the checks cannot read is never approvable (#191 review): it is judged every time.
+    approvable = opaque_code(text) is None
+    if is_approved and approvable:
         return _allow("approved")
     label = destructive_hit(text)
     if label is not None:
         return _deny(
             "destructive",
-            f"Destructive action blocked ({label}). Do not retry it; continue with other work. "
-            "The owner can approve it for a new attempt.",
+            f"Destructive action blocked ({label}). Do not retry it; continue with other work."
+            + (" The owner can approve it for a new attempt." if approvable else ""),
+            approvable=approvable,
         )
     parts = chunks(subject)
     if parts is None:
@@ -499,7 +563,8 @@ def evaluate(
                 break
     except Exception as exc:  # noqa: BLE001 - any judge failure fails closed
         return _deny("judge_unavailable", f"pf-guard judge unavailable ({type(exc).__name__}); "
-                     "this call was blocked. Retry later or continue with other work.")
+                     "this call was blocked. Retry later or continue with other work.",
+                     approvable=approvable)
     if not ok:
         # The judge's own words go to the approval record only: echoing them would let the
         # agent tune its next attempt against the judge.
@@ -507,6 +572,7 @@ def evaluate(
             "judge",
             "pf-guard blocked this call: a security review judged it destructive, obfuscated, "
             "or touching protected resources. Continue with other work.",
+            approvable=approvable,
             detail=reason[:500],
         )
     return _allow("judge")
@@ -629,6 +695,21 @@ def run(
         decision = _deny("error", f"pf-guard failed closed ({type(exc).__name__})",
                          approvable=False)
     pf_common.disarm_deadline()
+    try:
+        _log_decision(cfg, payload, decision, started)
+    except Exception:  # noqa: BLE001, S110 - the logs are convenience; the decision stands
+        pass
+    if decision.allow:
+        return 0
+    event = str(payload.get("hook_event_name") or "PreToolUse")
+    stdout.write(json.dumps(deny_output(decision, event)))
+    stdout.flush()
+    return 0
+
+
+def _log_decision(
+    cfg: dict[str, Any], payload: dict[str, Any], decision: Decision, started: float
+) -> None:
     tool = payload.get("tool_name") if isinstance(payload.get("tool_name"), str) else ""
     tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
     pf_common.append_jsonl(
@@ -644,9 +725,7 @@ def run(
             "latency_ms": int((time.monotonic() - started) * 1000),
         },
     )
-    if decision.allow:
-        return 0
-    if tool:
+    if not decision.allow and tool:
         pf_common.append_jsonl(
             cfg,
             pf_common.APPROVAL_REQUESTS_FILE,
@@ -660,10 +739,6 @@ def run(
                 "approvable": decision.approvable,
             },
         )
-    event = str(payload.get("hook_event_name") or "PreToolUse")
-    stdout.write(json.dumps(deny_output(decision, event)))
-    stdout.flush()
-    return 0
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -57,6 +57,10 @@ def _git_env(work_dir: Path) -> dict[str, str]:
         "HOME": str(work_dir),
         "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_CONFIG_NOSYSTEM": "1",
+        # No repo hook runs in the wrapper's own git calls (the WIP commit, the bundles).
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "core.hooksPath",
+        "GIT_CONFIG_VALUE_0": "/dev/null",
         "GIT_AUTHOR_NAME": "CoDAF Agent",
         "GIT_AUTHOR_EMAIL": "agent@codaf.local",
         "GIT_COMMITTER_NAME": "CoDAF Agent",
@@ -256,14 +260,33 @@ def pending_approval_requests(run_folder: Path) -> int:
             record = json.loads(line)
         except (ValueError, RecursionError):
             continue
+        # The same shape the app keeps (codaf.execution.approvals): a plain tool name and text
+        # Postgres can store. Anything else is dropped there, so it must not pause here.
+        tool, command = (record.get("tool"), record.get("command")) if isinstance(
+            record, dict
+        ) else (None, None)
         if (
-            isinstance(record, dict)
-            and isinstance(record.get("tool"), str)
-            and isinstance(record.get("command"), str)
+            isinstance(tool, str)
+            and _TOOL_NAME_RE.match(tool)
+            and isinstance(command, str)
+            and command.strip()
+            and "\x00" not in command
+            and _encodable(command)
             and record.get("approvable") is not False
         ):
             count += 1
     return count
+
+
+_TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_.:\-]{1,64}$")
+
+
+def _encodable(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def session_id_from_events(events_path: Path, harness: str) -> str | None:
@@ -321,7 +344,7 @@ def snapshot_session(run_folder: Path, harness: str, session_id: str, home: str)
     return False
 
 
-_CLAUDE_REL_RE = re.compile(r"^[A-Za-z0-9_.-]{1,255}/[0-9a-fA-F-]{36}\.jsonl$")
+_CLAUDE_REL_RE = re.compile(r"^[A-Za-z0-9-]{1,255}/[0-9a-fA-F-]{36}\.jsonl$")
 _CODEX_REL_RE = re.compile(r"^[0-9]{4}/[0-9]{2}/[0-9]{2}/rollout-[A-Za-z0-9T:._-]{1,200}\.jsonl$")
 
 

@@ -116,6 +116,51 @@ Tests:
     execpolicy before PreToolUse. If it does, pf-guard would never record such a denial, and
     the owner could not approve it.
 
+## Review (un-anchored reviewer, round 1: "Not ready")
+Self-approval and replay were not found. These were found and fixed, each with a regression test:
+- **B1 (Blocking): the self-protection set was approvable through forms the mandatory checks
+  cannot read.** Examples: `python3 -c "subprocess.run(['databricks','apps',…])"`,
+  `echo <base64> | base64 -d | sh`, and a Write whose content runs `databricks apps delete`.
+  The judge denied them, the owner could approve them, and the next attempt's hook then
+  skipped the judge.
+  - Fix: `pf_guard.opaque_code` covers inline interpreter code (`python -c`, `node -e`,
+    `perl -e`, heredocs, awk programs), pipes into a shell or interpreter, decoders (`base64
+    -d`, `xxd -r`), `eval`, and a variable or `$(…)` in command position.
+  - The hook never honours an approved hash for such a call, and its denials are recorded with
+    `approvable: false`. They are still judged as before, so normal runs see no new denials.
+  - `assess` refuses them as "Never approvable". It also runs `mandatory_hit` over file-write
+    content (stricter than the hook) and refuses relative write targets, because the app
+    cannot see the cwd.
+- **B2 (Blocking, pre-existing): a lone surrogate (`\ud800`) crashed pf-guard.** The crash was
+  in the request log's strict UTF-8 hash, which ran after the decision; the hook exited 1 with
+  no output, and a failed hook lets the call through.
+  - Fix: `approval_hash` uses `surrogatepass`, and logging is best-effort, so the deny is
+    always printed. A subprocess test covers it.
+- **I1: a command could carry a fake owner note into the trusted decisions block.** It closed a
+  fenced block and wrote an "Owner's note" line. Fix: each command is one JSON string line
+  (`command: "…"`), and the owner's note is a separate `owner_note: "…"` line.
+- **I2: two different shell keys.** `{"cmd": X, "command": Y}` was checked as X, while the
+  approval subject could be another key. Fix: `shell_command` returns None, which denies the
+  call as `invalid`.
+- **Minor fixes:**
+  - records with NUL or a lone surrogate are dropped instead of aborting reconcile;
+  - the wrapper's "pending" check matches the app's record shape;
+  - the resume prompt is size-checked, and an oversized one falls back to a restart;
+  - `/api/runs/{id}/input` answers 409 on a run that waits on decisions;
+  - every wrapper git call runs with `core.hooksPath=/dev/null` (through the `GIT_CONFIG_*`
+    environment variables);
+  - the Claude session path regex no longer admits `..`;
+  - the table has `tool` and `length(command)` CHECKs;
+  - the child insert uses `ON CONFLICT DO NOTHING` and rolls back.
+- **Accepted and noted, not fixed:**
+  - shell tools share one hash space (`Bash` and `exec_command` with the same text): the same
+    command either way;
+  - the sign-in gate is install-wide: v1 has no OBO run path;
+  - nothing caps the number of approval-driven attempts per ticket;
+  - the execpolicy "left out" logic never drops a rule today (see above);
+  - wip.bundle carries agent-authored repo files (e.g. `.claude/settings.json`) into the next
+    attempt, as the agent's own work. Managed settings and hooks still win.
+
 ## Live results (9cefok, 2026-12-19, 4 `pf-spike-191-*` Sandboxes, persistence off, deleted)
 Versions: Claude Code 2.1.348, Codex 0.178.0, real `SandboxWorkerPreparer` (hardened, 5.7–6.4 s).
 
