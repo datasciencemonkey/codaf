@@ -23,13 +23,15 @@ from codaf.server import DualListenerServer
 from codaf.terminal.bearer_sidecar import OboTokenCache
 from codaf.terminal.manager import PtySessionManager
 from codaf.terminal.ug_wiring import UgTerminalProvisioner
+from cuj_matrix import THEMES, views
 from test_e2e_playwright_cuj import (
     CHROME_PATH,
     FRONTEND_DIST,
     _assert_contained,
     _free_port,
-    _has_playwright_and_chrome,
 )
+
+pytestmark = pytest.mark.chrome
 
 WS = "https://dbc-cuj-120.cloud.databricks.com"
 VIEWS = [
@@ -106,10 +108,6 @@ def _provisioner(home: Path, runner: _GatedRunner, cache: OboTokenCache, sys_dir
     )
 
 
-@pytest.mark.skipif(
-    not _has_playwright_and_chrome(),
-    reason="Playwright, google-chrome, or built frontend/dist not available in this environment",
-)
 def test_terminal_agents_bar_provisioning_ready_error_in_real_chrome(
     pg_dsn: str, tmp_path: Path
 ) -> None:
@@ -181,8 +179,8 @@ def test_terminal_agents_bar_provisioning_ready_error_in_real_chrome(
             )
 
             def _shoot(state: str, *, open_tab: bool = False) -> None:
-                for view, viewport in VIEWS:
-                    for theme in ("light", "dark"):
+                for view, viewport in views(VIEWS):
+                    for theme in THEMES:
                         ctx = browser.new_context(viewport=viewport, device_scale_factor=2)
                         ctx.add_init_script(
                             f"window.localStorage.setItem('codaf-theme', '{theme}')"

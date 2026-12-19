@@ -24,8 +24,11 @@ import pytest
 from codaf.config import load_settings
 from codaf.runtime import bootstrap_runtime
 from codaf.server import DualListenerServer
+from cuj_matrix import THEMES, views
 from secure_code_idp import SecureCodeIdP, serve_http
-from test_e2e_playwright_cuj import CHROME_PATH, _free_port, _has_playwright_and_chrome
+from test_e2e_playwright_cuj import CHROME_PATH, _free_port
+
+pytestmark = pytest.mark.chrome
 
 REPO = Path(__file__).resolve().parents[1]
 VIEWS = {"1440x900": (1440, 900), "390x844": (390, 844)}
@@ -70,10 +73,6 @@ document.addEventListener('securitypolicyviolation', (e) => window.__csp.push(e.
 """
 
 
-@pytest.mark.skipif(
-    not _has_playwright_and_chrome(),
-    reason="Playwright, google-chrome, or built frontend/dist not available in this environment",
-)
 def test_home_and_launch_shell_in_real_chrome(
     pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -206,8 +205,8 @@ def test_home_and_launch_shell_in_real_chrome(
                     page.mouse.move(1, 400)
 
                 for page_id, path in (("home", "/"), ("launch", "/#launch")):
-                    for view, size in VIEWS.items():
-                        for theme in ("light", "dark"):
+                    for view, size in views(VIEWS).items():
+                        for theme in THEMES:
                             name = f"{page_id}-{view}-{theme}"
                             ctx, page = _open(size, theme, path)
                             assert page.locator(".pf-page").get_attribute("data-page") == page_id

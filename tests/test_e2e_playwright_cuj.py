@@ -27,18 +27,10 @@ from codaf.memory.preferences import PreferenceStore
 from codaf.protocols import FakeCredentialBroker
 from codaf.server import DualListenerServer
 
+pytestmark = pytest.mark.chrome
+
 CHROME_PATH = shutil.which("google-chrome") or "/usr/bin/google-chrome"
 FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
-
-
-def _has_playwright_and_chrome() -> bool:
-    if not Path(CHROME_PATH).exists() or not (FRONTEND_DIST / "index.html").exists():
-        return False
-    try:
-        import playwright.sync_api  # noqa: F401
-    except ImportError:
-        return False
-    return True
 
 
 _MOTION_SETTLED_JS = """() => {
@@ -127,10 +119,6 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
-@pytest.mark.skipif(
-    not _has_playwright_and_chrome(),
-    reason="Playwright, google-chrome, or built frontend/dist not available in this environment",
-)
 def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
     pg_dsn: str,
     tmp_path: Path,

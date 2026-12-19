@@ -28,12 +28,14 @@ from codaf.terminal.bearer_source import TerminalBearerSource, obo_bearer_source
 from codaf.terminal.manager import PtySessionManager
 from codaf.terminal.metadata_service import TerminalMetadataService
 from codaf.terminal.ug_wiring import UgTerminalProvisioner
+from cuj_matrix import THEMES, views
 from test_e2e_playwright_cuj import (
     CHROME_PATH,
     _assert_contained,
     _free_port,
-    _has_playwright_and_chrome,
 )
+
+pytestmark = pytest.mark.chrome
 
 FAKE = "fake-obo-cuj-121"
 VIEWS = [
@@ -81,10 +83,6 @@ def _exe(path: Path, body: str = "#!/bin/sh\n") -> None:
     path.chmod(0o755)
 
 
-@pytest.mark.skipif(
-    not _has_playwright_and_chrome(),
-    reason="Playwright, google-chrome, or built frontend/dist not available in this environment",
-)
 def test_terminal_obo_badge_and_databricks_chip_in_real_chrome(
     pg_dsn: str, tmp_path: Path
 ) -> None:
@@ -187,8 +185,8 @@ def test_terminal_obo_badge_and_databricks_chip_in_real_chrome(
             )
 
             def _shoot(state: str, *, run_chip: bool = False) -> None:
-                for view, viewport in VIEWS:
-                    for theme in ("light", "dark"):
+                for view, viewport in views(VIEWS):
+                    for theme in THEMES:
                         ctx = browser.new_context(viewport=viewport, device_scale_factor=2)
                         ctx.add_init_script(
                             f"window.localStorage.setItem('codaf-theme', '{theme}')"

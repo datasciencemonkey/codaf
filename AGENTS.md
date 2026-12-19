@@ -37,7 +37,7 @@ Violating any of these is a build/review failure:
 ```text
 databricks.yml          # Root Databricks Asset Bundle (Labs/PE deploys; a Marketplace listing ships the git tag tree, so sync.exclude does not apply there)
 app.yaml                # Root Databricks App runtime config (codaf.server dual-listener)
-.github/workflows/ci.yml# CI: pytest, ruff, Marketplace audit, vitest, frontend build
+.github/workflows/ci.yml# CI: fast pytest (xdist), real-Chrome CUJs (chrome job), ruff, Marketplace audit, vitest, frontend build
 backend/codaf/          # Python >=3.11,<3.13 FastAPI app, domain modules, CLI
   server.py             # Custom single-process dual-listener entrypoint (TCP + pre-bound Unix sock)
   api/                  # Auto-registered FastAPI routers (registry.py) + 6-route path_a_app.py
@@ -74,7 +74,8 @@ Pass internal Databricks proxies strictly via environment variables on this Arca
 ```bash
 # Backend deps & tests (Python 3.11 + uv + real pgserver Postgres)
 UV_DEFAULT_INDEX="https://pypi-proxy.cloud.databricks.com/simple" uv sync --python 3.11 --dev
-UV_DEFAULT_INDEX="https://pypi-proxy.cloud.databricks.com/simple" uv run pytest -v
+# Fast suite: pyproject addopts = -m "not chrome" -n 4 (pytest-xdist); add -n 0 to debug serially
+uv run --no-sync pytest -q
 
 # Marketplace exclusion audit (must pass on every PR)
 uv run python scripts/audit_marketplace_build.py
@@ -85,8 +86,11 @@ uv run ruff check backend extras tests
 # Frontend deps, unit tests & production build
 cd frontend && npm ci && npm test -- --run && npm run build
 
-# Real-browser Playwright CUJ verification (uses pre-installed /usr/bin/google-chrome)
-CODAF_CUJ_SCREENSHOT_DIR=".factory/code-a-f/cuj-screenshots" uv run --no-sync pytest tests/test_e2e_playwright_cuj.py -v
+# Real-Chrome Playwright CUJs, for UI work (pre-installed /usr/bin/google-chrome; build frontend/dist first).
+# CODAF_REQUIRE_CHROME=1 makes a missing Chrome/Playwright/dist, or any skip, a failure (as in CI).
+CODAF_REQUIRE_CHROME=1 uv run --no-sync pytest -q -m chrome
+# Visual verification only: the 2 viewports x 2 themes screenshot matrix
+CODAF_CUJ_SCREENSHOT_DIR=".factory/code-a-f/cuj-screenshots" uv run --no-sync pytest -q -m chrome
 
 # Databricks Asset Bundle validation
 databricks bundle validate
@@ -98,13 +102,14 @@ databricks bundle validate
 
 1. **Never commit or push directly to `main`.** Work in an isolated git worktree on branch `factory/code-a-f/issue-<N>-<slug>`.
 2. **Strict TDD & Local Atomic Commits (Red → Green → Refactor → Commit):** Write the failing test first, observe it fail, implement minimal passing code, verify tests pass locally, and **immediately make a clean atomic local git commit** after every passing step/task so progress is never lost.
-3. **Real-Browser Playwright CUJ Verification Cycles:** Whenever adding or modifying user-facing flows, API wiring, SSE/WebSocket streams, or CSP/security UI, extend and run `tests/test_e2e_playwright_cuj.py` against the live `DualListenerServer` + real `pgserver` Postgres 16.2 using pre-installed `/usr/bin/google-chrome` (see `project-knowhow/playwright-cuj-testing.md`). Fix any console error, CSP violation, or persistence bug in tight cycles until green.
+3. **Real-Browser Playwright CUJ Verification Cycles:** Whenever adding or modifying user-facing flows, API wiring, SSE/WebSocket streams, or CSP/security UI, extend the existing real-Chrome CUJ for that flow (rule 10; `tests/test_e2e_*.py`, `@pytest.mark.chrome`) and run `CODAF_REQUIRE_CHROME=1 uv run --no-sync pytest -m chrome` against the live `DualListenerServer` + real `pgserver` Postgres 16.2 using pre-installed `/usr/bin/google-chrome` (see `project-knowhow/playwright-cuj-testing.md`). Fix any console error, CSP violation, or persistence bug in tight cycles until green.
 4. **Maintain `.gitignore` Continuously:** `.gitignore` is initialized in Issue #1 and MUST be adapted whenever a new issue introduces generated files, caches, or build artifacts.
 5. **Mandatory Learnings Step Before Cutting a PR:** Before running final verification and opening a PR, capture every durable discovery into concise topic Markdown files under `project-knowhow/` and index them in `project-knowhow/README.md`. Update `AGENTS.md` if a new repo-wide rule emerged.
 6. **Fresh Verification Evidence:** Run full relevant test, lint, Marketplace audit, Playwright CUJ, and build suites after your final edit and include exact observed output in the PR description.
 7. **No PR Pollution:** Never commit `.factory/`, `.human_docs/`, `.omc/`, or temporary worktree artifacts (ignored via both `.gitignore` and `.git/info/exclude`).
 8. **Ready PRs, No Auto-Merge:** Link `Closes #<N>` in every PR description; never auto-merge.
 9. **Live tests and spikes run in a background subagent; record findings here via PR.** Never block the main (Director) session on live code. Spike Sandboxes are prefixed (`pf-spike-*`), created with persistence off, and deleted in `try/finally`; never touch Sandboxes you did not create.
+10. **Testing discipline.** One behaviour, one test, at the lowest layer that proves it. Contract tests are replaced, not kept, when the implementation lands. Don't re-assert another file's rule; link to it. Parametrize only inputs that take different code paths. Real-Chrome CUJs are `@pytest.mark.chrome`, at most one per user flow, and extend an existing CUJ rather than adding a file. Run the screenshot matrix only for visual verification. Deleting a feature deletes its tests in the same PR. Any PR that adds more than 25 tests or 10 s of runtime states why in the PR body.
 
 ---
 

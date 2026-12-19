@@ -23,13 +23,15 @@ from codaf.auth.secure_code import SECURE_CODE_ROW_KEY
 from codaf.config import load_settings
 from codaf.runtime import bootstrap_runtime
 from codaf.server import DualListenerServer
+from cuj_matrix import THEMES, views
 from secure_code_idp import SecureCodeIdP, serve_http
 from test_e2e_playwright_cuj import (
     CHROME_PATH,
     _assert_contained,
     _free_port,
-    _has_playwright_and_chrome,
 )
+
+pytestmark = pytest.mark.chrome
 
 REPO = Path(__file__).resolve().parents[1]
 VIEWS = [
@@ -40,10 +42,6 @@ ROOT = '[data-testid="secure-code-signin"]'
 PANEL = ".codaf-sc-panel"
 
 
-@pytest.mark.skipif(
-    not _has_playwright_and_chrome(),
-    reason="Playwright, google-chrome, or built frontend/dist not available in this environment",
-)
 def test_secure_code_sign_in_states_in_real_chrome(
     pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -137,8 +135,8 @@ def test_secure_code_sign_in_states_in_real_chrome(
                         assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= vw
                     page.screenshot(path=str(shots / f"138-{name}-{view}-{theme}.png"))
 
-                for view, _ in VIEWS:
-                    for theme in ("light", "dark"):
+                for view, _ in views(VIEWS):
+                    for theme in THEMES:
                         ctx, page = _open(view, theme)
                         trigger = page.get_by_role("button", name="Sign in with secure code")
                         trigger.wait_for()

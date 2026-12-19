@@ -31,13 +31,15 @@ from codaf.terminal.auth_modes import InMemoryTerminalAuthModeStore, TerminalAut
 from codaf.terminal.bearer_source import Bearer, TerminalBearerSource
 from codaf.terminal.tool_install import ToolInstallError
 from codaf.terminal.ug_wiring import UgTerminalProvisioner
+from cuj_matrix import THEMES, views
 from test_e2e_playwright_cuj import (
     CHROME_PATH,
     FRONTEND_DIST,
     _assert_contained,
     _free_port,
-    _has_playwright_and_chrome,
 )
+
+pytestmark = pytest.mark.chrome
 
 EXTRAS_SRC = Path(__file__).resolve().parents[1] / "extras" / "codaf_night_owl"
 if str(EXTRAS_SRC) not in sys.path:
@@ -210,10 +212,6 @@ async def _has(seam: TerminalBearerSource) -> bool:
     return (await seam()) is not None
 
 
-@pytest.mark.skipif(
-    not _has_playwright_and_chrome(),
-    reason="Playwright, google-chrome, or built frontend/dist not available in this environment",
-)
 def test_terminal_truthful_readiness_and_disabled_in_real_chrome(
     pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -293,8 +291,8 @@ def test_terminal_truthful_readiness_and_disabled_in_real_chrome(
             )
 
             def _shoot(name: str, phase: str, *, topology: bool = False) -> None:
-                for view, viewport in VIEWS:
-                    for theme in ("light", "dark"):
+                for view, viewport in views(VIEWS):
+                    for theme in THEMES:
                         ctx = browser.new_context(viewport=viewport, device_scale_factor=2)
                         ctx.add_init_script(
                             f"window.localStorage.setItem('codaf-theme', '{theme}')"
