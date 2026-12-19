@@ -43,6 +43,8 @@ describe("Root route switch", () => {
     const { container } = render(<Root workstation={workstation} />);
     expect(pageOf(container)).toBe("home");
     expect(container.querySelector(".codaf-shell, .codaf-rail, .codaf-topbar")).toBeNull();
+    // Home's stage draws the illustrative event, labelled as such (§3, §15)
+    expect(screen.getByRole("img", { name: /^Illustrative run, synthetic data\./ })).toBeTruthy();
   });
 
   it("opens Home on #home and Launch on #launch", () => {
