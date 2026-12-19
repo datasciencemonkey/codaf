@@ -125,7 +125,10 @@ def test_guard_config_carries_install_settings_not_run_plan_input(
         "/Workspace/Users/owner@example.com/.bundle",
     ]
     assert cfg["lakebase_hosts"] == ["inst.database.example.com"]
-    assert cfg["injection_threshold"] == 0.8
+    # Owner decision 2026-12-19: block at >= 0.9, flag (not block) at 0.8 <= score < 0.9.
+    assert cfg["injection_block_threshold"] == 0.9
+    assert cfg["injection_flag_threshold"] == 0.8
+    assert "injection_threshold" not in cfg
     assert cfg["databricks_cli"][0] == "/usr/local/bin/databricks"
     assert all(c.startswith("/") for c in cfg["databricks_cli"])
     assert "databricks_cli_trust_any_owner" not in cfg

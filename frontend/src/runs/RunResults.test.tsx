@@ -15,6 +15,7 @@ const BASE: RunResultsData = {
   hook_denials_total: 0,
   judge_flags: [],
   judge_flags_total: 0,
+  judge_blocked_total: 0,
   sign_in_required: false,
   convenience_only: true,
 };
@@ -58,6 +59,26 @@ describe("parseRunResults", () => {
     ]);
     expect(parsed?.judge_flags).toEqual([{ tool: "Read", probability: null, blocked: false }]);
     expect(parsed?.hook_denials_total).toBe(1);
+  });
+
+  it("bounds the blocked count by the listed flags, and falls back for older events", () => {
+    const flags = [
+      { tool: "Bash", probability: 0.8, blocked: false },
+      { tool: "Read", probability: 0.97, blocked: true },
+    ];
+    const parse = (extra: Record<string, unknown>) =>
+      parseRunResults({ ...BASE, judge_flags: flags, judge_flags_total: 2, ...extra });
+    expect(parse({ judge_blocked_total: 1 })?.judge_blocked_total).toBe(1);
+    expect(parse({ judge_blocked_total: 9 })?.judge_blocked_total).toBe(1);
+    expect(parse({ judge_blocked_total: 0 })?.judge_blocked_total).toBe(1);
+    expect(parse({ judge_blocked_total: undefined })?.judge_blocked_total).toBe(1);
+    // Older events (no field): every judge flag then was a block, so unlisted ones count blocked.
+    expect(
+      parse({ judge_flags_total: 25, judge_blocked_total: undefined })?.judge_blocked_total
+    ).toBe(24);
+    expect(parse({ judge_flags_total: 30, judge_blocked_total: 12 })?.judge_blocked_total).toBe(
+      12
+    );
   });
 });
 
@@ -124,6 +145,7 @@ describe("RunResults", () => {
       hook_denials_total: 3,
       judge_flags: [{ tool: "Read", probability: 0.99, blocked: true }],
       judge_flags_total: 1,
+      judge_blocked_total: 1,
     });
     const guard = screen.getByTestId("run-guardrails-run_1");
     expect(within(guard).getByText(/convenience copy from the run folder, not an audit record/i))
@@ -133,7 +155,74 @@ describe("RunResults", () => {
     expect(within(guard).getByText("PartyFact protects its own app and data")).toBeTruthy();
     expect(within(guard).getByText("+ 2 more in the run folder")).toBeTruthy();
     expect(within(guard).getByText("Judge flags (1)")).toBeTruthy();
-    expect(within(guard).getByText(/score 0\.99 · blocked/)).toBeTruthy();
+    expect(within(guard).getByText(/Read · score 0\.99/)).toBeTruthy();
+    expect(within(guard).getByText("Blocked")).toBeTruthy();
+  });
+
+  it("tells a judge flag that did not block apart from a block", () => {
+    // Owner decision 2026-12-19: >= 0.9 blocks; 0.8 <= score < 0.9 flags and lets it through.
+    renderResults({
+      judge_flags: [
+        { tool: "Bash", probability: 0.8, blocked: false },
+        { tool: "Read", probability: 0.97, blocked: true },
+      ],
+      judge_flags_total: 2,
+      judge_blocked_total: 1,
+    });
+    const guard = screen.getByTestId("run-guardrails-run_1");
+    expect(within(guard).getByText("Judge flags (2)")).toBeTruthy();
+    expect(within(guard).getByText("1 blocked · 1 flagged, not blocked")).toBeTruthy();
+    const items = within(guard).getAllByTestId("judge-flag");
+    expect(items).toHaveLength(2);
+    const [flagged, blocked] = items;
+    expect(flagged.className).toContain("is-flagged");
+    expect(within(flagged).getByText("Flagged, not blocked")).toBeTruthy();
+    expect(within(flagged).getByText("Bash · score 0.80")).toBeTruthy();
+    expect(within(flagged).getByText(/reached the agent with an untrusted-content warning/i))
+      .toBeTruthy();
+    expect(within(flagged).queryByText("Blocked")).toBeNull();
+    expect(blocked.className).toContain("is-blocked");
+    expect(within(blocked).getByText("Blocked")).toBeTruthy();
+    expect(within(blocked).getByText("Read · score 0.97")).toBeTruthy();
+    expect(within(blocked).getByText(/told not to act on it/i)).toBeTruthy();
+    expect(within(blocked).queryByText("Flagged, not blocked")).toBeNull();
+  });
+
+  it("never shows a flag that did not block with a blocking score", () => {
+    renderResults({
+      judge_flags: [
+        { tool: "Bash", probability: 0.8999, blocked: false },
+        { tool: "Read", probability: 0.29, blocked: false },
+      ],
+      judge_flags_total: 2,
+      judge_blocked_total: 0,
+    });
+    expect(screen.getByText("Bash · score 0.89")).toBeTruthy();
+    expect(screen.getByText("Read · score 0.29")).toBeTruthy();
+    expect(screen.queryByText(/score 0\.90/)).toBeNull();
+  });
+
+  it("counts flags beyond the listed ones from the totals", () => {
+    renderResults({
+      judge_flags: [{ tool: "Bash", probability: 0.85, blocked: false }],
+      judge_flags_total: 5,
+      judge_blocked_total: 3,
+    });
+    const guard = screen.getByTestId("run-guardrails-run_1");
+    expect(within(guard).getByText("3 blocked · 2 flagged, not blocked")).toBeTruthy();
+    expect(within(guard).getByText("+ 4 more in the run folder")).toBeTruthy();
+  });
+
+  it("shows a judge-failure block without a score", () => {
+    renderResults({
+      judge_flags: [{ tool: "WebFetch", probability: null, blocked: true }],
+      judge_flags_total: 1,
+      judge_blocked_total: 1,
+    });
+    const item = screen.getByTestId("judge-flag");
+    expect(within(item).getByText("WebFetch")).toBeTruthy();
+    expect(within(item).getByText("Blocked")).toBeTruthy();
+    expect(screen.getByText("1 blocked")).toBeTruthy();
   });
 
   it("hides the guardrail section when nothing was denied or flagged", () => {

@@ -155,3 +155,86 @@ def test_missing_or_symlinked_files_are_ignored(tmp_path: Path) -> None:
         hook_events_path=tmp_path / "absent.jsonl",
     )
     assert out["hook_denials"] == [] and out["hook_denials_total"] == 0
+
+
+def test_flagged_and_blocked_judge_events_stay_distinct(tmp_path: Path) -> None:
+    # Owner decision 2026-12-19: >= 0.9 blocks (injection_blocked), 0.8-0.9 only flags.
+    hooks = _jsonl(
+        tmp_path / "hook_events.jsonl",
+        [
+            {
+                "hook": "pf-judge",
+                "tool": "Bash",
+                "tool_use_id": "t_flag",
+                "outcome": "injection_flagged",
+                "probability": 0.8,
+                "blocked": False,
+                "attention": True,
+            },
+            {
+                "hook": "pf-judge",
+                "tool": "Read",
+                "tool_use_id": "t_block",
+                "outcome": "injection_blocked",
+                "probability": 0.97,
+                "blocked": True,
+                "attention": True,
+            },
+            # Pre-decision records: injection_flagged that blocked.
+            {
+                "hook": "pf-judge",
+                "tool": "WebFetch",
+                "tool_use_id": "t_old",
+                "outcome": "injection_flagged",
+                "probability": 0.85,
+                "blocked": True,
+            },
+            # A truthy non-bool never reads as blocked.
+            {
+                "hook": "pf-judge",
+                "tool": "Grep",
+                "tool_use_id": "t_str",
+                "outcome": "injection_flagged",
+                "probability": 0.82,
+                "blocked": "true",
+            },
+            # A forged injection_blocked never presents a block as a flag.
+            {
+                "hook": "pf-judge",
+                "tool": "Glob",
+                "tool_use_id": "t_forged",
+                "outcome": "injection_blocked",
+                "probability": 0.95,
+                "blocked": False,
+            },
+            {"hook": "pf-judge", "tool": "Bash", "outcome": "judged_clean", "probability": 0.79},
+        ],
+    )
+    out = summarize_run_folder(result={"status": "ok"}, hook_events_path=hooks)
+    assert out["judge_flags"] == [
+        {"tool": "Bash", "probability": 0.8, "blocked": False},
+        {"tool": "Read", "probability": 0.97, "blocked": True},
+        {"tool": "WebFetch", "probability": 0.85, "blocked": True},
+        {"tool": "Grep", "probability": 0.82, "blocked": False},
+        {"tool": "Glob", "probability": 0.95, "blocked": True},
+    ]
+    assert out["judge_flags_total"] == 5
+    assert out["judge_blocked_total"] == 3
+
+
+def test_judge_blocked_total_counts_past_the_list_cap(tmp_path: Path) -> None:
+    records = [
+        {
+            "hook": "pf-judge",
+            "tool": "Bash",
+            "tool_use_id": f"t{i}",
+            "outcome": "injection_flagged" if i % 3 else "injection_blocked",
+            "probability": 0.85 if i % 3 else 0.95,
+            "blocked": not i % 3,
+        }
+        for i in range(MAX_LISTED + 10)
+    ]
+    out = summarize_run_folder(result={}, hook_events_path=_jsonl(tmp_path / "h.jsonl", records))
+    assert len(out["judge_flags"]) == MAX_LISTED
+    assert out["judge_flags_total"] == MAX_LISTED + 10
+    assert out["judge_blocked_total"] == sum(1 for r in records if r["blocked"])

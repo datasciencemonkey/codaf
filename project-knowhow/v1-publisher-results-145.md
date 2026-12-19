@@ -59,8 +59,10 @@ record), `api/runs.py` (`results`), `frontend/src/runs/RunResults.tsx`.
   the wrapper streams agent stdout into `events.jsonl`). The dispatcher now also downloads
   `hook_events.jsonl` and `approval_requests.jsonl` (optional, 2 MiB cap). Denials come from
   `approval_requests.jsonl` (has the guard's fixed reason), else from `deny` records; flags are
-  pf-judge records with `outcome == "injection_flagged"` or `blocked`. The judge's `detail`
-  text is never copied. `events.jsonl` is scanned for the same record shapes too.
+  pf-judge records with `outcome` `injection_flagged` / `injection_blocked`, or `blocked: true`
+  (a fail-closed judge failure). Each flag keeps `blocked`; `judge_blocked_total` counts the
+  blocks past the list cap. The judge's `detail` text is never copied. `events.jsonl` is
+  scanned for the same record shapes too.
 - All of it is agent-writable: type-checked, strings capped, lists ≤ 20 (totals count all),
   `O_NOFOLLOW` reads, and `/api/runs` re-validates the stored event again.
 - The wrapper now writes `result.json.summary` (≤ 2000 chars): the last Claude stream-json
@@ -85,6 +87,13 @@ record), `api/runs.py` (`results`), `frontend/src/runs/RunResults.tsx`.
   (old data, tests stubbing `json({})`) keep the legacy card. Its sign-in button clicks the
   header's `[data-testid="secure-code-sign-in"]` trigger, so the flow stays in one component.
 - Sheet: `runResults.styles.css` (the `*.styles.css` rule from #138).
+- **Judge flags have two kinds** (owner decision 2026-12-19): each item has a pill, "Blocked"
+  (error tone) or "Flagged, not blocked" (warning tone), plus a line on what happened to the
+  output. The header counts both kinds ("1 blocked · 1 flagged, not blocked") from
+  `judge_blocked_total`, which `/api/runs` and `parseRunResults` bound by the listed flags.
+  Events from before the field take the upper bound: every judge flag was a block back then.
+  A record with `outcome: injection_blocked` counts as blocked whatever its `blocked` says, so a
+  forged record cannot present a block as a flag. Scores are shown truncated, never rounded up.
 
 ## DAB: `CODAF_APP_SOURCE_PATH`
 - Variable `app_source_path` (default `${workspace.file_path}`, the bundle file path the app is
@@ -123,4 +132,5 @@ record), `api/runs.py` (`results`), `frontend/src/runs/RunResults.tsx`.
 - Private repos (§8) need the origin mirror to fetch with the vault token in-process (dulwich).
 - `ssh_command` uses `sandbox_name` (`pf-run-<run_id>`), but `databricks sandbox ssh` takes the
   `sandbox_id` (#139 made them differ).
-- Pending owner decision: the pf-judge `ai_decide` threshold (`>= 0.8`) is unchanged here.
+- The pf-judge bands changed after this PR (owner decision 2026-12-19: block `>= 0.9`, flag
+  0.8–0.9). See `v1-worker-hardening-140.md`.

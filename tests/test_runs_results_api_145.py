@@ -145,3 +145,43 @@ async def test_agent_written_report_text_cannot_pick_the_outcome(
     assert res["r_spoof"]["outcome"] == "needs_human"
     assert res["r_spoof"]["reason"] is None
     assert res["r_queued"]["outcome"] == "queued"
+
+
+async def test_judge_blocked_total_is_carried_and_bounded(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    flags = [
+        {"tool": "Bash", "probability": 0.8, "blocked": False},
+        {"tool": "Read", "probability": 0.97, "blocked": True},
+    ]
+    await _insert_run(db_conn, "r_ok", state="in_review", pr_url=PR, issue_number=11)
+    await _results_event(
+        db_conn,
+        "r_ok",
+        {"judge_flags": flags, "judge_flags_total": 30, "judge_blocked_total": 12},
+    )
+    # Hostile totals: more blocked than flags, and fewer blocked than listed.
+    await _insert_run(db_conn, "r_hi", state="in_review", pr_url=PR, issue_number=12)
+    await _results_event(
+        db_conn, "r_hi", {"judge_flags": flags, "judge_flags_total": 2, "judge_blocked_total": 9}
+    )
+    await _insert_run(db_conn, "r_lo", state="in_review", pr_url=PR, issue_number=13)
+    await _results_event(
+        db_conn, "r_lo", {"judge_flags": flags, "judge_flags_total": 2, "judge_blocked_total": 0}
+    )
+    # Recorded before the decision (no field): every judge flag then was a block, so unlisted
+    # flags count as blocked, never as "flagged, not blocked".
+    await _insert_run(db_conn, "r_old", state="in_review", pr_url=PR, issue_number=14)
+    await _results_event(db_conn, "r_old", {"judge_flags": flags[1:], "judge_flags_total": 1})
+    await _insert_run(db_conn, "r_old_many", state="in_review", pr_url=PR, issue_number=15)
+    await _results_event(
+        db_conn, "r_old_many", {"judge_flags": [flags[1]] * 20, "judge_flags_total": 25}
+    )
+    res = _by_id((await _get(db_conn, "/api/runs")).json())
+    assert res["r_ok"]["judge_flags"] == flags
+    assert (res["r_ok"]["judge_flags_total"], res["r_ok"]["judge_blocked_total"]) == (30, 12)
+    assert res["r_hi"]["judge_blocked_total"] == 1
+    assert res["r_lo"]["judge_blocked_total"] == 1
+    assert res["r_old"]["judge_blocked_total"] == 1
+    assert res["r_old_many"]["judge_blocked_total"] == 25
+    assert res["r_ok"]["judge_flags"][0]["blocked"] is False

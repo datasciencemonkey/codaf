@@ -43,7 +43,8 @@ def guard_config(tmp_path: Path, **overrides: object) -> dict[str, object]:
         "lakebase_hosts": ["instance-1234.database.example.com"],
         "untrusted_roots": ["/workspace", "/tmp", "/Workspace", "/Volumes"],
         "repo_roots": ["/workspace/codaf/repo"],
-        "injection_threshold": 0.8,
+        "injection_block_threshold": 0.9,
+        "injection_flag_threshold": 0.8,
     }
     cfg.update(overrides)
     return cfg
