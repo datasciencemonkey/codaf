@@ -96,7 +96,7 @@ Verified while building Home on top of the shell (#147) and the SVG detector (#1
   - A hovered stop row isolates `stop-a`, and a hovered run lights "Claude Code".
   - Enter carries `{text, track}` to `#launch`.
 - The matrix adds `149-home-{view}-{theme}-full.png`.
-- Bundle delta against 0e5ccab (main with Launch): main JS +3.38 kB gzip (126.32 → 129.70), CSS
-  +1.14 kB gzip (14.90 → 16.04).
-- Packages 1 to 4 together have now used about 15.6 of the §8.4 25 kB: #147 2.05, #148 2.95,
-  #150 6.09 (measured 9578f03 → 0e5ccab) and #149 4.52.
+- Bundle delta against a2a8673 (main with Launch, Night Owl removed): main JS +3.48 kB gzip
+  (124.01 → 127.49), CSS +1.14 kB gzip (14.54 → 15.68).
+- Packages 1 to 4 together have now used about 15.7 of the §8.4 25 kB: #147 2.05, #148 2.95,
+  #150 6.09 (measured 9578f03 → 0e5ccab) and #149 4.62.
