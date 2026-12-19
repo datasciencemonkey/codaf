@@ -17,7 +17,6 @@ from psycopg.conninfo import make_conninfo
 from psycopg_pool import AsyncConnectionPool
 
 from codaf.a2ui.engine import A2UIEngine
-from codaf.api.registry import load_auth_plugins
 from codaf.auth.broker import DatabricksCredentialBroker
 from codaf.auth.cred_store import (
     EncryptedCredentialStore,
@@ -25,7 +24,6 @@ from codaf.auth.cred_store import (
     derive_legacy_sha256_keys,
 )
 from codaf.auth.databricks_oidc import DatabricksDeviceCodeClient
-from codaf.auth.plugin_context import AuthPluginContext
 from codaf.config import ConfigurationError, Settings
 from codaf.db.lakebase import (
     LakebaseOAuthCredentialProvider,
@@ -173,7 +171,6 @@ class BootstrappedRuntime:
     ug_provisioner: UgTerminalProvisioner | None = None
     terminal_manager: PtySessionManager | None = None
     terminal_auth_modes: TerminalAuthModes | None = None
-    auth_plugins: list[Any] = field(default_factory=list)
     sandbox_client: SandboxClient | None = None
     prepare_worker: PrepareWorker | None = None
 
@@ -293,33 +290,6 @@ class BootstrappedRuntime:
                     await asyncio.wait_for(self.omnigent_supervisor.stop(), timeout=5.0)
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(self.worker.stop(), timeout=5.0)
-
-
-async def _start_auth_plugins(settings: Settings, ctx: AuthPluginContext) -> list[Any]:
-    """Start optional `codaf.auth_plugins` (never in marketplace builds); a failure is not fatal."""
-    started: list[Any] = []
-    for name, plugin in load_auth_plugins(
-        settings.build_variant, plugin_paths=settings.auth_plugin_paths
-    ):
-        start = getattr(plugin, "start", None)
-        if not callable(start):
-            continue
-        try:
-            await start(ctx)
-        except Exception:
-            logger.exception("Auth plugin %s failed to start; continuing without it", name)
-            continue
-        started.append(plugin)
-        logger.info("Auth plugin %s started", name)
-    return started
-
-
-async def _close_auth_plugins(plugins: list[Any]) -> None:
-    for plugin in reversed(plugins):
-        aclose = getattr(plugin, "aclose", None)
-        if callable(aclose):
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(aclose(), timeout=5.0)
 
 
 @contextlib.asynccontextmanager
@@ -561,28 +531,7 @@ async def bootstrap_runtime(
                 if bearer_sidecar is not None:
                     await bearer_sidecar.aclose()
                 raise
-        started_plugins: list[Any] = []
         try:
-            started_plugins = await _start_auth_plugins(
-                settings,
-                AuthPluginContext(
-                    settings=settings,
-                    workspace_host=ws_host,
-                    db=pool,
-                    cred_store=cred_store,
-                    broker=broker,
-                    device_code_client=oidc_client,
-                    terminal_modes=auth_modes,
-                ),
-            )
-            if auth_modes is not None:
-                if auth_modes.has_modes:
-                    # A plugin offers an explicit unattended mode, so OBO means OBO only: its
-                    # broker fallback would otherwise keep serving that mode's stored credential
-                    # after the owner turned it OFF.
-                    auth_modes.use_obo_source(obo_bearer_source(obo_token_cache, None))
-                # Unattended agents keep their mode across restarts and redeploys.
-                await auth_modes.restore()
             yield BootstrappedRuntime(
                 dsn=effective_dsn,
                 redacted_dsn=redact_dsn(effective_dsn),
@@ -604,12 +553,10 @@ async def bootstrap_runtime(
                 ug_provisioner=ug_provisioner,
                 terminal_manager=terminal_manager,
                 terminal_auth_modes=auth_modes,
-                auth_plugins=started_plugins,
                 sandbox_client=sandbox_client,
                 prepare_worker=prepare_worker,
             )
         finally:
-            await _close_auth_plugins(started_plugins)
             if ug_provisioner is not None:
                 await ug_provisioner.aclose()
             if metadata_service is not None:

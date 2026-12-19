@@ -12,8 +12,8 @@ from typing import Any
 import yaml
 
 FORBIDDEN_CORE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    # Every spelling (night_owl, NightOwl, night-owl, "Night Owl"): core and the shipped SPA only
-    # expose a neutral bearer-mode seam; the plugin supplies its own name at runtime (#122).
+    # Every spelling (night_owl, NightOwl, night-owl, "Night Owl"). Night Owl was removed (#160);
+    # this ban keeps it out of core, the shipped SPA and the staged tree.
     ("night_owl", re.compile(r"night[\s_-]?owl", re.IGNORECASE)),
     ("pat_rotator", re.compile(r"\bpat_rotator\b|\brotate_pat\b", re.IGNORECASE)),
     ("token_create_api", re.compile(r"/api/2\.0/token/create", re.IGNORECASE)),
@@ -49,8 +49,7 @@ STAGED_TEXT_SUFFIXES = frozenset(
 
 # enable_terminal is covered by OFF_ON_EVERY_TARGET below.
 MARKETPLACE_OPT_IN_VARIABLES = ("auto_install_ug",)
-# #122: a Marketplace install never loads codaf.auth_plugins (e.g. Night Owl).
-MARKETPLACE_PINNED_VARIABLES = {"build_variant": "marketplace", "auth_plugin_paths": "none"}
+MARKETPLACE_PINNED_VARIABLES = {"build_variant": "marketplace"}
 # #136 / PartyFact §11, §12, §19: these stay "false" on EVERY target (default and overrides),
 # each wired to the app env var it controls so the app never falls back to code defaults.
 OFF_ON_EVERY_TARGET = {
@@ -259,8 +258,8 @@ def audit_repo(root: Path) -> list[str]:
                 if pattern.search(text):
                     errors.append(f"Forbidden pattern '{label}' found in core file: {rel}")
 
-    # 2b. frontend/dist ships to Marketplace, so its source must stay plugin-neutral (#122).
-    # Test files never reach the bundle and may name the plugin in fixtures.
+    # 2b. frontend/dist ships to Marketplace, so its source must not name Night Owl either.
+    # Test files never reach the bundle.
     night_owl_pattern = FORBIDDEN_CORE_PATTERNS[0][1]
     spa_dir = root / "frontend" / "src"
     if spa_dir.exists():
@@ -287,8 +286,8 @@ def audit_repo(root: Path) -> list[str]:
                         errors.append(
                             f"Forbidden staged host pattern '{label}' found in {rel}"
                         )
-                # #122: nothing Marketplace ships may name the dev-only plugin; prose docs
-                # (README.md, LICENSE) may describe that it exists.
+                # Nothing Marketplace ships may name Night Owl; prose docs (README.md, LICENSE)
+                # may say it was removed.
                 already_scanned = rel.startswith("backend/codaf/")  # step 2 reports those
                 if path.suffix != ".md" and not already_scanned and night_owl_pattern.search(text):
                     errors.append(f"Forbidden pattern 'night_owl' found in staged file: {rel}")

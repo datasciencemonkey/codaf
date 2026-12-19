@@ -56,9 +56,7 @@ def create_main_app(
     app.state.broker = broker or FakeCredentialBroker()
     app.state.process_hardened = False
     app.state.enforce_process_hardening = not cfg.dev_mode
-    app.state.mounted_routers = register_routers(
-        app, build_variant=cfg.build_variant, plugin_paths=cfg.auth_plugin_paths
-    )
+    app.state.mounted_routers = register_routers(app)
     register_error_handlers(app)
 
     # Middleware order (Starlette wraps outside-in: last added runs first):

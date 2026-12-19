@@ -1,11 +1,10 @@
 """Real-Chrome CUJ: one truthful Browser Terminal readiness signal (#126) and the disabled
 terminal + friendly setup errors (#128). FAKE tokens only, offline installers.
 
-A real `UgTerminalProvisioner` (fake runner / installers, a real `TerminalBearerSource` seam and
-`TerminalAuthModes` knob with a stand-in unattended mode that speaks the Night Owl plugin's own
-badge copy) sits behind the live DualListenerServer + Postgres 16.2. Each scenario is swapped in
-on the server loop, then real headless Chrome checks the pill, auth line, knob badge and the
-topology's Unity Gateway node agree, at 1280x840 and 390x844, light and dark.
+A real `UgTerminalProvisioner` (fake runner / installers, a real `TerminalBearerSource` seam)
+sits behind the live DualListenerServer + Postgres 16.2. Each scenario is swapped in on the server
+loop, then real headless Chrome checks the pill, auth line and the topology's Unity Gateway node
+agree, at 1280x840 and 390x844, light and dark.
 """
 
 from __future__ import annotations
@@ -13,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import os
-import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -27,7 +25,6 @@ from codaf.config import load_settings
 from codaf.db.webauthn_store import PostgresWebAuthnStore
 from codaf.protocols import FakeCredentialBroker
 from codaf.server import DualListenerServer
-from codaf.terminal.auth_modes import InMemoryTerminalAuthModeStore, TerminalAuthModes
 from codaf.terminal.bearer_source import Bearer, TerminalBearerSource
 from codaf.terminal.tool_install import ToolInstallError
 from codaf.terminal.ug_wiring import UgTerminalProvisioner
@@ -40,12 +37,6 @@ from test_e2e_playwright_cuj import (
 )
 
 pytestmark = pytest.mark.chrome
-
-EXTRAS_SRC = Path(__file__).resolve().parents[1] / "extras" / "codaf_night_owl"
-if str(EXTRAS_SRC) not in sys.path:
-    sys.path.insert(0, str(EXTRAS_SRC))
-
-from codaf_night_owl.mode import _BADGES, LABEL, NightOwlState  # noqa: E402
 
 WS = "https://dbc-cuj-126.cloud.databricks.com"
 VIEWS = [
@@ -85,38 +76,6 @@ class _Switch:
         if not self.serving:
             return None
         return Bearer(token="fake-cuj-126", expires_on=2_000_000_000, origin="obo")
-
-
-async def _never() -> Bearer | None:
-    return None
-
-
-class _NightOwlStandIn:
-    """Speaks the real plugin's label and badges; its state is set by the scenario."""
-
-    mode_id = "night-owl"
-    label = LABEL
-
-    def __init__(self) -> None:
-        self.state = NightOwlState.OFF
-
-    def bind(self, controller: TerminalAuthModes) -> None:
-        self.controller = controller
-
-    async def knob_status(self) -> dict[str, Any]:
-        return {
-            "state": str(self.state),
-            "badge": _BADGES[self.state],
-            "can_forget": self.state != NightOwlState.OFF,
-        }
-
-    async def turn_on(self) -> None: ...
-
-    async def turn_off(self) -> None: ...
-
-    async def forget(self) -> None: ...
-
-    async def resume(self) -> None: ...
 
 
 class _Runner:
@@ -161,7 +120,6 @@ def _scenario(
     cli: bool = True,
     configured: bool = True,
     serving: bool = True,
-    knob: NightOwlState | None = None,
     runner: _Runner | None = None,
     cli_installer: Any = None,
     agent_fallbacks: dict[str, Any] | None = None,
@@ -177,26 +135,11 @@ def _scenario(
         _exe(sys_dir / agent)
     switch = _Switch(serving)
     seam = TerminalBearerSource(switch)
-    modes = None
-    if knob is not None:
-        modes = TerminalAuthModes(
-            seam, obo_source=switch, store=InMemoryTerminalAuthModeStore(), owner_user="o"
-        )
-        mode = _NightOwlStandIn()
-        mode.state = knob
-        modes.register(mode)
-        if knob == NightOwlState.PAUSED_AUTH:
-            modes._selected = mode.mode_id
-            seam.use(_never, mode=LABEL, scopes=())
-        elif knob == NightOwlState.ACTIVE:
-            modes._selected = mode.mode_id
-            seam.use(switch, mode=LABEL, scopes=("model-serving", "ai-gateway", "genie", "files"))
     prov = UgTerminalProvisioner(
         workspace_host=WS,
         home_dir=home,
         metadata_service_url="http://127.0.0.1:9/cuj-126",
         bearer_source=seam,
-        auth_modes=modes,
         uv_bin="uv",
         search_path=f"{sys_dir}{os.pathsep}/usr/bin{os.pathsep}/bin",
         runner=runner or _Runner(),
@@ -348,24 +291,14 @@ def test_terminal_truthful_readiness_and_disabled_in_real_chrome(
             # 2. Configured, but no bearer served: never Ready beside "Waiting"
             _use(_scenario(root, "waiting", serving=False))
             _shoot("waiting", "awaiting_session", topology=True)
-            # 3. Paused Night Owl: "Paused · Sign in again" in pill and auth line
-            _use(_scenario(root, "paused", knob=NightOwlState.PAUSED_AUTH))
-            _shoot("paused", "paused_auth", topology=True)
-            # 4. Night Owl On with agents installed keeps the plugin's own copy...
-            _use(_scenario(root, "on-agents", knob=NightOwlState.ACTIVE))
-            _shoot("on-agents", "ready")
-            # 5. ...and without claude/codex claims no agents
-            _use(
-                _scenario(
-                    root, "on-no-agents", agents=(), configured=False, knob=NightOwlState.ACTIVE
-                )
-            )
-            _shoot("on-no-agents", "idle", topology=True)
-            # 6. Terminal disabled (Marketplace default): one line, no dead buttons
+            # 3. Nothing set up yet: the gateway node says so
+            _use(_scenario(root, "no-agents", agents=(), configured=False))
+            _shoot("no-agents", "idle", topology=True)
+            # 4. Terminal disabled (Marketplace default): one line, no dead buttons
             _use(_scenario(root, "disabled"), enabled=False)
             _shoot("disabled", "disabled", topology=True)
 
-            # 7. Each friendly setup error (raw errno / stderr only in the server log)
+            # 5. Each friendly setup error (raw errno / stderr only in the server log)
             tls = _chained(
                 ToolInstallError("Download failed (ConnectError)"),
                 httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed"),
@@ -414,7 +347,6 @@ def test_terminal_truthful_readiness_and_disabled_in_real_chrome(
             expect = {
                 "ready": ("Ready · system.ai", "databricks runs as you", "Ready · system.ai"),
                 "waiting": ("Waiting for your session", "Waiting for your session", "Waiting"),
-                "paused": ("Paused · Sign in again", "Paused · Sign in again", "Paused"),
             }.get(name)
             if expect:
                 pill, line, gateway = expect
@@ -422,15 +354,11 @@ def test_terminal_truthful_readiness_and_disabled_in_real_chrome(
                 assert line in got["text"], (where, got)
                 assert got["gateway"].startswith(gateway) or not got["gateway"], (where, got)
                 assert ("Ready" in got["text"]) == (name == "ready"), (where, got)
-        on = seen["on-agents desktop light"]["text"]
-        assert _BADGES[NightOwlState.ACTIVE] in on
-        off = seen["on-no-agents desktop light"]["text"]
-        assert "agents keep running" not in off and "stays signed in" in off
         disabled = seen["disabled desktop light"]["text"]
         assert "enable_terminal" in disabled and "New Terminal Tab" not in disabled
         assert seen["disabled desktop light"]["gateway"] == "Terminal off"
         assert seen["ready desktop light"]["gateway"] == "Ready · system.ai"
-        assert seen["on-no-agents desktop light"]["gateway"] == "Coding agents not set up"
+        assert seen["no-agents desktop light"]["gateway"] == "Coding agents not set up"
         for name, needle in {
             "err-uv": "uv isn't installed",
             "err-npm": "npm",
