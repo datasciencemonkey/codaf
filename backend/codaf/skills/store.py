@@ -1,0 +1,240 @@
+"""Lakebase rows for the Skills view (issue #187, migration 191).
+
+``codaf.skills_settings`` holds the owner's UC skills location; ``codaf.skill_additions`` holds
+added skills waiting for (or past) the owner's approval. A bundle's bytes (``contents``) are
+read only to preview, publish and build worker archives; lists never select them.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+import secrets
+from typing import Any
+
+from codaf.skills.bundle import SKILL_MD, SkillBundle, SkillBundleError, validate_bundle
+
+MAX_LISTED_ADDITIONS = 50
+MAX_PREVIEW_CHARS = 64 * 1024
+
+
+
+def _addition(row: Any) -> dict[str, Any]:
+    keys = ("addition_id", "source_kind", "source_ref", "skill_name", "description",
+            "bundle_sha256", "files", "status", "failure_reason", "published_name",
+            "approved_at", "created_at")
+    out = dict(zip(keys, row, strict=True))
+    for k in ("approved_at", "created_at"):
+        out[k] = out[k].isoformat() if out[k] is not None else None
+    return out
+
+
+async def get_settings(conn: Any, owner: str) -> dict[str, Any] | None:
+    cur = await conn.execute(
+        """
+        SELECT catalog, schema_name, vendored_status, vendored_detail, vendored_at
+        FROM codaf.skills_settings WHERE owner_user = %s
+        """,
+        (owner,),
+    )
+    row = await cur.fetchone()
+    if row is None:
+        return None
+    return {
+        "catalog": row[0],
+        "schema": row[1],
+        "vendored_status": row[2],
+        "vendored_detail": row[3],
+        "vendored_at": row[4].isoformat() if row[4] is not None else None,
+    }
+
+
+async def save_settings(
+    conn: Any, *, owner: str, team_id: str, catalog: str, schema: str
+) -> None:
+    await conn.execute(
+        """
+        INSERT INTO codaf.skills_settings (owner_user, team_id, launched_by, catalog, schema_name)
+        VALUES (%s, %s, %s, %s, %s)
+        ON CONFLICT (owner_user) DO UPDATE SET
+            catalog = EXCLUDED.catalog, schema_name = EXCLUDED.schema_name,
+            vendored_status = CASE WHEN codaf.skills_settings.catalog = EXCLUDED.catalog
+                                   THEN codaf.skills_settings.vendored_status END,
+            updated_at = NOW()
+        """,
+        (owner, team_id, owner, catalog, schema),
+    )
+
+
+async def set_vendored_result(conn: Any, *, owner: str, status: str, detail: str) -> None:
+    await conn.execute(
+        """
+        UPDATE codaf.skills_settings
+        SET vendored_status = %s, vendored_detail = %s, vendored_at = NOW(), updated_at = NOW()
+        WHERE owner_user = %s
+        """,
+        (status, detail[:300], owner),
+    )
+
+
+async def create_addition(
+    conn: Any,
+    *,
+    owner: str,
+    team_id: str,
+    source_kind: str,
+    source_ref: str,
+    bundle: SkillBundle,
+) -> dict[str, Any]:
+    addition_id = "sa_" + secrets.token_hex(8)
+    files = [
+        {"path": p, "size": len(d)} for p, d in bundle.files.items()
+    ]
+    contents = {p: base64.b64encode(d).decode("ascii") for p, d in bundle.files.items()}
+    cur = await conn.execute(
+        """
+        INSERT INTO codaf.skill_additions
+          (addition_id, team_id, launched_by, source_kind, source_ref, skill_name, description,
+           bundle_sha256, files, contents, status)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, 'pending')
+        RETURNING addition_id, source_kind, source_ref, skill_name, description,
+               bundle_sha256, files,
+               status, failure_reason, published_name, approved_at, created_at
+        """,
+        (addition_id, team_id, owner, source_kind, source_ref[:500], bundle.name,
+         bundle.description, bundle.sha256, json.dumps(files), json.dumps(contents)),
+    )
+    return _addition(await cur.fetchone())
+
+
+async def list_additions(conn: Any, owner: str) -> list[dict[str, Any]]:
+    cur = await conn.execute(
+        """
+        SELECT addition_id, source_kind, source_ref, skill_name, description,
+               bundle_sha256, files,
+               status, failure_reason, published_name, approved_at, created_at
+        FROM codaf.skill_additions
+        WHERE launched_by = %s ORDER BY created_at DESC, addition_id LIMIT %s
+        """,
+        (owner, MAX_LISTED_ADDITIONS),
+    )
+    return [_addition(r) for r in await cur.fetchall()]
+
+
+async def get_addition(conn: Any, owner: str, addition_id: str) -> dict[str, Any] | None:
+    """One addition plus its SKILL.md text (capped) for the approval preview."""
+    cur = await conn.execute(
+        """
+        SELECT addition_id, source_kind, source_ref, skill_name, description,
+               bundle_sha256, files,
+               status, failure_reason, published_name, approved_at, created_at,
+               contents ->> %s
+        FROM codaf.skill_additions
+        WHERE launched_by = %s AND addition_id = %s
+        """,
+        (SKILL_MD, owner, addition_id),
+    )
+    row = await cur.fetchone()
+    if row is None:
+        return None
+    out = _addition(row[:-1])
+    try:
+        text = base64.b64decode(row[-1] or "", validate=True).decode("utf-8")
+    except (binascii.Error, ValueError):
+        text = ""
+    out["skill_md"] = text[:MAX_PREVIEW_CHARS]
+    out["skill_md_truncated"] = len(text) > MAX_PREVIEW_CHARS
+    return out
+
+
+def _decode_bundle(contents: Any) -> SkillBundle:
+    if not isinstance(contents, dict):
+        raise SkillBundleError("the stored bundle is malformed")
+    try:
+        files = {p: base64.b64decode(v, validate=True) for p, v in contents.items()}
+    except (binascii.Error, ValueError, TypeError):
+        raise SkillBundleError("the stored bundle is malformed") from None
+    return validate_bundle(files)
+
+
+async def claim_for_publish(
+    conn: Any, *, owner: str, addition_id: str, expected_sha256: str
+) -> SkillBundle | None:
+    """Move ``pending`` -> ``publishing`` only for the bundle the owner reviewed.
+
+    The stored contents are re-validated and their sha256 recomputed: a row whose bytes no
+    longer match the reviewed hash is never published. None when nothing was claimed.
+    """
+    cur = await conn.execute(
+        """
+        UPDATE codaf.skill_additions
+        SET status = 'publishing', approved_by = %s, approved_at = NOW(), updated_at = NOW()
+        WHERE addition_id = %s AND launched_by = %s AND status = 'pending'
+          AND bundle_sha256 = %s
+        RETURNING contents
+        """,
+        (owner, addition_id, owner, expected_sha256),
+    )
+    row = await cur.fetchone()
+    if row is None:
+        return None
+    try:
+        bundle = _decode_bundle(row[0])
+    except SkillBundleError as exc:
+        await finish_addition(conn, addition_id=addition_id, status="failed", reason=str(exc))
+        return None
+    if bundle.sha256 != expected_sha256:
+        await finish_addition(
+            conn, addition_id=addition_id, status="failed",
+            reason="the stored bundle no longer matches the reviewed hash",
+        )
+        return None
+    return bundle
+
+
+async def finish_addition(
+    conn: Any,
+    *,
+    addition_id: str,
+    status: str,
+    reason: str | None = None,
+    published_name: str | None = None,
+) -> None:
+    await conn.execute(
+        """
+        UPDATE codaf.skill_additions
+        SET status = %s, failure_reason = %s, published_name = %s, updated_at = NOW()
+        WHERE addition_id = %s
+        """,
+        (status, (reason or None) and reason[:300], published_name, addition_id),
+    )
+
+
+async def reject_addition(conn: Any, *, owner: str, addition_id: str) -> bool:
+    cur = await conn.execute(
+        """
+        UPDATE codaf.skill_additions SET status = 'rejected', updated_at = NOW()
+        WHERE addition_id = %s AND launched_by = %s AND status IN ('pending', 'failed')
+        RETURNING addition_id
+        """,
+        (addition_id, owner),
+    )
+    return await cur.fetchone() is not None
+
+
+async def published_worker_skills(conn: Any) -> list[tuple[str, dict[str, bytes]]]:
+    """``(skill name, files)`` for each published addition, newest per name (worker archives)."""
+    cur = await conn.execute(
+        """
+        SELECT DISTINCT ON (skill_name) skill_name, contents FROM codaf.skill_additions
+        WHERE status = 'published' ORDER BY skill_name, approved_at DESC
+        """
+    )
+    out: list[tuple[str, dict[str, bytes]]] = []
+    for name, contents in await cur.fetchall():
+        try:
+            out.append((name, _decode_bundle(contents).files))
+        except SkillBundleError:
+            continue
+    return out
