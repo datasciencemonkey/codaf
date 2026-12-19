@@ -58,9 +58,9 @@ Part 2 (the topology strip as a live event display) waits for the WebGL renderer
   desktop is 1280x840).
 - A WCAG audit script (walk every text node, composite each ancestor's background and the
   element's opacity, compare with the 4.5/3:1 threshold) run on each view found 0 failing pairs
-  before and after; 60 distinct pairs, 11,214 text runs after. The lowest are Navy on Lava
+  before and after; 61 distinct pairs, 11,101 text runs after (rebased on a2a8673). The lowest are Navy on Lava
   (4.65) and the dark `--ok` on its tint (4.68).
-- No layout shift check: all 104 before/after full-page screenshots have identical pixel
+- No layout shift check: all 106 before/after screenshots have identical pixel
   dimensions, and the DOM containment probe is clean on every view.
 - A Chat thread reopened from History after a reload renders no turns in this harness (same on
   main), so capture Chat in the live page after the turn, switching theme via
