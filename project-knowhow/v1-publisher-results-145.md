@@ -24,9 +24,14 @@ record), `api/runs.py` (`results`), `frontend/src/runs/RunResults.tsx`.
   the run", rate limit, `GitHub rejected the publish (HTTP n): <safe message>`, transport).
 - **`BundleChecker` needs a local bare repo holding `base_sha`.** v1 is public repos only, so
   `OriginRepoCache` keeps one credential-free bare mirror per clone URL under
-  `$TMPDIR/codaf_origins/`: `-c protocol.allow=never -c protocol.https.allow=always`,
-  `credential.helper=`, `core.hooksPath=/dev/null`, fsck on, `GIT_CONFIG_GLOBAL=/dev/null`, temp
-  `HOME`, `GIT_TERMINAL_PROMPT=0`, stdin `/dev/null`. It clones once, then fetches only when the
+  a private root (below): `-c protocol.allow=never -c protocol.https.allow=always`,
+  `credential.helper=`, `core.hooksPath=/dev/null`, `core.alternateRefsCommand=`,
+  `core.fsmonitor=false`, fsck on, `GIT_CONFIG_GLOBAL=/dev/null`, temp `HOME`,
+  `GIT_TERMINAL_PROMPT=0`, stdin `/dev/null`.
+- **Mirror root:** default is a fresh `mkdtemp(prefix="codaf_origins_")` per process (0700). A
+  predictable shared `/tmp/codaf_origins` could be pre-planted by anything with the app's uid
+  with a repo whose own config runs commands during `fetch`. A given root must be a non-symlink
+  directory owned by us with no group/other bits, else the publish fails closed. It clones once, then fetches only when the
   base commit is missing, then fetches the commit id itself (GitHub serves reachable ids). Tests
   use `url_for=lambda repo: <local bare path>` plus `allow_file_protocol=True`.
 
@@ -34,15 +39,19 @@ record), `api/runs.py` (`results`), `frontend/src/runs/RunResults.tsx`.
 - `worker/launch.py` inserts `'HEAD'`. The Sandbox clone accepted it, but the bundle prerequisite
   is the real commit, so `BundleChecker`'s strict `prereqs == {base_sha}` check and
   `GET /git/commits/HEAD` could never pass: every real v1 run would have ended `needs_human`.
-- Fix: at dispatch, before the `queued → dispatched` CAS, the worker calls
-  `publisher.resolve_base_sha(repo, default_branch)` (`git ls-remote`) for any non-40-hex base
-  and writes the pinned sha into `codaf.runs.base_sha` in the same CAS. Worker, bundle,
-  `BundleChecker` and the Git Data API then share one base. A failed pin fails the launch
-  ("Launch failed: could not pin the base commit of …") before any Sandbox exists. An explicit
-  sha is never re-pinned.
+- Fix: at dispatch, after the Gate and before the `queued → dispatched` CAS, the worker calls
+  `publisher.resolve_base_sha(repo, default_branch)` (`git ls-remote`, 30 s cap) for any
+  non-40-hex base, **with no DB connection held**, and writes the pinned sha into
+  `codaf.runs.base_sha` in the CAS. Worker, bundle, `BundleChecker` and the Git Data API then
+  share one base. An explicit sha is never re-pinned.
+- Pin errors carry `transient`: `OriginUnreachableError` (git failed or timed out) keeps the run
+  `queued` with "Waiting to pin the base commit of … (retrying)" (the CAS clears that note);
+  an unsupported repo or a missing/invalid branch fails the launch ("Launch failed: could not pin
+  the base commit of …") before any Sandbox exists.
 
 ## Run results
-- The worker writes one `codaf.events` row per reconciled run: `source='run_folder'`,
+- The worker writes one `codaf.events` row per reconciled run (lease-checked, epoch-fenced
+  `INSERT … SELECT … FROM codaf.leader`, parsing off the event loop via `asyncio.to_thread`): `source='run_folder'`,
   `type='run_results'` (no migration; `run_folder` was already an allowed source). Data comes
   from `summarize_run_folder`: result.json `status/summary/exit_code/timed_out/failure_reason`,
   pf-guard denials, pf-judge flags, totals, `convenience_only: true`.
@@ -63,6 +72,9 @@ record), `api/runs.py` (`results`), `frontend/src/runs/RunResults.tsx`.
 - Every run (list and single) carries `results`: `outcome` (`pr_opened`, `no_changes`,
   `hardening_failed`, `failed`, `needs_human`, `in_progress`, `sign_in_required`, …), `summary`,
   `reason` (runs.summary for failed / needs_human), lists, totals, `sign_in_required`.
+- The outcome and `reason` come from `runs.summary` **only** (worker-written). The list's
+  display `summary` falls back to the agent's `report_json.summary`, which must never pick the
+  badge (it could write "No changes:" or "hardening_failed").
 - **Signed out mid-run:** `sign_in_required` is true for a `dispatched`/`running` Sandbox run
   while the secure-code provider reports unavailable. The dispatcher polls the run folder with
   that credential, so the run cannot finish until sign-in (#139 gap). One `is_available()` call
@@ -104,6 +116,10 @@ record), `api/runs.py` (`results`), `frontend/src/runs/RunResults.tsx`.
   tests/test_e2e_v1_loop_cuj_145.py` (after `npm run build`).
 
 ## Not done (follow-ups)
+- `codaf.events` has no index; the `run_results` LATERAL adds a per-run scan on each
+  `/api/runs` poll. Add `(run_id, type, event_id DESC)` in a migration block.
+- A disconnected GitHub vault (in memory, gone after a restart) is only discovered at publish,
+  after the agent ran. Check it at dispatch, or allow re-publishing the stored bundle.
 - Private repos (§8) need the origin mirror to fetch with the vault token in-process (dulwich).
 - `ssh_command` uses `sandbox_name` (`pf-run-<run_id>`), but `databricks sandbox ssh` takes the
   `sandbox_id` (#139 made them differ).

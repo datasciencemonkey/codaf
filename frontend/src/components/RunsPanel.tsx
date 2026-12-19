@@ -414,6 +414,7 @@ export function RunsPanel({
               <RunResults
                 runId={r.run_id}
                 state={r.state}
+                target={r.target}
                 results={results}
                 prUrl={r.state === "in_review" || r.state === "done" ? r.pr_url : null}
                 workspaceHost={workspaceHost}

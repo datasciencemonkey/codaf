@@ -466,29 +466,34 @@ class FactoryWorker:
                 if target is None:
                     continue
 
+            # #145: an approved run is queued at 'HEAD'. Pin it to the default branch's commit
+            # now (no DB connection held during the network call), so the worker checks out,
+            # bundles and publishes the same base. A transient failure keeps the run queued.
+            base_sha = str(base_sha)
+            pin = getattr(self._publisher, "resolve_base_sha", None)
+            if pin is not None and not _COMMIT_SHA_RE.match(base_sha):
+                try:
+                    base_sha = await pin(cfg.repo, cfg.default_branch)
+                except Exception as exc:  # noqa: BLE001 - recorded on the run
+                    transient = getattr(exc, "transient", False) is True
+                    await self._fenced_transition(
+                        run_id,
+                        expected="queued",
+                        new_state="queued" if transient else "failed",
+                        summary=(
+                            f"Waiting to pin the base commit of {cfg.repo} (retrying): {exc}"
+                            if transient
+                            else f"Launch failed: could not pin the base commit of {cfg.repo}: "
+                            f"{exc}"
+                        )[:2000],
+                    )
+                    continue
+
+            async with acquire_connection(self._conn) as db:
                 base_root = self.runs_root or (Path(tempfile.gettempdir()) / "codaf_runs")
                 run_folder = base_root / run_id
                 bundle_dir = run_folder / "bundle"
                 branch = f"codaf/{int(issue_num)}-{run_id}"
-
-                # #145: an approved run is queued at 'HEAD'. Pin it to the default branch's
-                # commit now, so the worker checks out, bundles and publishes the same base.
-                base_sha = str(base_sha)
-                pin = getattr(self._publisher, "resolve_base_sha", None)
-                if pin is not None and not _COMMIT_SHA_RE.match(base_sha):
-                    try:
-                        base_sha = await pin(cfg.repo, cfg.default_branch)
-                    except Exception as exc:  # noqa: BLE001 - recorded as the launch failure
-                        await self._fenced_transition(
-                            run_id,
-                            expected="queued",
-                            new_state="failed",
-                            summary=(
-                                f"Launch failed: could not pin the base commit of {cfg.repo}: "
-                                f"{exc}"
-                            )[:2000],
-                        )
-                        continue
 
                 # Fenced CAS: queued -> dispatched
                 cas_cur = await db.execute(
@@ -498,6 +503,10 @@ class FactoryWorker:
                         fencing_epoch = %s,
                         run_folder = %s,
                         base_sha = %s,
+                        summary = CASE
+                            WHEN r.summary LIKE 'Waiting to pin the base commit%%' THEN NULL
+                            ELSE r.summary
+                        END,
                         last_event_at = NOW()
                     FROM codaf.leader l
                     WHERE r.run_id = %s
@@ -856,8 +865,11 @@ class FactoryWorker:
         Convenience only: everything comes from the agent-writable run folder. A failure here
         is logged and never changes the run's outcome.
         """
+        if not await self._require_live_lease():
+            return
         try:
-            data = summarize_run_folder(
+            data = await asyncio.to_thread(
+                summarize_run_folder,
                 result=result,
                 events_path=getattr(artifacts, "events_path", None),
                 hook_events_path=getattr(artifacts, "hook_events_path", None),
@@ -868,7 +880,9 @@ class FactoryWorker:
                     """
                     INSERT INTO codaf.events
                       (team_id, launched_by, factory_id, run_id, source, type, data)
-                    VALUES (%s, %s, %s, %s, 'run_folder', 'run_results', %s::jsonb)
+                    SELECT %s, %s, %s, %s, 'run_folder', 'run_results', %s::jsonb
+                    FROM codaf.leader l
+                    WHERE l.id = 1 AND l.epoch = %s
                     """,
                     (
                         active.team_id,
@@ -876,6 +890,7 @@ class FactoryWorker:
                         active.factory_id,
                         active.run_id,
                         json.dumps(data, ensure_ascii=True),
+                        self._epoch,
                     ),
                 )
         except Exception:

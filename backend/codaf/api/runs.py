@@ -39,7 +39,7 @@ def _iso(value: Any) -> str | None:
 # Runs whose progress needs the secure-code credential: the dispatcher polls the run folder
 # with it, so while signed out a live run cannot finish (it would wait until its budget ends).
 _NEEDS_SIGN_IN_STATES = frozenset({"dispatched", "running"})
-_IN_PROGRESS_STATES = frozenset({"queued", "dispatched", "running", "publishing", "paused_auth"})
+_IN_PROGRESS_STATES = frozenset({"dispatched", "running", "publishing", "paused_auth"})
 _HARDENING_MARKERS = ("hardening_failed", "hardening_unavailable")
 _MAX_LISTED = 20
 
@@ -86,11 +86,14 @@ def _run_results(
     *,
     state: str,
     target: str,
-    summary: str | None,
+    worker_summary: str | None,
     pr_url: str | None,
     data: Any,
     signed_out: bool,
 ) -> dict[str, Any]:
+    """``worker_summary`` is ``runs.summary`` only (worker-written): agent report text never
+    picks the outcome or shows as the reason."""
+    summary = worker_summary if isinstance(worker_summary, str) and worker_summary else None
     rr = data if isinstance(data, dict) else {}
     denials = _listed(rr.get("hook_denials"), ("tool", "layer", "reason", "command"))
     flags = _listed(rr.get("judge_flags"), ("tool", "probability", "blocked"))
@@ -108,6 +111,8 @@ def _run_results(
         outcome = "no_changes"
     elif hardening:
         outcome = "hardening_failed"
+    elif state == "queued":
+        outcome = "queued"
     elif state in _IN_PROGRESS_STATES:
         outcome = "in_progress"
     else:
@@ -148,7 +153,8 @@ async def list_runs(request: Request) -> dict[str, Any]:
                    COALESCE(NULLIF(r.summary, ''), NULLIF(r.report_json ->> 'summary', '')),
                    t.title,
                    GREATEST(r.last_event_at, ev.newest_at),
-                   rr.data
+                   rr.data,
+                   r.summary
             FROM recent r
             LEFT JOIN codaf.tickets t
               ON t.factory_id = r.factory_id AND t.issue_number = r.issue_number
@@ -184,7 +190,7 @@ async def list_runs(request: Request) -> dict[str, Any]:
                 "results": _run_results(
                     state=str(r[6]),
                     target=str(r[4]),
-                    summary=r[9],
+                    worker_summary=r[13],
                     pr_url=r[7],
                     data=r[12],
                     signed_out=signed_out,
@@ -207,7 +213,8 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
                    COALESCE(NULLIF(r.summary, ''), NULLIF(r.report_json ->> 'summary', '')),
                    t.title,
                    GREATEST(r.last_event_at, ev.newest_at),
-                   rr.data
+                   rr.data,
+                   r.summary
             FROM codaf.runs r
             LEFT JOIN codaf.tickets t
               ON t.factory_id = r.factory_id AND t.issue_number = r.issue_number
@@ -246,7 +253,7 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
         "results": _run_results(
             state=str(r[7]),
             target=str(r[4]),
-            summary=r[13],
+            worker_summary=r[17],
             pr_url=r[9],
             data=r[16],
             signed_out=await _secure_code_signed_out(request),

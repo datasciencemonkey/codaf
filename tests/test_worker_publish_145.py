@@ -283,11 +283,39 @@ async def test_github_not_connected_is_the_reason_not_not_configured(
         await worker.stop()
 
 
-async def test_a_base_that_cannot_be_pinned_fails_the_launch_before_any_sandbox(
+async def test_an_unreachable_origin_keeps_the_run_queued_and_says_why(
+    pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Path
+) -> None:
+    # A transient fetch failure (DNS, 5xx, timeout) must not fail an approved run for good.
+    await _seed(db_conn)
+    rig = _Rig(tmp_path, origin_ok=False)
+    rig.agent = _committing_agent(rig)
+    worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
+    try:
+        t1 = await worker.tick()
+        assert t1["dispatched_runs"] == []
+        run = await _run(db_conn)
+        assert run["state"] == "queued" and run["base_sha"] == "HEAD"
+        assert run["summary"].startswith(f"Waiting to pin the base commit of {REPO}")
+        assert rig.client.list_all() == [] and rig.launches == []
+        # The origin comes back: the next tick pins, dispatches and clears the note.
+        rig.publisher._origins._url_for = lambda r: str(rig.origin.bare)
+        await _drive(worker)
+        run = await _run(db_conn)
+        assert run["state"] == "in_review" and run["base_sha"] == rig.origin.base
+        assert run["summary"] == "Opened PR #7"
+    finally:
+        await worker.stop()
+
+
+async def test_a_missing_default_branch_fails_the_launch_before_any_sandbox(
     pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Path
 ) -> None:
     await _seed(db_conn)
-    rig = _Rig(tmp_path, origin_ok=False)
+    await db_conn.execute(
+        "UPDATE codaf.factories SET config = jsonb_set(config, '{default_branch}', '\"nope\"')"
+    )
+    rig = _Rig(tmp_path)
     rig.agent = _committing_agent(rig)
     worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
     try:
@@ -296,6 +324,25 @@ async def test_a_base_that_cannot_be_pinned_fails_the_launch_before_any_sandbox(
         assert run["state"] == "failed"
         assert run["summary"].startswith(f"Launch failed: could not pin the base commit of {REPO}")
         assert rig.client.list_all() == [] and rig.launches == []
+    finally:
+        await worker.stop()
+
+
+async def test_run_results_are_not_recorded_without_the_lease(
+    pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Path
+) -> None:
+    await _seed(db_conn)
+    rig = _Rig(tmp_path)
+    rig.agent = lambda base, branch: {
+        "result.json": json.dumps({"status": "failed", "exit_code": 1}).encode()
+    }
+    worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
+    try:
+        await worker.tick()
+        active = next(iter(worker._active.values()))
+        await db_conn.execute("UPDATE codaf.leader SET epoch = epoch + 1 WHERE id = 1")
+        await worker._record_run_results(active, None, {"status": "ok"})
+        assert await _results(db_conn) == []
     finally:
         await worker.stop()
 

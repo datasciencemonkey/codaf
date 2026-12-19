@@ -41,6 +41,8 @@ export interface RunResultsData {
 export interface RunResultsProps {
   runId: string;
   state: string;
+  /** The run's execution target ("sandbox", "in_app"): picks truthful in-progress wording. */
+  target?: string;
   results: RunResultsData;
   prUrl?: string | null;
   workspaceHost: string;
@@ -97,7 +99,7 @@ interface OutcomeView {
   reasonLabel?: string;
 }
 
-function outcomeView(outcome: string, state: string): OutcomeView {
+function outcomeView(outcome: string, state: string, target?: string): OutcomeView {
   switch (outcome) {
     case "pr_opened":
       return { label: "Pull request opened", tone: "ok" };
@@ -111,9 +113,12 @@ function outcomeView(outcome: string, state: string): OutcomeView {
       return { label: "Needs you", tone: "warn", reasonLabel: "Why it needs you" };
     case "sign_in_required":
       return { label: "Waiting for sign-in", tone: "warn" };
+    case "queued":
+      return { label: "Queued for the 6-check Gate", tone: "info" };
     case "in_progress":
+      if (state === "publishing") return { label: "Publishing the pull request", tone: "info" };
       return {
-        label: state === "publishing" ? "Publishing the pull request" : "Running in a guarded Sandbox",
+        label: target === "sandbox" ? "Running in a guarded Sandbox" : "Running",
         tone: "info",
       };
     case "awaiting_input":
@@ -130,16 +135,35 @@ function prNumber(url: string): string | null {
   return m ? m[1] : null;
 }
 
-/** Opens the header's "Sign in with secure code" control, which owns the sign-in flow. */
+/**
+ * Opens the header's "Sign in with secure code" control, which owns the sign-in flow. An open
+ * panel is left open (its trigger toggles). With no trigger the header still shows a stale
+ * "signed in", so ask it to re-check its status (it refreshes on visibilitychange).
+ */
 function openSecureCodeSignIn(): void {
+  const panel = document.querySelector<HTMLElement>(".codaf-sc-panel");
+  if (panel) {
+    panel.scrollIntoView?.({ block: "nearest" });
+    return;
+  }
   const trigger = document.querySelector<HTMLButtonElement>('[data-testid="secure-code-sign-in"]');
-  if (!trigger) return;
+  if (!trigger) {
+    document.dispatchEvent(new Event("visibilitychange"));
+    return;
+  }
   trigger.scrollIntoView?.({ block: "nearest" });
   trigger.click();
 }
 
-export function RunResults({ runId, state, results, prUrl, workspaceHost }: RunResultsProps) {
-  const view = outcomeView(results.outcome, state);
+export function RunResults({
+  runId,
+  state,
+  target,
+  results,
+  prUrl,
+  workspaceHost,
+}: RunResultsProps) {
+  const view = outcomeView(results.outcome, state, target);
   const safePr = prUrl && isAllowedOpenUrl(prUrl, workspaceHost) ? prUrl : null;
   const prLabel = safePr
     ? `Open pull request${prNumber(safePr) ? ` #${prNumber(safePr)}` : ""} ↗`

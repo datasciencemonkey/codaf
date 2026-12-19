@@ -167,6 +167,7 @@ describe("RunResults", () => {
       <RunResults
         runId="run_1"
         state="running"
+        target="sandbox"
         results={{ ...BASE, outcome: "in_progress", recorded: false, summary: null, result_status: null }}
         prUrl={null}
         workspaceHost="ws.example.com"
@@ -174,5 +175,60 @@ describe("RunResults", () => {
     );
     expect(screen.getByText("Running in a guarded Sandbox")).toBeTruthy();
     expect(screen.queryByText(/result\.json/)).toBeNull();
+  });
+
+  it("labels queued and in-app runs truthfully", () => {
+    const { rerender } = render(
+      <RunResults
+        runId="run_q"
+        state="queued"
+        target="sandbox"
+        results={{ ...BASE, outcome: "queued", recorded: false, summary: null, result_status: null }}
+        prUrl={null}
+        workspaceHost="ws.example.com"
+      />
+    );
+    expect(screen.getByText("Queued for the 6-check Gate")).toBeTruthy();
+    rerender(
+      <RunResults
+        runId="run_q"
+        state="running"
+        target="in_app"
+        results={{ ...BASE, outcome: "in_progress", recorded: false, summary: null, result_status: null }}
+        prUrl={null}
+        workspaceHost="ws.example.com"
+      />
+    );
+    expect(screen.getByText("Running")).toBeTruthy();
+    expect(screen.queryByText("Running in a guarded Sandbox")).toBeNull();
+  });
+
+  it("does not close an already open sign-in panel, and refreshes a stale header", () => {
+    const panel = document.createElement("div");
+    panel.className = "codaf-sc-panel";
+    const trigger = document.createElement("button");
+    trigger.dataset.testid = "secure-code-sign-in";
+    const onClick = vi.fn();
+    trigger.addEventListener("click", onClick);
+    document.body.append(trigger, panel);
+    render(
+      <RunResults
+        runId="run_1"
+        state="running"
+        target="sandbox"
+        results={{ ...BASE, outcome: "sign_in_required", sign_in_required: true, recorded: false }}
+        prUrl={null}
+        workspaceHost="ws.example.com"
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Sign in with secure code" }));
+    expect(onClick).not.toHaveBeenCalled();
+    panel.remove();
+    trigger.remove();
+    const onVisible = vi.fn();
+    document.addEventListener("visibilitychange", onVisible);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in with secure code" }));
+    expect(onVisible).toHaveBeenCalledTimes(1);
+    document.removeEventListener("visibilitychange", onVisible);
   });
 });

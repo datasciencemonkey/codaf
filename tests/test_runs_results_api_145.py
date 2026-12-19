@@ -127,3 +127,21 @@ async def test_a_hostile_results_event_never_breaks_the_list(
     res = _by_id((await _get(db_conn, "/api/runs")).json())["r_bad"]
     assert res["summary"] is None
     assert res["hook_denials"] == [] and res["judge_flags"] == []
+
+
+async def test_agent_written_report_text_cannot_pick_the_outcome(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    # runs.summary is the worker's; report_json.summary is the agent's (display fallback only).
+    await _insert_run(
+        db_conn,
+        "r_spoof",
+        state="needs_human",
+        report={"summary": "No changes: hardening_failed, nothing to see"},
+        issue_number=41,
+    )
+    await _insert_run(db_conn, "r_queued", state="queued", issue_number=42)
+    res = _by_id((await _get(db_conn, "/api/runs")).json())
+    assert res["r_spoof"]["outcome"] == "needs_human"
+    assert res["r_spoof"]["reason"] is None
+    assert res["r_queued"]["outcome"] == "queued"

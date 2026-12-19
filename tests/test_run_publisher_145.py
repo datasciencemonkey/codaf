@@ -22,6 +22,7 @@ from codaf.publisher.bundle_checker import BundleCheckResult
 from codaf.publisher.run_publisher import (
     OriginRepoCache,
     OriginUnavailableError,
+    OriginUnreachableError,
     RunPublisher,
     build_run_publisher,
     register_components,
@@ -322,3 +323,50 @@ def test_register_components_keeps_a_test_override() -> None:
     reg.register(SLOT_PUBLISHER, mine)
     register_components(reg)
     assert reg.factory_for(SLOT_PUBLISHER) is mine
+
+
+async def test_pin_errors_say_whether_a_retry_can_help(tmp_path: Path) -> None:
+    origin = _Origin(tmp_path)
+    gone = OriginRepoCache(
+        tmp_path / "o1", url_for=lambda r: str(tmp_path / "missing.git"), allow_file_protocol=True
+    )
+    with pytest.raises(OriginUnreachableError) as unreachable:
+        await gone.resolve_ref(REPO, "main")
+    assert unreachable.value.transient is True
+    ok = OriginRepoCache(
+        tmp_path / "o2", url_for=lambda r: str(origin.bare), allow_file_protocol=True
+    )
+    with pytest.raises(OriginUnavailableError) as missing:
+        await ok.resolve_ref(REPO, "nope")
+    assert missing.value.transient is False
+    with pytest.raises(OriginUnavailableError) as bad_repo:
+        await OriginRepoCache(tmp_path / "o3").resolve_ref("not a repo", "main")
+    assert bad_repo.value.transient is False
+
+
+async def test_a_mirror_root_another_user_could_plant_is_refused(tmp_path: Path) -> None:
+    origin = _Origin(tmp_path)
+    shared = tmp_path / "shared"
+    shared.mkdir(mode=0o777)
+    shared.chmod(0o777)
+    cache = OriginRepoCache(shared, url_for=lambda r: str(origin.bare), allow_file_protocol=True)
+    with pytest.raises(OriginUnavailableError, match="mirror root"):
+        await cache.ensure(REPO, origin.base)
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    (tmp_path / "elsewhere").mkdir(mode=0o700)
+    cache = OriginRepoCache(link, url_for=lambda r: str(origin.bare), allow_file_protocol=True)
+    with pytest.raises(OriginUnavailableError, match="mirror root"):
+        await cache.ensure(REPO, origin.base)
+
+
+def test_the_default_mirror_root_is_private_to_this_process() -> None:
+    a, b = OriginRepoCache(), OriginRepoCache()
+    assert a.root != b.root
+    assert a.root.name.startswith("codaf_origins_")
+    assert (a.root.stat().st_mode & 0o077) == 0
+
+
+def test_mirror_git_ignores_repo_config_that_runs_commands() -> None:
+    argv, _ = OriginRepoCache.hardened_git_command(Path("/tmp"), "fetch")
+    assert "core.alternateRefsCommand=" in argv and "core.fsmonitor=false" in argv
