@@ -150,11 +150,11 @@ describe("one truthful worker signal (#107)", () => {
       workerStatus = OFFLINE;
       await advance(15_000);
       expect(workerPill().textContent).toBe("Worker: OFFLINE");
-  
+
       workerStatus = ONLINE;
       await advance(15_000);
       expect(workerPill().textContent).toBe("Worker: ACTIVE");
-      } finally {
+    } finally {
       delete (document as unknown as Record<string, unknown>).visibilityState;
     }
   });

@@ -50,7 +50,10 @@ export interface EventModel {
   stops: EventStop[];
   /** True for the illustrative Home event: its data is made up and must be labelled so. */
   synthetic: boolean;
-  /** Judge flags (#169). Optional: Home and Launch have none. */
+  /**
+   * Judge flags (#169). Optional: Home and Launch have none. `describeEvent` does not word flags
+   * or `stopped` runs, so a caller that draws them passes `description` (the live event does).
+   */
   flags?: EventFlag[];
   /**
    * The accessible name, from a caller that knows more than the marks say (#169: the live event

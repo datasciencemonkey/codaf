@@ -86,8 +86,13 @@ const STATES: Record<string, [EventRun["state"], string]> = {
 };
 const NOT_IN_EVENT = new Set(["cancelled", "closed_unmerged"]);
 
-/** Runs closer than this read as one bundle of lines, and their guardrail keys collide. */
-const MIN_SEPARATION = 24;
+/**
+ * Runs are placed on a lattice of 24° steps from their hashed heading. Each wants 36° of room
+ * (a key sits up to 9° beside its run, so two runs' keys stay at least 18° apart); a run that
+ * cannot get it takes 24°, which 15 steps always find for 8 runs.
+ */
+const STEP = 24;
+const ROOM = [36, 24] as const;
 
 /** FNV-1a: a run's heading and curvature follow from its id, so it never moves on a refresh. */
 function hash(text: string): number {
@@ -121,25 +126,28 @@ export function runsToEventModel(
   const rows: LiveEventRow[] = [];
   let nextKey = 0;
 
-  // Place the oldest first: a newer run steps clear of the older ones, so a run already on the
-  // detector never moves when another lands. 15 steps of 24° always find a free heading for 8
-  // (each placed run rules out at most two of them).
+  // Everything is placed and keyed oldest first: a newer run steps clear of the older ones and
+  // takes the next letter, so neither a drawn run nor its key changes when a newer run lands.
+  // (When an older run leaves the event, by the cap or by cancelling, the rest are re-placed.)
   const headings = new Map<string, number>();
   for (const r of [...shown].reverse()) {
     const home = hash(r.run_id) % 360;
-    const clear = (a: number) =>
-      [...headings.values()].every((b) => {
-        const gap = Math.abs(((a - b + 540) % 360) - 180);
-        return gap >= MIN_SEPARATION;
-      });
-    let heading = home;
-    for (let step = 0; step * MIN_SEPARATION < 360 && !clear(heading); step++) {
-      heading = (home + (step + 1) * MIN_SEPARATION) % 360;
+    const clear = (a: number, room: number) =>
+      [...headings.values()].every((b) => Math.abs(((a - b + 540) % 360) - 180) >= room);
+    let placed = home;
+    search: for (const room of ROOM) {
+      for (let step = 0; step * STEP < 360; step++) {
+        const a = (home + step * STEP) % 360;
+        if (clear(a, room)) {
+          placed = a;
+          break search;
+        }
+      }
     }
-    headings.set(r.run_id, clear(heading) ? heading : home);
+    headings.set(r.run_id, placed);
   }
 
-  for (const r of shown) {
+  for (const r of [...shown].reverse()) {
     const agent = agentOf(r.factory_id, factories);
     const [mark, status] = STATES[r.state] ?? ["running", r.state.replace(/_/g, " ")];
     const h = hash(r.run_id);
@@ -201,6 +209,9 @@ export function runsToEventModel(
     }
     rows.push({ runId: r.run_id, issueNumber: r.issue_number ?? null, agent, mark, status, marks });
   }
+  // Runs and rows read newest first, as /api/runs lists them
+  eventRuns.reverse();
+  rows.reverse();
 
   const model: EventModel = {
     track: null,
@@ -223,7 +234,7 @@ function describeLive(rows: readonly LiveEventRow[], omitted: number): string {
     .join(", ");
   const count = (mark: EventRun["state"]) => rows.filter((r) => r.mark === mark).length;
   const states = [
-    [count("running"), "running"],
+    [count("running"), "in flight (queued, starting, running or publishing)"],
     [count("drafted"), "waiting for your answer (dashed)"],
     [count("landed"), "with results landed on the outer ring"],
     [count("stopped"), "stopped with a problem (amber block)"],
@@ -236,7 +247,12 @@ function describeLive(rows: readonly LiveEventRow[], omitted: number): string {
         .join(", ") +
       ".",
   ];
-  const marks = rows.flatMap((r) => r.marks.map((m) => `${m.key}, run ${r.runId}: ${m.text}`));
+  const marks = rows
+    .flatMap((r) =>
+      r.marks.map((m) => ({ key: m.key, words: `${m.key}, run ${r.runId}: ${m.text}` })),
+    )
+    .sort((a, b) => a.key.localeCompare(b.key))
+    .map((m) => m.words);
   if (marks.length > 0) parts.push(`Guardrails: ${marks.join("; ")}.`);
   if (omitted > 0) {
     parts.push(`Showing the ${rows.length} newest of ${rows.length + omitted} runs.`);

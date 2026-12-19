@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { EventModel } from "../home/eventDisplay/model";
 import {
   MAX_LIVE_RUNS,
   runsToEventModel,
@@ -73,6 +74,7 @@ describe("runsToEventModel (#169)", () => {
           (s) => [`r-${s}`, "claude", "running"] as [string, string, string],
         ),
         status: ["Queued", "Starting", "Running", "Publishing results"],
+        label: "4 in flight (queued, starting, running or publishing)",
       },
     ],
     [
@@ -204,14 +206,21 @@ describe("runsToEventModel (#169)", () => {
     expect(rows.map((r) => r.runId)).toEqual(model.runs.map((r) => r.id));
     const keys = [...model.stops, ...(model.flags ?? [])].map((m) => m.key).sort();
     expect(rows.flatMap((r) => r.marks.map((m) => m.key)).sort()).toEqual(keys);
-    // A newer run never moves a run already on the detector, and none land on top of another
+    // A newer run (with its own guardrail mark) never moves a drawn run or re-letters its keys,
+    // and no two runs land on top of each other
     if (runs.length < MAX_LIVE_RUNS) {
-      const later = runsToEventModel([run("r-newer", "running"), ...runs], FACTORIES).model;
+      const newer = run("r-newer", "running", { results: results({ hook_denials_total: 1 }) });
+      const later = runsToEventModel([newer, ...runs], FACTORIES).model;
       expect(later.runs.slice(1).map((r) => r.heading)).toEqual(model.runs.map((r) => r.heading));
+      const keyOf = (m: EventModel) =>
+        [...m.stops, ...(m.flags ?? [])]
+          .map((x) => [x.id, x.key])
+          .filter(([id]) => !id.startsWith("r-newer"));
+      expect(keyOf(later)).toEqual(keyOf(model));
     }
     for (const a of model.runs) {
       for (const b of model.runs) {
-        const gap = Math.abs((((a.heading - b.heading) % 360) + 540) % 360 - 180);
+        const gap = Math.abs(((((a.heading - b.heading) % 360) + 540) % 360) - 180);
         if (a !== b) expect(gap).toBeGreaterThanOrEqual(24);
       }
     }

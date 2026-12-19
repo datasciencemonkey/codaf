@@ -88,7 +88,7 @@ describe("terminal truthful readiness in the app shell (#126, #128)", () => {
     );
   });
 
-  it("keeps re-reading status when the first read failed, so 'Checking terminal' never sticks", async () => {
+  it("keeps re-reading status when the first read failed, so the pill catches up to Ready", async () => {
     let fail = true;
     const base = globalThis.fetch as unknown as (i: RequestInfo | URL, n?: RequestInit) => unknown;
     vi.stubGlobal(
@@ -104,7 +104,7 @@ describe("terminal truthful readiness in the app shell (#126, #128)", () => {
     render(<App />);
     await advance(50);
     const pill = () => screen.getByTestId("terminal-ug-status-pill").textContent;
-    expect(pill()).not.toBe("Ready · system.ai");
+    expect(pill()).toBe("Coding agents not set up");
     fail = false;
     await advance(15_500);
     expect(pill()).toBe("Ready · system.ai");

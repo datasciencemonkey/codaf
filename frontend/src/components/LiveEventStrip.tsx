@@ -9,6 +9,8 @@ import {
 import { EventDisplay } from "../home/eventDisplay/EventDisplay";
 import { AGENT_LABEL, type Agent, type EventRun } from "../home/eventDisplay/model";
 import { ChevronIcon } from "./Icons";
+// The detector's marks and the .pf-tokens palette live in home.css; do not rely on Home's import
+import "../home/home.css";
 
 export interface LiveEventStripProps {
   runs: readonly LiveRunInput[];
@@ -31,7 +33,7 @@ const STATUS_CLASS: Record<EventRun["state"], string> = {
 
 /** The head's tally, in the encoding's order. */
 const TALLY: Record<EventRun["state"], string> = {
-  running: "running",
+  running: "in flight",
   drafted: "waiting for you",
   landed: "landed",
   stopped: "stopped",
