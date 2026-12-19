@@ -456,8 +456,9 @@ NOW = 1_800_000_000.0
         ({"Retry-After": "0"}, None),
         ({"Retry-After": "soon"}, None),
         ({"Retry-After": "9" * 50}, MAX_RETRY_AFTER_SECONDS),
-        # X-RateLimit-Reset: non-integer epoch, clamped to the max
+        # X-RateLimit-Reset: non-integer epoch, already elapsed, clamped to the max
         ({"X-RateLimit-Reset": "1.8e9"}, None),
+        ({"X-RateLimit-Reset": str(int(NOW) - 10)}, None),
         ({"X-RateLimit-Reset": str(int(NOW) + 10 * 24 * 3600)}, MAX_RETRY_AFTER_SECONDS),
         # Retry-After wins; a bad one falls back to the reset epoch
         ({"Retry-After": "30", "X-RateLimit-Reset": str(int(NOW) + 600)}, 30),
@@ -484,6 +485,8 @@ def test_parse_retry_after_rejects_non_ascii_digits_from_the_wire() -> None:
         (403, {"X-RateLimit-Remaining": "0"}, True),
         (403, {"Retry-After": "60"}, True),
         (403, {"X-RateLimit-Remaining": "4999"}, False),
+        # Only 403 reads the headers: other statuses are never a rate limit
+        (404, {"X-RateLimit-Remaining": "0"}, False),
         (500, {"Retry-After": "5"}, False),
     ],
 )

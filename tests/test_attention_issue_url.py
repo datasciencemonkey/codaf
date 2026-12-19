@@ -24,8 +24,9 @@ BASE_URL = "http://localhost:8000"
         ("Org-1/my.repo_2", "github.com", "https://github.com/Org-1/my.repo_2/issues/7"),
         # A custom host, with its https:// prefix and trailing slash stripped
         ("org/repo", "https://ghe.example.com/", "https://ghe.example.com/org/repo/issues/7"),
-        # Never anything but a bare https host (http://, javascript:, paths, userinfo all fail)
+        # Never anything but a bare https host: no other scheme, no userinfo
         ("org/repo", "http://ghe.example.com", None),
+        ("org/repo", "user@ghe.example.com", None),
         # The repo must be exactly owner/name: missing, wrong part count, bad chars, dots only
         (None, "github.com", None),
         ("https://evil.example/org/repo", "github.com", None),

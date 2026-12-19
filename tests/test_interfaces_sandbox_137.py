@@ -39,8 +39,14 @@ def test_run_sandbox_name_uses_pf_run_prefix() -> None:
     assert RUN_SANDBOX_PREFIX == "pf-run-"
     assert SPIKE_SANDBOX_PREFIX == "pf-spike-"
     assert run_sandbox_name("abc-123") == "pf-run-abc-123"
-    with pytest.raises(ValueError):  # one id regex: any unsafe character fails it
-        run_sandbox_name("../x")
+
+
+# The id regex gates reaper-eligible names: a bad first character, a shell/path character in the
+# body, and non-ASCII (each its own character class)
+@pytest.mark.parametrize("bad", ["../x", "a;rm", "é"])
+def test_run_sandbox_name_rejects_unsafe_run_ids(bad: str) -> None:
+    with pytest.raises(ValueError):
+        run_sandbox_name(bad)
 
 
 def test_reaper_matches_pf_run_only() -> None:
@@ -69,7 +75,7 @@ def test_spec_rejects_out_of_range_idle_timeout(idle: int) -> None:
         SandboxSpec(name="pf-run-1", idle_timeout_seconds=idle)
 
 
-@pytest.mark.parametrize("path", ["relative/x", "/a/\x00b", "/a/../etc/passwd"])
+@pytest.mark.parametrize("path", ["relative/x", "/a/\x00b", "/a/../etc/passwd", "/a/./b"])
 def test_remote_paths_must_be_absolute_and_normalized(path: str) -> None:
     with pytest.raises(ValueError):
         validate_remote_path(path)
@@ -79,7 +85,7 @@ def test_remote_path_accepts_absolute_normalized_paths() -> None:
     assert validate_remote_path("/opt/partyfact/bootstrap.sh") == "/opt/partyfact/bootstrap.sh"
 
 
-@pytest.mark.parametrize("argv", [("",), ("ls", "a\x00b")])
+@pytest.mark.parametrize("argv", [(), ("",), ("ls", "a\x00b")])
 def test_argv_must_be_non_empty_strings_without_nul(argv: tuple[str, ...]) -> None:
     with pytest.raises(ValueError):
         validate_argv(argv)
