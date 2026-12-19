@@ -13,6 +13,7 @@ from typing import Any
 import psycopg
 
 from codaf.api.runs import listed_judge_flags
+from codaf.db.migrations import VERSIONED_MIGRATIONS
 from test_attention_truthfulness import _attention, _of_kind, _seed_run
 
 
@@ -173,3 +174,22 @@ def test_a_score_in_the_blocking_band_is_never_shown_as_not_blocked() -> None:
         ("WebFetch", True),
         ("mcp__gh__get_file", False),
     ]
+
+
+async def test_migration_171_indexes_the_per_run_event_reads(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    # Block 171-179 is build-plan issue 7's (Attention Queue); numbering: test_migration_blocks_137
+    assert (171, "events_run_indexes") in {(v, n) for v, n, _ in VERSIONED_MIGRATIONS}
+    cur = await db_conn.execute(
+        "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'codaf' "
+        "AND tablename = 'events' AND indexname LIKE 'idx_codaf_events_%%' ORDER BY indexname"
+    )
+    defs = {name: d.split(" USING btree ")[1] for name, d in await cur.fetchall()}
+    assert defs == {
+        "idx_codaf_events_run_event": "(run_id, event_id)",
+        "idx_codaf_events_run_results": (
+            "(run_id, event_id DESC) WHERE ((type = 'run_results'::text) "
+            "AND (source = 'run_folder'::text))"
+        ),
+    }
