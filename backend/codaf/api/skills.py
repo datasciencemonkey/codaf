@@ -9,7 +9,9 @@
   **pending** addition. Nothing is published yet.
 * ``GET /api/skills/additions/{id}``: the approval preview (SKILL.md as plain text).
 * ``POST /api/skills/additions/{id}/approve`` (``expected_sha256`` of the reviewed bundle) and
-  ``/reject``: the owner's decision; approve publishes to the UC schema.
+  ``/reject``: the owner's decision; approve publishes to the UC schema. ``/remove`` unpublishes.
+
+The schema is used only if the signed-in user owns it (``ensure_owned_schema``).
 
 Every write requires the secure-code sign-in (``codaf.skills.service``) and is refused with 403
 ``sign_in_required`` before any UC call. Errors are fixed copy plus bundle paths, never UC or
@@ -21,7 +23,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
-import contextlib
 import logging
 import re
 from typing import Any, Literal
@@ -42,7 +43,7 @@ from codaf.skills.bundle import (
     bundle_from_files,
     bundle_from_zip,
 )
-from codaf.skills.publish import publish_bundle, publish_vendored
+from codaf.skills.publish import SCHEMA_COMMENT, publish_bundle, publish_vendored
 from codaf.skills.service import (
     SIGN_IN_TO_ADD,
     SkillsAccess,
@@ -51,7 +52,7 @@ from codaf.skills.service import (
     skills_access,
 )
 from codaf.skills.sources import fetch_github_skill, fetch_uc_skill
-from codaf.skills.uc import UC_NAME_PART, UcSkillsError
+from codaf.skills.uc import UC_NAME_PART, SchemaNotOwnedError, UcSkillsError
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/skills", tags=["skills"])
@@ -124,6 +125,8 @@ async def skills_page(request: Request) -> dict[str, Any]:
                 published = []  # the schema is not created yet
             else:
                 published_error = str(exc)
+        except Exception as exc:  # e.g. the token expired just now: the page still loads
+            published_error = f"Couldn't reach Unity Catalog ({type(exc).__name__})"
     task = _publish_task(request)
     progress = getattr(request.app.state, "skills_publish_progress", None)
     return {
@@ -157,9 +160,19 @@ class SettingsBody(BaseModel):
     catalog: str = Field(min_length=1, max_length=255)
 
 
+def _uc_failure(exc: Exception) -> JSONResponse:
+    if isinstance(exc, SchemaNotOwnedError):
+        return _error(409, "schema_not_owned", str(exc))
+    reason = str(exc) if isinstance(exc, UcSkillsError) else (
+        f"Unity Catalog call failed ({type(exc).__name__})"
+    )
+    return _error(502, "uc_failed", reason)
+
+
 @router.put("/settings")
 async def save_settings(body: SettingsBody, request: Request) -> Any:
-    if await _writer(request) is None:
+    access = await _writer(request)
+    if access is None:
         return _sign_in_required()
     if not UC_NAME_PART.fullmatch(body.catalog):
         return _error(
@@ -167,6 +180,11 @@ async def save_settings(body: SettingsBody, request: Request) -> Any:
         )
     owner = _owner(request)
     schema = owner_schema(request.app.state.settings)
+    try:
+        # Create it now, or accept an existing one only if it is ours (#187 review B1)
+        await access.client().ensure_owned_schema(body.catalog, schema, comment=SCHEMA_COMMENT)
+    except Exception as exc:
+        return _uc_failure(exc)
     async with request_db_connection(request) as conn:
         assert conn is not None
         await store.save_settings(
@@ -301,19 +319,27 @@ async def approve_addition(addition_id: str, body: ApproveBody, request: Request
         client = access.client()
         full = f"{settings['catalog']}.{settings['schema']}.{bundle.name}"
         try:
-            with contextlib.suppress(UcSkillsError):
-                await client.ensure_schema(
-                    settings["catalog"], settings["schema"], comment="PartyFact skills"
-                )
+            if bundle.name in reserved_skill_names():  # an upgrade may have added it since
+                raise SkillBundleError(f"{bundle.name} is now a bundled PartyFact skill")
+            await client.ensure_owned_schema(
+                settings["catalog"], settings["schema"], comment=SCHEMA_COMMENT
+            )
             await publish_bundle(
                 client, catalog=settings["catalog"], schema=settings["schema"],
                 skill_id=bundle.name, bundle=bundle,
             )
-        except UcSkillsError as exc:
-            await store.finish_addition(
-                conn, addition_id=addition_id, status="failed", reason=str(exc)
+        except Exception as exc:  # never leave a claimed row in 'publishing' (#187 review S2)
+            failure = _uc_failure(exc)
+            reason = (
+                str(exc) if isinstance(exc, UcSkillsError | SkillBundleError)
+                else f"Publish failed ({type(exc).__name__})"
             )
-            return _error(502, "publish_failed", str(exc))
+            await store.finish_addition(
+                conn, addition_id=addition_id, status="failed", reason=reason
+            )
+            if isinstance(exc, SchemaNotOwnedError):
+                return failure
+            return _error(502, "publish_failed", reason)
         await store.finish_addition(
             conn, addition_id=addition_id, status="published", published_name=full
         )
@@ -332,5 +358,28 @@ async def reject_addition(addition_id: str, request: Request) -> Any:
         assert conn is not None
         if not await store.reject_addition(conn, owner=owner, addition_id=addition_id):
             return _error(409, "not_pending", "This skill was already decided")
+        row = await store.get_addition(conn, owner, addition_id)
+    return {"addition": row}
+
+
+@router.post("/additions/{addition_id}/remove")
+async def remove_addition(addition_id: str, request: Request) -> Any:
+    """Unpublish an added skill: delete it from UC and keep it out of later worker runs."""
+    access = await _writer(request)
+    if access is None:
+        return _sign_in_required()
+    if not _ADDITION_ID.fullmatch(addition_id):
+        return _error(404, "not_found", "No such skill")
+    owner = _owner(request)
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        full = await store.published_name(conn, owner=owner, addition_id=addition_id)
+        if full is None:
+            return _error(409, "not_published", "Only a published skill can be removed")
+        try:
+            await access.client().delete_skill(full)
+        except Exception as exc:
+            return _uc_failure(exc)
+        await store.mark_removed(conn, owner=owner, addition_id=addition_id)
         row = await store.get_addition(conn, owner, addition_id)
     return {"addition": row}

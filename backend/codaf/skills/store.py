@@ -212,15 +212,41 @@ async def finish_addition(
 
 
 async def reject_addition(conn: Any, *, owner: str, addition_id: str) -> bool:
+    """Pending, failed, or a publish that never finished (a restart mid-publish) -> rejected."""
     cur = await conn.execute(
         """
         UPDATE codaf.skill_additions SET status = 'rejected', updated_at = NOW()
-        WHERE addition_id = %s AND launched_by = %s AND status IN ('pending', 'failed')
+        WHERE addition_id = %s AND launched_by = %s
+          AND (status IN ('pending', 'failed')
+               OR (status = 'publishing' AND updated_at < NOW() - INTERVAL '10 minutes'))
         RETURNING addition_id
         """,
         (addition_id, owner),
     )
     return await cur.fetchone() is not None
+
+
+async def published_name(conn: Any, *, owner: str, addition_id: str) -> str | None:
+    cur = await conn.execute(
+        """
+        SELECT published_name FROM codaf.skill_additions
+        WHERE addition_id = %s AND launched_by = %s AND status = 'published'
+        """,
+        (addition_id, owner),
+    )
+    row = await cur.fetchone()
+    return row[0] if row is not None else None
+
+
+async def mark_removed(conn: Any, *, owner: str, addition_id: str) -> None:
+    """Out of UC and out of every later worker archive (``published_worker_skills``)."""
+    await conn.execute(
+        """
+        UPDATE codaf.skill_additions SET status = 'removed', updated_at = NOW()
+        WHERE addition_id = %s AND launched_by = %s AND status = 'published'
+        """,
+        (addition_id, owner),
+    )
 
 
 async def published_worker_skills(conn: Any) -> list[tuple[str, dict[str, bytes]]]:

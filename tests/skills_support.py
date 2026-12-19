@@ -24,6 +24,8 @@ class FakeUc:
         self.default = default_catalog
         self.token = token
         self.schemas: set[str] = set()
+        self.me = "owner@example.com"  # SCIM /Me userName of the token's user
+        self.schema_owners: dict[str, str] = {}  # default owner: self.me
         self.skills: dict[str, dict[str, Any]] = {}  # full name -> row
         self.files: dict[str, dict[str, bytes]] = {}  # full name -> {rel: bytes}
         self.calls: list[tuple[str, str]] = []
@@ -50,6 +52,15 @@ class FakeUc:
             if self.default is None:
                 return self._err(404, "RESOURCE_DOES_NOT_EXIST")
             return httpx.Response(200, json={"namespace": {"value": self.default}})
+        if path == "/api/2.0/preview/scim/v2/Me":
+            return httpx.Response(200, json={"userName": self.me})
+        if path.startswith("/api/2.1/unity-catalog/schemas/") and request.method == "GET":
+            full = path.removeprefix("/api/2.1/unity-catalog/schemas/")
+            if full not in self.schemas:
+                return self._err(404, "SCHEMA_DOES_NOT_EXIST")
+            return httpx.Response(
+                200, json={"full_name": full, "owner": self.schema_owners.get(full, self.me)}
+            )
         if path == "/api/2.1/unity-catalog/schemas" and request.method == "POST":
             body = json.loads(request.content)
             full = f"{body['catalog_name']}.{body['name']}"

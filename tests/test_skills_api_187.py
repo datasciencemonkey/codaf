@@ -203,3 +203,63 @@ async def test_git_and_uc_sources_validate_their_reference(
     api, _fake = await _signed_in_with_schema(db_conn)
     resp = await api.call("POST", "/api/skills/additions", source)
     assert resp.status_code == 422
+
+
+async def test_a_schema_someone_else_owns_is_never_used(db_conn: psycopg.AsyncConnection) -> None:
+    """#187 review B1: a pre-created partyfact_<user> schema could feed the agent unapproved
+    skills, so PartyFact uses the schema only when the signed-in user owns it."""
+    fake = FakeUc()
+    fake.schemas.add(f"main.{SCHEMA}")
+    fake.schema_owners[f"main.{SCHEMA}"] = "mallory@example.com"
+    api = _Api(db_conn, fake, signed_in=True)
+    resp = await api.call("PUT", "/api/skills/settings", {"catalog": "main"})
+    assert resp.status_code == 409 and resp.json()["error"]["code"] == "schema_not_owned"
+    assert (await api.call("GET", "/api/skills")).json()["settings"] is None
+
+    fake.schema_owners.clear()  # ours at first...
+    assert (await api.call("PUT", "/api/skills/settings", {"catalog": "main"})).status_code == 200
+    added = (await api.call("POST", "/api/skills/additions", _upload({"SKILL.md": GOOD_MD}))
+             ).json()["addition"]
+    fake.schema_owners[f"main.{SCHEMA}"] = "mallory@example.com"  # ...then handed over
+    path = f"/api/skills/additions/{added['addition_id']}/approve"
+    resp = await api.call("POST", path, {"expected_sha256": added["bundle_sha256"]})
+    assert resp.status_code == 409 and resp.json()["error"]["code"] == "schema_not_owned"
+    assert fake.skills == {}
+    assert (await api.call("POST", "/api/skills/publish-vendored")).status_code == 202
+    await asyncio.wait_for(api.app.state.skills_publish_task, 10)
+    assert fake.skills == {}
+
+
+async def test_a_failed_publish_never_strands_the_addition(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """#187 review S2: the token can expire between the sign-in check and the publish."""
+    api, fake = await _signed_in_with_schema(db_conn)
+    added = (await api.call("POST", "/api/skills/additions", _upload({"SKILL.md": GOOD_MD}))
+             ).json()["addition"]
+
+    async def expired() -> str:
+        raise CredentialUnavailableError(CredentialKind.SECURE_CODE, "expired")
+
+    api.provider.access_token = expired  # type: ignore[method-assign]
+    base = f"/api/skills/additions/{added['addition_id']}"
+    resp = await api.call("POST", f"{base}/approve", {"expected_sha256": added["bundle_sha256"]})
+    assert resp.status_code == 502 and TOKEN not in resp.text
+    row = (await api.call("GET", base)).json()
+    assert row["status"] == "failed" and "CredentialUnavailableError" in row["failure_reason"]
+    assert (await api.call("POST", f"{base}/reject")).json()["addition"]["status"] == "rejected"
+
+
+async def test_a_published_skill_can_be_removed_everywhere(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """#187 review S4: the kill switch for a skill found to be bad after approval."""
+    api, fake = await _signed_in_with_schema(db_conn)
+    added = (await api.call("POST", "/api/skills/additions", _upload({"SKILL.md": GOOD_MD}))
+             ).json()["addition"]
+    base = f"/api/skills/additions/{added['addition_id']}"
+    await api.call("POST", f"{base}/approve", {"expected_sha256": added["bundle_sha256"]})
+    assert f"main.{SCHEMA}.pf-hello" in fake.skills
+    resp = await api.call("POST", f"{base}/remove")
+    assert resp.status_code == 200 and resp.json()["addition"]["status"] == "removed"
+    assert fake.skills == {} and await store.published_worker_skills(db_conn) == []

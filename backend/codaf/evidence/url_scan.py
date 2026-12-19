@@ -50,7 +50,10 @@ _PLACEHOLDER_WORDS = ("example", "your", "xxxx", "placeholder")
 _EXAMPLE_PREFIX = re.compile(r"(?:e\.g\.|example:)\s{0,3}(?:https?://)?$", re.IGNORECASE)
 
 _ID_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"/sql/1\.0/(?:warehouses|endpoints)/[0-9a-f]{16}(?![0-9a-f])"), "warehouse id"),
+    (
+        re.compile(r"/sql/1\.0/(?:warehouses|endpoints)/[0-9a-f]{16}(?![0-9a-f])", re.IGNORECASE),
+        "warehouse id",
+    ),
     (
         re.compile(
             r"warehouse[_-]?id[\"']?\s{0,4}[:=]\s{0,4}[\"']?[0-9a-f]{16}(?![0-9a-f])",

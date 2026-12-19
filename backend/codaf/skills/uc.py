@@ -35,6 +35,7 @@ UC_NAME_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,254}")
 MAX_DOWNLOAD_BYTES = 1024 * 1024
 _DEFAULT_NAMESPACE_PATH = "/api/2.0/settings/types/default_namespace_ws/names/default"
 _TIMEOUT = httpx.Timeout(30.0, connect=10.0)
+_MAX_LIST_REQUESTS = 200
 
 
 class UcSkillsError(RuntimeError):
@@ -45,6 +46,16 @@ class UcSkillsError(RuntimeError):
         self.status = status
         self.code = code
         super().__init__(f"Unity Catalog {op} failed (HTTP {status}{', ' + code if code else ''})")
+
+
+class SchemaNotOwnedError(UcSkillsError):
+    """The skills schema exists but the signed-in user does not own it (#187 review B1)."""
+
+    def __init__(self, full_name: str) -> None:
+        super().__init__("verify schema owner", 409, "SCHEMA_NOT_OWNED")
+        self.args = (
+            f"{full_name} already exists and you do not own it; choose another catalog",
+        )
 
 
 def check_uc_part(value: str, what: str) -> str:
@@ -87,17 +98,20 @@ class UcSkillsClient:
         headers = {"Authorization": f"Bearer {token}"}
         if content is not None:
             headers["Content-Type"] = "application/octet-stream"
-        async with httpx.AsyncClient(
-            transport=self._transport, timeout=_TIMEOUT, follow_redirects=False
-        ) as client:
-            resp = await client.request(
-                method,
-                f"{self._host}{path}",
-                params=params,
-                json=json_body,
-                content=content,
-                headers=headers,
-            )
+        try:
+            async with httpx.AsyncClient(
+                transport=self._transport, timeout=_TIMEOUT, follow_redirects=False
+            ) as client:
+                resp = await client.request(
+                    method,
+                    f"{self._host}{path}",
+                    params=params,
+                    json=json_body,
+                    content=content,
+                    headers=headers,
+                )
+        except httpx.HTTPError:
+            raise UcSkillsError(op, 0, "UNREACHABLE") from None
         if resp.status_code not in ok:
             code = None
             try:
@@ -121,6 +135,41 @@ class UcSkillsClient:
             raise
         value = ((resp.json() or {}).get("namespace") or {}).get("value")
         return value if isinstance(value, str) and UC_NAME_PART.fullmatch(value) else None
+
+    async def current_user(self) -> str:
+        """The token's user name (SCIM ``/Me``)."""
+        body = (await self._request("current user", "GET", "/api/2.0/preview/scim/v2/Me")).json()
+        name = body.get("userName") if isinstance(body, dict) else None
+        if not isinstance(name, str) or not name:
+            raise UcSkillsError("current user", 200, "NO_USER_NAME")
+        return name
+
+    async def schema_owner(self, catalog: str, schema: str) -> str | None:
+        full = f"{check_uc_part(catalog, 'catalog')}.{check_uc_part(schema, 'schema')}"
+        try:
+            resp = await self._request(
+                "get schema", "GET", f"/api/2.1/unity-catalog/schemas/{full}"
+            )
+        except UcSkillsError as exc:
+            if exc.status == 404:
+                return None
+            raise
+        owner = (resp.json() or {}).get("owner")
+        return owner if isinstance(owner, str) else None
+
+    async def ensure_owned_schema(self, catalog: str, schema: str, *, comment: str) -> bool:
+        """Create ``catalog.schema``, or accept an existing one only if this user owns it.
+
+        A schema someone else created under our name (or another owner whose email local part
+        maps to the same ``partyfact_<user_short>``) could serve the main agent skills the owner
+        never approved, so it raises ``SchemaNotOwnedError``. True when it was created.
+        """
+        if await self.ensure_schema(catalog, schema, comment=comment):
+            return True
+        owner, me = await self.schema_owner(catalog, schema), await self.current_user()
+        if owner is None or owner.lower() != me.lower():
+            raise SchemaNotOwnedError(f"{catalog}.{schema}")
+        return False
 
     async def ensure_schema(self, catalog: str, schema: str, *, comment: str) -> bool:
         """Create ``catalog.schema``; False when it already exists."""
@@ -236,10 +285,14 @@ class UcSkillsClient:
         prefix = "/" + "/".join(("Skills", catalog, schema, skill)) + "/"
         pending = [""]
         out: list[str] = []
-        while pending and len(out) <= 2000:
+        requests = 0
+        while pending:
             rel_dir = pending.pop()
             params: dict[str, Any] = {}
             for _ in range(50):
+                requests += 1
+                if requests > _MAX_LIST_REQUESTS or len(out) > 2000:
+                    raise UcSkillsError("list skill files", 413, "TOO_MANY_FILES")
                 body = (
                     await self._request(
                         "list skill files",
@@ -253,6 +306,8 @@ class UcSkillsClient:
                     if not isinstance(path, str) or not path.startswith(prefix):
                         continue
                     rel = path[len(prefix):].strip("/")
+                    if not rel or rel.count("/") >= 8 or ".." in rel.split("/"):
+                        continue  # the server named something odd; never walk or fetch it
                     (pending if entry.get("is_directory") else out).append(rel)
                 token = body.get("next_page_token")
                 if not token:

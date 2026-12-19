@@ -12,6 +12,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import io
+import logging
 import re
 import stat
 import tarfile
@@ -20,6 +21,8 @@ from pathlib import Path
 
 from codaf.skills.databricks import ALL_DATABRICKS_SKILLS, DATABRICKS_SKILLS_ROOT
 from codaf.skills.partner import PARTNER_SKILLS_ROOT, TRACK_SKILLS, Track
+
+logger = logging.getLogger(__name__)
 
 MAX_SKILL_FILE_BYTES = 512 * 1024
 MAX_SKILLS_TOTAL_BYTES = 16 * 1024 * 1024
@@ -53,7 +56,7 @@ def worker_skill_sources(track: Track | None) -> tuple[SkillSource, ...]:
 
 
 def _skill_files(root: Path, skill: str) -> list[tuple[str, bytes]]:
-    if not _SKILL_NAME_RE.match(skill):
+    if not _SKILL_NAME_RE.fullmatch(skill):
         raise ValueError(f"unsafe skill name: {skill!r}")
     base = root / skill
     if base.is_symlink() or not base.is_dir():
@@ -66,7 +69,7 @@ def _skill_files(root: Path, skill: str) -> list[tuple[str, bytes]]:
             continue
         if not stat.S_ISREG(mode):
             raise ValueError(f"{rel} is not a regular file")
-        if not all(_REL_PART_RE.match(p) and p not in {".", ".."} for p in rel.split("/")):
+        if not all(_REL_PART_RE.fullmatch(p) and p not in {".", ".."} for p in rel.split("/")):
             raise ValueError(f"{rel} has an unsafe name")
         data = path.read_bytes()
         if len(data) > MAX_SKILL_FILE_BYTES:
@@ -90,12 +93,12 @@ def _tarinfo(name: str, *, size: int = 0, is_dir: bool = False) -> tarfile.TarIn
 
 def _added_files(name: str, files: dict[str, bytes]) -> dict[str, bytes] | None:
     """An added skill's ``<name>/<rel>`` files, or None if any part would be unsafe here."""
-    if not _SKILL_NAME_RE.match(name) or "SKILL.md" not in files:
+    if not _SKILL_NAME_RE.fullmatch(name) or "SKILL.md" not in files:
         return None
     out: dict[str, bytes] = {}
     for rel, data in files.items():
         parts = rel.split("/")
-        if not all(_REL_PART_RE.match(p) and p not in {".", ".."} for p in parts):
+        if not all(_REL_PART_RE.fullmatch(p) and p not in {".", ".."} for p in parts):
             return None
         if len(data) > MAX_SKILL_FILE_BYTES:
             return None
@@ -129,6 +132,9 @@ def build_skills_archive(
         entry = None if name in names else _added_files(name, added)
         size = sum(len(v) for v in entry.values()) if entry else 0
         if entry is None or total + size > MAX_SKILLS_TOTAL_BYTES:
+            reason = ("bundled name" if name in names else "unsafe" if entry is None
+                      else "over the archive cap")
+            logger.warning("Added skill %s not packed for this worker (%s)", name[:64], reason)
             continue
         names.append(name)
         files.update(entry)

@@ -95,7 +95,7 @@ async def publish_vendored(
     on_progress: Progress | None = None,
 ) -> dict[str, int | bool]:
     """Create the schema if needed and publish every vendored skill (skipping unchanged ones)."""
-    created = await client.ensure_schema(catalog, schema, comment=SCHEMA_COMMENT)
+    created = await client.ensure_owned_schema(catalog, schema, comment=SCHEMA_COMMENT)
     bundles = vendored_bundles()
     counts = {"published": 0, "unchanged": 0}
     for i, (skill_id, bundle) in enumerate(bundles, 1):

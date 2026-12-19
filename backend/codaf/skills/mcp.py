@@ -177,8 +177,8 @@ async def skills_tool_call(
     )
     try:
         if tool == "list_skills":
-            return {"skills": await client.call("list_skills",
-                                                {"catalog": catalog, "schema": schema})}
+            listed = await client.call("list_skills", {"catalog": catalog, "schema": schema})
+            return {"skills": listed, "note": UNTRUSTED_NOTE}
         full = f"{catalog}.{schema}.{name}"
         if tool == "load_skill":
             text = await client.call("load_skill", {"full_name": full})
