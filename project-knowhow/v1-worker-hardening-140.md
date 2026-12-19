@@ -59,16 +59,26 @@ asserts this.
   This is the spec's order (allowlist → regex → mandatory → judge), except that the mandatory set
   can never be approved.
 - **Size caps run before any regex.** Shell commands over **32 KiB** are denied ("write a script with
-  Write and run it"), and other tool inputs over 256 KiB are denied. The review measured the old lazy
+  Write and run it"), and other tool inputs over 256 KiB are denied. File writes and other
+  non-shell inputs are judged **in full**, in overlapping 32 KiB chunks (at most 8). Anything larger
+  is denied, so the judge never misses the middle of a file. The review measured the old lazy
   `\bdatabricks\b[^;&|\n]*?…` regex as quadratic: a 330 KB command ran past the 90 s hook timeout.
   A hook that times out is a *non-blocking error*, so the call went through.
-  - CLI checks are now linear token scans per segment.
+  - Every check is linear:
+    - CLI checks are one pass per segment;
+    - `find -delete`, `rmtree`, decoded execution and DELETE-without-WHERE are line or statement
+      scans;
+    - the Lakebase host regex has a `(?<![\w-])` lookbehind.
+
+    A test runs 14 adversarial repetitions at the 32 KiB cap, each under 2 s. (The second review
+    measured `find /Workspace ` x1000 at 59 s against the old cubic regex.)
   - Each hook arms `SIGALRM` (70 s for the guard, 75 s for the judge), which denies before the
     timeout.
 - **Matching runs on three variants** of the text:
   - the raw text;
   - a *shell-folded* form: backslash-newline joined, `$'..'` decoded, every `\`, `'` and `"`
-    removed, so `ap\ps`, `ap''ps`, `"ap""ps"`, `da''tabricks` and `DR\OP` all match;
+    removed, and `${IFS}`/`$IFS` turned into spaces, so `ap\ps`, `ap''ps`, `"ap""ps"`,
+    `da''tabricks`, `DR\OP` and `databricks${IFS}apps` all match;
   - a *URL-folded* form: `%xx` decoded, `/./` and `//` collapsed.
 - **Indirection counts as a hit:**
   - a `databricks` call whose subcommand is `$VAR` or a substitution;
@@ -94,6 +104,8 @@ asserts this.
 - **A judge failure denies (fail closed).** The agent can break the judge, by editing
   `~/.databrickscfg` or planting a fake `databricks` on `PATH`. So the token helper runs only a
   root-owned, unwritable CLI (`/usr/local/bin/databricks`, `root:root 555`), and any error denies.
+- **Short outputs:** pf-judge skips outputs with fewer than 16 letters. Benign `2` and a short git
+  hash scored 0.19–0.40 live, and a short git log scored 0.80, enough to block.
 - **Known residuals (accepted, spec §9.1):**
   - a script the agent writes and then runs;
   - Python string building such as `'data'+'bricks'`;
@@ -152,8 +164,17 @@ asserts this.
   how it fails, agent-forced fail-open, skipped `type`/`url` leaves, judge-prompt steering, an
   ungated `harness_argv` override, and preflight not probing the hook paths.
 - All of them have a fix and a regression test in `tests/test_worker_bootstrap_guard_140.py` and
-  `test_worker_bootstrap_judge_140.py`, except two that are only checked live: subagent hooks
-  (I11) and the `CLAUDE_CODE_MANAGED_SETTINGS_PATH` route (I10, which now has a literal deny).
+  `test_worker_bootstrap_judge_140.py`, except two that are only checked live.
+  - **Subagent tool calls DO go through pf-guard.** A subagent's `databricks apps list` was denied
+    by the mandatory layer (phase 4).
+  - **A nested `claude` with `CLAUDE_CODE_MANAGED_SETTINGS_PATH=<empty dir>` still runs the managed
+    hooks** (phase 4). The variable also has a literal mandatory deny.
+- The second round found and fixed:
+  - a `${IFS}` regression;
+  - a cubic `find` regex;
+  - file content over 32 KiB not judged in full;
+  - the argv[0]-only wrapper gate;
+  - pf-judge exemptions wider than the spec (`npm run`, `go run`).
 
 ## Marketplace audit
 - The audit scans every file under `backend/codaf`, including the hook scripts and rendered
@@ -170,9 +191,11 @@ asserts this.
 - #137's `test_todays_provider_modules_register_nothing` and the default-slots runtime test
   assumed no provider existed. They now expect the #140 `prepare_worker`. The ordering test hides
   the real provider with `monkeypatch.setitem(sys.modules, …)`, the same pattern #138/#139 need.
-- The wrapper refuses a raw-binary launch (`hardening_failed`, exit 3) unless the sentinel,
-  drop-in and `requirements.toml` are regular root-owned files that nobody else can write. A
-  `harness_argv` override (tests, in-app) skips this check.
+- The wrapper refuses **every** launch (`hardening_failed`, exit 3) unless the sentinel, the
+  drop-in, `requirements.toml` and `installed.sha256` are root-locked and every listed file still
+  matches its hash. The review showed that an argv[0] check is beaten by
+  `sh -c '/usr/local/libexec/claude …'`, `env …` or `python -c os.system(…)`. Local tests opt out
+  with `CODAF_WRAPPER_ALLOW_UNHARDENED=1`, which the Sandbox launcher never sets.
 - The wrapper used to set `HOME=<repo>` for the agent. The raw launch keeps the real `HOME`,
   because `~/.claude/settings.json`, `~/.pfx` and `~/.databrickscfg` live there; git isolation
   still comes from `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`.
