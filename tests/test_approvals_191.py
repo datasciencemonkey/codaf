@@ -92,10 +92,15 @@ RULES = {
         "cp -r /tmp/d/x -t/Workspace/Users/owner@example.com",
         "cp -trel /tmp/d/x",
         "cp -rL /tmp/d /tmp/out",
+        # review round 6: a symlink copied in by an earlier step; a bare workspace name
+        "cp -a /tmp/d2 /tmp/e2; rm -rf /tmp/e2/link/x",
+        "databricks workspace delete .bundle --recursive",
+        "cp /tmp/d2/x /home/sandbox-agent/repo/.git/hooks/post-commit",
     ],
     ids=["cli", "folded", "lakebase", "py-c", "b64", "brace", "brace2", "xargs", "dotdot",
          "awk", "time-py", "printf", "sh", "path", "bundle", "api", "cd", "parent", "cli-parent",
-         "find-root", "slash", "p-flag", "target-dir", "t-attached", "t-relative", "deref"],
+         "find-root", "slash", "p-flag", "target-dir", "t-attached", "t-relative", "deref",
+         "same-cmd-link", "bare-name", "git-hook"],
 )
 def test_the_self_protection_set_is_never_approvable(command: str) -> None:
     ok, why = approvals.assess("Bash", command, RULES)
@@ -126,6 +131,7 @@ def test_an_ordinary_destructive_command_is_approvable() -> None:
         "databricks jobs delete 123",
         "databricks --profile DEFAULT workspace delete /Users/me/old --recursive",
         "rm -rf /Workspace/Users/me/old && ls /Workspace/Users/me",
+        "databricks workspace delete /Users/me/old --recursive",
         'echo "DROP TABLE pf_noop_191"',
     ):
         assert approvals.assess("Bash", command, RULES) == (True, None), command

@@ -213,6 +213,17 @@ Self-approval and replay were not found. These were found and fixed, each with a
     `-trel` is refused.
   - `realpath` runs only in the hook: the app container's filesystem says nothing about the
     Sandbox's symlinks.
+- **Round 6** found `cp -a /tmp/d2 /tmp/e2; rm -rf /tmp/e2/link/x`. The symlink copied in by the
+  first step did not exist when the hook resolved the paths. It also found
+  `databricks workspace delete .bundle`, a bare name.
+  - Fix: an approved command has at most **one changing step**. `echo`, `pwd` and `ls` do not
+    count, so a later approved call is checked after the earlier one has run.
+  - `cp` lost `-r`, `-R`, `-a` and `-P`, so it copies no symlinks.
+  - Every positional argument of `databricks workspace|fs|repos` must start with `/` or
+    `dbfs:/`.
+  - `.git/` paths are protected words, because git hooks and config run code outside pf-guard.
+- **Still residual (§9.1):** copying judged content into other code-execution locations, such as
+  dotfiles other than `.bashrc`.
 - **Price: only plain destructive commands can be approved.** That means `databricks … delete`,
   `rm -rf`, `find … -delete`, and plain chains of them. A SQL `DROP`, a script run, anything
   with `$`, a glob, a redirection or an interpreter is judged every time. Widening the list

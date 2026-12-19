@@ -345,7 +345,8 @@ _APPROVABLE_CHARS = re.compile(r"^[A-Za-z0-9 \t\n._/:=,@%+~'\"&|;-]*$")
 # Any of these words in any variant (quote-folded, URL-decoded, dot segments resolved) refuses.
 _PROTECTED_WORDS = re.compile(
     r"apps|secrets|postgres|database|lakebase|psql|psycopg|asyncpg|libpq|pghost|5432"
-    r"|managed.settings|partyfact|claude-code|/etc/codex|databrickscfg|bashrc|profile\.d",
+    r"|managed.settings|partyfact|claude-code|/etc/codex|databrickscfg|bashrc|profile\.d"
+    r"|\.git(?:/|$|\s)",  # git hooks and config run code outside pf-guard
     _I,
 )
 # Programs that never run another program or read code: the destructive commands an owner is
@@ -363,7 +364,9 @@ _PATH_PROGRAM_FLAGS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "rmdir": (frozenset("pv"), frozenset({"--parents", "--verbose"})),
     "mkdir": (frozenset("pv"), frozenset({"--parents", "--verbose"})),
     "touch": (frozenset("acm"), frozenset({"--no-create"})),
-    "cp": (frozenset("rRfvpnaiuP"), frozenset({"--recursive", "--force", "--verbose"})),
+    # No -r/-R/-a/-P: a recursive or link-preserving copy brings symlinks whose targets the
+    # hook never resolved (review round 6).
+    "cp": (frozenset("fvpniu"), frozenset({"--force", "--verbose"})),
     "mv": (frozenset("fvniu"), frozenset({"--force", "--verbose", "--no-clobber"})),
 }
 _PATH_PROGRAMS = frozenset(_PATH_PROGRAM_FLAGS)
@@ -435,6 +438,7 @@ def unapprovable(text: str, cfg: dict[str, Any]) -> str | None:
     for form in variants(text):
         if _PROTECTED_WORDS.search(form):
             return "names_protected_resources"
+    changing = 0
     for segment in re.split(r"&&|\|\||[;|\n]", text):
         if "&" in segment:
             return "background_job"
@@ -447,10 +451,29 @@ def unapprovable(text: str, cfg: dict[str, Any]) -> str | None:
         program = words[0]
         if program not in _APPROVABLE_PROGRAMS:
             return "program_not_allowlisted"  # a path, an interpreter, a runner, an assignment
+        if program not in {"echo", "pwd", "ls"}:
+            # One changing step per approved command: the hook resolves every path before the
+            # command runs, so a later step must not act on what an earlier step created.
+            changing += 1
+            if changing > 1:
+                return "more_than_one_change"
         if program == "databricks":
             if not _databricks_plain(words):
                 return "databricks_command_not_allowlisted"
-            # Every word naming a path, wherever it sits (flag values included), is checked.
+            # Every word naming a path, wherever it sits (flag values included), is checked, and
+            # every argument of a path group must be an absolute path (no bare names).
+            j = 1
+            while words[j].startswith("-"):
+                j += 2 if words[j] in _CLI_VALUE_FLAGS else 1
+            if words[j] in _DATABRICKS_PATH_GROUPS:
+                k = j + 2
+                while k < len(words):
+                    if words[k] in _CLI_VALUE_FLAGS:
+                        k += 2
+                        continue
+                    if not words[k].startswith("-") and not words[k].startswith(("/", "dbfs:/")):
+                        return "relative_path"
+                    k += 1
             for word in words[1:]:
                 if "/" not in word:
                     continue
