@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { formatRenewsUntil } from "../auth/SecureCodeSignIn";
 import { buildWebAuthnHeader } from "../auth/webauthn";
 import { useMotionScope } from "../motion/useMotion";
@@ -186,7 +186,7 @@ export function Launch({ client: given, installStatus = fetchInstallStatus }: La
 
   return (
     <PageShell page="launch">
-      <div ref={stageRef} className="pf-stage" data-flash={flash ? "signin" : undefined}>
+      <div ref={stageRef} className="pf-stage pf-stage-launch" data-flash={flash ? "signin" : undefined}>
         <div className="pf-steps">
           <SignInStep signIn={signIn} buttonRef={signInButtonRef} />
         </div>
@@ -257,13 +257,22 @@ export function Launch({ client: given, installStatus = fetchInstallStatus }: La
         </div>
 
         {rows.length > 0 && (
-          <table className="pf-readout">
+          <table className="pf-readout pf-readout-launch">
             <caption className="pf-label">This install</caption>
             <tbody>
               {rows.map(([name, value]) => (
                 <tr key={name}>
                   <td>{name}</td>
-                  <td>{value}</td>
+                  <td>
+                    {/* A value wraps at its " · " separators first, never inside a part such as
+                        the judge's score bands */}
+                    {value.split(" · ").map((part, i, parts) => (
+                      <Fragment key={i}>
+                        {i > 0 && " "}
+                        <span className="pf-keep">{i < parts.length - 1 ? `${part} ·` : part}</span>
+                      </Fragment>
+                    ))}
+                  </td>
                 </tr>
               ))}
             </tbody>

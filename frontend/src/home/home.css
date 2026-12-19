@@ -1018,12 +1018,60 @@ a.pf-code-url:hover {
   color: var(--pf-ink-2);
 }
 
+.pf-readout .pf-keep {
+  display: inline-block;
+}
+
+/* Row names stay on one line ("Injection judge"); the value wraps instead */
+.pf-readout td:first-child {
+  white-space: nowrap;
+}
+
 .pf-readout td + td {
   padding-left: 16px;
   text-align: right;
   font-weight: 500;
   color: var(--pf-ink);
   overflow-wrap: anywhere;
+}
+
+/*
+ * Launch's six rows (#163; the judge's value takes two lines) plus the signed-out hint do not fit
+ * under the chips at every desktop height. Two things, nothing else moves:
+ * - the chips block and the readout are grid items on the stage, so the readout sits 34px from
+ *   the bottom when there is room and 10px under the chips (and the hint) when there is not,
+ *   eating its bottom margin before anything is clipped. The grid's first row puts the chips where
+ *   the absolute rule above (and Home) puts them;
+ * - the rows tighten with the height: 12.5px text and 2px padding at 760px, growing to the
+ *   reference's 14.5px and 7px at 1000px.
+ */
+@media (min-width: 901px) {
+  .pf-stage-launch {
+    display: grid;
+    grid-template-columns: var(--pf-pad) minmax(0, 46vw);
+    grid-template-rows: calc(55.5% + 46px) auto minmax(10px, 1fr) auto 34px;
+  }
+
+  .pf-stage-launch > .pf-under {
+    position: relative;
+    top: auto;
+    left: auto;
+    grid-area: 2 / 2;
+    justify-self: start;
+  }
+
+  .pf-stage-launch > .pf-readout-launch {
+    position: relative;
+    bottom: auto;
+    left: auto;
+    grid-area: 4 / 2;
+    justify-self: start;
+    font-size: clamp(12.5px, calc(6.17px + 0.833vh), 14.5px);
+  }
+
+  .pf-readout-launch td {
+    padding-block: clamp(2px, calc(2.083vh - 13.83px), 7px);
+  }
 }
 
 /* Code issued: ring 1 pulses between --pf-ring and --pf-ring-strong on a 1.6 s loop (§7.2) */
