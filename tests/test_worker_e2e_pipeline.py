@@ -11,6 +11,7 @@ from pathlib import Path
 
 import httpx
 import psycopg
+import pytest
 
 from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
 from codaf.db.repos import FactoryConfig, FactoryRepo, IntakeRepo, RunEventRepo
@@ -227,7 +228,11 @@ async def test_fenced_worker_full_e2e_queued_to_in_review_with_single_pr_create(
         await worker.stop()
 
 
-def test_standalone_codaf_wrapper_cli_produces_bundle_and_result_json(tmp_path: Path) -> None:
+def test_standalone_codaf_wrapper_cli_produces_bundle_and_result_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #140: the wrapper gates every launch on the Sandbox hardening; a local test opts out.
+    monkeypatch.setenv("CODAF_WRAPPER_ALLOW_UNHARDENED", "1")
     bare, base_sha = _init_origin(tmp_path)
     work = tmp_path / "work"
     _git(tmp_path, "clone", str(bare), str(work))

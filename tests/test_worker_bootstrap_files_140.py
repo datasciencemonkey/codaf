@@ -1,0 +1,256 @@
+"""TDD (#140): fixed files the root bootstrap installs, plus the user launch files (§9.0, §7.3)."""
+
+from __future__ import annotations
+
+import json
+import tomllib
+
+import pytest
+
+from codaf.execution.worker_bootstrap import files
+from codaf.execution.worker_bootstrap.settings import WorkerGuardSettings
+from codaf.interfaces.worker import (
+    APPROVED_COMMANDS_PATH,
+    CLAUDE_MANAGED_SETTINGS_DROPIN,
+    CODEX_REQUIREMENTS_PATH,
+    CODEX_RULES_PATH,
+    HOOKS_DIR,
+    AgentHarness,
+    WorkerAttempt,
+    run_folder_path,
+)
+from pf_hooks_support import HOOKS_SRC
+
+HOST = "https://example.cloud.databricks.com"
+DIGEST = "a" * 64
+
+
+def _attempt(**overrides: object) -> WorkerAttempt:
+    base: dict[str, object] = {
+        "run_id": "r1",
+        "attempt_id": "a1",
+        "sandbox_id": "sbx-1",
+        "harness": AgentHarness.CLAUDE,
+        "workspace_host": HOST,
+        "run_folder": run_folder_path("owner@example.com", "r1"),
+    }
+    base.update(overrides)
+    return WorkerAttempt(**base)  # type: ignore[arg-type]
+
+
+def _settings() -> WorkerGuardSettings:
+    return WorkerGuardSettings.from_env(
+        {"CODAF_APP_SOURCE_PATH": "/Workspace/Apps/pf", "PGHOST": "inst.database.example.com"},
+        owner_workspace_user="owner@example.com",
+    )
+
+
+@pytest.fixture
+def installed() -> dict[str, files.InstalledFile]:
+    rendered = files.render_fixed_files(_attempt(), _settings(), warehouse_id="wh0123456789abcd")
+    return {f.path: f for f in rendered}
+
+
+def test_installs_exactly_partyfacts_fixed_files(installed: dict[str, files.InstalledFile]) -> None:
+    assert set(installed) == {
+        f"{HOOKS_DIR}/pf-guard",
+        f"{HOOKS_DIR}/pf-judge",
+        f"{HOOKS_DIR}/pf_common.py",
+        f"{HOOKS_DIR}/pf-otel-headers",
+        files.GUARD_CONFIG_PATH,
+        APPROVED_COMMANDS_PATH,
+        CLAUDE_MANAGED_SETTINGS_DROPIN,
+        CODEX_REQUIREMENTS_PATH,
+        CODEX_RULES_PATH,
+        files.CODEX_MANAGED_CONFIG_PATH,
+        files.INSTALLED_MANIFEST_PATH,
+    }
+
+
+def test_modes_are_0755_for_scripts_and_0644_otherwise(
+    installed: dict[str, files.InstalledFile],
+) -> None:
+    for path, item in installed.items():
+        scripts = {f"{HOOKS_DIR}/pf-guard", f"{HOOKS_DIR}/pf-judge", f"{HOOKS_DIR}/pf-otel-headers"}
+        expected = 0o755 if path in scripts else 0o644
+        assert item.mode == expected, path
+
+
+def test_hook_scripts_are_the_package_sources_with_an_isolated_shebang(
+    installed: dict[str, files.InstalledFile],
+) -> None:
+    for name, src in (
+        ("pf-guard", "pf_guard.py"),
+        ("pf-judge", "pf_judge.py"),
+        ("pf-otel-headers", "pf_otel_headers.py"),
+    ):
+        content = installed[f"{HOOKS_DIR}/{name}"].content
+        assert content == (HOOKS_SRC / src).read_bytes()
+        assert content.startswith(b"#!/usr/bin/python3 -I\n")
+
+
+def test_claude_dropin_locks_managed_hooks_and_sets_otel(
+    installed: dict[str, files.InstalledFile],
+) -> None:
+    dropin = json.loads(installed[CLAUDE_MANAGED_SETTINGS_DROPIN].content)
+    assert dropin["allowManagedHooksOnly"] is True
+    pre = dropin["hooks"]["PreToolUse"]
+    post = dropin["hooks"]["PostToolUse"]
+    assert [h["command"] for m in pre for h in m["hooks"]] == [f"{HOOKS_DIR}/pf-guard"]
+    assert [h["command"] for m in post for h in m["hooks"]] == [f"{HOOKS_DIR}/pf-judge"]
+    assert all(m["matcher"] == "*" for m in pre + post)
+    assert all(h["type"] == "command" for m in pre + post for h in m["hooks"])
+    endpoint = dropin["env"]["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"]
+    assert endpoint == f"{HOST}/ai-gateway/otel/v1/traces"
+    assert dropin["env"]["OTEL_EXPORTER_OTLP_TRACES_PROTOCOL"] == "http/protobuf"
+    assert dropin["env"]["CLAUDE_CODE_ENABLE_TELEMETRY"] == "1"
+    assert dropin["otelHeadersHelper"] == f"{HOOKS_DIR}/pf-otel-headers"
+    # Managed layers beat ~/.claude/settings.json (live, #140), so the drop-in pins auth + model.
+    assert dropin["apiKeyHelper"] == files.TOKEN_HELPER
+    assert dropin["env"]["ANTHROPIC_MODEL"] == "system.ai.claude-opus-5-5"
+    assert dropin["env"]["ANTHROPIC_BASE_URL"] == f"{HOST}/ai-gateway/anthropic"
+
+
+def test_guard_config_carries_install_settings_not_run_plan_input(
+    installed: dict[str, files.InstalledFile],
+) -> None:
+    cfg = json.loads(installed[files.GUARD_CONFIG_PATH].content)
+    assert cfg["attempt_id"] == "a1"
+    assert cfg["workspace_host"] == HOST
+    assert cfg["warehouse_id"] == "wh0123456789abcd"
+    assert cfg["judge_model"] == "system.ai.claude-haiku-5-5"
+    assert cfg["run_folder"] == run_folder_path("owner@example.com", "r1")
+    assert cfg["protected_paths"] == [
+        "/Workspace/Apps/pf",
+        "/Workspace/Users/owner@example.com/.bundle",
+    ]
+    assert cfg["lakebase_hosts"] == ["inst.database.example.com"]
+    assert cfg["injection_threshold"] == 0.8
+    assert cfg["databricks_cli"][0] == "/usr/local/bin/databricks"
+    assert all(c.startswith("/") for c in cfg["databricks_cli"])
+    assert "databricks_cli_trust_any_owner" not in cfg
+
+
+def test_approved_json_is_empty_in_v1_and_bound_to_the_attempt() -> None:
+    empty = {f.path: f for f in files.render_fixed_files(_attempt(), _settings(), "w1")}
+    assert json.loads(empty[APPROVED_COMMANDS_PATH].content) == {"attempt_id": "a1", "sha256": []}
+    with_hash = {
+        f.path: f
+        for f in files.render_fixed_files(
+            _attempt(approved_command_hashes=frozenset({DIGEST})), _settings(), "w1"
+        )
+    }
+    assert json.loads(with_hash[APPROVED_COMMANDS_PATH].content)["sha256"] == [DIGEST]
+
+
+def test_codex_requirements_use_the_live_verified_schema(
+    installed: dict[str, files.InstalledFile],
+) -> None:
+    req = tomllib.loads(installed[CODEX_REQUIREMENTS_PATH].content.decode())
+    assert req["allow_managed_hooks_only"] is True
+    assert req["features"]["hooks"] is True  # without the pin a user can disable hooks
+    assert req["hooks"]["managed_dir"] == HOOKS_DIR
+    for event, command in (("PreToolUse", "pf-guard"), ("PostToolUse", "pf-judge")):
+        (entry,) = req["hooks"][event]
+        assert entry["matcher"] == ".*"
+        assert entry["hooks"] == [
+            {"type": "command", "command": f"{HOOKS_DIR}/{command}", "timeout": 90}
+        ]
+    (rule,) = req["rules"]["prefix_rules"]
+    assert rule["decision"] == "forbidden"
+    assert rule["pattern"] == [
+        {"token": "databricks"},
+        {"any_of": ["apps", "secrets", "postgres", "database"]},
+    ]
+    otel = req["otel"]
+    assert otel["headers_helper"] == f"{HOOKS_DIR}/pf-otel-headers"
+    assert otel["environment"] == "partyfact-r1"
+    assert otel["trace_exporter"] == {
+        "otlp-http": {"endpoint": f"{HOST}/ai-gateway/otel/v1/traces", "protocol": "binary"}
+    }
+
+
+def test_codex_rules_forbid_the_self_protection_cli_groups(
+    installed: dict[str, files.InstalledFile],
+) -> None:
+    rules = installed[CODEX_RULES_PATH].content.decode()
+    assert (
+        'prefix_rule(pattern=["databricks", ["apps", "secrets", "postgres", "database"]], '
+        'decision="forbidden"' in rules
+    )
+    assert "psql" not in rules
+
+
+def test_no_rendered_file_contains_marketplace_banned_strings(
+    installed: dict[str, files.InstalledFile],
+) -> None:
+    banned = ("all-" + "apis", "databricks" + "-cli")
+    for item in installed.values():
+        for word in banned:
+            assert word.encode() not in item.content.lower(), item.path
+
+
+# --- user launch files (written as sandbox-agent, §7.3) ---------------------------------------
+
+
+def test_claude_user_settings_follow_the_verified_recipe() -> None:
+    launch = files.render_launch_files(_attempt(), _settings())
+    settings = json.loads(launch.claude_settings)
+    assert settings["env"] == {
+        "ANTHROPIC_BASE_URL": f"{HOST}/ai-gateway/anthropic",
+        "ANTHROPIC_MODEL": "system.ai.claude-opus-5-5",
+        "ANTHROPIC_CUSTOM_HEADERS": "x-databricks-use-coding-agent-mode: true",
+        "DISABLE_AUTOUPDATER": "1",
+    }
+    assert settings["apiKeyHelper"] == files.TOKEN_HELPER
+    assert files.TOKEN_HELPER == (
+        "databricks auth describe --profile DEFAULT --sensitive --output json "
+        "| jq -r .details.configuration.token.value"
+    )
+
+
+def test_codex_config_follows_the_verified_recipe() -> None:
+    launch = files.render_launch_files(_attempt(harness=AgentHarness.CODEX), _settings())
+    cfg = tomllib.loads(launch.codex_config.decode())
+    assert cfg["model"] == "system.ai.gpt-5-6-sol"
+    assert cfg["model_provider"] == "Databricks"
+    provider = cfg["model_providers"]["Databricks"]
+    assert provider["base_url"] == f"{HOST}/ai-gateway/codex/v1"
+    assert provider["wire_api"] == "responses"
+    assert provider["auth"] == {
+        "command": "sh",
+        "args": ["-c", files.TOKEN_HELPER],
+        "timeout_ms": 5000,
+        "refresh_interval_ms": 1800000,
+    }
+    assert files.CODEX_HOME_RELATIVE == ".pfx"
+
+
+def test_hook_timeouts_exceed_each_hooks_worst_case() -> None:
+    from pf_hooks_support import load_hook
+
+    common, guard, judge = load_hook("pf_common"), load_hook("pf_guard"), load_hook("pf_judge")
+    guard_worst = common.TOKEN_TIMEOUT_SECONDS + guard.JUDGE_HTTP_TIMEOUT_SECONDS
+    judge_worst = common.TOKEN_TIMEOUT_SECONDS + judge.STATEMENT_HTTP_TIMEOUT_SECONDS
+    assert files.GUARD_HOOK_TIMEOUT_SECONDS >= guard_worst + 20
+    assert files.JUDGE_HOOK_TIMEOUT_SECONDS >= judge_worst + 20
+
+
+def test_codex_managed_config_replaces_the_images_ug_provider(
+    installed: dict[str, files.InstalledFile],
+) -> None:
+    cfg = tomllib.loads(installed[files.CODEX_MANAGED_CONFIG_PATH].content.decode())
+    assert cfg["model_provider"] == "Databricks"
+    assert cfg["model_providers"]["Databricks"]["auth"]["args"] == ["-c", files.TOKEN_HELPER]
+    assert b"ug " not in installed[files.CODEX_MANAGED_CONFIG_PATH].content
+    # Codex 0.178 refuses a provider without a name (live, #140).
+    assert cfg["model_providers"]["Databricks"]["name"] == "Databricks AI Gateway"
+
+
+def test_installed_manifest_lists_every_other_file_with_its_hash() -> None:
+    import hashlib
+
+    rendered = files.render_fixed_files(_attempt(), _settings(), "w1")
+    assert rendered[-1].path == files.INSTALLED_MANIFEST_PATH
+    lines = rendered[-1].content.decode().splitlines()
+    assert lines == [f"{hashlib.sha256(f.content).hexdigest()}  {f.path}" for f in rendered[:-1]]
