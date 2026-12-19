@@ -13,6 +13,7 @@ import psycopg
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from codaf.api.runs import listed_judge_flags
 from codaf.db.idempotency import (
     extract_idempotency_key,
     finalize_idempotency,
@@ -36,6 +37,9 @@ STALE_HEARTBEAT_SECONDS = 180
 # Failed runs older than this, or past the cap, are history (Factories & Runs), not attention
 FAILED_RUN_WINDOW = "7 days"
 FAILED_RUN_LIMIT = 50
+# pf-judge blocks and flags (#157): read from the worker-recorded `run_results` event only
+INJECTION_WINDOW = FAILED_RUN_WINDOW
+INJECTION_ITEM_LIMIT = 50
 GETTING_STARTED_SUMMARY = (
     "No factories yet. Ask Genie about your data, plan a coding task, "
     "or register a factory to start shipping PRs."
@@ -169,6 +173,29 @@ async def attention_queue(request: Request) -> dict[str, Any]:
         )
         failed_rows = await cur_failed.fetchall()
 
+        # The newest worker-written (`run_folder`) results event of each run, newest run first.
+        # Never the run folder itself: it is agent-writable (#157).
+        cur_judge = await conn.execute(
+            """
+            SELECT latest.run_id, r.factory_id, r.issue_number, latest.data
+            FROM (
+                SELECT DISTINCT ON (e.run_id) e.run_id, e.at, e.data
+                FROM codaf.events e
+                WHERE e.type = 'run_results'
+                  AND e.source = 'run_folder'
+                  AND e.at > NOW() - %s::interval
+                ORDER BY e.run_id, e.event_id DESC
+            ) latest
+            JOIN codaf.runs r ON r.run_id = latest.run_id
+            WHERE jsonb_typeof(latest.data -> 'judge_flags') = 'array'
+              AND latest.data -> 'judge_flags' <> '[]'::jsonb
+            ORDER BY latest.at DESC
+            LIMIT %s
+            """,
+            (INJECTION_WINDOW, INJECTION_ITEM_LIMIT),
+        )
+        judge_rows = await cur_judge.fetchall()
+
         cur_fac = await conn.execute("SELECT EXISTS (SELECT 1 FROM codaf.factories)")
         fac_row = await cur_fac.fetchone()
         has_factories = bool(fac_row and fac_row[0])
@@ -258,6 +285,23 @@ async def attention_queue(request: Request) -> dict[str, Any]:
                 "summary": summary or "",
             }
         )
+
+    injection_items: list[dict[str, Any]] = []
+    for run_id, factory_id, issue_num, data in judge_rows:
+        for index, flag in enumerate(listed_judge_flags(data)):
+            injection_items.append(
+                {
+                    "id": f"injection:{run_id}:{index}",
+                    "kind": "injection",
+                    "run_id": run_id,
+                    "factory_id": factory_id,
+                    "issue_number": int(issue_num),
+                    "tool": flag["tool"],
+                    "probability": flag["probability"],
+                    "blocked": flag["blocked"],
+                }
+            )
+    items.extend(injection_items[:INJECTION_ITEM_LIMIT])
 
     if heartbeat is not None and not heartbeat.online:
         # An offline worker blocks every queued run, so it leads the queue instead of

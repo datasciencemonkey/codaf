@@ -82,6 +82,15 @@ def _listed(value: object, keys: tuple[str, ...]) -> list[dict[str, Any]]:
     return out
 
 
+def listed_judge_flags(data: Any) -> list[dict[str, Any]]:
+    """The listed pf-judge flags of a stored ``run_results`` event, re-validated.
+
+    Shared with the Attention Queue's ``injection`` items (#157).
+    """
+    rr = data if isinstance(data, dict) else {}
+    return _listed(rr.get("judge_flags"), ("tool", "probability", "blocked"))
+
+
 def _run_results(
     *,
     state: str,
@@ -96,7 +105,7 @@ def _run_results(
     summary = worker_summary if isinstance(worker_summary, str) and worker_summary else None
     rr = data if isinstance(data, dict) else {}
     denials = _listed(rr.get("hook_denials"), ("tool", "layer", "reason", "command"))
-    flags = _listed(rr.get("judge_flags"), ("tool", "probability", "blocked"))
+    flags = listed_judge_flags(rr)
     flags_total = max(_count(rr.get("judge_flags_total"), 0), len(flags))
     listed_blocked = sum(1 for f in flags if f["blocked"])
     # Bounded by what is listed: at least the listed blocks, at most the total minus the listed
