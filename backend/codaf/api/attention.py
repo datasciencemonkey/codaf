@@ -13,7 +13,7 @@ import psycopg
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from codaf.api.runs import listed_judge_flags
+from codaf.api.runs import judge_flags_and_totals
 from codaf.db.idempotency import (
     extract_idempotency_key,
     finalize_idempotency,
@@ -37,9 +37,13 @@ STALE_HEARTBEAT_SECONDS = 180
 # Failed runs older than this, or past the cap, are history (Factories & Runs), not attention
 FAILED_RUN_WINDOW = "7 days"
 FAILED_RUN_LIMIT = 50
-# pf-judge blocks and flags (#157): read from the worker-recorded `run_results` event only
+# pf-judge blocks and flags (#157): read from the worker-recorded `run_results` event only.
+# One card per run (#175), so a run's forged flags take one slot of the cap, not twenty.
 INJECTION_WINDOW = FAILED_RUN_WINDOW
-INJECTION_ITEM_LIMIT = 50
+INJECTION_RUN_LIMIT = 50
+INJECTION_TOP = 3
+# A card counts in the (N) title and nav badge only this long after the results were recorded
+INJECTION_RECENT_WINDOW = "24 hours"
 GETTING_STARTED_SUMMARY = (
     "No factories yet. Ask Genie about your data, plan a coding task, "
     "or register a factory to start shipping PRs."
@@ -177,7 +181,8 @@ async def attention_queue(request: Request) -> dict[str, Any]:
         # Never the run folder itself: it is agent-writable (#157).
         cur_judge = await conn.execute(
             """
-            SELECT latest.run_id, r.factory_id, r.issue_number, latest.data
+            SELECT latest.run_id, r.factory_id, r.issue_number, latest.data,
+                   latest.at > NOW() - %s::interval AS recent
             FROM (
                 SELECT DISTINCT ON (e.run_id) e.run_id, e.at, e.data
                 FROM codaf.events e
@@ -192,7 +197,7 @@ async def attention_queue(request: Request) -> dict[str, Any]:
             ORDER BY latest.at DESC
             LIMIT %s
             """,
-            (INJECTION_WINDOW, INJECTION_ITEM_LIMIT),
+            (INJECTION_RECENT_WINDOW, INJECTION_WINDOW, INJECTION_RUN_LIMIT),
         )
         judge_rows = await cur_judge.fetchall()
 
@@ -286,22 +291,32 @@ async def attention_queue(request: Request) -> dict[str, Any]:
             }
         )
 
-    injection_items: list[dict[str, Any]] = []
-    for run_id, factory_id, issue_num, data in judge_rows:
-        for index, flag in enumerate(listed_judge_flags(data)):
-            injection_items.append(
-                {
-                    "id": f"injection:{run_id}:{index}",
-                    "kind": "injection",
-                    "run_id": run_id,
-                    "factory_id": factory_id,
-                    "issue_number": int(issue_num),
-                    "tool": flag["tool"],
-                    "probability": flag["probability"],
-                    "blocked": flag["blocked"],
-                }
-            )
-    items.extend(injection_items[:INJECTION_ITEM_LIMIT])
+    for run_id, factory_id, issue_num, data, recent in judge_rows:
+        flags, flags_total, blocked_total = judge_flags_and_totals(data)
+        if flags_total == 0:
+            continue
+        # Blocks first, then the higher score; within each, a fail-closed judge failure (no
+        # score) comes after the scored entries
+        top = sorted(
+            flags,
+            key=lambda f: (
+                not f["blocked"],
+                -(f["probability"] if f["probability"] is not None else -1),
+            ),
+        )[:INJECTION_TOP]
+        items.append(
+            {
+                "id": f"injection:{run_id}",
+                "kind": "injection",
+                "run_id": run_id,
+                "factory_id": factory_id,
+                "issue_number": int(issue_num),
+                "blocked_total": blocked_total,
+                "flagged_total": flags_total - blocked_total,
+                "top": top,
+                "recent": bool(recent),
+            }
+        )
 
     if heartbeat is not None and not heartbeat.online:
         # An offline worker blocks every queued run, so it leads the queue instead of
