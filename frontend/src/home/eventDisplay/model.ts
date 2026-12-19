@@ -7,13 +7,17 @@
 export type Agent = "claude" | "codex";
 export type Track = "connected_isv" | "mcpm" | "built_on" | "delta_sharing";
 
-/** One run. `heading` in degrees (0° right, negative upward); `rho`: signed curvature radius. */
+/**
+ * One run. `heading` in degrees (0° right, negative upward); `rho`: signed curvature radius.
+ * `stopped` (#169, the workstation's live event) is a run that ended in a problem state, such as
+ * failed or needs you: an amber block stands where its results would have landed.
+ */
 export interface EventRun {
   id: string;
   agent: Agent;
   heading: number;
   rho: number;
-  state: "drafted" | "running" | "landed";
+  state: "drafted" | "running" | "landed" | "stopped";
 }
 
 /** One action a guardrail stopped: layer 2 is the locked hooks, layer 3 the injection judge. */
@@ -27,6 +31,18 @@ export interface EventStop {
   key: string;
 }
 
+/**
+ * An output the injection judge flagged without blocking (0.8 to 0.9, owner decision 2026-12-19):
+ * a branch to ring 3 ending in amber outline bars, so it never reads as a stop (#169).
+ */
+export interface EventFlag {
+  id: string;
+  agent: Agent;
+  heading: number;
+  rho: number;
+  key: string;
+}
+
 export interface EventModel {
   /** The pressed validation track, whose quadrant is highlighted. */
   track: Track | null;
@@ -34,6 +50,13 @@ export interface EventModel {
   stops: EventStop[];
   /** True for the illustrative Home event: its data is made up and must be labelled so. */
   synthetic: boolean;
+  /** Judge flags (#169). Optional: Home and Launch have none. */
+  flags?: EventFlag[];
+  /**
+   * The accessible name, from a caller that knows more than the marks say (#169: the live event
+   * knows a dashed run is waiting for an answer, not drafted). Absent: `describeEvent` words it.
+   */
+  description?: string;
 }
 
 /** The four validation tracks in quadrant order (§3): upper right, upper left, lower left, then
@@ -99,6 +122,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 
 /** The event in words: the detector's accessible name (§15). */
 export function describeEvent(model: EventModel): string {
+  if (model.description) return model.description;
   const s = summarizeEvent(model);
   const total = model.runs.length;
   const parts: string[] = [];
