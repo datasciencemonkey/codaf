@@ -116,10 +116,12 @@ Verified while building the three.js upgrade of the detector. Design spec:
   median frame 133 ms while tilting. This says nothing about an integrated GPU: the scene is
   about 8.4k triangles and 2.9k fat-line segments in 18 draws, but the 60 fps budget was **not**
   measured on a GPU here.
-- LCP 80 ms (the pressed quadrant label, an SVG `text`). It does not wait for three.js.
-- Bundle against `9578f03`: main JS gzip 121.61 → 123.95 kB (+2.34), CSS gzip 13.52 → 13.60
-  (+0.08). The lazy cost on first Home visit is `eventScene` 3.70 kB plus the shared `three`
-  138.39 kB. `factoryScene` itself is now 3.09 kB.
+- With Home (#166) mounting `EventDisplay`: LCP 84 ms is the headline (`.pf-display`), and the
+  scene chunks are requested at 89 ms, after first paint. LCP does not wait for three.js.
+- Bundle against `b9bab7f` (main with #149, #150 and #168): main JS gzip 127.51 → 129.88 kB
+  (+2.37), CSS gzip 15.77 → 15.88 kB (+0.11). The lazy cost on the first Home or Launch visit is
+  `eventScene` 3.79 kB plus the shared `three` 138.39 kB. `factoryScene` itself is now 3.09 kB,
+  down from 141.07 kB when it carried three.
 - Screenshots: `CODAF_CUJ_SCREENSHOT_DIR=.factory/code-a-f/cuj-screenshots/151 uv run --no-sync
   pytest -m chrome tests/test_e2e_home_shell_147.py -n 0` writes the Home shots with the WebGL
   renderer.
