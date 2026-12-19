@@ -1,7 +1,8 @@
 """Real-Chrome CUJ for the PartyFact v1 loop (#145). FAKE tokens only, no live workspace or GitHub.
 
 sign in with secure code -> chat -> Approve & Launch -> guarded Sandbox run -> results shown with
-the PR link.
+the PR link and (#181) the Connected ISV evidence pack, built in the app with validate_pwaf and
+downloadable.
 
 The real ``bootstrap_runtime`` loads the secure-code ``broker`` provider against a loopback mock
 two-code IdP (``tests/secure_code_idp.py``). The Sandbox slots are fakes: ``InMemorySandboxClient``
@@ -67,9 +68,28 @@ VIEWS = {"desktop": {"width": 1440, "height": 900}, "phone": {"width": 390, "hei
 class _Folder:
     def __init__(self) -> None:
         self.files: dict[str, bytes] = {}
+        self.written: dict[str, bytes] = {}
 
     async def read_file(self, path: str, *, max_bytes: int) -> bytes | None:
         return self.files.get(path)
+
+    async def write_file(self, path: str, data: bytes) -> None:
+        self.written[path] = data
+
+
+# The agent's commit: a PWAF connector whose run_tests.sh lacks the RESULT line (one WARN).
+CONNECTOR = {
+    "src/health.py": "OK = True\n",
+    "src/connector.py": (
+        'import os\nAPP_AUTH_TYPE = os.environ["APP_AUTH_TYPE"]\n'
+        'MODES = ["pat", "oauth_m2m", "u2m_custom_oauth_app", "u2m_token_env"]\n'
+        'useragent.with_product("acme-connector", "1.2.0")\n'
+    ),
+    "run_tests.sh": "#!/bin/sh\nenv -i APP_AUTH_TYPE=pat python -m src.connector\n",
+    ".env.template": "DATABRICKS_HOST=\nDATABRICKS_TOKEN=\nDATABRICKS_CLIENT_ID=\n"
+    "DATABRICKS_CLIENT_SECRET=\n",
+    "build_report.md": "# Build report\nPAT and OAuth M2M pass; U2M needs a browser.\n",
+}
 
 
 async def _prepare(client: Any, attempt: WorkerAttempt) -> PreparedWorker:
@@ -82,7 +102,7 @@ def _agent_handler(origin: _Origin, folder: _Folder, launches: list[str]) -> Any
         if "pf-launch" in call.argv:
             base_sha, branch, run_folder = call.argv[8], call.argv[9], call.argv[10]
             launches.append(base_sha)
-            bundle, sha = origin.agent_bundle(branch, {"src/health.py": "OK = True\n"})
+            bundle, sha = origin.agent_bundle(branch, CONNECTOR)
             result = {
                 "status": "ok",
                 "exit_code": 0,
@@ -197,6 +217,7 @@ SEEDED = {
 async def _seed(dsn: str) -> None:
     async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as db:
         for fid, name in (("f-connector", "Connector Factory"), ("f-history", "Earlier runs")):
+            tracked = fid == "f-connector"
             await FactoryRepo(db).upsert_factory(
                 factory_id=fid,
                 team_id="default",
@@ -209,6 +230,9 @@ async def _seed(dsn: str) -> None:
                     default_branch="main",
                     execution_target="sandbox",
                     wall_clock_limit_minutes=30,
+                    track="connected_isv" if tracked else None,
+                    partner_name="Acme" if tracked else None,
+                    tps_ticket="TPS-2181" if tracked else None,
                 ),
             )
         await db.execute(
@@ -217,7 +241,8 @@ async def _seed(dsn: str) -> None:
               (factory_id, issue_number, team_id, launched_by, title, body_hash,
                depends_on, paths, est_usd)
             VALUES ('f-connector', 21, 'default', 'owner-145', 'Add a Lakebase health flag',
-                    'hash-21', '{}', ARRAY['src/'], 2.00)
+                    'hash-21', '{}',
+                    ARRAY['src/', 'run_tests.sh', '.env.template', 'build_report.md'], 2.00)
             """
         )
         for run_id, issue, state, summary, data in SEEDED.values():
@@ -460,6 +485,31 @@ def test_v1_loop_sign_in_chat_approve_run_results_in_real_chrome(
                 assert "Bash · score 0.80" in flagged.inner_text()
                 assert "Blocked" in blocked.inner_text()
                 assert "WebFetch · score 0.99" in blocked.inner_text()
+                # #181: the evidence pack, built in the app from the published commit.
+                pack = page.get_by_test_id(f"run-evidence-{run_id}")
+                pack.wait_for(timeout=15_000)
+                assert "Connected ISV evidence pack (PIRR)" in pack.inner_text()
+                pwaf = pack.get_by_test_id("evidence-pwaf")
+                assert pwaf.inner_text() == "validate_pwaf: WARN"
+                names = [a.inner_text() for a in pack.locator("li a").all()]
+                assert names == [
+                    "04 — Acme — Integration Overview — TPS-2181.md",
+                    "04a — Acme — PWAF Validation — TPS-2181.json",
+                    "04b — Acme — Build Report — TPS-2181.md",
+                    "04c — Acme — User-Agent Proof — TPS-2181.md",
+                ]
+                zip_url = pack.get_by_role("link", name="Download pack (.zip)").get_attribute(
+                    "href"
+                )
+                download = ctx.request.get(base.rstrip("/") + str(zip_url))
+                assert download.ok and download.headers["content-type"] == "application/zip"
+                assert download.headers["content-disposition"].startswith("attachment")
+                report = ctx.request.get(
+                    base.rstrip("/") + str(pack.locator("li a").nth(2).get_attribute("href"))
+                )
+                assert report.body() == CONNECTOR["build_report.md"].encode()
+                stored = f"/Workspace/Users/owner-145/.partyfact/runs/{run_id}/evidence"
+                assert sorted(folder.written) == sorted(f"{stored}/{n}" for n in names)
                 assert launches == [origin.base]  # the 'HEAD' base was pinned before launch
                 assert ("POST", f"/repos/{REPO}/pulls") in gh.calls
                 assert all(c.list_all() == [] for c in clients)  # Sandbox deleted
