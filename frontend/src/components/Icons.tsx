@@ -39,6 +39,17 @@ export function SparkIcon(props: IconProps) {
   );
 }
 
+/** An open book: the Skills view (#187). */
+export function BookIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M8 4.25C6.6 3.2 4.6 2.75 2.25 3v9.25c2.35-.25 4.35.2 5.75 1.25" />
+      <path d="M8 4.25c1.4-1.05 3.4-1.5 5.75-1.25v9.25c-2.35-.25-4.35.2-5.75 1.25" />
+      <path d="M8 4.25v9.25" />
+    </IconBase>
+  );
+}
+
 export function LayersIcon(props: IconProps) {
   return (
     <IconBase {...props}>
