@@ -51,12 +51,16 @@ HIDDEN_CHARACTERS = (
 TOO_LONG = "Not approvable: the command is too long to show in full."
 GUARD_SAID_NOT_APPROVABLE = "Not approvable: the guard marked this denial as not approvable."
 UNKNOWN_FORMAT = "Not approvable: the request is not in the form the guard checks."
-OPAQUE_CODE = (
-    f"{NEVER_APPROVABLE_PREFIX}: the command runs code the guard cannot read ({{label}}), so a "
-    "self-protection call could hide inside it."
+UNREADABLE = (
+    f"{NEVER_APPROVABLE_PREFIX}: only calls whose whole effect is plain to read can be "
+    "approved, and this one is not ({label}), so a self-protection call could hide inside it."
 )
 RELATIVE_WRITE = (
     "Not approvable: the write uses a relative path, so the app cannot tell where it lands."
+)
+SHELL_ONLY = (
+    "Not approvable: only shell commands can be approved. File writes and other tool calls "
+    "are reviewed by the guard every time."
 )
 
 _HOOKS_DIR = Path(__file__).resolve().parent / "worker_bootstrap" / "hooks"
@@ -116,33 +120,15 @@ def assess(tool: str, command: str, rules: dict[str, Any]) -> tuple[bool, str | 
         label = guard.mandatory_hit(command, rules)
         if label is not None:
             return False, _never(label)
-        opaque = guard.opaque_code(command)
-        if opaque is not None:
-            return False, OPAQUE_CODE.format(label=opaque)
+        why = guard.unapprovable(command)
+        if why is not None:
+            return False, UNREADABLE.format(label=why)
         if any(not t.startswith("/") for t in targets):
             return False, RELATIVE_WRITE
         return True, None
-    head, sep, body = command.partition("\n")
-    try:
-        tool_input = json.loads(body) if sep and head == tool else None
-    except (ValueError, RecursionError):
-        tool_input = None
-    if not isinstance(tool_input, dict) or guard.approval_subject(tool, tool_input) != command:
-        return False, UNKNOWN_FORMAT
-    if tool in guard.FILE_WRITE_TOOLS or tool in guard.PATCH_TOOLS:
-        targets = guard.write_targets(tool, tool_input)
-        if guard.protected_write(targets, "/", rules) is not None:
-            return False, _never("app_source_path")
-        # Stricter than the hook, which leaves file content to the judge: written code that
-        # names the self-protection set is never approvable (#191 review).
-        label = guard.mandatory_hit(json.dumps(tool_input, sort_keys=True), rules)
-        if label is not None:
-            return False, _never(label)
-        if not targets or any(not t.startswith("/") for t in targets):
-            return False, RELATIVE_WRITE
-        return True, None
-    label = guard.mandatory_hit(json.dumps(tool_input, sort_keys=True), rules)
-    return (False, _never(label)) if label is not None else (True, None)
+    # File writes, MCP calls and every other tool are never approvable (#191 review): their
+    # input is code or JSON whose effect the owner cannot read off the card in full.
+    return False, SHELL_ONLY
 
 
 @dataclass(frozen=True, slots=True)

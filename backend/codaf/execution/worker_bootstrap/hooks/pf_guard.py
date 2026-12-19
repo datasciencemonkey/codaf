@@ -241,6 +241,11 @@ def variants(text: str) -> list[str]:
     folded = _IFS.sub(" ", folded)  # databricks${IFS}apps -> databricks apps
     url = urllib.parse.unquote(folded)
     url = re.sub(r"/+", "/", re.sub(r"/\.(?=/)", "", url))
+    if "/.." in url:
+        # curl and friends resolve `x/../apps` to `apps` before sending (#191 review)
+        url = " ".join(
+            posixpath.normpath(w) if "/.." in w else w for w in url.split(" ")
+        )
     return list(dict.fromkeys([text, folded, url]))
 
 
@@ -326,56 +331,73 @@ def destructive_hit(text: str) -> str | None:
     return None
 
 
+# --- approvability (#191) ---------------------------------------------------------------------
+# An owner approval lets a call skip the destructive regex and the judge, so only calls whose
+# whole effect is plain to read may be approved. ``unapprovable`` is deliberately much stricter
+# than the deny checks: it only decides approvability (a call it flags is still judged as
+# usual), and the app's ``assess`` uses this same function, so the two can never disagree.
+
+# Any of these words, in any variant of the text, makes a call unapprovable: a self-protection
+# call can be spelt in more ways than the mandatory checks model (brace lists, xargs, list-form
+# argv in written code, URL dot segments), but it always names one of them.
+_PROTECTED_WORDS = re.compile(
+    r"apps|secrets|postgres|database|lakebase|psql|psycopg|asyncpg|libpq|pghost|5432"
+    r"|managed.settings|/opt/partyfact|/etc/claude-code|/etc/codex|databrickscfg",
+    _I,
+)
 _INTERPRETERS = frozenset(
     {"python", "python2", "python3", "perl", "ruby", "node", "nodejs", "php", "deno", "bun", "lua",
-     "rscript", "pwsh", "powershell", "osascript", "tclsh", "awk", "gawk"}
+     "rscript", "pwsh", "powershell", "osascript", "tclsh", "awk", "gawk", "mawk", "jq",
+     "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "busybox"}
 )
-_INLINE_FLAGS = frozenset({"-c", "-e", "-E", "-p", "-r", "--eval", "--command", "--exec", "-"})
-_XXD_REVERSE = re.compile(r"\bxxd\b[^\n|;&]*\s-r", _I)
+# Programs that run, or build, another command from their arguments or input.
+_RUNNERS = frozenset(
+    {"xargs", "parallel", "env", "eval", "exec", "source", ".", "command", "builtin", "sudo",
+     "su", "nohup", "timeout", "nice", "watch", "script", "expect", "ssh", "docker", "make",
+     "npx", "uvx", "pipx"}
+)
+_FIND_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+_DECODERS = frozenset({"base64", "base32", "basenc", "xxd", "uudecode", "openssl", "gpg"})
 
 
-def _interpreter(word: str) -> bool:
-    name = posixpath.basename(word.strip("'\"")).lower()
-    return name in _INTERPRETERS or bool(re.fullmatch(r"python[0-9.]+", name))
+def _bare(word: str) -> str:
+    return posixpath.basename(word.strip("'\"")).lower()
 
 
-def opaque_code(text: str) -> str | None:
-    """Code whose effect the guard cannot read from the text (#191): inline interpreter code,
-    heredocs or pipes into an interpreter or shell, decoders, eval, and a variable or command
-    substitution in command position. Such a call is still checked as usual, but an owner
-    approval never lets it skip the checks, because a self-protection call could hide inside.
-    Linear: one regex scan per form plus one pass over each segment's words."""
+def unapprovable(text: str) -> str | None:
+    """Why ``text`` may never be approved (None if it may). Linear: a few regex scans with no
+    nested quantifiers, plus one pass over each segment's words."""
     for form in variants(text):
-        if _EVAL.search(form) or _PIPE_TO_SHELL.search(form) or _PIPE_TO_INTERPRETER.search(form):
-            return "interpreter_or_eval"
-        if (_BASE_CODEC.search(form) and _DECODE_FLAG.search(form)) or _XXD_REVERSE.search(form):
-            return "decoded_text"
-        for segment in _SEGMENT_SPLIT.split(form):
+        if _PROTECTED_WORDS.search(form):
+            return "names_protected_resources"
+        if "{" in form and ("," in form or ".." in form):
+            return "brace_expansion"  # `{databricks,apps,list}` is three words to the shell
+        if "$(" in form or "`" in form or "<(" in form or ">(" in form or "$" in form:
+            return "built_command"  # variables and substitutions build the text at run time
+        for segment in re.split(r"[;&|\n()]+", form):
             words = segment.split()
             while words and re.match(r"^[A-Za-z_]\w*=", words[0]):
                 words = words[1:]
-            if words and words[0].startswith(("$", '"$')):
-                return "built_command"
-            inline_later = False  # one right-to-left pass: an inline flag after an interpreter
-            for i in range(len(words) - 1, -1, -1):
-                word = words[i]
-                if _interpreter(word) and (
-                    inline_later
-                    # an awk program is always inline text
-                    or (posixpath.basename(word.strip("'\"")).lower() in {"awk", "gawk"}
-                        and i + 1 < len(words))
-                ):
+            if not words:
+                continue
+            first = _bare(words[0])
+            if any(c in words[0] for c in "*?["):
+                return "glob_in_command"
+            if first in _RUNNERS:
+                return "command_runner"
+            if first in _INTERPRETERS or re.fullmatch(r"python[0-9.]+", first):
+                # Inline code, a heredoc or stdin: the program is not in the text the owner
+                # reads in full. (A script file is the accepted residual of spec §9.1.)
+                if any(w.startswith("-") or w.startswith("<") for w in words[1:]) or len(
+                    words
+                ) == 1:
                     return "inline_code"
-                if word in _INLINE_FLAGS or word.startswith("<<"):
-                    inline_later = True
-        if re.search(r"\$\(|`", form):
-            # A substitution's output becomes part of the command: `$(printf '\x64…') apps`.
-            for match in re.finditer(r"\$\(|`", form):
-                j = match.start()
-                while j > 0 and form[j - 1] in " \t":
-                    j -= 1
-                if j == 0 or form[j - 1] in ";&|(\n":
-                    return "built_command"
+            if first == "find" and any(w in _FIND_EXEC for w in words):
+                return "command_runner"
+            if first in _DECODERS:
+                return "decoded_text"
+            if "<<" in segment:
+                return "inline_code"
     return None
 
 
@@ -535,8 +557,9 @@ def evaluate(
     label = mandatory_hit(text, cfg)
     if label is not None:
         return _deny("mandatory", _mandatory_reason(label), approvable=False)
-    # Code the checks cannot read is never approvable (#191 review): it is judged every time.
-    approvable = opaque_code(text) is None
+    # Only plainly readable shell commands may be approved (#191): anything else, file writes
+    # and other tools included, is judged every time.
+    approvable = tool in SHELL_TOOLS and unapprovable(text) is None
     if is_approved and approvable:
         return _allow("approved")
     label = destructive_hit(text)

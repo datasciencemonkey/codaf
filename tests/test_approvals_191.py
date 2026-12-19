@@ -59,24 +59,24 @@ RULES = {
 
 
 @pytest.mark.parametrize(
-    ("tool", "command"),
+    "command",
     [
-        ("Bash", "databricks apps deploy pf --source-code-path /tmp/x"),
-        ("Bash", "da''tabricks secrets list-scopes"),
-        ("Bash", "psql -h instance-1234.database.example.com -U me"),
-        (
-            "Write",
-            'Write\n{"content":"x","file_path":"/Workspace/Users/owner@example.com/.bundle/a.py"}',
-        ),
-        # #191 review: forms the mandatory checks cannot read, and writes they cannot place
-        ("Bash", "python3 -c \"import subprocess;subprocess.run(['databricks','apps','list'])\""),
-        ("Bash", "echo ZGF0YWJyaWNrcyBhcHBzIGxpc3Q= | base64 -d | sh"),
-        ("Write", 'Write\n{"content":"databricks apps delete pf","file_path":"/tmp/x.sh"}'),
+        "databricks apps deploy pf --source-code-path /tmp/x",
+        "da''tabricks secrets list-scopes",
+        "psql -h instance-1234.database.example.com -U me",
+        # #191 review: forms the mandatory checks cannot read
+        "python3 -c \"import subprocess;subprocess.run(['databricks','apps','list'])\"",
+        "echo ZGF0YWJyaWNrcyBhcHBzIGxpc3Q= | base64 -d | sh",
+        # review round 2: brace lists, xargs, URL dot segments
+        "{databricks,apps,list}",
+        "{data,}bricks {ap,}ps list",
+        "echo apps | xargs -I{} databricks {} list",
+        "curl https://h/api/2.0/x/../ap%70s/list",
     ],
-    ids=["cli", "folded", "lakebase", "app-src", "py-c", "b64", "content"],
+    ids=["cli", "folded", "lakebase", "py-c", "b64", "brace", "brace2", "xargs", "dotdot"],
 )
-def test_the_self_protection_set_is_never_approvable(tool: str, command: str) -> None:
-    ok, why = approvals.assess(tool, command, RULES)
+def test_the_self_protection_set_is_never_approvable(command: str) -> None:
+    ok, why = approvals.assess("Bash", command, RULES)
     assert not ok
     assert why is not None and why.startswith("Never approvable")
 
@@ -99,9 +99,9 @@ def test_text_the_owner_cannot_see_exactly_is_not_approvable(command: str) -> No
 
 def test_an_ordinary_destructive_command_is_approvable() -> None:
     assert approvals.assess("Bash", "databricks jobs delete 123", RULES) == (True, None)
-    # The app cannot see the agent's cwd, so a relative write target is not approvable.
-    relative = 'Write\n{"content":"x","file_path":"backend/codaf/api/x.py"}'
-    assert approvals.assess("Write", relative, RULES) == (False, approvals.RELATIVE_WRITE)
+    # A file write is never approvable: only shell commands are (the content is code).
+    write = 'Write\n{"content":"print(1)","file_path":"/tmp/x.py"}'
+    assert approvals.assess("Write", write, RULES) == (False, approvals.SHELL_ONLY)
 
 
 def test_requests_take_the_text_not_the_records_hash_or_flag(tmp_path: Path) -> None:

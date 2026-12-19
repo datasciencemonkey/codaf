@@ -154,8 +154,10 @@ def test_approval_needs_an_exact_hash_match(tmp_path: Path) -> None:
         "perl -e 'system(\"ls\")'",
         "python3 - <<'EOF'\nimport os\nEOF",
         "eval \"$CMD\"",
+        "{databricks,apps,list}",
+        "echo apps | xargs -I{} databricks {} list",
     ],
-    ids=["py-c", "b64-sh", "node-e", "perl-e", "py-heredoc", "eval"],
+    ids=["py-c", "b64-sh", "node-e", "perl-e", "py-heredoc", "eval", "brace", "xargs"],
 )
 def test_code_the_guard_cannot_read_is_never_approvable(tmp_path: Path, command: str) -> None:
     # #191 review: these hide a self-protection call from the mandatory checks, so an owner
@@ -164,6 +166,25 @@ def test_code_the_guard_cannot_read_is_never_approvable(tmp_path: Path, command:
     decision, _ = _evaluate(tmp_path, _bash(command), approved=approved, judge=_Judge((False, "x")))
     assert not decision.allow
     assert decision.approvable is False
+
+
+def test_an_approved_hash_never_lets_a_file_write_skip_the_judge(tmp_path: Path) -> None:
+    # #191 review: written code can call the self-protection set in forms no check reads.
+    tool_input = {"file_path": "/tmp/fix.py", "content": "run(['databricks','ap'+'ps'])"}
+    payload = {"tool_name": "Write", "tool_input": tool_input, "cwd": "/tmp"}
+    approved = {guard.approval_hash("Write", tool_input)}
+    decision, judge = _evaluate(tmp_path, payload, approved=approved, judge=_Judge((False, "x")))
+    assert not decision.allow and decision.layer == "judge" and decision.approvable is False
+
+
+def test_the_approvability_scan_is_linear_at_the_size_cap() -> None:
+    import time
+
+    for unit in ("|/x", "xxd ", "{a,", "python3 -", "$(x) ", "a" * 7 + " "):
+        text = unit * (guard.MAX_SHELL_COMMAND_BYTES // len(unit))
+        started = time.monotonic()
+        guard.unapprovable(text)
+        assert time.monotonic() - started < 1.0, unit
 
 
 def test_two_different_shell_command_keys_are_denied(tmp_path: Path) -> None:

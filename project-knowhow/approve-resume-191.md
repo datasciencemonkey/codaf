@@ -123,7 +123,7 @@ Self-approval and replay were not found. These were found and fixed, each with a
   `echo <base64> | base64 -d | sh`, and a Write whose content runs `databricks apps delete`.
   The judge denied them, the owner could approve them, and the next attempt's hook then
   skipped the judge.
-  - Fix: `pf_guard.opaque_code` covers inline interpreter code (`python -c`, `node -e`,
+  - Fix (round 1, replaced in round 2): `pf_guard.opaque_code` covered inline interpreter code (`python -c`, `node -e`,
     `perl -e`, heredocs, awk programs), pipes into a shell or interpreter, decoders (`base64
     -d`, `xxd -r`), `eval`, and a variable or `$(…)` in command position.
   - The hook never honours an approved hash for such a call, and its denials are recorded with
@@ -160,6 +160,41 @@ Self-approval and replay were not found. These were found and fixed, each with a
   - the execpolicy "left out" logic never drops a rule today (see above);
   - wip.bundle carries agent-authored repo files (e.g. `.claude/settings.json`) into the next
     attempt, as the agent's own work. Managed settings and hooks still win.
+
+## Review round 2: "Not ready", so the rule was inverted
+- **Round 2 found more of the same class.** Each of these was approvable and was then allowed
+  in the next attempt:
+  - `{databricks,apps,list}` (brace expansion);
+  - `echo apps | xargs -I{} databricks {} list`;
+  - `curl …/api/2.0/x/../apps` (curl resolves the dot segment);
+  - a Write whose content calls `subprocess.run(["databricks","apps",…])`.
+
+  Chasing spellings cannot end, so approvability is now an allowlist-style rule in one place,
+  `pf_guard.unapprovable`, used by both the hook and `assess`:
+  - **Only shell commands are approvable.** File writes, patches, MCP calls and every other
+    tool are judged every time, because their input is code or JSON whose effect the owner
+    cannot read off the card.
+  - **A shell command must be plainly readable.** It is never approvable when any variant
+    (raw, quote-folded, URL-decoded) has any of the following:
+    - a self-protection word anywhere: `apps|secrets|postgres|database|lakebase|psql|psycopg|
+      asyncpg|libpq|pghost|5432|managed.settings|/opt/partyfact|/etc/claude-code|/etc/codex|
+      databrickscfg`;
+    - a brace list;
+    - any `$` or substitution;
+    - a glob in command position;
+    - a command runner (`xargs`, `env`, `sudo`, `find -exec`, `ssh`, …);
+    - an interpreter or shell with flags, stdin or a heredoc;
+    - a decoder.
+  - The deny checks are unchanged. A flagged call is still judged as usual; it just can never
+    skip the judge on an approval.
+  - **Linear:** no nested quantifiers. A test times 6 adversarial inputs at the 32 KiB cap,
+    each under 1 s. The round-1 regexes (`_PIPE_TO_SHELL`, `xxd`) were about 1.7 s at the cap
+    and are no longer used here.
+- **Price: some ordinary commands can no longer be approved.** That covers any `database`
+  flag, `$HOME` and globs. It is the intended trade: an approval is the one path around the
+  judge.
+- **The URL variant now resolves `/../`** with `posixpath.normpath` per word, so the
+  mandatory `protected_api` check also sees `…/x/../apps`.
 
 ## Live results (9cefok, 2026-12-19, 4 `pf-spike-191-*` Sandboxes, persistence off, deleted)
 Versions: Claude Code 2.1.348, Codex 0.178.0, real `SandboxWorkerPreparer` (hardened, 5.7–6.4 s).
