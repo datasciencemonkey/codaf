@@ -2,11 +2,6 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { TerminalView, type UgTerminalStatus } from "./TerminalView";
 
-vi.mock("../auth/webauthn", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../auth/webauthn")>();
-  return { ...actual, mintTerminalWsTicket: vi.fn().mockResolvedValue("ticket-1") };
-});
-
 const SCOPES = ["model-serving", "ai-gateway", "genie", "files"];
 
 const READY: UgTerminalStatus = {
@@ -92,7 +87,6 @@ describe("Terminal auth-mode indicator (#121)", () => {
       render(
         <TerminalView
           liveWebSocket
-          wsTicketRequired={false}
           initialTabs={[{ session_id: "term_obo1" }]}
           ugStatus={READY}
         />

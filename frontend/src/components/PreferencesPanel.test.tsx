@@ -133,16 +133,6 @@ describe("PreferencesPanel human-readable cards (#114)", () => {
     expect(within(card("ag")).queryByRole("button", { name: /Promote to Global/ })).toBeNull();
   });
 
-  it("appends the Touch ID suffix only when a real passkey step-up will run", () => {
-    const prefs = [pref({ pref_id: "q" }), pref({ pref_id: "af", status: "active" })];
-    const { rerender } = render(<PreferencesPanel preferences={prefs} showTouchIdBadge />);
-    expect(screen.getByRole("button", { name: "Confirm & Activate (Touch ID)" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Promote to Global (Touch ID)" })).toBeTruthy();
-
-    rerender(<PreferencesPanel preferences={prefs} />);
-    expect(screen.queryByRole("button", { name: /Touch ID/ })).toBeNull();
-  });
-
   it("renders the verbatim value and raw signal strictly as text, never HTML", () => {
     const { container } = render(
       <PreferencesPanel

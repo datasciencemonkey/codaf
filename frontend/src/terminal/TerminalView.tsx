@@ -2,7 +2,6 @@ import type { FitAddon } from "@xterm/addon-fit";
 import type { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
-import { mintTerminalWsTicket } from "../auth/webauthn";
 import { CloseIcon, TerminalIcon } from "../components/Icons";
 import {
   WAITING_LABEL,
@@ -94,12 +93,8 @@ interface Props {
   initialTabs?: TerminalTab[];
   maxSessions?: number;
   liveWebSocket?: boolean;
-  csrfToken?: string;
-  devMode?: boolean;
-  wsTicketRequired?: boolean;
   ugStatus?: UgTerminalStatus | null;
   ugSettingUp?: boolean;
-  touchIdSuffix?: string;
   onSetupUg?: () => Promise<void> | void;
   onCreateSession?: (sshCommand?: string) => Promise<TerminalTab | void> | TerminalTab | void;
   onCloseSession?: (sessionId: string) => Promise<void> | void;
@@ -109,17 +104,12 @@ export function TerminalView({
   initialTabs = [],
   maxSessions = 2,
   liveWebSocket = false,
-  csrfToken = "",
-  devMode = true,
-  wsTicketRequired,
   ugStatus = null,
   ugSettingUp = false,
-  touchIdSuffix = "",
   onSetupUg,
   onCreateSession,
   onCloseSession,
 }: Props) {
-  const requiresWsTicket = wsTicketRequired ?? !devMode;
   const [tabs, setTabs] = useState<TerminalTab[]>(initialTabs);
   const [activeId, setActiveId] = useState<string | null>(initialTabs[0]?.session_id ?? null);
   const [output, setOutput] = useState<Record<string, string>>({});
@@ -228,76 +218,65 @@ export function TerminalView({
       setWsState("idle");
       return;
     }
-    let cancelled = false;
-    const ac = new AbortController();
     let ws: WebSocket | null = null;
     setWsState("connecting");
 
-    void (async () => {
-      try {
-        const ticket =
-          requiresWsTicket && csrfToken
-            ? await mintTerminalWsTicket(activeId, csrfToken, false, ac.signal)
-            : null;
-        if (cancelled || ac.signal.aborted) return;
-        const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-        const qs = ticket ? `?ws_ticket=${encodeURIComponent(ticket)}` : "";
-        ws = new WebSocket(
-          `${proto}//${window.location.host}/ws/terminal/${encodeURIComponent(activeId)}${qs}`
-        );
-        wsRef.current = ws;
+    // The upgrade is checked like any request: owner + JWKS + Origin (browsers send no CSRF header)
+    try {
+      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(
+        `${proto}//${window.location.host}/ws/terminal/${encodeURIComponent(activeId)}`
+      );
+      wsRef.current = ws;
 
-        ws.onopen = () => {
-          setWsState("connected");
-          if (xtermRef.current && fitRef.current) {
-            try {
-              fitRef.current.fit();
-              ws?.send(`\x1b]resize:${xtermRef.current.rows},${xtermRef.current.cols}`);
-            } catch {
-              // Ignore fit errors in headless/zero-size containers
-            }
+      ws.onopen = () => {
+        setWsState("connected");
+        if (xtermRef.current && fitRef.current) {
+          try {
+            fitRef.current.fit();
+            ws?.send(`\x1b]resize:${xtermRef.current.rows},${xtermRef.current.cols}`);
+          } catch {
+            // Ignore fit errors in headless/zero-size containers
           }
-          if (pendingCommandRef.current) {
-            const queued = pendingCommandRef.current;
-            pendingCommandRef.current = null;
-            ws?.send(queued + "\n");
-          }
-        };
+        }
+        if (pendingCommandRef.current) {
+          const queued = pendingCommandRef.current;
+          pendingCommandRef.current = null;
+          ws?.send(queued + "\n");
+        }
+      };
 
-        ws.onmessage = (ev) => {
-          const text = String(ev.data ?? "");
-          xtermRef.current?.write(text);
-          setOutput((prev) => ({
-            ...prev,
-            [activeId]: ((prev[activeId] ?? "") + text).slice(-24000),
-          }));
-        };
+      ws.onmessage = (ev) => {
+        const text = String(ev.data ?? "");
+        xtermRef.current?.write(text);
+        setOutput((prev) => ({
+          ...prev,
+          [activeId]: ((prev[activeId] ?? "") + text).slice(-24000),
+        }));
+      };
 
-        ws.onclose = (ev) => {
-          if (ev.code === 4409) {
-            setWsState("conflict");
-          } else if (ev.code === 4410) {
-            setWsState("closed");
-          } else {
-            setWsState("disconnected");
-          }
-        };
-
-        ws.onerror = () => {
+      ws.onclose = (ev) => {
+        if (ev.code === 4409) {
+          setWsState("conflict");
+        } else if (ev.code === 4410) {
+          setWsState("closed");
+        } else {
           setWsState("disconnected");
-        };
-      } catch {
-        if (!cancelled) setWsState("disconnected");
-      }
-    })();
+        }
+      };
+
+      ws.onerror = () => {
+        setWsState("disconnected");
+      };
+    } catch {
+      setWsState("disconnected");
+    }
 
     return () => {
-      cancelled = true;
-      ac.abort();
       ws?.close();
       wsRef.current = null;
     };
-  }, [liveWebSocket, activeId, csrfToken, requiresWsTicket]);
+  }, [liveWebSocket, activeId]);
 
   const atCapacity = tabs.length >= maxSessions;
 
@@ -482,7 +461,7 @@ export function TerminalView({
                 data-testid="terminal-ug-retry-btn"
                 onClick={() => void onSetupUg()}
               >
-                {`Retry${touchIdSuffix}`}
+                Retry
               </button>
             )}
             {onSetupUg && ugPhase === "awaiting_bearer" && !ugSettingUp && (
@@ -492,7 +471,7 @@ export function TerminalView({
                 title="Finish connecting Claude Code & Codex to Databricks now"
                 onClick={() => void onSetupUg()}
               >
-                {`Connect now${touchIdSuffix}`}
+                Connect now
               </button>
             )}
             {onSetupUg && offerSetup && (
@@ -502,7 +481,7 @@ export function TerminalView({
                 data-testid="terminal-ug-setup-btn"
                 onClick={() => void onSetupUg()}
               >
-                {`Set up coding agents${touchIdSuffix}`}
+                Set up coding agents
               </button>
             )}
           </div>

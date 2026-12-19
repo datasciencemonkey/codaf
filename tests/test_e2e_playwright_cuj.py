@@ -43,7 +43,7 @@ REPLY_VIA = (
 _MOTION_SETTLED_JS = """() => {
     const choreographed = document.querySelectorAll(
         '.codaf-workbench > *, .codaf-workbench > .codaf-section > *, '
-        + '.codaf-palette-backdrop, .codaf-palette, .codaf-palette-item, .codaf-stepup-card'
+        + '.codaf-palette-backdrop, .codaf-palette, .codaf-palette-item'
     );
     for (const el of choreographed) {
         if ((el.style.opacity !== '' && el.style.opacity !== '1') || el.style.transform !== '') {
@@ -232,8 +232,6 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                     "CODAF_ALLOWED_ORIGINS": f"http://127.0.0.1:{port}",
                     "CODAF_PORT": str(port),
                     "CODAF_PATH_A_SOCKET": str(sock_path),
-                    "CODAF_ENABLE_OFFLINE_OAUTH": "true",
-                    "CODAF_OAUTH_CLIENT_ID": "codaf-cuj-oauth",
                 }
             )
             vault = GitHubTokenVault(client_id="Iv1.cuj")
@@ -657,11 +655,11 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
             page.wait_for_selector('[data-testid="setup-checklist"]')
             page.wait_for_selector('[data-testid="setup-databricks-card"]')
             page.wait_for_selector('[data-testid="setup-tools-card"]')
-            page.get_by_role("button", name="Start Device-Code Login").click()
-            page.wait_for_function(
-                "() => (document.querySelector('[data-testid=\"action-banner\"]')"
-                "?.textContent || '').includes('Device-Code')"
-            )
+            # #193: no passkey card; background runs point at secure-code sign-in
+            assert page.locator('[data-testid="setup-passkey-card"]').count() == 0
+            assert "Sign in with secure code" in page.locator(
+                '[data-testid="setup-databricks-card"]'
+            ).inner_text()
             _assert_contained(page, "Settings: Connections & Auth")
             _capture(page, screenshot_dir / "06-setup-and-auth.png")
 

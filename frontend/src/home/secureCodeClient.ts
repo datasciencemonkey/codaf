@@ -47,9 +47,6 @@ export interface SecureCodeClient {
 
 const BASE = "/api/auth/secure-code";
 
-/** Adds the passkey step-up header the backend demands of mutating routes when it is active. */
-export type StepUp = (params: { method: string; pathWithQuery: string; rawBody: string; csrfToken: string }) => Promise<string>;
-
 export const NETWORK_FAILURE: SecureCodeFailure = {
   code: "network",
   message: "Couldn't reach PartyFact. Check your connection and try again.",
@@ -111,13 +108,6 @@ const SERVER_FAILURE: SecureCodeFailure = {
   restart: false,
 };
 
-export const STEP_UP_FAILURE: SecureCodeFailure = {
-  code: "step_up",
-  message: "Confirm with your passkey to continue.",
-  triesLeft: null,
-  restart: false,
-};
-
 function asFailure(status: number, body: unknown): SecureCodeFailure {
   if (status === 422) return FORMAT_FAILURE;
   const err = (body as { error?: Record<string, unknown> } | null)?.error;
@@ -129,7 +119,7 @@ function asFailure(status: number, body: unknown): SecureCodeFailure {
       restart: Boolean(err.restart),
     };
   }
-  // Not the secure-code error shape: the owner/Origin/CSRF/passkey middleware or the proxy
+  // Not the secure-code error shape: the owner/JWKS/Origin/CSRF middleware or the proxy
   if (status === 401 || status === 403) return NOT_AUTHORISED;
   return SERVER_FAILURE;
 }
@@ -137,8 +127,6 @@ function asFailure(status: number, body: unknown): SecureCodeFailure {
 interface Me {
   owner: string | null;
   csrf: string;
-  /** The backend wants a passkey assertion on mutating routes (an owner who enrolled one). */
-  stepUp: boolean;
 }
 
 async function readMe(fetchImpl: typeof fetch): Promise<Me> {
@@ -149,17 +137,11 @@ async function readMe(fetchImpl: typeof fetch): Promise<Me> {
   return {
     owner: typeof body.owner_user === "string" ? body.owner_user : null,
     csrf: typeof body.csrf_token === "string" ? body.csrf_token : "",
-    stepUp: !body.dev_mode && Boolean(body.webauthn_active),
   };
 }
 
-/**
- * @param stepUp builds the `X-CoDAF-WebAuthn` header, as the workstation's mutatingHeaders does.
- *   Passkeys are off in v1, but an owner who enrolled one is still asked for it on every POST.
- */
 export function createSecureCodeClient(
-  fetchImpl: typeof fetch = (i, o) => fetch(i, o),
-  stepUp?: StepUp
+  fetchImpl: typeof fetch = (i, o) => fetch(i, o)
 ): SecureCodeClient {
   let me: Promise<Me> | null = null;
 
@@ -179,15 +161,8 @@ export function createSecureCodeClient(
     let headers: Record<string, string>;
     const rawBody = JSON.stringify(payload);
     try {
-      const { csrf, stepUp: needsStepUp } = await loadMe();
+      const { csrf } = await loadMe();
       headers = { "Content-Type": "application/json", ...(csrf ? { "X-CoDAF-CSRF": csrf } : {}) };
-      if (needsStepUp && stepUp) {
-        try {
-          headers["X-CoDAF-WebAuthn"] = await stepUp({ method: "POST", pathWithQuery: path, rawBody, csrfToken: csrf });
-        } catch {
-          return { ok: false, error: STEP_UP_FAILURE };
-        }
-      }
     } catch {
       return { ok: false, error: NETWORK_FAILURE };
     }

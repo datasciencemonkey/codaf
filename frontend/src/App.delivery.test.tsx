@@ -1,13 +1,6 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
-import { buildWebAuthnHeader } from "./auth/webauthn";
-
-// Only the step-up assertion is stubbed; dev-mode tests never reach it.
-vi.mock("./auth/webauthn", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./auth/webauthn")>();
-  return { ...actual, buildWebAuthnHeader: vi.fn(() => new Promise<string>(() => {})) };
-});
 
 type Handler = (init: RequestInit | undefined) => Response | Promise<Response>;
 
@@ -89,7 +82,6 @@ const banner = () => screen.getByTestId("action-banner").textContent ?? "";
 describe("Browser delivery loop & informed approvals (#95/#97)", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
-    vi.mocked(buildWebAuthnHeader).mockClear();
     window.localStorage.clear();
     window.history.replaceState(null, "", "#attention");
   });
@@ -255,43 +247,5 @@ describe("Browser delivery loop & informed approvals (#95/#97)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry Run" }));
     await waitFor(() => expect(banner()).toBe("Network down"));
     expect(screen.getByTestId("action-banner").className).toContain("is-err");
-  });
-
-  it("names the exact action in the Touch ID sheet and badges enforced buttons", async () => {
-    stubBackend({ me: { dev_mode: false, webauthn_active: true } });
-    await renderLive();
-    fireEvent.click(screen.getByRole("button", { name: "Approve & Launch (Touch ID)" }));
-    await waitFor(() =>
-      expect(screen.getByTestId("stepup-action-label").textContent).toBe(
-        "Approve & launch ticket codaf-demo #95 ($4.50, 1 path)"
-      )
-    );
-    expect(vi.mocked(buildWebAuthnHeader)).toHaveBeenCalledWith(
-      expect.objectContaining({ method: "POST", pathWithQuery: "/api/tickets/codaf-demo/95/approve" })
-    );
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Dismiss passkey prompt" }));
-    });
-    fireEvent.click(screen.getByRole("button", { name: /Factories & Runs/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Sync GitHub Issues (Touch ID)" }));
-    await waitFor(() =>
-      expect(screen.getByTestId("stepup-action-label").textContent).toBe(
-        "Sync GitHub issues for codaf-demo (datasciencemonkey/codaf)"
-      )
-    );
-    // With a factory registered, the form sits behind its disclosure (#108)
-    fireEvent.click(screen.getByRole("button", { name: "+ Register a factory" }));
-    expect(screen.getByRole("button", { name: "Create Factory (Touch ID)" })).toBeTruthy();
-  });
-
-  it("keeps buttons free of Touch ID badges in dev bypass even if a passkey is active", async () => {
-    stubBackend({ me: { dev_mode: true, webauthn_active: true } });
-    await renderLive();
-    expect(screen.getByRole("button", { name: "Approve & Launch" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /Factories & Runs/ }));
-    fireEvent.click(screen.getByRole("button", { name: "+ Register a factory" }));
-    expect(screen.getByRole("button", { name: "Create Factory" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Sync GitHub Issues" })).toBeTruthy();
   });
 });

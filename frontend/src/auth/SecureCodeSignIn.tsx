@@ -9,12 +9,7 @@ import "./secureCodeSignIn.styles.css";
  * session state; it never receives a token.
  */
 
-type MutatingHeaders = (
-  method: string,
-  pathWithQuery: string,
-  rawBody: string,
-  actionLabel: string
-) => Promise<Record<string, string>>;
+type MutatingHeaders = () => Record<string, string>;
 
 type SessionState = "signed_out" | "signed_in" | "sign_in_again";
 
@@ -156,7 +151,7 @@ function CopyButton({ value, label }: { value: string; label: string }) {
 }
 
 export interface SecureCodeSignInProps {
-  /** Adds the CSRF header (and any step-up the app enforces) to POSTs. */
+  /** The JSON content type and the CSRF header every POST carries. */
   mutatingHeaders: MutatingHeaders;
   fetchImpl?: typeof fetch;
   now?: () => Date;
@@ -224,9 +219,9 @@ export function SecureCodeSignIn({
   }, [panel.kind, close]);
 
   const post = useCallback(
-    async (path: string, body: unknown, label: string): Promise<Response> => {
+    async (path: string, body: unknown): Promise<Response> => {
       const raw = body === undefined ? "" : JSON.stringify(body);
-      const headers = await mutatingHeaders("POST", path, raw, label);
+      const headers = mutatingHeaders();
       return fetchRef.current(path, {
         method: "POST",
         headers,
@@ -242,7 +237,7 @@ export function SecureCodeSignIn({
     setCode("");
     setPanel({ kind: "starting" });
     try {
-      const resp = await post(START_PATH, undefined, "Sign in with secure code");
+      const resp = await post(START_PATH, undefined);
       if (!resp.ok) {
         const err = await readFlowError(resp);
         if (!current()) return;
@@ -274,11 +269,7 @@ export function SecureCodeSignIn({
       const current = () => gen === generation.current;
       setPanel({ kind: "code", flow, error: null, busy: true });
       try {
-        const resp = await post(
-          CONFIRM_PATH,
-          { flow_id: flow.flow_id, confirmation_code: value },
-          "Finish secure-code sign-in"
-        );
+        const resp = await post(CONFIRM_PATH, { flow_id: flow.flow_id, confirmation_code: value });
         if (!resp.ok) {
           const err = await readFlowError(resp);
           if (!current()) return;
@@ -309,7 +300,7 @@ export function SecureCodeSignIn({
     const current = () => gen === generation.current;
     setPanel({ kind: "account", busy: true });
     try {
-      const resp = await post(SIGN_OUT_PATH, undefined, "Sign out of secure code");
+      const resp = await post(SIGN_OUT_PATH, undefined);
       if (resp.ok) {
         setStatus(asStatus(await resp.json()));
         if (current()) setPanel({ kind: "closed" });

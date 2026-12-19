@@ -233,12 +233,10 @@ function blockedStatus(call: BlockedCall): { label: string; className: string } 
 /** Calls PartyFact's guard blocked in an attempt (#191, spec §9.5): approve or reject each. */
 function BlockedCallsCard({
   item,
-  stepUp,
   onApprove,
   onReject,
 }: {
   item: AttentionItem;
-  stepUp: string;
   onApprove?: (item: AttentionItem, call: BlockedCall) => void;
   onReject?: (item: AttentionItem, call: BlockedCall, note: string) => void;
 }) {
@@ -319,7 +317,7 @@ function BlockedCallsCard({
                       onClick={() => onApprove?.(item, call)}
                     >
                       <CheckIcon size={14} />
-                      <span>Approve{stepUp}</span>
+                      <span>Approve</span>
                     </button>
                   )}
                   <button
@@ -344,13 +342,11 @@ function BlockedCallsCard({
 function ProposedRunCard({
   item,
   workspaceHost,
-  stepUp,
   onApprove,
   onDismiss,
 }: {
   item: AttentionItem;
   workspaceHost: string;
-  stepUp: string;
   onApprove?: (item: AttentionItem) => void;
   onDismiss?: (item: AttentionItem) => void;
 }) {
@@ -428,7 +424,7 @@ function ProposedRunCard({
             onClick={() => onApprove?.(item)}
           >
             <CheckIcon size={14} />
-            <span>Approve &amp; Launch{stepUp}</span>
+            <span>Approve &amp; Launch</span>
           </button>
           <button type="button" onClick={() => onDismiss?.(item)}>
             <CloseIcon size={14} />
@@ -455,8 +451,6 @@ interface Props {
   onRetryRun?: (runId: string) => void;
   onOpenSetup?: () => void;
   onInspectRun?: (runId: string) => void;
-  /** True only when a real passkey step-up will run (webauthnActive && !devMode) */
-  showTouchIdBadge?: boolean;
 }
 
 export function AttentionQueue({
@@ -474,9 +468,7 @@ export function AttentionQueue({
   onRetryRun,
   onOpenSetup,
   onInspectRun,
-  showTouchIdBadge = false,
 }: Props) {
-  const stepUp = showTouchIdBadge ? " (Touch ID)" : "";
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [filter, setFilter] = useState<FilterKey>("all");
 
@@ -552,7 +544,6 @@ export function AttentionQueue({
             {item.kind === "awaiting_input" && (item.approvals ?? []).length > 0 && (
               <BlockedCallsCard
                 item={item}
-                stepUp={stepUp}
                 onApprove={onApproveCommand}
                 onReject={onRejectCommand}
               />
@@ -594,7 +585,7 @@ export function AttentionQueue({
                     }
                   />
                   <button type="submit" className="btn-primary">
-                    Send Answer{stepUp}
+                    Send Answer
                   </button>
                 </form>
               </>
@@ -615,7 +606,7 @@ export function AttentionQueue({
                     onClick={() => onApproveTicket?.(item)}
                   >
                     <CheckIcon size={14} />
-                    <span>Approve &amp; Launch{stepUp}</span>
+                    <span>Approve &amp; Launch</span>
                   </button>
                 </div>
                 <div className="codaf-meta-strip">
@@ -656,7 +647,6 @@ export function AttentionQueue({
               <ProposedRunCard
                 item={item}
                 workspaceHost={workspaceHost}
-                stepUp={stepUp}
                 onApprove={onApproveProposal}
                 onDismiss={onDismissProposal}
               />
@@ -680,7 +670,7 @@ export function AttentionQueue({
                       disabled={!item.mcp_service}
                       onClick={() => onApproveMcp?.(item)}
                     >
-                      Approve &amp; Execute{stepUp}
+                      Approve &amp; Execute
                     </button>
                     <button type="button" onClick={() => onRejectMcp?.(item)}>
                       <CloseIcon size={14} />
@@ -758,7 +748,7 @@ export function AttentionQueue({
                         className="btn-primary"
                         onClick={() => onRetryRun?.(item.run_id!)}
                       >
-                        Retry Run{stepUp}
+                        Retry Run
                       </button>
                     )}
                   </div>
@@ -854,7 +844,7 @@ export function AttentionQueue({
                   </span>
                   <span>
                     Databricks session state is <code>{item.auth_state ?? "UNAUTHENTICATED"}</code>
-                    . Renew Device-Code sign-in to keep unattended Sandboxes running.
+                    . Sign in with secure code again to keep unattended Sandboxes running.
                   </span>
                 </div>
                 <button type="button" className="btn-primary" onClick={() => onOpenSetup?.()}>

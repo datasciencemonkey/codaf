@@ -1,6 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { formatRenewsUntil } from "../auth/SecureCodeSignIn";
-import { buildWebAuthnHeader } from "../auth/webauthn";
 import { useMotionScope } from "../motion/useMotion";
 import {
   handOffToChat,
@@ -82,7 +81,7 @@ export interface LaunchProps {
 }
 
 export function Launch({ client: given, installStatus = fetchInstallStatus }: LaunchProps) {
-  const client = useMemo(() => given ?? createSecureCodeClient(undefined, buildWebAuthnHeader), [given]);
+  const client = useMemo(() => given ?? createSecureCodeClient(), [given]);
   // A request handed to Chat that never went out (the workstation did not load) comes back here
   const [initial] = useState(() => peekChatHandoff() ?? readLaunchDraft());
   const [text, setText] = useState(initial?.text ?? "");

@@ -61,10 +61,8 @@ describe("CoDAF Control Plane SPA", () => {
     expect(screen.getByTestId("a2ui-surface")).toBeTruthy();
     expect(newThreadBtn.disabled).toBe(false);
 
-    // Factories button has no hardcoded "(WebAuthn)" when passkey is off (C2)
     fireEvent.click(screen.getByRole("button", { name: /Factories & Runs/i }));
     expect(screen.getByRole("button", { name: "Create Factory" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Create Factory \(WebAuthn\)/i })).toBeNull();
 
     // Merged Settings tab hosts both Connections & Auth and Learned Preferences (D4)
     fireEvent.click(screen.getByRole("button", { name: /Settings/i }));
