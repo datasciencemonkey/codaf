@@ -4,9 +4,15 @@ import react from "@vitejs/plugin-react";
 export default defineConfig({
   plugins: [react()],
   build: {
-    // The lazy `factoryScene` chunk carries the tree-shaken Three.js WebGL renderer (~555 kB)
-    // and is only fetched when the topology strip mounts; the main entry stays near 300 kB.
+    // The lazy `three` chunk carries the tree-shaken Three.js WebGL renderer (~555 kB). Only the
+    // two scene modules import it (`factoryScene`, `home/eventDisplay/eventScene`), each through
+    // a dynamic import(), so it is fetched when a WebGL view mounts and never with the entry.
     chunkSizeWarningLimit: 600,
+    rollupOptions: {
+      output: {
+        manualChunks: (id) => (id.includes("/node_modules/three/") ? "three" : undefined),
+      },
+    },
   },
   test: {
     environment: "jsdom",

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { EventDisplaySvg } from "./eventDisplay/EventDisplaySvg";
+import { EventDisplay } from "./eventDisplay/EventDisplay";
 import { ILLUSTRATIVE_EVENT, type Track } from "./eventDisplay/model";
 import { goToLaunch } from "./handoff";
 import { HomeReadout, applyIsolation, markKey, readoutRows, type IsolateKey } from "./HomeReadout";
@@ -85,7 +85,7 @@ export function Home() {
           }}
           onPointerLeave={() => setHovered(null)}
         >
-          <EventDisplaySvg model={model} />
+          <EventDisplay model={model} />
         </div>
 
         <HomeReadout rows={rows} isolated={isolated} onHover={setHovered} onFocus={setFocused} />

@@ -10,6 +10,8 @@ Serves the built SPA from the live ``DualListenerServer`` (real CSP) and drives 
   product name -> Home, keeping the theme the owner picked.
 - Home (#149): the Tab order and the 2px focus outline (§15), isolate-on-hover from the
   keyboard and the pointer, and the request carried to ``#launch``.
+- The event display upgrades to its WebGL renderer (#151), stays the same named image, and
+  issues no GL draw calls once nothing moves (design spec §8.4).
 """
 
 from __future__ import annotations
@@ -120,6 +122,11 @@ _MARK_OPACITY_JS = """() => Object.fromEntries([...document.querySelectorAll(
     '.pf-stage-detector [data-mark]')].map((g) => [g.dataset.mark,
     getComputedStyle(g.firstElementChild).opacity]))"""
 
+# True once no stage mark is mid-fade. A fixed sleep raced the 150 ms fade while the WebGL scene
+# (#151) mirrored it frame by frame under software GL on a loaded host.
+_MARKS_SETTLED_JS = """() => [...document.querySelectorAll('.pf-stage-detector [data-mark] *')]
+    .every((el) => el.getAnimations().length === 0)"""
+
 # A point on a run's line in viewport pixels, to hover the run itself
 _RUN_POINT_JS = """(id) => {
     const path = document.querySelector(`.pf-stage-detector [data-mark="${id}"] path`);
@@ -133,6 +140,19 @@ INK = {"light": "rgb(11, 32, 38)", "dark": "rgb(249, 247, 244)"}
 _CSP_PROBE = """
 window.__csp = [];
 document.addEventListener('securitypolicyviolation', (e) => window.__csp.push(e.violatedDirective));
+"""
+
+# Counts every WebGL2 draw call the page issues (§8.4: none per second at rest).
+_DRAW_PROBE = """
+window.__draws = 0;
+for (const name of ['drawArrays', 'drawElements', 'drawArraysInstanced',
+                    'drawElementsInstanced', 'drawRangeElements']) {
+    const draw = WebGL2RenderingContext.prototype[name];
+    WebGL2RenderingContext.prototype[name] = function (...args) {
+        window.__draws += 1;
+        return draw.apply(this, args);
+    };
+}
 """
 
 
@@ -196,8 +216,11 @@ def test_home_and_launch_shell_in_real_chrome(
         csp: list[str] = []
         try:
             with sync_playwright() as p:
+                # SwiftShader keeps WebGL2 available in headless Chrome (frontend-motion-3d.md)
                 browser = p.chromium.launch(
-                    executable_path=CHROME_PATH, headless=True, args=["--no-sandbox"]
+                    executable_path=CHROME_PATH,
+                    headless=True,
+                    args=["--no-sandbox", "--enable-unsafe-swiftshader"],
                 )
 
                 def _open(size: tuple[int, int], theme: str | None, path: str) -> Any:
@@ -207,6 +230,7 @@ def test_home_and_launch_shell_in_real_chrome(
                             f"window.localStorage.setItem('codaf-theme', '{theme}')"
                         )
                     ctx.add_init_script(_CSP_PROBE)
+                    ctx.add_init_script(_DRAW_PROBE)
                     page = ctx.new_page()
                     page.on(
                         "console",
@@ -283,7 +307,7 @@ def test_home_and_launch_shell_in_real_chrome(
                             assert seen == HOME_TAB_ORDER
                             # Focus on a readout row isolates its marks (Codex: runs 3 and 5)
                             page.locator(".pf-readout-row").nth(1).focus()
-                            page.wait_for_timeout(250)
+                            page.wait_for_function(_MARKS_SETTLED_JS)
                             opacity = page.evaluate(_MARK_OPACITY_JS)
                             assert opacity == {
                                 "run-1": "0.25",
@@ -311,7 +335,7 @@ def test_home_and_launch_shell_in_real_chrome(
 
                     # Pointer: a hovered row isolates its marks; a hovered run lights its row
                     page.locator(".pf-readout-row").nth(2).hover()
-                    page.wait_for_timeout(250)
+                    page.wait_for_function(_MARKS_SETTLED_JS)
                     opacity = page.evaluate(_MARK_OPACITY_JS)
                     assert [k for k, v in opacity.items() if v == "1"] == ["stop-a"], opacity
                     x, y = page.evaluate(_RUN_POINT_JS, "run-1")
@@ -341,7 +365,23 @@ def test_home_and_launch_shell_in_real_chrome(
                             name = f"{page_id}-{view}-{theme}"
                             ctx, page = _open(size, theme, path)
                             assert page.locator(".pf-page").get_attribute("data-page") == page_id
+                            if page_id == "home":
+                                # The lazy three.js scene takes over the detector's box (#151)
+                                page.locator('.pf-det-box[data-renderer="webgl"]').wait_for()
                             _check_shell(page, name, theme, phone=size[0] <= 900)
+                            if page_id == "home" and view == "1440x900" and theme == "light":
+                                # Still one named image: the SVG, with the canvas hidden from AT
+                                det = page.locator(".pf-det-box")
+                                assert det.get_by_role("img").evaluate("e => e.tagName") == "svg"
+                                assert "Illustrative run" in det.get_by_role("img").get_attribute(
+                                    "aria-label"
+                                )
+                                assert det.locator("canvas").get_attribute("aria-hidden") == "true"
+                                # Nothing moves at rest, so nothing is drawn
+                                drawn = page.evaluate("window.__draws")
+                                page.wait_for_timeout(1000)
+                                assert drawn > 0
+                                assert page.evaluate("window.__draws") == drawn, "draws at rest"
                             page.screenshot(path=str(shots / f"147-{name}.png"))
                             if page_id == "home":
                                 page.screenshot(
