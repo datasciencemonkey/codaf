@@ -493,6 +493,43 @@
   }
 }
 
+/*
+ * Home → Launch (§9): the detector, the field, the vertex and the chips share a
+ * view-transition-name on both pages, so in document.startViewTransition (home/motion.ts) they
+ * stay put while the rest of the page cross-fades, in 420 ms on the one curve. The tokens live
+ * on .pf-page, which the transition's pseudo-elements do not inherit from, so the curve is
+ * written out.
+ */
+.pf-stage .pf-stage-detector {
+  view-transition-name: pf-detector;
+}
+
+.pf-stage .pf-field {
+  view-transition-name: pf-field;
+}
+
+.pf-stage .pf-vertex {
+  view-transition-name: pf-vertex;
+}
+
+.pf-stage .pf-chips {
+  view-transition-name: pf-chips;
+}
+
+:root:has(.pf-page)::view-transition-group(*),
+:root:has(.pf-page)::view-transition-old(*),
+:root:has(.pf-page)::view-transition-new(*) {
+  animation-duration: 420ms;
+  animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Launch adds a fifth chip: keep both rows at their own size rather than stretching one */
+:root:has(.pf-page)::view-transition-old(pf-chips),
+:root:has(.pf-page)::view-transition-new(pf-chips) {
+  width: auto;
+  height: auto;
+}
+
 /* ---- Launch (§7) ---- */
 
 /*
@@ -853,18 +890,51 @@ a.pf-code-url:hover {
   height: 26px;
 }
 
-.pf-vertex::before {
+.pf-vertex::before,
+.pf-vertex::after {
   content: "";
   position: absolute;
   inset: -9px;
   border: 1px solid var(--pf-lava);
   border-radius: 50%;
   opacity: 0.6;
-  transition: inset 200ms var(--pf-ease);
+  pointer-events: none;
+}
+
+/* The ring that expands on a press (§9); at rest it is not drawn */
+.pf-vertex::after {
+  opacity: 0;
 }
 
 .pf-vertex:hover:not(:disabled)::before {
   inset: -14px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pf-vertex::before {
+    transition: inset 200ms var(--pf-ease);
+  }
+
+  /*
+   * A press: a copy of the ring expands to the run folder's outer radius (392 in the drawing's
+   * units, set as --pf-fire-r by home/motion.ts) and fades, while the copy cross-fades to Launch
+   * or the workstation appears. The button itself does not move or scale.
+   */
+  .pf-beam[data-fire] .pf-vertex::after {
+    animation: pf-fire 420ms var(--pf-ease);
+  }
+}
+
+@keyframes pf-fire {
+  from {
+    inset: -9px;
+    opacity: 0.6;
+  }
+
+  to {
+    inset: calc(50% - var(--pf-fire-r, 392px));
+    opacity: 0;
+  }
 }
 
 .pf-vertex:disabled {
@@ -962,6 +1032,48 @@ a.pf-code-url:hover {
 
 @keyframes pf-ring-pulse {
   50% {
+    stroke: var(--pf-ring-strong);
+  }
+}
+
+/*
+ * Sign-in succeeds (§9): the step circle fills with Lava, and rings 1 to 5 flash to
+ * --pf-ring-strong in order, one beat apart, and settle over 300 ms (5 × 70 ms + 300 ms). A colour
+ * change that confirms an action, so it stays under reduced motion. Ring 5 is already drawn in
+ * --pf-ring-strong. An animated stroke shows over the WebGL canvas too.
+ */
+.pf-stage[data-flash="signin"] .pf-step-n {
+  transition:
+    background-color 300ms var(--pf-ease),
+    border-color 300ms var(--pf-ease),
+    color 300ms var(--pf-ease);
+}
+
+.pf-stage[data-flash="signin"] .pf-det > g:nth-of-type(-n + 5) > .pf-det-ring,
+.pf-stage[data-flash="signin"] .pf-det > g:nth-of-type(-n + 5) > .pf-det-ring-strong {
+  animation: pf-ring-flash 370ms var(--pf-ease);
+}
+
+.pf-stage[data-flash="signin"] .pf-det > g:nth-of-type(2) > .pf-det-ring {
+  animation-delay: 70ms;
+}
+
+.pf-stage[data-flash="signin"] .pf-det > g:nth-of-type(3) > .pf-det-ring {
+  animation-delay: 140ms;
+}
+
+.pf-stage[data-flash="signin"] .pf-det > g:nth-of-type(4) > .pf-det-ring {
+  animation-delay: 210ms;
+}
+
+.pf-stage[data-flash="signin"] .pf-det > g:nth-of-type(5) > .pf-det-ring-strong {
+  animation-delay: 280ms;
+}
+
+/* Strong for one beat (70 of 370 ms), then back to the ring as drawn */
+@keyframes pf-ring-flash {
+  0%,
+  19% {
     stroke: var(--pf-ring-strong);
   }
 }
@@ -1282,6 +1394,27 @@ a.pf-code-url:hover {
   height: auto;
   margin-top: 2%;
   aspect-ratio: 1;
+}
+
+/*
+ * As a layer row crosses the middle of the viewport (data-ring, HomeSections), its ring in the
+ * half-detector goes to ink at 2px in 200 ms; the others stay as drawn (§6.3, §9). The stop bars
+ * for rows 2 and 3 are already drawn at full opacity in this figure.
+ */
+.pf-wedge .pf-det > g > .pf-det-ring,
+.pf-wedge .pf-det > g > .pf-det-ring-strong {
+  transition:
+    stroke 200ms var(--pf-ease),
+    stroke-width 200ms var(--pf-ease);
+}
+
+.pf-wedge[data-ring="1"] .pf-det > g:nth-of-type(1) > .pf-det-ring,
+.pf-wedge[data-ring="2"] .pf-det > g:nth-of-type(2) > .pf-det-ring,
+.pf-wedge[data-ring="3"] .pf-det > g:nth-of-type(3) > .pf-det-ring,
+.pf-wedge[data-ring="4"] .pf-det > g:nth-of-type(4) > .pf-det-ring,
+.pf-wedge[data-ring="5"] .pf-det > g:nth-of-type(5) > .pf-det-ring-strong {
+  stroke: var(--pf-ink);
+  stroke-width: 2;
 }
 
 .pf-layer-list {

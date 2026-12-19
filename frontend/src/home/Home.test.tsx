@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AGENT_LABEL, ILLUSTRATIVE_EVENT, summarizeEvent } from "./eventDisplay/model";
 import { Home } from "./Home";
 
@@ -158,5 +158,38 @@ describe("Home sections (§6.3, §11)", () => {
       "At 0.9 or above the content is blocked and flagged to you. From 0.8 to 0.9 it is " +
         "flagged but not blocked.",
     );
+  });
+});
+
+describe("Home guardrails section (§6.3, §9)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("lights the ring of the layer row crossing the middle of the viewport, and none outside the list", () => {
+    let report: (entries: Partial<IntersectionObserverEntry>[]) => void = () => undefined;
+    let options: IntersectionObserverInit | undefined;
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(callback: typeof report, init?: IntersectionObserverInit) {
+          report = callback;
+          options = init;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const { container } = render(<Home />);
+    const wedge = container.querySelector<HTMLElement>(".pf-wedge")!;
+    const rows = [...container.querySelectorAll(".pf-layer")];
+    // A zero-height line across the middle of the viewport
+    expect(options?.rootMargin).toBe("-50% 0px -50% 0px");
+    expect(wedge.dataset.ring).toBeUndefined();
+
+    act(() => report([{ target: rows[1], isIntersecting: true }]));
+    expect(wedge.dataset.ring).toBe("2");
+    act(() => report([{ target: rows[1], isIntersecting: false }, { target: rows[2], isIntersecting: true }]));
+    expect(wedge.dataset.ring).toBe("3");
+    act(() => report([{ target: rows[2], isIntersecting: false }]));
+    expect(wedge.dataset.ring).toBeUndefined();
   });
 });
