@@ -20,6 +20,9 @@ Verified while building the shell that Home/Launch packages 2 to 6 build on. Des
   "submit lands in Chat with the turn sent" must carry `{ text, track }` across that remount
   (into `App`'s existing submit path), because the Launch page and `App` are never mounted at
   the same time.
+- Leaving the workstation for Home closes a live chat stream and drops the composer draft and an
+  in-progress secure-code sign-in. `App`'s cleanup is complete, so nothing leaks, and the initial
+  fetches run again on return.
 - `PAGE_HASH` (`#home`, `#launch`) and `WORKSTATION_HASH` (`#workspace`) are the link targets.
 - The workstation's way back is its rail brand: `<a class="codaf-brand-ident codaf-brand-home"
   href="#home">`. `App.test.tsx`'s old "no `<a>` anywhere" check is now scoped to the untrusted
@@ -67,6 +70,14 @@ Verified while building the shell that Home/Launch packages 2 to 6 build on. Des
   state. A page button is restyled by setting those variables on its class, `:hover` or
   `[aria-pressed]`, never by setting `background` directly, which the state resets would beat.
   Real Chrome asserts the hovered toggle stays transparent with a `--pf-ring-strong` border.
+- `.pf-page :where(a) { color: inherit }` is (0,1,0) for the same reason: a single class
+  (`.pf-mark`, a Lava CTA link with `--pf-on-lava` text) must be able to colour a link.
+- **Do not mount workstation components (`SecureCodeSignIn`, `btn-*` buttons) inside
+  `.pf-page`.** The reset strips their skin (it ties `.btn-primary` and wins on order, and its
+  state rules beat every workstation hover). Restyle them through `--pf-btn-*` or build
+  pf-* counterparts.
+- Every selector in `home.css` must contain `.pf-` (guarded): a bare element rule would leak into
+  the workstation through the shared bundle.
 - Vitest blanks CSS unless it matches `css.include` in `vite.config.ts`. That list now holds
   `styles.css`, `home.css` and `@fontsource/dm-(sans|mono)/`, so `?raw` reads real source.
 

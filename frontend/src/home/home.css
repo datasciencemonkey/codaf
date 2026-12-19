@@ -129,7 +129,8 @@
   box-shadow: none;
 }
 
-.pf-page a {
+/* (0,1,0), like the button reset, so a single class can still colour a link */
+.pf-page :where(a) {
   color: inherit;
 }
 

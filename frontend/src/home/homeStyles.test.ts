@@ -97,6 +97,16 @@ describe("home.css tokens", () => {
     }
   });
 
+  it("scopes every rule under a pf-* element, so nothing restyles the workstation", () => {
+    // A bare `button {}` or `h1 {}` here would leak into the workstation through the bundle
+    const selectorList = [...bare.matchAll(/([^{}]+)\{/g)]
+      .map((m) => m[1].trim())
+      .filter((sel) => !sel.startsWith("@"));
+    for (const selector of selectorList) {
+      for (const part of selector.split(",")) expect(part.trim(), selector).toMatch(/\.pf-/);
+    }
+  });
+
   it("reads only its own tokens, so the workstation palette never bleeds in", () => {
     const used = new Set([...bare.matchAll(/var\((--[a-z0-9-]+)/g)].map((m) => m[1]));
     expect([...used].filter((v) => !v.startsWith("--pf-"))).toEqual([]);
@@ -131,6 +141,12 @@ describe("home.css constraints (design spec §4.3, §12)", () => {
         ".pf-page button:active:not(:disabled):not(.btn-ghost):not(.codaf-nav-btn):not(.codaf-palette-item)"
       )
     ).toMatch(/box-shadow:\s*none/);
+  });
+
+  it("lets a single class colour a page link", () => {
+    // `.pf-page a` is (0,1,1) and would beat `.pf-mark` / a Lava CTA link's colour (0,1,0)
+    expect(bare).not.toMatch(/\.pf-page a\s*\{/);
+    expect(declarations(".pf-page :where(a)")).toMatch(/color:\s*inherit/);
   });
 
   it("draws the 2px ink focus outline at 3px offset (§15)", () => {
