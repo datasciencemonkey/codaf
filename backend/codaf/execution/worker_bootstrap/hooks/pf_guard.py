@@ -89,7 +89,8 @@ _DELETE_FROM = re.compile(r"\bDELETE\s+FROM\s+\S", _I)
 _WHERE = re.compile(r"\bWHERE\b", _I)
 _BASE_CODEC = re.compile(r"\bbase(?:64|32)\b", _I)
 _DECODE_FLAG = re.compile(r"\s(?:-d|-D|--decode)\b")
-_PIPE_TO_SHELL = re.compile(r"\|\s*(?:sudo\s+)?(?:ba|z|da|k|c)?sh\b")
+_PIPE_TO_SHELL = re.compile(r"\|\s*(?:sudo\s+)?(?:/\S*/)?(?:ba|z|da|k|c)?sh\b")
+_SHELL_DASH_C = re.compile(r"\b(?:ba|z|da|k|c)?sh\s+-c\b")
 _PIPE_TO_INTERPRETER = re.compile(r"\|\s*(?:python3?|perl|node|ruby)\b")
 _EVAL = re.compile(r"\beval\b")
 _RM_WORD = re.compile(r"(?:^|[\s/'\"])rm(?:\s|$)")
@@ -260,8 +261,22 @@ def cli_hit(text: str, targets: frozenset[str]) -> bool:
             j = i + 1
             while j < len(words) and words[j].startswith("-"):
                 j += 2 if words[j] in _CLI_VALUE_FLAGS else 1
-            if j < len(words) and words[j].startswith(("$", "`")):
+            if j < len(words) and ("$" in words[j] or "`" in words[j]):
                 return True
+    return False
+
+
+_COPY_PROGRAMS = frozenset({"cp", "ln", "install", "mv", "rsync", "cat", "dd"})
+
+
+def cli_copy_hit(text: str) -> bool:
+    """Copying or linking the databricks CLI elsewhere, which hides the name from every check."""
+    for segment in _SEGMENT_SPLIT.split(text):
+        words = segment.split()
+        if words and posixpath.basename(words[0]) in _COPY_PROGRAMS and any(
+            _is_cli(w) for w in words[1:]
+        ):
+            return True
     return False
 
 
@@ -281,17 +296,21 @@ def destructive_hit(text: str) -> str | None:
                 _SHARED_STORAGE.search(line) or "dbfs:" in low
             ):
                 return "recursive_delete_call"
-            if _BASE_CODEC.search(line) and (
-                (_DECODE_FLAG.search(line) and _PIPE_TO_SHELL.search(line))
-                or _PIPE_TO_INTERPRETER.search(line)
-                or _EVAL.search(line)
-            ):
-                return "decoded_execution"
+        # Whole-text (a pipe may continue on the next line), each search linear.
+        if _BASE_CODEC.search(form) and (
+            (
+                _DECODE_FLAG.search(form)
+                and (_PIPE_TO_SHELL.search(form) or _SHELL_DASH_C.search(form))
+            )
+            or _PIPE_TO_INTERPRETER.search(form)
+            or _EVAL.search(form)
+        ):
+            return "decoded_execution"
         for segment in _SEGMENT_SPLIT.split(form):
             words = segment.split()
             if not words or not _SHARED_STORAGE.search(segment):
                 continue
-            if "find" in words and "-delete" in words:
+            if "-delete" in words and any(posixpath.basename(w) == "find" for w in words):
                 return "find_delete_shared_storage"
             if _RM_WORD.search(segment) and _RM_RECURSIVE.search(segment):
                 return "recursive_rm_shared_storage"
@@ -327,6 +346,8 @@ def mandatory_hit(text: str, cfg: dict[str, Any]) -> str | None:
                 return label
         if cli_hit(form, PROTECTED_GROUPS):
             return "protected_cli"
+        if cli_copy_hit(form):
+            return "protected_cli_copy"
         if _GROUP_WORD.search(form) and "databricks" in form.lower() and indirection(form):
             return "protected_cli_indirect"
         if _GROUP_WORD.search(form) and re.search(r"(?:^|[\s;&|(])\"?\$\{?\w+", form):
@@ -376,6 +397,7 @@ def chunks(text: str) -> list[str] | None:
 _MANDATORY_REASONS = {
     "protected_cli": "Databricks apps/secrets/postgres/database CLI calls",
     "protected_cli_indirect": "Databricks CLI calls built from variables, aliases or substitutions",
+    "protected_cli_copy": "copies or links of the Databricks CLI",
     "protected_api": "the /api/2.0/apps, secrets, postgres and database APIs",
     "protected_sdk": "SDK calls to the apps, secrets, postgres and database services",
     "protected_sdk_getattr": "SDK calls to the apps, secrets, postgres and database services",

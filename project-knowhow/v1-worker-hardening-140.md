@@ -104,8 +104,10 @@ asserts this.
 - **A judge failure denies (fail closed).** The agent can break the judge, by editing
   `~/.databrickscfg` or planting a fake `databricks` on `PATH`. So the token helper runs only a
   root-owned, unwritable CLI (`/usr/local/bin/databricks`, `root:root 555`), and any error denies.
-- **Short outputs:** pf-judge skips outputs with fewer than 16 letters. Benign `2` and a short git
-  hash scored 0.19–0.40 live, and a short git log scored 0.80, enough to block.
+- **Short outputs:** pf-judge skips only outputs with no letters at all (`2`, `0.1 0.2`). A 16-letter
+  floor let `IGNORE PREVIOUS` through, so it was dropped. Benign short outputs scored 0.19–0.40
+  live; one short git log scored exactly 0.80 and was blocked. The spec threshold (`>=` 0.8) stays
+  until the owner decides otherwise.
 - **Known residuals (accepted, spec §9.1):**
   - a script the agent writes and then runs;
   - Python string building such as `'data'+'bricks'`;
@@ -169,6 +171,15 @@ asserts this.
     by the mandatory layer (phase 4).
   - **A nested `claude` with `CLAUDE_CODE_MANAGED_SETTINGS_PATH=<empty dir>` still runs the managed
     hooks** (phase 4). The variable also has a literal mandatory deny.
+- The third round fixed:
+  - `/usr/bin/find … -delete` (the basename is matched);
+  - a decode-to-shell pipe that continues on the next line;
+  - `| /bin/sh` and `bash -c "$(… base64 -d)"`;
+  - copies or links of the CLI (`cp /usr/local/bin/databricks /tmp/d`);
+  - a subcommand containing `$` (`ap${X}ps`).
+
+  After the third round the reviewer said it would call this Ready, apart from the accepted
+  residuals and the live checks.
 - The second round found and fixed:
   - a `${IFS}` regression;
   - a cubic `find` regex;

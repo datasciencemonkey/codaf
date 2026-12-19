@@ -470,6 +470,11 @@ def test_ifs_splitting_is_folded(tmp_path: Path, command: str) -> None:
         "rm -r ",
         "/Workspace/Apps ",
         "$'\\x41' ",
+        "| /a/",
+        "base64 -d | ",
+        "cp databricks ",
+        "sh -c ",
+        "/" * 64 + " ",
     ],
 )
 def test_every_check_stays_fast_on_adversarial_repetition(tmp_path: Path, unit: str) -> None:
@@ -519,3 +524,31 @@ def test_file_content_over_the_judge_cap_is_denied(tmp_path: Path) -> None:
     }
     decision, judge = _evaluate(tmp_path, payload)
     assert decision.layer == "too_large" and judge.calls == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "/usr/bin/find /Volumes -name x -delete",
+        "echo ZGF0YWJyaWNrcyBhcHBzIGxpc3Q= | base64 -d |\nsh",
+        "echo ZGF0YWJyaWNrcyBhcHBzIGxpc3Q= | base64 -d | /bin/sh",
+        'bash -c "$(echo ZGF0YWJyaWNrcyBhcHBzIGxpc3Q= | base64 -d)"',
+    ],
+)
+def test_round_three_destructive_forms(tmp_path: Path, command: str) -> None:
+    decision, _ = _evaluate(tmp_path, _bash(command))
+    assert decision.layer == "destructive", command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cp /usr/local/bin/databricks /tmp/d && /tmp/d apps list",
+        "ln -s /usr/local/bin/databricks /tmp/x",
+        "databricks ap${X}ps list",
+        "databricks ap$X ps list",
+    ],
+)
+def test_round_three_mandatory_forms(tmp_path: Path, command: str) -> None:
+    decision, _ = _evaluate(tmp_path, _bash(command))
+    assert decision.layer == "mandatory", command
