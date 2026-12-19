@@ -3,19 +3,26 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
+import hashlib
+import io
 import json
 import re
 import time
+import zipfile
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from codaf.auth.secure_code import secure_code_credential_provider
 from codaf.db.pool import request_db_connection
+from codaf.evidence.templates import MEDIA_TYPES, EvidenceKind
 from codaf.execution.artifacts import ArtifactSecurityError, safe_iter_event_lines
 from codaf.execution.worker_bootstrap.files import INJECTION_BLOCK_THRESHOLD
 
@@ -124,6 +131,68 @@ def judge_flags_and_totals(data: Any) -> tuple[list[dict[str, Any]], int, int]:
     return flags, flags_total, blocked_total
 
 
+# --- Evidence pack (#181) ------------------------------------------------------------------
+# The newest `evidence_pack` event (source worker, app-built after the bundle check) is joined
+# as `ep` without its `contents`. Downloads read the contents and re-check each sha256.
+_PWAF_OVERALL = frozenset({"PASS", "WARN", "FAIL"})
+_PWAF_COUNTS = ("PASS", "FAIL", "WARN", "SKIP")
+_EVIDENCE_NAME = re.compile(r"[^/\\\x00-\x1f\x7f]{1,200}")
+
+
+def _evidence_files(data: dict[str, Any]) -> list[tuple[int, dict[str, Any]]]:
+    """``(index, file)`` for each well-formed listed file; the index addresses ``contents``."""
+    files = data.get("files")
+    out: list[tuple[int, dict[str, Any]]] = []
+    for i, f in enumerate(files if isinstance(files, list) else []):
+        if not isinstance(f, dict) or not isinstance(f.get("name"), str):
+            continue
+        if not _EVIDENCE_NAME.fullmatch(f["name"]) or f["name"] in {".", ".."}:
+            continue
+        if f.get("kind") not in {k.value for k in EvidenceKind}:
+            continue
+        sha = f.get("sha256")
+        if not (isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha)):
+            continue
+        out.append((i, f))
+    return out
+
+
+def _evidence(run_id: str, data: Any) -> dict[str, Any] | None:
+    if not isinstance(data, dict):
+        return None
+    pwaf = data.get("pwaf") if isinstance(data.get("pwaf"), dict) else {}
+    counts = pwaf.get("summary") if isinstance(pwaf.get("summary"), dict) else {}
+    ua = data.get("user_agent") if isinstance(data.get("user_agent"), dict) else {}
+    pr_url = _str(data.get("pr_url"), 300)
+    base = f"/api/runs/{quote(run_id, safe='')}/evidence"
+    return {
+        "title": _str(data.get("title"), 120),
+        "track": _str(data.get("track"), 32),
+        "programme": _str(data.get("programme"), 16),
+        "pr_url": pr_url if pr_url and pr_url.startswith("https://github.com/") else None,
+        "pwaf": {
+            "overall": pwaf.get("overall") if pwaf.get("overall") in _PWAF_OVERALL else None,
+            "summary": {k: _count(counts.get(k), 0) for k in _PWAF_COUNTS},
+        },
+        "user_agent": {
+            "found": ua.get("found") is True,
+            "hits_total": _count(ua.get("hits_total"), 0),
+        },
+        "build_report": "found" if data.get("build_report") == "found" else "missing",
+        "files": [
+            {
+                "name": f["name"],
+                "kind": f["kind"],
+                "size": _count(f.get("size"), 0),
+                "url": f"{base}/{i}",
+            }
+            for i, f in _evidence_files(data)
+        ],
+        "zip_url": f"{base}.zip",
+        "stored_in": _str(data.get("stored_in"), 400),
+    }
+
+
 def _run_results(
     *,
     state: str,
@@ -132,6 +201,8 @@ def _run_results(
     pr_url: str | None,
     data: Any,
     signed_out: bool,
+    run_id: str = "",
+    evidence: Any = None,
 ) -> dict[str, Any]:
     """``worker_summary`` is ``runs.summary`` only (worker-written): agent report text never
     picks the outcome or shows as the reason."""
@@ -173,6 +244,7 @@ def _run_results(
         "judge_blocked_total": blocked_total,
         "sign_in_required": sign_in,
         "convenience_only": True,
+        "evidence": _evidence(run_id, evidence),
     }
 
 
@@ -197,7 +269,8 @@ async def list_runs(request: Request) -> dict[str, Any]:
                    t.title,
                    GREATEST(r.last_event_at, ev.newest_at),
                    rr.data,
-                   r.summary
+                   r.summary,
+                   ep.data
             FROM recent r
             LEFT JOIN codaf.tickets t
               ON t.factory_id = r.factory_id AND t.issue_number = r.issue_number
@@ -209,6 +282,11 @@ async def list_runs(request: Request) -> dict[str, Any]:
                 WHERE e.run_id = r.run_id AND e.type = 'run_results' AND e.source = 'run_folder'
                 ORDER BY e.event_id DESC LIMIT 1
             ) rr ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT e.data - 'contents' AS data FROM codaf.events e
+                WHERE e.run_id = r.run_id AND e.type = 'evidence_pack' AND e.source = 'worker'
+                ORDER BY e.event_id DESC LIMIT 1
+            ) ep ON TRUE
             ORDER BY r.started_at DESC
             """
         )
@@ -237,6 +315,8 @@ async def list_runs(request: Request) -> dict[str, Any]:
                     pr_url=r[7],
                     data=r[12],
                     signed_out=signed_out,
+                    run_id=str(r[0]),
+                    evidence=r[14],
                 ),
             }
             for r in rows
@@ -257,7 +337,8 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
                    t.title,
                    GREATEST(r.last_event_at, ev.newest_at),
                    rr.data,
-                   r.summary
+                   r.summary,
+                   ep.data
             FROM codaf.runs r
             LEFT JOIN codaf.tickets t
               ON t.factory_id = r.factory_id AND t.issue_number = r.issue_number
@@ -269,6 +350,11 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
                 WHERE e.run_id = r.run_id AND e.type = 'run_results' AND e.source = 'run_folder'
                 ORDER BY e.event_id DESC LIMIT 1
             ) rr ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT e.data - 'contents' AS data FROM codaf.events e
+                WHERE e.run_id = r.run_id AND e.type = 'evidence_pack' AND e.source = 'worker'
+                ORDER BY e.event_id DESC LIMIT 1
+            ) ep ON TRUE
             WHERE r.run_id = %s
             """,
             (run_id,),
@@ -300,8 +386,79 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
             pr_url=r[9],
             data=r[16],
             signed_out=await _secure_code_signed_out(request),
+            run_id=str(r[0]),
+            evidence=r[18],
         ),
     }
+
+
+async def _evidence_contents(request: Request, run_id: str) -> dict[int, tuple[str, str, bytes]]:
+    """``{index: (name, media type, bytes)}`` of every verified file of the run's newest pack.
+
+    404 when there is no worker-recorded pack or any listed file fails its sha256 check (a pack
+    is served whole or not at all).
+    """
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        cur = await conn.execute(
+            """
+            SELECT e.data FROM codaf.events e
+            WHERE e.run_id = %s AND e.type = 'evidence_pack' AND e.source = 'worker'
+            ORDER BY e.event_id DESC LIMIT 1
+            """,
+            (run_id,),
+        )
+        row = await cur.fetchone()
+    data = row[0] if row is not None else None
+    contents = data.get("contents") if isinstance(data, dict) else None
+    if not isinstance(contents, list):
+        raise HTTPException(status_code=404, detail="No evidence pack for this run")
+    out: dict[int, tuple[str, str, bytes]] = {}
+    for i, f in _evidence_files(data):
+        raw = contents[i] if i < len(contents) else None
+        try:
+            blob = base64.b64decode(raw, validate=True) if isinstance(raw, str) else None
+        except (binascii.Error, ValueError):
+            blob = None
+        if blob is None or hashlib.sha256(blob).hexdigest() != f["sha256"]:
+            raise HTTPException(status_code=404, detail="The evidence pack failed its check")
+        out[i] = (f["name"], MEDIA_TYPES[EvidenceKind(f["kind"])], blob)
+    if not out:
+        raise HTTPException(status_code=404, detail="No evidence pack for this run")
+    return out
+
+
+def _attachment(name: str, media_type: str, body: bytes) -> Response:
+    ascii_name = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "evidence"
+    return Response(
+        content=body,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": (
+                f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name, safe='')}"
+            ),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get("/{run_id}/evidence.zip")
+async def download_evidence_pack(run_id: str, request: Request) -> Response:
+    files = await _evidence_contents(request, run_id)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, _media, blob in files.values():
+            zf.writestr(zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0)), blob)
+    return _attachment(f"evidence-{run_id}.zip", "application/zip", buf.getvalue())
+
+
+@router.get("/{run_id}/evidence/{index}")
+async def download_evidence_file(run_id: str, index: int, request: Request) -> Response:
+    files = await _evidence_contents(request, run_id)
+    if index not in files:
+        raise HTTPException(status_code=404, detail="No such evidence file")
+    return _attachment(*files[index])
 
 
 @router.get("/{run_id}/stream")
