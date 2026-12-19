@@ -1,9 +1,11 @@
 """MainAgent: the chat agent embedded in the PartyFact app (spec §5, §5.1). Contract only.
 
-Issue 8 implements it on an embedded Agent Bricks ``DurableAgentServer`` (OpenAI Agents SDK
-template) and retires ``backend/codaf/llm/orchestrator.py``. Until then the orchestrator stays
-the v1 chat path (§19). The adapter exists so the embed can later move to a sibling app as a
-deployment change, not a rewrite (§16 O6).
+Issue 8 (#182) implements it as ``codaf.agentbricks.agent.AgentBricksMainAgent`` on an embedded
+Agent Bricks ``DurableAgentServer`` (OpenAI Agents SDK), selected with
+``CODAF_MAIN_AGENT=agentbricks`` through the ``main_agent`` component slot. The orchestrator stays
+the default (and Marketplace) chat path until parity is verified live; retiring
+``backend/codaf/llm/orchestrator.py`` is a follow-up. The adapter exists so the embed can later
+move to a sibling app as a deployment change, not a rewrite (§16 O6).
 
 Invariants every implementation keeps:
 
