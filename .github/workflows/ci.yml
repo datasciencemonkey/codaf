@@ -58,6 +58,11 @@ jobs:
         env:
           CODAF_REQUIRE_CHROME: "1"
         run: uv run pytest -v -rA -m chrome
+      - name: Chat CUJ through the Agent Bricks main agent (#182, the dev target's main agent)
+        env:
+          CODAF_REQUIRE_CHROME: "1"
+          CODAF_MAIN_AGENT: agentbricks
+        run: uv run pytest -v -rA -m chrome tests/test_e2e_playwright_cuj.py
 
   terminal:
     # The Browser Terminal is off by default (enable_terminal=false on every target), so its
