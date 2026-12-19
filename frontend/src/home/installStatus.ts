@@ -70,9 +70,9 @@ export function installRows(status: InstallStatus | null): [string, string][] {
   if (status.sandboxes) rows.push(["Sandboxes", sandboxesText(status.sandboxes)]);
   if (status.judge) {
     const { warehouseId, block, flag } = status.judge;
-    const warehouse = warehouseId ? `Warehouse ${warehouseId}` : "Warehouse auto-discovered in the Sandbox";
+    const warehouse = warehouseId ? `Configured warehouse ${warehouseId}` : "Warehouse auto-discovered in the Sandbox";
     rows.push(["Injection judge", `${warehouse} · blocks ≥ ${block}, flags ${flag}–${block}`]);
   }
-  if (status.tracing) rows.push(["Tracing", "Unknown: the app can't check it"]);
+  if (status.tracing) rows.push(["Tracing", "Unknown: not checked by this app"]);
   return rows;
 }

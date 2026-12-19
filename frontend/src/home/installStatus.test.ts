@@ -26,7 +26,7 @@ describe("install readout rows", () => {
 
   it("names the judge's warehouse, or says the Sandbox finds one, with the score bands", async () => {
     expect(await rowsFor({ injection_judge: { warehouse_id: "abc123", ...BANDS } })).toEqual([
-      ["Injection judge", "Warehouse abc123 · blocks ≥ 0.9, flags 0.8–0.9"],
+      ["Injection judge", "Configured warehouse abc123 · blocks ≥ 0.9, flags 0.8–0.9"],
     ]);
     expect(await rowsFor({ injection_judge: { warehouse_id: null, ...BANDS } })).toEqual([
       ["Injection judge", "Warehouse auto-discovered in the Sandbox · blocks ≥ 0.9, flags 0.8–0.9"],
@@ -35,7 +35,7 @@ describe("install readout rows", () => {
 
   it("says tracing is unknown when the backend cannot tell", async () => {
     expect(await rowsFor({ unified_tracing: { state: "unknown" } })).toEqual([
-      ["Tracing", "Unknown: the app can't check it"],
+      ["Tracing", "Unknown: not checked by this app"],
     ]);
   });
 

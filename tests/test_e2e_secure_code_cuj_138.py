@@ -275,11 +275,15 @@ _READOUT_JS = (
     "() => [...document.querySelectorAll('.pf-readout tr')]"
     ".map((tr) => [...tr.cells].map((c) => c.textContent))"
 )
-_JUDGE_ROW = [
-    "Injection judge",
-    "Warehouse auto-discovered in the Sandbox · blocks ≥ 0.9, flags 0.8–0.9",
-]
-_TRACING_ROW = ["Tracing", "Unknown: the app can't check it"]
+_ROW_NAMES_SIGNED_OUT = ["Identity", "Reach", "Runs", "Sandboxes", "Injection judge", "Tracing"]
+# Every readout cell can be seen (scrolled to, not clipped or covered), even on a short window
+# where the chips wrap (#163)
+_READOUT_VISIBLE_JS = """() => [...document.querySelectorAll('.pf-readout td')].every((c) => {
+    c.scrollIntoView({block: 'center'});
+    const r = c.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + Math.min(r.width - 1, 10), r.top + r.height / 2);
+    return hit !== null && c.contains(hit);
+})"""
 
 
 def _launch_journey(
@@ -322,16 +326,17 @@ def _launch_journey(
         "() => document.activeElement?.textContent === 'Sign in with secure code'"
     )
     assert step.get_attribute("data-state") == "signed-out"
-    # §7.3's six rows, from /api/me, the secure-code status and /api/setup/status (#163)
+    # §7.3's six rows, from /api/me, the secure-code status and /api/setup/status (#163). The
+    # copy itself is installStatus.test.ts's; here the rows are wired and visible.
     page.wait_for_function(f"() => ({_READOUT_JS})().length === 6")
-    assert page.evaluate(_READOUT_JS) == [
-        ["Identity", "owner-138"],
-        ["Reach", "OBO, limited"],
-        ["Runs", "Need the secure-code sign-in"],
-        ["Sandboxes", "Checked after the secure-code sign-in"],
-        _JUDGE_ROW,
-        _TRACING_ROW,
-    ]
+    rows = page.evaluate(_READOUT_JS)
+    assert [r[0] for r in rows] == _ROW_NAMES_SIGNED_OUT
+    assert rows[0][1] == "owner-138"
+    page.set_viewport_size({"width": 1024, "height": 760})
+    assert page.evaluate(_READOUT_VISIBLE_JS)
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.evaluate("() => window.scrollTo(0, 0)")
+    sandboxes_signed_out = rows[3][1]
     _assert_contained(page, "Launch signed out")
 
     page.get_by_role("button", name="Sign in with secure code").click()
@@ -383,10 +388,12 @@ def _launch_journey(
     assert flash == [f"pf-ring-flash {d}s 0.37s" for d in ("0", "0.07", "0.14", "0.21", "0.28")]
     assert "Signed in as you · all-apis · renews until" in (step.text_content() or "")
     # Signed in, the Sandboxes row is read again: the mock workspace answers the list probe
-    page.wait_for_function(f"() => ({_READOUT_JS})()[3]?.[1] === 'Reachable'")
+    page.wait_for_function(
+        f"(before) => ({_READOUT_JS})()[3]?.[1] !== before", arg=sandboxes_signed_out
+    )
     rows = page.evaluate(_READOUT_JS)
-    assert [r[0] for r in rows[:3]] == ["Identity", "Reach", "Renews until"]
-    assert rows[3:] == [["Sandboxes", "Reachable"], _JUDGE_ROW, _TRACING_ROW]
+    assert [r[0] for r in rows] == ["Identity", "Reach", "Renews until", *_ROW_NAMES_SIGNED_OUT[3:]]
+    assert rows[3][1] == "Reachable"
     _no_secrets("Launch signed in")
     _assert_contained(page, "Launch signed in")
     page.screenshot(path=str(shots / "150-cuj-launch-signed-in.png"))

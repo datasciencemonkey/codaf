@@ -23,19 +23,31 @@ the readout in `Launch.tsx` and the `.pf-stage-launch` / `.pf-readout-launch` ru
 - `runtime.attach_to` now puts `sandbox_client` and `prepare_worker` on the main app's state.
 
 ## Sandboxes reachability (cached, never a create)
-- Every `SdkSandboxClient._call` records the outcome: success, or `NotFound` on a call that maps
-  it (`get`/`delete`/`exec` of a gone Sandbox: the API answered), counts as `reachable`; any other
-  SDK error is `unreachable` with its type name. Errors our own code raises (`SandboxClientError`
-  inside `fn`) are not recorded.
-- `reachability()` returns `needs_sign_in` with **no call** when the secure-code credential is
-  unavailable (v1 has no OBO Sandbox path; spec §19). Signed out always wins, even over a fresh
-  cached answer.
-- Otherwise it reuses the last outcome if it is at most **`REACHABILITY_MAX_AGE_SECONDS` = 300 s**
-  old. A stale one triggers one probe: `next(iter(api.list_sandboxes(page_size=1)), None)`, a
-  single `GET /api/2.0/sandboxes?page_size=1` (the SDK generator fetches page 2 only if iterated).
-  It is bounded by `REACHABILITY_PROBE_TIMEOUT_SECONDS` = 4 s (recorded as `TimeoutError`) and is
-  single-flight: concurrent page loads await one shared task (`asyncio.shield`). The workstation
-  also reads `/api/setup/status` on every refresh, so the TTL caps probes at one per 5 min.
+- Every `SdkSandboxClient._call` can record an outcome. A success, or `NotFound` on a call that
+  maps it (`get`/`delete`/`exec` of a gone Sandbox: the API answered), records `reachable`.
+  `_out_of_reach` decides which failures record `unreachable`: transport errors (anything not a
+  `DatabricksError`), `PermissionDenied`, `Unauthenticated`, `NotImplemented` and the 5xx outage
+  types. Any other API error (`BadRequest`, a conflict on a stopping Sandbox) is an answer and
+  leaves the cache alone. Errors our own code raises inside `fn` are not recorded.
+- `reachability()`:
+  - Signed out (credential unavailable): `needs_sign_in`, **no call**, whatever is cached (v1 has
+    no OBO Sandbox path; spec §19).
+  - Fresh (at most **`REACHABILITY_MAX_AGE_SECONDS` = 300 s** old): the last outcome.
+  - Stale: the last outcome **at once**, while one background probe refreshes it. The workstation
+    reads `/api/setup/status` inside `refreshLiveState`, which action flows await, so it must
+    never wait on a probe.
+  - Nothing yet: wait for the probe, at most `REACHABILITY_PROBE_TIMEOUT_SECONDS` = 4 s. The
+    probe task is `asyncio.shield`ed, so a caller's timeout does not cancel it and its answer is
+    cached for the next read.
+- The probe is `next(iter(api.list_sandboxes(page_size=1)), None)`: a single
+  `GET /api/2.0/sandboxes?page_size=1` (the SDK generator fetches page 2 only if iterated). It is
+  single-flight: concurrent callers share one task. Any list failure records `unreachable` with
+  the error type.
+- **Never put a deadline around `access_token()`.** It may run a single-use refresh at the IdP;
+  cancelling it mid-POST loses the rotated token and pauses the sign-in (review finding). The
+  probe fetches the token unbounded and bounds only the list call.
+- A token failure while the provider still says available (a transient `REFRESH_FAILED`) reports
+  `unreachable` / `CredentialUnavailableError`, not `needs_sign_in`.
 - The CUJ's mock workspace (`tests/secure_code_idp.py`) answers `GET /api/2.0/sandboxes` and
   records every Sandboxes call; the CUJ asserts the set is only that GET.
 
@@ -44,8 +56,13 @@ the readout in `Launch.tsx` and the `.pf-stage-launch` / `.pf-readout-launch` ru
 - Sandboxes: "Reachable", "Not reachable (<ErrorType>)" ("(timed out)" for `TimeoutError`),
   "Checked after the secure-code sign-in" signed out (not "Enabled"/"Not enabled": a failed call
   does not prove the feature is off).
-- Injection judge: "Warehouse <id> · blocks ≥ 0.9, flags 0.8–0.9", or "Warehouse auto-discovered
-  in the Sandbox · …". Tracing: "Unknown: the app can't check it".
+- Injection judge: "Configured warehouse <id> · blocks ≥ 0.9, flags 0.8–0.9", or "Warehouse
+  auto-discovered in the Sandbox · …". Tracing: "Unknown: not checked by this app".
+- **Deviations from the spec's §7.3 table** (its values were the reference's sample values):
+  "Enabled / Not enabled" became reachable / not reachable / checked after sign-in (a failed call
+  does not prove the feature is off); "Warehouse found / No warehouse" became the configured id
+  or auto-discovery plus the bands (the app does not check the warehouse); "On / Not enabled on
+  this workspace" became "Unknown" (nothing cheap can read it).
 - Launch reads the status once the sign-in state is known and again when signed-in flips, so
   the Sandboxes row moves from the sign-in note to the probe result after sign-in.
 - Home: its readout is the illustrative run (§6.2), and "Before you start" stays text only. None
@@ -66,10 +83,14 @@ the readout in `Launch.tsx` and the `.pf-stage-launch` / `.pf-readout-launch` ru
   size from 1000px tall. Measured gap from the chips block to the caption is 10px everywhere from
   1440×1080 down to 1280×760, and the bottom margin is 34px at ≥ 1000px, 23.6px at 900px and
   8.8px at 760px.
-- Not fixed (pre-existing on main): at 901–1024px wide and about 760px tall the chips wrap to two
-  or three lines, and main's three-row readout already overlapped them. Now the readout is pushed
-  below the chips instead, and the stage clips its last row (about 37px at 1024×760, 59px at
-  901×760).
+- At 901–1100px wide the chips wrap to two or three lines (main's three-row readout already
+  overlapped them at about 760px tall). There `.pf-stage-launch` is `overflow: clip visible`, so the
+  stage clips only sideways: the readout runs below the stage and the page scrolls to it (37px at
+  1024×760, 12px at 1024×1000). The detector is at most 66vw there, so at most a sliver of its
+  bottom ring shows below the stage. The last grid track is `minmax(0, 34px)`.
+- Scanned 901–1920px wide × 760–1000px tall (throwaway script): every readout cell is visible
+  after scrolling to it, the chips-to-caption gap is 10px, and nothing scrolls sideways. The
+  Launch CUJ checks visibility at 1024×760.
 - Values wrap at their " · " separators first: each part is an `inline-block` `.pf-keep` span,
   with the separator kept at the end of the earlier part. `textContent` is unchanged. Row names are
   `nowrap`.

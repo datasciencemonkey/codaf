@@ -1049,7 +1049,7 @@ a.pf-code-url:hover {
   .pf-stage-launch {
     display: grid;
     grid-template-columns: var(--pf-pad) minmax(0, 46vw);
-    grid-template-rows: calc(55.5% + 46px) auto minmax(10px, 1fr) auto 34px;
+    grid-template-rows: calc(55.5% + 46px) auto minmax(10px, 1fr) auto minmax(0, 34px);
   }
 
   .pf-stage-launch > .pf-under {
@@ -1071,6 +1071,18 @@ a.pf-code-url:hover {
 
   .pf-readout-launch td {
     padding-block: clamp(2px, calc(2.083vh - 13.83px), 7px);
+  }
+}
+
+/*
+ * Below 1100px the chips wrap to two or three lines, and on a short window the readout then runs
+ * past the stage's bottom. There the stage clips only sideways, so the rows stay visible and the
+ * page scrolls to them. The detector is at most 66vw there, so at most a sliver of its bottom
+ * ring shows below the stage.
+ */
+@media (min-width: 901px) and (max-width: 1100px) {
+  .pf-stage-launch {
+    overflow: clip visible;
   }
 }
 
