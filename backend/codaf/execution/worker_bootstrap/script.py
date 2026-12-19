@@ -6,9 +6,10 @@ The script is generated per attempt, but its only variable parts are the attempt
 1. creates PartyFact's directories ``0755 root:root``;
 2. writes each fixed file through a temp file in the same directory, ``chown root:root``,
    ``chmod`` 0644 (scripts 0755), then an atomic ``mv``;
-3. removes ``sandbox-agent`` from every privileged group it is in (root, docker, sudo, admin,
+3. creates the worker's ``/workspace/codaf`` owned by ``sandbox-agent`` (the image has none);
+4. removes ``sandbox-agent`` from every privileged group it is in (root, docker, sudo, admin,
    wheel, disk, lxd, shadow) and deletes ``/etc/sudoers.d/sandbox-agent``;
-4. writes the sentinel ``/opt/partyfact/bootstrap.done`` (the attempt ID) last.
+5. writes the sentinel ``/opt/partyfact/bootstrap.done`` (the attempt ID) last.
 
 Any failing command trips the ``ERR`` trap, which writes ``bootstrap.failed`` and stops before
 the sentinel. ``prefix`` and ``path_env`` exist so tests can execute the real script under a
@@ -37,6 +38,9 @@ BOOTSTRAP_FAILED_PATH = f"{PARTYFACT_ROOT}/bootstrap.failed"
 SUDOERS_PATH = f"/etc/sudoers.d/{WORKER_USER}"
 DEFAULT_PATH_ENV = "/usr/sbin:/usr/bin:/sbin:/bin"
 PRIVILEGED_GROUPS = ("root", "docker", "sudo", "admin", "wheel", "disk", "lxd", "shadow")
+# The run's working directory. The image has no /workspace and sandbox-agent cannot create it
+# under the root-owned / (verified live, #140), so root creates it, owned by sandbox-agent.
+WORKER_WORK_DIRS = ("/workspace", "/workspace/codaf")
 
 MANAGED_DIRS = (
     PARTYFACT_ROOT,
@@ -119,6 +123,8 @@ def _lines(plan: BootstrapPlan, prefix: str, path_env: str) -> Iterable[str]:
         yield f"pf_dir {p(directory)}"
     for item in plan.files:
         yield f"pf_file {p(item.path)} {item.mode:04o} {_q(_b64(item.content))}"
+    for directory in WORKER_WORK_DIRS:
+        yield f"install -d -o {WORKER_USER} -g {WORKER_USER} -m 0755 {p(directory)}"
     yield "# Remove privilege (spec §9.0 step 6); the preflight proves it took effect."
     yield f"for g in {' '.join(PRIVILEGED_GROUPS)}; do"
     yield f"  if id -nG {WORKER_USER} | tr ' ' '\\n' | grep -qx \"$g\"; then"

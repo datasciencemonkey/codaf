@@ -14,7 +14,8 @@
    expected sha256 for files (symlinks fail).
 5. Run the five preflight checks as ``sandbox-agent``; ``ensure_preflight_passed`` raises on any
    failure.
-6. Write the harness's user launch file (``~/.claude/settings.json`` or
+6. Check ``/workspace/codaf`` exists and is writable by ``sandbox-agent``, then write the
+   harness's user launch file (``~/.claude/settings.json`` or
    ``~/.pfx/config.toml``) as ``sandbox-agent``.
 
 Exactly two commands ever run as root, both with fixed argv: the install step and the start
@@ -38,6 +39,7 @@ from codaf.execution.worker_bootstrap.preflight import run_preflight
 from codaf.execution.worker_bootstrap.script import (
     BOOTSTRAP_FAILED_PATH,
     MANAGED_DIRS,
+    WORKER_WORK_DIRS,
     BootstrapPlan,
     render_bootstrap_script,
 )
@@ -74,6 +76,10 @@ VERIFY_SH = (
     'if [ -d "$f" ]; then echo "$s:d - $f"; '
     'else h=$(sha256sum < "$f" | cut -d" " -f1); echo "$s:f $h $f"; fi; '
     "done"
+)
+WORKDIR_SH = (
+    'for d in "$@"; do if [ ! -d "$d" ] || [ -L "$d" ] || [ ! -w "$d" ]; then '
+    'echo "PF_FAIL $d"; exit 0; fi; done; echo PF_OK'
 )
 WRITE_USER_SH = (
     'set -e; umask 077; t="$HOME/$1"; mkdir -p "$(dirname "$t")"; '
@@ -152,6 +158,7 @@ class SandboxWorkerPreparer:
             await self._verify_installed(sandbox_client, attempt, plan)
             checks = await run_preflight(sandbox_client, attempt.sandbox_id)
             ensure_preflight_passed(attempt, checks)
+            await self._check_workdir(sandbox_client, attempt)
             await self._write_launch_file(sandbox_client, attempt)
         except HardeningFailedError:
             raise
@@ -248,6 +255,12 @@ class SandboxWorkerPreparer:
         wrong = sorted(p for p, want in expected.items() if seen.get(p) != want)
         if wrong:
             self._fail(attempt, f"installed files do not match: {', '.join(wrong)[:300]}")
+
+    async def _check_workdir(self, client: SandboxClient, attempt: WorkerAttempt) -> None:
+        argv = ("/bin/sh", "-c", WORKDIR_SH, "pf-workdir", *WORKER_WORK_DIRS[-1:])
+        out = (await self._exec(client, attempt, argv, "work dir check")).strip()
+        if out != "PF_OK":
+            self._fail(attempt, f"worker work dir is not writable by the agent: {_short(out)}")
 
     async def _write_launch_file(self, client: SandboxClient, attempt: WorkerAttempt) -> None:
         launch = fixed_files.render_launch_files(attempt, self.settings)

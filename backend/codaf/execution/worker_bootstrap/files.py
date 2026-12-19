@@ -32,6 +32,9 @@ PF_GUARD_PATH = f"{HOOKS_DIR}/pf-guard"
 PF_JUDGE_PATH = f"{HOOKS_DIR}/pf-judge"
 PF_COMMON_PATH = f"{HOOKS_DIR}/pf_common.py"
 PF_OTEL_HEADERS_PATH = f"{HOOKS_DIR}/pf-otel-headers"
+# The image ships a ucode-written managed config whose provider auth runs `ug`, and it wins over
+# the user's $CODEX_HOME/config.toml (verified live, #140). PartyFact replaces it.
+CODEX_MANAGED_CONFIG_PATH = "/etc/codex/managed_config.toml"
 
 # The image's CLI (AGENTS.md §6). Hooks call it by absolute path, never through PATH, and only
 # if it resolves to a root-owned file nobody else can write (pf_common.resolve_cli).
@@ -108,14 +111,27 @@ def _otel_env(host: str) -> dict[str, str]:
     }
 
 
-def claude_dropin(attempt: WorkerAttempt) -> dict[str, object]:
+def _claude_gateway_env(attempt: WorkerAttempt, settings: WorkerGuardSettings) -> dict[str, str]:
+    return {
+        "ANTHROPIC_BASE_URL": f"{attempt.workspace_host}/ai-gateway/anthropic",
+        "ANTHROPIC_MODEL": settings.claude_model,
+        "ANTHROPIC_CUSTOM_HEADERS": "x-databricks-use-coding-agent-mode: true",
+        "DISABLE_AUTOUPDATER": "1",
+    }
+
+
+def claude_dropin(attempt: WorkerAttempt, settings: WorkerGuardSettings) -> dict[str, object]:
+    """The managed drop-in. It also carries the §7.3 gateway env and ``apiKeyHelper``: the image's
+    managed ``managed-settings.json`` (ucode, ``ug auth-token``) overrides the user's
+    ``~/.claude/settings.json`` (verified live, #140), so only a managed layer can pin them."""
     def hook(command: str, timeout: int) -> list[dict[str, object]]:
         entry: dict[str, object] = {"type": "command", "command": command, "timeout": timeout}
         return [{"matcher": "*", "hooks": [entry]}]
 
     return {
         "allowManagedHooksOnly": True,
-        "env": _otel_env(attempt.workspace_host),
+        "apiKeyHelper": TOKEN_HELPER,
+        "env": {**_claude_gateway_env(attempt, settings), **_otel_env(attempt.workspace_host)},
         "otelHeadersHelper": PF_OTEL_HEADERS_PATH,
         "hooks": {
             "PreToolUse": hook(PF_GUARD_PATH, GUARD_HOOK_TIMEOUT_SECONDS),
@@ -220,26 +236,24 @@ def render_fixed_files(
             GUARD_CONFIG_PATH, _json(guard_config(attempt, settings, warehouse_id)), 0o644
         ),
         InstalledFile(APPROVED_COMMANDS_PATH, _json(approved), 0o644),
-        InstalledFile(CLAUDE_MANAGED_SETTINGS_DROPIN, _json(claude_dropin(attempt)), 0o644),
+        InstalledFile(
+            CLAUDE_MANAGED_SETTINGS_DROPIN, _json(claude_dropin(attempt, settings)), 0o644
+        ),
         InstalledFile(
             CODEX_REQUIREMENTS_PATH, codex_requirements(attempt).encode("utf-8"), 0o644
         ),
         InstalledFile(CODEX_RULES_PATH, codex_rules().encode("utf-8"), 0o644),
+        InstalledFile(
+            CODEX_MANAGED_CONFIG_PATH, codex_config(attempt, settings).encode("utf-8"), 0o644
+        ),
     )
 
 
-def render_launch_files(attempt: WorkerAttempt, settings: WorkerGuardSettings) -> LaunchFiles:
+def codex_config(attempt: WorkerAttempt, settings: WorkerGuardSettings) -> str:
+    """The §7.3 Codex recipe. Written root-owned as the managed config and again as the user's
+    ``$HOME/.pfx/config.toml``."""
     host = attempt.workspace_host
-    claude = {
-        "env": {
-            "ANTHROPIC_BASE_URL": f"{host}/ai-gateway/anthropic",
-            "ANTHROPIC_MODEL": settings.claude_model,
-            "ANTHROPIC_CUSTOM_HEADERS": "x-databricks-use-coding-agent-mode: true",
-            "DISABLE_AUTOUPDATER": "1",
-        },
-        "apiKeyHelper": TOKEN_HELPER,
-    }
-    codex = "\n".join(
+    return "\n".join(
         [
             f"model = {_toml_str(settings.codex_model)}",
             'model_provider = "Databricks"',
@@ -256,4 +270,8 @@ def render_launch_files(attempt: WorkerAttempt, settings: WorkerGuardSettings) -
             "",
         ]
     )
-    return LaunchFiles(_json(claude), codex.encode("utf-8"))
+
+
+def render_launch_files(attempt: WorkerAttempt, settings: WorkerGuardSettings) -> LaunchFiles:
+    claude = {"env": _claude_gateway_env(attempt, settings), "apiKeyHelper": TOKEN_HELPER}
+    return LaunchFiles(_json(claude), codex_config(attempt, settings).encode("utf-8"))

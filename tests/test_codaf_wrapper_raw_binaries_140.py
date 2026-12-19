@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -52,6 +54,8 @@ def test_codex_argv_uses_the_raw_binary_and_pinned_model() -> None:
         "exec",
         "--json",
         "--skip-git-repo-check",
+        "-s",
+        "danger-full-access",
         "-m",
         "system.ai.gpt-5-6-sol",
         "-c",
@@ -108,3 +112,20 @@ def test_raw_launch_without_hardening_fails_closed(
     result = json.loads((tmp_path / "run" / "result.json").read_text())
     assert result["status"] == "failed"
     assert result["failure_reason"] == "hardening_failed"
+
+
+def test_agent_stdin_is_closed_so_codex_exec_never_waits_on_it(tmp_path: Path) -> None:
+    # Streaming exec keeps the wrapper's stdin open (live, #140); the agent must not inherit it.
+    reader = [sys.executable, "-c", "import sys; sys.stdin.read(); print('stdin-closed')"]
+    manifest = _manifest(tmp_path, harness_argv=reader)
+    proc = subprocess.Popen(  # noqa: S603
+        [sys.executable, codaf_wrapper.__file__, "--manifest", str(manifest),
+         "--work-dir", str(tmp_path / "repo")],
+        stdin=subprocess.PIPE,  # held open, like the streaming exec FIFO
+        env={**os.environ, "CODAF_RUN_FOLDER": str(tmp_path / "run")},
+    )
+    try:
+        proc.wait(timeout=20)
+    finally:
+        proc.kill()
+    assert "stdin-closed" in (tmp_path / "run" / "events.jsonl").read_text()

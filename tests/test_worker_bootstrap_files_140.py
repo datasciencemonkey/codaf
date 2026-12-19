@@ -62,6 +62,7 @@ def test_installs_exactly_partyfacts_fixed_files(installed: dict[str, files.Inst
         CLAUDE_MANAGED_SETTINGS_DROPIN,
         CODEX_REQUIREMENTS_PATH,
         CODEX_RULES_PATH,
+        files.CODEX_MANAGED_CONFIG_PATH,
     }
 
 
@@ -103,6 +104,10 @@ def test_claude_dropin_locks_managed_hooks_and_sets_otel(
     assert dropin["env"]["OTEL_EXPORTER_OTLP_TRACES_PROTOCOL"] == "http/protobuf"
     assert dropin["env"]["CLAUDE_CODE_ENABLE_TELEMETRY"] == "1"
     assert dropin["otelHeadersHelper"] == f"{HOOKS_DIR}/pf-otel-headers"
+    # Managed layers beat ~/.claude/settings.json (live, #140), so the drop-in pins auth + model.
+    assert dropin["apiKeyHelper"] == files.TOKEN_HELPER
+    assert dropin["env"]["ANTHROPIC_MODEL"] == "system.ai.claude-opus-5-5"
+    assert dropin["env"]["ANTHROPIC_BASE_URL"] == f"{HOST}/ai-gateway/anthropic"
 
 
 def test_guard_config_carries_install_settings_not_run_plan_input(
@@ -228,3 +233,12 @@ def test_hook_timeouts_exceed_each_hooks_worst_case() -> None:
     judge_worst = common.TOKEN_TIMEOUT_SECONDS + judge.STATEMENT_HTTP_TIMEOUT_SECONDS
     assert files.GUARD_HOOK_TIMEOUT_SECONDS >= guard_worst + 20
     assert files.JUDGE_HOOK_TIMEOUT_SECONDS >= judge_worst + 20
+
+
+def test_codex_managed_config_replaces_the_images_ug_provider(
+    installed: dict[str, files.InstalledFile],
+) -> None:
+    cfg = tomllib.loads(installed[files.CODEX_MANAGED_CONFIG_PATH].content.decode())
+    assert cfg["model_provider"] == "Databricks"
+    assert cfg["model_providers"]["Databricks"]["auth"]["args"] == ["-c", files.TOKEN_HELPER]
+    assert b"ug " not in installed[files.CODEX_MANAGED_CONFIG_PATH].content

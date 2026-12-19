@@ -96,6 +96,10 @@ def build_harness_argv(manifest: dict[str, Any], instructions_text: str) -> list
             "exec",
             "--json",
             "--skip-git-repo-check",
+            # Without -s, codex exec uses its read-only sandbox and cannot edit or commit
+            # (verified live, #140). The Sandbox plus the root-owned hooks are the boundary.
+            "-s",
+            "danger-full-access",
             "-m",
             model,
             "-c",
@@ -202,6 +206,8 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None) -> int:
         argv,
         cwd=str(repo_dir),
         env=env,
+        # Streaming exec keeps stdin open as a FIFO; codex exec would wait on it forever.
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         start_new_session=True,

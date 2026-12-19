@@ -103,6 +103,12 @@ def _stub_bin(tmp_path: Path, groups: str = "sandbox-agent root docker") -> Path
         "id": f'#!/bin/sh\nif [ "$1" = "-u" ]; then echo 0; else echo "{groups}"; fi\n',
         "chown": f'#!/bin/sh\necho "chown $*" >> "{log}"\n',
         "gpasswd": f'#!/bin/sh\necho "gpasswd $*" >> "{log}"\n',
+        # Drops -o/-g (the test user cannot chown) and records the call.
+        "install": (
+            f'#!/bin/bash\necho "install $*" >> "{log}"\nargs=()\n'
+            'while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2;; *) args+=("$1"); shift;; esac; '
+            'done\nexec /usr/bin/install "${args[@]}"\n'
+        ),
     }
     for name, body in stubs.items():
         (bin_dir / name).write_text(body)
@@ -139,6 +145,9 @@ def test_bootstrap_installs_files_drops_privilege_and_writes_the_sentinel(tmp_pa
     assert "gpasswd -d sandbox-agent docker" in calls
     assert "gpasswd -d sandbox-agent sudo" not in calls  # not a member in this stub
     assert "chown root:root" in calls
+    assert f"install -d -o sandbox-agent -g sandbox-agent -m 0755 {root}/workspace/codaf" in calls
+    assert (root / "workspace/codaf").is_dir()
+    assert calls.index("workspace/codaf") < calls.index("gpasswd -d sandbox-agent root")
     assert not (root / "opt/partyfact/bootstrap.failed").exists()
     leftovers = [p for p in root.rglob(".pf-*")]
     assert leftovers == []

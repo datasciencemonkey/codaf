@@ -47,6 +47,7 @@ class SimImage:
     requirements_writable: bool = False
     tamper: str = ""
     install_exit: int = 0
+    workdir_ok: bool = True
     script: str = ""
     installed: dict[str, tuple[int, bytes]] = field(default_factory=dict)
     user_files: dict[str, bytes] = field(default_factory=dict)
@@ -111,6 +112,8 @@ class SimImage:
                 self.dropin_writable if "claude-code" in argv[-1] else self.requirements_writable
             )
             return ExecResult(0, "PF_FAIL writable\n" if writable else "PF_OK\n", "")
+        if tag == "pf-workdir":
+            return ExecResult(0, "PF_OK\n" if self.workdir_ok else "PF_FAIL /workspace/codaf\n", "")
         if tag == "pf-user":
             self.user_files[argv[-2]] = base64.b64decode(argv[-1])
             return ExecResult(0, "", "")
@@ -228,6 +231,7 @@ async def test_no_usable_warehouse_fails_hardening(warehouse: str) -> None:
         ({"bootstrap": "hang"}, "not seen within"),
         ({"bootstrap": "wrong-id"}, "does not match this attempt"),
         ({"install_exit": 1}, "bootstrap install failed"),
+        ({"workdir_ok": False}, "work dir is not writable"),
         ({"tamper": "content:/opt/partyfact/hooks/pf-guard"}, "/opt/partyfact/hooks/pf-guard"),
         ({"tamper": "mode:/etc/codex/requirements.toml"}, "/etc/codex/requirements.toml"),
         ({"tamper": "owner:/opt/partyfact/guard.json"}, "/opt/partyfact/guard.json"),
