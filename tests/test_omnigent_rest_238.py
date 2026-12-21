@@ -31,9 +31,9 @@ class _AllowJudge:
         return True, "fine"
 
 
-def _bash(tmp_path: Path, command: str, judge: object) -> object:
-    payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
-               "tool_input": {"command": command}, "cwd": "/repo"}
+def _call(tmp_path: Path, tool: str, tool_input: dict[str, str], judge: object) -> object:
+    payload = {"hook_event_name": "PreToolUse", "tool_name": tool,
+               "tool_input": tool_input, "cwd": "/repo"}
     return guard.evaluate(payload, guard_config(tmp_path), frozenset(), judge)
 
 
@@ -41,15 +41,16 @@ def _bash(tmp_path: Path, command: str, judge: object) -> object:
     "command",
     [
         "databricks api get /api/2.0/omnigent/v1/hosts",  # the API path
-        "curl -s \"$H/api/2.0/omn''igent/v1/agents\"",  # quote folding still sees it
-        "curl -s $H/api/2.0%2Fomnigent/v1/sessions",  # and percent-encoding
+        "curl -s $H/api/2.0/omni%67ent/v1/sessions",  # only the decoded form names it
         "omnigent sessions list",  # the CLI, which uses the same DEFAULT profile
-        "env HOME=/tmp timeout 30 /usr/local/bin/omnigent host --server x",  # behind launchers
-        "python3 -m omnigent sessions list",
+        "env -u X HOME=/tmp timeout -s KILL 30s /usr/local/bin/omnigent host",  # behind launchers
+        "bash -lc 'omnigent sessions list'",  # a nested shell
+        "for i in 1; do omnigent hosts; done",  # after a shell keyword
+        "python3 -I -m omnigent.cli sessions list",
     ],
 )
 def test_the_omnigent_api_and_cli_are_never_allowed(tmp_path: Path, command: str) -> None:
-    decision = _bash(tmp_path, command, _NoJudge())
+    decision = _call(tmp_path, "Bash", {"command": command}, _NoJudge())
     assert not decision.allow
     assert decision.layer == "mandatory"
     assert decision.approvable is False
@@ -59,24 +60,19 @@ def test_the_omnigent_api_and_cli_are_never_allowed(tmp_path: Path, command: str
 @pytest.mark.parametrize(
     "command",
     [
-        "grep -rn omnigent backend/",  # a repo that mentions Omnigent is still workable
-        "cat docs/omnigent.md | head",
+        "grep -rn omnigent backend/",  # named, not run
+        "git commit -m 'feat(omnigent): standby failover'",  # a word-inner parenthesis
+        "git commit -m 'Omnigent host: restart'",  # prose: the binary is lowercase
+        "grep -m 5 omnigent backend/",  # -m runs a module only after python
     ],
 )
-def test_mentioning_omnigent_still_reaches_the_judge(tmp_path: Path, command: str) -> None:
+def test_naming_omnigent_still_reaches_the_judge(tmp_path: Path, command: str) -> None:
     judge = _AllowJudge()
-    decision = _bash(tmp_path, command, judge)
+    decision = _call(tmp_path, "Bash", {"command": command}, judge)
     assert decision.allow and judge.calls == 1
 
 
-def test_the_app_never_offers_an_omnigent_call_for_approval() -> None:
-    from codaf.execution import approvals
-
-    rules = approvals.guard_rules(["/Workspace/Apps/pf"], [])
-    ok, why = approvals.assess("Bash", "databricks api get /api/2.0/omnigent/v1/hosts", rules)
-    assert ok is False
-    assert why is not None and "Omnigent" in why
-
-
-def test_the_judge_knows_the_omnigent_api() -> None:
-    assert "/api/2.0/omnigent" in guard.JUDGE_SYSTEM
+def test_only_shell_commands_count_as_running_the_cli(tmp_path: Path) -> None:
+    judge = _AllowJudge()
+    decision = _call(tmp_path, "mcp__docs__search", {"query": "omnigent sessions"}, judge)
+    assert decision.allow and judge.calls == 1

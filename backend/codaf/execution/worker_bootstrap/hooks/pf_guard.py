@@ -138,13 +138,31 @@ MANDATORY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("omnigent_api", re.compile(r"api(?:/|%2F)+[0-9.]+(?:/|%2F)+omnigent\b", _I)),
 )
 # #238: the omnigent CLI drives the same API with the same DEFAULT profile. It counts when it is
-# run: first in its segment, or after assignments, flags, numbers and one of these launchers.
-# Naming it anywhere else (`grep -rn omnigent`, `ls /usr/local/bin/omnigent`) passes.
+# *run*: in command position, that is first in its segment or after assignments, shell keywords
+# and these launchers (with their flags, one value per flag, and durations), after `<shell> -c`,
+# or as `python -m omnigent[.x]`. The binary is lowercase, so prose ("Omnigent host"), a commit
+# subject (`feat(omnigent): …`), `grep -m 5 omnigent` and `ls /usr/local/bin/omnigent` pass.
+# Still missed (the judge is the cover): a copied or renamed binary, run-time spellings, a
+# launcher outside this list and a heredoc fed to a shell. Shell commands only.
 _OMNIGENT_LAUNCHERS = frozenset(
-    {"env", "sudo", "exec", "command", "builtin", "nohup", "setsid", "nice", "time", "timeout",
-     "stdbuf", "xargs", "uvx", "pipx", "run", "-m"}
+    {"env", "sudo", "doas", "exec", "nohup", "setsid", "nice", "ionice", "chrt", "taskset", "time",
+     "timeout", "stdbuf", "xargs", "flock", "watch", "strace", "ltrace", "eval", "uv", "uvx",
+     "pipx", "run", "do", "then", "else", "elif", "if", "while", "until", "!"}
 )
+# The launchers' flags that take the next word as their value (`timeout -s KILL`, `sudo -u u`).
+_LAUNCHER_VALUE_FLAGS = frozenset(
+    {"-u", "-g", "-C", "-D", "-U", "-h", "-p", "-r", "-t", "-s", "-k", "-n", "-I", "-P", "-L",
+     "-d", "-a", "-w", "-e", "-o", "--signal", "--kill-after", "--adjustment", "--user",
+     "--group", "--chdir", "--unset", "--with", "--from"}
+)
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "ash"})
 _ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
+_DURATION = re.compile(r"^\d+(?:\.\d+)?[smhd]?$")
+_PYTHON = re.compile(r"^python(?:\d+(?:\.\d+)?)?$")
+_SHELL_C_FLAG = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
+# Segments for the CLI check: a subshell `(` and a group `{ ` cut only where a word starts, never
+# inside a word (`feat(omnigent):`) or at xargs' `{}`.
+_OMNIGENT_SPLIT = re.compile(r"[;&|\n]+|\$\(|`|(?:^|(?<=\s))(?:\((?!\))|\{(?=\s))")
 # #217: the agent's own config, whose content later runs code or loads tools outside pf-guard
 # (settings hooks and statusLine commands, MCP servers and plugins, the Omnigent host's state,
 # user bin dirs, Codex's config, the shell rc files Claude's shell snapshot sources). File
@@ -366,18 +384,49 @@ def cli_hit(text: str, targets: frozenset[str]) -> bool:
     return False
 
 
+def _omnigent_segment_hit(words: list[str]) -> bool:
+    """Whether this segment's program is the omnigent CLI. Only the first program counts, and
+    ``<shell> -c`` starts a new command position. Each word is looked at once (linear)."""
+    i, n = 0, len(words)
+    after_launcher = value = False  # value: the next word is a launcher flag's value
+    while i < n:
+        word = words[i]
+        name = posixpath.basename(word.strip("'\"(){}"))
+        i += 1
+        if name == "omnigent":
+            return True
+        if _ASSIGNMENT.match(word):
+            continue
+        if after_launcher and (word.startswith("-") or _DURATION.match(word)):
+            value = word in _LAUNCHER_VALUE_FLAGS
+            continue
+        if after_launcher and value:
+            value = False
+            continue
+        if name in _OMNIGENT_LAUNCHERS:
+            after_launcher = True
+            continue
+        if name not in _SHELLS and not _PYTHON.match(name):
+            return False
+        while i < n and words[i].startswith("-"):
+            flag = words[i]
+            i += 1
+            if flag == "-m" and i < n:
+                module = words[i].strip("'\"")
+                return module == "omnigent" or module.startswith("omnigent.")
+            if name in _SHELLS and _SHELL_C_FLAG.match(flag):
+                break
+        else:
+            return False
+        after_launcher = value = False  # `<shell> -c`: its command string is a new command
+    return False
+
+
 def omnigent_cli_hit(text: str) -> bool:
     """The ``omnigent`` CLI run as a command (see ``_OMNIGENT_LAUNCHERS``). Linear."""
-    for segment in _SEGMENT_SPLIT.split(text):
-        prev: str | None = None
-        for word in segment.split():
-            name = posixpath.basename(word.strip("'\"")).lower()
-            if name == "omnigent" and (prev is None or prev in _OMNIGENT_LAUNCHERS):
-                return True
-            if _ASSIGNMENT.match(word) or word.isdigit() or (word.startswith("-") and word != "-m"):
-                continue
-            prev = name
-    return False
+    return any(
+        _omnigent_segment_hit(segment.split()) for segment in _OMNIGENT_SPLIT.split(text)
+    )
 
 
 _COPY_PROGRAMS = frozenset({"cp", "ln", "install", "mv", "rsync", "cat", "dd"})
@@ -631,7 +680,9 @@ def mentions_protected_path(text: str, protected: Iterable[str]) -> str | None:
     return None
 
 
-def mandatory_hit(text: str, cfg: dict[str, Any]) -> str | None:
+def mandatory_hit(text: str, cfg: dict[str, Any], *, shell: bool = True) -> str | None:
+    """The never-approvable label ``text`` hits, if any. ``shell``: ``text`` is a shell command,
+    not another tool's JSON input (only a shell runs a CLI)."""
     for form in variants(text):
         for label, pattern in MANDATORY_PATTERNS:
             if pattern.search(form):
@@ -640,7 +691,7 @@ def mandatory_hit(text: str, cfg: dict[str, Any]) -> str | None:
             return "protected_cli"
         if cli_copy_hit(form):
             return "protected_cli_copy"
-        if omnigent_cli_hit(form):
+        if shell and omnigent_cli_hit(form):
             return "omnigent_cli"
         if _GROUP_WORD.search(form) and "databricks" in form.lower() and indirection(form):
             return "protected_cli_indirect"
@@ -869,7 +920,7 @@ def evaluate(
                          approvable=False)
         subject = f"tool: {tool}\ninput:\n{text}"
 
-    label = mandatory_hit(text, cfg)
+    label = mandatory_hit(text, cfg, shell=tool in SHELL_TOOLS)
     if label is not None:
         return _deny("mandatory", _mandatory_reason(label), approvable=False)
     # Only plainly readable shell commands may be approved (#191): anything else, file writes
