@@ -1,4 +1,4 @@
-"""Auto-registered FastAPI router for explicit-mode A2UI v1.0 turns, SSE stream & events."""
+"""Auto-registered FastAPI router for owner A2UI v1.0 turns, SSE stream & events."""
 
 from __future__ import annotations
 
@@ -263,7 +263,9 @@ def _tracked_tasks(request: Request) -> set[asyncio.Task[Any]]:
 
 @router.post("/turn")
 async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
-    """Explicit-mode turn returning 202 {surface_id, stream_url} for live async streaming (#60)."""
+    """Owner turn returning 202 {surface_id, stream_url} for live async streaming (#60).
+
+    ``mode`` is optional (#242): the main agent ignores it; without one, the legacy path plans."""
     engine = _get_engine(request)
     orchestrator = getattr(request.app.state, "orchestrator", None)
     # #182: CODAF_MAIN_AGENT=agentbricks puts the embedded agent here (main TCP app only)

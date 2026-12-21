@@ -90,8 +90,8 @@ async def test_chat_turn_streams_the_main_agents_cards_and_its_invocation_is_rea
             assert gateway.requests[0]["headers"]["authorization"] == f"Bearer {OBO}"
 
             # #206: a turn without a conversation_id (or with an old thread's) appends to the
-            # owner's one conversation instead of minting conv_<hex>. #242: the new Floor sends
-            # no `mode` at all (every turn goes to the agent).
+            # owner's one conversation instead of minting conv_<hex>. #242: a turn may omit
+            # `mode` (every turn goes to the agent; the Floor stops sending it).
             assert body["conversation_id"] == owner_conversation_id("owner-42")
             again = await client.post(
                 "/api/a2ui/turn",
