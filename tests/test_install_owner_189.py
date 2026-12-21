@@ -356,15 +356,14 @@ async def _apps(binding: InstallOwnerBinding, **extra: str):
 async def test_before_the_claim_the_spa_answers_with_the_claim_screen_and_path_a_is_closed(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
-    # Every other route answering 403 before the claim is proved route by route in
-    # test_app_and_route_audit.py.
+    # Every other route answering 403 before the claim (and health staying open) is proved
+    # route by route in test_app_and_route_audit.py.
     binding = await _boot(db_conn)
     async with _apps(binding) as (_main, client, local):
         # The SPA entry answers 403 too, with the claim screen as its body
         root = await client.get("/", headers=_as(CREATOR_PROXY, CREATOR))
         assert root.status_code == 403 and "text/html" in root.headers["content-type"]
         assert '<script src="/claim/claim.js"' in root.text
-        assert (await client.get("/api/health")).status_code == 200
         for method, path in CLAIM_PAGE_ROUTES:
             assert (await client.request(method, path)).status_code == 200, path
         # Path A (the loopback socket) is closed too

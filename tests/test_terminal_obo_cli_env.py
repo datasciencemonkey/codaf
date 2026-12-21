@@ -47,8 +47,7 @@ def test_pty_env_adds_metadata_service_auth_and_keeps_every_strip(tmp_path: Path
     assert clean["DATABRICKS_HOST"] == WS
     assert clean["DATABRICKS_AUTH_TYPE"] == "metadata-service"
     assert clean["DATABRICKS_METADATA_SERVICE_URL"] == MD_URL
-    # ug keeps its own path (consistent bearer, same seam)
-    assert "codaf.terminal.bearer_helper" in clean["DATABRICKS_BEARER_COMMAND"]
+    # ug keeps its own bearer path: test_terminal_ug_wiring.py asserts it
     for forbidden in (
         "DATABRICKS_CLIENT_ID",
         "DATABRICKS_CLIENT_SECRET",
