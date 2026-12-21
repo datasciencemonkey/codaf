@@ -165,27 +165,29 @@ async def test_every_turn_continues_the_owners_one_conversation(
 async def test_the_model_sees_only_the_latest_turns_however_long_the_conversation(
     seeded: psycopg.AsyncConnection, ab_engine: Any
 ) -> None:
-    """#206: replay is bounded to the last keep + every turns (older ones live in the summary)."""
+    """#206: replay is bounded to the last keep + every + slack turns (older ones live in the
+    summary, a context message from the fifth turn on)."""
     gateway = FakeGateway([text("ok")])
-    agent = _agent(seeded, ab_engine, gateway, memory=MemoryPolicy(keep_turns=2, summarize_every=2))
+    policy = MemoryPolicy(keep_turns=2, summarize_every=2, slack_turns=1)
+    agent = _agent(seeded, ab_engine, gateway, memory=policy)
     try:
         for n in range(8):
             await _run(agent, _turn(f"turn number {n}"))
     finally:
         await agent.aclose()
-    # system + owner/agent pairs + the new prompt: flat once the four-turn window is full
-    assert [len(r["body"]["messages"]) for r in gateway.requests] == [2, 4, 6, 8, 10, 10, 10, 10]
+    # system (+ summary) + owner/agent pairs + the new prompt: flat once the window is full
+    assert [len(r["body"]["messages"]) for r in gateway.requests] == [2, 4, 6, 8, 11, 13, 13, 13]
     last = gateway.requests[-1]["body"]["messages"]
-    owner_prompts = [m["content"] for m in last if m["role"] == "user"]
-    assert owner_prompts == [f"[mode=ask_genie] turn number {n}" for n in range(3, 8)]
+    owner_prompts = [m["content"] for m in last if "turn number" in str(m["content"])]
+    assert owner_prompts == [f"[mode=ask_genie] turn number {n}" for n in range(2, 8)]
 
 
 async def test_older_turns_fold_into_a_rolling_summary_that_later_turns_see(
     seeded: psycopg.AsyncConnection, ab_engine: Any
 ) -> None:
     """#206: once keep + every turns are unsummarized, a cheap model call folds the oldest into
-    the Lakebase summary (owner-scoped, capped, spend recorded); later prompts carry it,
-    delimited, in the instructions."""
+    the Lakebase summary (owner-scoped, capped, spend recorded); later model calls carry it as a
+    delimited user-role context message, never in the system instructions or the session."""
     # The live gateway answers a model that thought with typed parts: reasoning, then text
     reasoning = {"type": "reasoning", "summary": [{"type": "summary_text", "text": "",
                                                     "signature": "SIG-not-memory"}]}
@@ -215,9 +217,11 @@ async def test_older_turns_fold_into_a_rolling_summary_that_later_turns_see(
     assert summary.startswith("Codeword PELICAN.") and "<<<" not in summary
     assert "SIG-not-memory" not in summary
 
-    system = [r["body"]["messages"][0]["content"] for r in gateway.requests]
-    assert all(SUMMARY_BEGIN not in s for s in system[:3])
-    assert f"{SUMMARY_BEGIN}\n{summary}\n{SUMMARY_END}" in system[3]
+    assert all(SUMMARY_BEGIN not in gateway.messages_dump(i) for i in range(3))
+    system, context = gateway.requests[3]["body"]["messages"][:2]
+    assert SUMMARY_BEGIN not in system["content"] and context["role"] == "user"
+    assert context["content"].endswith(f"{SUMMARY_BEGIN}\n{summary}\n{SUMMARY_END}")
+    assert SUMMARY_BEGIN not in await _agentbricks_dump(seeded)
     cur = await seeded.execute(
         "SELECT model, mode, input_tokens FROM codaf.llm_calls WHERE model = %s",
         (DEFAULT_SUMMARY_MODEL,),

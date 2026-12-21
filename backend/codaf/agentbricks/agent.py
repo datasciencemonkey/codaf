@@ -67,6 +67,7 @@ from codaf.agentbricks.memory import (
     SUMMARY_MODE,
     MemoryPolicy,
     reply_text,
+    summary_input_filter,
     summary_messages,
 )
 from codaf.agentbricks.store import build_runtime_store, owner_session, owner_session_id
@@ -177,6 +178,7 @@ class _TurnState:
     conversation_id: str
     instructions: str
     token: str = field(repr=False)
+    summary_context: str = ""  # #206: untrusted, sent as a context message, never instructions
     emitted: list[dict[str, Any]] = field(default_factory=list)
     drafted: dict[str, Any] = field(default_factory=lambda: {"batch": None})
 
@@ -376,7 +378,7 @@ class AgentBricksMainAgent:
                     "pref_ids": pref_ids,
                 },
             )
-        # #206: the rolling summary of older turns, untrusted, only as delimited context
+        # #206: the rolling summary of older turns, untrusted, only as a delimited context message
         await self._await_refresh(turn.owner_user)
         summary = await ConversationSummaryStore(self._conn).load(
             owner=turn.owner_user, conversation_id=conv_id
@@ -388,11 +390,13 @@ class AgentBricksMainAgent:
                 actor=turn.owner_user,
                 details={"conversation_id": conv_id, "through_seq": summary.through_seq},
             )
-        instructions = MAIN_AGENT_SYSTEM_PROMPT + "".join(
-            f"\n\n{ctx}" for ctx in (pref_ctx, summary_ctx) if ctx
-        )
+        instructions = MAIN_AGENT_SYSTEM_PROMPT + (f"\n\n{pref_ctx}" if pref_ctx else "")
         state = _TurnState(
-            turn=turn, conversation_id=conv_id, instructions=instructions, token=token
+            turn=turn,
+            conversation_id=conv_id,
+            instructions=instructions,
+            token=token,
+            summary_context=summary_ctx,
         )
 
         await self.start()
@@ -541,7 +545,7 @@ class AgentBricksMainAgent:
             pending = await store.count_unsummarized(
                 owner=owner, conversation_id=conversation_id, through_seq=current.through_seq
             )
-            if pending < policy.replay_turns:
+            if pending < policy.refresh_at:
                 return
             batch = await store.oldest_unsummarized(
                 owner=owner,
@@ -791,6 +795,7 @@ class AgentBricksMainAgent:
                     # #206: only the latest whole turns (older ones are in the summary)
                     session_settings=self._memory.session_settings(),
                     session_input_callback=self._memory.replay(),
+                    call_model_input_filter=summary_input_filter(state.summary_context),
                 ),
             )
             async for event in result.stream_events():

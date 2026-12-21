@@ -53,8 +53,13 @@ def test_replay_drops_whole_old_turns_to_stay_inside_its_byte_budget() -> None:
 
     kept = replay(history, new)
 
-    assert kept == turn(3, 10) + turn(4, 10) + new
+    assert kept == turn(3, 10) + turn(4, 10) + new  # turn 2 does not fit even shrunk: stop
     assert bounded_replay(max_turns=1, max_bytes=2000)(history, new) == turn(4, 10) + new
+    # A newest turn over budget never wipes the replay: it shrinks to its prompt and answer
+    # (its tool call/output pairs go together). Whole 5244 bytes, shrunk 5107.
+    newest_big = turn(1, 10) + turn(2, 5000)
+    shrunk = [turn(2, 5000)[0], turn(2, 5000)[3]]
+    assert bounded_replay(max_turns=10, max_bytes=5200)(newest_big, new) == shrunk + new
 
 
 async def test_the_database_caps_the_stored_summary(db_conn: psycopg.AsyncConnection) -> None:

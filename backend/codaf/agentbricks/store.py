@@ -14,8 +14,10 @@ app cannot request).
   Agents SDK ``SQLAlchemySession`` (the conversation transcript), one per owner (#206). Its tables
   are unqualified, so the session engine maps the default schema to ``agentbricks``.
 
-Long-term memory stays the anti-injection ``PreferenceStore`` (invariant 7): the library's
-model-writable ``remember``/``forget`` memory tools are deliberately not used.
+Owner-approved long-term memory stays the anti-injection ``PreferenceStore`` (invariant 7): the
+library's model-writable ``remember``/``forget`` memory tools are deliberately not used. The rolling
+conversation summary (#206, ``codaf.memory.conversation``) is the one model-written memory, kept
+untrusted and out of the agent's reach.
 """
 
 from __future__ import annotations
