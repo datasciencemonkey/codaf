@@ -1,5 +1,4 @@
 import type {
-  AgentView,
   ApprovalView,
   ConnectionsView,
   DeviceFlowView,
@@ -360,56 +359,5 @@ export function connectionsView(world: World): ConnectionsView {
       .map((t) => t.binary),
     ready_for_runs: background === "on" && github === "connected",
   } satisfies ConnectionsView;
-}
-
-/** `GET /api/agent`: skills, the built-in switch, the worker and what the agent has learned. */
-export function agentView(world: World): AgentView {
-  const page = world.skills;
-  const where = page.settings ? `${page.settings.catalog}.${page.settings.schema}` : null;
-  const blocked = !page.signed_in
-    ? "Sign in with a code first."
-    : !page.settings
-      ? "Choose where skills are stored first."
-      : null;
-  return {
-    agent: { ready: true, not_ready_reason: null, model: null },
-    skills: (page.published ?? []).map((s) => ({
-      skill_id: s.full_name,
-      name: s.bundle_name ?? s.full_name.split(".").pop() ?? s.full_name,
-      description: s.description ?? "",
-      source: s.full_name.includes("databricks") ? "builtin_databricks" : "builtin_partner",
-      status: "in_use",
-      status_reason: null,
-      can_remove: false,
-    })),
-    builtin: {
-      state: page.vendored.running ? "turning_on" : page.vendored.status === "published" ? "on" : "off",
-      count: 57,
-      can_turn_on: blocked === null && page.vendored.status !== "published",
-      blocked_reason: blocked,
-      destination: where,
-    },
-    skills_location: {
-      catalog: page.settings?.catalog ?? null,
-      schema: page.settings?.schema ?? null,
-      can_write: page.signed_in,
-      blocked_reason: page.signed_in ? null : "Sign in with a code first.",
-    },
-    pending_skills: [],
-    worker: {
-      paused: world.worker.paused,
-      online: world.worker.online,
-      last_seen_at:
-        world.worker.heartbeat_age_seconds === null ? null : iso(world.now - world.worker.heartbeat_age_seconds * 1000),
-    },
-    preferences: world.preferences.map((p) => ({
-      preference_id: p.pref_id,
-      text: p.value_text,
-      origin: p.source_type === "auto_distilled" ? "learned" : "suggested_in_chat",
-      origin_text: p.raw_signal,
-      scope_repo: null,
-      status: p.status === "active" ? "active" : p.status === "quarantined" ? "suggested" : "replaced",
-    })),
-  } satisfies AgentView;
 }
 

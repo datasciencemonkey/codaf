@@ -1,4 +1,3 @@
-import type { SkillsPage } from "../skills";
 import type {
   AttentionItem,
   ConversationDetail,
@@ -9,6 +8,7 @@ import type {
   RunSummary,
   SetupStatusData,
 } from "../types";
+import { agentFixture, type AgentFixture } from "./agent.fake";
 import { emptyConversation, type FakeConversation } from "./conversation.fake";
 
 /**
@@ -73,7 +73,8 @@ export interface World {
   /** The owner's one conversation, as `GET /api/conversation` pages it (`conversation.fake.ts`). */
   conversation: FakeConversation;
   preferences: PreferenceItem[];
-  skills: SkillsPage;
+  /** The Agent sheet: skills, where they are stored, reviews (`agent.fake.ts`). */
+  agent: AgentFixture;
   setup: SetupStatusData;
   omnigent: OmnigentStatusData;
   /** Route keys ("GET /api/runs", "POST /api/a2ui/turn", …) that answer with a fixed error. */
@@ -171,30 +172,6 @@ function seedRun(now: number, s: RunSeed): FakeRun {
   } satisfies FakeRun;
 }
 
-const SKILLS_SIGNED_OUT: SkillsPage = {
-  signed_in: false,
-  read_only_reason: "Sign in with a code to change skills.",
-  settings: null,
-  default_catalog: "main",
-  vendored: { status: null, detail: null, running: false, progress: null },
-  published: null,
-  published_error: null,
-  additions: [],
-  limits: { max_upload_bytes: 1_048_576, max_files: 64 },
-};
-
-const SKILLS_SIGNED_IN: SkillsPage = {
-  ...SKILLS_SIGNED_OUT,
-  signed_in: true,
-  read_only_reason: null,
-  settings: { catalog: "main", schema: "partyfact_you" },
-  vendored: { status: "published", detail: "57 skills", running: false, progress: null },
-  published: [
-    { full_name: "main.partyfact_you.validate-pirr", bundle_name: "validate-pirr", description: "Checks a connector against the PIRR rubric", finalized: true },
-    { full_name: "main.partyfact_you.databricks-apps", bundle_name: "databricks-apps", description: "Builds apps on Databricks Apps", finalized: true },
-  ],
-};
-
 const SETUP: SetupStatusData = {
   min_databricks_cli: "0.250.0",
   databricks_auth_state: "INTERACTIVE_OBO_ONLY",
@@ -217,6 +194,26 @@ const PREFERENCES: PreferenceItem[] = [
     raw_signal: "always run the tests first",
     status: "active",
     source_type: "auto_distilled",
+  },
+  {
+    pref_id: "pref_2",
+    scope: "factory",
+    factory_id: "acme-connector",
+    pref_key: "merge",
+    value_text: "Use squash merges on acme/connector",
+    raw_signal: "squash it, we always squash on the connector",
+    status: "quarantined",
+    source_type: "llm_suggested",
+  },
+  {
+    pref_id: "pref_3",
+    scope: "global",
+    factory_id: null,
+    pref_key: "style",
+    value_text: "Keep commit titles under 60 characters",
+    raw_signal: "commit titles should be short",
+    status: "active",
+    source_type: "human_prefer",
   },
 ];
 
@@ -243,7 +240,7 @@ function baseWorld(now: number): World {
     details: {},
     conversation: emptyConversation(),
     preferences: [],
-    skills: SKILLS_SIGNED_OUT,
+    agent: agentFixture("signed_out", now),
     setup: SETUP,
     omnigent: OMNIGENT,
     failures: {},
@@ -260,9 +257,10 @@ function connected(w: World): World {
     authState: "RUNNING",
     github: { ...w.github, login: "partner-dev" },
     secureCode: { state: "signed_in", renewsUntil: Math.floor(w.now / 1000) + 20 * 3600, flowId: null },
-    skills: SKILLS_SIGNED_IN,
+    agent: agentFixture("connected", w.now),
     setup: { ...SETUP, databricks_auth_state: "RUNNING", github_authenticated: true, github_login: "partner-dev" },
-    preferences: PREFERENCES,
+    // Copies: the fake's writes change them in place
+    preferences: PREFERENCES.map((pref) => ({ ...pref })),
   };
 }
 
@@ -460,7 +458,7 @@ function needsApproval(now: number): World {
       summary: stopped.summary ?? undefined,
     },
   ];
-  return { ...w, factories: [CONNECTOR, MCP, SHARE], runs: [blocked, question, flagged, stopped], attention };
+  return { ...w, factories: [CONNECTOR, MCP, SHARE], runs: [blocked, question, flagged, stopped], attention, agent: agentFixture("review", now) };
 }
 
 function prShipped(now: number): World {
@@ -494,6 +492,7 @@ function errors(now: number): World {
   return {
     ...w,
     attention: needsApproval(now).attention.slice(0, 2),
+    agent: agentFixture("errors", now),
     failures: {
       "GET /api/floor": { status: 503, body: { detail: "The run store is not answering." } },
       "GET /api/runs": { status: 503, body: { detail: "The run store is not answering." } },
