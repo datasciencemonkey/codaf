@@ -30,6 +30,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/a2ui", tags=["a2ui"])
 
 _MCP_HTTP_STATUS_RE = re.compile(r"MCP JSON-RPC [A-Za-z0-9_/.-]+ failed \((\d{3})\)")
+# #206: the owner's one conversation grows forever; the legacy detail returns its newest turns
+# (GET /api/conversation pages through all of them).
+LEGACY_DETAIL_SURFACES = 200
 
 
 def _safe_turn_error_message(exc: Exception, mode: str) -> str:
@@ -150,11 +153,12 @@ async def get_conversation_detail(conversation_id: str, request: Request) -> dic
                 WHERE conversation_id = %s AND launched_by = %s
                 ORDER BY surface_id, envelope_seq DESC
             ) latest
-            ORDER BY created_at ASC
+            ORDER BY created_at DESC
+            LIMIT %s
             """,
-            (conversation_id, owner),
+            (conversation_id, owner, LEGACY_DETAIL_SURFACES),
         )
-        surf_rows = await surf_cur.fetchall()
+        surf_rows = list(reversed(await surf_cur.fetchall()))
     turns: list[dict[str, Any]] = []
     for s_id, s_mode, s_prompt, s_env, s_ts in surf_rows:
         env = s_env if isinstance(s_env, dict) else json.loads(s_env)

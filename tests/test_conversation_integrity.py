@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 import httpx2
 import psycopg
+import pytest
 from fastapi import FastAPI
 
 from codaf.a2ui.engine import A2UIEngine
@@ -273,7 +274,7 @@ async def test_synchronous_auth_failure_persists_its_alert_exactly_once(
 
 
 async def test_conversation_mode_follows_latest_turn_genie_to_plan_and_back(
-    db_conn: psycopg.AsyncConnection,
+    db_conn: psycopg.AsyncConnection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app, _orch = _build_app(db_conn)
     transport = httpx.ASGITransport(app=app, client=("203.0.113.5", 44444))
@@ -301,3 +302,10 @@ async def test_conversation_mode_follows_latest_turn_genie_to_plan_and_back(
             ("Plan an ARR alert", "plan_coding"),
             ("And Q3 ARR?", "ask_genie"),
         ]
+
+        # #206: one conversation grows forever, so the legacy detail returns its newest turns
+        monkeypatch.setattr("codaf.api.a2ui.LEGACY_DETAIL_SURFACES", 2)
+        det = (
+            await client.get(f"/api/a2ui/conversations/{conv_id}", headers=_headers(app))
+        ).json()
+        assert [t["prompt"] for t in det["turns"]] == ["Plan an ARR alert", "And Q3 ARR?"]
