@@ -196,11 +196,15 @@ function seedRun(now: number, s: RunSeed): FakeRun {
     last_event_at: new Date(at).toISOString(),
     pr_url: s.pr ? `https://github.com/${s.factory.config.repo}/pull/${s.pr}` : null,
     results: s.results,
-    events: [
-      ev(at - 2 * MIN, "run_started", `Sandbox pf-run-${s.n} started`),
-      ev(at - MIN, "tool_call", "", { command: "git clone --depth 1 " + s.factory.config.repo }),
-      ev(at, "tool_output", "Cloned; reading the repository"),
-    ],
+    // A queued run has no Sandbox yet, so nothing has run: its feed is empty, as live (#269)
+    events:
+      s.state === "queued"
+        ? []
+        : [
+            ev(at - 2 * MIN, "run_started", `Sandbox pf-run-${s.n} started`),
+            ev(at - MIN, "tool_call", "", { command: "git clone --depth 1 " + s.factory.config.repo }),
+            ev(at, "tool_output", "Cloned; reading the repository"),
+          ],
     script: s.script ?? [],
     ...(s.pr_state ? { pr_state: s.pr_state } : {}),
   } satisfies FakeRun;

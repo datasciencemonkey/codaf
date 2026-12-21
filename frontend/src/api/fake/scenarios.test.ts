@@ -37,6 +37,47 @@ describe("the fake backend (Floorplan spec §7.3)", () => {
     }
   });
 
+  /** The firstRun install signed in to Databricks only: the owner asks, then starts the run. */
+  async function startFirstRun() {
+    const api = createFakeApi("firstRun", { now: NOW });
+    api.fake.world.secureCode = { state: "signed_in", renewsUntil: Math.floor(NOW / 1000) + 20 * 3600, flowId: null };
+    await api.conversation.sendOwnerTurn("validate acme/connector: check the User-Agent", null, "fake-csrf");
+    const proposal = api.fake.world.attention.find((i) => i.kind === "proposed_run")!;
+    expect((await api.attention.approveProposal(proposal.intake_id!, [], "fake-csrf")).ok).toBe(true);
+    return api;
+  }
+
+  it("holds an approved run queued while GitHub is disconnected, as the live worker does (#258, #269)", async () => {
+    const api = await startFirstRun();
+    api.fake.advance(30_000);
+    const [run] = (await api.views.listRuns()).runs;
+    expect([run.state, run.needs_you?.reason]).toEqual(["queued", "connect_github"]);
+
+    api.fake.world.github.login = "partner-dev";
+    api.fake.advance(10_000);
+    expect((await api.views.getRun(run.run_id)).state).not.toBe("queued");
+  });
+
+  it("numbers runs as the live Floor does: the first run on an install is bay 1, a retry the next (#269)", async () => {
+    const api = await startFirstRun();
+    expect((await api.views.listRuns()).runs.map((r) => r.seq)).toEqual([1]);
+
+    const inFlight = createFakeApi("needsApproval", { now: NOW });
+    const top = Math.max(...(await inFlight.views.listRuns()).runs.map((r) => r.seq));
+    const retry = await inFlight.runs.retry("run_03mcp", "fake-csrf");
+    expect((await inFlight.views.getRun(retry.data!.run_id)).seq).toBe(top + 1);
+  });
+
+  it("gives a queued run an empty feed: no Sandbox has started, so nothing has run (#269)", async () => {
+    for (const name of SCENARIOS) {
+      const world = createFakeApi(name, { now: NOW }).fake.world;
+      for (const run of world.runs.filter((r) => r.state === "queued")) {
+        const kinds = run.events.map((e) => (JSON.parse(e) as { type: string }).type);
+        expect(kinds.filter((k) => k !== "run_retried"), `${name} ${run.run_id}`).toEqual([]);
+      }
+    }
+  });
+
   it("moves runsInFlight along when advanced: states change, the stream emits, a PR lands", async () => {
     const api = createFakeApi("runsInFlight", { now: NOW });
     const working = (await api.runs.list()).data!.find((r) => r.state === "running")!;

@@ -144,10 +144,17 @@ export function createFakeBackend(
     }
   }
 
+  /**
+   * The next bay number, as live (`floorplan` numbers every run of the install in launch order,
+   * #269): one past the highest, so an install's first run is bay 1, not its issue number.
+   */
+  const nextBay = () => Math.max(0, ...world.runs.map((r) => r.seq ?? r.issue_number)) + 1;
+
   function queueRun(factoryId: string, issueNumber: number, title: string, attempt = 1, parent: FakeRun | null = null): FakeRun {
     const elapsed = world.now - world.start;
     const run: FakeRun = {
       run_id: nextId("run"),
+      seq: nextBay(),
       parent_run_id: parent?.run_id ?? null,
       factory_id: factoryId,
       issue_number: issueNumber,
