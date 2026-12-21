@@ -1250,18 +1250,27 @@ async def conversation(
                 conversation_id=None, turns=[], older_cursor=None, in_flight_turn_id=None
             )
         conversation_id = str(row[0])
+        # #220: page the turns on (first time, newest seq) alone, an index-only scan of
+        # idx_codaf_a2ui_surfaces_owner_turns, then read just the page's newest envelopes
         cur = await conn.execute(
             """
-            SELECT surface_id, prompt, envelope_json, first_at FROM (
-                SELECT DISTINCT ON (surface_id) surface_id, prompt, envelope_json,
-                       MIN(created_at) OVER (PARTITION BY surface_id) AS first_at
+            WITH turns AS (
+                SELECT surface_id, MIN(created_at) AS first_at, MAX(envelope_seq) AS last_seq
                 FROM codaf.a2ui_surfaces
                 WHERE launched_by = %s AND conversation_id IS NOT NULL
-                ORDER BY surface_id, envelope_seq DESC
-            ) s
-            WHERE %s::timestamptz IS NULL OR (s.first_at, s.surface_id) < (%s::timestamptz, %s)
-            ORDER BY s.first_at DESC, s.surface_id DESC
-            LIMIT %s
+                GROUP BY surface_id
+            ), page AS (
+                SELECT * FROM turns t
+                WHERE %s::timestamptz IS NULL
+                   OR (t.first_at, t.surface_id) < (%s::timestamptz, %s)
+                ORDER BY t.first_at DESC, t.surface_id DESC
+                LIMIT %s
+            )
+            SELECT p.surface_id, a.prompt, a.envelope_json, p.first_at
+            FROM page p
+            JOIN codaf.a2ui_surfaces a
+              ON a.surface_id = p.surface_id AND a.envelope_seq = p.last_seq
+            ORDER BY p.first_at DESC, p.surface_id DESC
             """,
             (
                 owner,
