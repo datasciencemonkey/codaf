@@ -808,8 +808,11 @@ class Spike:
         while time.monotonic() - start < timeout:
             snap = await self.session(session_id)
             items = snap.get("items") or []
+            # The snapshot nests it under `data`; `/items` lifts it to the top level.
             terminal = any(
-                isinstance(i, dict) and i.get("resource_id") == "terminal_claude_main"
+                isinstance(i, dict)
+                and "terminal_claude_main"
+                in (i.get("resource_id"), (i.get("data") or {}).get("resource_id"))
                 for i in items
             )
             if snap.get("runner_online") and terminal:
