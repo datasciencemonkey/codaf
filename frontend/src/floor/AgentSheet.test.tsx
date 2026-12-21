@@ -37,7 +37,7 @@ describe("AgentSheet", () => {
 
     const review = await within(sheet).findByRole("article", { name: "lint-rules" });
     await waitFor(() => expect(document.activeElement).toBe(within(review).getByRole("heading", { name: "lint-rules" })));
-    expect(saidIn(sheet).textContent).toBe("Checked. Review every file, then approve.");
+    expect(saidIn(sheet).textContent).toBe("It passed the check. Review every file, then approve.");
     const approve = within(review).getByRole("button", { name: "Approve" }) as HTMLButtonElement;
     await waitFor(() => expect(approve.disabled).toBe(false));
     approve.focus();

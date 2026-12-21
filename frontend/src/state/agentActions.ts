@@ -95,7 +95,7 @@ export async function agentAct(api: PartyFactApi, csrf: string, action: AgentAct
       case "save_location":
         return fromSkills(await skills.saveCatalog(action.catalog.trim()), "Saved.", "Couldn't save the catalog. Try again.");
       case "check_skill":
-        return fromSkills(await skills.add(action.input), "Checked. Review every file, then approve.", "That skill didn't pass the check.");
+        return fromSkills(await skills.add(action.input), "It passed the check. Review every file, then approve.", "That skill didn't pass the check.");
       case "approve_skill": {
         const check = await checkShownBundle(action.addition);
         if (check.kind === "mismatch") return { ok: false, error: MISMATCH };

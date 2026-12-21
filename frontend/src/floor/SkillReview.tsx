@@ -50,7 +50,7 @@ function stateLine(
       tone: "warn",
     };
   }
-  return { text: "Checked: these files are exactly what you approve.", tone: "ok" };
+  return { text: "What you see here is exactly what you would approve.", tone: "ok" };
 }
 
 /**

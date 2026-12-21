@@ -28,6 +28,9 @@ and drives headless Chrome:
   route and SSE stream, the panel stretches to Wide over the dimmed, inert Floor without taking
   focus, the next (narrow) reply brings it back to the dock, and on a phone the pill opens into
   a bottom sheet.
+- The Agent sheet (S5, #223), signed in on an in-memory Unity Catalog (``FakeUc``): choose where
+  skills are stored, turn on the built-in skills (the 57 publish), add a SKILL.md upload, read
+  it as plain text and approve it (bound to ``bundle_sha256``), then pause new runs.
 
 Later slices (S1 to S6) extend this file; S9 folds it into the rewritten CUJs.
 """
@@ -469,10 +472,15 @@ def test_floor_preview_shell_in_real_chrome(
 
 @contextmanager
 def _live_floor(
-    pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **boot: Any
+    pg_dsn: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    app_state: dict[str, Any] | None = None,
+    **boot: Any,
 ) -> Iterator[str]:
     """The built SPA on a live ``DualListenerServer`` (real CSP, real Postgres): its origin.
 
+    ``app_state`` is set on the main app's state after the runtime attaches (test seams);
     ``boot`` goes to ``bootstrap_runtime`` (the S2 CUJ mocks the orchestrator's model call).
     """
     import codaf.runtime as runtime
@@ -508,6 +516,8 @@ def _live_floor(
                 srv = DualListenerServer(settings=settings, broker=rt.broker)
                 rt.attach_to(srv.main_app, srv.path_a_app)
                 srv.main_app.state.frontend_dist_dir = REPO / "frontend" / "dist"
+                for name, value in (app_state or {}).items():
+                    setattr(srv.main_app.state, name, value)
                 holder.update(loop=asyncio.get_running_loop(), srv=srv)
                 task = asyncio.create_task(srv.serve())
                 await asyncio.wait_for(srv.ready.wait(), timeout=5.0)
@@ -853,4 +863,135 @@ def test_floor_agent_panel_in_real_chrome(
             ctx.close()
         browser.close()
 
+
+# --- The Agent sheet (S5, #223) ---------------------------------------------------------------
+
+_LINT_MD = b"---\nname: cuj-lint\ndescription: Lint rules for partner repos\n---\n\n<b>Run ruff</b> [first](https://evil.example)\n"
+
+# Nothing in the sheet spills past its panel, and the panel never scrolls sideways
+_SHEET_VIOLATIONS_JS = """() => {
+    const panel = document.querySelector('.fp-overlay-panel');
+    const b = panel.getBoundingClientRect();
+    const out = [];
+    for (const el of panel.querySelectorAll('*')) {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) continue;
+        if (r.left < b.left - 1 || r.right > b.right + 1) {
+            out.push(`${el.className?.baseVal ?? el.className ?? el.tagName}: `
+                + `${(el.textContent || '').trim().slice(0, 40)}`);
+        }
+    }
+    if (panel.scrollWidth > panel.clientWidth) out.push('the sheet scrolls sideways');
+    return out;
+}"""
+
+
+def _skills_state(pg_dsn: str) -> dict[str, Any]:
+    with psycopg.connect(pg_dsn, autocommit=True) as db:
+        settings = db.execute(
+            "SELECT catalog, schema_name, vendored_status FROM codaf.skills_settings"
+        ).fetchone()
+        additions = db.execute(
+            "SELECT skill_name, status, published_name, bundle_sha256 FROM codaf.skill_additions"
+        ).fetchall()
+    return {"settings": settings, "additions": additions}
+
+
+def test_floor_agent_sheet_in_real_chrome(
+    pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from playwright.sync_api import expect, sync_playwright
+
+    from codaf.skills.bundle import bundle_from_files
+    from codaf.skills.service import SkillsAccess
+    from skills_support import FakeUc
+    from test_skills_api_187 import _Provider
+
+    uc = FakeUc()
+    access = SkillsAccess(
+        provider=_Provider(True), workspace_host="https://ws.example", transport=uc.transport()
+    )
+    shots = _shots(tmp_path)
+    with _live_floor(pg_dsn, tmp_path, monkeypatch, {"skills_access": access}) as origin:
+        seen = _Seen()
+        with sync_playwright() as p:
+            browser = p.chromium.launch(
+                executable_path=CHROME_PATH, headless=True, args=["--no-sandbox"]
+            )
+            for theme in THEMES:
+                for name, size in views(VIEWS).items():
+                    ctx, page = _open_page(browser, origin, seen, size, theme, "/#floor/agent")
+                    sheet = page.get_by_role("dialog", name="Agent")
+                    sheet.get_by_role("group", name="Added by you").wait_for()
+                    violations = page.evaluate(_SHEET_VIOLATIONS_JS)
+                    assert violations == [], f"Sheet overflow in {name}: {violations[:5]}"
+                    assert page.locator(".fp-next-action").count() <= 1, name
+                    page.screenshot(path=str(shots / f"223-agent-{name}-{theme}.png"))
+                    seen.csp.extend(page.evaluate("window.__csp"))
+                    ctx.close()
+
+            ctx, page = _open_page(
+                browser, origin, seen, VIEWS["1440x900"], "light", "/#floor/agent"
+            )
+            sheet = page.get_by_role("dialog", name="Agent")
+            said = sheet.locator(".fp-sheet-said").first
+
+            # Where skills are stored: open by default while unchosen; the schema is the owner's
+            turn_on = sheet.get_by_role("button", name="Turn on built-in skills")
+            expect(turn_on).to_be_disabled()
+            sheet.get_by_role("textbox", name="Catalog").fill("main")
+            sheet.get_by_role("button", name="Save", exact=True).click()
+            expect(said).to_have_text("Saved.")
+            expect(sheet.locator(".fp-where-value")).to_have_text("main.partyfact_owner_201")
+
+            # One click publishes the 57 built-in skills; the sheet reads again until they're on
+            turn_on.click()
+            expect(said).to_have_text(
+                "Built-in skills are on. The agent in chat can read them now.", timeout=30_000
+            )
+            expect(sheet.locator(".fp-rack-slot[data-status=off]")).to_have_count(0)
+
+            # Add a skill: an upload, checked, then read as plain text and approved
+            sheet.get_by_role("button", name="Add a skill").click()
+            sheet.get_by_label("A .zip that contains SKILL.md, or a SKILL.md file").set_input_files(
+                {"name": "SKILL.md", "mimeType": "text/markdown", "buffer": _LINT_MD}
+            )
+            sheet.get_by_role("button", name="Check skill").click()
+            review = sheet.get_by_role("article", name="cuj-lint")
+            expect(review.get_by_role("heading", name="cuj-lint")).to_be_focused()
+            expect(review.locator("pre")).to_contain_text("<b>Run ruff</b> [first](https://evil.example)")
+            assert review.locator("a, b, img").count() == 0
+            expect(review.locator(".fp-review-state").last).to_have_text(
+                "What you see here is exactly what you would approve."
+            )
+            page.screenshot(path=str(shots / "223-agent-review-1440x900-light.png"))
+            review.get_by_role("button", name="Approve", exact=True).click()
+            expect(said).to_have_text("Added cuj-lint. It applies from the next run.")
+            added = sheet.get_by_role("group", name="Added by you")
+            expect(added.locator("li", has_text="cuj-lint")).to_contain_text("In use")
+
+            # Pause new runs: the switch holds across a reload, because the server holds it
+            sheet.get_by_role("switch", name="Pause new runs").click()
+            expect(sheet.get_by_role("switch", name="Pause new runs")).to_have_attribute(
+                "aria-checked", "true"
+            )
+            page.reload(wait_until="networkidle")
+            reloaded = page.get_by_role("dialog", name="Agent")
+            expect(reloaded.get_by_role("switch", name="Pause new runs")).to_have_attribute(
+                "aria-checked", "true"
+            )
+            page.screenshot(path=str(shots / "223-agent-done-1440x900-light.png"))
+            seen.csp.extend(page.evaluate("window.__csp"))
+            ctx.close()
+            browser.close()
+
+        state = _skills_state(pg_dsn)
+    reviewed = bundle_from_files([("SKILL.md", _LINT_MD)]).sha256
+    assert state["settings"] == ("main", "partyfact_owner_201", "published")
+    assert state["additions"] == [
+        ("cuj-lint", "published", "main.partyfact_owner_201.cuj-lint", reviewed)
+    ]
+    finalized = {name for name, row in uc.skills.items() if row.get("finalize_time")}
+    assert "main.partyfact_owner_201.cuj-lint" in finalized
+    assert len(finalized) == 58
     seen.assert_clean()

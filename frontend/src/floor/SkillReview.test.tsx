@@ -50,7 +50,7 @@ describe("SkillReview", () => {
     const checklist = screen.getByText("references/checklist.md").closest("details")!;
     checklist.open = true;
     fireEvent(checklist, new Event("toggle"));
-    expect(await screen.findByText("Checked: these files are exactly what you approve.")).toBeTruthy();
+    expect(await screen.findByText("What you see here is exactly what you would approve.")).toBeTruthy();
 
     fireEvent.click(approve());
     expect(onApprove).toHaveBeenCalledTimes(1);
