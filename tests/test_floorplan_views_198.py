@@ -163,6 +163,17 @@ async def _blocked_command(
     return int(row[0])
 
 
+async def _answer(db: psycopg.AsyncConnection, run_id: str, by: str = OWNER) -> None:
+    await db.execute(
+        """
+        INSERT INTO codaf.messages
+          (team_id, launched_by, factory_id, run_id, direction, body, answered_at)
+        VALUES ('t1', %s, 'f1', %s, 'owner_to_run', 'use read:org', NOW())
+        """,
+        (by, run_id),
+    )
+
+
 def _by_id(view: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {r["run_id"]: r for r in view["runs"]}
 
@@ -258,6 +269,21 @@ async def test_floor_run_with_every_approval_decided_waits_on_the_resume(
 
     assert (run["needs_you"] or {}).get("reason") == reason
     assert await _json(app, "/api/approvals") == []  # nothing left to decide
+
+
+async def test_an_answered_question_stops_waiting_before_the_worker_resumes(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    # #220: the run stays awaiting_input until resume_answered_runs; a second answer is a 409
+    await _factory(db_conn)
+    await _run(db_conn, "run-ask", state="awaiting_input")
+    await _answer(db_conn, "run-ask")
+    app = _app(db_conn)
+
+    run = _by_id(await _json(app, "/api/floor"))["run-ask"]
+
+    assert run["needs_you"] is None
+    assert [a for a in await _json(app, "/api/approvals") if a["status"] == "pending"] == []
 
 
 async def test_floor_stopped_run_shows_how_far_it_got_and_its_deleted_sandbox(

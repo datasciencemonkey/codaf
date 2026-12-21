@@ -157,6 +157,10 @@ _BASE_SQL = f"""
            EXISTS (
                SELECT 1 FROM codaf.run_approval_requests q
                WHERE q.run_id = r.run_id AND q.status = 'pending'
+           ),
+           EXISTS (
+               SELECT 1 FROM codaf.messages m
+               WHERE m.run_id = r.run_id AND m.direction = 'owner_to_run'
            )
     FROM codaf.runs r
     JOIN seqs s ON s.run_id = r.run_id
@@ -174,6 +178,7 @@ _BASE_KEYS = (
     "run_folder", "started_at", "ended_at", "last_event_at", "repo", "intent", "track", "title",
     "seq", "latest", "sandbox_name", "sandbox_state", "sandbox_created_at", "launched_at",
     "result_at", "sandbox_ended_at", "deleted_at", "has_requests", "has_pending_requests",
+    "answered",
 )
 _DETAIL_SQL = """
     SELECT r.run_id, ev.newest_at, COALESCE(ev.n, 0), rr.data, ep.data
@@ -205,8 +210,11 @@ def _needs_you_reason(row: dict[str, Any], signed_out: bool) -> str | None:
     if not row["latest"]:
         return None  # a newer attempt of the same ticket carries on
     if row["state"] == "awaiting_input":
-        if row["has_pending_requests"] or not row["has_requests"]:
-            return "approval"  # a blocked command to decide, or the agent's question
+        if row["has_pending_requests"]:
+            return "approval"  # a blocked command to decide
+        if not row["has_requests"]:
+            # The agent's question; once answered, the worker resumes it (no sign-in needed)
+            return None if row["answered"] else "approval"
         # Every request is decided: the worker queues the next attempt, which needs the
         # secure-code sign-in (spec §6.4), so signed out the run waits on that
         return "sign_in" if signed_out else None
@@ -637,6 +645,10 @@ async def _question_approvals(request: Request, conn: Any) -> list[ApprovalView]
         LEFT JOIN codaf.factories f ON f.factory_id = r.factory_id
         WHERE r.state = 'awaiting_input'
           AND NOT EXISTS (SELECT 1 FROM codaf.run_approval_requests a WHERE a.run_id = r.run_id)
+          AND NOT EXISTS (
+              SELECT 1 FROM codaf.messages m
+              WHERE m.run_id = r.run_id AND m.direction = 'owner_to_run'
+          )
         ORDER BY r.last_event_at DESC
         """  # noqa: S608
     )
