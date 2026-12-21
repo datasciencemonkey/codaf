@@ -74,6 +74,14 @@ describe("Home", () => {
     expect(container.querySelectorAll(".fp-next-action")).toHaveLength(0);
   });
 
+  it("offers the sign-in the walkthrough's line asks for, though the line has no button", async () => {
+    renderShell(createFakeApi("firstRun"), "#home");
+    await waitFor(() => expect(within(home()).getByTestId("home-next").textContent).toContain("Connect"));
+    fireEvent.click(within(home()).getByRole("button", { name: "Connect GitHub" }));
+    expect(window.location.hash).toBe("#home/connections");
+    expect(screen.getByRole("dialog", { name: "Connections" })).toBeTruthy();
+  });
+
   it("opens the agent's composer, and ⌘K goes Home and back", async () => {
     window.localStorage.setItem("pf-agent-panel", "pill");
     renderShell(createFakeApi("prShipped"), "#home");
@@ -102,11 +110,14 @@ describe("Home's grid", () => {
   function Page() {
     const edge = useRef<HTMLHeadingElement | null>(null);
     const stop = useRef<HTMLElement | null>(null);
+    const block = useRef<HTMLDivElement | null>(null);
     return (
       <div data-testid="page">
-        <h1 ref={edge}>Title</h1>
+        <div ref={block}>
+          <h1 ref={edge}>Title</h1>
+        </div>
         <section ref={stop}>Strip</section>
-        <InteractiveGrid alignRef={edge} stopRef={stop} />
+        <InteractiveGrid alignRef={edge} stopRef={stop} frameRef={block} />
       </div>
     );
   }
@@ -145,6 +156,27 @@ describe("Home's grid", () => {
     act(() => void still.getByTestId("page").dispatchEvent(point("pointermove", "mouse", 100, 60)));
     expect(still.container.querySelectorAll(".fp-grid-cell")).toHaveLength(0);
     expect(still.container.querySelector("pattern")).toBeTruthy();
+    vi.restoreAllMocks();
+  });
+
+  it("registers the framed block at rest, and keeps the pointer's corners off it", () => {
+    // The framed block spans x 0-720, y 200-400; the strip starts at 480
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.tagName === "SECTION") return { top: 480, left: 0, right: 0, bottom: 480, width: 0, height: 0 } as DOMRect;
+      if (this.tagName === "DIV" && !this.dataset.testid) {
+        return { top: 200, left: 0, right: 720, bottom: 400, width: 720, height: 200 } as DOMRect;
+      }
+      return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 } as DOMRect;
+    });
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    const { getByTestId, container } = render(<Page />);
+    // On the lines one cell clear of the block: above 200 - 16 is 144; below 400 + 12 is 432
+    expect(container.querySelector(".fp-grid-frame")?.getAttribute("d")).toBe("M1 156V145H12M709 432H720V421");
+    act(() => void getByTestId("page").dispatchEvent(point("pointermove", "mouse", 100, 250)));
+    expect(container.querySelectorAll(".fp-grid-cell[data-lit]")).toHaveLength(1);
+    expect(container.querySelector(".fp-grid-mark")).toBeNull();
+    act(() => void getByTestId("page").dispatchEvent(point("pointermove", "mouse", 100, 60)));
+    expect(container.querySelector(".fp-grid-mark")).toBeTruthy();
     vi.restoreAllMocks();
   });
 });

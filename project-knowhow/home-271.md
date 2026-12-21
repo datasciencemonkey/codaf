@@ -46,6 +46,12 @@ Builds on S9 (`floorplan-s9-249.md`). Files: `frontend/src/floor/Home.tsx`, `Int
 - `styles.test.ts` scans every `fp-…` token in `.tsx`, template prefixes included: a pattern id
   `` `fp-grid-${id}` `` read as an unstyled class `fp-grid-`. The id prefix is `home-grid-`.
 
+- **Registered at rest (finish review).** Without a pointer the page read as a plain hero, so the
+  grid also draws two static crop corners around the hero block (`frameRef`), on the lines one
+  cell clear of it and on the column's edges; the pointer's corners skip cells that cross that
+  block so the display line is never struck through. Phones hide the frame (no margin to put it
+  in); the top corner is clamped to the first line under the bar.
+
 ## Opening the composer from Home
 - `agentHandoff.ts` gained `useAgentOpener(open | null)` / `openAgentComposer()`. AgentPanel
   registers its ⌘J `openPanel` (dock + focus) unless it is `held`; while the first-run stage holds

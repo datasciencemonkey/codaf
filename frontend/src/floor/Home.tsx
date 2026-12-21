@@ -48,17 +48,21 @@ function Figure({ value, state }: { value: number | null; state: HomeCounts["sta
 
 export function Home({ line, counts, connections, floorHref, onAction, onOpenConnections, onAskAgent }: HomeProps) {
   const titleRef = useRef<HTMLHeadingElement | null>(null);
+  const heroRef = useRef<HTMLDivElement | null>(null);
   const stripRef = useRef<HTMLElement | null>(null);
   const words = homeConnections(connections);
   // Lava is Open the Floor's alone: the Next line's own action is a quiet word here, and its
   // "Review" is the Floor itself
   const action = line.action && line.action.kind !== "review" ? line.action : null;
+  // A line with no button of its own (the walkthrough's "Connect …" step) still offers the
+  // sign-in it names: the Connections popover, where both are done
+  const connect = line.action === null ? connections.need : null;
 
   return (
     <div className="fp-stage fp-home" data-testid="home">
       <main className="fp-home-main" aria-labelledby="fp-home-title">
         <div className="fp-home-hero">
-          <div className="fp-home-col">
+          <div className="fp-home-col" ref={heroRef}>
             <h1 className="fp-home-title" id="fp-home-title" ref={titleRef}>
               <span>Say what to validate.</span> <span>Get a pull request.</span>
             </h1>
@@ -90,10 +94,21 @@ export function Home({ line, counts, connections, floorHref, onAction, onOpenCon
               <p className="fp-home-next-text" aria-live="polite">
                 {line.text}
               </p>
-              {action && (
+              {action ? (
                 <button type="button" className="fp-text-btn fp-home-next-action" onClick={() => onAction(action.kind)}>
                   {action.label}
                 </button>
+              ) : (
+                connect && (
+                  <button
+                    type="button"
+                    className="fp-text-btn fp-home-next-action"
+                    aria-haspopup="dialog"
+                    onClick={onOpenConnections}
+                  >
+                    {connect}
+                  </button>
+                )
               )}
             </div>
             <dl className="fp-home-counts" data-state={counts.state}>
@@ -140,6 +155,10 @@ export function Home({ line, counts, connections, floorHref, onAction, onOpenCon
                       <span className="fp-home-conn-name">GitHub</span>
                       <span className="fp-home-conn-word">{words.github}</span>
                     </span>
+                    {/* The top bar's popover caret: this opens the same Connections */}
+                    <svg className="fp-home-conns-caret" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true" focusable="false">
+                      <path d="M2.5 4 5 6.5 7.5 4" fill="none" stroke="currentColor" strokeWidth="1.25" />
+                    </svg>
                   </button>
                 </dd>
               </div>
@@ -148,7 +167,7 @@ export function Home({ line, counts, connections, floorHref, onAction, onOpenCon
         </section>
       </main>
       {/* After the content it aligns to (see InteractiveGrid), and drawn under it */}
-      <InteractiveGrid alignRef={titleRef} stopRef={stripRef} />
+      <InteractiveGrid alignRef={titleRef} stopRef={stripRef} frameRef={heroRef} />
     </div>
   );
 }

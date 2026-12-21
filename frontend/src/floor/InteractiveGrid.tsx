@@ -55,6 +55,38 @@ export interface InteractiveGridProps {
   alignRef: RefObject<HTMLElement | null>;
   /** The grid ends at this element's top edge, on a line; nothing lights at or below it. */
   stopRef: RefObject<HTMLElement | null>;
+  /**
+   * The block the sheet registers at rest: two ink crop corners on the grid's lines, one cell
+   * clear of it, top left and bottom right. The pointer's corners stay off it, so its text is
+   * never crossed; its cells still light.
+   */
+  frameRef?: RefObject<HTMLElement | null>;
+}
+
+interface Box {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+interface Layout {
+  x: number;
+  y: number;
+  stopRow: number;
+  /** The framed block in the grid's box, and its two corners on the lines; null without one. */
+  frame: { box: Box; corners: string } | null;
+}
+
+/** The registration corners around `box`: on the column's edges, on the lines above and below. */
+function frameCorners(box: Box, y: number, stop: number | null): string {
+  // The line above the block, but never above the page (under the bar)
+  const above = Math.max(y, y + Math.floor((box.top - 16 - y) / GRID_CELL) * GRID_CELL);
+  let below = y + Math.ceil((box.bottom + 12 - y) / GRID_CELL) * GRID_CELL;
+  // The strip would hide a corner on its own top line: sit just under the block instead
+  if (stop !== null && below > stop - 12) below = Math.round(box.bottom + 12);
+  const { left, right } = { left: Math.round(box.left), right: Math.round(box.right) };
+  return `M${left + 1} ${above + 12}V${above + 1}H${left + 12}M${right - 11} ${below}H${right}V${below - 11}`;
 }
 
 const REDUCE = "(prefers-reduced-motion: reduce)";
@@ -71,10 +103,10 @@ const reduced = () => typeof window.matchMedia === "function" && window.matchMed
 /** Two crop corners on the cell's own lines, top left and bottom right, as on an approval card. */
 const CORNERS = `M1 12V1H12M${GRID_CELL - 11} ${GRID_CELL}H${GRID_CELL}V${GRID_CELL - 11}`;
 
-export function InteractiveGrid({ alignRef, stopRef }: InteractiveGridProps) {
+export function InteractiveGrid({ alignRef, stopRef, frameRef }: InteractiveGridProps) {
   const patternId = `home-grid-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const still = useSyncExternalStore(subscribeReduce, reduced, () => false);
-  const [origin, setOrigin] = useState({ x: 0, y: 0, stopRow: Number.POSITIVE_INFINITY });
+  const [origin, setOrigin] = useState<Layout>({ x: 0, y: 0, stopRow: Number.POSITIVE_INFINITY, frame: null });
   const [trail, setTrail] = useState<LitCell[]>([]);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const current = useRef<string | null>(null);
@@ -88,10 +120,15 @@ export function InteractiveGrid({ alignRef, stopRef }: InteractiveGridProps) {
       const left = (alignRef.current?.getBoundingClientRect().left ?? box.left) - box.left;
       const stop = stopRef.current ? stopRef.current.getBoundingClientRect().top - box.top : null;
       const y = stop === null ? 0 : gridPhase(stop);
+      const framed = frameRef?.current?.getBoundingClientRect();
+      const fbox = framed
+        ? { left: framed.left - box.left, top: framed.top - box.top, right: framed.right - box.left, bottom: framed.bottom - box.top }
+        : null;
       setOrigin({
         x: gridPhase(left),
         y,
         stopRow: stop === null ? Number.POSITIVE_INFINITY : Math.round((stop - y) / GRID_CELL),
+        frame: fbox && fbox.right > fbox.left ? { box: fbox, corners: frameCorners(fbox, y, stop) } : null,
       });
     };
     measure();
@@ -99,12 +136,13 @@ export function InteractiveGrid({ alignRef, stopRef }: InteractiveGridProps) {
     const observer = new ResizeObserver(measure);
     observer.observe(host);
     if (stopRef.current) observer.observe(stopRef.current);
+    if (frameRef?.current) observer.observe(frameRef.current);
     window.addEventListener("resize", measure);
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [alignRef, stopRef]);
+  }, [alignRef, stopRef, frameRef]);
 
   useEffect(() => {
     const host = svgRef.current?.parentElement;
@@ -139,6 +177,12 @@ export function InteractiveGrid({ alignRef, stopRef }: InteractiveGridProps) {
 
   const settled = useCallback((key: string) => setTrail((t) => settle(t, key)), []);
   const lit = trail.find((c) => c.lit) ?? null;
+  const box = origin.frame?.box;
+  const crosses = (c: LitCell) => {
+    const x = origin.x + c.col * GRID_CELL;
+    const y = origin.y + c.row * GRID_CELL;
+    return !!box && x < box.right && x + GRID_CELL > box.left && y < box.bottom && y + GRID_CELL > box.top;
+  };
   const at = (c: LitCell) => ({ x: origin.x + c.col * GRID_CELL, y: origin.y + c.row * GRID_CELL });
 
   return (
@@ -162,7 +206,8 @@ export function InteractiveGrid({ alignRef, stopRef }: InteractiveGridProps) {
         />
       ))}
       {/* Mounted only while a cell is lit, so the corners come back in place, never gliding in */}
-      {lit && (
+      {origin.frame && <path className="fp-grid-frame" d={origin.frame.corners} />}
+      {lit && !crosses(lit) && (
         <path
           className="fp-grid-mark"
           d={CORNERS}
