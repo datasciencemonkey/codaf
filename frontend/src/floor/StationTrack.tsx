@@ -20,7 +20,8 @@ import "./runs.styles.css";
 type TrackRun = Pick<
   RunView,
   "state" | "stage" | "queue_position" | "event_count" | "last_event_at" | "attempt" | "needs_you" | "agent"
->;
+> &
+  Partial<Pick<RunView, "waiting_for_sandbox">>;
 
 const ROW = { pad: 8, pitch: 26, height: 16 } as const;
 const LABELLED = { pad: 32, pitch: 72, height: 40 } as const;

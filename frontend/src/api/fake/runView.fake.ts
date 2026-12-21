@@ -27,7 +27,7 @@ export function fakeRunView(over: Partial<RunView> = {}): RunView {
     ended_at: null,
     last_event_at: ago(4_000),
     event_count: 3,
-    sandbox: { name: "pf-run-08", state: "running", url: null, deleted_at: null },
+    sandbox: { name: "pf-run-08", state: "running", url: null, deleted_at: null, reusable: false },
     omni_session: null,
     trace_url: null,
     pr: null,
@@ -47,6 +47,9 @@ export function fakeRunView(over: Partial<RunView> = {}): RunView {
     can_archive: false,
     chain_run_ids: [over.run_id ?? "run_08"],
     parent_run_id: null,
+    waiting_for_sandbox: null,
+    // #304: the fake holds no queued run at the Gate; its Floor slice fills this in
+    held_reason: null,
     ...over,
   } satisfies RunView;
 }

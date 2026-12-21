@@ -39,7 +39,7 @@ function shippedRun(over: Partial<RunView> = {}): RunView {
     stage: "shipped",
     ended_at: new Date(FAKE_NOW - 2 * 3_600_000).toISOString(),
     last_event_at: new Date(FAKE_NOW - 2 * 3_600_000).toISOString(),
-    sandbox: { name: "pf-run-04", state: "deleted", url: null, deleted_at: null },
+    sandbox: { name: "pf-run-04", state: "deleted", url: null, deleted_at: null, reusable: false },
     pr: { url: "https://github.com/acme/connector/pull/41", number: 41, state: null },
     outcome: { summary: "Opened PR #41 with the evidence pack", reason: null },
     evidence: pack(),

@@ -57,6 +57,12 @@ describe("trackOf", () => {
     expect(trackOf(held, FAKE_NOW).caption).toBe("Sign in again so this run can finish");
   });
 
+  it("says which reusable Sandbox a queued run waits for, one run at a time (#290)", () => {
+    const waiting = fakeRunView({ state: "queued", stage: "queued", queue_position: 1, waiting_for_sandbox: "pf-box-1a2b3c4d5e" });
+    expect(trackOf(waiting, FAKE_NOW).caption).toBe("Waiting for Sandbox pf-box-1a2b3c4d5e");
+    expect(trackOf({ ...waiting, attempt: 2 }, FAKE_NOW).caption).toBe("Waiting for Sandbox pf-box-1a2b3c4d5e · 2nd try");
+  });
+
   it("goes quiet after a minute with no event, only while working", () => {
     const quiet = trackOf(fakeRunView({ last_event_at: ago(150_000), event_count: 4 }), FAKE_NOW);
     expect([quiet.quiet, quiet.caption]).toEqual([true, "Working · quiet 2m"]);
@@ -129,7 +135,7 @@ describe("announcement", () => {
   it("says each change the Floor animates, once, in words (§4.2: every animation has its sentence)", () => {
     const before = fakeRunView({ state: "publishing", stage: "publishing" });
     const shipped = fakeRunView({ state: "in_review", stage: "shipped", pr: { url: "https://github.com/acme/connector/pull/42", number: 42, state: null } });
-    const running = fakeRunView({ state: "running", sandbox: { name: "pf-run-08", state: "starting", url: null, deleted_at: null } });
+    const running = fakeRunView({ state: "running", sandbox: { name: "pf-run-08", state: "starting", url: null, deleted_at: null, reusable: false } });
     expect(announcement(before, shipped)).toBe("Run 08 shipped: pull request #42 opened for acme/connector.");
     expect(announcement(running, fakeRunView({ state: "failed" }))).toBe("Run 08 stopped.");
     expect(announcement(running, fakeRunView({ state: "cancelled" }))).toBe("Run 08 was cancelled.");
@@ -143,7 +149,7 @@ describe("announcement", () => {
     expect(announcement(queued, { ...queued, needs_you: { reason: "connect_github", approval_ids: [] } })).toBe(
       "Run 08 is waiting for GitHub."
     );
-    expect(announcement(running, { ...running, sandbox: { name: "pf-run-08", state: "running", url: "https://x.example/sb", deleted_at: null } })).toBe(
+    expect(announcement(running, { ...running, sandbox: { name: "pf-run-08", state: "running", url: "https://x.example/sb", deleted_at: null, reusable: false } })).toBe(
       "Run 08: its Sandbox is ready."
     );
     expect(announcement(before, before)).toBeNull();

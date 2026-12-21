@@ -12,6 +12,7 @@ import { askOwner, firstSessionScript, holdForOwner } from "./firstSession.fake"
 import { FAKE_CODE_TTL, FAKE_CODES, seedWorld, type FakeRun, type ScenarioName, type World } from "./scenarios.fake";
 import { agentRoutes, agentView } from "./agent.fake";
 import { archiveRoutes } from "./archive.fake";
+import { sandboxRoutes } from "./sandboxes.fake";
 import { approvalLookup, approvalsView, connectionsView, runsView, runView, signInHolds } from "./views.fake";
 
 /**
@@ -448,6 +449,8 @@ export function createFakeBackend(
     ...agentRoutes(world),
     // Archive, restore and delete (#266)
     ...archiveRoutes(world, () => iso()),
+    // The Sandbox setting and reusable Sandboxes (#290)
+    ...sandboxRoutes(world),
   ];
 
   function answer(method: string, path: string, query: URLSearchParams, headers: Headers, body: Body): Answer {

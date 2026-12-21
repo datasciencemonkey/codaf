@@ -95,6 +95,7 @@ export function seedConversation(name: ScenarioName, world: World): FakeConversa
     case "connecting":
     case "githubHeld":
     case "githubNotSetUp":
+    case "reuseSandbox":
       return emptyConversation();
     case "runsInFlight":
     case "errors":

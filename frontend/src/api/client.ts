@@ -4,6 +4,7 @@ import { createConversationApi, type ConversationApi } from "./conversation";
 import { createHttp, liveTransport, type Http, type Transport } from "./http";
 import { createPreferencesApi, type PreferencesApi } from "./preferences";
 import { createRunsApi, type RunsApi } from "./runs";
+import { createSandboxesApi, type SandboxesApi } from "./sandboxes";
 import { createSessionApi, type SessionApi } from "./session";
 import { createSkillsApi, type SkillsApi } from "./skills";
 import { createTerminalApi, type TerminalApi } from "./terminal";
@@ -25,6 +26,8 @@ export interface PartyFactApi {
   connections: ConnectionsApi;
   conversation: ConversationApi;
   preferences: PreferencesApi;
+  /** The Sandbox setting and the owner's reusable Sandboxes (#290). */
+  sandboxes: SandboxesApi;
   terminal: TerminalApi;
   /** The Skills transport for a session whose CSRF token `csrf()` returns. */
   skills(csrf: () => string): SkillsApi;
@@ -41,6 +44,7 @@ export function createHttpApi(transport: Transport = liveTransport): PartyFactAp
     connections: createConnectionsApi(http),
     conversation: createConversationApi(http),
     preferences: createPreferencesApi(http),
+    sandboxes: createSandboxesApi(http),
     terminal: createTerminalApi(http),
     skills: (csrf) => createSkillsApi(http, csrf),
   };
