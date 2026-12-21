@@ -18,6 +18,7 @@ def _copy_minimal_repo(tmp_path: Path) -> Path:
     (root / "frontend").mkdir(parents=True)
     shutil.copy(REPO_ROOT / "databricks.yml", root / "databricks.yml")
     shutil.copy(REPO_ROOT / "app.yaml", root / "app.yaml")
+    shutil.copy(REPO_ROOT / "pyproject.toml", root / "pyproject.toml")
     (root / "uv.lock").write_text(
         'url = "https://files.pythonhosted.org/packages/x/foo-1.0.whl"\n'
     )
@@ -560,6 +561,16 @@ def test_audit_pins_the_agentbricks_main_agent_on_marketplace(tmp_path: Path) ->
         original_app_yaml + "  - name: CODAF_MAIN_AGENT\n    value: orchestrator\n"
     )
     assert any("CODAF_MAIN_AGENT" in e for e in audit_repo(root))
+
+
+def test_audit_requires_the_agent_bricks_packages_as_runtime_dependencies(tmp_path: Path) -> None:
+    """#257: Marketplace runs the Agent Bricks main agent, so its packages ship as runtime deps."""
+    root = _copy_minimal_repo(tmp_path)
+    pyproject = root / "pyproject.toml"
+    text = pyproject.read_text()
+    line = next(ln for ln in text.splitlines() if ln.strip().startswith('"databricks-agentbricks'))
+    pyproject.write_text(text.replace(line + "\n", "").replace('dev = [\n', f"dev = [\n{line}\n"))
+    assert any("databricks-agentbricks" in e for e in audit_repo(root))
 
 
 # --- #195 / PartyFact §11, §20 item 5: the release tag tree, read with `git ls-tree -r <ref>` ---
