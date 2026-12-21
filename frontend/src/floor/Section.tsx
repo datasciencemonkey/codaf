@@ -1,6 +1,9 @@
 import type { ReactNode } from "react";
 
-/** A Floor section: a mono label, a hairline to the edge, and its count (spec §2.3). */
+/**
+ * A Floor section: a mono label, a hairline to the edge, and its count (spec §2.3). A count
+ * the Floor could not read is a dash, never a zero (#269).
+ */
 export function Section({
   id,
   label,
@@ -9,7 +12,7 @@ export function Section({
 }: {
   id: string;
   label: string;
-  count: number;
+  count: number | null;
   children: ReactNode;
 }) {
   const headingId = `floor-section-${id}`;
@@ -19,7 +22,7 @@ export function Section({
         <span className="fp-label">{label}</span>
         <span className="fp-section-rule" aria-hidden="true" />
         <span className="fp-count" data-tick={`section:${id}`}>
-          {count}
+          {count ?? "–"}
         </span>
       </h2>
       {children}

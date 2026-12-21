@@ -44,9 +44,31 @@ export interface FloorProps {
   allowedHosts: readonly string[];
   /** `ConnectionsView.github.state`: what a run held for GitHub says it needs (#258). */
   github?: GitHubState | null;
+  /**
+   * The last read of the runs failed (#269): an empty list is then unknown, not "none", and
+   * says so with Try again.
+   */
+  runsFailed?: boolean;
 }
 
-export function Floor({ session, view, repos: counts, working, shipped, stopped, route, now, allowedHosts, github }: FloorProps) {
+/** An empty list the Floor could not read: what happened and the next step, never "none". */
+function Unread({ onRetry }: { onRetry?: () => void }) {
+  return (
+    <p className="fp-empty" data-unread="">
+      {"Couldn't read the runs."}
+      {onRetry && (
+        <>
+          {" "}
+          <button type="button" className="fp-text-btn" onClick={onRetry}>
+            Try again
+          </button>
+        </>
+      )}
+    </p>
+  );
+}
+
+export function Floor({ session, view, repos: counts, working, shipped, stopped, route, now, allowedHosts, github, runsFailed = false }: FloorProps) {
   const { focusedRunId, repoFilter, group, navigate } = route;
   const actions = useBayActions(session);
   const history = useShippedHistory();
@@ -100,6 +122,8 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
     <ArchiveLink total={view?.archived_total} href={floorHash({ ...route, focusedRunId: null, overlay: null, archive: true })} />
   );
 
+  // Never read: the counts are unknown too (a later failed read keeps the last good view)
+  const unread = runsFailed && view === null;
   const filtered = repoFilter ? repos.find((r) => r.repo === repoFilter) : null;
   const shippedTotal = repoFilter ? (filtered?.shipped ?? 0) : (view?.shipped_total ?? 0);
 
@@ -155,12 +179,18 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
         </>
       ) : (
         <>
-          <Section id="working" label="Working" count={groups.working.length}>
-            {groups.working.length === 0 ? <p className="fp-empty">Nothing is running.</p> : <WorkingBays runs={groups.working} ctx={ctx} />}
+          <Section id="working" label="Working" count={unread ? null : groups.working.length}>
+            {groups.working.length > 0 ? (
+              <WorkingBays runs={groups.working} ctx={ctx} />
+            ) : runsFailed ? (
+              <Unread onRetry={() => void session.refreshAll()} />
+            ) : (
+              <p className="fp-empty">Nothing is running.</p>
+            )}
           </Section>
-          <Section id="shipped" label="Shipped" count={shippedTotal}>
+          <Section id="shipped" label="Shipped" count={unread ? null : shippedTotal}>
             {groups.shipped.length === 0 ? (
-              <p className="fp-empty">Pull requests land here.</p>
+              runsFailed ? <Unread /> : <p className="fp-empty">Pull requests land here.</p>
             ) : (
               <ShippedList
                 scope={repoFilter ?? ""}
