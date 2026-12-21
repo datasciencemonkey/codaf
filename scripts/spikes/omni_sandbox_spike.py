@@ -1319,7 +1319,7 @@ class Spike:
         self.gate(
             ">= 65 min soak: the token rotated, the first one expired, and a new turn completes "
             "(after a forced host reconnect)",
-            soak_verdict(first, last, turn_ok=turn_ok and reconnect.get("online_after") is True,
+            soak_verdict(first, last, turn_ok=turn_ok and reconnect.get("reconnected") is True,
                          turn_at=turn_at, samples_online=all(x["host"] == "online"
                                                              for x in samples)),
             {"first": first, "last": last, "host_end": host, "reconnect": reconnect,
@@ -1349,10 +1349,14 @@ class Spike:
             after.append(await self.host_status())
             if after[-1] == "online" and "offline" in statuses:
                 break
-        lines = (await self.sh(log + 'tail -n +"$1" "$f" | grep -iE '
-                               '"connect|tunnel|401|unauthori|expired" | tail -n 12', before))[1]
+        grep = 'tail -n +"$1" "$f" | grep -iE "connect|tunnel|runner|401|unauthori|expired"'
+        lines = (await self.sh(log + grep + " | tail -n 12", before))[1]
+        # The server kept reporting `online` through a 100 s stop (live #199); the host log is
+        # the proof: "keepalive ping timeout", then "Host tunnel connected" in the same process.
+        same_pid = (await self.sh('pgrep -f "omnigent host --server" | head -n1'))[1].strip()
         return {"pid": pid, "while_stopped": statuses, "after_resume": after,
-                "went_offline": "offline" in statuses, "online_after": after[-1] == "online",
+                "reconnected": "disconnected" in lines and "Host tunnel connected" in lines,
+                "same_process": same_pid == pid, "online_after": after[-1] == "online",
                 "log": lines[-2000:]}
 
     async def cleanup(self) -> None:
