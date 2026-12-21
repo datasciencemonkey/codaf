@@ -387,10 +387,9 @@ def test_floor_preview_shell_in_real_chrome(
                 cards = page.evaluate(_CARDS_JS)
                 assert abs(cards["dTop"] - cards["gTop"]) <= 1, cards
                 assert cards["gLeft"] > cards["dRight"], cards
-                assert (
-                    gh_card.get_by_role("link", name="Open GitHub").get_attribute("href")
-                    == "https://github.com/login/device"
-                )
+                assert gh_card.get_by_role("link", name="Open GitHub").get_attribute(
+                    "href"
+                ) == "https://github.com/login/device"
                 gh_card.get_by_role("button", name="Copy the code WDJB-MJHT").click()
                 gh_card.get_by_role("button", name="Copied").wait_for()
                 assert page.evaluate("navigator.clipboard.readText()") == "WDJB-MJHT"
@@ -985,9 +984,7 @@ def test_floor_agent_sheet_in_real_chrome(
             sheet.get_by_role("button", name="Check skill").click()
             review = sheet.get_by_role("article", name="cuj-lint")
             expect(review.get_by_role("heading", name="cuj-lint")).to_be_focused()
-            expect(review.locator("pre")).to_contain_text(
-                "<b>Run ruff</b> [first](https://evil.example)"
-            )
+            expect(review.locator("pre")).to_contain_text("<b>Run ruff</b> [first](https://evil.example)")
             assert review.locator("a, b, img").count() == 0
             expect(review.locator(".fp-review-state").last).to_have_text(
                 "What you see here is exactly what you would approve."
