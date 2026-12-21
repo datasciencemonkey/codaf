@@ -40,6 +40,9 @@ from codaf.interfaces.sandbox import (
     SandboxNotRunningError,
     SandboxSpec,
     SandboxState,
+    is_reusable_sandbox_name,
+    refuse_reusable_delete,
+    require_reusable,
     validate_argv,
     validate_exec_timeout,
     validate_remote_path,
@@ -149,7 +152,9 @@ def _state(sandbox: Any) -> SandboxState:
     raw = getattr(getattr(sandbox, "status", None), "state", None)
     if raw is SdkState.SANDBOX_STATE_RUNNING:
         return SandboxState.RUNNING
-    if raw in (SdkState.SANDBOX_STATE_STOPPED, SdkState.SANDBOX_STATE_STOPPING):
+    if raw is SdkState.SANDBOX_STATE_STOPPING:
+        return SandboxState.STOPPING
+    if raw is SdkState.SANDBOX_STATE_STOPPED:
         return SandboxState.STOPPED
     if raw is SdkState.SANDBOX_STATE_PENDING or raw is None:
         return SandboxState.PROVISIONING
@@ -324,6 +329,7 @@ class SdkSandboxClient:
         created_at = (
             created.ToDatetime(tzinfo=UTC).timestamp() if created is not None else time.time()
         )
+        updated = getattr(sandbox, "update_time", None)
         return SandboxInfo(
             sandbox_id=str(sandbox.name or "").removeprefix("sandboxes/"),
             name=str(sandbox.display_name or ""),
@@ -331,6 +337,7 @@ class SdkSandboxClient:
             idle_timeout_seconds=idle,
             created_at=created_at,
             created_with=self._provider.kind,
+            updated_at=updated.ToJsonString() if updated is not None else None,
         )
 
     async def _require_running(self, sandbox_id: str) -> None:
@@ -354,12 +361,13 @@ class SdkSandboxClient:
 
         if not isinstance(spec, SandboxSpec):
             raise TypeError("create needs a SandboxSpec")
-        sandbox_id = new_sandbox_id(spec.name)
+        sandbox_id = spec.sandbox_id or new_sandbox_id(spec.name)
         body = sdk.Sandbox(
             display_name=spec.name,
             spec=sdk.SandboxSpec(
                 compute=sdk.ComputeSpec(inactivity_timeout=_duration(spec.idle_timeout_seconds)),
-                # The platform default is persistence ON (verified): always send False.
+                # The platform default is persistence ON (verified): always send it. Only a
+                # reusable Sandbox (#290) or a spike asks for True.
                 storage=sdk.StorageSpec(persistence_enabled=spec.persistence_enabled),
             ),
         )
@@ -369,11 +377,14 @@ class SdkSandboxClient:
             await self._call("create", lambda api: api.create_sandbox(body, sandbox_id))
             info = await self._wait_running(spec, sandbox_id)
         except BaseException:
-            # Never leave an unreturned (so unrecordable, so unreapable) Sandbox behind.
-            try:
-                await self.delete(sandbox_id)
-            except Exception:  # noqa: S110 - the original failure is what the caller needs
-                pass
+            # Never leave an unreturned (so unrecordable, so unreapable) Sandbox behind. A
+            # reusable one (#290) was recorded under this id before it was created, so it stays
+            # for its owner to delete: no PartyFact path deletes a reusable Sandbox by itself.
+            if not is_reusable_sandbox_name(sandbox_id):
+                try:
+                    await self.delete(sandbox_id)
+                except Exception:  # noqa: S110 - the original failure is what the caller needs
+                    pass
             raise
         return info
 
@@ -559,6 +570,33 @@ class SdkSandboxClient:
         return data
 
     async def delete(self, sandbox_id: str) -> None:
+        refuse_reusable_delete(sandbox_id)
+        await self._delete(sandbox_id)
+
+    async def delete_reusable(self, sandbox_id: str) -> None:
+        await self._delete(require_reusable(sandbox_id))
+
+    async def stop(self, sandbox_id: str) -> None:
+        name = _resource(sandbox_id)
+        await self._call("stop", lambda api: api.stop_sandbox(name))
+
+    async def start(self, sandbox_id: str) -> SandboxInfo:
+        name = _resource(sandbox_id)
+        await self._call("start", lambda api: api.start_sandbox(name))
+        deadline = time.monotonic() + self._create_timeout
+        while True:
+            current = await self.get(sandbox_id)
+            if current is None:
+                raise SandboxNotFoundError(f"sandbox {sandbox_id!r} not found")
+            if current.state is SandboxState.RUNNING:
+                return current
+            if current.state is SandboxState.FAILED or time.monotonic() >= deadline:
+                raise SandboxClientError(
+                    f"sandbox {sandbox_id} did not start (last state {current.state.value})"
+                )
+            await asyncio.sleep(self._create_poll)
+
+    async def _delete(self, sandbox_id: str) -> None:
         try:
             name = _resource(sandbox_id)
             await self._call(

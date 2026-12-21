@@ -22,7 +22,7 @@ from codaf.interfaces.worker import (
 
 EXEC_TIMEOUT_SECONDS = 30
 
-SUDO_ARGV = ("sudo", "-n", "true")
+SUDO_ARGV = ("/usr/bin/sudo", "-n", "true")  # absolute: never a PATH lookup (#290)
 GROUPS_ARGV = ("/bin/sh", "-c", "id -Gn; id -G", "pf-groups")
 DOCKER_SH = (
     'for s in /var/run/docker.sock /run/docker.sock; do '

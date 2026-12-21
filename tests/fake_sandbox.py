@@ -30,6 +30,8 @@ from codaf.interfaces.sandbox import (
     SandboxNotRunningError,
     SandboxSpec,
     SandboxState,
+    refuse_reusable_delete,
+    require_reusable,
     validate_argv,
     validate_exec_timeout,
     validate_remote_path,
@@ -74,9 +76,13 @@ class InMemorySandboxClient:
         self._provider = credential_provider
         self._clock = clock
         self._ids = itertools.count(1)
+        self._ticks = itertools.count(1)  # the platform's update_time: changes on stop and start
         self._sandboxes: dict[str, _FakeSandbox] = {}
         self._handlers: list[ExecHandler] = []
         self.exec_calls: list[ExecCall] = []
+        self.stops: list[str] = []
+        self.starts: list[str] = []
+        self.deleted_reusable: list[str] = []
         self.token_requests = 0
         self.closed = False
 
@@ -130,7 +136,7 @@ class InMemorySandboxClient:
 
     async def create(self, spec: SandboxSpec) -> SandboxInfo:
         await self._authorize()
-        sandbox_id = f"fake-sbx-{next(self._ids)}"
+        sandbox_id = spec.sandbox_id or f"fake-sbx-{next(self._ids)}"
         info = SandboxInfo(
             sandbox_id=sandbox_id,
             name=spec.name,
@@ -138,6 +144,7 @@ class InMemorySandboxClient:
             idle_timeout_seconds=spec.idle_timeout_seconds,
             created_at=self._clock(),
             created_with=self._provider.kind if self._provider is not None else None,
+            updated_at=f"t{next(self._ticks)}",
         )
         self._sandboxes[sandbox_id] = _FakeSandbox(info=info)
         return info
@@ -212,8 +219,33 @@ class InMemorySandboxClient:
         return entry[0]
 
     async def delete(self, sandbox_id: str) -> None:
+        refuse_reusable_delete(sandbox_id)
         await self._authorize()
         self._sandboxes.pop(sandbox_id, None)
+
+    async def delete_reusable(self, sandbox_id: str) -> None:
+        require_reusable(sandbox_id)
+        await self._authorize()
+        self._sandboxes.pop(sandbox_id, None)
+        self.deleted_reusable.append(sandbox_id)
+
+    async def stop(self, sandbox_id: str) -> None:
+        """Stops at once. Like the platform (verified, #290), ``start`` then keeps only the
+        uploaded files under ``/home/``; exec handlers model the rest (root reset, sudo back)."""
+        await self._authorize()
+        box = self._live(sandbox_id)
+        box.info = replace(box.info, state=SandboxState.STOPPED, updated_at=f"t{next(self._ticks)}")
+        self.stops.append(sandbox_id)
+
+    async def start(self, sandbox_id: str) -> SandboxInfo:
+        await self._authorize()
+        box = self._live(sandbox_id)
+        if box.info.state is not SandboxState.RUNNING:
+            box.files = {p: f for p, f in box.files.items() if p.startswith("/home/")}
+            box.info = replace(box.info, state=SandboxState.RUNNING,
+                               updated_at=f"t{next(self._ticks)}")
+            self.starts.append(sandbox_id)
+        return box.info
 
     async def aclose(self) -> None:
         self.closed = True

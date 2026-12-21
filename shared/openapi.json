@@ -2375,6 +2375,144 @@
         }
       }
     },
+    "/api/sandboxes/setting": {
+      "put": {
+        "tags": [
+          "floorplan"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxSettingsView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sandboxes": {
+      "post": {
+        "tags": [
+          "floorplan"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxSettingsView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sandboxes/{name}/stop": {
+      "post": {
+        "tags": [
+          "floorplan"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxSettingsView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sandboxes/{name}": {
+      "delete": {
+        "tags": [
+          "floorplan"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxSettingsView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/setup/status": {
       "get": {
         "tags": [
@@ -3094,6 +3232,17 @@
               }
             ],
             "description": "Sandboxes and the injection judge (#278); null when this build has neither"
+          },
+          "sandboxes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SandboxSettingsView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Sandbox setting and the owner's reusable Sandboxes (#290)"
           }
         },
         "additionalProperties": false,
@@ -3108,7 +3257,8 @@
           "preferences",
           "pending_total",
           "max_upload_bytes",
-          "install"
+          "install",
+          "sandboxes"
         ],
         "title": "AgentView"
       },
@@ -5185,6 +5335,108 @@
         "title": "RetryReply",
         "description": "``POST /api/runs/{run_id}/retry``: the new attempt's run."
       },
+      "ReusableSandboxView": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "creating",
+              "ready",
+              "failed",
+              "retired"
+            ],
+            "title": "Status",
+            "description": "creating: being created and hardened (about half a minute); runs wait for it. failed: it could not be made, or its guardrails could not be confirmed. retired: deleted outside PartyFact. A stopped one stays ready: the next run starts it and hardens it again"
+          },
+          "status_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Reason",
+            "description": "Why it failed, in plain words; app-written"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "running",
+                  "stopping",
+                  "stopped",
+                  "starting",
+                  "gone"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State",
+            "description": "What the Sandboxes API says now. gone: deleted outside PartyFact. null: not asked (signed out, or the call failed)"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "in_use_by_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "In Use By Run Id",
+            "description": "The run using it now"
+          },
+          "selected": {
+            "type": "boolean",
+            "title": "Selected",
+            "description": "The setting sends runs here"
+          },
+          "can_select": {
+            "type": "boolean",
+            "title": "Can Select",
+            "description": "PUT /api/sandboxes/setting with mode reuse and this name accepts it"
+          },
+          "can_stop": {
+            "type": "boolean",
+            "title": "Can Stop",
+            "description": "POST /api/sandboxes/{name}/stop accepts it: running and no run using it. Stopping keeps its files; the next run starts it again"
+          },
+          "can_delete": {
+            "type": "boolean",
+            "title": "Can Delete",
+            "description": "DELETE /api/sandboxes/{name} accepts it: no run is using it and it is not being created. Deleting removes its files"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "status",
+          "status_reason",
+          "state",
+          "created_at",
+          "in_use_by_run_id",
+          "selected",
+          "can_select",
+          "can_stop",
+          "can_delete"
+        ],
+        "title": "ReusableSandboxView",
+        "description": "One reusable Sandbox PartyFact created and hardened for the owner (#290).\n\nOnly Sandboxes PartyFact recorded as created are ever listed: no other Sandbox in the\nworkspace is shown or touched. Runs in it share it one at a time and can see earlier runs'\nfiles. A deleted one is not listed."
+      },
       "RunArchiveReply": {
         "properties": {
           "run_ids": {
@@ -5665,6 +5917,18 @@
             ],
             "title": "Parent Run Id",
             "description": "The attempt this run retried or resumed, one of chain_run_ids (#278); null on a ticket's first attempt and on a relaunch of the same ticket"
+          },
+          "waiting_for_sandbox": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Waiting For Sandbox",
+            "description": "A queued run waits for this reusable Sandbox (#290): another run is using it (runs share it one at a time), or it is still being created. Show \"Waiting for Sandbox <name>\"; null otherwise"
           }
         },
         "additionalProperties": false,
@@ -5700,7 +5964,8 @@
           "archived_at",
           "can_archive",
           "chain_run_ids",
-          "parent_run_id"
+          "parent_run_id",
+          "waiting_for_sandbox"
         ],
         "title": "RunView",
         "description": "One run (a bay on the Floor).\n\nFloor section, first match wins: **Needs you** when ``needs_you`` is not null; **Working**\nwhen ``state`` is queued, dispatched, running, publishing, awaiting_input or paused_auth;\n**Shipped** when ``state`` is in_review or done and ``pr`` is not null; else **Stopped**.\nAn archived run (``archived_at`` set) is in no section: only the Archive page lists it."
@@ -5800,6 +6065,18 @@
               }
             ],
             "title": "Deleted At"
+          },
+          "reusable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reusable",
+            "description": "true: the owner's reusable Sandbox (#290). It is kept after the run, so the link stays live (state ended, deleted_at null) until the owner deletes it"
           }
         },
         "additionalProperties": false,
@@ -5808,10 +6085,70 @@
           "name",
           "state",
           "url",
-          "deleted_at"
+          "deleted_at",
+          "reusable"
         ],
         "title": "SandboxLink",
         "description": "``ended``: the attempt is over (failed, lost, timed out, cancelled) but not yet deleted."
+      },
+      "SandboxSettingsView": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "new_each_run",
+              "reuse"
+            ],
+            "title": "Mode"
+          },
+          "sandbox_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sandbox Name",
+            "description": "The reusable Sandbox runs go to; null: new"
+          },
+          "sandboxes": {
+            "items": {
+              "$ref": "#/components/schemas/ReusableSandboxView"
+            },
+            "type": "array",
+            "title": "Sandboxes"
+          },
+          "can_create": {
+            "type": "boolean",
+            "title": "Can Create",
+            "description": "POST /api/sandboxes accepts it now"
+          },
+          "create_blocked_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Create Blocked Reason",
+            "description": "Why not, in plain words"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode",
+          "sandbox_name",
+          "sandboxes",
+          "can_create",
+          "create_blocked_reason"
+        ],
+        "title": "SandboxSettingsView",
+        "description": "The global Sandbox setting (#290): a new Sandbox for each run (the default), or reuse one.\n\nEvery mutating reply (``PUT /api/sandboxes/setting``, ``POST /api/sandboxes``, ``POST\n/api/sandboxes/{name}/stop``, ``DELETE /api/sandboxes/{name}``) is this view."
       },
       "SandboxesReadout": {
         "properties": {
@@ -5903,6 +6240,36 @@
           "confirmation_code"
         ],
         "title": "SecureCodeConfirmRequest"
+      },
+      "SettingBody": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "new_each_run",
+              "reuse"
+            ],
+            "title": "Mode"
+          },
+          "sandbox_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sandbox Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "title": "SettingBody"
       },
       "SettingsBody": {
         "properties": {

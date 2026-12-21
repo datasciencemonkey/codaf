@@ -382,6 +382,7 @@ def guard_config(
         "user_home": WORKER_HOME,
         "injection_block_threshold": INJECTION_BLOCK_THRESHOLD,
         "injection_flag_threshold": INJECTION_FLAG_THRESHOLD,
+        **({"shared_sandbox": True} if attempt.shared_sandbox else {}),
     }
 
 

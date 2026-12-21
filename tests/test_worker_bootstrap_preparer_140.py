@@ -263,7 +263,7 @@ async def test_only_the_install_and_start_steps_run_as_root() -> None:
     # The install and start steps, plus the preflight's own `sudo -n true` (which must fail).
     assert tags == ["pf-install", "pf-start", preflight.SUDO_ARGV]
     install, start = rooted[0], rooted[1]
-    assert install[:5] == ("sudo", "-n", "/bin/sh", "-c", preparer.INSTALL_SH)
+    assert install[:5] == ("/usr/bin/sudo", "-n", "/bin/sh", "-c", preparer.INSTALL_SH)
     assert start == ("/bin/sh", "-c", preparer.START_SH, "pf-start", BOOTSTRAP_SCRIPT_PATH)
 
 

@@ -518,6 +518,62 @@ MIGRATION_V152_SQL: tuple[str, ...] = (
     """,
 )
 
+# #290 (reusable Sandboxes) extends issue 5's Sandbox records, so it takes the next version in
+# that block. A reusable Sandbox's id is chosen and recorded here before the Sandbox exists, so
+# ownership always comes from this row, never from a name alone. The owner's setting picks one
+# of them (or none: a new Sandbox for each run, the default when there is no row). One reusable
+# Sandbox hosts many attempts, so an attempt row is keyed by (Sandbox, attempt) from now on.
+MIGRATION_V153_SQL: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS codaf.reusable_sandboxes (
+        sandbox_id TEXT PRIMARY KEY CHECK (sandbox_id ~ '^pf-box-[0-9a-f]{10}$'),
+        owner_user TEXT NOT NULL,
+        team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        factory_id TEXT,
+        status TEXT NOT NULL DEFAULT 'creating'
+            CHECK (status IN ('creating', 'ready', 'failed', 'retired', 'deleted')),
+        status_reason TEXT CHECK (char_length(status_reason) <= 500),
+        hardening JSONB,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        ready_at TIMESTAMPTZ,
+        deleted_at TIMESTAMPTZ,
+        deleted_by TEXT,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS reusable_sandboxes_owner_idx
+    ON codaf.reusable_sandboxes (owner_user, created_at) WHERE status <> 'deleted'
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS codaf.sandbox_settings (
+        owner_user TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        factory_id TEXT,
+        mode TEXT NOT NULL CHECK (mode IN ('new_each_run', 'reuse')),
+        sandbox_id TEXT REFERENCES codaf.reusable_sandboxes (sandbox_id),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CHECK ((mode = 'reuse') = (sandbox_id IS NOT NULL))
+    )
+    """,
+    """
+    ALTER TABLE codaf.sandbox_attempts
+        ADD COLUMN IF NOT EXISTS reusable BOOLEAN NOT NULL DEFAULT FALSE
+    """,
+    "ALTER TABLE codaf.sandbox_attempts DROP CONSTRAINT IF EXISTS sandbox_attempts_pkey",
+    """
+    ALTER TABLE codaf.sandbox_attempts
+        ADD CONSTRAINT sandbox_attempts_pkey PRIMARY KEY (sandbox_id, attempt_id)
+    """,
+    # A run Sandbox still hosts exactly one attempt
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS sandbox_attempts_run_sandbox_uq
+    ON codaf.sandbox_attempts (sandbox_id) WHERE NOT reusable
+    """,
+)
+
 # --- PartyFact build-plan issue 1 (release packaging, #195): versions 111–119 ---------------
 MIGRATION_V111_SQL: tuple[str, ...] = (
     # #195: per credential-key id, an HKDF check value of the key (never the key, which lives
@@ -878,6 +934,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (131, "install_owner", MIGRATION_V131_SQL),
     (151, "sandbox_attempts", MIGRATION_V151_SQL),
     (152, "sandbox_attempts_omni_ids", MIGRATION_V152_SQL),
+    (153, "reusable_sandboxes", MIGRATION_V153_SQL),
     (171, "events_run_indexes", MIGRATION_V171_SQL),
     (172, "run_approval_requests", MIGRATION_V172_SQL),
     (173, "judge_flag_dismissals", MIGRATION_V173_SQL),

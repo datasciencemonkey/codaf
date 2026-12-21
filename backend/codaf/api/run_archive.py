@@ -256,7 +256,10 @@ async def delete_run(run_id: str, request: Request) -> RunDeleteReply:
             cur = await conn.execute(
                 """
                 SELECT 1 FROM codaf.sandbox_attempts
-                WHERE run_id = ANY(%s::text[]) AND deleted_at IS NULL LIMIT 1
+                WHERE run_id = ANY(%s::text[]) AND deleted_at IS NULL
+                  -- #290: an ended attempt in a reusable Sandbox, which is never deleted
+                  AND NOT (reusable AND ended_at IS NOT NULL)
+                LIMIT 1
                 """,
                 (ids,),
             )

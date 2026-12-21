@@ -446,6 +446,7 @@ def run(
                 "attention": outcome.flag in {"injection_blocked", "injection_flagged"},
                 "latency_ms": int((time.monotonic() - started) * 1000),
             },
+            cwd=payload.get("cwd") if isinstance(payload.get("cwd"), str) else None,
         )
     output = hook_output(outcome)
     if output is not None:

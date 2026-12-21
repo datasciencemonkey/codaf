@@ -1125,6 +1125,7 @@ def _log_decision(
             "layer": decision.layer,
             "latency_ms": int((time.monotonic() - started) * 1000),
         },
+        cwd=_payload_cwd(payload),
     )
     if not decision.allow and tool:
         pf_common.append_jsonl(
@@ -1139,7 +1140,13 @@ def _log_decision(
                 "layer": decision.layer,
                 "approvable": decision.approvable,
             },
+            cwd=_payload_cwd(payload),
         )
+
+
+def _payload_cwd(payload: dict[str, Any]) -> str | None:
+    cwd = payload.get("cwd")
+    return cwd if isinstance(cwd, str) else None
 
 
 def main(argv: list[str] | None = None) -> int:

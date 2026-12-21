@@ -291,6 +291,7 @@ async def test_floor_composes_a_working_run_into_a_bay(db_conn: psycopg.AsyncCon
     assert run["event_count"] == 2 and run["started_at"] is not None
     assert run["sandbox"] == {
         "name": "pf-run-run-a", "state": "running", "url": None, "deleted_at": None,
+        "reusable": False,
     }
     # A headless attempt has no Omni session (#217); no trace link yet: null, never invented
     assert run["omni_session"] is None and run["trace_url"] is None
