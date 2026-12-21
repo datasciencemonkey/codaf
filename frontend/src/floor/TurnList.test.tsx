@@ -58,13 +58,31 @@ describe("TurnList", () => {
       turn("a:owner", "owner", { created_at: "2026-12-20T09:00:00Z" }),
       turn("a", "agent", { created_at: "2026-12-20T09:00:01Z" }),
       turn("b:owner", "owner"),
-      turn("b", "agent", { run_ids: ["run_08conn"], approval_ids: ["proposal:3"] }),
+      turn("b", "agent", {
+        run_ids: ["run_08conn"],
+        approval_ids: ["proposal:3"],
+        // The main agent titles its card with the owner's own words: drawn once, not twice
+        surface: {
+          envelope_seq: 1,
+          surface_id: "b",
+          message: {
+            version: "1.0",
+            updateComponents: {
+              surfaceId: "b",
+              components: [
+                { id: "root", component: "Card", props: { title: "asked b:owner" }, children: [{ id: "t", component: "Text", props: { text: "reply b" } }] },
+              ],
+            },
+          },
+        } as TurnView["surface"],
+      }),
     ]);
     const items = screen.getAllByRole("listitem");
     // A day divider between yesterday's turns and today's
     expect(items.map((li) => li.dataset.kind)).toEqual(["day", "owner", "agent", "day", "owner", "agent"]);
     expect(within(items[4]).getByText("asked b:owner")).toBeTruthy();
     expect(within(items[5]).getByText("reply b")).toBeTruthy();
+    expect(within(items[5]).queryByText("asked b:owner")).toBeNull();
     expect(within(items[5]).getByText("approval card proposal:3")).toBeTruthy();
     fireEvent.click(within(items[5]).getByRole("button", { name: "Run 08" }));
     expect(props.onFocusRun).toHaveBeenCalledWith("run_08conn");

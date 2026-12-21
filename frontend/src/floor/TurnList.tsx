@@ -53,6 +53,19 @@ function dayLabel(iso: string, now: number): string {
   return day.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
 }
 
+/**
+ * The reply without a card title that only repeats the owner's words (the main agent titles its
+ * card with the prompt), so the conversation says each thing once.
+ */
+function withoutEcho(envelope: A2UIEnvelope, echo: string | null): A2UIEnvelope {
+  const [root, ...rest] = envelope.message.updateComponents?.components ?? [];
+  const title = root?.component === "Card" ? root.props?.title : undefined;
+  if (!echo || typeof title !== "string" || title.trim() !== echo.trim()) return envelope;
+  const { title: _echo, ...props } = root.props ?? {};
+  const components = [{ ...root, props }, ...rest];
+  return { ...envelope, message: { ...envelope.message, updateComponents: { ...envelope.message.updateComponents!, components } } };
+}
+
 function AgentGlyph() {
   return (
     <svg className="fp-turn-glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
@@ -62,8 +75,22 @@ function AgentGlyph() {
   );
 }
 
-function AgentTurn({ turn, now, last, props }: { turn: TurnView; now: number; last: boolean; props: TurnListProps }) {
-  const envelope = envelopeOf(turn.surface);
+function AgentTurn({
+  turn,
+  echo,
+  now,
+  last,
+  props,
+}: {
+  turn: TurnView;
+  /** The owner's words this turn answers. */
+  echo: string | null;
+  now: number;
+  last: boolean;
+  props: TurnListProps;
+}) {
+  const served = envelopeOf(turn.surface);
+  const envelope = served ? withoutEcho(served, echo) : null;
   const streaming = turn.status === "streaming";
   const started = Date.parse(turn.started_at ?? turn.created_at);
   return (
@@ -75,7 +102,7 @@ function AgentTurn({ turn, now, last, props }: { turn: TurnView; now: number; la
             <A2UISurface
               envelope={envelope}
               workspaceHost={props.workspaceHost}
-              onAction={(action, payload) => props.onAction(envelope, action, payload)}
+              onAction={(action, payload) => props.onAction(served!, action, payload)}
             />
             {streaming && <span className="fp-caret" aria-hidden="true" />}
           </div>
@@ -212,7 +239,13 @@ export function TurnList(props: TurnListProps) {
                   </p>
                 </li>
               ) : (
-                <AgentTurn turn={turn} now={now} last={turn.turn_id === lastId} props={props} />
+                <AgentTurn
+                  turn={turn}
+                  echo={mounted[i - 1]?.role === "owner" ? mounted[i - 1].text : null}
+                  now={now}
+                  last={turn.turn_id === lastId}
+                  props={props}
+                />
               )}
             </Fragment>
           );

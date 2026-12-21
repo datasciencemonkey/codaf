@@ -32,6 +32,8 @@ import { bayNumber } from "./floorModel";
 import { PanelApproval } from "./PanelApproval";
 import { StateMark, stateMarkOf } from "./StateMark";
 import { TurnList } from "./TurnList";
+// The Floor's sheet first: this one builds on its button reset, so it must come after it
+import "./floor.css";
 import "./agentPanel.styles.css";
 
 /**

@@ -541,10 +541,6 @@
   transition: border-color var(--dur-1) var(--ease-out);
 }
 
-.fp-composer:focus-within {
-  border-color: var(--ink);
-}
-
 .fp-composer-field {
   display: block;
   width: 100%;
@@ -599,6 +595,13 @@
   font-size: 13px;
   line-height: 20px;
   color: var(--ink-secondary);
+}
+
+/* Full: the conversation keeps a reading measure in the middle of the room */
+.fp-agent[data-size="full"] :is(.fp-turns, .fp-turns-earlier, .fp-composer) {
+  max-width: 960px;
+  margin-right: auto;
+  margin-left: auto;
 }
 
 /* ---------------------------------------------------------------- breakpoints */
