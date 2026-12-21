@@ -324,8 +324,9 @@ export function SkillList({
                 {loc.list_failed_reason && unread === loc.list_failed_reason && (
                   <>
                     {" "}
+                    {/* The reason already says "Try again.": the button says what it does */}
                     <button type="button" className="fp-text-btn" onClick={onReload}>
-                      Try again
+                      Read again
                     </button>
                   </>
                 )}

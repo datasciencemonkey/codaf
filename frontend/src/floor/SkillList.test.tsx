@@ -133,7 +133,7 @@ describe("SkillList", () => {
     expect(uc.querySelector(".fp-count")?.textContent).toBe("–");
     expect(uc.textContent).toContain("Couldn't read the skills in main.partyfact_you. Try again.");
     expect(uc.textContent).not.toContain("No skills yet.");
-    fireEvent.click(within(uc).getByRole("button", { name: "Try again" }));
+    fireEvent.click(within(uc).getByRole("button", { name: "Read again" }));
     expect(onReload).toHaveBeenCalledTimes(1);
   });
 });
