@@ -1,11 +1,15 @@
-"""Real-Chrome CUJ for the Floorplan preview (#201, Floorplan spec §7.4 S0). FAKE data only.
+"""Real-Chrome CUJs for the Floor, the app's one screen since S9 (#249). FAKE data only.
 
-Serves the built SPA from the live ``DualListenerServer`` (real CSP, real ``pgserver`` Postgres)
-and drives headless Chrome:
+Every test serves the built SPA from the live ``DualListenerServer`` (real CSP, real ``pgserver``
+Postgres) and drives headless Chrome. This is the one CUJ file for the UI: S9 folded the old
+workstation, Home/Launch, secure-code and v1-loop CUJs into it (Floorplan spec §7.5).
 
-- ``#floor`` renders the Floor shell from its lazy chunk on the live API: the top bar (mark,
-  Connections control, Cmd-K, theme, Agent), a Next line the backend answered, no layout spill
-  and no sideways scroll, at 1440x900 and 390x844, light and dark.
+- The shell (#201, S9 #249): the bare URL opens the Floor at ``#floor`` on the live API: the top
+  bar (mark, Connections control, Cmd-K, theme, Agent), a Next line the backend answered, no
+  layout spill and no sideways scroll, at 1440x900 and 390x844, light and dark. Every legacy
+  hash lands on its §2.1 destination in place: ``#workspace`` docks the agent panel,
+  ``#settings`` opens Connections, ``#skills`` and ``#settings/preferences`` the Agent sheet,
+  everything else (Home, Launch, the old tabs, the hidden terminal, unknown) the Floor.
 - The Connections popover opens from the top bar through the hash and Escape closes it (S0).
 - Both device flows run in it on the live backend (S3, #211): GitHub through the real
   ``GitHubTokenVault`` on a mock github.com, Databricks through the loopback secure-code IdP.
@@ -14,7 +18,6 @@ and drives headless Chrome:
   them. On a phone the cards stack and a flow can be cancelled.
 - ``#floor?fake=runsInFlight`` stays on the live API in a production build: the in-memory fake
   never ships.
-- ``#workspace`` still opens the old workstation, unchanged (D7).
 - Needs you (S4, #212): on seeded approvals, approve a run, hold to allow a command, answer a
   question and deny a command; each card collapses to its receipt and the database holds the
   decision, bound to what the card showed. It boots its own server through ``_live_floor``.
@@ -27,7 +30,6 @@ and drives headless Chrome:
   bays with station tracks, the Sandbox said in plain words while its URL is null, the repo
   chips filtering the runs, repo lanes, and a focused bay whose activity arrives over the real
   ``/api/runs/<id>/stream`` SSE; Escape closes it.
-
 - The agent panel (S2, #210), on ``_live_floor`` with the orchestrator's model call mocked: a
   message sent from the docked panel streams back a five-column table through the real turn
   route and SSE stream, the panel stretches to Wide over the dimmed, inert Floor without taking
@@ -36,19 +38,25 @@ and drives headless Chrome:
 - The Agent sheet (S5, #223), signed in on an in-memory Unity Catalog (``FakeUc``): choose where
   skills are stored, turn on the built-in skills (the 57 publish), add a SKILL.md upload, read
   it as plain text and approve it (bound to ``bundle_sha256``), then pause new runs.
-- The first-run tutorial (S6, #224), on an empty install: the Floor is five stations, both
-  sign-ins inline and the request beam running into an empty detector (its send button on the
-  core); connecting both fills Connect, an example fills the composer, the Lava send hands the
-  first message to the agent panel through the real turn route and the Floor takes its normal
-  shape under the track; "What the rings are" opens the Guardrails sheet, and "Skip the
-  walkthrough" ends it for good.
+- The first session (S6 #224, end to end since S9 #249), on an empty install: connect (both
+  sign-ins inline on the tutorial's stage; a wrong confirmation code says the tries left) ->
+  ask (the embedded Agent Bricks main agent drafts the run with the real ``dispatch_run``) ->
+  approve (Needs you; the real Gate and worker loop launch it in a fake Sandbox) -> watch (the
+  Omni session link appears once the attempt's session is real, never a dead one) -> step in
+  (pf-guard stopped a call; hold to allow it, the agent's hostile text shown as text) ->
+  collect (the resumed attempt's bundle passes the real BundleChecker and publisher; the PR
+  lands in Shipped). Each step is shot at 2 viewports x 2 themes. Chrome's CSP blocks a remote
+  image, no secret reaches the page, and closing the walkthrough ends it for good.
 - The live Cell (S8, #227) in the focused bay: the three.js chunk loads only on focus, the
   scene takes over from S1's SVG Cell (still the named picture), issues no GL draw call and
   requests no frame at rest, moves only when a real run event arrives over the SSE stream, and
   its WebGL context is lost on purpose once the bay closes. On a phone the Cell stays SVG and
   makes no context.
+- Claiming the install (#189): the Apps API failing, someone else, the creator claiming, and
+  "not your install" after the claim, on the backend's claim screen; the claimed install opens
+  on the Floor.
 
-Later slices (S1 to S6) extend this file; S9 folds it into the rewritten CUJs.
+The hidden Browser Terminal's CUJs import their shared helpers from here (``TERMINAL_HIDDEN``).
 """
 
 from __future__ import annotations
@@ -57,8 +65,10 @@ import asyncio
 import hashlib
 import json
 import os
+import shutil
+import socket
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -74,13 +84,55 @@ from codaf.llm.orchestrator import DEFAULT_ORCHESTRATOR_MODEL
 from codaf.protocols import FakeCredentialBroker
 from codaf.runtime import bootstrap_runtime
 from codaf.server import DualListenerServer
-from cuj_matrix import THEMES, views
+from cuj_matrix import FULL_MATRIX, THEMES, views
 from secure_code_idp import SecureCodeIdP, serve_http
-from test_e2e_playwright_cuj import CHROME_PATH, _free_port
 
 pytestmark = pytest.mark.chrome
 
 REPO = Path(__file__).resolve().parents[1]
+CHROME_PATH = shutil.which("google-chrome") or "/usr/bin/google-chrome"
+FRONTEND_DIST = REPO / "frontend" / "dist"
+# The Browser Terminal is hidden, not deleted (Floorplan spec §3.4, D2; S9 #249): no route reaches
+# it, so its three CUJs stay in the repo and are not run, all for this one reason
+TERMINAL_HIDDEN = "terminal hidden; Floorplan spec §3.4"
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+# Every descendant of a card-like box stays inside it horizontally, and the page never scrolls
+# sideways: the install-claim screen's boxes and the hidden terminal's (its CUJs import this).
+# [] means contained.
+_LAYOUT_VIOLATIONS_JS = """() => {
+    const out = [];
+    const boxes = '.claim, .claim-bar, .codaf-section, .codaf-ug-bar';
+    for (const box of document.querySelectorAll(boxes)) {
+        const b = box.getBoundingClientRect();
+        if (b.width === 0) continue;
+        for (const el of box.querySelectorAll('*')) {
+            const r = el.getBoundingClientRect();
+            // Scrolling boxes own their overflow
+            if (r.width === 0 || el.closest('pre, .codaf-xterm-host')) continue;
+            if (r.left < b.left - 1 || r.right > b.right + 1) {
+                out.push(`${el.className || el.tagName} spills out of ${box.className}: `
+                    + `${(el.textContent || '').trim().slice(0, 50)}`);
+            }
+        }
+    }
+    const doc = document.documentElement;
+    if (doc.scrollWidth > doc.clientWidth) {
+        out.push(`page scrolls sideways: ${doc.scrollWidth} > ${doc.clientWidth}`);
+    }
+    return out;
+}"""
+
+
+def _assert_contained(page: Any, where: str) -> None:
+    violations = page.evaluate(_LAYOUT_VIOLATIONS_JS)
+    assert violations == [], f"Layout overflow in {where}: {violations[:5]}"
 VIEWS = {"1440x900": (1440, 900), "390x844": (390, 844)}
 GROUND = {"light": "rgb(249, 247, 244)", "dark": "rgb(11, 32, 38)"}
 
@@ -154,6 +206,55 @@ INSERT INTO codaf.events (team_id, launched_by, factory_id, run_id, source, type
   ('t1', 'owner-201', 'f-conn', 'run-work', 'sandbox', 'tool_output',
    '{"text": "12 passed in 3.1s"}');
 """
+
+
+# Spec §2.1 after S9 (#249): every old hash lands on the Floor, in place (history.replaceState).
+# hash -> (the Floor's hash, what it opens: an overlay's dialog name, "dock" for the agent panel).
+# The old Chat's hash comes last: the docked panel is remembered for the next load.
+_LEGACY_LANDINGS: dict[str, tuple[str, str | None]] = {
+    "#home": ("#floor", None),
+    "#launch": ("#floor", None),
+    "#tracks": ("#floor", None),  # one of Home's section anchors
+    "#attention": ("#floor", None),
+    "#factories": ("#floor", None),
+    "#settings": ("#floor/connections", "Connections"),
+    "#skills": ("#floor/agent", "Agent"),
+    "#settings/preferences": ("#floor/agent", "Agent"),
+    "#terminal": ("#floor", None),
+    "#no-such-view": ("#floor", None),
+    "#workspace": ("#floor", "dock"),
+}
+
+
+def _check_legacy_redirects_249(open_page: Any, origin: str, shots: Path) -> list[str]:
+    """Each legacy hash's landing, loaded fresh: on a phone, where the agent panel rests as a
+    pill (and, with the screenshot matrix, on a desktop too). Returns the CSP violations seen."""
+    csp: list[str] = []
+    for name, theme in (("390x844", "dark"), ("1440x900", "light"))[: 2 if FULL_MATRIX else 1]:
+        ctx, page = open_page(VIEWS[name], theme, "/#floor")
+        for n, (legacy, (landing, opens)) in enumerate(_LEGACY_LANDINGS.items()):
+            # A fresh load each time (a new query string), never an in-page hash change
+            page.goto(f"{origin}/?load={n}{legacy}")
+            page.get_by_test_id("floor-shell").wait_for()
+            page.wait_for_function(_NEXT_SETTLED_JS)
+            where = f"{legacy} at {name}"
+            assert page.evaluate("location.hash") == landing, where
+            if opens in (None, "dock"):
+                assert page.get_by_role("dialog").count() == 0, where
+            else:
+                page.get_by_role("dialog", name=opens).wait_for()
+                page.wait_for_timeout(300)  # the overlay's entry motion has landed
+            size_now = page.evaluate("document.querySelector('.fp-agent')?.dataset.size ?? null")
+            if opens == "dock":
+                assert size_now == "dock", where
+            elif name == "390x844" and opens is None:
+                # The phone's resting panel is the pill: only the old Chat's hash docks it
+                assert size_now == "pill", where
+            slug = legacy.strip("#").replace("/", "-")
+            page.screenshot(path=str(shots / f"249-from-{slug}-{name}-{theme}.png"))
+            csp.extend(page.evaluate("window.__csp"))
+        ctx.close()
+    return csp
 
 
 def _check_runs_surface_209(open_page: Any, origin: str, shots: Path) -> list[str]:
@@ -506,9 +607,11 @@ def test_floor_preview_shell_in_real_chrome(
 
                 for theme in THEMES:
                     for name, size in views(VIEWS).items():
-                        ctx, page = _open(size, theme, "/#floor")
+                        # The bare URL is the Floor (S9, #249): the app's one screen
+                        ctx, page = _open(size, theme, "/")
                         page.get_by_test_id("floor-shell").wait_for()
                         page.wait_for_function(_NEXT_SETTLED_JS)
+                        assert page.evaluate("location.hash") == "#floor", name
                         assert page.evaluate("document.documentElement.dataset.theme") == theme
                         # The live API answered: neither still loading nor unreachable
                         next_text = page.get_by_test_id("next-line").inner_text()
@@ -619,13 +722,10 @@ def test_floor_preview_shell_in_real_chrome(
                 assert page.locator("[data-run-id=run_08conn]").count() == 0
                 assert "acme/connector" not in page.inner_text("body")
 
-                # The old workstation is untouched beside the preview (D7)
-                page.goto(origin + "/#workspace", wait_until="networkidle")
-                page.locator(".codaf-shell").wait_for()
-                assert page.locator(".codaf-topbar-title").inner_text() == "Chat"
-                assert page.locator(".fp-shell").count() == 0
                 csp.extend(page.evaluate("window.__csp"))
                 ctx.close()
+
+                csp.extend(_check_legacy_redirects_249(_open, origin, shots))
 
                 csp.extend(_check_runs_surface_209(_open, origin, shots))
                 csp.extend(_check_cell_227(_open, origin, shots, pg_dsn))
@@ -653,17 +753,23 @@ def _live_floor(
     app_state: dict[str, Any] | None = None,
     *,
     idp: SecureCodeIdP | None = None,
+    components: dict[str, Callable[[Any], Any]] | None = None,
+    worker: bool = False,
     **boot: Any,
 ) -> Iterator[str]:
     """The built SPA on a live ``DualListenerServer`` (real CSP, real Postgres): its origin.
 
     ``app_state`` is set on the main app's state after the runtime attaches (test seams);
     ``boot`` goes to ``bootstrap_runtime`` (the S2 CUJ mocks the orchestrator's model call);
-    ``idp`` lets a test sign in for real (S6: the secure-code IdP's confirmation codes).
+    ``idp`` lets a test sign in for real (S6: the secure-code IdP's confirmation codes);
+    ``components`` fill runtime slots (the first session's fake Sandbox, publisher and main
+    agent) and ``worker`` runs the real worker loop in the server's event loop.
     """
     import codaf.runtime as runtime
 
     monkeypatch.setattr(runtime, "COMPONENTS", runtime.build_component_registry())
+    for slot, factory in (components or {}).items():
+        runtime.register_component(slot, factory)
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
@@ -700,10 +806,19 @@ def _live_floor(
                 for name, value in (app_state or {}).items():
                     setattr(srv.main_app.state, name, value)
                 holder.update(loop=asyncio.get_running_loop(), srv=srv)
+                stop = asyncio.Event()
+                loop_task = (
+                    asyncio.create_task(rt.run_worker_loop(stop, tick_interval_seconds=0.25))
+                    if worker
+                    else None
+                )
                 task = asyncio.create_task(srv.serve())
                 await asyncio.wait_for(srv.ready.wait(), timeout=5.0)
                 started.set()
                 await task
+                stop.set()
+                if loop_task is not None:
+                    await asyncio.wait_for(loop_task, timeout=10)
 
         thread = threading.Thread(target=lambda: asyncio.run(_serve()), daemon=True)
         thread.start()
@@ -1290,7 +1405,10 @@ def test_floor_agent_sheet_in_real_chrome(
     seen.assert_clean()
 
 
-# --- First run (S6, #224) ---------------------------------------------------------------------
+# --- The first session (S6 #224, extended end to end in S9 #249) ------------------------------
+# connect -> ask -> approve -> watch -> step in -> collect, on an empty install: the Floor's
+# first-run tutorial on the live backend, the real worker loop, Gate, BundleChecker and publisher.
+# The Sandbox, the agent in it, the model and GitHub are the fakes; nothing else is.
 
 # The send button sits on the detector's core (Launch's composition): centre to centre, in px
 _VERTEX_ON_CORE_JS = """() => {
@@ -1300,6 +1418,19 @@ _VERTEX_ON_CORE_JS = """() => {
                     Math.abs(v.top + v.height / 2 - (d.top + d.height / 2)));
 }"""
 
+FIRST_REPO = "acme/connector"
+FIRST_PR = f"https://github.com/{FIRST_REPO}/pull/7"
+# The call PartyFact's guard stops in the first attempt (approvable: plain to read) and the
+# agent's reason for it, hostile on purpose: the card shows both as text, never as markup
+STEP_IN = "rm -rf /tmp/pf-cuj-249-scratch"
+STEP_IN_WHY = "<img src=x onerror=window.__xss=1> clean up the scratch dir"
+SESSION_ID = "3f2b8c1e-0a4d-4e6f-9b7a-1c2d3e4f5a6b"
+# The workspace's Omnigent ids for the first attempt (#217), as its wrapper records them
+OMNI_HOST = "a" * 32
+OMNI_SESSION = "2191518998662205"
+OMNI_WORKSPACE_ID = "6051921418418893"
+WS = "dbc-cuj-249.cloud.databricks.com"
+
 
 def _station_is(station: str, state: str) -> str:
     return (
@@ -1308,12 +1439,214 @@ def _station_is(station: str, state: str) -> str:
     )
 
 
-def test_floor_first_run_in_real_chrome(
+def _glance(page: Any) -> None:
+    """The owner comes back to the tab: the Floor re-reads at once (useLiveRefresh's focus
+    refetch) instead of at the next 15 s poll."""
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+
+
+def _until(page: Any, js: str, *, timeout_s: float = 20) -> None:
+    """Glances at the Floor until ``js`` holds (each glance is one real re-read of the views)."""
+    for _ in range(int(timeout_s / 1.25)):
+        _glance(page)
+        page.wait_for_timeout(1_250)
+        if page.evaluate(js):
+            return
+    raise AssertionError(f"the Floor never showed {js}")
+
+
+class _RunFolders:
+    """The Workspace run folders: the dispatcher reads them and the fake agent writes them."""
+
+    def __init__(self) -> None:
+        self.files: dict[str, bytes] = {}
+        self.written: dict[str, bytes] = {}
+
+    async def read_file(self, path: str, *, max_bytes: int) -> bytes | None:
+        return self.files.get(path)
+
+    async def write_file(self, path: str, data: bytes) -> None:
+        self.written[path] = data
+
+
+class _FirstSessionAgent:
+    """The agent in the run's Sandboxes. The first attempt works until the test lets it go, then
+    pf-guard denies it ``STEP_IN`` and it pauses (exit 42, its session saved). The resumed
+    second attempt commits ``src/health.py`` on the pinned base and finishes."""
+
+    def __init__(self, origin: Any, folders: _RunFolders) -> None:
+        self.origin, self.folders = origin, folders
+        self.release = threading.Event()
+        self.launches: list[tuple[str, str]] = []  # (pid, base sha)
+        self._first: str | None = None  # the first attempt's run folder
+
+    def __call__(self, call: Any) -> Any:
+        from codaf.interfaces.sandbox import ExecResult
+
+        files = self.folders.files
+        if "pf-launch" in call.argv:
+            base_sha, branch, run_folder = call.argv[8], call.argv[9], call.argv[10]
+            pid = str(4242 + len(self.launches))
+            self.launches.append((pid, base_sha))
+            if self._first is None:
+                self._first = run_folder
+            else:
+                bundle, sha = self.origin.agent_bundle(branch, {"src/health.py": "OK = True\n"})
+                files[f"{run_folder}/result.bundle"] = bundle.read_bytes()
+                result = {"status": "ok", "exit_code": 0, "timed_out": False,
+                          "bundle_sha256": sha, "summary": "Added src/health.py and a test."}
+                files[f"{run_folder}/result.json"] = json.dumps(result).encode()  # last
+            return ExecResult(exit_code=0, stdout=f"{pid}\n", stderr="")
+        if call.argv[:2] == ("kill", "-0"):
+            if call.argv[2] == "4242":
+                if not self.release.is_set():
+                    return ExecResult(exit_code=0, stdout="", stderr="")  # still working
+                self._pause(self._first or "")
+            return ExecResult(exit_code=1, stdout="", stderr="")
+        return None
+
+    def _pause(self, run_folder: str) -> None:
+        files = self.folders.files
+        if f"{run_folder}/result.json" in files:
+            return
+        denied = {"tool": "Bash", "command": STEP_IN, "reason": STEP_IN_WHY, "sha256": "f" * 64,
+                  "approvable": True}
+        files[f"{run_folder}/approval_requests.jsonl"] = (json.dumps(denied) + "\n").encode()
+        files[f"{run_folder}/session.jsonl"] = b'{"type":"user"}\n'
+        files[f"{run_folder}/session.json"] = json.dumps(
+            {"harness": "claude", "session_id": SESSION_ID,
+             "relative_path": f"-x/{SESSION_ID}.jsonl"}
+        ).encode()
+        files[f"{run_folder}/wip.bundle"] = b"# v2 git bundle\n"
+        paused = {"status": "awaiting_input", "exit_code": 42, "session_id": SESSION_ID,
+                  "question": "PartyFact's guard blocked a call", "approval_requests": 1}
+        files[f"{run_folder}/result.json"] = json.dumps(paused).encode()  # last
+
+
+def _first_session_rig(tmp_path: Path, pg_dsn: str) -> dict[str, Any]:
+    """The runtime slots the first session fills with fakes, plus the fakes to inspect."""
+    from tests.agentbricks_support import FakeGateway, text, tool_call
+    from tests.fake_sandbox import InMemorySandboxClient
+
+    from codaf.execution.sandbox import SandboxDispatcher
+    from codaf.interfaces.credentials import BrokerCredentialProvider
+    from codaf.interfaces.worker import (
+        AGENT_BINARIES,
+        REQUIRED_PREFLIGHT_CHECKS,
+        PreflightCheck,
+        PreparedWorker,
+    )
+    from codaf.publisher.run_publisher import OriginRepoCache, RunPublisher
+    from test_run_publisher_145 import _GitHub, _Origin
+
+    class _GitHubApi(_GitHub):
+        """The Git Data API the publisher writes through, plus the PR state the worker reads."""
+
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            if request.method == "GET" and request.url.path.endswith("/pulls/7"):
+                return httpx.Response(200, json={"number": 7, "state": "open", "merged": False})
+            return super().__call__(request)
+
+    (tmp_path / "origin-src").mkdir()
+    origin = _Origin(tmp_path / "origin-src")
+    folders = _RunFolders()
+    agent = _FirstSessionAgent(origin, folders)
+    github = _GitHubApi()
+    clients: list[Any] = []
+    gateway = FakeGateway(
+        [
+            tool_call("dispatch_run", {"repo": FIRST_REPO, "intent": "check the User-Agent"}),
+            text("Drafted one run on acme/connector. Approve it in Needs you to start."),
+        ]
+    )
+
+    async def _prepare(_client: Any, attempt: Any) -> Any:
+        checks = tuple(PreflightCheck(n, True) for n in REQUIRED_PREFLIGHT_CHECKS)
+        return PreparedWorker(attempt, checks, AGENT_BINARIES[attempt.harness])
+
+    def _sandbox_client(ctx: Any) -> Any:
+        client = InMemorySandboxClient(credential_provider=BrokerCredentialProvider(ctx.broker))
+        client.add_exec_handler(agent)
+        clients.append(client)
+        return client
+
+    def _main_agent(ctx: Any) -> Any:
+        from codaf.agentbricks.agent import AgentBricksMainAgent
+        from codaf.agentbricks.store import build_engine
+        from codaf.github.public_repo import PublicRepo
+
+        async def found(slug: str) -> PublicRepo:
+            return PublicRepo("found", slug, "main")
+
+        return AgentBricksMainAgent(
+            conn=ctx.pool,
+            orchestrator=ctx.orchestrator,
+            a2ui_engine=ctx.a2ui_engine,
+            workspace_host=ctx.workspace_host,
+            engine=build_engine(ctx.pool.conninfo),
+            transport=gateway.transport,
+            repo_lookup=found,
+        )
+
+    components = {
+        "sandbox_client": _sandbox_client,
+        "prepare_worker": lambda ctx: _prepare,
+        "target_resolver": lambda ctx: SandboxDispatcher(
+            client=ctx.sandbox_client,
+            credentials=BrokerCredentialProvider(ctx.broker),
+            prepare_worker=ctx.prepare_worker,
+            run_folder_reader=folders,
+            # WorkerAttempt needs https; the loopback IdP is http (the fake Sandbox never calls it)
+            workspace_host="https://ws-249.cloud.databricks.com",
+            owner_workspace_user=ctx.owner_workspace_user,
+            poll_interval_seconds=0.05,
+        ),
+        "publisher": lambda ctx: RunPublisher(
+            vault=ctx.github_vault,
+            origins=OriginRepoCache(
+                tmp_path / "origins", url_for=lambda r: str(origin.bare), allow_file_protocol=True
+            ),
+            transport=httpx.MockTransport(github),
+        ),
+        "main_agent": _main_agent,
+    }
+    with psycopg.connect(pg_dsn, autocommit=True) as db:
+        db.execute("DROP SCHEMA IF EXISTS agentbricks CASCADE")
+    return {"components": components, "origin": origin, "agent": agent, "github": github,
+            "clients": clients, "gateway": gateway}
+
+
+def _omni_registers(pg_dsn: str) -> None:
+    """The first attempt's wrapper registers its Omnigent host and session (#217)."""
+    with psycopg.connect(pg_dsn, autocommit=True) as db:
+        db.execute(
+            "UPDATE codaf.sandbox_attempts SET omni_host_id = %s, omni_session_id = %s",
+            (OMNI_HOST, OMNI_SESSION),
+        )
+
+
+def _first_session_rows(pg_dsn: str) -> dict[str, Any]:
+    with psycopg.connect(pg_dsn, autocommit=True) as db:
+        runs = db.execute(
+            "SELECT attempt, state, pr_url, base_sha FROM codaf.runs ORDER BY attempt"
+        ).fetchall()
+        calls = db.execute(
+            "SELECT command, status FROM codaf.run_approval_requests"
+        ).fetchall()
+        intake = db.execute("SELECT state FROM codaf.intake").fetchall()
+    return {"runs": [tuple(r) for r in runs], "calls": [tuple(c) for c in calls],
+            "intake": [i[0] for i in intake]}
+
+
+def test_floor_first_session_in_real_chrome(
     pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """connect -> ask -> approve -> watch (the Omni link once the session is real) -> step in ->
+    collect, the tutorial following the one run. Each step is shot at 2 viewports x 2 themes."""
     from playwright.sync_api import sync_playwright
 
     import codaf.api.floorplan as floorplan
+    import codaf.runtime as runtime
 
     # The install's required tools are this test's to set, not the host's: CI runners have no
     # `databricks` CLI, so the real probe would say "This install is missing databricks"
@@ -1323,25 +1656,61 @@ def test_floor_first_run_in_real_chrome(
         "inspect_installed_tools",
         lambda: {"databricks": {"binary": "databricks", "required": True, "installed": True}},
     )
+    # The secure-code IdP stands in for the workspace on loopback http. The Omni link needs the
+    # workspace's https address and `?o=` id, as a real install's sign-in and settings give them:
+    # the links are built on that address, and the Floor may open its host
+    monkeypatch.setattr(floorplan, "_workspace", lambda _r: (f"https://{WS}", OMNI_WORKSPACE_ID))
+    hostname = floorplan._hostname
+    monkeypatch.setattr(
+        floorplan,
+        "_hostname",
+        lambda url: WS if url.startswith("http://127.0.0.1:") else hostname(url),
+    )
+    # One GitHub vault for the owner's device flow (the Floor) and the publisher (the worker)
+    vault_class = runtime.GitHubTokenVault
+    monkeypatch.setattr(
+        runtime,
+        "GitHubTokenVault",
+        lambda client_id: vault_class(client_id=client_id, transport=httpx.MockTransport(_github)),
+    )
     shots = _shots(tmp_path)
     seen = _Seen()
     _GITHUB.update(approved=False, polls=0)
     idp = SecureCodeIdP()
-    vault = GitHubTokenVault(client_id="Iv1.cuj-224", transport=httpx.MockTransport(_github))
-    boot = {"orchestrator_transport": httpx2.MockTransport(_model_reply)}
+    rig = _first_session_rig(tmp_path, pg_dsn)
+    started = "window.localStorage.setItem('pf-first-run-started', '1')"
 
     with (
         _live_floor(
-            pg_dsn, tmp_path, monkeypatch, {"github_vault": vault}, idp=idp, **boot
+            pg_dsn, tmp_path, monkeypatch, idp=idp, components=rig["components"], worker=True,
+            github_client_id="Iv1.cuj-249",
         ) as origin,
         sync_playwright() as p,
     ):
         browser = p.chromium.launch(
             executable_path=CHROME_PATH, headless=True, args=["--no-sandbox"]
         )
+
+        def matrix(step: str, ready: str) -> None:
+            """This step as the owner would see it on any screen: 2 viewports x 2 themes (the
+            first, desktop light, in CI). A fresh tab of this browser's tutorial, read live."""
+            for theme in THEMES:
+                for name, size in views(VIEWS).items():
+                    ctx, pg = _open_page(browser, origin, seen, size, theme, "/", init=started)
+                    pg.wait_for_function(ready, timeout=20_000)
+                    assert pg.evaluate("location.hash") == "#floor", f"{step} {name}"
+                    assert pg.locator(".fp-next-action").count() <= 1, f"{step} {name}"
+                    violations = pg.evaluate(_FLOOR_VIOLATIONS_JS)
+                    assert violations == [], f"Layout overflow at {step} {name}: {violations[:5]}"
+                    pg.wait_for_timeout(400)  # entry motion has landed
+                    pg.screenshot(path=str(shots / f"249-{step}-{name}-{theme}.png"))
+                    seen.csp.extend(pg.evaluate("window.__csp"))
+                    ctx.close()
+
+        # 0. The bare URL on an empty install is the tutorial's stage
         for theme in THEMES:
             for name, size in views(VIEWS).items():
-                ctx, page = _open_page(browser, origin, seen, size, theme, "/#floor")
+                ctx, page = _open_page(browser, origin, seen, size, theme, "/")
                 page.locator("section.fp-first[data-mode=stage]").wait_for()
                 page.wait_for_function(_station_is("connect", "current"))
                 # The cards act: no Lava at rest, and one composer (the agent panel waits)
@@ -1352,12 +1721,11 @@ def test_floor_first_run_in_real_chrome(
                 assert violations == [], f"Layout overflow in {name}: {violations[:5]}"
                 if size[0] >= 1180:
                     assert page.evaluate(_VERTEX_ON_CORE_JS) <= 1.5, name
-                page.screenshot(path=str(shots / f"224-first-stage-{name}-{theme}.png"))
+                page.screenshot(path=str(shots / f"249-0-stage-{name}-{theme}.png"))
                 seen.csp.extend(page.evaluate("window.__csp"))
                 ctx.close()
 
-        ctx, page = _open_page(browser, origin, seen, VIEWS["1440x900"], "light", "/#floor")
-        page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=origin)
+        ctx, page = _open_page(browser, origin, seen, VIEWS["1440x900"], "light", "/")
         first = page.locator("section.fp-first")
         first.wait_for()
 
@@ -1369,11 +1737,12 @@ def test_floor_first_run_in_real_chrome(
         assert sheet.get_by_role("region", name="What these layers do not catch").is_visible()
         assert page.evaluate("location.hash") == "#floor/guardrails"
         page.wait_for_timeout(500)  # the sheet's entry motion has landed
-        page.screenshot(path=str(shots / "224-guardrails-1440x900-light.png"))
+        page.screenshot(path=str(shots / "249-guardrails-1440x900-light.png"))
         page.keyboard.press("Escape")
         sheet.wait_for(state="detached")
 
-        # Connect: both sign-ins inline, side by side, through the real flows
+        # 1. Connect: both sign-ins inline, side by side, through the real flows. A wrong
+        # confirmation code is refused with the tries left (the IdP's own count), then the right one
         gh = first.locator('.fp-dcc[data-provider="github"]')
         db = first.locator('.fp-dcc[data-provider="databricks"]')
         gh.get_by_role("button", name="Connect GitHub").click()
@@ -1383,11 +1752,17 @@ def test_floor_first_run_in_real_chrome(
         code.wait_for()
         cards = page.evaluate(_CARDS_JS)
         assert abs(cards["dTop"] - cards["gTop"]) <= 1 and cards["gLeft"] > cards["dRight"], cards
-        page.screenshot(path=str(shots / "224-first-codes-1440x900-light.png"))
-        for _ in range(50):
-            if _GITHUB["polls"] >= 1:
-                break
-            page.wait_for_timeout(100)
+        db.get_by_label("Enter the confirmation code").fill("WRONG-0000")
+        with page.expect_response(lambda r: r.request.method == "POST" and r.status == 400) as no:
+            db.get_by_role("button", name="Confirm").click()
+        assert "/api/auth/secure-code/" in no.value.url
+        db.get_by_text("tries left", exact=False).wait_for()
+        # Chrome logs the refused code's 400: the one console error this session allows
+        assert [m for m in seen.console if "status of 400" in m] == [
+            "Failed to load resource: the server responded with a status of 400 (Bad Request)"
+        ]
+        seen.console.clear()
+        page.screenshot(path=str(shots / "249-1-connect-codes-1440x900-light.png"))
         _GITHUB["approved"] = True
         db.get_by_label("Enter the confirmation code").fill(
             idp.confirmation_code_for(code.inner_text())
@@ -1398,41 +1773,326 @@ def test_floor_first_run_in_real_chrome(
         assert "Ask the agent to validate a repo." in page.get_by_test_id("next-line").inner_text()
         # Focus moved on to the composer, the next thing to do
         assert page.evaluate("document.activeElement.classList.contains('fp-beam-input')")
+        matrix("1-connected", _station_is("connect", "done"))
 
-        # An example fills the composer with its repo selected; the owner types over it
+        # 2. Ask: an example fills the composer with its repo selected; the owner types over it
         first.get_by_role("button", name="validate org/repo: check the User-Agent").click()
-        page.keyboard.type("acme/connector")
+        page.keyboard.type(FIRST_REPO)
         box = page.get_by_role("textbox", name="Message to the agent")
-        assert box.input_value() == "validate acme/connector: check the User-Agent"
+        assert box.input_value() == f"validate {FIRST_REPO}: check the User-Agent"
         # The send is now the single next action: the one Lava element on the screen
         assert page.locator(".fp-beam[data-primary]").count() == 1
         assert page.locator(".fp-next-action").count() == 0
-        page.wait_for_timeout(300)
-        page.screenshot(path=str(shots / "224-first-ask-1440x900-light.png"))
-
-        # Send: the agent panel takes it through the real turn route; the Floor takes shape
         box.press("Enter")
+        # The agent panel takes it through the real turn route; the agent drafts a run
         panel = page.get_by_role("complementary", name="Agent")
-        panel.get_by_text("validate acme/connector: check the User-Agent").wait_for()
-        panel.get_by_text("Glad that helps.", exact=False).wait_for(timeout=15_000)
+        panel.get_by_text(f"validate {FIRST_REPO}: check the User-Agent").wait_for()
+        panel.get_by_text("Approve it in Needs you to start.", exact=False).wait_for(timeout=20_000)
         page.locator("section.fp-first[data-mode=strip]").wait_for()
         page.wait_for_function(_station_is("ask", "done"), timeout=15_000)
-        assert page.get_by_role("textbox", name="Message to the agent").count() == 1
-        assert page.locator("section[data-section=working]").count() == 1
-        violations = page.evaluate(_FLOOR_VIOLATIONS_JS)
-        assert violations == [], f"Layout overflow after the send: {violations[:5]}"
-        page.wait_for_timeout(500)
-        page.screenshot(path=str(shots / "224-first-handed-off-1440x900-light.png"))
+        assert "dispatch_run" in json.dumps(rig["gateway"].requests[0]["body"])
+        matrix("2-asked", _station_is("ask", "done"))
 
-        # Skip the walkthrough: it ends for good, a reload included
-        page.get_by_role("button", name="Skip the walkthrough").click()
-        page.locator("section.fp-first").wait_for(state="detached")
+        # 3. Approve: the drafted run waits in Needs you; approving it launches it (the Gate)
+        needs = page.locator("section[data-section=needs]")
+        _until(page, _station_is("approve", "current"))
+        proposal = needs.get_by_role("article", name="Approve this run?")
+        proposal.wait_for(timeout=20_000)
+        assert "check the User-Agent" in proposal.inner_text()
+        proposal.get_by_role("button", name="Approve run").click()
+        needs.locator("li.fp-receipt", has_text="Approved").wait_for()
+        bay = page.locator("li.fp-run-bay").first
+        bay.wait_for()
+        page.wait_for_function(_station_is("approve", "done"), timeout=15_000)
+
+        # 4. Watch: the run works in its Sandbox. No Omni session yet: no link, never a dead one
+        _until(page, _station_is("watch", "done"))
+        assert bay.locator("[data-link=omni]").count() == 0
+        matrix("3-working", _station_is("watch", "done"))
+        _omni_registers(pg_dsn)
+        omni = f"https://{WS}/omnigent/c/{OMNI_SESSION}?o={OMNI_WORKSPACE_ID}"
+        _until(page, f"() => document.querySelector('[data-link=omni] a')?.href === '{omni}'")
+        link = bay.get_by_role("link", name="Omni session (opens in a new tab)")
+        assert (link.get_attribute("target"), link.get_attribute("rel")) == (
+            "_blank", "noopener noreferrer"
+        )
+        # The tutorial points at it too: the live session, to watch or steer
+        hint = first.get_by_role("link", name="Omni session")
+        assert hint.get_attribute("href") == omni
+        matrix("4-omni", "() => !!document.querySelector('[data-link=omni] a')")
+
+        # 5. Step in: the guard stopped a call; the run waits on the owner. The agent's text is
+        # shown as text, never run, never linked
+        rig["agent"].release.set()
+        _until(page, _station_is("step_in", "current"))
+        ask = needs.get_by_role("article", name="Allow this command?")
+        ask.wait_for()
+        assert STEP_IN in ask.inner_text()
+        assert STEP_IN_WHY in ask.inner_text()
+        assert ask.locator("a, img").count() == 0
+        assert page.evaluate("() => window.__xss === undefined")
+        matrix("5-step-in", _station_is("step_in", "current"))
+        hold = ask.get_by_role("button", name="Hold to allow")
+        hold.scroll_into_view_if_needed()
+        hb = hold.bounding_box()
+        assert hb is not None
+        page.mouse.move(hb["x"] + hb["width"] / 2, hb["y"] + hb["height"] / 2)
+        page.mouse.down()
+        page.wait_for_timeout(800)
+        page.mouse.up()
+        needs.locator("li.fp-receipt", has_text="Allowed").wait_for()
+        page.wait_for_function(_station_is("step_in", "done"), timeout=15_000)
+
+        # 6. Collect: the resumed attempt commits on the pinned base; the PR lands in Shipped
+        _until(page, _station_is("collect", "done"), timeout_s=30)
+        shipped = page.locator("section[data-section=shipped]")
+        pr = shipped.get_by_role("link", name="PR #7", exact=False).first
+        assert pr.get_attribute("href") == FIRST_PR
+        assert first.get_by_role("link", name="PR #7").get_attribute("href") == FIRST_PR
+        assert "is in Shipped. That's the whole loop." in first.inner_text()
+        matrix("6-collected", _station_is("collect", "done"))
+
+        # Chrome's CSP blocks what the agent's text could not: a remote image never loads
+        logged = len(seen.console)
+        blocked = page.evaluate(
+            """() => new Promise((resolve) => {
+                window.addEventListener('securitypolicyviolation',
+                    (e) => resolve(`${e.violatedDirective} ${e.blockedURI}`), {once: true});
+                const img = document.createElement('img');
+                img.src = 'https://evil.example/tracking-pixel.gif';
+                document.body.appendChild(img);
+                setTimeout(() => resolve(null), 1500);
+            })"""
+        )
+        assert blocked is not None and blocked.startswith("img-src")
+        assert "evil.example" in blocked
+        # The probe is the one violation on purpose, and Chrome's one refusal line for it
+        page.evaluate("window.__csp = []")
+        refused = seen.console[logged:]
+        assert len(refused) == 1 and "evil.example" in refused[0], refused
+        del seen.console[logged:]
+        seen.foreign[:] = [u for u in seen.foreign if "evil.example" not in u]
+        content = page.content()
+        for secret in [*idp.issued, "gho_cuj211_fake", "dc-cuj-211-server-only"]:
+            assert secret not in content
+
+        # Close the walkthrough: it ends for good, a reload included
+        first.get_by_role("button", name="Close the walkthrough").click()
+        first.wait_for(state="detached")
         page.reload(wait_until="networkidle")
         page.wait_for_function(_NEXT_SETTLED_JS)
         assert page.locator("section.fp-first").count() == 0
-        assert "gho_cuj211_fake" not in page.content()
         seen.csp.extend(page.evaluate("window.__csp"))
         ctx.close()
         browser.close()
 
+    rows = _first_session_rows(pg_dsn)
+    origin_base = rig["origin"].base
+    assert rows["intake"] == ["approved"]
+    assert rows["calls"] == [(STEP_IN, "approved")]
+    # The paused attempt closes as the resumed one takes over; the resumed one opened the PR
+    assert [(a, s, pr) for a, s, pr, _ in rows["runs"]] == [
+        (1, "cancelled", None), (2, "in_review", FIRST_PR)
+    ]
+    assert all(base == origin_base for *_, base in rows["runs"])
+    # Both attempts ran on the base pinned before the first launch; both Sandboxes are gone
+    assert [base for _, base in rig["agent"].launches] == [origin_base, origin_base]
+    assert ("POST", f"/repos/{FIRST_REPO}/pulls") in rig["github"].calls
+    assert all(c.list_all() == [] for c in rig["clients"])
     seen.assert_clean()
+
+
+# --- Claiming the install (#189; moved from the retired secure-code CUJ in S9, #249) ----------
+
+CLAIM_VIEWS = [
+    ("desktop", {"width": 1440, "height": 900}),
+    ("phone", {"width": 390, "height": 844}),
+]
+CREATOR = "creator-189@example.com"
+CREATOR_PROXY = "5584783103064141@7474645105283837"
+OTHER = "someone-else@example.com"
+OTHER_PROXY = "6000000000000001@7474645105283837"
+_CSP_JS = """
+    window.__cspViolations = [];
+    document.addEventListener('securitypolicyviolation',
+        (e) => window.__cspViolations.push(`${e.violatedDirective} ${e.blockedURI}`));
+"""
+
+
+async def _fake_jwks(token: str) -> dict[str, str] | None:
+    """FAKE verifier: ``fake-jwt:<sub>`` verifies as <sub>; nothing else does."""
+    return {"sub": token.removeprefix("fake-jwt:")} if token.startswith("fake-jwt:") else None
+
+
+class _InstallServer:
+    """A fresh, unclaimed production-mode install (no CODAF_OWNER_USER) on a loopback port."""
+
+    def __init__(self, pg_dsn: str, tmp_path: Path, lookup: Any) -> None:
+        self.port = _free_port()
+        self._dsn, self._tmp, self._lookup = pg_dsn, tmp_path, lookup
+        self._started = threading.Event()
+        self._holder: dict[str, Any] = {}
+
+    def __enter__(self) -> _InstallServer:
+        async def _serve() -> None:
+            async with await psycopg.AsyncConnection.connect(self._dsn, autocommit=True) as prep:
+                await prep.execute("DROP SCHEMA IF EXISTS codaf CASCADE")
+            settings = load_settings(
+                {
+                    "CODAF_DEV_MODE": "false",
+                    "CODAF_APP_HOST": f"127.0.0.1:{self.port}",
+                    "CODAF_ALLOWED_ORIGINS": f"http://127.0.0.1:{self.port}",
+                    "CODAF_PORT": str(self.port),
+                    "CODAF_PATH_A_SOCKET": str(self._tmp / f"s{self.port}" / "a.sock"),
+                    "CODAF_PEER_POLICY": "off",
+                    "CODAF_ENABLE_TERMINAL": "false",
+                }
+            )
+            async with bootstrap_runtime(
+                settings,
+                dsn=self._dsn,
+                workspace_host="http://127.0.0.1:9",
+                cred_key="v1:cuj-189-key",
+                creator_lookup=self._lookup,
+            ) as rt:
+                srv = DualListenerServer(
+                    settings=settings,
+                    broker=rt.broker,
+                    jwks_verifier=_fake_jwks,
+                    install_owner=rt.install_owner,
+                )
+                rt.attach_to(srv.main_app, srv.path_a_app)
+                srv.main_app.state.frontend_dist_dir = REPO / "frontend" / "dist"
+                self._holder.update(loop=asyncio.get_running_loop(), srv=srv)
+                task = asyncio.create_task(srv.serve())
+                await asyncio.wait_for(srv.ready.wait(), timeout=5.0)
+                self._started.set()
+                await task
+
+        self._thread = threading.Thread(target=lambda: asyncio.run(_serve()), daemon=True)
+        self._thread.start()
+        assert self._started.wait(timeout=20.0)
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        srv = self._holder.get("srv")
+        if srv is not None:
+            self._holder["loop"].call_soon_threadsafe(srv.request_shutdown)
+        self._thread.join(timeout=15.0)
+
+
+def test_install_claim_states_in_real_chrome(
+    pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#189: Apps API failure -> not the creator -> the creator claims -> not your install."""
+    from playwright.sync_api import sync_playwright
+
+    import codaf.runtime as runtime
+    from codaf.auth.install_owner import CreatorLookupError
+
+    monkeypatch.setattr(runtime, "COMPONENTS", runtime.build_component_registry())
+    monkeypatch.delenv("CODAF_JUDGE_WAREHOUSE_ID", raising=False)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    shots = Path(os.environ.get("CODAF_CUJ_SCREENSHOT_DIR", str(tmp_path / "shots")))
+    shots.mkdir(parents=True, exist_ok=True)
+
+    async def creator_lookup() -> str:
+        return CREATOR
+
+    async def broken_lookup() -> str:
+        raise CreatorLookupError(
+            "The app's service principal is not allowed to read app 'codaf-cuj' (the Apps API "
+            "answered 403 PERMISSION_DENIED)."
+        )
+
+    errors: list[tuple[str, str]] = []
+    refused: set[str] = set()  # document loads answered 403 on purpose
+    with sync_playwright() as p:
+        browser = p.chromium.launch(
+            executable_path=CHROME_PATH, headless=True, args=["--no-sandbox"]
+        )
+
+        def _page(view: str, theme: str, proxy: str, sub: str) -> tuple[Any, Any]:
+            ctx = browser.new_context(
+                viewport=dict(CLAIM_VIEWS)[view],
+                device_scale_factor=2,
+                extra_http_headers={
+                    "X-Forwarded-User": proxy,
+                    "X-Forwarded-Access-Token": f"fake-jwt:{sub}",
+                },
+            )
+            ctx.add_init_script(f"window.localStorage.setItem('codaf-theme', '{theme}')")
+            ctx.add_init_script(_CSP_JS)
+            page = ctx.new_page()
+            page.on(
+                "console",
+                lambda m: errors.append((m.text, m.location.get("url", "")))
+                if m.type == "error"
+                else None,
+            )
+            page.on("pageerror", lambda e: errors.append((str(e), "")))
+            return ctx, page
+
+        def _at(page: Any, url: str, state: str) -> Any:
+            resp = page.goto(url, wait_until="networkidle")
+            page.locator(f'#claim[data-state="{state}"]').wait_for()
+            if resp.status == 403:
+                refused.add(url)
+            return resp
+
+        def _shoot(page: Any, name: str, view: str, theme: str) -> None:
+            page.wait_for_timeout(150)
+            assert page.evaluate("document.documentElement.dataset.theme") == theme
+            assert page.evaluate("() => window.__cspViolations") == []
+            assert "fake-jwt" not in page.content()
+            _assert_contained(page, f"claim {name} {view} {theme}")
+            page.screenshot(path=str(shots / f"189-claim-{name}-{view}-{theme}.png"))
+
+        for view, _ in views(CLAIM_VIEWS):
+            for theme in THEMES:
+                with _InstallServer(pg_dsn, tmp_path, broken_lookup) as srv:
+                    base = f"http://127.0.0.1:{srv.port}"
+                    ctx, page = _page(view, theme, CREATOR_PROXY, CREATOR)
+                    # The SPA entry is refused, and its body is the claim screen
+                    assert _at(page, f"{base}/", "unavailable").status == 403
+                    admin = page.get_by_role("region", name="For your workspace admin")
+                    assert "403 PERMISSION_DENIED" in (admin.text_content() or "")
+                    assert "CODAF_OWNER_USER" in (admin.text_content() or "")
+                    assert page.get_by_role("button").count() == 0
+                    _shoot(page, "apps-api-failure", view, theme)
+                    ctx.close()
+
+                with _InstallServer(pg_dsn, tmp_path, creator_lookup) as srv:
+                    base = f"http://127.0.0.1:{srv.port}"
+                    other_ctx, other = _page(view, theme, OTHER_PROXY, OTHER)
+                    _at(other, f"{base}/claim", "not_your_install")
+                    assert CREATOR in (other.locator(".claim-who").text_content() or "")
+                    assert other.get_by_role("button").count() == 0
+
+                    ctx, page = _page(view, theme, CREATOR_PROXY, CREATOR)
+                    _at(page, f"{base}/claim", "claimable")
+                    who = page.locator(".claim-who").text_content() or ""
+                    assert CREATOR in who
+                    _shoot(page, "unclaimed", view, theme)
+                    page.get_by_role("button", name="Claim this install").click()
+                    page.locator('#claim[data-state="yours"]').wait_for()
+                    assert page.get_by_role("heading", level=1).text_content() == "It's yours"
+                    _shoot(page, "claimed", view, theme)
+                    # The claimed install opens on the Floor (S9, #249)
+                    page.get_by_role("link", name="Open PartyFact").click()
+                    page.get_by_test_id("floor-shell").wait_for()
+                    assert page.evaluate("location.hash") == "#floor"
+                    ctx.close()
+
+                    # Someone else, after the claim: the SPA entry is refused with the screen
+                    assert _at(other, f"{base}/", "not_your_install").status == 403
+                    assert CREATOR in (other.locator(".claim-who").text_content() or "")
+                    _shoot(other, "not-your-install", view, theme)
+                    other_ctx.close()
+        browser.close()
+
+    # Chrome logs each refused document load (the 403s above); nothing else may log an error
+    assert refused
+    assert [e for e in errors if not ("status of 403" in e[0] and e[1] in refused)] == [], errors

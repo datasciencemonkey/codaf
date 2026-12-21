@@ -28,14 +28,21 @@ from codaf.terminal.bearer_source import Bearer, TerminalBearerSource
 from codaf.terminal.tool_install import ToolInstallError
 from codaf.terminal.ug_wiring import UgTerminalProvisioner
 from cuj_matrix import THEMES, views
-from test_e2e_playwright_cuj import (
+from test_e2e_floor_cuj import (
     CHROME_PATH,
     FRONTEND_DIST,
+    TERMINAL_HIDDEN,
     _assert_contained,
     _free_port,
 )
 
-pytestmark = [pytest.mark.chrome, pytest.mark.terminal]
+# No route reaches the hidden terminal since S9 (#249): kept, not run (xfail, never a skip, so
+# CODAF_REQUIRE_CHROME's "any skip fails" still holds for every CUJ that runs)
+pytestmark = [
+    pytest.mark.chrome,
+    pytest.mark.terminal,
+    pytest.mark.xfail(run=False, reason=TERMINAL_HIDDEN),
+]
 
 WS = "https://dbc-cuj-126.cloud.databricks.com"
 VIEWS = [
