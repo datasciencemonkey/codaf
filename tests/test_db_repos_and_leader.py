@@ -50,7 +50,7 @@ async def test_postgres_leader_lease_advisory_lock_exclusivity_and_epoch_fencing
         launched_by="u1",
         factory_id="f1",
         issue_number=1,
-        target="in_app",
+        target="sandbox",
         base_sha="abc123",
     )
 
@@ -98,7 +98,6 @@ async def test_factory_repo_validates_5_fields_and_versions_config(
         repo="datasciencemonkey/codaf",
         default_branch="main",
         skills=["superpowers"],
-        execution_target="in_app",
     )
     assert cfg.mcp_services == ["system.ai.genie_one_mcp"]
 

@@ -25,14 +25,14 @@ class _WakeSpy:
         self.wakes += 1
 
 
-async def _seed_factory(conn: psycopg.AsyncConnection, *, target: str = "in_app") -> None:
+async def _seed_factory(conn: psycopg.AsyncConnection) -> None:
     await FactoryRepo(conn).upsert_factory(
         factory_id="f1",
         team_id="t1",
         launched_by="owner-42",
         owner="owner-42",
         name="Factory 1",
-        config=FactoryConfig(intent="Ship CoDAF", repo="org/repo", execution_target=target),
+        config=FactoryConfig(intent="Ship CoDAF", repo="org/repo"),
     )
 
 
@@ -109,7 +109,7 @@ async def test_enqueue_rejects_unknown_unapproved_and_stale_approved_tickets(
 async def test_enqueue_inserts_one_queued_run_and_is_idempotent_while_active(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
-    await _seed_factory(db_conn, target="in_app")
+    await _seed_factory(db_conn)
     await _seed_ticket(db_conn, 5, approved=True)
 
     first = await enqueue_approved_ticket_run(
@@ -120,7 +120,7 @@ async def test_enqueue_inserts_one_queued_run_and_is_idempotent_while_active(
     assert first.run_id is not None and first.run_id.startswith("run_")
     assert first.run_state == "queued"
     rows = await _run_rows(db_conn, 5)
-    assert rows == [(first.run_id, "queued", 1, "in_app", "HEAD", "owner-42", "t1")]
+    assert rows == [(first.run_id, "queued", 1, "sandbox", "HEAD", "owner-42", "t1")]
 
     # Double-click / concurrent launch returns the SAME active run without duplicating
     await _set_state(db_conn, first.run_id, "running")
@@ -143,7 +143,7 @@ async def test_enqueue_inserts_one_queued_run_and_is_idempotent_while_active(
 
 
 async def test_enqueue_defaults_target_to_sandbox(db_conn: psycopg.AsyncConnection) -> None:
-    await _seed_factory(db_conn, target="sandbox")
+    await _seed_factory(db_conn)
     await _seed_ticket(db_conn, 6, approved=True)
     res = await enqueue_approved_ticket_run(
         db_conn, factory_id="f1", issue_number=6, launched_by="owner-42"
@@ -179,7 +179,7 @@ def _tcp_client(
 async def test_browser_approve_atomically_launches_a_queued_run(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
-    await _seed_factory(db_conn, target="in_app")
+    await _seed_factory(db_conn)
     await _seed_ticket(db_conn, 77)
     worker = _WakeSpy()
     client, headers = _tcp_client(db_conn, worker)
@@ -218,7 +218,7 @@ async def test_browser_approve_atomically_launches_a_queued_run(
         assert data["launch_status"] == "queued_for_gate"
         assert data["run_state"] == "queued" and data["already_active"] is False
         rows = await _run_rows(db_conn, 77)
-        assert rows == [(data["run_id"], "queued", 1, "in_app", "HEAD", "owner-42", "t1")]
+        assert rows == [(data["run_id"], "queued", 1, "sandbox", "HEAD", "owner-42", "t1")]
         assert worker.wakes == 1
 
         ev = await db_conn.execute(

@@ -74,7 +74,7 @@ async def _seed_run(
         INSERT INTO codaf.runs
           (run_id, team_id, launched_by, factory_id, issue_number, attempt, target, base_sha,
            state, summary, last_event_at, started_at)
-        VALUES (%s, 't1', 'owner-42', %s, %s, %s, 'in_app', 'abc123', %s, %s,
+        VALUES (%s, 't1', 'owner-42', %s, %s, %s, 'sandbox', 'abc123', %s, %s,
                 NOW() - %s::interval, NOW() - %s::interval)
         """,
         (run_id, factory_id, issue_number, attempt, state, summary, age, age),
