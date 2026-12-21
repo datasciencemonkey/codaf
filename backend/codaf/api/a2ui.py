@@ -23,6 +23,7 @@ from codaf.a2ui.engine import ALLOWED_ACTIONS, A2UIEngine, A2UIValidationError
 from codaf.db.pool import request_db_connection
 from codaf.genie.client import GenieAuthRequiredError, build_genie_a2ui_blocks
 from codaf.interfaces.main_agent import MainAgent, MainAgentEventKind, MainAgentTurn
+from codaf.memory.conversation import owner_conversation_id
 from codaf.memory.preferences import PreferenceDistiller, PreferenceError, PreferenceStore
 
 logger = logging.getLogger(__name__)
@@ -228,7 +229,15 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
         owner = str(request.scope["state"]["owner_user"])
         obo = request.headers.get("x-forwarded-access-token")
         surface_id = engine.begin_async_surface()
-        conv_id = (payload.conversation_id or "").strip() or f"conv_{uuid.uuid4().hex[:12]}"
+        # #206: with the main agent there are no threads. Every turn (Genie mode included)
+        # appends to the owner's one conversation, whatever id the client sent. The legacy
+        # orchestrator keeps its per-thread ids until it retires.
+        client_conv = "" if main_agent is not None else (payload.conversation_id or "").strip()
+        conv_id = (
+            owner_conversation_id(owner)
+            if main_agent is not None
+            else client_conv or f"conv_{uuid.uuid4().hex[:12]}"
+        )
 
         async def _push_ephemeral(env: dict[str, Any]) -> None:
             engine.push_existing_envelope(surface_id, env)
@@ -277,9 +286,8 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                 )
 
         async def _lookup_genie_conv_id() -> str | None:
-            raw_conv = (payload.conversation_id or "").strip()
-            if raw_conv and not raw_conv.startswith("conv_"):
-                return raw_conv
+            if client_conv and not client_conv.startswith("conv_"):
+                return client_conv
             async with request_db_connection(request, required=False) as c_conn:
                 if c_conn is None:
                     return None

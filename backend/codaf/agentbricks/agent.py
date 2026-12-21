@@ -73,6 +73,7 @@ from codaf.interfaces.main_agent import (
 from codaf.llm.orchestrator import STATIC_ORCHESTRATOR_SYSTEM_PROMPT, AnthropicOrchestrator
 from codaf.llm.plan_handoff import HANDOFF_ID_PREFIX
 from codaf.llm.pricing import build_gateway_request_tags, record_llm_call
+from codaf.memory.conversation import ensure_owner_conversation
 from codaf.memory.preferences import PreferenceStore
 from codaf.observability import emit_security_audit
 
@@ -291,10 +292,12 @@ class AgentBricksMainAgent:
 
     async def _stream_turn(self, turn: MainAgentTurn) -> AsyncIterator[MainAgentEvent]:
         orch = self._orch
-        conv_id, _history, _seq = await orch._load_or_create_conversation(
-            conversation_id=turn.conversation_id,
+        # #206: one conversation per owner, whatever id the turn carries. Its turns are never
+        # read back here: the model's context is the bounded session replay plus the summary.
+        conv_id = await ensure_owner_conversation(
+            self._conn,
+            owner=turn.owner_user,
             team_id=turn.team_id,
-            owner_user=turn.owner_user,
             factory_id=turn.factory_id,
             mode=turn.mode,
             title=turn.prompt,
@@ -354,7 +357,7 @@ class AgentBricksMainAgent:
         self._admitted[invocation_id] = state
         request = {
             "id": invocation_id,
-            "session_id": owner_session_id(turn.owner_user, conv_id),
+            "session_id": owner_session_id(turn.owner_user),
             "input": {
                 "conversation_id": conv_id,
                 "mode": turn.mode,
@@ -622,9 +625,7 @@ class AgentBricksMainAgent:
                 },
             ),
         )
-        session = owner_session(
-            self._engine, owner=turn.owner_user, conversation_id=state.conversation_id
-        )
+        session = owner_session(self._engine, owner=turn.owner_user)
         names: dict[str, str] = {}
         started = time.monotonic()
         result: Any = None

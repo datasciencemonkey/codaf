@@ -18,7 +18,7 @@ from tests.agentbricks_support import MODEL, FakeGateway, text, tool_call
 from codaf.a2ui.engine import A2UIEngine
 from codaf.agentbricks.agent import AgentBricksMainAgent
 from codaf.agentbricks.asgi import asgi_request
-from codaf.agentbricks.store import AGENTBRICKS_SCHEMA, build_engine
+from codaf.agentbricks.store import AGENTBRICKS_SCHEMA, build_engine, owner_session_id
 from codaf.db.repos import FactoryConfig, FactoryRepo
 from codaf.interfaces.main_agent import (
     MAIN_AGENT_TOOLS,
@@ -27,6 +27,7 @@ from codaf.interfaces.main_agent import (
     MainAgentTurn,
 )
 from codaf.llm.orchestrator import AnthropicOrchestrator
+from codaf.memory.conversation import owner_conversation_id
 from codaf.memory.preferences import PreferenceStore
 
 WS = "https://ws.cloud.databricks.com"
@@ -138,18 +139,26 @@ async def test_a_turn_runs_as_a_durable_invocation_through_the_gateway(
     assert await cur.fetchone() == (2, 200)
 
 
-async def test_conversation_memory_is_the_owners_agentbricks_session(
+async def test_every_turn_continues_the_owners_one_conversation(
     seeded: psycopg.AsyncConnection, ab_engine: Any
 ) -> None:
+    """#206: no threads. A turn without an id, or with any other id, lands in the owner's one
+    conversation and its Agent Bricks session (keyed on the owner)."""
     gateway = FakeGateway([text("Noted.")])
     agent = _agent(seeded, ab_engine, gateway)
     try:
         first = await _run(agent, _turn("Remember the codeword PELICAN"))
-        conv_id = first[-1].payload["conversation_id"]
-        await _run(agent, _turn("What was the codeword?", conversation_id=conv_id))
+        second = await _run(agent, _turn("What was the codeword?", conversation_id="conv_old"))
     finally:
         await agent.aclose()
+    conv_id = owner_conversation_id(OWNER)
+    assert [first[-1].payload["conversation_id"], second[-1].payload["conversation_id"]] == [
+        conv_id, conv_id]
     assert "PELICAN" in gateway.messages_dump(1)
+    cur = await seeded.execute("SELECT conversation_id FROM codaf.conversations")
+    assert await cur.fetchall() == [(conv_id,)]
+    cur = await seeded.execute("SELECT session_id FROM agentbricks.agent_sessions")
+    assert await cur.fetchall() == [(owner_session_id(OWNER),)]
 
 
 async def test_render_surface_builds_the_card_with_the_a2ui_engine(

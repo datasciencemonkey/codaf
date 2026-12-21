@@ -18,6 +18,7 @@ from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.llm.orchestrator import AnthropicOrchestrator
+from codaf.memory.conversation import owner_conversation_id
 from codaf.protocols import FakeCredentialBroker
 
 BASE_URL = "http://localhost:8000"
@@ -81,9 +82,23 @@ async def test_chat_turn_streams_the_main_agents_cards_and_its_invocation_is_rea
             assert "No factories yet." in stream and "event: end" in stream
             assert gateway.requests[0]["headers"]["authorization"] == f"Bearer {OBO}"
 
+            # #206: a turn without a conversation_id (or with an old thread's) appends to the
+            # owner's one conversation instead of minting conv_<hex>
+            assert body["conversation_id"] == owner_conversation_id("owner-42")
+            again = await client.post(
+                "/api/a2ui/turn",
+                json={"mode": "plan_coding", "prompt": "And now?", "conversation_id": "conv_x"},
+                headers=hdrs,
+            )
+            async with client.stream("GET", again.json()["stream_url"], headers=hdrs) as sse:
+                assert "event: end" in "".join([chunk async for chunk in sse.aiter_text()])
+            assert again.json()["conversation_id"] == body["conversation_id"]
+
             detail = await client.get(
                 f"/api/a2ui/conversations/{body['conversation_id']}", headers=hdrs
             )
+            assert [t["prompt"] for t in detail.json()["turns"]] == [
+                "List my factories", "And now?"]
             assert "No factories yet." in json.dumps(detail.json()["turns"])
 
             cur = await db_conn.execute("SELECT invocation_id FROM agentbricks.invocations")
