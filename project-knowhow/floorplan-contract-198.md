@@ -164,16 +164,19 @@ The models live in `api/views.py`, under "Launch replies". The Floor's bay spawn
 `tickets[].run_id` and `run_id`, so the compat check now guards them.
 - **The body is unchanged, but the check says breaking.** The 200 schema goes from
   `{"type": "object", "additionalProperties": true}` to a `$ref`: `type` and
-  `additionalProperties` are removed and `$ref` is added. This is the documented "a
-  `response_model` on a route that returned `{}`" case, so it takes a `contract-` PR. The new
-  component schemas themselves are additive.
+  `additionalProperties` are removed and `$ref` is added. This is the documented
+  `response_model` case (here on an open object rather than `{}`), so it takes a `contract-` PR.
+  The new component schemas themselves are additive.
 - **The response is validated after the transaction has committed.** FastAPI checks the
   returned dict against `response_model` after the handler returns, and both handlers commit
   inside it. A model stricter than the data would therefore turn an approval or retry that
   already happened into a 500, and the client would retry something already done. So:
-  - `run_state` stays `str | None`;
-  - `launch_status` imports the worker's own `LaunchStatus` Literal rather than repeating it.
+  - `run_state` stays `str | None`, and `launch_status` stays `str`. A Literal would also make
+    `worker/launch.py`'s `LaunchStatus` contract surface outside the contract lane. Removing a
+    member there would then need a contract PR that cannot touch that file.
+  - `extra="forbid"` also applies after the commit: a new key in either handler's dict needs its
+    model field in the same PR. The route tests (`test_proposed_runs_184.py`,
+    `test_backend_cycle5b_idempotency_and_cas.py`) catch a missing one.
 - **The idempotent replay goes through the same model.** The cached `response_json` has the
   same keys, and `extra="forbid"` holds, because the stored dict is the one the model was
   built from.
-

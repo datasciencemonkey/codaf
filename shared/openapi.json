@@ -4246,11 +4246,6 @@
           },
           "launch_status": {
             "type": "string",
-            "enum": [
-              "queued_for_gate",
-              "needs_approval",
-              "ticket_not_found"
-            ],
             "title": "Launch Status"
           },
           "run_id": {

@@ -18,7 +18,8 @@ Rules for every view:
 * Unknown fields are rejected (``extra="forbid"``), so a view never leaks a column by accident.
 
 This module holds models only. It is owned by the contract lane (AGENTS.md, "Two factories, one
-contract"); the routes that fill these views live in ``api/floorplan.py``.
+contract"); the routes that fill these views live in ``api/floorplan.py``, and the launch
+replies are filled in ``api/attention.py``.
 """
 
 from __future__ import annotations
@@ -26,8 +27,6 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
-
-from codaf.worker.launch import LaunchStatus
 
 
 class View(BaseModel):
@@ -559,13 +558,15 @@ class AgentView(View):
 
 # --- Launch replies (#246) -------------------------------------------------------------------
 # The bodies `api/attention.py` already returned, now typed: the Floor's bay spawn reads
-# `tickets[].run_id` and `run_id`. `run_state` stays a plain string, because a reply that failed
-# validation would turn an approval that already committed into a 500.
+# `tickets[].run_id` and `run_id`. `launch_status` and `run_state` stay plain strings: a reply
+# that failed validation would turn an approval that already committed into a 500, and a Literal
+# here would make the worker's `LaunchStatus` contract surface outside the contract lane. A new
+# key in either handler's reply needs its field here in the same PR (`extra="forbid"`).
 
 
 class LaunchedTicket(View):
     issue_number: int
-    launch_status: LaunchStatus  # the worker's own Literal, so a new status cannot fail the reply
+    launch_status: str  # worker.launch.LaunchStatus, kept a string like run_state (see above)
     run_id: str | None
     run_state: str | None
     already_active: bool
