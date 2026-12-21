@@ -13,7 +13,7 @@ from codaf.agentbricks.store import (
     AGENTBRICKS_SCHEMA,
     build_engine,
     build_runtime_store,
-    owner_session,
+    conversation_session,
 )
 
 
@@ -43,7 +43,7 @@ async def test_runtime_and_session_tables_live_only_in_the_agentbricks_schema(
 ) -> None:
     store = build_runtime_store(engine)
     await store.initialize()
-    session = owner_session(engine, owner="owner-42")
+    session = conversation_session(engine, owner="owner-42", conversation_id="conv_a")
     await session.add_items([{"role": "user", "content": "hi"}])
 
     assert await _tables(pg_dsn) == {
@@ -54,12 +54,14 @@ async def test_runtime_and_session_tables_live_only_in_the_agentbricks_schema(
     }
 
 
-async def test_sessions_are_keyed_by_owner(engine) -> None:
+async def test_sessions_are_keyed_by_owner_and_conversation(engine) -> None:
+    """#303: one session per conversation, and a conversation id never names another owner's."""
     await build_runtime_store(engine).initialize()
-    mine = owner_session(engine, owner="owner-42")
+    mine = conversation_session(engine, owner="owner-42", conversation_id="conv_a")
     await mine.add_items([{"role": "user", "content": "mine"}])
 
-    theirs = owner_session(engine, owner="someone-else")
-    assert await theirs.get_items() == []
-    again = owner_session(engine, owner="owner-42")
+    for owner, conv in (("someone-else", "conv_a"), ("owner-42", "conv_b")):
+        other = conversation_session(engine, owner=owner, conversation_id=conv)
+        assert await other.get_items() == []
+    again = conversation_session(engine, owner="owner-42", conversation_id="conv_a")
     assert [i["content"] for i in await again.get_items()] == ["mine"]
