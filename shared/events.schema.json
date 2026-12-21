@@ -1,0 +1,706 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/datasciencemonkey/codaf/shared/events.schema.json",
+  "title": "PartyFact live event frames",
+  "description": "Generated from backend/codaf/api/views.py by scripts/export_openapi.py; do not edit. Each frame is one server-sent event: `event: <event>`, then `data: <JSON>`.",
+  "$defs": {
+    "ApprovalCommand": {
+      "additionalProperties": false,
+      "description": "A blocked command. The browser re-hashes ``command`` and sends the sha256 to allow it.",
+      "properties": {
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        },
+        "command": {
+          "description": "Untrusted",
+          "title": "Command",
+          "type": "string"
+        },
+        "command_sha256": {
+          "description": "The app's own sha256 of command",
+          "title": "Command Sha256",
+          "type": "string"
+        },
+        "approvable": {
+          "title": "Approvable",
+          "type": "boolean"
+        },
+        "not_approvable_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Not Approvable Reason"
+        }
+      },
+      "required": [
+        "tool",
+        "command",
+        "command_sha256",
+        "approvable",
+        "not_approvable_reason"
+      ],
+      "title": "ApprovalCommand",
+      "type": "object"
+    },
+    "ApprovalFlag": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The tool whose output was flagged",
+          "title": "Source"
+        },
+        "probability": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Probability"
+        },
+        "blocked": {
+          "title": "Blocked",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "source",
+        "probability",
+        "blocked"
+      ],
+      "title": "ApprovalFlag",
+      "type": "object"
+    },
+    "ApprovalFrame": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "const": "approval",
+          "title": "Event",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/ApprovalView"
+        }
+      },
+      "required": [
+        "event",
+        "data"
+      ],
+      "title": "ApprovalFrame",
+      "type": "object"
+    },
+    "ApprovalProposal": {
+      "additionalProperties": false,
+      "properties": {
+        "runs": {
+          "items": {
+            "$ref": "#/$defs/ProposedRun"
+          },
+          "title": "Runs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "runs"
+      ],
+      "title": "ApprovalProposal",
+      "type": "object"
+    },
+    "ApprovalQuestion": {
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "description": "Untrusted",
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "title": "ApprovalQuestion",
+      "type": "object"
+    },
+    "ApprovalToolWrite": {
+      "additionalProperties": false,
+      "description": "A main-agent MCP write. Allowing it echoes ``arguments_sha256`` and ``mcp_service``\nback, so the decision binds to exactly the arguments and service shown (#184).",
+      "properties": {
+        "tool_name": {
+          "title": "Tool Name",
+          "type": "string"
+        },
+        "arguments_preview": {
+          "description": "Untrusted: the arguments as indented JSON",
+          "title": "Arguments Preview",
+          "type": "string"
+        },
+        "arguments_sha256": {
+          "title": "Arguments Sha256",
+          "type": "string"
+        },
+        "mcp_service": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "null: queued before #184; it can only be denied",
+          "title": "Mcp Service"
+        }
+      },
+      "required": [
+        "tool_name",
+        "arguments_preview",
+        "arguments_sha256",
+        "mcp_service"
+      ],
+      "title": "ApprovalToolWrite",
+      "type": "object"
+    },
+    "ApprovalView": {
+      "additionalProperties": false,
+      "description": "One decision the owner owes: a card in Needs you and under the agent turn that raised it.\n\nExactly one of ``proposal``, ``command``, ``tool_write``, ``question`` and ``flag`` is set,\nmatching ``kind``. ``actions`` lists only decisions a route accepts today.",
+      "properties": {
+        "approval_id": {
+          "title": "Approval Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "run_proposal",
+            "command",
+            "tool_write",
+            "question",
+            "flagged_content"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "approved",
+            "denied",
+            "answered",
+            "dismissed",
+            "expired"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "string"
+        },
+        "decided_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Decided At"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "null for a proposal",
+          "title": "Run Id"
+        },
+        "seq": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Seq"
+        },
+        "repo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Repo"
+        },
+        "actions": {
+          "items": {
+            "enum": [
+              "approve",
+              "deny",
+              "answer",
+              "dismiss"
+            ],
+            "type": "string"
+          },
+          "title": "Actions",
+          "type": "array"
+        },
+        "requires_hold": {
+          "description": "Allow with a hold-to-confirm button",
+          "title": "Requires Hold",
+          "type": "boolean"
+        },
+        "agent_text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Untrusted: the agent's stated reason",
+          "title": "Agent Text"
+        },
+        "proposal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApprovalProposal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "command": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApprovalCommand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tool_write": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApprovalToolWrite"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "question": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApprovalQuestion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "flag": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApprovalFlag"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "receipt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The one-line receipt after a decision",
+          "title": "Receipt"
+        }
+      },
+      "required": [
+        "approval_id",
+        "kind",
+        "status",
+        "created_at",
+        "decided_at",
+        "run_id",
+        "seq",
+        "repo",
+        "actions",
+        "requires_hold",
+        "agent_text",
+        "proposal",
+        "command",
+        "tool_write",
+        "question",
+        "flag",
+        "receipt"
+      ],
+      "title": "ApprovalView",
+      "type": "object"
+    },
+    "ProposedRun": {
+      "additionalProperties": false,
+      "properties": {
+        "repo": {
+          "title": "Repo",
+          "type": "string"
+        },
+        "intent": {
+          "description": "Untrusted",
+          "title": "Intent",
+          "type": "string"
+        },
+        "agent": {
+          "enum": [
+            "claude",
+            "codex"
+          ],
+          "title": "Agent",
+          "type": "string"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Untrusted",
+          "title": "Title"
+        }
+      },
+      "required": [
+        "repo",
+        "intent",
+        "agent",
+        "title"
+      ],
+      "title": "ProposedRun",
+      "type": "object"
+    },
+    "RunEndFrame": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "const": "run_end",
+          "title": "Event",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/RunEndView"
+        }
+      },
+      "required": [
+        "event",
+        "data"
+      ],
+      "title": "RunEndFrame",
+      "type": "object"
+    },
+    "RunEndView": {
+      "additionalProperties": false,
+      "properties": {
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "enum": [
+                "queued",
+                "dispatched",
+                "running",
+                "publishing",
+                "awaiting_input",
+                "needs_human",
+                "paused_auth",
+                "in_review",
+                "done",
+                "failed",
+                "cancelled",
+                "closed_unmerged"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "null when the run no longer exists",
+          "title": "State"
+        }
+      },
+      "required": [
+        "run_id",
+        "state"
+      ],
+      "title": "RunEndView",
+      "type": "object"
+    },
+    "RunEventFrame": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "const": "run_event",
+          "title": "Event",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/RunEventView"
+        }
+      },
+      "required": [
+        "event",
+        "data"
+      ],
+      "title": "RunEventFrame",
+      "type": "object"
+    },
+    "RunEventView": {
+      "additionalProperties": false,
+      "description": "One line of a run's activity (live frame ``run_event``).",
+      "properties": {
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "kind": {
+          "description": "tool_call, tool_output, ...",
+          "title": "Kind",
+          "type": "string"
+        },
+        "text": {
+          "description": "Untrusted",
+          "title": "Text",
+          "type": "string"
+        },
+        "guardrail": {
+          "anyOf": [
+            {
+              "enum": [
+                "hook_denied",
+                "judge_blocked",
+                "judge_flagged"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Guardrail"
+        }
+      },
+      "required": [
+        "seq",
+        "at",
+        "kind",
+        "text",
+        "guardrail"
+      ],
+      "title": "RunEventView",
+      "type": "object"
+    },
+    "TurnFrame": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "const": "turn",
+          "title": "Event",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/TurnView"
+        }
+      },
+      "required": [
+        "event",
+        "data"
+      ],
+      "title": "TurnFrame",
+      "type": "object"
+    },
+    "TurnView": {
+      "additionalProperties": false,
+      "description": "One turn of the owner's conversation with the main agent (live frame ``turn``).",
+      "properties": {
+        "turn_id": {
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "owner",
+            "agent"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "string"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The owner's message",
+          "title": "Text"
+        },
+        "surface": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The agent's reply: an A2UI envelope (shared/a2ui-catalog.json)",
+          "title": "Surface"
+        },
+        "status": {
+          "enum": [
+            "streaming",
+            "done",
+            "error"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "activity": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Activity"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Started At"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Error"
+        },
+        "approval_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Approval Ids",
+          "type": "array"
+        },
+        "run_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Run Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "turn_id",
+        "role",
+        "created_at",
+        "text",
+        "surface",
+        "status",
+        "activity",
+        "started_at",
+        "error",
+        "approval_ids",
+        "run_ids"
+      ],
+      "title": "TurnView",
+      "type": "object"
+    }
+  },
+  "discriminator": {
+    "mapping": {
+      "approval": "#/$defs/ApprovalFrame",
+      "run_end": "#/$defs/RunEndFrame",
+      "run_event": "#/$defs/RunEventFrame",
+      "turn": "#/$defs/TurnFrame"
+    },
+    "propertyName": "event"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/RunEventFrame"
+    },
+    {
+      "$ref": "#/$defs/RunEndFrame"
+    },
+    {
+      "$ref": "#/$defs/TurnFrame"
+    },
+    {
+      "$ref": "#/$defs/ApprovalFrame"
+    }
+  ]
+}
