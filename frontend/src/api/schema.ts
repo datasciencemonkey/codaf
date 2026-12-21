@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:23f6300b6f76235d68ab2bdf345246210c1f0dc9014bbf5186e9c8897387ad03
+// shared/openapi.json sha256:6354d30fc39f86b77638d4f7860f38c65640ee32d6b7809d6d266322ff6ab4d7
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -1164,6 +1164,54 @@ export interface paths {
                 };
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/builtin-skills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["BuiltinSkillsBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["BuiltinSkillsSetting"];
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3592,15 +3640,18 @@ export interface components {
         BuiltinSkills: {
             /**
              * State
-             * @description Always on since #264: the chat agent reads them all from the app bundle, with no catalog and no publish. Every run gets the Databricks skills, and a run gets the Partner skills its track needs
+             * @description The built-in skill pack, all of them at once: on by default (#264), off when the owner turned it off (PUT /api/agent/builtin-skills, #280). On, the chat agent reads them all from the app bundle, every run gets the Databricks skills and a run gets the Partner skills its track needs; off, neither chat nor a run prepared after it gets any. Never turning_on since #264
              * @enum {string}
              */
             state: "off" | "turning_on" | "on";
-            /** Count */
+            /**
+             * Count
+             * @description How many built-in skills the pack holds, on or off
+             */
             count: number;
             /**
              * Can Turn On
-             * @description False since #264: there is nothing to turn on
+             * @description False since #264: the old turn-on (POST /api/skills/publish-vendored, a share to Unity Catalog) turns nothing on. While state is off, PUT /api/agent/builtin-skills with {"enabled": true} turns the pack back on (#280)
              */
             can_turn_on: boolean;
             /**
@@ -3618,6 +3669,24 @@ export interface components {
              * @description Why the last turn-on failed, while they are off; app-written (#233). Null since #264
              */
             failed_reason: string | null;
+            /**
+             * Can Turn Off
+             * @description True while the pack is on: PUT /api/agent/builtin-skills with {"enabled": false} turns every built-in skill off for the agent in chat and for runs prepared after it; a run already going keeps them (#280)
+             */
+            can_turn_off: boolean | null;
+        };
+        /** BuiltinSkillsBody */
+        BuiltinSkillsBody: {
+            /** Enabled */
+            enabled: boolean;
+        };
+        /**
+         * BuiltinSkillsSetting
+         * @description ``PUT /api/agent/builtin-skills``: the pack's stored switch (#280).
+         */
+        BuiltinSkillsSetting: {
+            /** Enabled */
+            enabled: boolean;
         };
         /** ConnectionsView */
         ConnectionsView: {
