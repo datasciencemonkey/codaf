@@ -89,23 +89,34 @@ SELF_PROTECTED_CLI_GROUPS = ("apps", "secrets", "postgres", "database")
 # PartyFact's wrapper is no longer between the host and the agent, so the launcher repeats its
 # gate (``codaf_wrapper.hardening_present``): a root-owned sentinel, and every file in the
 # install manifest (the launcher included) still a root-owned regular file that nobody else can
-# write, with its sha256. Otherwise it exits 3 and claude never starts. It drops the caller's
-# preload and runs claude on a root-only PATH: Omnigent's terminal puts an agent-writable dir
-# first (live, #199), and apiKeyHelper's `databricks … | jq` resolves through PATH.
+# write, with its sha256. Otherwise it exits 3 and claude never starts. It refuses a loader
+# override, clears the variables that change how bash or node start, and runs claude on a
+# root-only PATH: Omnigent's terminal puts an agent-writable dir first (live, #199), and
+# apiKeyHelper's `databricks … | jq` resolves through PATH.
 CLAUDE_RAW_BINARY = AGENT_BINARIES[AgentHarness.CLAUDE]
 CLAUDE_LAUNCHER_PATH_ENV = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 CLAUDE_LAUNCHER_SCRIPT = f"""#!/bin/sh
 # PartyFact claude launcher (#217). Root-owned; generated, do not edit.
+# A preload has already run inside this shell, so refuse rather than unset it.
+if [ -n "${{LD_PRELOAD:-}}${{LD_AUDIT:-}}${{LD_LIBRARY_PATH:-}}" ]; then
+  echo "PartyFact: a dynamic-loader override is set; claude was not started" >&2
+  exit 3
+fi
+PATH={CLAUDE_LAUNCHER_PATH_ENV}
+export PATH
+unset BASH_ENV ENV NODE_OPTIONS CLAUDE_CONFIG_DIR
 manifest={INSTALLED_MANIFEST_PATH}
+locked() {{
+  case "$(/usr/bin/stat -c '%u:%F:%A' "$1" 2>/dev/null)" in
+    "0:regular file:"?????w*|"0:regular file:"????????w*) return 1 ;;
+    "0:regular file:"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}}
 intact() {{
-  [ "$(/usr/bin/stat -c '%u:%F' {BOOTSTRAP_SENTINEL_PATH} 2>/dev/null)" = "0:regular file" ] \\
-    && [ -s "$manifest" ] || return 1
+  locked {BOOTSTRAP_SENTINEL_PATH} && locked "$manifest" && [ -s "$manifest" ] || return 1
   while read -r _sum path; do
-    case "$(/usr/bin/stat -c '%u:%F:%A' "$path" 2>/dev/null)" in
-      "0:regular file:"?????w*|"0:regular file:"????????w*) return 1 ;;
-      "0:regular file:"*) ;;
-      *) return 1 ;;
-    esac
+    locked "$path" || return 1
   done < "$manifest"
   /usr/bin/sha256sum --check --status --strict "$manifest" 2>/dev/null
 }}
@@ -113,9 +124,6 @@ if ! intact; then
   echo "PartyFact: the worker hardening is missing or changed; claude was not started" >&2
   exit 3
 fi
-unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT
-PATH={CLAUDE_LAUNCHER_PATH_ENV}
-export PATH
 exec {CLAUDE_RAW_BINARY} "$@"
 """.encode("ascii")
 # The worker's home (spec §7.3): the config pf-guard keeps the agent from writing (#217).

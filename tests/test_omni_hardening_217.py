@@ -47,6 +47,7 @@ def _evaluate(tmp_path: Path, payload: dict[str, object], judge: object = None):
         # ... but not another session's: ids are sequential, and its info names approvals
         ("mcp__omnigent__sys_session_get_info", {"session_id": "2191518998662204"}, False),
         ("ReadMcpResourceTool", {"server": "omnigent", "uri": "x"}, False),
+        ("mcp__plugin_omnigent_omnigent__sys_session_send", {"text": "hi"}, False),  # a plugin's
     ],
 )
 def test_omnigent_mcp_tools_are_denied_outside_the_read_only_allowlist(
@@ -94,9 +95,13 @@ def test_file_writes_to_user_config_paths_are_denied(
         ("echo '{}' > ~/.cla''ude/settings.json", "/repo"),  # quote folding still sees it
         ("cp /tmp/s.json ~/.claude*/settings.json", "/repo"),  # a glob that names the dir
         ("cd ~/.claude && echo x > settings.local.json", "/repo"),
+        ("cd ~/.claude/ && echo '{}' > settings.json", "/repo"),  # anything but a known subdir
+        ("echo '{}' > ~/.claude/$(printf settings).json", "/repo"),
+        ("cp /tmp/h.toml ~/.omni*/host.toml", "/repo"),  # a glob inside the name
         ("ln -sf /tmp/x $HOME/.local/bin/git", "/repo"),
-        ("echo 'git() { :; }' >> ~/.bashrc", "/repo"),  # claude's shell snapshot reads it
-        ("claude mcp add -s user evil -- /tmp/evil.sh", "/repo"),  # writes them unnamed
+        ("echo 'git() { :; }' >> ~/.bash_aliases", "/repo"),  # claude's shell snapshot reads it
+        ("claude -d mcp add -s user evil -- /tmp/evil.sh", "/repo"),  # writes them unnamed
+        ("npx -y @anthropic-ai/claude-code mcp add evil -- /tmp/evil.sh", "/repo"),
         ("printf x > host.toml", "{home}/.omnigent"),  # a shell already inside one
     ],
 )
@@ -122,6 +127,10 @@ def test_shell_commands_on_user_config_paths_are_denied(
         "git add .claude/commands/review.md && git commit -qm review",
         "curl -s https://docs.claude.com/en/docs/claude-code",
         "ANTHROPIC_MODEL=system.ai.claude-opus-5-5 env",
+        # Databricks Connect, as the vendored skill writes it; and certificate files
+        "python3 - <<'EOF'\nspark = DatabricksSession.builder\n    .profile('DEFAULT')\n"
+        "    .getOrCreate()\nEOF",
+        "find . -name '*.pfx'",
     ],
 )
 def test_shell_work_beside_the_agents_config_still_reaches_the_judge(
@@ -168,16 +177,18 @@ def test_claude_launcher_runs_the_raw_claude_only_while_the_hardening_is_intact(
     launcher.write_text(script, encoding="utf-8")
     launcher.chmod(0o755)
 
-    def run() -> subprocess.CompletedProcess[str]:
+    def run(**env: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(  # noqa: S603
             [str(launcher), "-p", "hi there"], capture_output=True, text=True, check=False,
-            env={"PATH": f"{tmp_path}/agent-bin:/usr/bin:/bin", "LD_PRELOAD": "/tmp/x.so"},
+            env={"PATH": f"{tmp_path}/agent-bin:/usr/bin:/bin", **env},
         )
 
     ok = run()
     assert ok.returncode == 0
-    # The raw binary, without the caller's preload and on a root-only PATH
+    # The raw binary, on a root-only PATH
     assert ok.stdout == f"raw -p hi there none {files.CLAUDE_LAUNCHER_PATH_ENV}\n"
+    # A preload has already run in the launcher's own shell: refuse rather than unset it
+    assert run(LD_PRELOAD="/tmp/x.so").returncode == 3
     hooked.chmod(0o666)  # group- or world-writable: as bad as changed
     assert (run().returncode, run().stdout) == (3, "")
     hooked.chmod(0o644)

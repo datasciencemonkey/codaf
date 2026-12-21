@@ -197,6 +197,8 @@ def parse_approval_requests(
             continue
         if ok and record.get("approvable") is False:
             ok, why = False, GUARD_SAID_NOT_APPROVABLE
+        if not ok and len(out) - approvable >= MAX_REQUESTS_PER_RUN:
+            continue  # enough never-approvable ones; keep looking for approvable ones only
         reason = record.get("reason")
         out[sha] = ApprovalRequest(
             tool=tool,

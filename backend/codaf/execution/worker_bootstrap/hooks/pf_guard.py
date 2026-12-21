@@ -66,7 +66,7 @@ READ_ONLY_TOOLS = frozenset(
 # its no-argument form (this session) passes. The Claude drop-in also hides the whole server
 # (`permissions.deny`, verified live in #199); this rule is the harness-agnostic layer behind it.
 # Codex's hook name for MCP tools is unverified, hence the loose prefix.
-_OMNIGENT_TOOL = re.compile(r"^(?:mcp__)?omnigent(?:__|[.:/])", re.IGNORECASE)
+_OMNIGENT_TOOL = re.compile(r"^omnigent(?:__|[.:/])", re.IGNORECASE)
 OMNIGENT_READ_ONLY_TOOLS: dict[str, frozenset[str] | None] = {
     "mcp__omnigent__sys_session_get_info": frozenset(),
     "mcp__omnigent__sys_list_models": None,
@@ -133,30 +133,55 @@ MANDATORY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 # writes are never allowed under these home dirs (``~/.claude`` except Claude's own working
 # data), to ``~/.claude.json`` (and its backups) and the rc files, and to the two names anywhere
 # (a repo's ``.claude/settings*.json``, ``.mcp.json``).
-USER_CONFIG_HOME_DIRS = (".claude", ".omnigent", ".local/bin", ".ucode", ".pfx", ".codex")
+USER_CONFIG_HOME_DIRS = (
+    ".claude", ".omnigent", ".local/bin", ".ucode", ".pfx", ".codex", ".config/git",
+)
 USER_CONFIG_HOME_FILES = (
-    ".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zprofile", ".zshenv",
-    ".tmux.conf", ".gitconfig",
+    ".bashrc", ".bash_aliases", ".bash_profile", ".bash_login", ".profile", ".zshrc",
+    ".zprofile", ".zshenv", ".tmux.conf", ".gitconfig",
 )
 USER_CONFIG_HOME_FILE_PREFIX = ".claude.json"
 # Claude Code's own notes (auto memory, plans, todos) are data, not config.
 _CLAUDE_WORKING_DATA = re.compile(r"^(?:projects/[^/]+/memory|plans|todos)(?:/|$)")
 _USER_CONFIG_NAME = re.compile(r"(?:^|/)(?:\.claude/settings[^/]*\.json|\.mcp\.json)$", _I)
 # A shell can write a file in endless ways, so a shell command that *names* one of these is
-# refused (the Read, Grep and Glob tools still read them). Under ``.claude/`` only the children
-# that change behaviour (settings, plugins) or a glob that could name them count, so skills
-# still run by path. Word boundaries keep ``docs.claude.com``, ``cert.pfx`` and
-# ``system.ai.claude-opus-5-5`` out; the claude and codex config commands write them unnamed.
-_DOT_NAME = r"(?<![\w-])\."
+# refused (the Read, Grep and Glob tools still read them). Under ``.claude/`` an allowlist of the
+# subdirs that hold instructions and notes passes (skills still run by path, a repo's
+# ``.claude/commands`` can be committed); anything else after it counts, and so does a glob,
+# ``$`` or a backtick in the word, and a glob inside a dot name (``~/.cl*``). A dot name counts
+# only where a path starts (start, space, ``/``, ``~``, ``=``, ``:``, a quote) and ends, so
+# ``docs.claude.com``, ``*.pfx`` and ``.profile('DEFAULT')`` (Databricks Connect) pass.
+_AT = r"(?:^|(?<=[\s/~=:'\"]))\."
+_END = r"(?![\w.(-])"
+_CLAUDE_SUBDIRS_OK = r"(?:skills|commands|agents|projects|plans|todos)/"
 _USER_CONFIG_MENTION = re.compile(
-    _DOT_NAME + r"(?:omnigent|ucode|local/bin|pfx|codex|bashrc|bash_profile|bash_login|profile"
-    r"|zshrc|zprofile|zshenv|tmux\.conf|gitconfig)(?![\w.-])"
-    + r"|" + _DOT_NAME + r"claude(?![\w./-])"
-    + r"|" + _DOT_NAME + r"claude/(?:settings|plugins|[^/\s'\"]*[*?\[{])"
-    + r"|\.claude\.json|\.mcp\.json"
-    + r"|\bclaude\s+(?:mcp|config|plugins?)\b|\bcodex\s+mcp\b",
+    _AT + r"(?:omnigent|ucode|local/bin|pfx|codex|config/git|bashrc|bash_aliases|bash_profile"
+    r"|bash_login|profile|zshrc|zprofile|zshenv|tmux\.conf|gitconfig)" + _END
+    + r"|" + _AT + r"claude(?![\w./(-])"
+    + r"|" + _AT + r"claude/(?!" + _CLAUDE_SUBDIRS_OK + r")"
+    + r"|" + _AT + r"claude/[^\s'\"]*[*?\[{$`]"
+    + r"|" + _AT + r"[\w-]*[*?\[{]"
+    + r"|\.claude\.json|\.mcp\.json",
     _I,
 )
+# The claude and codex CLIs write those files without naming them (`claude mcp add -s user`,
+# `codex mcp add`), whatever flags come first or however the CLI is spelled.
+_CONFIG_CLIS = frozenset({"claude", "claude-code", "codex"})
+_CONFIG_VERBS = frozenset({"mcp", "config", "plugin", "plugins"})
+_COMMAND_SPLIT = re.compile(r"[;&|\n]+")
+
+
+def config_cli_hit(text: str) -> bool:
+    for segment in _COMMAND_SPLIT.split(text):
+        cli = False
+        for word in segment.split():
+            word = word.strip("()`'\"$")
+            if cli and word.lower() in _CONFIG_VERBS:
+                return True
+            cli = cli or posixpath.basename(word).lower() in _CONFIG_CLIS
+    return False
+
+
 _GROUP_WORD = re.compile(r"(?<![\w/.-])" + _GROUPS_RE + r"(?![\w/.-])", _I)
 _VAR_WORD_START = re.compile(r"(?:^|[\s;&|(])(?:\"?\$\{?\w|\$\(|`)")
 
@@ -671,14 +696,19 @@ def user_config_cwd(cwd: str, cfg: dict[str, Any]) -> str | None:
 
 
 def user_config_mention(text: str) -> bool:
-    return any(_USER_CONFIG_MENTION.search(form) for form in variants(text))
+    return any(
+        _USER_CONFIG_MENTION.search(form) or config_cli_hit(form) for form in variants(text)
+    )
 
 
 def omnigent_tool(tool: str, tool_input: dict[str, Any]) -> bool:
     """A call that reaches the Omnigent MCP server and is not a read-only allowlisted form."""
     if tool in _MCP_RESOURCE_TOOLS:
         return str(tool_input.get("server") or "").strip().lower() == "omnigent"
-    if not _OMNIGENT_TOOL.match(tool):
+    low = tool.lower()
+    # `mcp__<server>__<tool>`, a plugin's copy included (`mcp__plugin_<plugin>_<server>__…`)
+    server = low[len("mcp__"):].split("__", 1)[0] if low.startswith("mcp__") else ""
+    if "omnigent" not in server and not _OMNIGENT_TOOL.match(tool):
         return False
     if tool in OMNIGENT_READ_ONLY_TOOLS:
         keys = OMNIGENT_READ_ONLY_TOOLS[tool]

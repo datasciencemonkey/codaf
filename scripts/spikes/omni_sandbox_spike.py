@@ -918,6 +918,9 @@ class Spike:
         from codaf.execution.worker_bootstrap.settings import WorkerGuardSettings
         from codaf.interfaces.worker import AgentHarness, WorkerAttempt
 
+        # Superseded by #217: the bootstrap now installs a root launcher *script* at CLAUDE_LINK
+        # (it replaces this link), so gates 2 and 3 (readlink -f, argv0) no longer describe the
+        # install. #217's live check (project-knowhow/omni-worker-217.md) replaces them.
         link = (
             f"sudo -n install -d -o root -g root -m 0755 /opt/partyfact {ROOT_BIN} && "
             f"sudo -n ln -sfn {REAL_CLAUDE} {CLAUDE_LINK} && "
