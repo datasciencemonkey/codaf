@@ -39,6 +39,8 @@ export interface AgentFixture {
   builtinFailedReason?: string | null;
   /** Listing the owner's schema fails (`SkillsLocation.list_failed_reason`). */
   listFails?: boolean;
+  /** The Sandboxes API refused the owner's sign-in on its last call (`install.sandboxes`, #278). */
+  sandboxesRefused?: boolean;
   /** On from this fake-clock time (turning on before it); null while off. */
   builtinOnAt: number | null;
   /** Skills in the owner's schema that PartyFact did not add. */
@@ -156,6 +158,7 @@ export function agentFixture(seed: AgentSeed, now: number): AgentFixture {
     builtinOnAt: null,
     builtinFailedReason: "UcSkillsError: create skill databricks-jobs in main.partyfact_you failed (HTTP 403, PERMISSION_DENIED)",
     listFails: true,
+    sandboxesRefused: true,
     additions: [style, broken, withImage],
   };
 }
@@ -181,6 +184,23 @@ function preferenceView(world: World, p: PreferenceItem): PreferenceView {
     pref_key: p.pref_key,
     scope: p.scope === "factory" ? "one_repo" : "all_repos",
   };
+}
+
+/** The pf-judge bands every run enforces (`files.INJECTION_*_THRESHOLD`). */
+const JUDGE = { warehouse_id: null, block_threshold: 0.9, flag_threshold: 0.8 } as const;
+
+/**
+ * `AgentView.install` (#278), as `floorplan._install` reads it: the Sandboxes API's last answer
+ * on the owner's sign-in (never called signed out) and the injection judge's settings.
+ */
+function installReadout(world: World): AgentView["install"] {
+  const checked = new Date(world.now - 2 * 60_000).toISOString();
+  const sandboxes: NonNullable<AgentView["install"]>["sandboxes"] = !signedIn(world)
+    ? { state: "needs_sign_in", checked_at: null, error: null }
+    : world.agent.sandboxesRefused
+      ? { state: "unreachable", checked_at: checked, error: "PermissionDenied" }
+      : { state: "reachable", checked_at: checked, error: null };
+  return { sandboxes, injection_judge: { ...JUDGE } };
 }
 
 /** `GET /api/agent`, composed as `floorplan.agent` composes it. */
@@ -274,6 +294,7 @@ export function agentView(world: World): AgentView {
           : new Date(world.now - world.worker.heartbeat_age_seconds * 1000).toISOString(),
     },
     preferences: world.preferences.map((p) => preferenceView(world, p)),
+    install: installReadout(world),
   } satisfies AgentView;
 }
 

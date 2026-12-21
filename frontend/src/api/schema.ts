@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:d5edbfbe074a7854a1cc8189a4d5979afd9064631e79705b0a729085097e88e6
+// shared/openapi.json sha256:3ff27728e46f00577f293d640a14c6162cb98c3cd0d1169143cb5de3387c9fea
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -3627,6 +3627,8 @@ export interface components {
              * @description The largest file an upload may send (a .zip; a lone SKILL.md is also held to 64 KiB) (#233)
              */
             max_upload_bytes: number | null;
+            /** @description Sandboxes and the injection judge (#278); null when this build has neither */
+            install: components["schemas"]["InstallReadout"] | null;
         };
         /**
          * ApprovalCommand
@@ -4132,6 +4134,37 @@ export interface components {
             command: string | null;
         };
         /**
+         * InjectionJudgeReadout
+         * @description What every run's pf-judge is configured with (config only, no warehouse call).
+         */
+        InjectionJudgeReadout: {
+            /**
+             * Warehouse Id
+             * @description null: the worker discovers a serverless PRO warehouse inside the Sandbox
+             */
+            warehouse_id: string | null;
+            /**
+             * Block Threshold
+             * @description A score at or above it blocks the output
+             */
+            block_threshold: number;
+            /**
+             * Flag Threshold
+             * @description A score at or above it, below block_threshold, flags but lets it through
+             */
+            flag_threshold: number;
+        };
+        /**
+         * InstallReadout
+         * @description The install's run prerequisites, as ``GET /api/setup/status`` reports them (#278).
+         */
+        InstallReadout: {
+            /** @description null: no Sandbox client in this build, or it could not be read */
+            sandboxes: components["schemas"]["SandboxesReadout"] | null;
+            /** @description null: no worker preparer in this build */
+            injection_judge: components["schemas"]["InjectionJudgeReadout"] | null;
+        };
+        /**
          * JudgeFlag
          * @description A pf-judge flag. ``blocked``: the judge blocked the output; false: flagged, let through.
          */
@@ -4548,6 +4581,11 @@ export interface components {
              * @description The attempt chain: every run of this run's ticket (its retries and resumes), oldest attempt first, this one included. Archive, restore and delete move them together
              */
             chain_run_ids: string[] | null;
+            /**
+             * Parent Run Id
+             * @description The attempt this run retried or resumed, one of chain_run_ids (#278); null on a ticket's first attempt and on a relaunch of the same ticket
+             */
+            parent_run_id: string | null;
         };
         /**
          * RunsView
@@ -4593,6 +4631,29 @@ export interface components {
             url: string | null;
             /** Deleted At */
             deleted_at: string | null;
+        };
+        /**
+         * SandboxesReadout
+         * @description Whether the Sandboxes API answers the owner's secure-code sign-in (#163): the last SDK
+         *     call's outcome, or one cached list probe (never a create).
+         */
+        SandboxesReadout: {
+            /**
+             * State
+             * @description needs_sign_in: signed out, so nothing was called
+             * @enum {string}
+             */
+            state: "reachable" | "unreachable" | "needs_sign_in";
+            /**
+             * Checked At
+             * @description When the API last answered; null signed out
+             */
+            checked_at: string | null;
+            /**
+             * Error
+             * @description The SDK error's type name only, when unreachable
+             */
+            error: string | null;
         };
         /** ScanHits */
         ScanHits: {

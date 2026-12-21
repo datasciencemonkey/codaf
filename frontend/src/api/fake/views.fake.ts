@@ -166,6 +166,7 @@ export function runView(world: World, run: FakeRun): RunView {
     archived_at: run.archived_at ?? null,
     can_archive: !archived && chain.every((r) => ARCHIVABLE.has(r.state)),
     chain_run_ids: chain.map((r) => r.run_id),
+    parent_run_id: run.parent_run_id ?? null,
   } satisfies RunView;
 }
 

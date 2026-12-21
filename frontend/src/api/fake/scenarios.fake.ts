@@ -60,6 +60,8 @@ export interface FakeRun extends RunSummary {
   omni_session?: RunView["omni_session"];
   /** When the owner archived it with its attempt chain (#266); unset or null: on the Floor. */
   archived_at?: string | null;
+  /** The attempt this one retried or resumed (`RunView.parent_run_id`, #278); unset: none. */
+  parent_run_id?: string | null;
 }
 
 export interface World {
@@ -600,7 +602,13 @@ function githubHeld(now: number): World {
   };
   // The retry route's event, which the server shows as its raw data (#260)
   const retried = ev(now - 40 * SEC, "run_retried", JSON.stringify({ attempt: 2, parent_run_id: first.run_id }));
-  const again: FakeRun = { ...seedRun(now, { n: 21, factory: CONNECTOR, state: "queued", title: "check the User-Agent", ago: 40 * SEC, attempt: 2 }), run_id: "run_21b", seq: 24, events: [retried] };
+  const again: FakeRun = {
+    ...seedRun(now, { n: 21, factory: CONNECTOR, state: "queued", title: "check the User-Agent", ago: 40 * SEC, attempt: 2 }),
+    run_id: "run_21b",
+    seq: 24,
+    events: [retried],
+    parent_run_id: first.run_id,
+  };
   // Dispatched before the restart and still working, in an Omni session that is live now
   const live: FakeRun = {
     ...seedRun(now, { n: 26, factory: BY_URL, state: "running", title: "check that every request sends the partner User-Agent, including retries and the token refresh", ago: 3 * SEC }),
@@ -646,12 +654,14 @@ function archive(now: number): World {
     run_id: `run_20mcp${attempt}`,
     // As live, each attempt is its own bay
     seq: 18 + attempt,
+    parent_run_id: attempt === 2 ? "run_20mcp1" : null,
     archived_at: new Date(now - 30 * MIN).toISOString(),
   }));
   const retrying = [1, 2].map((attempt) => ({
     ...seedRun(now, { n: 22, factory: CONNECTOR, state: attempt === 1 ? "failed" : "running", title: "error codes", ago: attempt * MIN, attempt }),
     run_id: `run_22conn${attempt}`,
     seq: 21 + attempt,
+    parent_run_id: attempt === 2 ? "run_22conn1" : null,
   }));
   const cancelled = seedRun(now, { n: 21, factory: CONNECTOR, state: "cancelled", title: "connector docs", ago: 20 * MIN });
   return {

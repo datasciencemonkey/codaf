@@ -144,10 +144,11 @@ export function createFakeBackend(
     }
   }
 
-  function queueRun(factoryId: string, issueNumber: number, title: string, attempt = 1): FakeRun {
+  function queueRun(factoryId: string, issueNumber: number, title: string, attempt = 1, parent: FakeRun | null = null): FakeRun {
     const elapsed = world.now - world.start;
     const run: FakeRun = {
       run_id: nextId("run"),
+      parent_run_id: parent?.run_id ?? null,
       factory_id: factoryId,
       issue_number: issueNumber,
       attempt,
@@ -248,7 +249,7 @@ export function createFakeBackend(
         const run = findRun(m[1]);
         if (!run) return notFound;
         dropAttention((i) => i.run_id === run.run_id);
-        const next = queueRun(run.factory_id, run.issue_number, run.title ?? "", run.attempt + 1);
+        const next = queueRun(run.factory_id, run.issue_number, run.title ?? "", run.attempt + 1, run);
         return ok({ run_id: next.run_id, attempt: next.attempt });
       },
     ],
@@ -525,7 +526,7 @@ export function createFakeBackend(
         run.state = "done";
         run.script = [];
         endStreams(run);
-        queueRun(run.factory_id, run.issue_number, run.title ?? "", run.attempt + 1);
+        queueRun(run.factory_id, run.issue_number, run.title ?? "", run.attempt + 1, run);
       }
       for (const turn of stepConversation(world)) {
         for (const es of streams) if (es.url === `/api/a2ui/stream/${turn.turn_id}`) es.emit("turn", JSON.stringify(turn));
