@@ -32,17 +32,25 @@ export function useAgentView(session: Session): AgentState {
 
   const reload = useCallback(async () => (await slice.load())(), [slice]);
 
-  // A turn-on this tab started, or saw running, is watched until it ends on or off
+  // A turn-on this tab started, or saw running, is watched until it ends on or off. A turn-on
+  // is judged only from its own re-read on: a read from before it says "off" too.
   const watching = useRef(false);
+  const judgeTurnOn = useRef(false);
+  const [judged, setJudged] = useState(0);
   const [turnOnFailed, setTurnOnFailed] = useState(false);
   const builtin = view?.builtin.state ?? null;
   useEffect(() => {
-    if (builtin === "turning_on") watching.current = true;
-    else if (builtin !== null && watching.current) {
+    if (builtin === null) return;
+    if (judgeTurnOn.current) {
+      judgeTurnOn.current = false;
+      watching.current = builtin === "turning_on";
+      setTurnOnFailed(builtin === "off");
+    } else if (builtin === "turning_on") watching.current = true;
+    else if (watching.current) {
       watching.current = false;
       setTurnOnFailed(builtin === "off");
     }
-  }, [view, builtin]);
+  }, [view, builtin, judged]);
 
   useEffect(() => {
     if (builtin !== "turning_on") return;
@@ -53,12 +61,14 @@ export function useAgentView(session: Session): AgentState {
   const act = useCallback(
     async (action: AgentAction): Promise<AgentOutcome> => {
       const outcome = await agentAct(api, live ? csrfToken : "", action);
-      if (outcome.ok && action.type === "turn_on_builtin") {
-        watching.current = true;
-        setTurnOnFailed(false);
-      }
+      const turnedOn = outcome.ok && action.type === "turn_on_builtin";
+      if (turnedOn) setTurnOnFailed(false);
       // Done, refused or changed underneath: the sheet shows what the server holds now
       await reload();
+      if (turnedOn) {
+        judgeTurnOn.current = true;
+        setJudged((n) => n + 1);
+      }
       return outcome;
     },
     [api, live, csrfToken, reload]

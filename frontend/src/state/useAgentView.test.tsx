@@ -83,4 +83,35 @@ describe("useAgentView", () => {
     });
     expect(agent.turnOnFailed).toBe(false);
   });
+
+  it("doesn't take a read from before the turn-on for its failure", async () => {
+    const api = createFakeApi("needsApproval", { now: NOW });
+    const read = api.views.getAgent.bind(api.views);
+    const held: Array<() => void> = [];
+    let hold = false;
+    api.views.getAgent = () => {
+      const answer = read();
+      return hold ? new Promise((resolve) => held.push(() => resolve(answer))) : answer;
+    };
+    await mount(api);
+
+    // The pinned-tab poll reads "off" just before the owner turns the built-ins on, and lands
+    // while the turn-on's own re-read is still on its way
+    hold = true;
+    await tick(15_000);
+    let done!: Promise<unknown>;
+    await act(async () => {
+      done = agent.act({ type: "turn_on_builtin" });
+      await vi.waitFor(() => expect(held).toHaveLength(2));
+    });
+    hold = false;
+    await act(async () => held[0]());
+    await act(async () => {
+      held[1]();
+      await done;
+    });
+
+    expect(agent.view?.builtin.state).toBe("turning_on");
+    expect(agent.turnOnFailed).toBe(false);
+  });
 });
