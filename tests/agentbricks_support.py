@@ -78,18 +78,42 @@ def _sse(step: dict[str, Any], call_no: int) -> bytes:
 
 @dataclass
 class FakeGateway:
-    """Scripted model steps; records every request (url, headers, JSON body)."""
+    """Scripted model steps; records every request (url, headers, JSON body).
+
+    Streaming calls are the agent's turns (``requests``); a non-streaming call is the #206
+    conversation-summary refresh (``summary_requests``), answered with ``summary``.
+    """
 
     steps: list[dict[str, Any]]
     requests: list[dict[str, Any]] = field(default_factory=list)
     status: int = 200
     fail_from: int = 1  # with status != 200, the first failing call (1-based)
+    summary: str = "The owner and the agent talked."
+    summary_requests: list[dict[str, Any]] = field(default_factory=list)
 
     def __call__(self, request: httpx2.Request) -> httpx2.Response:
         body = json.loads(request.content.decode("utf-8"))
-        self.requests.append(
-            {"url": str(request.url), "headers": dict(request.headers), "body": body}
-        )
+        record = {"url": str(request.url), "headers": dict(request.headers), "body": body}
+        if not body.get("stream"):
+            self.summary_requests.append(record)
+            return httpx2.Response(
+                200,
+                json={
+                    "id": "chatcmpl-summary",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": body["model"],
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": self.summary},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 300, "completion_tokens": 40, "total_tokens": 340},
+                },
+            )
+        self.requests.append(record)
         if self.status != 200 and len(self.requests) >= self.fail_from:
             return httpx2.Response(
                 self.status,

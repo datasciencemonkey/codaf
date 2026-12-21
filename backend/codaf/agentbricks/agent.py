@@ -59,9 +59,19 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from codaf.a2ui.engine import A2UIEngine, escape_markdown_html
 from codaf.agentbricks.asgi import InProcessResponse, asgi_request, iter_sse
-from codaf.agentbricks.memory import MemoryPolicy
+from codaf.agentbricks.memory import (
+    SUMMARY_MAX_TOKENS,
+    SUMMARY_MODE,
+    MemoryPolicy,
+    summary_messages,
+)
 from codaf.agentbricks.store import build_runtime_store, owner_session, owner_session_id
-from codaf.agentbricks.tools import bridge_beta_tool, build_new_tools, build_skills_tools
+from codaf.agentbricks.tools import (
+    bridge_beta_tool,
+    build_new_tools,
+    build_skills_tools,
+    redact,
+)
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.interfaces.main_agent import (
     DEFAULT_MAIN_AGENT_MODEL,
@@ -74,7 +84,11 @@ from codaf.interfaces.main_agent import (
 from codaf.llm.orchestrator import STATIC_ORCHESTRATOR_SYSTEM_PROMPT, AnthropicOrchestrator
 from codaf.llm.plan_handoff import HANDOFF_ID_PREFIX
 from codaf.llm.pricing import build_gateway_request_tags, record_llm_call
-from codaf.memory.conversation import ensure_owner_conversation
+from codaf.memory.conversation import (
+    ConversationSummaryStore,
+    ensure_owner_conversation,
+    summary_prompt_block,
+)
 from codaf.memory.preferences import PreferenceStore
 from codaf.observability import emit_security_audit
 
@@ -86,6 +100,10 @@ COMPLETED_FALLBACK_TEXT = "Completed orchestrator turn."
 TURN_FINISHED = "turn_finished"
 _TERMINAL_POLLS = 250
 _TERMINAL_POLL_SECONDS = 0.02
+# #206: a turn waits this long for the owner's in-flight summary refresh, then goes on with the
+# stored summary (the replay window still covers every unsummarized turn); aclose() likewise.
+_REFRESH_WAIT_SECONDS = 10.0
+_SUMMARY_CALL_TIMEOUT_SECONDS = 30.0
 
 _TOOL_LINE = (
     "2. You ONLY invoke the 8 bounded tools registered for this turn: `list_factories`, "
@@ -188,6 +206,7 @@ class AgentBricksMainAgent:
         self._model_factory = model_factory
         self._skills_transport = skills_transport
         self._memory = memory or MemoryPolicy()
+        self._refreshes: dict[str, asyncio.Task[None]] = {}  # owner → in-flight summary refresh
         self._openai: openai.AsyncOpenAI | None = None
         self._admitted: dict[str, _TurnState] = {}
         self._stack: contextlib.AsyncExitStack | None = None
@@ -234,6 +253,13 @@ class AgentBricksMainAgent:
             self._stack = stack
 
     async def aclose(self) -> None:
+        # A summary refresh in flight gets a moment to land (an unfinished one is redone later)
+        pending = [t for t in self._refreshes.values() if not t.done()]
+        if pending:
+            _done, late = await asyncio.wait(pending, timeout=_REFRESH_WAIT_SECONDS)
+            for task in late:
+                task.cancel()
+            await asyncio.gather(*late, return_exceptions=True)
         async with self._start_lock:
             stack, self._stack = self._stack, None
             if stack is not None:
@@ -346,7 +372,21 @@ class AgentBricksMainAgent:
                     "pref_ids": pref_ids,
                 },
             )
-        instructions = MAIN_AGENT_SYSTEM_PROMPT + (f"\n\n{pref_ctx}" if pref_ctx else "")
+        # #206: the rolling summary of older turns, untrusted, only as delimited context
+        await self._await_refresh(turn.owner_user)
+        summary = await ConversationSummaryStore(self._conn).load(
+            owner=turn.owner_user, conversation_id=conv_id
+        )
+        summary_ctx = summary_prompt_block(summary.text)
+        if summary_ctx:
+            emit_security_audit(
+                "main_agent_summary_injected",
+                actor=turn.owner_user,
+                details={"conversation_id": conv_id, "through_seq": summary.through_seq},
+            )
+        instructions = MAIN_AGENT_SYSTEM_PROMPT + "".join(
+            f"\n\n{ctx}" for ctx in (pref_ctx, summary_ctx) if ctx
+        )
         state = _TurnState(
             turn=turn, conversation_id=conv_id, instructions=instructions, token=token
         )
@@ -452,8 +492,111 @@ class AgentBricksMainAgent:
             output_tokens=int(output.get("output_tokens") or 0),
             principal=turn.principal,
         )
+        self._schedule_refresh(state)
         yield _surface(env, final=True)
         yield _done("ok", final_text, user_turn_id)
+
+    # --- Rolling conversation summary (#206) -----------------------------------------------------
+
+    async def _await_refresh(self, owner: str) -> None:
+        task = self._refreshes.get(owner)
+        if task is not None and not task.done():
+            # wait() never cancels the refresh on timeout, and a cancelled turn still raises
+            await asyncio.wait([task], timeout=_REFRESH_WAIT_SECONDS)
+
+    def _schedule_refresh(self, state: _TurnState) -> None:
+        """Refresh the owner's summary in the background (the final card does not wait)."""
+        owner = state.turn.owner_user
+        running = self._refreshes.get(owner)
+        if running is not None and not running.done():
+            return
+        task = asyncio.create_task(
+            self._refresh_summary(state.turn, state.conversation_id, state.token),
+            name="codaf-conversation-summary",
+        )
+        self._refreshes[owner] = task
+
+        def _forget(done: asyncio.Task[None]) -> None:
+            if self._refreshes.get(owner) is done:
+                del self._refreshes[owner]
+
+        task.add_done_callback(_forget)
+
+    async def _refresh_summary(self, turn: MainAgentTurn, conversation_id: str, token: str) -> None:
+        """Fold the oldest unsummarized turns into the summary once enough have piled up.
+
+        One cheap gateway call over the owner's own ``codaf.turns`` text. Its output is
+        untrusted: redacted of the turn's tokens, sanitized and capped by the store, and only
+        ever read back into the agent's instructions. Failures are logged by type and leave the
+        stored summary as it was (the next turn retries).
+        """
+        policy, owner = self._memory, turn.owner_user
+        store = ConversationSummaryStore(self._conn)
+        try:
+            current = await store.load(owner=owner, conversation_id=conversation_id)
+            pending = await store.count_unsummarized(
+                owner=owner, conversation_id=conversation_id, through_seq=current.through_seq
+            )
+            if pending < policy.replay_turns:
+                return
+            batch = await store.oldest_unsummarized(
+                owner=owner,
+                conversation_id=conversation_id,
+                through_seq=current.through_seq,
+                turns=min(pending - policy.keep_turns, policy.max_summary_batch),
+            )
+            if not batch:
+                return
+            started = time.monotonic()
+            client = self._gateway_client().with_options(
+                api_key=token, timeout=_SUMMARY_CALL_TIMEOUT_SECONDS
+            )
+            response = await client.chat.completions.create(
+                model=policy.summary_model,
+                messages=summary_messages(current.text, batch),  # type: ignore[arg-type]
+                max_tokens=SUMMARY_MAX_TOKENS,
+                extra_headers={
+                    "Databricks-Ai-Gateway-Request-Tags": build_gateway_request_tags(
+                        factory_id=turn.factory_id, mode=SUMMARY_MODE, team_id=turn.team_id
+                    )
+                },
+            )
+            usage = response.usage
+            try:
+                await record_llm_call(
+                    self._conn,
+                    team_id=turn.team_id,
+                    launched_by=owner,
+                    factory_id=turn.factory_id,
+                    run_id=None,
+                    conversation_id=conversation_id,
+                    mode=SUMMARY_MODE,
+                    model=policy.summary_model,
+                    iteration=1,
+                    request_id=getattr(response, "id", None),
+                    latency_ms=int((time.monotonic() - started) * 1000),
+                    input_tokens=int(getattr(usage, "prompt_tokens", 0) or 0),
+                    output_tokens=int(getattr(usage, "completion_tokens", 0) or 0),
+                    cache_read_tokens=0,
+                    cache_write_tokens=0,
+                    tool_calls=0,
+                    stop_reason="end_turn",
+                )
+            except Exception as exc:
+                logger.warning("Summary usage not recorded (%s)", type(exc).__name__)
+            text = response.choices[0].message.content if response.choices else None
+            secrets = tuple(t for t in {token, turn.obo_token or ""} if t)
+            await store.save(
+                owner=owner,
+                team_id=turn.team_id,
+                factory_id=turn.factory_id,
+                conversation_id=conversation_id,
+                summary=redact(str(text or ""), secrets),
+                through_seq=batch[-1].last_seq,
+                model=policy.summary_model,
+            )
+        except Exception as exc:
+            logger.warning("Conversation summary not refreshed (%s)", type(exc).__name__)
 
     async def _terminal_status(self, invocation_id: str) -> dict[str, Any]:
         """The invocation's stored status once terminal (the handler has already returned)."""
