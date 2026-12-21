@@ -221,7 +221,7 @@ async def test_app_yaml_alone_boots_to_the_claim_screen(
         port,
     )
     try:
-        assert box[0].settings.enable_terminal is False and box[0].settings.enable_in_app is False
+        assert box[0].settings.enable_terminal is False
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as http:
             page = await http.get("/")
             assert page.status_code == 403 and "/claim/claim.js" in page.text

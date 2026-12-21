@@ -4,11 +4,8 @@ from __future__ import annotations
 
 import fnmatch
 from dataclasses import dataclass
-from typing import Literal
 
 from pydantic import BaseModel, Field
-
-IN_APP_HARD_CONCURRENCY_CAP = 2
 
 SHARED_MANIFESTS: frozenset[str] = frozenset(
     {
@@ -82,12 +79,10 @@ class TicketGateInput(BaseModel):
 
 
 class GateContext(BaseModel):
-    execution_target: Literal["sandbox", "in_app"] = "sandbox"
     factory_max_concurrency: int = 4
     industry_max_concurrency: int = 10
     active_factory_runs: int = 0
     active_industry_runs: int = 0
-    active_in_app_runs: int = 0
     active_ticket_paths: list[list[str]] = Field(default_factory=list)
     serialize_shared_manifests: bool = True
     factory_today_spend_usd: float = 0.0
@@ -146,16 +141,7 @@ class GateEvaluator:
                     "Declared paths overlap an active running ticket",
                 )
 
-        # 4. Concurrency caps (hard cap 2 for in_app)
-        if (
-            ctx.execution_target == "in_app"
-            and ctx.active_in_app_runs >= IN_APP_HARD_CONCURRENCY_CAP
-        ):
-            return GateDecision(
-                False,
-                "concurrency",
-                f"in_app hard concurrency cap ({IN_APP_HARD_CONCURRENCY_CAP}) reached",
-            )
+        # 4. Concurrency caps (factory + industry)
         if (
             ctx.active_factory_runs >= ctx.factory_max_concurrency
             or ctx.active_industry_runs >= ctx.industry_max_concurrency

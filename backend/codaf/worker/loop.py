@@ -61,6 +61,11 @@ TargetResolver = Callable[[str, dict[str, Any]], ExecutionTarget | None]
 OriginRepoResolver = Callable[[str, dict[str, Any]], Path | None]
 
 logger = logging.getLogger(__name__)
+# #205: the summary a queued run naming the removed in_app target fails with.
+IN_APP_REMOVED_SUMMARY = (
+    "Not launched: this run names the in_app target, which was removed. Every run goes to a "
+    "Sandbox now. Re-save the factory with execution_target 'sandbox', then relaunch the ticket."
+)
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 # #181: the pack summary and its contents in one fenced statement. `evidence_files` points at
@@ -224,7 +229,6 @@ class FactoryWorker:
 
     async def start_leader(self, lock_key: int = WORKER_ADVISORY_LOCK_KEY) -> int:
         self._epoch = await self._lease.acquire(lock_key, holder=self.worker_id)
-        await self._recover_interrupted_in_app_runs()
         return self._epoch
 
     async def stop(self) -> None:
@@ -247,31 +251,6 @@ class FactoryWorker:
         if self._epoch <= 0:
             return False
         return await self._lease.is_alive()
-
-    async def _recover_interrupted_in_app_runs(self) -> int:
-        """Mark any running/dispatched in_app runs from before a restart as failed (fenced)."""
-        if not await self._require_live_lease():
-            return 0
-        async with acquire_connection(self._conn) as db:
-            cur = await db.execute(
-                """
-                UPDATE codaf.runs r
-                SET state = 'failed',
-                    fencing_epoch = %s,
-                    summary = 'Interrupted by app restart (in_app run)',
-                    ended_at = NOW(),
-                    last_event_at = NOW()
-                FROM codaf.leader l
-                WHERE r.target = 'in_app'
-                  AND r.state IN ('dispatched', 'running')
-                  AND l.id = 1
-                  AND l.epoch = %s
-                RETURNING r.run_id
-                """,
-                (self._epoch, self._epoch),
-            )
-            rows = await cur.fetchall()
-        return len(rows)
 
     async def write_heartbeat(self) -> None:
         if not await self._require_live_lease():
@@ -561,11 +540,41 @@ class FactoryWorker:
                         (session_id, active.run_id),
                     )
 
+    async def _fail_queued_in_app_runs(self) -> None:
+        """#205: fail (fenced) every queued run that names the removed in_app target.
+
+        A factory saved before #205 can still say in_app (it parses, so the contract is unchanged),
+        and a retry copies its parent's target. The dispatcher has no target for them, so they would
+        hold the ticket's active slot and the head of the queue forever. This runs before the
+        stored config is parsed, so it keeps working once the enum member is dropped.
+        """
+        async with acquire_connection(self._conn) as db:
+            await db.execute(
+                """
+                UPDATE codaf.runs r
+                SET state = 'failed',
+                    fencing_epoch = %s,
+                    summary = %s,
+                    ended_at = NOW(),
+                    last_event_at = NOW()
+                FROM codaf.leader l
+                WHERE r.state = 'queued'
+                  AND (r.target = 'in_app' OR EXISTS (
+                        SELECT 1 FROM codaf.factories f
+                        WHERE f.factory_id = r.factory_id
+                          AND f.config->>'execution_target' = 'in_app'))
+                  AND l.id = 1
+                  AND l.epoch = %s
+                """,
+                (self._epoch, IN_APP_REMOVED_SUMMARY, self._epoch),
+            )
+
     async def dispatch_queued_runs(self) -> list[str]:
         """Evaluate the 6-check Gate on queued runs and launch approved executions."""
         if not await self._require_live_lease() or self._target_resolver is None:
             return []
         dispatched: list[str] = []
+        await self._fail_queued_in_app_runs()
 
         async with acquire_connection(self._conn) as db:
             cur = await db.execute(
@@ -622,8 +631,7 @@ class FactoryWorker:
                     """
                     SELECT
                       COUNT(*) FILTER (WHERE factory_id = %s),
-                      COUNT(*),
-                      COUNT(*) FILTER (WHERE target = 'in_app')
+                      COUNT(*)
                     FROM codaf.runs
                     WHERE state IN ('dispatched', 'running', 'publishing')
                     """,
@@ -684,11 +692,9 @@ class FactoryWorker:
 
                 ttl = await self.broker.remaining_ttl_seconds()
                 ctx = GateContext(
-                    execution_target=cfg.execution_target,
                     factory_max_concurrency=cfg.max_concurrency,
                     active_factory_runs=int(c_row[0]),
                     active_industry_runs=int(c_row[1]),
-                    active_in_app_runs=int(c_row[2]),
                     active_ticket_paths=active_paths,
                     factory_today_spend_usd=float(s_row[0]) + fac_llm_usd,
                     industry_today_spend_usd=float(s_row[1]) + ind_llm_usd,
@@ -996,7 +1002,8 @@ class FactoryWorker:
                 status_str = str(res_data.get("status") or "failed")[:64]
                 exit_code = res_data.get("exit_code")
                 await self._record_run_results(active, artifacts, res_data)
-                # Read report.json from downloaded artifacts (works for BOTH Sandbox & in_app!)
+                # An optional bounded report.json, if the run left one (nothing in PartyFact
+                # writes it since the in-app wrapper went in #205; an agent may)
                 report_folder = (
                     artifacts.report_json_path.parent
                     if artifacts.report_json_path is not None
@@ -1333,7 +1340,7 @@ class FactoryWorker:
         if not moved:
             return {"run_id": active.run_id, "state": "skipped_stale_epoch"}
 
-        # The publisher slot (#145) fetches its own origin; a resolver (tests, in_app) wins.
+        # The publisher slot (#145) fetches its own origin; a resolver (tests) wins.
         origin_bare = (
             self._origin_repo_resolver(active.factory_id, {"repo": active.repo})
             if self._origin_repo_resolver is not None

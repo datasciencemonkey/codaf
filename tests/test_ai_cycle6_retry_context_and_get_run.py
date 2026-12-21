@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
-import sys
 from pathlib import Path
 
 import httpx2
@@ -16,7 +13,6 @@ from codaf.db.migrations import run_migrations
 from codaf.db.repos import FactoryConfig, RunEventRepo
 from codaf.execution.artifacts import safe_read_run_report
 from codaf.execution.compiler import RunBundleCompiler
-from codaf.execution.wrapper import run_foreground_wrapper
 from codaf.llm.orchestrator import (
     BOUNDED_TOOL_NAMES,
     DEFAULT_ORCHESTRATOR_MODEL,
@@ -25,52 +21,15 @@ from codaf.llm.orchestrator import (
 from codaf.protocols import FakeCredentialBroker
 
 
-async def test_wrapper_writes_bounded_untrusted_report_json_and_compiler_injects_retry_context(
+def test_run_report_reads_back_and_compiler_injects_bounded_retry_context(
     tmp_path: Path,
 ) -> None:
-    # Set up tiny git repo for wrapper test
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    git_env = {
-        "PATH": "/usr/bin:/bin:/usr/local/bin",
-        "HOME": str(repo),
-        "GIT_CONFIG_GLOBAL": "/dev/null",
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_AUTHOR_NAME": "Test",
-        "GIT_AUTHOR_EMAIL": "t@example.com",
-        "GIT_COMMITTER_NAME": "Test",
-        "GIT_COMMITTER_EMAIL": "t@example.com",
-    }
-    git_bin = shutil.which("git") or "/usr/bin/git"
-    subprocess.run([git_bin, "init", "-b", "main"], cwd=repo, env=git_env, check=True)  # noqa: S603
-    (repo / "README.md").write_text("hi\n", encoding="utf-8")
-    subprocess.run([git_bin, "add", "."], cwd=repo, env=git_env, check=True)  # noqa: S603
-    subprocess.run([git_bin, "commit", "-m", "init"], cwd=repo, env=git_env, check=True)  # noqa: S603
-    base_sha = subprocess.check_output(  # noqa: S603
-        [git_bin, "rev-parse", "HEAD"], cwd=repo, env=git_env, text=True
-    ).strip()
-    subprocess.run([git_bin, "checkout", "-b", "codaf/t1"], cwd=repo, env=git_env, check=True)  # noqa: S603
-
-    harness = tmp_path / "harness.py"
-    harness.write_text(
-        'import pathlib, subprocess, sys\n'
-        'pathlib.Path("app.py").write_text("x = 1\\n")\n'
-        'subprocess.run(["git", "add", "app.py"], check=True)\n'
-        'subprocess.run(["git", "commit", "-m", "add app"], check=True)\n'
-        'print(\'{"type":"summary","text":"Implemented app.py"}\', flush=True)\n',
+    run_dir = tmp_path / "run_folder"
+    run_dir.mkdir()
+    (run_dir / "report.json").write_text(
+        json.dumps({"status": "ok", "commit_count": 1, "changed_files": ["app.py"]}),
         encoding="utf-8",
     )
-    run_dir = tmp_path / "run_folder"
-    rc = await run_foreground_wrapper(
-        work_dir=repo,
-        run_folder=run_dir,
-        base_sha=base_sha,
-        branch="codaf/t1",
-        harness_argv=[sys.executable, str(harness)],
-    )
-    assert rc == 0
-    assert (run_dir / "report.json").exists()
-    assert (run_dir / "result.json").exists()
     report = safe_read_run_report(run_dir, allowed_root=tmp_path)
     assert report is not None
     assert report["status"] == "ok"
@@ -86,7 +45,7 @@ async def test_wrapper_writes_bounded_untrusted_report_json_and_compiler_injects
         factory_config=FactoryConfig(intent="Build app", repo="org/repo"),
         issue_number=7,
         branch="codaf/i7",
-        base_sha=base_sha,
+        base_sha="0" * 40,
         approved_title="Fix test",
         approved_body="Fix failing pytest",
         preferences_prompt="",

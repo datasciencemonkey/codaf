@@ -20,9 +20,6 @@ variables:
   enable_terminal:
     description: "In-app browser PTY terminal; kept behind this flag and 'false' on every target (PartyFact §11)"
     default: "false"
-  enable_in_app:
-    description: "In-app worktree execution target; kept behind this flag and 'false' on every target (PartyFact §11)"
-    default: "false"
   auto_install_ug:
     description: "Zero-click boot install of ug, Databricks CLI, Claude Code & Codex (rootless, checksum-verified) wired to system.ai for Browser Terminal ('true' for dev; 'false' in Marketplace, where the owner opts in via the Set up button; inert while enable_terminal is false)"
     default: "true"
@@ -91,8 +88,6 @@ resources:
             value: ${var.jwks_subject}
           - name: CODAF_ENABLE_TERMINAL
             value: ${var.enable_terminal}
-          - name: CODAF_ENABLE_IN_APP
-            value: ${var.enable_in_app}
           - name: CODAF_AUTO_INSTALL_UG
             value: ${var.auto_install_ug}
           - name: CODAF_MAIN_AGENT
@@ -149,7 +144,6 @@ targets:
     variables:
       app_name: codaf
       enable_terminal: "false"
-      enable_in_app: "false"
       auto_install_ug: "false"
       build_variant: "marketplace"
       main_agent: "orchestrator"

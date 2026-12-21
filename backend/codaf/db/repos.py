@@ -10,6 +10,17 @@ from pydantic import BaseModel, Field
 
 from codaf.skills.partner import Track
 
+# #205: every run goes to a Sandbox. FactoryRepo.upsert_factory, the only writer of factory configs,
+# refuses in_app; POST /api/factories turns this into its 422 detail.
+IN_APP_REMOVED = (
+    "execution_target 'in_app' was removed: every run goes to a Sandbox. "
+    "Use execution_target 'sandbox'."
+)
+
+
+class RemovedTargetError(ValueError):
+    """A factory config names the in_app target, which was removed (#205)."""
+
 
 class FactoryConfig(BaseModel):
     """Versioned factory configuration enforcing the 5 required fields from v4 spec."""
@@ -19,6 +30,9 @@ class FactoryConfig(BaseModel):
     default_branch: str = Field(default="main", min_length=1)
     skills: list[str] = Field(default_factory=list)
     mcp_services: list[str] = Field(default_factory=lambda: ["system.ai.genie_one_mcp"])
+    # Always "sandbox" since #205. "in_app" still parses, for configs saved before #205 (the worker
+    # fails their queued runs before parsing them) and for the committed contract, which drops the
+    # enum member only in a contract-first PR (removing one is breaking, #204). Writes refuse it.
     execution_target: Literal["sandbox", "in_app"] = "sandbox"
     harness: Literal["claude", "codex"] = "claude"
     engine: Literal["superpowers", "omc-autopilot", "omc-ultragoal", "omc-ralph"] = "superpowers"
@@ -50,6 +64,8 @@ class FactoryRepo:
         name: str,
         config: FactoryConfig,
     ) -> dict[str, Any]:
+        if config.execution_target == "in_app":
+            raise RemovedTargetError(IN_APP_REMOVED)
         payload = json.dumps(config.model_dump())
         cur = await self._conn.execute(
             """

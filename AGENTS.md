@@ -45,7 +45,7 @@ backend/codaf/          # Python >=3.11,<3.13 FastAPI app, domain modules, CLI
   auth/                 # Trust-boundary middleware (owner, JWKS, Origin, CSRF), install owner, secure-code sign-in, CredentialBroker, keyring
   bootstrap/            # Pinned tool manifest + checksums, installed-tools probe (/api/setup/status)
   db/                   # Single-schema `codaf` migrations, LeaderLease (codaf.leader), psycopg repos
-  execution/            # ExecutionTarget protocol, compiler, foreground wrapper, in_app, sandbox
+  execution/            # ExecutionTarget protocol, compiler, Sandbox target + codaf_wrapper (every run goes to a Sandbox; in_app removed in #205)
   gate/                 # Deterministic TOCTOU-safe 6-check Gate
   genie/                # Genie One MCP client (read-only allowlist + hash-bound OBO write approvals)
   github/               # In-memory GitHubTokenVault, in-process httpx REST + Git Data API, parser

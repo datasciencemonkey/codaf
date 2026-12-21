@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 
 import httpx
 import pytest
@@ -11,7 +10,6 @@ import pytest
 from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
-from codaf.execution.in_app import InAppDisabledError, InAppWorktreeTarget
 from codaf.omnigent.supervisor import OmnigentHostSupervisor
 from codaf.protocols import FakeCredentialBroker, FakeLeaderLease
 from codaf.security.child_env import build_child_env
@@ -79,9 +77,7 @@ async def test_omnigent_supervisor_passes_scrubbed_child_env_to_spawned_process(
     await sup.stop()
 
 
-async def test_marketplace_defaults_disable_pty_in_app_and_omnigent_and_gate_on_prctl(
-    tmp_path: Path,
-) -> None:
+async def test_marketplace_defaults_disable_pty_and_omnigent_and_gate_on_prctl() -> None:
     mp_cfg = load_settings(
         {
             "CODAF_DEV_MODE": "false",
@@ -92,26 +88,7 @@ async def test_marketplace_defaults_disable_pty_in_app_and_omnigent_and_gate_on_
         }
     )
     assert mp_cfg.enable_terminal is False
-    assert mp_cfg.enable_in_app is False
     assert mp_cfg.enable_omnigent_host is False
-
-    # InAppWorktreeTarget defaults to closed (B8) AND honors from_settings
-    default_target = InAppWorktreeTarget(
-        origin_repo_path=tmp_path,
-        scratch_root=tmp_path / "scratch-default",
-        broker=FakeCredentialBroker(),
-    )
-    with pytest.raises(InAppDisabledError, match="disabled"):
-        await default_target.create(run_id="r0", factory_id="f1", base_sha="abc")
-
-    target = InAppWorktreeTarget.from_settings(
-        mp_cfg,
-        origin_repo_path=tmp_path,
-        scratch_root=tmp_path / "scratch",
-        broker=FakeCredentialBroker(),
-    )
-    with pytest.raises(InAppDisabledError, match="disabled"):
-        await target.create(run_id="r1", factory_id="f1", base_sha="abc")
 
     # Terminal endpoint returns 503 when disabled in Marketplace (even with dev_mode bypassed via
     # direct settings override test)

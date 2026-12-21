@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from codaf.db.pool import request_db_connection
-from codaf.db.repos import FactoryConfig, FactoryRepo
+from codaf.db.repos import FactoryConfig, FactoryRepo, RemovedTargetError
 
 router = APIRouter(prefix="/api/factories", tags=["factories"])
 
@@ -34,11 +34,14 @@ async def upsert_factory(payload: UpsertFactoryRequest, request: Request) -> dic
     owner = str(request.scope["state"]["owner_user"])
     async with request_db_connection(request) as conn:
         assert conn is not None
-        return await FactoryRepo(conn).upsert_factory(
-            factory_id=payload.factory_id,
-            team_id=payload.team_id,
-            launched_by=owner,
-            owner=owner,
-            name=payload.name,
-            config=payload.config,
-        )
+        try:
+            return await FactoryRepo(conn).upsert_factory(
+                factory_id=payload.factory_id,
+                team_id=payload.team_id,
+                launched_by=owner,
+                owner=owner,
+                name=payload.name,
+                config=payload.config,
+            )
+        except RemovedTargetError as exc:  # #205: a string detail the old UI shows
+            raise HTTPException(status_code=422, detail=str(exc)) from exc

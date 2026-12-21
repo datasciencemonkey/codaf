@@ -235,7 +235,8 @@ async def test_a_finished_sandbox_run_opens_the_pr_and_records_its_outcome(
         assert run["pr_url"] == f"https://github.com/{REPO}/pull/7" and run["pr_number"] == 7
         assert run["base_sha"] == rig.origin.base
         assert t2["reconciled_runs"][0]["state"] == "in_review"
-        assert ("POST", f"/repos/{REPO}/pulls") in rig.gh.calls
+        assert (await worker.tick())["reconciled_runs"] == []  # replay: nothing left to publish
+        assert rig.gh.calls.count(("POST", f"/repos/{REPO}/pulls")) == 1
         [res] = await _results(db_conn)
         assert res["result_status"] == "ok" and res["summary"] == "Bumped VALUE to 99."
         assert res["hook_denials"] == [

@@ -50,8 +50,8 @@ variable, no `sync.exclude`, no required resource. Code: `backend/codaf/auth/cre
 ## Boot from `app.yaml` alone
 - `tests/test_runtime_boot.py` clears `CODAF_*`, `DATABRICKS_*`, `PG*`, sets `app.yaml`'s env
   plus the Apps runtime env, and runs `serve_app` with fake Apps/Secrets APIs and a fake JWKS. It
-  asserts `GET /` is the claim page, the creator's status is `claimable`, terminal and `in_app`
-  are off, and no `codaf.*` row contains the key. Two test-only departures:
+  asserts `GET /` is the claim page, the creator's status is `claimable`, the terminal is off
+  (`in_app` is gone since #205), and no `codaf.*` row contains the key. Two test-only departures:
   `DATABRICKS_CLIENT_SECRET` is left out (else the Lakebase password comes from SP OAuth) and
   `CODAF_PATH_A_SOCKET` is per test (xdist). The SP's Postgres role must exist for the grants.
 

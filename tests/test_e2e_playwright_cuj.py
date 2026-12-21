@@ -174,7 +174,6 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                     repo="datasciencemonkey/codaf",
                     default_branch="main",
                     skills=["superpowers", "databricks-apps-python"],
-                    execution_target="in_app",
                 ),
             )
             # Seed Unapproved Ticket
@@ -194,7 +193,7 @@ def test_full_codaf_cuj_in_real_chrome_with_csp_and_postgres(
                 launched_by="owner-42",
                 factory_id="codaf-demo",
                 issue_number=2,
-                target="in_app",
+                target="sandbox",
                 base_sha="abc123",
             )
             await conn.execute(

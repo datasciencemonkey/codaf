@@ -42,12 +42,10 @@ async def test_six_check_gate_enforces_toctou_deps_overlap_concurrency_spend_and
         approved_depends_on=[1],
     )
     base_ctx = GateContext(
-        execution_target="sandbox",
         factory_max_concurrency=4,
         industry_max_concurrency=10,
         active_factory_runs=0,
         active_industry_runs=0,
-        active_in_app_runs=0,
         active_ticket_paths=[],
         factory_today_spend_usd=0.0,
         industry_today_spend_usd=0.0,
@@ -76,12 +74,10 @@ async def test_six_check_gate_enforces_toctou_deps_overlap_concurrency_spend_and
     )
     assert d3.allowed is False and d3.failed_check == "file_overlap"
 
-    # 4. in_app hard concurrency cap = 2 -> REJECTED at 2 active!
-    d4 = gate.evaluate(
-        base_ticket,
-        base_ctx.model_copy(update={"execution_target": "in_app", "active_in_app_runs": 2}),
-    )
-    assert d4.allowed is False and d4.failed_check == "concurrency"
+    # 4. Factory or industry concurrency cap -> REJECTED at max_concurrency active!
+    for busy in ({"active_factory_runs": 4}, {"active_industry_runs": 10}):
+        d4 = gate.evaluate(base_ticket, base_ctx.model_copy(update=busy))
+        assert d4.allowed is False and d4.failed_check == "concurrency", busy
 
     # 5. Spend cap -> REJECTED!
     d5 = gate.evaluate(
@@ -98,7 +94,7 @@ async def test_six_check_gate_enforces_toctou_deps_overlap_concurrency_spend_and
     assert d6.allowed is False and d6.failed_check == "auth_runway"
 
 
-async def test_fenced_worker_recovers_in_app_runs_suspends_stall_in_paused_auth_and_attention_api(
+async def test_fenced_worker_suspends_stall_in_paused_auth_and_attention_api(
     pg_dsn: str,
     db_conn: psycopg.AsyncConnection,
 ) -> None:
@@ -108,25 +104,9 @@ async def test_fenced_worker_recovers_in_app_runs_suspends_stall_in_paused_auth_
         launched_by="owner-42",
         owner="owner-42",
         name="CoDAF",
-        config=FactoryConfig(
-            intent="Build CoDAF",
-            repo="datasciencemonkey/codaf",
-            execution_target="in_app",
-        ),
+        config=FactoryConfig(intent="Build CoDAF", repo="datasciencemonkey/codaf"),
     )
     runs = RunEventRepo(db_conn)
-    await runs.create_run(
-        run_id="run-inapp-crash",
-        team_id="t1",
-        launched_by="owner-42",
-        factory_id="f1",
-        issue_number=1,
-        target="in_app",
-        base_sha="abc123",
-    )
-    await db_conn.execute(
-        "UPDATE codaf.runs SET state = 'running' WHERE run_id = 'run-inapp-crash'"
-    )
 
     # Seed a stale sandbox run whose last_event_at is 2 hours old
     await runs.create_run(
@@ -143,8 +123,7 @@ async def test_fenced_worker_recovers_in_app_runs_suspends_stall_in_paused_auth_
         "last_event_at = NOW() - INTERVAL '2 hours' WHERE run_id = 'run-stale-sbx'"
     )
 
-    # Start worker while PAUSED_AUTH -> startup recovers in_app run to failed,
-    # but SUSPENDS stall detection on sandbox run while PAUSED_AUTH!
+    # Start worker while PAUSED_AUTH -> it SUSPENDS stall detection on the sandbox run
     lease = PostgresLeaderLease(pg_dsn)
     paused_broker = FakeCredentialBroker(remaining_ttl_seconds=0, state="PAUSED_AUTH")
     worker = FactoryWorker(
@@ -159,7 +138,6 @@ async def test_fenced_worker_recovers_in_app_runs_suspends_stall_in_paused_auth_
         await worker.tick()
         cur = await db_conn.execute("SELECT run_id, state FROM codaf.runs ORDER BY run_id")
         states = dict(await cur.fetchall())
-        assert states["run-inapp-crash"] == "failed"
         assert states["run-stale-sbx"] == "running"  # stall suspended in PAUSED_AUTH!
 
         # Once auth is RUNNING again, stall detection moves run-stale-sbx -> needs_human
@@ -257,5 +235,50 @@ async def test_fenced_worker_recovers_in_app_runs_suspends_stall_in_paused_auth_
             assert ok.json()["approved_body_hash"] == "hash-v1"
             assert ok.json()["approved_paths"] == ["backend/**"]
             assert ok.json()["approved_depends_on"] == [12]
+    finally:
+        await worker.stop()
+
+
+async def test_queued_runs_naming_the_removed_in_app_target_fail_with_the_fix(
+    pg_dsn: str,
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """#205: a factory saved as in_app (raw JSON, as stored before) and an in_app run copied by a
+    retry after the factory was re-saved as sandbox both fail, so neither holds the queue."""
+    await db_conn.execute(
+        """
+        INSERT INTO codaf.factories (factory_id, team_id, launched_by, owner, name, config)
+        VALUES ('f-old', 't1', 'owner-42', 'owner-42', 'Old',
+                '{"intent": "x", "repo": "o/r", "execution_target": "in_app"}'::jsonb),
+               ('f-new', 't1', 'owner-42', 'owner-42', 'New',
+                '{"intent": "x", "repo": "o/r", "execution_target": "sandbox"}'::jsonb)
+        """
+    )
+    runs = RunEventRepo(db_conn)
+    for run_id, factory_id in (("run-old", "f-old"), ("run-retry", "f-new")):
+        await runs.create_run(
+            run_id=run_id,
+            team_id="t1",
+            launched_by="owner-42",
+            factory_id=factory_id,
+            issue_number=1,
+            target="in_app",
+            base_sha="abc123",
+        )
+    asked: list[str] = []
+    worker = FactoryWorker(
+        conn=db_conn,
+        lease=PostgresLeaderLease(pg_dsn),
+        broker=FakeCredentialBroker(remaining_ttl_seconds=20000, state="RUNNING"),
+        target_resolver=lambda name, _factory: asked.append(name),
+    )
+    await worker.start_leader(WORKER_ADVISORY_LOCK_KEY)
+    try:
+        assert (await worker.tick())["status"] == "ok"
+        cur = await db_conn.execute("SELECT state, summary FROM codaf.runs ORDER BY run_id")
+        rows = await cur.fetchall()
+        assert [state for state, _ in rows] == ["failed", "failed"]
+        assert all("in_app" in s and "sandbox" in s for _, s in rows)
+        assert asked == []
     finally:
         await worker.stop()

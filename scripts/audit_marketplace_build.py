@@ -58,7 +58,6 @@ MAIN_AGENT_CHOICES = ("orchestrator", "agentbricks")
 # each wired to the app env var it controls so the app never falls back to code defaults.
 OFF_ON_EVERY_TARGET = {
     "enable_terminal": "CODAF_ENABLE_TERMINAL",
-    "enable_in_app": "CODAF_ENABLE_IN_APP",
 }
 
 

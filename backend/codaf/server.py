@@ -135,7 +135,7 @@ class DualListenerServer:
         self.main_app.state.enforce_process_hardening = not self.settings.dev_mode
         if not hardened and not self.settings.dev_mode:
             logger.warning(
-                "Process isolation degraded (prctl_ok=%s, non_root=%s); PTY/in_app/Omnigent gated",
+                "Process isolation degraded (prctl_ok=%s, non_root=%s); PTY/Omnigent gated",
                 dumpable_ok,
                 non_root,
             )

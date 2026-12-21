@@ -51,7 +51,7 @@ async def test_factories_and_preferences_routers_end_to_end_on_real_postgres(
                     "repo": "datasciencemonkey/codaf",
                     "default_branch": "main",
                     "skills": ["superpowers"],
-                    "execution_target": "in_app",
+                    "execution_target": "sandbox",
                 },
             },
             headers=headers,
@@ -87,3 +87,32 @@ async def test_factories_and_preferences_routers_end_to_end_on_real_postgres(
         prom = await client.post(f"/api/preferences/{pref_id}/promote", headers=headers)
         assert prom.status_code == 200
         assert prom.json()["scope"] == "global"
+
+
+async def test_a_factory_naming_the_removed_in_app_target_gets_a_clear_422(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """#205: every run goes to a Sandbox. The old UI may still send in_app; it is refused."""
+    settings = _dev_settings()
+    app = create_main_app(settings=settings, broker=FakeCredentialBroker())
+    app.state.db_conn = db_conn
+    headers = {
+        "X-Forwarded-User": "owner-42",
+        "Origin": BASE_URL,
+        "X-CoDAF-CSRF": issue_csrf_token(settings.csrf_secret, settings.owner_user),
+    }
+    transport = httpx.ASGITransport(app=app, client=("203.0.113.5", 44444))
+    async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+        resp = await client.post(
+            "/api/factories",
+            json={
+                "factory_id": "legacy",
+                "name": "Legacy",
+                "config": {"intent": "x", "repo": "o/r", "execution_target": "in_app"},
+            },
+            headers=headers,
+        )
+        assert resp.status_code == 422
+        assert "in_app" in resp.json()["detail"] and "Sandbox" in resp.json()["detail"]
+        listed = await client.get("/api/factories", headers=headers)
+        assert listed.json()["factories"] == []
