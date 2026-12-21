@@ -121,7 +121,7 @@ describe("AgentPanel", () => {
   it("decides a proposed run with S4's native card, shared with Needs you, never through the reply's A2UI", async () => {
     const api = createFakeApi("needsApproval");
     await openFloor(api);
-    const card = within(panel()).getByRole("article", { name: /Approve this run\?/ });
+    const card = within(panel()).getByRole("article", { name: /Start this run\?/ });
     expect(within(card).getAllByText(/acme\/share/).length).toBeGreaterThan(0);
     // The same decision sits in Needs you; only that copy is the bays' jump target
     expect(document.querySelectorAll(`#${cardAnchorId("proposal:3")}`)).toHaveLength(1);
@@ -130,7 +130,7 @@ describe("AgentPanel", () => {
       expect(within(surface as HTMLElement).queryByRole("button", { name: /approve|deny/i })).toBeNull();
     }
 
-    await act(async () => void fireEvent.click(within(card).getByRole("button", { name: "Approve run" })));
+    await act(async () => void fireEvent.click(within(card).getByRole("button", { name: "Start run" })));
     expect(api.fake.requests).toContain("POST /api/proposals/3/approve");
     // Decided once, resolved in both places: a receipt under the turn, and gone from Needs you
     await waitFor(() => expect(within(panel()).getAllByText(/^Approved \d\d:\d\d$/)).toHaveLength(2));
@@ -141,7 +141,7 @@ describe("AgentPanel", () => {
     // A run the agent proposes in this chat gets its card at once, not at the next poll
     await say("validate acme/web: check the docs");
     await advance(api, 2500);
-    const raised = await waitFor(() => within(panel()).getByRole("article", { name: /Approve this run\?/ }));
+    const raised = await waitFor(() => within(panel()).getByRole("article", { name: /Start this run\?/ }));
     expect(within(raised).getAllByText(/acme\/web/).length).toBeGreaterThan(0);
   });
 

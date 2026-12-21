@@ -33,7 +33,7 @@ const ASKS: Record<ApprovalView["kind"], string> = {
   tool_write: "a change is waiting for you to allow or deny it.",
   question: "the agent asked you a question.",
   flagged_content: "flagged content is waiting for your review.",
-  run_proposal: "the agent proposed a run. Approve it to start.",
+  run_proposal: "the agent proposed a run, ready to start.",
 };
 
 const needsYou = (key: string, seq: number | null, repo: string | null, ask: string): FloorNotice => ({

@@ -51,7 +51,7 @@ describe("floorNotices", () => {
       { key: "question:run_06", title: "PartyFact · Run 06 needs you", body: "acme/connector: the agent asked you a question.", once: false, open: { card: "question:run_06" } },
       { key: "tool_write:2", title: "PartyFact · Run 05 needs you", body: "acme/connector: a change is waiting for you to allow or deny it.", once: false, open: { card: "tool_write:2" } },
       { key: "flag:run_04", title: "PartyFact · Run 04 needs you", body: "acme/connector: flagged content is waiting for your review.", once: false, open: { card: "flag:run_04" } },
-      { key: "proposal:3", title: "PartyFact · A run needs you", body: "acme/shareimg src=x: the agent proposed a run. Approve it to start.", once: false, open: { card: "proposal:3" } },
+      { key: "proposal:3", title: "PartyFact · A run needs you", body: "acme/shareimg src=x: the agent proposed a run, ready to start.", once: false, open: { card: "proposal:3" } },
       { key: "stopped:run_03", title: "PartyFact · Run 03 needs you", body: "acme/connector: it stopped and can be tried again.", once: false, open: { card: "stopped:run_03" } },
       { key: "shipped:run_08", title: "PartyFact · Run 08 shipped", body: "acme/connector: pull request #42 opened.", once: true, open: { run: "run_08" } },
     ]);

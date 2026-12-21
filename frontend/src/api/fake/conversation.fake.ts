@@ -138,7 +138,7 @@ export function seedConversation(name: ScenarioName, world: World): FakeConversa
             "surf_f3",
             now - 2 * MIN,
             "validate acme/share: validate the share",
-            [md("a", "I'd start one run in a Sandbox for **acme/share**: validate the share end to end. Approve it and it goes on the line.")],
+            [md("a", "I'd start one run in a Sandbox for **acme/share**: validate the share end to end. Ready to start it?")],
             { approval_ids: ["proposal:3"] }
           ),
         ],

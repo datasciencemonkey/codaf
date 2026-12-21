@@ -76,7 +76,7 @@ describe("firstRunStep", () => {
     expect(line({ connected: true })).toBe("Ask the agent to validate a repo.");
     expect(line({ connected: true, ownerTurns: 1, agentAnswering: true })).toBe("The agent is drafting a run.");
     expect(line({ connected: true, ownerTurns: 1, pending: [approval({ kind: "run_proposal" })] })).toBe(
-      "Approve the run the agent drafted."
+      "Start the run the agent drafted."
     );
     expect(line({ connected: true, ownerTurns: 1 })).toBe("Name a repo for the agent to validate.");
   });

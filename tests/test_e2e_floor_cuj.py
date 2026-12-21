@@ -1179,8 +1179,8 @@ def test_floor_needs_you_decisions_in_real_chrome(
                 return row.inner_text()
 
             # Approve a run: every ticket at the hash, paths and dependencies on the card
-            needs.get_by_role("article", name="Approve this run?").get_by_role(
-                "button", name="Approve run"
+            needs.get_by_role("article", name="Start this run?").get_by_role(
+                "button", name="Start run"
             ).click()
             assert "check the OAuth scopes" in receipt("Approved")
             # The card's frame closed on its receipt; the run it launched arrives as a bay
@@ -2281,10 +2281,11 @@ def test_floor_first_session_in_real_chrome(
         # 3. Approve: the drafted run waits in Needs you; approving it launches it (the Gate)
         needs = page.locator("section[data-section=needs]")
         _until(page, _station_is("approve", "current"))
-        proposal = needs.get_by_role("article", name="Approve this run?")
+        # #269: the card says Start, as the agent asks it ("Ready to start…?")
+        proposal = needs.get_by_role("article", name="Start this run?")
         proposal.wait_for(timeout=20_000)
         assert "check the User-Agent" in proposal.inner_text()
-        proposal.get_by_role("button", name="Approve run").click()
+        proposal.get_by_role("button", name="Start run").click()
         needs.locator("li.fp-receipt", has_text="Approved").wait_for()
         bay = page.locator("li.fp-run-bay").first
         bay.wait_for()

@@ -297,7 +297,7 @@ function Decisions({
       const n = approval.proposal!.runs.length;
       allow = (
         <button type="button" className="fp-card-primary" disabled={busy !== null} onClick={approve}>
-          {busy === "approve" ? "Approving…" : n === 1 ? "Approve run" : `Approve ${n} runs`}
+          {busy === "approve" ? "Starting…" : n === 1 ? "Start run" : `Start ${n} runs`}
         </button>
       );
     } else if (approval.kind === "command" && approval.command?.approvable && isShowableCommand(approval.command.command)) {
