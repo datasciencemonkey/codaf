@@ -7,6 +7,7 @@ middleware guards every route. The IdP is the mock two-code ``SecureCodeIdP``.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 
 import httpx
 import psycopg
@@ -40,6 +41,7 @@ class _Env:
         self.idp = idp
         self.store = store
         self.csrf = csrf
+        self.woken: list[bool] = []  # FactoryWorker.wake() calls
 
     def headers(self, *, mutating: bool = True) -> dict[str, str]:
         h = {"X-Forwarded-User": OWNER, "X-Forwarded-Access-Token": GOOD_JWT}
@@ -87,7 +89,9 @@ async def env(db_conn: psycopg.AsyncConnection) -> AsyncIterator[_Env]:
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app, client=("203.0.113.5", 44444)), base_url=APP
     ) as client:
-        yield _Env(client, idp, store, issue_csrf_token(cfg.csrf_secret, OWNER))
+        env = _Env(client, idp, store, issue_csrf_token(cfg.csrf_secret, OWNER))
+        app.state.worker = SimpleNamespace(wake=lambda: env.woken.append(True))
+        yield env
 
 
 async def test_full_sign_in_over_http_never_returns_a_token(env: _Env) -> None:
@@ -126,6 +130,22 @@ async def test_full_sign_in_over_http_never_returns_a_token(env: _Env) -> None:
     r = await c.post("/api/auth/secure-code/sign-out", headers=env.headers())
     assert r.status_code == 200 and r.json()["state"] == "signed_out"
     assert (await env.store.load(SECURE_CODE_ROW_KEY))[0] is None
+
+
+async def test_signing_in_wakes_the_worker(env: _Env) -> None:
+    # #302: Gate #6 holds queued runs until the sign-in outlasts them; start them now, not on
+    # the next 60 s tick (as connecting GitHub does, #258)
+    started = (await env.client.post("/api/auth/secure-code/start", headers=env.headers())).json()
+    assert env.woken == []
+    r = await env.client.post(
+        "/api/auth/secure-code/confirm",
+        json={
+            "flow_id": started["flow_id"],
+            "confirmation_code": env.idp.confirmation_code_for(started["user_code"]),
+        },
+        headers=env.headers(),
+    )
+    assert r.json()["state"] == "signed_in" and env.woken == [True]
 
 
 async def test_responses_never_carry_secrets(env: _Env) -> None:
