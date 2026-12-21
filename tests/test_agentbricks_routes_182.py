@@ -26,9 +26,9 @@ WS = "https://ws.cloud.databricks.com"
 OBO = "obo-route-secret-182"
 
 
-async def test_chat_turn_streams_the_main_agents_cards_and_its_invocation_is_readable(
-    db_conn: psycopg.AsyncConnection, pg_dsn: str, tmp_path: Any
-) -> None:
+async def _main_agent_app(
+    db_conn: psycopg.AsyncConnection, pg_dsn: str, tmp_path: Any, gateway: FakeGateway
+) -> tuple[Any, AgentBricksMainAgent, dict[str, str], Any]:
     await db_conn.execute(f"DROP SCHEMA IF EXISTS {AGENTBRICKS_SCHEMA} CASCADE")
     settings = load_settings(
         {
@@ -41,7 +41,6 @@ async def test_chat_turn_streams_the_main_agents_cards_and_its_invocation_is_rea
         settings=settings, broker=FakeCredentialBroker()
     )
     engine = A2UIEngine(workspace_host="localhost:8000", db=db_conn)
-    gateway = FakeGateway([tool_call("list_factories"), text("No factories yet.")])
     orch = AnthropicOrchestrator(conn=db_conn, workspace_host=WS, a2ui_engine=engine)
     agent = AgentBricksMainAgent(
         conn=db_conn,
@@ -63,6 +62,14 @@ async def test_chat_turn_streams_the_main_agents_cards_and_its_invocation_is_rea
         "Origin": BASE_URL,
         "X-CoDAF-CSRF": csrf,
     }
+    return app, agent, hdrs, settings
+
+
+async def test_chat_turn_streams_the_main_agents_cards_and_its_invocation_is_readable(
+    db_conn: psycopg.AsyncConnection, pg_dsn: str, tmp_path: Any
+) -> None:
+    gateway = FakeGateway([tool_call("list_factories"), text("No factories yet.")])
+    app, agent, hdrs, settings = await _main_agent_app(db_conn, pg_dsn, tmp_path, gateway)
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, client=("203.0.113.5", 44444)),
@@ -128,3 +135,52 @@ async def test_chat_turn_streams_the_main_agents_cards_and_its_invocation_is_rea
     ) as client:
         missing = await client.get(f"/api/agentbricks/invocations/{invocation_id}")
     assert missing.status_code == 404
+
+
+class _StaleGenie:
+    """Genie One whose conversation went stale: any call that continues one fails."""
+
+    def __init__(self) -> None:
+        self.continued: list[str | None] = []
+
+    async def ask_and_poll(self, **kwargs: Any) -> dict[str, Any]:
+        self.continued.append(kwargs["conversation_id"])
+        if kwargs["conversation_id"]:
+            raise RuntimeError("MCP JSON-RPC tools/call failed (404): no such conversation")
+        n = len(self.continued)
+        return {"status": "COMPLETED", "conversation_id": f"g{n}", "text": f"answer {n}"}
+
+
+async def test_genie_mode_keeps_one_genie_conversation_and_replaces_a_stale_one(
+    db_conn: psycopg.AsyncConnection, pg_dsn: str, tmp_path: Any
+) -> None:
+    """#206: Genie-mode turns join the owner's one conversation and continue its Genie
+    conversation; if that one fails, the turn retries once in a fresh Genie conversation."""
+    app, agent, hdrs, _settings = await _main_agent_app(
+        db_conn, pg_dsn, tmp_path, FakeGateway([text("unused")])
+    )
+    genie = _StaleGenie()
+    app.state.genie_client = genie
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("203.0.113.5", 44444)),
+            base_url=BASE_URL,
+            timeout=15.0,
+        ) as client:
+            ids = []
+            for prompt in ("Q4 ARR?", "And Q3?"):
+                accepted = await client.post(
+                    "/api/a2ui/turn", json={"mode": "ask_genie", "prompt": prompt}, headers=hdrs
+                )
+                ids.append(accepted.json()["conversation_id"])
+                async with client.stream(
+                    "GET", accepted.json()["stream_url"], headers=hdrs
+                ) as sse:
+                    stream = "".join([chunk async for chunk in sse.aiter_text()])
+                assert "Turn Failed" not in stream and "event: end" in stream
+    finally:
+        await agent.aclose()
+    assert ids == [owner_conversation_id("owner-42")] * 2
+    assert genie.continued == [None, "g1", None]
+    cur = await db_conn.execute("SELECT genie_conversation_id FROM codaf.conversations")
+    assert await cur.fetchall() == [("g3",)]

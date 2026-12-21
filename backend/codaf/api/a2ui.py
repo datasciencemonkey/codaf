@@ -352,17 +352,29 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                         prog_env["conversation_id"] = conv_id
                         await _push_ephemeral(prog_env)
 
-                    genie_res = await genie_client.ask_and_poll(
-                        question=payload.prompt,
-                        team_id="default",
-                        owner_user=owner,
-                        factory_id=payload.factory_id,
-                        obo_token=obo,
-                        conversation_id=genie_conv,
-                        max_polls=35,
-                        poll_interval_seconds=0.5,
-                        on_progress=_genie_progress,
-                    )
+                    async def _ask_genie(genie_conversation: str | None) -> dict[str, Any]:
+                        return await genie_client.ask_and_poll(
+                            question=payload.prompt,
+                            team_id="default",
+                            owner_user=owner,
+                            factory_id=payload.factory_id,
+                            obo_token=obo,
+                            conversation_id=genie_conversation,
+                            max_polls=35,
+                            poll_interval_seconds=0.5,
+                            on_progress=_genie_progress,
+                        )
+
+                    try:
+                        genie_res = await _ask_genie(genie_conv)
+                    except RuntimeError:
+                        # #206: the owner's one conversation keeps continuing one Genie
+                        # conversation, so a stale one (an MCP error, never an auth error) is
+                        # replaced once with a fresh Genie conversation.
+                        if main_agent is None or not genie_conv:
+                            raise
+                        logger.warning("Genie conversation failed; retrying in a new one")
+                        genie_res = await _ask_genie(None)
                     new_genie_conv = str(genie_res.get("conversation_id") or "").strip() or None
                     if new_genie_conv:
                         await _upsert_conversation(genie_conv_id=new_genie_conv)
