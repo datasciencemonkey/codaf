@@ -10,8 +10,9 @@ from handler names and docstrings, which are backend implementation details. The
 the paths, methods, parameters, bodies and schemas, so a docstring edit is not a contract
 change. Schema descriptions (the view models' field docs) stay.
 
-``uv run --no-sync python scripts/export_openapi.py`` rewrites both files; ``--check`` only reports drift
-(exit 1). ``tests/test_contract_drift_198.py`` fails while the committed files are stale.
+``uv run --no-sync python scripts/export_openapi.py`` rewrites both files; ``--check`` only
+reports drift (exit 1). ``tests/test_contract_drift_198.py`` fails while the committed files
+are stale.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from codaf.protocols import FakeCredentialBroker
 ROOT = Path(__file__).resolve().parents[1]
 OPENAPI = "shared/openapi.json"
 EVENTS = "shared/events.schema.json"
+REGENERATE = "uv run --no-sync python scripts/export_openapi.py"
 _EXPORT_ENV = {
     "CODAF_DEV_MODE": "false",
     "CODAF_OWNER_USER": "openapi-export",
@@ -74,8 +76,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not args.check:
             path.write_text(text, encoding="utf-8")
     if args.check and stale:
-        print(f"Stale: {', '.join(stale)}. Run `uv run --no-sync python scripts/export_openapi.py`.",
-              file=sys.stderr)
+        print(f"Stale: {', '.join(stale)}. Run `{REGENERATE}`.", file=sys.stderr)
         return 1
     print(f"{'Wrote' if stale else 'Up to date:'} {', '.join(stale) or OPENAPI + ', ' + EVENTS}")
     return 0
