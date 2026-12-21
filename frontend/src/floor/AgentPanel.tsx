@@ -3,6 +3,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useId,
   useReducer,
   useRef,
   useState,
@@ -37,6 +38,7 @@ import { clock, verbWord } from "./approvalText";
 import { bayNumber } from "./floorModel";
 import { StateMark, stateMarkOf } from "./StateMark";
 import { TurnList } from "./TurnList";
+import { useComposerSpot } from "./useComposerSpot";
 // The Floor's sheet first: this one builds on its button reset, so it must come after it
 import "./floor.css";
 import "./agentPanel.styles.css";
@@ -175,6 +177,15 @@ function ExpandIcon({ wider: grow }: { wider: boolean }) {
   );
 }
 
+/** Six dots: the pill's drag handle. */
+function GripIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+      {[4, 8, 12].flatMap((y) => [6, 10].map((x) => <circle key={`${x}-${y}`} cx={x} cy={y} r="1.25" fill="currentColor" />))}
+    </svg>
+  );
+}
+
 export function AgentPanel({
   session,
   runs,
@@ -203,6 +214,12 @@ export function AgentPanel({
   const [announce, setAnnounce] = useState("");
 
   useEffect(() => void loadGsap(), []);
+
+  // The pill floats where the owner puts it (#265); on a phone it rests along the bottom. Not
+  // while held: nothing is drawn to measure, and appearing must measure it
+  const floats = size === "pill" && !phone && !held;
+  const pill = useComposerSpot({ panelRef, enabled: floats, margin: roomy ? 24 : 16, scope });
+  const gripHintId = useId();
 
   // The first-run composer's message (S6, `agentHandoff.ts`): open to the dock and send it
   // through this one conversation; the composer flies in from where the centre one was (§4.2 #1)
@@ -302,11 +319,13 @@ export function AgentPanel({
   }, [size, phone, scope]);
 
   // Hand-off FLIP: from the centre composer's box to this one's, translation only (no text
-  // scaling), 420 ms on the one curve; reduced motion skips it (`scope.play`)
+  // scaling), 420 ms on the one curve; reduced motion skips it (`scope.play`). Opening from the
+  // pill and closing to it fly the same way: the pill rests in the window's corner, or where the
+  // owner put it, and the dock in the gutter (#265)
   useLayoutEffect(() => {
     const from = handoffFrom.current;
     const foot = panelRef.current?.querySelector<HTMLElement>(".fp-agent-foot");
-    if (!open || held || !from || !foot) return;
+    if (held || !from || !foot) return;
     handoffFrom.current = null;
     const to = foot.getBoundingClientRect();
     if (!to.width) return;
@@ -316,10 +335,29 @@ export function AgentPanel({
   }, [open, held, scope]);
 
   const resize = useCallback((next: AgentSize) => dispatch({ type: "resize", size: next }), []);
-  const openPanel = useCallback(() => {
+  // Where the composer was, for the flight, when this open or close really moves it
+  const sizeNow = useRef(size);
+  sizeNow.current = size;
+  const flyFrom = useCallback(
+    (opening: boolean) => {
+      if (phone || (sizeNow.current === "pill") !== opening) return;
+      const foot = panelRef.current?.querySelector<HTMLElement>(".fp-agent-foot");
+      if (foot) handoffFrom.current = foot.getBoundingClientRect();
+    },
+    [phone]
+  );
+  const openUp = useCallback(() => {
+    flyFrom(true);
     dispatch({ type: "open" });
+  }, [flyFrom]);
+  const closeDown = useCallback(() => {
+    flyFrom(false);
+    dispatch({ type: "close" });
+  }, [flyFrom]);
+  const openPanel = useCallback(() => {
+    openUp();
     composerRef.current?.focus();
-  }, []);
+  }, [openUp]);
 
   // ⌘J (Ctrl+J) closes and opens it; ⌘. (Ctrl+.) steps it wider, from Full back to the dock
   useEffect(() => {
@@ -328,7 +366,7 @@ export function AgentPanel({
       const key = e.key.toLowerCase();
       if (key === "j") {
         e.preventDefault();
-        if (open) dispatch({ type: "close" });
+        if (open) closeDown();
         else openPanel();
       } else if (key === "." && open && !phone) {
         e.preventDefault();
@@ -337,7 +375,7 @@ export function AgentPanel({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, phone, size, resize, openPanel]);
+  }, [open, phone, size, resize, openPanel, closeDown]);
 
   // Before showing something on the Floor, get out of its way
   const uncover = useCallback(() => {
@@ -370,7 +408,7 @@ export function AgentPanel({
       if (action === "run_genie_followup") {
         if (typeof payload.prompt !== "string" || !payload.prompt.trim()) return;
         const text = payload.prompt;
-        dispatch({ type: "open" });
+        openUp();
         setPrefill((p) => ({ text, key: (p?.key ?? 0) + 1 }));
         return;
       }
@@ -383,7 +421,7 @@ export function AgentPanel({
       notify(reply.ok ? "Saved as a suggestion. Review it in Agent settings." : reply.error, reply.ok ? "ok" : "err");
       if (reply.ok) void refreshAll();
     },
-    [api, csrfToken, notify, refreshAll]
+    [api, csrfToken, notify, refreshAll, openUp]
   );
 
   // Edge drag: the panel follows the pointer, then settles on the nearest size
@@ -462,8 +500,12 @@ export function AgentPanel({
         aria-label="Agent"
         data-size={size}
         data-dragging={dragWidth !== null || undefined}
+        data-floats={floats || undefined}
+        data-moving={pill.moving || undefined}
         ref={panelRef}
-        style={dragWidth !== null ? ({ "--agent-drag-w": `${dragWidth}px` } as CSSProperties) : undefined}
+        style={dragWidth !== null ? ({ "--agent-drag-w": `${dragWidth}px` } as CSSProperties) : pill.style}
+        onPointerDown={pill.frame.onPointerDown}
+        onDoubleClick={pill.frame.onDoubleClick}
         onKeyDown={(e) => {
           if (e.key !== "Escape") return;
           if (COVERS.has(size)) resize("dock");
@@ -505,20 +547,47 @@ export function AgentPanel({
               <button type="button" className="fp-icon-btn" aria-label="Agent settings" title="Agent settings" onClick={onOpenSettings}>
                 <SlidersIcon size={14} />
               </button>
-              <button type="button" className="fp-icon-btn" aria-label="Close the agent panel" title="Close (⌘J)" onClick={() => dispatch({ type: "close" })}>
+              <button type="button" className="fp-icon-btn" aria-label="Close the agent panel" title="Close (⌘J)" onClick={closeDown}>
                 <CloseIcon size={14} />
               </button>
             </div>
           </header>
         ) : (
-          preview && (
-            <button type="button" className="fp-agent-preview" title="Open the agent (⌘J)" onClick={openPanel}>
-              <svg className="fp-turn-glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
-                <circle cx="8" cy="8" r="5.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
-                <circle cx="8" cy="8" r="2" fill="currentColor" />
-              </svg>
-              <span className="fp-agent-preview-text">{preview}</span>
-            </button>
+          (preview || floats) && (
+            <div className="fp-agent-pill-head">
+              {floats && (
+                <button
+                  type="button"
+                  ref={pill.gripRef}
+                  className="fp-agent-grip"
+                  aria-label="Move the agent composer"
+                  aria-describedby={gripHintId}
+                  title="Drag to move. Double-click to put it back."
+                  onKeyDown={pill.onGripKeyDown}
+                >
+                  <GripIcon />
+                </button>
+              )}
+              {floats && (
+                <span className="fp-visually-hidden" id={gripHintId}>
+                  Arrow keys move it; with Shift, further.
+                </span>
+              )}
+              {preview && (
+                <button type="button" className="fp-agent-preview" title="Open the agent (⌘J)" onClick={openPanel}>
+                  <svg className="fp-turn-glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+                    <circle cx="8" cy="8" r="5.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                    <circle cx="8" cy="8" r="2" fill="currentColor" />
+                  </svg>
+                  <span className="fp-agent-preview-text">{preview}</span>
+                </button>
+              )}
+              {pill.moved && (
+                <button type="button" className="fp-text-btn fp-agent-reset" onClick={pill.reset}>
+                  Reset position
+                </button>
+              )}
+            </div>
           )
         )}
 
@@ -562,7 +631,7 @@ export function AgentPanel({
             busy={conversation.busy}
             notReadyReason={notReady}
             onSend={conversation.send}
-            onType={() => dispatch({ type: "open" })}
+            onType={openUp}
             prefill={prefill}
           />
         </div>

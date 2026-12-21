@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
 import { cardAnchorId } from "./approvalText";
@@ -160,5 +160,69 @@ describe("AgentPanel", () => {
     await waitFor(() => expect(within(panel()).getByTestId("a2ui-table")).toBeTruthy());
     expect(panel().dataset.size).toBe("dock");
     expect(document.activeElement).toBe(onFloor);
+  });
+
+  // #265: the pill floats. Clamping and the stored spot's checks are composerSpot.test.ts's;
+  // the drag itself runs in real Chrome (the first-session CUJ)
+  it("moves the pill with its grip's arrow keys and remembers it; a double-click on its frame or Reset position puts it back", async () => {
+    window.localStorage.setItem("pf-agent-panel", "pill");
+    const api = createFakeApi("runsInFlight");
+    const floor = renderFloor(api);
+    await act(async () => {});
+    const grip = within(panel()).getByRole("button", { name: "Move the agent composer" });
+    const at = () => [panel().style.right, panel().style.bottom];
+    // In the corner, where the sheet puts it: nothing inline, nothing to reset
+    expect(at()).toEqual(["", ""]);
+    expect(within(panel()).queryByRole("button", { name: "Reset position" })).toBeNull();
+
+    fireEvent.keyDown(grip, { key: "ArrowLeft" });
+    fireEvent.keyDown(grip, { key: "ArrowUp", shiftKey: true });
+    expect(at()).toEqual(["32px", "88px"]);
+    // A reload puts it back where the owner left it
+    floor.unmount();
+    renderFloor(api);
+    await act(async () => {});
+    expect(at()).toEqual(["32px", "88px"]);
+
+    // A double-click in the field selects a word; on the frame it puts the pill back
+    fireEvent.doubleClick(composer());
+    expect(at()).toEqual(["32px", "88px"]);
+    fireEvent.doubleClick(panel());
+    expect(at()).toEqual(["", ""]);
+    expect(window.localStorage.getItem("pf-agent-pill-spot")).toBeNull();
+
+    const moved = within(panel()).getByRole("button", { name: "Move the agent composer" });
+    fireEvent.keyDown(moved, { key: "ArrowLeft", shiftKey: true });
+    fireEvent.click(within(panel()).getByRole("button", { name: "Reset position" }));
+    expect(at()).toEqual(["", ""]);
+    expect(within(panel()).queryByRole("button", { name: "Reset position" })).toBeNull();
+    expect(document.activeElement).toBe(moved);
+
+    // Opened, it is the dock in the gutter as ever: the spot is the pill's alone
+    fireEvent.keyDown(moved, { key: "ArrowLeft" });
+    fireEvent.change(composer(), { target: { value: "c" } });
+    expect(panel().dataset.size).toBe("dock");
+    expect(at()).toEqual(["", ""]);
+    expect(within(panel()).queryByRole("button", { name: "Move the agent composer" })).toBeNull();
+  });
+
+  it("clamps a remembered spot with the pill's own size once the first-run gate lets the panel appear", async () => {
+    // The gate holds the panel (nothing drawn) while the runs load; then the pill appears
+    const size = (px: number) =>
+      function (this: HTMLElement) {
+        return this.classList.contains("fp-agent") ? px : 0;
+      };
+    const w = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(size(360));
+    const h = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(size(100));
+    try {
+      window.localStorage.setItem("pf-agent-panel", "pill");
+      window.localStorage.setItem("pf-agent-pill-spot", JSON.stringify({ x: "left", dx: 40, y: "top", dy: 100 }));
+      await openFloor(createFakeApi("runsInFlight"));
+      // jsdom's window is 1024 x 768: 40 px from the left and 100 px from the top
+      expect([panel().style.right, panel().style.bottom]).toEqual([`${1024 - 360 - 40}px`, `${768 - 100 - 100}px`]);
+    } finally {
+      w.mockRestore();
+      h.mockRestore();
+    }
   });
 });
