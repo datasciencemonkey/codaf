@@ -4,7 +4,7 @@ import type {
   SecureCodeClient,
   SecureCodeFailure,
   SecureCodeStatus,
-} from "./secureCodeClient";
+} from "../secureCode";
 
 /**
  * An in-memory stand-in for the #138 endpoints, for tests and nothing else.

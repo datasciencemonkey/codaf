@@ -1,0 +1,42 @@
+import { createAttentionApi, type AttentionApi } from "./attention";
+import { createConnectionsApi, type ConnectionsApi } from "./connections";
+import { createConversationApi, type ConversationApi } from "./conversation";
+import { createHttp, liveTransport, type Http, type Transport } from "./http";
+import { createPreferencesApi, type PreferencesApi } from "./preferences";
+import { createRunsApi, type RunsApi } from "./runs";
+import { createSessionApi, type SessionApi } from "./session";
+import { createSkillsApi, type SkillsApi } from "./skills";
+import { createTerminalApi, type TerminalApi } from "./terminal";
+
+/**
+ * The whole backend as the frontend sees it (Floorplan spec §7.1): one object, grouped by
+ * resource, typed to today's routes (`types.ts`). `createHttpApi` builds it on a transport:
+ * the real network by default, or the in-memory fake (`fake/`) in development and tests.
+ */
+export interface PartyFactApi {
+  readonly http: Http;
+  session: SessionApi;
+  runs: RunsApi;
+  attention: AttentionApi;
+  connections: ConnectionsApi;
+  conversation: ConversationApi;
+  preferences: PreferencesApi;
+  terminal: TerminalApi;
+  /** The Skills transport for a session whose CSRF token `csrf()` returns. */
+  skills(csrf: () => string): SkillsApi;
+}
+
+export function createHttpApi(transport: Transport = liveTransport): PartyFactApi {
+  const http = createHttp(transport);
+  return {
+    http,
+    session: createSessionApi(http),
+    runs: createRunsApi(http),
+    attention: createAttentionApi(http),
+    connections: createConnectionsApi(http),
+    conversation: createConversationApi(http),
+    preferences: createPreferencesApi(http),
+    terminal: createTerminalApi(http),
+    skills: (csrf) => createSkillsApi(http, csrf),
+  };
+}

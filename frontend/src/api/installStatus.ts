@@ -1,3 +1,5 @@
+import { liveTransport } from "./http";
+
 /**
  * The install half of Launch's "This install" readout (design spec §7.3, #163): Sandboxes, the
  * injection judge and tracing, read from `GET /api/setup/status`.
@@ -40,7 +42,9 @@ function asTracing(value: unknown): InstallStatus["tracing"] {
 }
 
 /** The install status, or null when it could not be read at all. */
-export async function fetchInstallStatus(fetchImpl: typeof fetch = fetch): Promise<InstallStatus | null> {
+export async function fetchInstallStatus(
+  fetchImpl: typeof fetch = (i, o) => liveTransport.fetch(String(i), o)
+): Promise<InstallStatus | null> {
   try {
     const res = await fetchImpl("/api/setup/status");
     if (!res.ok) return null;
