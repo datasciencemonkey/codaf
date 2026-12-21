@@ -27,6 +27,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
+from codaf.worker.launch import LaunchStatus
+
 
 class View(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -553,6 +555,37 @@ class AgentView(View):
             " 64 KiB) (#233)"
         )
     )
+
+
+# --- Launch replies (#246) -------------------------------------------------------------------
+# The bodies `api/attention.py` already returned, now typed: the Floor's bay spawn reads
+# `tickets[].run_id` and `run_id`. `run_state` stays a plain string, because a reply that failed
+# validation would turn an approval that already committed into a 500.
+
+
+class LaunchedTicket(View):
+    issue_number: int
+    launch_status: LaunchStatus  # the worker's own Literal, so a new status cannot fail the reply
+    run_id: str | None
+    run_state: str | None
+    already_active: bool
+
+
+class ProposalApprovedReply(View):
+    """``POST /api/proposals/{intake_id}/approve``: every ticket's run, in issue order."""
+
+    intake_id: int
+    state: Literal["approved"]
+    factory_id: str
+    tickets: list[LaunchedTicket]
+
+
+class RetryReply(View):
+    """``POST /api/runs/{run_id}/retry``: the new attempt's run."""
+
+    run_id: str
+    parent_run_id: str
+    attempt: int
 
 
 # --- Live event frames (shared/events.schema.json) -------------------------------------------

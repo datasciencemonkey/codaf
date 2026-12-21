@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from codaf.api.runs import judge_flags_and_totals
+from codaf.api.views import ProposalApprovedReply, RetryReply
 from codaf.db.idempotency import (
     extract_idempotency_key,
     finalize_idempotency,
@@ -683,7 +684,7 @@ async def approve_ticket(
     return result
 
 
-@router.post("/api/proposals/{intake_id}/approve")
+@router.post("/api/proposals/{intake_id}/approve", response_model=ProposalApprovedReply)
 async def approve_proposal(
     intake_id: int,
     payload: ApproveProposalRequest,
@@ -1152,7 +1153,7 @@ async def cancel_run(run_id: str, request: Request) -> dict[str, Any]:
     return result
 
 
-@router.post("/api/runs/{run_id}/retry")
+@router.post("/api/runs/{run_id}/retry", response_model=RetryReply)
 async def retry_run(run_id: str, request: Request) -> dict[str, Any]:
     """Owner-guarded atomic single-statement CAS retry creating at most ONE attempt+1 child."""
     owner = str(request.scope["state"]["owner_user"])
