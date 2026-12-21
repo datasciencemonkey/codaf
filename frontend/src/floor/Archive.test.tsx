@@ -131,11 +131,11 @@ describe("Archive", () => {
     await settled();
     const shipped = screen.getByRole("region", { name: /^Shipped/ });
     await act(async () => fireEvent.click(within(shipped).getByRole("button", { name: "Show all 12" })));
-    await waitFor(() => expect(shipped.querySelectorAll(".fp-run-ledger")).toHaveLength(12));
+    await waitFor(() => expect(shipped.querySelectorAll(".fp-run:not(.fp-run-bay)")).toHaveLength(12));
     window.location.hash = "#floor/run/run_01mcp";
     await act(async () => fireEvent.click(await screen.findByRole("button", { name: "Archive run 01" })));
 
-    await waitFor(() => expect(shipped.querySelectorAll(".fp-run-ledger")).toHaveLength(11));
+    await waitFor(() => expect(shipped.querySelectorAll(".fp-run:not(.fp-run-bay)")).toHaveLength(11));
     expect(shipped.querySelector('[data-run-id="run_01mcp"]')).toBeNull();
   });
 

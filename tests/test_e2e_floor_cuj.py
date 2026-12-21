@@ -2013,7 +2013,7 @@ def _check_archive_266(
 
     def archive_from_bay(page: Any) -> None:
         shipped = page.locator("section[data-section=shipped]")
-        shipped.locator("li.fp-run-ledger .fp-run-open").first.click()
+        shipped.locator("li.fp-run:not(.fp-run-bay) .fp-run-open").first.click()
         bay = page.locator(".fp-run[data-focused]")
         bay.get_by_role("button", name=_ARCHIVE_CHAIN).click()
         page.get_by_text(_ARCHIVED_SAID).wait_for()
@@ -2021,7 +2021,7 @@ def _check_archive_266(
         page.wait_for_function("() => location.hash === '#floor'")
         page.wait_for_function("() => document.activeElement?.textContent === 'Archive · 2'")
         shipped.get_by_role("link", name="Archive · 2").wait_for()
-        shipped.locator("li.fp-run-ledger").first.wait_for(state="detached")
+        shipped.locator("li.fp-run:not(.fp-run-bay)").first.wait_for(state="detached")
 
     desk = VIEWS["1440x900"]
     ctx, page = _open_page(browser, origin, seen, desk, "light", "/#floor", _PAST_FIRST_RUN)
