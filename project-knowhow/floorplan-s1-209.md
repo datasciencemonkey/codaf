@@ -46,9 +46,17 @@ The Floor's runs (spec §2.3, §4.2 #3–#7, #12–#14, #22, §4.3 static Cell).
   data}`), raw `events.jsonl` lines, and `event: end` with `{run_id, state}` (`state: "missing"`
   for a deleted run). `readRunEvent` passes a contract frame through and reads the rest with the
   workstation's `formatTranscriptLine`; `useRunEvents` also listens for the contract's `run_end`.
-- **Dedupe by the raw payload.** A reopened stream replays from the start (a fresh
-  `EventSource` sends no `Last-Event-ID`); DB rows carry `event_id`, so identical bytes are the
-  same event. On error the hook closes the source and reopens with a 1/2/4/8/15 s backoff.
+- **Dedupe by the SSE id** (`MessageEvent.lastEventId`: `<event_id>` for a row, `f:<n>` for an
+  `events.jsonl` line), falling back to the raw payload only where a stream sends no ids (the
+  fake). A reopened stream replays from the start (a fresh `EventSource` sends no
+  `Last-Event-ID`). Deduping by payload alone, the first version dropped two distinct lines that
+  read the same (found in review). Row keys are the id too: index keys remounted all 500 rows on
+  every event once the tail started trimming.
+- **Retries end.** A 404 or 401 at open looks like any drop to an `EventSource` (no status), so
+  the hook reopens after 1, 2, 4 and 8 s and then says "Couldn't connect"; an open or an event
+  resets the count.
+- **Follow the tail by the newest key, not the count**: at the 500-line cap the count stops
+  changing and the layout effect stops scrolling.
 - **A replay never ticks the track.** The focused bay counts only events newer than the view's
   `last_event_at` (`run.event_count + fresh`); `StationTrack` ticks only above the count it was
   first drawn with.
@@ -60,6 +68,18 @@ The Floor's runs (spec §2.3, §4.2 #3–#7, #12–#14, #22, §4.3 static Cell).
   `--dur-3` linear animation, so each real rise remounts it once.
 - A link that turns real draws its underline in (`data-arrived` from a `useRef` of the first URL).
 - Fade-ins for the focused detail, a lane body and the stop edge use one `fp-fade` keyframe.
+
+## Found in review (#209)
+- **A run is "on screen" only if a list draws it**, and that includes the older Shipped pages a
+  list has loaded (status: the filter's scope; repo: each lane's). Counting only the Floor's read
+  drew a run from page 2 twice: once in place, once as the off-list focused bay, with two streams.
+- **A failed first page must leave no entry** in the history state, or the scope reads as "no
+  more pages" and can never be asked for again.
+- **A filter keeps the repo bar** even with one repo left (or none), so a filter naming a repo
+  whose runs have aged out can be cleared with All; the Shipped count is that repo's, or 0.
+- **`errorDetail` falls back to "Request failed (HTTP n)"** (a 422's `detail` is a list): map it
+  to "Couldn't cancel run 09. Try again." The backend's own string still wins when it has one.
+- **`role="log"` goes on a wrapper `div`, not the `ol`**, or the `li` rows lose their list parent.
 
 ## Pitfalls hit
 - **The workstation's global `input { min-width: 190px; padding }` reaches into the Floor.**
