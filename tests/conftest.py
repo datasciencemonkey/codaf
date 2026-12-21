@@ -145,7 +145,9 @@ def _new_install_for_pg_dsn_tests(request: pytest.FixtureRequest) -> None:
     The server is shared by every test on an xdist worker, so such a test used to inherit
     whatever ran before it there: ``codaf.cred_key_checks`` rows that lock a runtime boot with
     another ``v1:`` key (``CredKeyUnavailableError``, #195), and tables that hid a missing
-    migration. ``db_conn`` already gives a fresh, migrated schema.
+    migration. ``db_conn`` already gives a fresh, migrated schema. Only ``codaf`` is reset (not
+    ``agentbricks`` or roles), and a module- or class-scoped fixture on ``pg_dsn`` would lose its
+    schema before every test: use ``db_conn`` instead.
     """
     if "pg_dsn" not in request.fixturenames or "db_conn" in request.fixturenames:
         return

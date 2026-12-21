@@ -8,7 +8,8 @@ Verified lessons captured while building and testing CoDAF Issue #4 against real
 
 ## `pg_dsn` alone = a new install (#240)
 - **The shared state.** `pg_dsn` is one server per session, and under xdist that means per
-  worker, so every test on a worker shares it. Only `db_conn` reset the `codaf` schema. A test
+  worker, so every test on a worker shares it. Only `db_conn` (and a few tests by hand) reset the
+  `codaf` schema. A test
   that took `pg_dsn` alone inherited whatever the previous test on that worker left:
   - `codaf.cred_key_checks` rows (#195). `bootstrap_runtime(..., cred_key="v1:<other secret>")`
     then raised `CredKeyUnavailableError` ("key id 'v1' is missing or is not the key that sealed
@@ -18,7 +19,7 @@ Verified lessons captured while building and testing CoDAF Issue #4 against real
     exist`. It only passed when some earlier test had migrated.
 - **Why it was flaky, not broken.** Almost every test uses `db_conn`, so a reset usually ran
   between two boot tests. CI failed only when xdist put two boot tests with different `v1`
-  keys back to back on one worker.
+  keys on one worker with no `db_conn` test between them.
 - **Reproduce it deterministically under `-n 4`.** `--dist each` runs every listed test on
   every worker, in command-line order:
   `uv run --no-sync pytest -n 4 --dist each -p no:cacheprovider <boot test A> <boot test B>`.
@@ -26,9 +27,13 @@ Verified lessons captured while building and testing CoDAF Issue #4 against real
   the lakebase test, and for `test_install_owner_189`'s boot then the supervision test.
 - **The fix.** `tests/conftest.py`'s autouse `_new_install_for_pg_dsn_tests` drops the `codaf`
   schema before any test that requests `pg_dsn` (directly or through a fixture) but not
-  `db_conn`. Such a test now always starts like a fresh install, and a hidden dependency on an
-  earlier migration fails every time instead of sometimes. A test that needs migrated tables
-  takes `db_conn` too; the lakebase test now does. No retries, no sleeps.
+  `db_conn`. Such a test now always starts with no `codaf` schema (the `agentbricks` schemas
+  and roles are not reset), and a hidden dependency on an earlier migration fails every time
+  instead of sometimes. A test that needs migrated tables takes `db_conn` too; the lakebase test
+  now does (`usefixtures`). About 16 pg_dsn-only tests still drop `codaf` by hand before
+  booting; that is now redundant but harmless, and was left alone to keep this fix small. A
+  module- or class-scoped fixture on `pg_dsn` would be reset under it before every test: use
+  `db_conn`. No retries, no sleeps.
 
 ## Single-Row `codaf.leader` Fencing & Multiple Advisory-Lock Keys
 - Worker (`0x434F44410001`), Omnigent supervisor (`0x434F44410002`), and migrations (`0x434F44410099`) MUST use distinct Postgres advisory-lock keys on dedicated direct (non-pooled) connections.
