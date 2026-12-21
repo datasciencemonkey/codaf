@@ -115,7 +115,8 @@ specific to that command.
 redeployed at 06:31:55Z, eleven minutes before the run, and the GitHub token lives only in
 process memory (AGENTS.md §2 rule 1). No branch `codaf/900000001-run_9549ab442a5e` exists on the
 repo. Publishing behaved as designed. The open question is that the run was dispatched while
-`ready_for_runs` was false.
+`ready_for_runs` was false. Since #258 the worker holds queued runs until GitHub is connected
+(`github-gate-258.md`).
 
 ## Reading a live app (how-to)
 - **`databricks apps logs <app>`** needs an OAuth (U2M) token. With `DATABRICKS_TOKEN` it fails
