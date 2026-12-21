@@ -11,6 +11,7 @@ import base64
 import binascii
 import hashlib
 import json
+import logging
 import secrets
 from typing import Any
 
@@ -21,6 +22,8 @@ from codaf.skills.bundle import (
     shown_text,
     validate_bundle,
 )
+
+logger = logging.getLogger(__name__)
 
 MAX_LISTED_ADDITIONS = 50
 
@@ -323,6 +326,8 @@ async def published_worker_skills(conn: Any) -> list[tuple[str, dict[str, bytes]
     for name, contents in await cur.fetchall():
         try:
             out.append((name, _decode_bundle(contents).files))
-        except SkillBundleError:
-            continue
+        except SkillBundleError as exc:
+            # e.g. approved before #233 widened the hidden-character check. The view still
+            # lists it in use, so say so here (the name and message are app-checked text).
+            logger.warning("Added skill %s left out of worker archives: %s", name[:64], exc)
     return out
