@@ -615,7 +615,7 @@ async def test_an_approval_looks_up_by_id_but_never_as_another_users_decision(
     app = _app(db_conn)
 
     old = await _json(app, f"/api/approvals/command:{denied}")
-    pending = await _json(app, "/api/approvals/question:run-ask")
+    pending = await _json(app, "/api/approvals/question%3Arun-ask")  # encodeURIComponent
 
     assert (old["status"], old["receipt"], old["command"]["command"]) == (
         "denied", "Denied", "rm -rf build")
