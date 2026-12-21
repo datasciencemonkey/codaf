@@ -597,6 +597,25 @@ MIGRATION_V181_SQL: tuple[str, ...] = (
     # (bound into the row HMAC); rows queued before it stay NULL and can only be rejected.
     "ALTER TABLE codaf.mcp_write_approvals ADD COLUMN IF NOT EXISTS mcp_service TEXT",
 )
+MIGRATION_V182_SQL: tuple[str, ...] = (
+    # #206: the rolling summary of the owner's one conversation (codaf.memory.conversation).
+    # Model-written, so untrusted: capped here as well as in code (6000 bytes), and read back
+    # only into the main agent's prompt, inside delimiters. through_seq = the last codaf.turns
+    # seq it covers; older turns are not replayed to the model.
+    """
+    CREATE TABLE IF NOT EXISTS codaf.conversation_summaries (
+        conversation_id TEXT PRIMARY KEY
+            REFERENCES codaf.conversations(conversation_id) ON DELETE CASCADE,
+        team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        factory_id TEXT,
+        summary TEXT NOT NULL CHECK (octet_length(summary) <= 6000),
+        through_seq INT NOT NULL CHECK (through_seq > 0),
+        model TEXT NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+)
 
 # --- PartyFact build-plan issue 9 (partner skills, UC publish; #181/#187): versions 191–199 ----
 MIGRATION_V191_SQL: tuple[str, ...] = (
@@ -718,6 +737,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (171, "events_run_indexes", MIGRATION_V171_SQL),
     (172, "run_approval_requests", MIGRATION_V172_SQL),
     (181, "mcp_write_approval_service", MIGRATION_V181_SQL),
+    (182, "conversation_summaries", MIGRATION_V182_SQL),
     (191, "skills_settings_and_additions", MIGRATION_V191_SQL),
 )
 

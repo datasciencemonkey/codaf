@@ -18,6 +18,7 @@ import pytest
 from codaf.app import create_main_app
 from codaf.auth.secure_code import SecureCodeSignIn
 from codaf.config import load_settings
+from codaf.memory.conversation import owner_conversation_id
 from codaf.protocols import FakeCredentialBroker
 from codaf.skills import store
 from codaf.skills.bundle import bundle_from_files
@@ -605,27 +606,34 @@ async def _surface(
         )
 
 
-async def test_conversation_is_the_owners_latest_as_turn_pairs(
+async def test_conversation_is_the_owners_one_conversation_with_old_threads_before_it(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
+    """#206: one conversation per owner. Threads from before it read as its older turns."""
     app = _app(db_conn)
     assert await _json(app, "/api/conversation") == {
         "conversation_id": None, "turns": [], "older_cursor": None, "in_flight_turn_id": None,
     }
+    one = owner_conversation_id(OWNER)
     await _conversation(db_conn, "c-old", OWNER, 60)
-    await _conversation(db_conn, "c-new", OWNER, 1)
+    await _conversation(db_conn, one, OWNER, 30)
+    await _conversation(db_conn, "c-newer-legacy", OWNER, 1)
     await _conversation(db_conn, "c-other", "someone-else", 0)
-    await _surface(db_conn, "c-new", "surf_1", "validate acme/conn", 5)
+    await _surface(db_conn, one, "surf_1", "validate acme/conn", 5)
     await _surface(db_conn, "c-old", "surf_0", "older thread", 50)
+    await _surface(db_conn, "c-other", "surf_x", "not mine", 1, owner="someone-else")
 
     view = await _json(app, "/api/conversation")
 
-    assert view["conversation_id"] == "c-new" and view["older_cursor"] is None
-    owner_turn, agent_turn = view["turns"]
-    assert (owner_turn["turn_id"], owner_turn["role"], owner_turn["text"]) == (
-        "surf_1:owner", "owner", "validate acme/conn")
-    assert (agent_turn["turn_id"], agent_turn["role"], agent_turn["status"]) == (
-        "surf_1", "agent", "done")
+    assert view["conversation_id"] == one and view["older_cursor"] is None
+    assert [(t["turn_id"], t["role"], t["text"]) for t in view["turns"]] == [
+        ("surf_0:owner", "owner", "older thread"),
+        ("surf_0", "agent", None),
+        ("surf_1:owner", "owner", "validate acme/conn"),
+        ("surf_1", "agent", None),
+    ]
+    agent_turn = view["turns"][-1]
+    assert agent_turn["status"] == "done"
     assert agent_turn["surface"]["message"] == {"n": 2}  # the newest envelope
     assert agent_turn["approval_ids"] == [] and agent_turn["run_ids"] == []
 

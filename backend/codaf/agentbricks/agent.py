@@ -12,7 +12,10 @@ PartyFact spec §5.1 (#182). One turn is one Agent Bricks **invocation**:
    Claude model through Unity Gateway's OpenAI-compatible route (``/ai-gateway/mlflow/v1``) with
    the per-turn OBO token, the session transcript in ``agentbricks`` keyed by owner, and only the
    §5.1 tools (``codaf.agentbricks.tools``). It emits ``delta``/``tool_call``/``tool_result``
-   events and returns a token-free result.
+   events and returns a token-free result. Since #206 the owner has one conversation: the model
+   sees only its latest turns (``codaf.agentbricks.memory``) plus the rolling Lakebase summary of
+   the older ones (``codaf.memory.conversation``), which a cheap gateway call refreshes in the
+   background after a turn.
 4. The adapter turns those events into the same A2UI envelopes the orchestrator produced (progress
    cards, ``render_surface`` cards, then one final card), so ``POST /api/a2ui/turn`` and its SSE
    envelope are unchanged for the UI.
@@ -45,7 +48,6 @@ from agents import (
     FunctionTool,
     Model,
     ModelSettings,
-    OpenAIChatCompletionsModel,
     RunConfig,
     Runner,
 )
@@ -59,8 +61,21 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from codaf.a2ui.engine import A2UIEngine, escape_markdown_html
 from codaf.agentbricks.asgi import InProcessResponse, asgi_request, iter_sse
+from codaf.agentbricks.gateway import GatewayChatCompletionsModel, reply_text
+from codaf.agentbricks.memory import (
+    SUMMARY_MAX_TOKENS,
+    SUMMARY_MODE,
+    MemoryPolicy,
+    summary_input_filter,
+    summary_messages,
+)
 from codaf.agentbricks.store import build_runtime_store, owner_session, owner_session_id
-from codaf.agentbricks.tools import bridge_beta_tool, build_new_tools, build_skills_tools
+from codaf.agentbricks.tools import (
+    bridge_beta_tool,
+    build_new_tools,
+    build_skills_tools,
+    redact,
+)
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.interfaces.main_agent import (
     DEFAULT_MAIN_AGENT_MODEL,
@@ -73,6 +88,12 @@ from codaf.interfaces.main_agent import (
 from codaf.llm.orchestrator import STATIC_ORCHESTRATOR_SYSTEM_PROMPT, AnthropicOrchestrator
 from codaf.llm.plan_handoff import HANDOFF_ID_PREFIX
 from codaf.llm.pricing import build_gateway_request_tags, record_llm_call
+from codaf.memory.conversation import (
+    ConversationSummaryStore,
+    ensure_owner_conversation,
+    sanitize_summary,
+    summary_prompt_block,
+)
 from codaf.memory.preferences import PreferenceStore
 from codaf.observability import emit_security_audit
 
@@ -84,6 +105,14 @@ COMPLETED_FALLBACK_TEXT = "Completed orchestrator turn."
 TURN_FINISHED = "turn_finished"
 _TERMINAL_POLLS = 250
 _TERMINAL_POLL_SECONDS = 0.02
+# #206: a turn waits this long for the owner's in-flight summary refresh, then goes on with the
+# stored summary (the replay window still covers every unsummarized turn); aclose() likewise.
+_REFRESH_WAIT_SECONDS = 10.0
+_SUMMARY_CALL_TIMEOUT_SECONDS = 30.0
+# Per-operation timeouts. With one session per owner the runtime runs the owner's turns one at a
+# time, so a stalled gateway stream must not hold the queue for the client's 600 s default; the
+# read timeout (the longest gap between stream chunks) leaves room for a long silent think.
+_MODEL_TIMEOUT = openai.Timeout(300.0, connect=10.0)
 
 _TOOL_LINE = (
     "2. You ONLY invoke the 8 bounded tools registered for this turn: `list_factories`, "
@@ -153,6 +182,7 @@ class _TurnState:
     conversation_id: str
     instructions: str
     token: str = field(repr=False)
+    summary_context: str = ""  # #206: untrusted, sent as a context message, never instructions
     emitted: list[dict[str, Any]] = field(default_factory=list)
     drafted: dict[str, Any] = field(default_factory=lambda: {"batch": None})
 
@@ -173,6 +203,7 @@ class AgentBricksMainAgent:
         max_turns: int = 6,
         model_factory: ModelFactory | None = None,
         skills_transport: httpx.AsyncBaseTransport | None = None,
+        memory: MemoryPolicy | None = None,
     ) -> None:
         self._conn = conn
         self._orch = orchestrator
@@ -184,6 +215,12 @@ class AgentBricksMainAgent:
         self._max_turns = max_turns
         self._model_factory = model_factory
         self._skills_transport = skills_transport
+        self._memory = memory or MemoryPolicy()
+        self._refreshes: dict[str, asyncio.Task[None]] = {}  # owner → in-flight summary refresh
+        self._closing = False
+        # owner → unsummarized turns at the last failed refresh: the next try waits for
+        # summarize_every more turns instead of paying for the same failing call every turn
+        self._refresh_backoff: dict[str, int] = {}
         self._openai: openai.AsyncOpenAI | None = None
         self._admitted: dict[str, _TurnState] = {}
         self._stack: contextlib.AsyncExitStack | None = None
@@ -228,8 +265,18 @@ class AgentBricksMainAgent:
             stack = contextlib.AsyncExitStack()
             await stack.enter_async_context(self.server.router.lifespan_context(self.server))
             self._stack = stack
+            self._closing = False
 
     async def aclose(self) -> None:
+        # No new summary refresh from here on; one in flight gets a moment to land (an unfinished
+        # one is redone by a later turn).
+        self._closing = True
+        pending = [t for t in self._refreshes.values() if not t.done()]
+        if pending:
+            _done, late = await asyncio.wait(pending, timeout=_REFRESH_WAIT_SECONDS)
+            for task in late:
+                task.cancel()
+            await asyncio.gather(*late, return_exceptions=True)
         async with self._start_lock:
             stack, self._stack = self._stack, None
             if stack is not None:
@@ -291,10 +338,12 @@ class AgentBricksMainAgent:
 
     async def _stream_turn(self, turn: MainAgentTurn) -> AsyncIterator[MainAgentEvent]:
         orch = self._orch
-        conv_id, _history, _seq = await orch._load_or_create_conversation(
-            conversation_id=turn.conversation_id,
+        # #206: one conversation per owner, whatever id the turn carries. Its turns are never
+        # read back here: the model's context is the bounded session replay plus the summary.
+        conv_id = await ensure_owner_conversation(
+            self._conn,
+            owner=turn.owner_user,
             team_id=turn.team_id,
-            owner_user=turn.owner_user,
             factory_id=turn.factory_id,
             mode=turn.mode,
             title=turn.prompt,
@@ -340,9 +389,25 @@ class AgentBricksMainAgent:
                     "pref_ids": pref_ids,
                 },
             )
+        # #206: the rolling summary of older turns, untrusted, only as a delimited context message
+        await self._await_refresh(turn.owner_user)
+        summary = await ConversationSummaryStore(self._conn).load(
+            owner=turn.owner_user, conversation_id=conv_id
+        )
+        summary_ctx = summary_prompt_block(summary.text)
+        if summary_ctx:
+            emit_security_audit(
+                "main_agent_summary_injected",
+                actor=turn.owner_user,
+                details={"conversation_id": conv_id, "through_seq": summary.through_seq},
+            )
         instructions = MAIN_AGENT_SYSTEM_PROMPT + (f"\n\n{pref_ctx}" if pref_ctx else "")
         state = _TurnState(
-            turn=turn, conversation_id=conv_id, instructions=instructions, token=token
+            turn=turn,
+            conversation_id=conv_id,
+            instructions=instructions,
+            token=token,
+            summary_context=summary_ctx,
         )
 
         await self.start()
@@ -354,7 +419,7 @@ class AgentBricksMainAgent:
         self._admitted[invocation_id] = state
         request = {
             "id": invocation_id,
-            "session_id": owner_session_id(turn.owner_user, conv_id),
+            "session_id": owner_session_id(turn.owner_user),
             "input": {
                 "conversation_id": conv_id,
                 "mode": turn.mode,
@@ -446,8 +511,130 @@ class AgentBricksMainAgent:
             output_tokens=int(output.get("output_tokens") or 0),
             principal=turn.principal,
         )
+        self._schedule_refresh(state)
         yield _surface(env, final=True)
         yield _done("ok", final_text, user_turn_id)
+
+    # --- Rolling conversation summary (#206) -----------------------------------------------------
+
+    async def _await_refresh(self, owner: str) -> None:
+        task = self._refreshes.get(owner)
+        if task is not None and not task.done():
+            # wait() never cancels the refresh on timeout, and a cancelled turn still raises
+            await asyncio.wait([task], timeout=_REFRESH_WAIT_SECONDS)
+
+    def _schedule_refresh(self, state: _TurnState) -> None:
+        """Refresh the owner's summary in the background (the final card does not wait)."""
+        owner = state.turn.owner_user
+        running = self._refreshes.get(owner)
+        if self._closing or (running is not None and not running.done()):
+            return
+        task = asyncio.create_task(
+            self._refresh_summary(state.turn, state.conversation_id, state.token),
+            name="codaf-conversation-summary",
+        )
+        self._refreshes[owner] = task
+
+        def _forget(done: asyncio.Task[None]) -> None:
+            if self._refreshes.get(owner) is done:
+                del self._refreshes[owner]
+
+        task.add_done_callback(_forget)
+
+    async def _refresh_summary(self, turn: MainAgentTurn, conversation_id: str, token: str) -> None:
+        """Fold the oldest unsummarized turns into the summary once enough have piled up.
+
+        One cheap gateway call over the owner's own ``codaf.turns`` text. Its output is
+        untrusted: redacted of the turn's tokens, sanitized and capped by the store, and only
+        ever read back into the agent's instructions. Failures are logged by type and leave the
+        stored summary as it was (the next turn retries).
+        """
+        policy, owner = self._memory, turn.owner_user
+        store = ConversationSummaryStore(self._conn)
+        pending: int | None = None
+        try:
+            current = await store.load(owner=owner, conversation_id=conversation_id)
+            pending = await store.count_unsummarized(
+                owner=owner, conversation_id=conversation_id, through_seq=current.through_seq
+            )
+            backoff = self._refresh_backoff.get(owner)
+            due = policy.refresh_at if backoff is None else backoff + policy.summarize_every
+            if pending < max(policy.refresh_at, due):
+                return
+            batch = await store.oldest_unsummarized(
+                owner=owner,
+                conversation_id=conversation_id,
+                through_seq=current.through_seq,
+                turns=min(pending - policy.keep_turns, policy.max_summary_batch),
+            )
+            if not batch:
+                return
+            started = time.monotonic()
+            # No client retries: a failed refresh is retried by a later turn (after the backoff)
+            client = self._gateway_client().with_options(
+                api_key=token, timeout=_SUMMARY_CALL_TIMEOUT_SECONDS, max_retries=0
+            )
+            response = await client.chat.completions.create(
+                model=policy.summary_model,
+                messages=summary_messages(current.text, batch),  # type: ignore[arg-type]
+                max_tokens=SUMMARY_MAX_TOKENS,
+                extra_headers={
+                    "Databricks-Ai-Gateway-Request-Tags": build_gateway_request_tags(
+                        factory_id=turn.factory_id, mode=SUMMARY_MODE, team_id=turn.team_id
+                    )
+                },
+            )
+            usage = response.usage
+            try:
+                await record_llm_call(
+                    self._conn,
+                    team_id=turn.team_id,
+                    launched_by=owner,
+                    factory_id=turn.factory_id,
+                    run_id=None,
+                    conversation_id=conversation_id,
+                    mode=SUMMARY_MODE,
+                    model=policy.summary_model,
+                    iteration=1,
+                    request_id=getattr(response, "id", None),
+                    latency_ms=int((time.monotonic() - started) * 1000),
+                    input_tokens=int(getattr(usage, "prompt_tokens", 0) or 0),
+                    output_tokens=int(getattr(usage, "completion_tokens", 0) or 0),
+                    cache_read_tokens=0,
+                    cache_write_tokens=0,
+                    tool_calls=0,
+                    stop_reason="end_turn",
+                )
+            except Exception as exc:
+                logger.warning("Summary usage not recorded (%s)", type(exc).__name__)
+            choice = response.choices[0] if response.choices else None
+            text = reply_text(choice.message.content) if choice is not None else ""
+            finish = getattr(choice, "finish_reason", None)
+            secrets = tuple(t for t in {token, turn.obo_token or ""} if t)
+            # A cut-off summary is never stored: its turns would be lost once out of the replay.
+            # Redact after sanitizing, so NFKC cannot rebuild a token the redaction missed.
+            saved = finish != "length" and await store.save(
+                owner=owner,
+                team_id=turn.team_id,
+                factory_id=turn.factory_id,
+                conversation_id=conversation_id,
+                summary=redact(sanitize_summary(text), secrets),
+                through_seq=batch[-1].last_seq,
+                model=policy.summary_model,
+            )
+            if saved:
+                self._refresh_backoff.pop(owner, None)
+            else:  # empty (all reasoning), cut off, or a newer summary already landed
+                self._refresh_backoff[owner] = pending
+                logger.warning(
+                    "Conversation summary not stored (%d chars, finish_reason=%s)",
+                    len(text),
+                    finish,
+                )
+        except Exception as exc:
+            if pending is not None:
+                self._refresh_backoff[owner] = pending
+            logger.warning("Conversation summary not refreshed (%s)", type(exc).__name__)
 
     async def _terminal_status(self, invocation_id: str) -> dict[str, Any]:
         """The invocation's stored status once terminal (the handler has already returned)."""
@@ -563,8 +750,11 @@ class AgentBricksMainAgent:
     def _model_for(self, token: str) -> Model:
         if self._model_factory is not None:
             return self._model_factory(token)
-        return OpenAIChatCompletionsModel(
-            model=self._model, openai_client=self._gateway_client().with_options(api_key=token)
+        return GatewayChatCompletionsModel(
+            model=self._model,
+            openai_client=self._gateway_client().with_options(
+                api_key=token, timeout=_MODEL_TIMEOUT
+            ),
         )
 
     def _tools_for(self, state: _TurnState) -> list[FunctionTool]:
@@ -622,9 +812,7 @@ class AgentBricksMainAgent:
                 },
             ),
         )
-        session = owner_session(
-            self._engine, owner=turn.owner_user, conversation_id=state.conversation_id
-        )
+        session = owner_session(self._engine, owner=turn.owner_user)
         names: dict[str, str] = {}
         started = time.monotonic()
         result: Any = None
@@ -634,7 +822,14 @@ class AgentBricksMainAgent:
                 f"[mode={turn.mode}] {turn.prompt}",
                 session=session,
                 max_turns=self._max_turns,
-                run_config=RunConfig(tracing_disabled=True, trace_include_sensitive_data=False),
+                run_config=RunConfig(
+                    tracing_disabled=True,
+                    trace_include_sensitive_data=False,
+                    # #206: only the latest whole turns (older ones are in the summary)
+                    session_settings=self._memory.session_settings(),
+                    session_input_callback=self._memory.replay(),
+                    call_model_input_filter=summary_input_filter(state.summary_context),
+                ),
             )
             async for event in result.stream_events():
                 if event.type == "raw_response_event":

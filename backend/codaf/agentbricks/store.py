@@ -11,11 +11,13 @@ app cannot request).
   crash recovery). Its ``lakebase=`` seam takes any object with an ``AsyncEngine`` ``engine`` and an
   async ``create_schema()``, which is how it is pointed at an existing Lakebase connection.
 * **Session memory** (``agentbricks.agent_sessions``, ``agentbricks.agent_messages``): the OpenAI
-  Agents SDK ``SQLAlchemySession`` (the conversation transcript), keyed by owner. Its tables are
-  unqualified, so the session engine maps the default schema to ``agentbricks``.
+  Agents SDK ``SQLAlchemySession`` (the conversation transcript), one per owner (#206). Its tables
+  are unqualified, so the session engine maps the default schema to ``agentbricks``.
 
-Long-term memory stays the anti-injection ``PreferenceStore`` (invariant 7): the library's
-model-writable ``remember``/``forget`` memory tools are deliberately not used.
+Owner-approved long-term memory stays the anti-injection ``PreferenceStore`` (invariant 7): the
+library's model-writable ``remember``/``forget`` memory tools are deliberately not used. The rolling
+conversation summary (#206, ``codaf.memory.conversation``) is the one model-written memory, kept
+untrusted and out of the agent's reach.
 """
 
 from __future__ import annotations
@@ -83,19 +85,21 @@ def build_runtime_store(engine: AsyncEngine) -> LakebaseDurableRuntimeStore:
     )
 
 
-def owner_session_id(owner: str, conversation_id: str) -> str:
-    """A session key that cannot collide across owners (raw ids never concatenate ambiguously)."""
-    material = f"{len(owner)}:{owner}|{conversation_id}".encode()
+def owner_session_id(owner: str) -> str:
+    """The owner's one session key (#206: one conversation per owner). The length prefix keeps
+    keys from colliding across owners. Pre-#206 sessions were keyed on (owner, thread) and are
+    no longer read."""
+    material = f"{len(owner)}:{owner}|".encode()
     return "pf_" + hashlib.sha256(material).hexdigest()
 
 
-def owner_session(engine: AsyncEngine, *, owner: str, conversation_id: str) -> SQLAlchemySession:
+def owner_session(engine: AsyncEngine, *, owner: str) -> SQLAlchemySession:
     """The owner's conversation transcript (OpenAI Agents SDK ``Session``) in ``agentbricks``.
 
     The schema must already exist (``build_runtime_store(...).initialize()`` creates it).
     """
     return SQLAlchemySession(
-        owner_session_id(owner, conversation_id),
+        owner_session_id(owner),
         engine=engine.execution_options(schema_translate_map={None: AGENTBRICKS_SCHEMA}),
         create_tables=True,
         sessions_table=SESSIONS_TABLE,

@@ -43,7 +43,7 @@ async def test_runtime_and_session_tables_live_only_in_the_agentbricks_schema(
 ) -> None:
     store = build_runtime_store(engine)
     await store.initialize()
-    session = owner_session(engine, owner="owner-42", conversation_id="conv_a")
+    session = owner_session(engine, owner="owner-42")
     await session.add_items([{"role": "user", "content": "hi"}])
 
     assert await _tables(pg_dsn) == {
@@ -56,10 +56,10 @@ async def test_runtime_and_session_tables_live_only_in_the_agentbricks_schema(
 
 async def test_sessions_are_keyed_by_owner(engine) -> None:
     await build_runtime_store(engine).initialize()
-    mine = owner_session(engine, owner="owner-42", conversation_id="conv_a")
+    mine = owner_session(engine, owner="owner-42")
     await mine.add_items([{"role": "user", "content": "mine"}])
 
-    theirs = owner_session(engine, owner="someone-else", conversation_id="conv_a")
+    theirs = owner_session(engine, owner="someone-else")
     assert await theirs.get_items() == []
-    again = owner_session(engine, owner="owner-42", conversation_id="conv_a")
+    again = owner_session(engine, owner="owner-42")
     assert [i["content"] for i in await again.get_items()] == ["mine"]
