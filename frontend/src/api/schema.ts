@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:6354d30fc39f86b77638d4f7860f38c65640ee32d6b7809d6d266322ff6ab4d7
+// shared/openapi.json sha256:d5edbfbe074a7854a1cc8189a4d5979afd9064631e79705b0a729085097e88e6
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -1415,6 +1415,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/floor/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    cursor?: string | null;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ArchivedRunsView"];
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/floor/runs/{run_id}": {
         parameters: {
             query?: never;
@@ -2449,18 +2495,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/runs": {
+    "/api/runs/{run_id}/archive": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get: {
+        get?: never;
+        put?: never;
+        post: {
             parameters: {
                 query?: never;
                 header?: never;
-                path?: never;
+                path: {
+                    run_id: string;
+                };
                 cookie?: never;
             };
             requestBody?: never;
@@ -2471,15 +2521,66 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            [key: string]: unknown;
-                        };
+                        "application/json": components["schemas"]["RunArchiveReply"];
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
                     };
                 };
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/runs/{run_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
         put?: never;
-        post?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    run_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["RunArchiveReply"];
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -2522,6 +2623,73 @@ export interface paths {
                     };
                     content: {
                         "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    run_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["RunDeleteReply"];
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            [key: string]: unknown;
+                        };
                     };
                 };
             };
@@ -3636,6 +3804,21 @@ export interface components {
             /** Expected Depends On */
             expected_depends_on?: number[] | null;
         };
+        /**
+         * ArchivedRunsView
+         * @description The Archive page (#266): every archived run, newest first. Pages with ``?cursor=``.
+         */
+        ArchivedRunsView: {
+            /** Runs */
+            runs: components["schemas"]["RunView"][];
+            /** Total */
+            total: number;
+            /**
+             * Cursor
+             * @description Pass as ?cursor= for the next page
+             */
+            cursor: string | null;
+        };
         /** BuiltinSkills */
         BuiltinSkills: {
             /**
@@ -4180,6 +4363,35 @@ export interface components {
             /** Attempt */
             attempt: number;
         };
+        /**
+         * RunArchiveReply
+         * @description ``POST /api/runs/{run_id}/archive`` and ``/restore`` (#266): the attempt chain moved.
+         */
+        RunArchiveReply: {
+            /**
+             * Run Ids
+             * @description The whole chain, oldest attempt first
+             */
+            run_ids: string[];
+            /**
+             * Archived At
+             * @description This run's archived_at now; null once restored
+             */
+            archived_at: string | null;
+        };
+        /**
+         * RunDeleteReply
+         * @description ``DELETE /api/runs/{run_id}`` (#266): the chain deleted for good, the same on a repeat.
+         */
+        RunDeleteReply: {
+            /**
+             * Run Ids
+             * @description The whole chain, oldest attempt first
+             */
+            run_ids: string[];
+            /** Deleted At */
+            deleted_at: string;
+        };
         /** RunEndView */
         RunEndView: {
             /** Run Id */
@@ -4243,6 +4455,7 @@ export interface components {
          *     Floor section, first match wins: **Needs you** when ``needs_you`` is not null; **Working**
          *     when ``state`` is queued, dispatched, running, publishing, awaiting_input or paused_auth;
          *     **Shipped** when ``state`` is in_review or done and ``pr`` is not null; else **Stopped**.
+         *     An archived run (``archived_at`` set) is in no section: only the Archive page lists it.
          */
         RunView: {
             /** Run Id */
@@ -4320,12 +4533,28 @@ export interface components {
             can_cancel: boolean;
             /** Can Retry */
             can_retry: boolean;
+            /**
+             * Archived At
+             * @description When the owner archived the run, together with its attempt chain (#266); null on the Floor
+             */
+            archived_at: string | null;
+            /**
+             * Can Archive
+             * @description POST /api/runs/{run_id}/archive accepts it now: not archived, and every run in chain_run_ids is finished (shipped, stopped, cancelled or failed)
+             */
+            can_archive: boolean | null;
+            /**
+             * Chain Run Ids
+             * @description The attempt chain: every run of this run's ticket (its retries and resumes), oldest attempt first, this one included. Archive, restore and delete move them together
+             */
+            chain_run_ids: string[] | null;
         };
         /**
          * RunsView
          * @description Every unfinished and recently stopped run, plus the newest page of Shipped, newest first.
          *
-         *     Stopped runs are capped at the newest 50. Shipped pages with ``?shipped_cursor=``.
+         *     Stopped runs are capped at the newest 50. Shipped pages with ``?shipped_cursor=``. Archived
+         *     runs are left out, repo counts too (``GET /api/floor/archive`` lists them).
          */
         RunsView: {
             /** Runs */
@@ -4339,6 +4568,11 @@ export interface components {
              * @description Pass as ?shipped_cursor= for the next page
              */
             shipped_cursor: string | null;
+            /**
+             * Archived Total
+             * @description Every archived run, in every repo (#266)
+             */
+            archived_total: number | null;
         };
         /**
          * SandboxLink

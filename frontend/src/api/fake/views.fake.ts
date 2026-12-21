@@ -117,6 +117,9 @@ export function runView(world: World, run: FakeRun): RunView {
             deleted_at: null,
           };
   const pr = run.pr_url?.match(/\/pull\/(\d+)/);
+  const chain = world.runs
+    .filter((r) => r.factory_id === run.factory_id && r.issue_number === run.issue_number)
+    .sort((a, b) => a.attempt - b.attempt);
   return {
     run_id: run.run_id,
     seq: run.seq ?? run.issue_number,
@@ -151,6 +154,10 @@ export function runView(world: World, run: FakeRun): RunView {
     evidence: evidenceOf(run.results),
     can_cancel: ACTIVE.has(run.state),
     can_retry: run.state === "failed" || run.state === "needs_human",
+    // #266: the fake archives nothing; a chain is the ticket's attempts, oldest first
+    archived_at: null,
+    can_archive: chain.every((r) => !ACTIVE.has(r.state)),
+    chain_run_ids: chain.map((r) => r.run_id),
   } satisfies RunView;
 }
 
@@ -185,6 +192,8 @@ export function runsView(world: World, q: URLSearchParams): RunsView {
     repos,
     shipped_total: shipped.length,
     shipped_cursor: start + SHIPPED_PAGE < shipped.length ? String(start + SHIPPED_PAGE) : null,
+    // The fake archives nothing (#266)
+    archived_total: 0,
   } satisfies RunsView;
 }
 

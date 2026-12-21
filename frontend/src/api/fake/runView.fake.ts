@@ -43,6 +43,9 @@ export function fakeRunView(over: Partial<RunView> = {}): RunView {
     evidence: null,
     can_cancel: true,
     can_retry: false,
+    archived_at: null,
+    can_archive: false,
+    chain_run_ids: ["run_08"],
     ...over,
   } satisfies RunView;
 }

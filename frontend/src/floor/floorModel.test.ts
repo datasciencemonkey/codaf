@@ -43,6 +43,7 @@ describe("floorModel repo counts", () => {
       ],
       shipped_total: 3,
       shipped_cursor: null,
+      archived_total: 0,
     };
     const model = floorModel(view, [command("command:1", "acme/connector"), command("command:2", "acme/connector")]);
     expect(model.working.map((r) => r.seq)).toEqual([5, 6, 7]);
@@ -58,7 +59,7 @@ describe("floorModel repo counts", () => {
     // The retry route leaves the parent needs_human; only the latest attempt asks (needs_you)
     const parent = fakeRunView({ run_id: "run_01", seq: 1, state: "needs_human", needs_you: null, can_cancel: false });
     const child = fakeRunView({ run_id: "run_02", seq: 2, attempt: 2 });
-    const model = floorModel({ runs: [child, parent], repos: [fakeRepoSummary()], shipped_total: 0, shipped_cursor: null }, []);
+    const model = floorModel({ runs: [child, parent], repos: [fakeRepoSummary()], shipped_total: 0, shipped_cursor: null, archived_total: 0 }, []);
     expect([model.working.map((r) => r.seq), model.stopped.map((r) => r.seq), model.waiting]).toEqual([[2], [1], []]);
   });
 });
