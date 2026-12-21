@@ -12,6 +12,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.fake_sandbox import ExecCall, InMemorySandboxClient
+
+from codaf.execution.sandbox import SandboxDispatcher, SandboxTarget
+from codaf.interfaces.credentials import BrokerCredentialProvider
+from codaf.interfaces.sandbox import ExecResult
+from codaf.protocols import FakeCredentialBroker
 from test_sandbox_dispatcher_139 import (
     BASE,
     FACTORY,
@@ -24,12 +30,6 @@ from test_sandbox_dispatcher_139 import (
     _Prepare,
     _RunFolder,
 )
-from tests.fake_sandbox import ExecCall, InMemorySandboxClient
-
-from codaf.execution.sandbox import SandboxDispatcher, SandboxTarget
-from codaf.interfaces.credentials import BrokerCredentialProvider
-from codaf.interfaces.sandbox import ExecResult
-from codaf.protocols import FakeCredentialBroker
 
 WSID = "7474645105283837"
 SESSION = "2191518998662205"
@@ -156,9 +156,8 @@ def test_the_launcher_runs_the_wrapper_with_omni_after_an_empty_wip(tmp_path: Pa
     import subprocess
     import sys
 
-    from test_sandbox_dispatcher_139 import _git
-
     from codaf.execution.sandbox import LAUNCH_SCRIPT
+    from test_sandbox_dispatcher_139 import _git
 
     origin = tmp_path / "origin"
     origin.mkdir()

@@ -620,7 +620,9 @@ class SandboxTarget:
         start = ("sh", "-c", UG_UPGRADE_SH, "pf-ug", UG_LOG, UG_RC)
         res = await self._client.exec(sandbox_id, start, timeout_seconds=30)
         if res.exit_code != 0:
-            raise SandboxRunError("ug_upgrade_failed", f"ug upgrade did not start ({res.exit_code})")
+            raise SandboxRunError(
+                "ug_upgrade_failed", f"ug upgrade did not start (exit {res.exit_code})"
+            )
         until = self._monotonic() + UG_UPGRADE_TIMEOUT_SECONDS
         poll = ("sh", "-c", UG_POLL_SH, "pf-ug-poll", UG_RC)
         while True:

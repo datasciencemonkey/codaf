@@ -38,7 +38,9 @@ def _workspace_base(workspace_host: str) -> str | None:
     return f"https://{host}"
 
 
-def session_web_url(workspace_host: str, workspace_id: str | None, session_id: str | None) -> str | None:
+def session_web_url(
+    workspace_host: str, workspace_id: str | None, session_id: str | None
+) -> str | None:
     """``https://<ws>/omnigent/c/<session>?o=<workspace id>``, or None when a part is unknown or
     not plain. The session stays readable after its Sandbox is deleted (#199)."""
     base = _workspace_base(workspace_host or "")
