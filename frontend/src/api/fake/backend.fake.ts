@@ -8,6 +8,7 @@ import {
   startTurn,
   stepConversation,
 } from "./conversation.fake";
+import { askOwner, firstSessionScript, holdForOwner } from "./firstSession.fake";
 import { FAKE_CODE_TTL, FAKE_CODES, seedWorld, type FakeRun, type ScenarioName, type World } from "./scenarios.fake";
 import { agentRoutes, agentView } from "./agent.fake";
 import { approvalsView, connectionsView, runsView, runView } from "./views.fake";
@@ -126,10 +127,12 @@ export function createFakeBackend(
       last_event_at: iso(),
       pr_url: null,
       events: [],
-      script: [
-        { at: elapsed + 2000, state: "dispatched", event: { type: "dispatched", text: "Sandbox starting" } },
-        { at: elapsed + 5000, state: "running", event: { type: "run_started", text: "Agent started" } },
-      ],
+      script: world.firstSession
+        ? firstSessionScript(elapsed, world.factories.find((f) => f.factory_id === factoryId)?.config.repo ?? "acme/connector")
+        : [
+            { at: elapsed + 2000, state: "dispatched", event: { type: "dispatched", text: "Sandbox starting" } },
+            { at: elapsed + 5000, state: "running", event: { type: "run_started", text: "Agent started" } },
+          ],
     };
     world.runs.unshift(run);
     return run;
@@ -433,6 +436,7 @@ export function createFakeBackend(
         for (const es of streams) if (es.url === `/api/a2ui/stream/${turn.turn_id}`) es.emit("turn", JSON.stringify(turn));
       }
       for (const run of world.runs) {
+        if (holdForOwner(world, run, elapsed)) continue;
         while (run.script.length > 0 && run.script[0].at <= elapsed) {
           const step = run.script.shift()!;
           if (world.worker.paused && run.state === "queued") {
@@ -444,6 +448,10 @@ export function createFakeBackend(
           if (step.results) run.results = step.results;
           if (step.event) runEvent(run, step.event);
           if (TERMINAL_STATES.has(run.state)) endStreams(run);
+          if (step.ask) {
+            askOwner(world, run, elapsed);
+            break;
+          }
         }
       }
     },

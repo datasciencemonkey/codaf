@@ -39,6 +39,8 @@ export interface RunStep {
   results?: unknown;
   /** One `run_event` the run's stream emits (and the transcript keeps). */
   event?: { type: string; text?: string; command?: string };
+  /** The run stops to ask the owner to allow a blocked command (`firstSession.fake.ts`). */
+  ask?: true;
 }
 
 export interface FakeRun extends RunSummary {
@@ -84,6 +86,8 @@ export interface World {
   /** Runs whose question the owner answered: they wait for the worker's next step, as live. */
   answered: string[];
   seq: number;
+  /** Runs queued here follow the first session's script (the `firstRun` scenario, S6). */
+  firstSession?: boolean;
 }
 
 const SEC = 1000;
@@ -117,7 +121,7 @@ function evidence(overall: "PASS" | "WARN" | "FAIL", pass: number, warn: number,
   };
 }
 
-function shippedResults(summary: string, overall: "PASS" | "WARN" | "FAIL" = "PASS") {
+export function shippedResults(summary: string, overall: "PASS" | "WARN" | "FAIL" = "PASS") {
   return {
     outcome: "pr_opened",
     recorded: true,
@@ -510,6 +514,7 @@ export function seedWorld(name: ScenarioName, now: number): World {
     case "firstRun":
       return {
         ...baseWorld(now),
+        firstSession: true,
         attention: [{ kind: "getting_started", id: "getting_started", summary: "Connect GitHub, then ask the agent to validate a repo." }],
       };
     case "connecting":
