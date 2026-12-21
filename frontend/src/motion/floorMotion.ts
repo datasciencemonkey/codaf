@@ -301,7 +301,15 @@ function cornersPath(b: Box): string {
  * each frame, so the stroke stays 1 px at any size), only as big as the area it crosses; it takes
  * no input and is removed when it lands.
  */
-function ghostFrame(tl: ReturnType<Gsap["timeline"]>, from: Box, to: Box, at: number, travel: number, ghosts: Element[]): void {
+function ghostFrame(
+  tl: ReturnType<Gsap["timeline"]>,
+  host: Element,
+  from: Box,
+  to: Box,
+  at: number,
+  travel: number,
+  ghosts: Element[]
+): void {
   const x = Math.floor(Math.min(from.x, to.x));
   const y = Math.floor(Math.min(from.y, to.y));
   const w = Math.ceil(Math.max(from.x + from.w, to.x + to.w)) - x;
@@ -316,7 +324,7 @@ function ghostFrame(tl: ReturnType<Gsap["timeline"]>, from: Box, to: Box, at: nu
   const box = local(from);
   path.setAttribute("d", cornersPath(box));
   svg.appendChild(path);
-  document.body.appendChild(svg);
+  host.appendChild(svg);
   ghosts.push(svg);
   tl.to(box, { ...local(to), duration: travel, ease: EASE_OUT, onUpdate: () => path.setAttribute("d", cornersPath(box)) }, at);
   tl.to(svg, { opacity: 0, duration: DUR[1], ease: EASE_OUT }, at + travel);
@@ -340,10 +348,11 @@ export interface Played {
 }
 
 /**
- * Plays one commit's plan as one timeline. When it lands, every inline style it wrote is cleared
- * and every ghost frame removed. `onDone` runs once, however it ends. Null: nothing to play.
+ * Plays one commit's plan as one timeline, its ghosts in `host`. When it lands, every inline style
+ * it wrote is cleared and every ghost removed. `onDone` runs once, however it ends. Null: nothing
+ * to play.
  */
-export function playPlan(gsap: Gsap, plan: MotionPlan, read: FloorRead, onDone: () => void = () => {}): Played | null {
+export function playPlan(gsap: Gsap, plan: MotionPlan, read: FloorRead, host: Element, onDone: () => void = () => {}): Played | null {
   const { blocks, counters, snapshot } = read;
   const view = snapshot.viewport;
   const token = Symbol("commit");
@@ -354,7 +363,8 @@ export function playPlan(gsap: Gsap, plan: MotionPlan, read: FloorRead, onDone: 
   const settle = () => {
     if (done) return;
     done = true;
-    const mine = Array.from(touched).filter((el) => owners.get(el) === token);
+    // Mine, or nobody's any more (a newer commit took it over and has already landed)
+    const mine = Array.from(touched).filter((el) => owners.get(el) === token || !owners.has(el));
     if (mine.length) gsap.set(mine, { clearProps: "transform,opacity,clipPath" });
     for (const el of mine) {
       owners.delete(el);
@@ -371,12 +381,15 @@ export function playPlan(gsap: Gsap, plan: MotionPlan, read: FloorRead, onDone: 
   const tl = gsap.timeline({ onComplete: settle });
   const fromTo = (el: Element | null | undefined, from: object, to: object, at: number) => {
     if (!el) return;
-    if (!touched.has(el)) {
-      // Interruptible: the newer state takes this element over from wherever it is
-      if (owners.has(el)) gsap.killTweensOf(el);
-      owners.set(el, token);
-      touched.add(el);
+    if (owners.has(el) && owners.get(el) !== token) {
+      // Interruptible: the newer state takes over what it re-tweens, from wherever it is; the
+      // older timeline lands its other tweens (a snap, a reveal) as it was, and a flight's mark
+      // comes along so whichever lands last takes it off
+      gsap.killTweensOf(el, Object.keys(from).join(","));
+      if (el instanceof HTMLElement && el.dataset.flying !== undefined) flying.push(el);
     }
+    owners.set(el, token);
+    touched.add(el);
     tl.fromTo(el, from, to, at);
   };
   const shipping = new Set(plan.ships.map((s) => s.key));
@@ -402,7 +415,7 @@ export function playPlan(gsap: Gsap, plan: MotionPlan, read: FloorRead, onDone: 
     if (!el || !to) continue;
     if (c.snap) fromTo(el, { scale: 0.97 }, { scale: 1, duration: DUR[1], ease: EASE_SNAP }, 0);
     else fromTo(el, { opacity: 0 }, { opacity: 1, duration: DUR[2], ease: EASE_OUT }, 0);
-    ghostFrame(tl, toView(c.from, view), toView(to, view), 0, plan.pace, ghosts);
+    ghostFrame(tl, host, toView(c.from, view), toView(to, view), 0, plan.pace, ghosts);
   }
 
   // A new block opens from its top edge exactly as what is under it slides down to make room
@@ -421,7 +434,7 @@ export function playPlan(gsap: Gsap, plan: MotionPlan, read: FloorRead, onDone: 
     const to = snapshot.nodes.get(s.key)?.rect;
     if (!el || !to || !s.from || !onScreen(to, view)) continue;
     // The card's corners land on the bay as the bay opens into the room the rows make for it
-    ghostFrame(tl, toView(s.from, view), toView(to, view), s.delay, plan.pace, ghosts);
+    ghostFrame(tl, host, toView(s.from, view), toView(to, view), s.delay, plan.pace, ghosts);
     reveal(el, s.delay);
   }
 

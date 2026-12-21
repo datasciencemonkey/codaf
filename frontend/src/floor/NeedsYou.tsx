@@ -165,7 +165,7 @@ export function NeedsYou({ approvals, stoppedRuns, now, allowedHosts, onOpenRun 
   );
   useEffect(() => {
     if (freshUntil === Infinity) return;
-    const t = window.setTimeout(() => setClock(Date.now()), Math.max(0, freshUntil - Date.now()));
+    const t = window.setTimeout(() => setClock(Math.max(Date.now(), freshUntil)), Math.max(0, freshUntil - Date.now()));
     return () => window.clearTimeout(t);
   }, [freshUntil]);
 

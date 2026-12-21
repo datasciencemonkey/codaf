@@ -53,8 +53,11 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** The column: a proposal card that is decided (step 1), then its run's bay arriving (step 2). */
-function Column({ step }: { step: 0 | 1 | 2 }) {
+/**
+ * The column: a proposal card that is decided (step 1), then its run's bay arriving (step 2).
+ * `sheet`: a focused run open as a phone's full-screen sheet (position: fixed) in Working.
+ */
+function Column({ step, sheet = false }: { step: 0 | 1 | 2; sheet?: boolean }) {
   const anchor = useRef<HTMLParagraphElement | null>(null);
   return (
     <main className="fp-floor">
@@ -70,6 +73,11 @@ function Column({ step }: { step: 0 | 1 | 2 }) {
         )}
       </ul>
       <section data-flip="section:working" data-flip-kind="section">
+        {sheet && (
+          <div data-flip="run:run_08" data-flip-kind="bay" data-focused style={{ position: "fixed" }}>
+            08 check the User-Agent
+          </div>
+        )}
         {step === 2 && (
           <div data-flip="run:run_new" data-flip-kind="bay">
             11 acme/share
@@ -106,6 +114,13 @@ describe("FloorMotion", () => {
     landAll();
     expect(getGsap()!.globalTimeline.getChildren(true, true, true).filter((t) => t.isActive())).toEqual([]);
     expect(["card:proposal:3", "section:working", "run:run_new"].map(styled)).toEqual(["", "", ""]);
+    expect(ghosts()).toBe(0);
+  });
+
+  it("moves nothing behind a phone's full-screen focused run, whose sheet a moving section would trap", () => {
+    const view = render(<Column step={0} sheet />);
+    view.rerender(<Column step={1} sheet />);
+    expect(["card:proposal:3", "section:working", "run:run_08"].map(styled)).toEqual(["", "", "position: fixed;"]);
     expect(ghosts()).toBe(0);
   });
 

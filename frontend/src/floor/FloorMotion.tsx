@@ -37,6 +37,15 @@ type Before = { snapshot: FloorSnapshot; measured: boolean } | null;
 
 const visible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
 
+/**
+ * A focused run open as a phone's full-screen sheet (`position: fixed`): a section moving under
+ * it would become the sheet's containing block and shrink it, and the Floor behind is covered.
+ */
+const sheetOpen = (root: Element) => {
+  const focused = root.querySelector("[data-focused]");
+  return focused !== null && getComputedStyle(focused).position === "fixed";
+};
+
 export class FloorMotion extends Component<FloorMotionProps> {
   /** Runs decided here whose bays have not appeared yet, and the card each came from. */
   private launched = new Map<string, { from: Box | null; at: number }>();
@@ -67,7 +76,7 @@ export class FloorMotion extends Component<FloorMotionProps> {
   getSnapshotBeforeUpdate(prev: FloorMotionProps): Before {
     const root = this.root();
     if (!root || prev.view !== this.props.view) return null;
-    const measured = motionEnabled() && visible();
+    const measured = motionEnabled() && visible() && !sheetOpen(root);
     return { snapshot: readFloor(root, measured ? getGsap() : null).snapshot, measured };
   }
 
@@ -79,13 +88,15 @@ export class FloorMotion extends Component<FloorMotionProps> {
     const origins = new Map(Array.from(this.launched, ([id, l]) => [id, l.from] as const));
 
     const gsap = getGsap();
-    const moving = before.measured && gsap !== null && motionEnabled() && visible();
+    const moving = before.measured && gsap !== null && motionEnabled() && visible() && !sheetOpen(root);
     const read = readFloor(root, moving ? gsap : null);
     const plan = planMotion(before.snapshot, read.snapshot, origins);
     for (const l of plan.launches) this.launched.set(l.runId, { from: l.from, at: now });
     for (const s of plan.spawns) this.launched.delete(s.key.slice("run:".length));
 
-    const played = moving ? playPlan(gsap, plan, read, () => played && this.playing.delete(played)) : null;
+    // Ghosts go in the stage, so they pass under the agent panel and dim with a covered Floor
+    const host = root.closest(".fp-stage") ?? document.body;
+    const played = moving ? playPlan(gsap, plan, read, host, () => played && this.playing.delete(played)) : null;
     if (played) this.playing.add(played);
     markCues(plan, read.blocks, played !== null, this.later);
   }

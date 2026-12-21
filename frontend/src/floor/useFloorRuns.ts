@@ -164,7 +164,7 @@ export function useFocusedRun(runId: string | null, onScreen: boolean, version: 
 /**
  * The sentences a polite live region says for what changed since the last read (§4.2: a run
  * added, shipped, stopped or cancelled, a turn to the owner, a link that became real). The first
- * read only learns the runs.
+ * read only learns the runs; a run counts as added only the first time this session sees it.
  */
 export function useRunAnnouncer(runs: readonly RunView[] | undefined): string {
   const seen = useRef<Map<string, RunView> | null>(null);
@@ -173,7 +173,9 @@ export function useRunAnnouncer(runs: readonly RunView[] | undefined): string {
     if (!runs) return;
     const before = seen.current;
     const said = before ? runs.map((r) => announcement(before.get(r.run_id) ?? null, r)).filter((m): m is string => m !== null) : [];
-    seen.current = new Map(runs.map((r) => [r.run_id, r]));
+    // Every run seen this session, not just the last read: an old shipped run back on the server's
+    // page (another left it) is not "added"
+    seen.current = new Map([...(before ?? []), ...runs.map((r) => [r.run_id, r] as const)]);
     if (said.length) setMessage(said.join(" "));
   }, [runs]);
   return message;

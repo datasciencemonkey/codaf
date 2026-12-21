@@ -99,6 +99,27 @@ Spec §4.1–4.2. Builds on S0–S6 (`floorplan-s{0-201,1-209,2-agent-panel-210,
 - **Lava.** For 2 s while a run turns to the owner, its bay is outlined Lava and its mark is
   Lava. The ship's sweep is Lava for 700 ms, per the issue. Neither is a resting state.
 
+## Found in review (#228)
+- **A transformed ancestor becomes a `position: fixed` child's containing block.**
+  - On a phone the focused run is a fixed full-screen sheet inside its section. A section
+    sliding under it shrank the sheet to 0 px for the length of the slide.
+  - So nothing is measured or moved while `[data-focused]` computes to `position: fixed`. The
+    sheet covers the Floor anyway.
+  - Any future fixed child inside a `[data-flip]` block needs the same care.
+- **Ghosts mount in `.fp-stage`, not `body`.** They pass under the agent panel (z-index 15,
+  outside the stage) and dim with a covered Floor. The stage's `opacity: 0.4` is not a containing
+  block, so they stay viewport-fixed.
+- **A takeover kills only what it re-tweens** (`killTweensOf(el, "x,y")`).
+  - The older timeline lands its other tweens: a snap, a reveal, a fade.
+  - A flight's `data-flying` mark moves to the new timeline.
+  - An element nobody owns any more is cleared by whichever timeline lands last. Otherwise a mark
+    or a `scale(1)` could stay on a row for good.
+- **"Added" means first seen this session.** The view holds only the newest 20 Shipped runs. When
+  a PR closes unmerged, an older Shipped run returns to the page, and the announcer must not call
+  it new. It keeps every run it has seen this session.
+- **Timers vs `Date.now()`.** A `setTimeout` can fire about 1 ms before `Date.now()` reaches its
+  target, so a re-render keyed on "now ≥ target" can miss. Set the clock to `max(now, target)`.
+
 ## Verifying motion
 - **Evidence is real time.** Use CDP `Page.startScreencast` (JPEG, `everyNthFrame: 1`); each
   frame carries its timestamp. At 1440×900 headless Chrome delivers nearly every 16 ms frame.
@@ -132,10 +153,11 @@ Spec §4.1–4.2. Builds on S0–S6 (`floorplan-s{0-201,1-209,2-agent-panel-210,
     does S3's hairline. Its duration is 0 s with only a delay, so it jumps rather than moves.
 
 ## Tests
-- vitest (+12 net: 13 written, one moved):
+- vitest (+14 net: 15 written, one moved):
   - `motion/floorMotion.test.ts` (10, including the curve test moved from `home/motion.test.tsx`);
-  - `floor/FloorMotion.test.tsx` (2: a collapse then a spawn across two commits that settles;
-    reduced motion);
+  - `floor/FloorMotion.test.tsx` (3: a collapse then a spawn across two commits that settles;
+    nothing moves behind a phone's fixed focused sheet; reduced motion);
+  - `floor/useFloorRuns.test.tsx` (1: "added" only on first sight this session);
   - `RunLinks.test.tsx` (+1, the link arrives on the run's URL).
 
   These were updated: `approvalDecisions.test.ts` (`launched`) and `runsModel.test.ts`
