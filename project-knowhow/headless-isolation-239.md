@@ -95,7 +95,7 @@ The task was `echo "probe=${PF_PLANTED_ENV:-unset}"`, then commit `hello.txt`.
 | claude, `resume_argv` on the new run's session | resumed, flags kept, no marker |
 | codex, today's argv | `ok`, `probe=unset`, no marker, repo `AGENTS.md` token present |
 
-## Follow-ups (not done here)
+## Follow-ups (both done in #259, `omni-skills-259.md`)
 - **Omni sessions have no worker skills either.** This has been true since #217 PR1b, because
   `OMNI_LAUNCH_ARGS` uses `--setting-sources=`. Adding `--plugin-dir` there is unverified,
   because Omnigent passes its own `--plugin-dir`. It needs a live omni run.
