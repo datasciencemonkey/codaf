@@ -65,7 +65,7 @@ describe("the fake backend (Floorplan spec §7.3)", () => {
     const inFlight = createFakeApi("needsApproval", { now: NOW });
     const top = Math.max(...(await inFlight.views.listRuns()).runs.map((r) => r.seq));
     const retry = await inFlight.runs.retry("run_03mcp", "fake-csrf");
-    expect((await inFlight.views.getRun(retry.data!.run_id)).seq).toBe(top + 1);
+    expect((await inFlight.views.getRun(retry.ok && retry.data ? retry.data.run_id : "")).seq).toBe(top + 1);
   });
 
   it("gives a queued run an empty feed: no Sandbox has started, so nothing has run (#269)", async () => {
