@@ -1,13 +1,11 @@
-"""Auto-registered FastAPI router for tool/setup status and harness configuration (/api/setup)."""
+"""Auto-registered FastAPI router for tool/setup status (/api/setup)."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel, Field
 
-from codaf.bootstrap.adapter import AgentSetupAdapter, SetupMode
 from codaf.bootstrap.verifier import MIN_DATABRICKS_CLI_VERSION, inspect_installed_tools
 from codaf.execution.worker_bootstrap.files import (
     INJECTION_BLOCK_THRESHOLD,
@@ -15,13 +13,6 @@ from codaf.execution.worker_bootstrap.files import (
 )
 
 router = APIRouter(prefix="/api/setup", tags=["setup"])
-
-
-class ConfigureSetupRequest(BaseModel):
-    workspace_host: str = Field(min_length=8)
-    mode: SetupMode = SetupMode.ZERO_PAT
-    target: str = Field(default="sandbox")
-    mcp_services: list[str] = Field(default_factory=lambda: ["system.ai.genie_one_mcp"])
 
 
 async def _sandboxes(request: Request) -> dict[str, Any] | None:
@@ -64,16 +55,3 @@ async def setup_status(request: Request) -> dict[str, Any]:
         "unified_tracing": {"state": "unknown"},
     }
 
-
-@router.post("/configure")
-async def configure_setup(payload: ConfigureSetupRequest, request: Request) -> dict[str, Any]:
-    """Owner-guarded harness setup preview/apply."""
-    adapter = AgentSetupAdapter(
-        broker=request.app.state.broker,
-        workspace_host=payload.workspace_host,
-    )
-    return await adapter.build_harness_config(
-        mode=payload.mode,
-        target=payload.target,
-        mcp_services=payload.mcp_services,
-    )

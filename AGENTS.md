@@ -43,7 +43,7 @@ backend/codaf/          # Python >=3.11,<3.13 FastAPI app, domain modules, CLI
   server.py             # Custom single-process dual-listener entrypoint (TCP + pre-bound Unix sock)
   api/                  # Auto-registered FastAPI routers (registry.py) + 6-route path_a_app.py
   auth/                 # Trust-boundary middleware (owner, JWKS, Origin, CSRF), install owner, secure-code sign-in, CredentialBroker, keyring
-  bootstrap/            # Pinned tool checksums, AgentSetupAdapter (zero-PAT + ug)
+  bootstrap/            # Pinned tool manifest + checksums, installed-tools probe (/api/setup/status)
   db/                   # Single-schema `codaf` migrations, LeaderLease (codaf.leader), psycopg repos
   execution/            # ExecutionTarget protocol, compiler, foreground wrapper, in_app, sandbox
   gate/                 # Deterministic TOCTOU-safe 6-check Gate
