@@ -242,15 +242,45 @@ async def test_github_not_connected_is_a_clear_reason_not_not_configured(tmp_pat
     assert all("not configured" not in r for r in outcome.reasons)
 
 
-async def test_a_github_api_rejection_becomes_the_failure_reason(tmp_path: Path) -> None:
+async def test_a_repo_saved_as_a_github_url_publishes_to_its_owner_name(tmp_path: Path) -> None:
+    # #282: run_da222c88067c's factory held the URL, so every call was /repos/https://... (404)
     origin = _Origin(tmp_path)
     bundle, sha = origin.agent_bundle("codaf/7-run_1", {"src/app.py": "VALUE = 99\n"})
-    gh = _GitHub(fail={"/pulls": httpx.Response(403, json={"message": "Resource not accessible"})})
+    gh = _GitHub()
+    outcome = await _publisher(origin, tmp_path, gh).publish_run(
+        **_kwargs(origin, bundle, sha, repo=f"https://github.com/{REPO}")
+    )
+    assert outcome.status == "in_review", outcome.reasons
+    assert gh.calls and all(path.startswith(f"/repos/{REPO}/") for _method, path in gh.calls)
+
+
+@pytest.mark.parametrize(
+    ("fail", "reason"),
+    [
+        (
+            {"/pulls": httpx.Response(403, json={"message": "Resource not accessible"})},
+            f"GitHub refused to open the pull request on {REPO} (HTTP 403: Resource not "
+            f"accessible). Check that the GitHub account you connected can push to {REPO} and "
+            "that its branch main exists, then retry the run.",
+        ),
+        (  # what the owner saw: GitHub hides a repo the token cannot use behind a 404
+            {"/git/blobs": httpx.Response(404, json={"message": "Not Found"})},
+            f"GitHub could not find {REPO} for the account you connected (HTTP 404), so the "
+            "pull request was not opened. Check the factory's repo name and that this GitHub "
+            "account can push to it, then retry the run.",
+        ),
+    ],
+    ids=["403", "404"],
+)
+async def test_a_github_api_rejection_names_the_repo_in_plain_words(
+    tmp_path: Path, fail: dict[str, httpx.Response], reason: str
+) -> None:
+    origin = _Origin(tmp_path)
+    bundle, sha = origin.agent_bundle("codaf/7-run_1", {"src/app.py": "VALUE = 99\n"})
+    gh = _GitHub(fail=fail)
     outcome = await _publisher(origin, tmp_path, gh).publish_run(**_kwargs(origin, bundle, sha))
     assert outcome.status == "needs_human"
-    [reason] = outcome.reasons
-    assert reason.startswith("GitHub rejected the publish (HTTP 403)")
-    assert "gho_test" not in reason
+    assert outcome.reasons == (reason,)
 
 
 async def test_an_unreachable_origin_is_a_failure_reason(tmp_path: Path) -> None:

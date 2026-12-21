@@ -13,6 +13,7 @@ from pathlib import Path
 from codaf.db.repos import is_chat_issue
 from codaf.github.client import GitHubClient, SignedCommitRequiredError
 from codaf.github.errors import GitHubAPIError, GitHubRateLimitError, GitHubTransportError
+from codaf.github.public_repo import owner_name
 from codaf.github.vault import GitHubAuthError
 from codaf.publisher.bundle_checker import BundleChecker, BundleCheckPolicy
 
@@ -34,6 +35,22 @@ class PublishOutcome:
 
 def _needs_human(reason: str) -> PublishOutcome:
     return PublishOutcome(status="needs_human", reasons=(reason[:_MAX_REASON_CHARS],))
+
+
+def _github_refused(exc: GitHubAPIError, *, repo: str, base_branch: str) -> str:
+    """Why GitHub refused, in the owner's words, naming the repo it tried (#282). The message is
+    token-free (``safe_upstream_message``)."""
+    if exc.status_code == 404:  # GitHub answers 404, not 403, for a repo the token cannot use
+        return (
+            f"GitHub could not find {repo} for the account you connected (HTTP 404), so the "
+            "pull request was not opened. Check the factory's repo name and that this GitHub "
+            "account can push to it, then retry the run."
+        )
+    return (
+        f"GitHub refused to open the pull request on {repo} (HTTP {exc.status_code}: "
+        f"{exc.message}). Check that the GitHub account you connected can push to {repo} and "
+        f"that its branch {base_branch} exists, then retry the run."
+    )
 
 
 class GitHubPublisher:
@@ -88,6 +105,7 @@ class GitHubPublisher:
         origin_bare_path: Path | None = None,
         policy: BundleCheckPolicy | None = None,
     ) -> PublishOutcome:
+        repo = owner_name(repo)  # a factory saved before #282 may hold the repo's URL
         if origin_bare_path is None:
             try:
                 origin_bare_path = await self._origin_for(repo, base_sha)
@@ -144,10 +162,7 @@ class GitHubPublisher:
         except GitHubRateLimitError:
             return _needs_human("GitHub rate limit reached while opening the pull request; retry")
         except GitHubAPIError as exc:
-            # GitHubAPIError messages are token-free (safe_upstream_message).
-            return _needs_human(
-                f"GitHub rejected the publish (HTTP {exc.status_code}): {exc.message}"
-            )
+            return _needs_human(_github_refused(exc, repo=repo, base_branch=base_branch))
         except GitHubTransportError as exc:
             return _needs_human(f"Could not reach GitHub to open the pull request ({exc})")
 

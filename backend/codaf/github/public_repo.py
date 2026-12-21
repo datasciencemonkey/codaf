@@ -66,6 +66,16 @@ def repo_slug(repo: str) -> str:
     return url.removeprefix(_GITHUB_PREFIX).removesuffix(".git")
 
 
+def owner_name(repo: str) -> str:
+    """``owner/name`` for any repo ``repo_slug`` accepts (a GitHub URL too), else ``repo``
+    unchanged: the GitHub REST paths are ``/repos/<owner>/<name>/...`` (#282), while the clone
+    rules still judge (and refuse) anything else at launch."""
+    try:
+        return repo_slug(repo)
+    except ValueError:
+        return repo
+
+
 async def lookup_public_repo(
     slug: str,
     *,
