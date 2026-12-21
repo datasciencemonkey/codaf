@@ -145,6 +145,20 @@ describe("AgentPanel", () => {
     expect(within(raised).getAllByText(/acme\/web/).length).toBeGreaterThan(0);
   });
 
+  it("says it is asking Genie One while Genie works, and keeps that line in the answer (#272, #269)", async () => {
+    const api = createFakeApi("runsInFlight");
+    await openFloor(api);
+    await say("how many partners validated a connector this quarter?");
+    await advance(api, 300);
+    const line = "I'm going to gather context from Genie before I answer your question.";
+    const turns = () => within(panel()).getAllByRole("listitem").filter((li) => li.dataset.kind === "agent");
+    await waitFor(() => expect(turns().at(-1)!.textContent).toContain(line));
+    expect(turns().at(-1)!.dataset.status).toBe("streaming");
+    await advance(api, 3000);
+    await waitFor(() => expect(turns().at(-1)!.dataset.status).toBe("done"));
+    expect(within(turns().at(-1)!).getAllByText(line)).toHaveLength(1);
+  });
+
   it("says a retired action on an old card isn't available here, instead of doing nothing (#269)", async () => {
     const api = createFakeApi("runsInFlight");
     const old = api.fake.world.conversation.turns.find((t) => t.role === "agent")!;

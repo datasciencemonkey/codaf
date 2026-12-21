@@ -1,0 +1,18 @@
+/*
+ * The chat turn's own lines (#269), kept apart from the panel chrome in agentPanel.styles.css.
+ */
+
+/* PartyFact's "asking Genie One" line, kept above Genie's card: the reply's own type */
+.fp-turn-lead {
+  margin: 0;
+  font-size: 15px;
+  line-height: 24px;
+}
+
+/* What a run the turn started still waits on, beside its chip */
+.fp-turn-run-note {
+  align-self: center;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+}

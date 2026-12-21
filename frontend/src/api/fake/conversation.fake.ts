@@ -214,6 +214,7 @@ function replyFor(world: World, surfaceId: string, prompt: string): ReplyStep[] 
       { at: 2000, update: { status: "done" } },
     ];
   }
+  if (/^(how many|who|which partners|what's on)\b/i.test(prompt.trim())) return genieReply(surfaceId, title);
   const validate = /^validate\s+([\w.-]+\/[\w.-]+)\s*:\s*(.+)$/i.exec(prompt.trim());
   if (validate) {
     const [, repo, what] = validate;
@@ -230,6 +231,42 @@ function replyFor(world: World, surfaceId: string, prompt: string): ReplyStep[] 
     { at: 800, update: at(1, [first]) },
     { at: 1600, update: at(2, [first, md("p2", "Tell me a repo and what to check, as `validate org/repo: what to check`.")]) },
     { at: 2000, update: { status: "done" } },
+  ];
+}
+
+/** PartyFact's own line before a Genie One answer (`agentbricks/prompt.py` `GENIE_PREAMBLE`). */
+const GENIE_PREAMBLE = "I'm going to gather context from Genie before I answer your question.";
+
+/**
+ * A business question, as the agent routes it to Genie One (#272): its progress card leads with
+ * PartyFact's line while Genie works, Genie's own card stands in once Genie answers, and the
+ * final card leads with the line again (`agentbricks/agent.py` `_progress`, `_final_envelope`).
+ */
+function genieReply(surfaceId: string, title: string): ReplyStep[] {
+  const answer = "12 partners validated a connector this quarter, 3 more than last quarter.";
+  return [
+    { at: 0, update: { activity: "Asking Genie" } },
+    {
+      at: 300,
+      update: {
+        surface: asSurface(
+          card(surfaceId, 1, title, [
+            { id: "stream-status", component: "Badge", props: { label: "Querying Genie One…", tone: "info" } },
+            md("stream-md", GENIE_PREAMBLE),
+          ])
+        ),
+      },
+    },
+    { at: 2500, update: { activity: null, surface: asSurface(card(surfaceId, 2, "Genie One", [md("genie-md", answer)])) } },
+    {
+      at: 3200,
+      update: {
+        status: "done",
+        surface: asSurface(
+          card(surfaceId, 3, "PartyFact", [md("genie-preamble-md", GENIE_PREAMBLE), md("final-narration-md", `Genie One says: ${answer}`)])
+        ),
+      },
+    },
   ];
 }
 

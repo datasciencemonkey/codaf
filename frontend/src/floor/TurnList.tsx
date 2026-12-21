@@ -1,9 +1,10 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { A2UISurface, type A2UIEnvelope } from "../a2ui/A2UISurface";
+import { A2UISurface, type A2UIComponentNode, type A2UIEnvelope } from "../a2ui/A2UISurface";
 import { envelopeOf } from "../api/conversation";
 import type { RunView, TurnView } from "../api/types";
 import { formatElapsed } from "./agentPanelModel";
 import { bayNumber } from "./floorModel";
+import "./turn.styles.css";
 
 /**
  * The conversation in the agent panel (Floorplan spec §2.5): the owner's words and the agent's
@@ -68,6 +69,24 @@ function withoutEcho(envelope: A2UIEnvelope, echo: string | null): A2UIEnvelope 
   return { ...envelope, message: { ...envelope.message, updateComponents: { ...envelope.message.updateComponents!, components } } };
 }
 
+/**
+ * PartyFact's own line before a Genie One answer (`agentbricks/prompt.py` `GENIE_PREAMBLE`,
+ * #272): the backend, not the model, puts it first in the turn's progress cards and its final
+ * card. Genie's own card, which stands in for the reply between the two, does not carry it.
+ */
+export const GENIE_PREAMBLE = "I'm going to gather context from Genie before I answer your question.";
+
+function says(nodes: readonly A2UIComponentNode[], text: string, depth = 0): boolean {
+  return (
+    depth <= 12 &&
+    nodes.some(
+      (n) =>
+        ((n.component === "Markdown" || n.component === "Text") && typeof n.props?.text === "string" && n.props.text.includes(text)) ||
+        says(n.children ?? [], text, depth + 1)
+    )
+  );
+}
+
 function AgentGlyph() {
   return (
     <svg className="fp-turn-glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
@@ -95,10 +114,17 @@ function AgentTurn({
   const envelope = served ? withoutEcho(served, echo) : null;
   const streaming = turn.status === "streaming";
   const started = Date.parse(turn.started_at ?? turn.created_at);
+  // Once the turn has said it is asking Genie One, the line stays in the turn (#269), above a
+  // card that doesn't say it (Genie's own), and once only when the card does (the final one)
+  const saysGenie = envelope !== null && says(envelope.message.updateComponents?.components ?? [], GENIE_PREAMBLE);
+  const askedGenie = useRef(false);
+  if (saysGenie) askedGenie.current = true;
+  const keepGenieLine = askedGenie.current && !saysGenie && envelope !== null;
   return (
     <li className="fp-turn" data-kind="agent" data-status={turn.status}>
       <AgentGlyph />
       <div className="fp-turn-body">
+        {keepGenieLine && <p className="fp-turn-lead">{GENIE_PREAMBLE}</p>}
         {envelope ? (
           <div className="fp-turn-surface" data-streaming={streaming || undefined}>
             <A2UISurface

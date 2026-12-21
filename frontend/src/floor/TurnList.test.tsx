@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { RunView, TurnView } from "../api/types";
-import { TurnList, type TurnListProps } from "./TurnList";
+import { GENIE_PREAMBLE, TurnList, type TurnListProps } from "./TurnList";
 
 // Floorplan S2 (#210, spec §2.5, §2.8): the conversation, newest at the bottom.
 
@@ -107,6 +107,33 @@ describe("TurnList", () => {
     expect(screen.getByRole("alert").textContent).toContain("Couldn't finish that reply. Try again.");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(props.onRetry).toHaveBeenCalledWith("c");
+  });
+
+  it("keeps PartyFact's Genie line in the turn while Genie's own card stands in for the reply (#272, #269)", () => {
+    const card = (seq: number, texts: string[]) =>
+      ({
+        envelope_seq: seq,
+        surface_id: "g",
+        message: {
+          version: "1.0",
+          updateComponents: { surfaceId: "g", components: texts.map((text, i) => ({ id: `m${i}`, component: "Markdown", props: { text } })) },
+        },
+      }) as TurnView["surface"];
+    const lead = () => screen.queryAllByText(GENIE_PREAMBLE);
+    const asking = turn("g", "agent", { status: "streaming", surface: card(1, [GENIE_PREAMBLE]) });
+    const { rerender, props } = list([turn("g:owner", "owner"), asking]);
+    expect(lead()).toHaveLength(1);
+
+    // Genie One's card has no such line: the turn keeps it above, once
+    const genie = { ...asking, surface: card(2, ["12 partners validated a connector this quarter."]) };
+    rerender(<TurnList {...props} turns={[turn("g:owner", "owner"), genie]} />);
+    expect(lead()).toHaveLength(1);
+    expect(screen.getByText("12 partners validated a connector this quarter.")).toBeTruthy();
+
+    // The final card leads with it itself: still once
+    const done = { ...genie, status: "done" as const, surface: card(3, [GENIE_PREAMBLE, "12 partners, per Genie One."]) };
+    rerender(<TurnList {...props} turns={[turn("g:owner", "owner"), done]} />);
+    expect(lead()).toHaveLength(1);
   });
 
   it("mounts only the newest turns, shows earlier ones on request, then loads older pages", () => {
