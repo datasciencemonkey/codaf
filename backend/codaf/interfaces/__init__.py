@@ -1,8 +1,8 @@
 """PartyFact v1 contracts (#137): the seams issues 4, 5 and 6 build against in parallel.
 
 * ``credentials``: ``CredentialProvider`` and the §6.4 background identity matrix.
-* ``sandbox``: ``SandboxClient`` (create/exec/stream/upload/download/delete), spec §7.
-* ``fake_sandbox``: ``InMemorySandboxClient``, the test fake honouring the same contract.
+* ``sandbox``: ``SandboxClient`` (create/exec/stream/upload/download/delete), spec §7. Its test
+  fake, ``InMemorySandboxClient``, lives in ``tests/fake_sandbox.py``.
 * ``main_agent``: ``MainAgent`` (§5.1); contract only.
 * ``worker``: ``prepare_worker(sandbox_client, attempt) -> PreparedWorker`` (§9.0).
 * ``components``: named slots behind ``codaf.runtime.register_component`` (§18).

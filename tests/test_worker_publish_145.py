@@ -13,12 +13,12 @@ from typing import Any
 
 import httpx
 import psycopg
+from tests.fake_sandbox import ExecCall, InMemorySandboxClient
 
 from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
 from codaf.db.repos import FactoryConfig, FactoryRepo, RunEventRepo
 from codaf.execution.sandbox import SandboxDispatcher
 from codaf.interfaces.credentials import BrokerCredentialProvider
-from codaf.interfaces.fake_sandbox import ExecCall, InMemorySandboxClient
 from codaf.interfaces.sandbox import ExecResult
 from codaf.interfaces.worker import (
     AGENT_BINARIES,

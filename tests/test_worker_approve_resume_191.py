@@ -18,6 +18,7 @@ from typing import Any
 
 import httpx
 import psycopg
+from tests.fake_sandbox import ExecCall, InMemorySandboxClient
 
 from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
@@ -28,7 +29,6 @@ from codaf.execution.sandbox import SandboxDispatcher
 from codaf.execution.worker_bootstrap import files
 from codaf.execution.worker_bootstrap.settings import WorkerGuardSettings
 from codaf.interfaces.credentials import BrokerCredentialProvider
-from codaf.interfaces.fake_sandbox import ExecCall, InMemorySandboxClient
 from codaf.interfaces.sandbox import ExecResult
 from codaf.interfaces.worker import (
     AGENT_BINARIES,

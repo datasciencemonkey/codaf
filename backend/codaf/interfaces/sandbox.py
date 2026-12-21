@@ -1,7 +1,7 @@
 """SandboxClient: the one seam between PartyFact and Databricks Sandboxes (spec §7, §15).
 
 Issue 5 implements it over the Databricks Python SDK (``w.sandbox.*``); tests use
-``codaf.interfaces.fake_sandbox.InMemorySandboxClient``. Nothing else talks to Sandboxes.
+``tests/fake_sandbox.py``'s ``InMemorySandboxClient``. Nothing else talks to Sandboxes.
 
 Contract (every implementation, real or fake):
 
