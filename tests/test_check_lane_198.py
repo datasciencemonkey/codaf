@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+from pathlib import Path
+
 import pytest
 from scripts.check_lane import lane_of, main, violations
+
+FIXTURES = Path(__file__).parent / "fixtures" / "contract-compat"
 
 
 @pytest.mark.parametrize(
@@ -44,3 +50,32 @@ def test_main_is_a_no_op_without_a_lane_branch(monkeypatch: pytest.MonkeyPatch) 
     # A push to main (or any non-PR run) has no GITHUB_HEAD_REF: nothing is checked, not even git
     monkeypatch.delenv("GITHUB_HEAD_REF", raising=False)
     assert main(["--base", "does-not-exist"]) == 0
+
+
+def _git(repo: Path, *args: str) -> None:
+    identity = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+    subprocess.run(  # noqa: S603
+        ["git", "-C", str(repo), *args],  # noqa: S607
+        check=True,
+        capture_output=True,
+        env={**os.environ, **identity},
+    )
+
+
+@pytest.mark.parametrize(("contract", "status"), [("additive", 0), ("breaking", 1)])
+def test_be_branch_carries_a_regenerated_contract_only_when_additive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, contract: str, status: int
+) -> None:
+    # #204: scripts/check_contract_compat.py decides, against the real git history
+    openapi = tmp_path / "shared" / "openapi.json"
+    openapi.parent.mkdir()
+    openapi.write_bytes((FIXTURES / "base.json").read_bytes())
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "--no-gpg-sign", "-m", "base")
+    _git(tmp_path, "switch", "-q", "-c", "pr")
+    openapi.write_bytes((FIXTURES / f"{contract}.json").read_bytes())
+    _git(tmp_path, "commit", "-q", "--no-gpg-sign", "-am", contract)
+    monkeypatch.chdir(tmp_path)
+    assert main(["--branch", "factory/code-a-f/be-issue-1-x", "--base", "main"]) == status

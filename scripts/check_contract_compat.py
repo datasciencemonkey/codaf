@@ -204,7 +204,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not change.breaking:
             print(f"  additive: {change}")
     if not breaking:
-        print(f"check_contract_compat: the contract change against {args.base} is additive")
+        print(f"check_contract_compat: no breaking contract change against {args.base}")
         return 0
     print(f"check_contract_compat: breaking against {args.base}:", file=sys.stderr)
     for change in breaking:
