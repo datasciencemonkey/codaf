@@ -26,8 +26,11 @@ One attempt, end to end (``SandboxTarget``):
 **Omnigent-session workers** (``CODAF_WORKER_MODE=omni``, #217; Claude only, and only with a
 known workspace id, else headless): ``ug upgrade`` runs before step 2 (ucode writes root files
 through the image's ``sudo``, which the hardening removes), the wrapper runs with ``--omni`` and
-an ``omni`` manifest block (a new host id per attempt), and the poll also reads the session id
-the wrapper writes to ``omni.json``, bound to that host id.
+an ``omni`` manifest block (a new host id per attempt) and starts the host. Once the host is
+online **the app opens the session** on the owner's credential (#253, ``omni.OmniSessions``:
+the pinned ``claude-native-ui`` definition only), records its id as the run's link and hands it
+to the wrapper (``omni.SESSION_HANDOFF_FILE``), which posts the task and waits for that session
+to go idle.
 5. **download** (``download_artifacts``): every file is hostile: type and size checked remotely,
    capped while reading, written locally with ``O_CREAT|O_EXCL|O_NOFOLLOW`` into a fresh
    directory. The worker then runs ``BundleChecker`` through the publisher.
@@ -214,6 +217,9 @@ UG_POLL_SH = 'cat "$1" 2>/dev/null || echo PENDING'
 UG_LEFT_SH = "pgrep -a -u \"$(id -u)\" -f '(^|/)[u]g( |$)|(^|/)[u]code( |$)'"
 UG_UPGRADE_TIMEOUT_SECONDS = 240.0
 UG_POLL_SECONDS = 3.0
+# #253: the app waits this long for the attempt's Omnigent host (online in 5-10 s live, #199).
+OMNI_HOST_ONLINE_TIMEOUT_SECONDS = 180.0
+OMNI_POLL_SECONDS = 3.0
 
 
 class AttemptState(StrEnum):
@@ -281,7 +287,8 @@ class SandboxAttemptRecord:
     result_at: datetime | None = None
     ended_at: datetime | None = None
     deleted_at: datetime | None = None
-    # #217: an Omnigent-session attempt's host (set at launch) and session (from omni.json).
+    # #217: an Omnigent-session attempt's host (set at launch) and the session the app opened on
+    # it (#253): never an id read from the Sandbox.
     omni_host_id: str | None = None
     omni_session_id: str | None = None
 
@@ -420,7 +427,7 @@ class SandboxTarget:
         monotonic: Callable[[], float] = time.monotonic,
         worker_mode: str = "headless",
         workspace_id: str | None = None,
-        omni_verifier: Callable[[str, str], Awaitable[bool | None]] | None = None,
+        omni_sessions: omni.OmniSessions | None = None,
     ) -> None:
         self._client = client
         self._credentials = credentials
@@ -445,19 +452,18 @@ class SandboxTarget:
         self.attempt: SandboxAttemptRecord | None = None
         # Omnigent sessions run claude-native only, and the session link needs the `?o=` id.
         self._workspace_id = workspace_id
-        self._omni_verifier = omni_verifier
-        self._omni_rejected: set[str] = set()
+        self._omni_sessions = omni_sessions
         self.omni = (
             worker_mode == "omni"
             and self._harness is AgentHarness.CLAUDE
             and isinstance(workspace_id, str)
             and omni.WORKSPACE_ID_RE.fullmatch(workspace_id) is not None
-            and omni_verifier is not None
+            and omni_sessions is not None
         )
         if worker_mode == "omni" and not self.omni:
             logger.warning(
-                "CODAF_WORKER_MODE=omni needs the claude harness, a workspace id and a session "
-                "check; this run runs headless"
+                "CODAF_WORKER_MODE=omni needs the claude harness, a workspace id and the app's "
+                "Omnigent client; this run runs headless"
             )
 
     def set_resume(self, plan: approvals.ResumePlan) -> None:
@@ -626,6 +632,18 @@ class SandboxTarget:
             self._mark(AttemptState.FAILED, "launch_failed")
             raise SandboxRunError("launch_failed", f"agent launch failed: {exc}") from exc
         self._mark(AttemptState.LAUNCHED)
+        if self.omni:
+            try:
+                await self._bounded(handle, "Omnigent session", self._open_omni_session(handle))
+            except SandboxRunError as exc:
+                if exc.failure_reason != "timed_out":
+                    self._mark(AttemptState.FAILED, exc.failure_reason)
+                    await self._cleanup_quietly(handle)
+                raise
+            except Exception as exc:  # e.g. the handoff upload: no session the wrapper can use
+                self._mark(AttemptState.FAILED, "omni_session_failed")
+                await self._cleanup_quietly(handle)
+                raise SandboxRunError("omni_session_failed", f"Omnigent session: {exc}") from exc
         await self._wait_for_result(handle, attempt.run_folder)
         return TargetHandle(
             target=handle.target,
@@ -686,7 +704,6 @@ class SandboxTarget:
                 "workspace_id": self._workspace_id,
                 "host_id": host_id,
                 "host_name": sid,
-                "title": f"PartyFact run {handle.run_id}",
             }
             self.attempt.omni_host_id = host_id
             mode_args = [*(wip_args or ["", ""]), "omni"]
@@ -804,8 +821,6 @@ class SandboxTarget:
         errors = 0
         dead_reads = 0
         while True:
-            if self.omni:
-                await self._read_omni_session(run_folder)
             try:
                 alive = await self._worker_alive(handle.sandbox_id)
                 present = await self._reader.read_file(result_path, max_bytes=RESULT_JSON_MAX_BYTES)
@@ -863,25 +878,38 @@ class SandboxTarget:
         tail = _TOKEN_SHAPES.sub("[redacted]", res.stdout or "")
         logger.warning("Lost attempt %s: launch.log tail:\n%s", handle.run_id, tail)
 
-    async def _read_omni_session(self, run_folder: str) -> None:
-        """Record the session id the wrapper wrote to ``omni.json`` (once, for this host)."""
-        record = self.attempt
-        if record is None or record.omni_host_id is None or record.omni_session_id is not None:
-            return
+    async def _open_omni_session(self, handle: TargetHandle) -> None:
+        """#253: once the wrapper's host is online, the app opens the attempt's session on the
+        owner's credential, records its id as the run's link, and hands it to the wrapper.
+
+        The agent holds the owner's identity too (the Sandbox token) and knows its host id, so
+        any id read back from the Sandbox could be a decoy (#217); this one never was. The
+        wrapper reads the handoff before it posts the task, so before any agent turn. A wrapper
+        that ended first (no hardening, a failed clone) leaves its result.json to the poll.
+        """
+        record, sessions = self.attempt, self._omni_sessions
+        assert record is not None and record.omni_host_id is not None and sessions is not None
+        assert handle.sandbox_id is not None
+        host_id = record.omni_host_id
+        until = self._monotonic() + OMNI_HOST_ONLINE_TIMEOUT_SECONDS
+        while not await sessions.host_online(host_id):
+            if not await self._worker_alive(handle.sandbox_id):
+                return
+            if self._monotonic() >= until:
+                raise SandboxRunError("omni_host_offline", "the Omnigent host did not come online")
+            await self._sleep(OMNI_POLL_SECONDS)
+        work = f"{WORK_ROOT}/{handle.run_id}"
         try:
-            raw = await self._reader.read_file(
-                f"{run_folder}/{omni.OMNI_FILE}", max_bytes=omni.OMNI_FILE_MAX_BYTES
+            session_id = await sessions.open_session(
+                host_id=host_id, workspace=f"{work}/repo", title=f"PartyFact run {handle.run_id}"
             )
-        except (CredentialUnavailableError, SandboxClientError):
-            return  # the link is a convenience: the next poll tries again
-        candidate = omni.session_id_from_omni_file(raw, record.omni_host_id)
-        if candidate is None or candidate in self._omni_rejected or self._omni_verifier is None:
-            return
-        verdict = await self._omni_verifier(record.omni_host_id, candidate)
-        if verdict:
-            record.omni_session_id = candidate
-        elif verdict is False:
-            self._omni_rejected.add(candidate)
+        except omni.OmniSessionError as exc:
+            raise SandboxRunError(exc.failure_reason, str(exc)) from None
+        record.omni_session_id = session_id
+        handoff = json.dumps({"host_id": host_id, "session_id": session_id}).encode()
+        await self._client.upload(
+            handle.sandbox_id, f"{work}/bundle/{omni.SESSION_HANDOFF_FILE}", handoff, mode=0o644
+        )
 
     async def poll(self, handle: TargetHandle) -> TargetStatus:
         # The start task does the remote polling; the worker only asks whether it is still busy.
@@ -978,16 +1006,16 @@ class SandboxDispatcher:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         worker_mode: str = "headless",
         workspace_id: str | None = None,
-        omni_verifier: Callable[[str, str], Awaitable[bool | None]] | None = None,
+        omni_sessions: omni.OmniSessions | None = None,
     ) -> None:
         self.client = client
         self.credentials = credentials
         self.worker_mode = worker_mode
         self.workspace_id = workspace_id
-        # #217: the owner's side of an Omnigent session id (default: the Omnigent REST API)
-        if omni_verifier is None and worker_mode == "omni" and workspace_id:
-            omni_verifier = omni.OmniSessionVerifier(workspace_host, workspace_id, credentials)
-        self.omni_verifier = omni_verifier
+        # #253: the app opens each omni attempt's session on the owner's credential
+        if omni_sessions is None and worker_mode == "omni" and workspace_id:
+            omni_sessions = omni.OmniSessions(workspace_host, workspace_id, credentials)
+        self.omni_sessions = omni_sessions
         self.prepare_worker = prepare_worker
         self.run_folder_reader = run_folder_reader
         self.workspace_host = workspace_host
@@ -1021,7 +1049,7 @@ class SandboxDispatcher:
             sleep=self._sleep,
             worker_mode=self.worker_mode,
             workspace_id=self.workspace_id,
-            omni_verifier=self.omni_verifier,
+            omni_sessions=self.omni_sessions,
         )
 
     async def reap(self, recorded_sandbox_ids: Iterable[str]) -> ReapResult:
