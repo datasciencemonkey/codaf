@@ -9,6 +9,7 @@
  *   #floor/guardrails[/<id>]   the Guardrails sheet, optionally beside one run's counts (S6)
  *   #home[/<overlay>]          Home (#271), with the same overlays over it; a run is focused
  *                              only on the Floor
+ *   #floor/archive             the Archive page, in place of the runs (#266)
  *   ?repo=<owner/repo>&group=status|repo&fake=<scenario>
  *
  * The bare URL opens the Floor (S9, #249); Home is reached from the brand and ⌘K.
@@ -27,6 +28,8 @@ export interface FloorRoute {
   guardrailsRunId?: string;
   /** Home (#271) instead of the Floor; absent on the Floor. */
   home?: true;
+  /** The Archive page (#266) is shown instead of the runs; absent otherwise. */
+  archive?: true;
 }
 
 export interface ParsedFloorHash {
@@ -67,14 +70,17 @@ const OVERLAYS: ReadonlySet<string> = new Set<FloorOverlay>(["connections", "age
 
 /** The hash for a route. Defaults (no filter, status grouping, no fake) are left out. */
 export function floorHash(route: FloorRoute): string {
-  const home = route.home === true && !route.focusedRunId;
+  // A focused run and the Archive (#266) are on the Floor
+  const home = route.home === true && !route.focusedRunId && !route.archive;
   const path = route.focusedRunId
     ? `/run/${encodeURIComponent(route.focusedRunId)}`
     : route.overlay === "guardrails" && route.guardrailsRunId
       ? `/guardrails/${encodeURIComponent(route.guardrailsRunId)}`
       : route.overlay
         ? `/${route.overlay}`
-        : "";
+        : route.archive
+          ? "/archive"
+          : "";
   const query = new URLSearchParams();
   if (route.repoFilter) query.set("repo", route.repoFilter);
   if (route.group === "repo") query.set("group", "repo");
@@ -105,6 +111,7 @@ export function parseFloorHash(hash: string): ParsedFloorHash {
   let overlay: FloorOverlay | null = null;
   let agentDock = false;
   let guardrailsRunId: string | null = null;
+  let archive = false;
   const runMatch = path.match(/^run\/([^/]+)$/);
   const guardMatch = path.match(/^guardrails\/([^/]+)$/);
   if (guardMatch) {
@@ -115,6 +122,8 @@ export function parseFloorHash(hash: string): ParsedFloorHash {
     focusedRunId = decodeSegment(runMatch[1]);
   } else if (OVERLAYS.has(path)) {
     overlay = path as FloorOverlay;
+  } else if (path === "archive") {
+    archive = true;
   } else {
     // A legacy name maps through the table; anything else is unknown and opens the Floor
     const legacy = LEGACY_FLOOR_REDIRECTS[path];
@@ -129,8 +138,10 @@ export function parseFloorHash(hash: string): ParsedFloorHash {
     group,
     fake: query.get("fake") || null,
     ...(guardrailsRunId ? { guardrailsRunId } : {}),
-    // A run is only ever focused on the Floor: #home/run/<id> opens it there
-    ...(home && !focusedRunId ? { home: true as const } : {}),
+    // A run is only ever focused on the Floor, and the Archive is a Floor page: #home/run/<id>
+    // and #home/archive open them there
+    ...(home && !focusedRunId && !archive ? { home: true as const } : {}),
+    ...(archive ? { archive: true as const } : {}),
   };
   return { route, canonical: floorHash(route), agentDock, groupSet: query.has("group") };
 }

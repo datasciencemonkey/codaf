@@ -47,18 +47,22 @@ export function useFloorRoute(): FloorRouteState {
 
   const navigate = useCallback(
     (patch: Partial<FloorRoute>) => {
-      // One path at a time: opening an overlay leaves a focused run, and focusing a run closes one
+      // One path at a time: opening an overlay leaves a focused run, and focusing a run closes one;
+      // the Archive page (#266) gives way to both, and opening it closes them
       const next: FloorRoute = {
         ...route,
-        ...(patch.overlay ? { focusedRunId: null } : {}),
-        ...(patch.focusedRunId ? { overlay: null } : {}),
-        // Going Home leaves the run and any overlay behind
-        ...(patch.home ? { focusedRunId: null, overlay: null } : {}),
+        ...(patch.overlay ? { focusedRunId: null, archive: undefined } : {}),
+        ...(patch.focusedRunId ? { overlay: null, archive: undefined } : {}),
+        // The Archive is on the Floor, not Home
+        ...(patch.archive ? { focusedRunId: null, overlay: null, home: undefined } : {}),
+        // Going Home leaves the run, any overlay and the Archive behind
+        ...(patch.home ? { focusedRunId: null, overlay: null, archive: undefined } : {}),
         ...patch,
       };
       // A filter, a grouping or a focused run is about the runs: they are on the Floor (#271)
       if (!patch.home && (patch.focusedRunId || patch.repoFilter || patch.group)) delete next.home;
       if (!next.home) delete next.home;
+      if (!next.archive) delete next.archive;
       if (patch.group) {
         try {
           window.localStorage.setItem(GROUP_STORAGE_KEY, patch.group);
