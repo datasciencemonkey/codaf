@@ -37,6 +37,8 @@ def test_wrapper_constants_match_the_interfaces() -> None:
 
 def test_claude_argv_uses_the_raw_binary_and_stream_json() -> None:
     argv = codaf_wrapper.build_harness_argv({"harness": "claude"}, "do the task")
+    # #239: like the omni session, only managed settings load (no user, project or local
+    # settings) and no MCP server from a repo's .mcp.json (verified live, omni-worker-217.md).
     assert argv == [
         "/usr/local/libexec/claude",
         "-p",
@@ -44,6 +46,8 @@ def test_claude_argv_uses_the_raw_binary_and_stream_json() -> None:
         "--output-format",
         "stream-json",
         "--verbose",
+        "--setting-sources=",
+        "--strict-mcp-config",
         "--permission-mode",
         "bypassPermissions",
     ]

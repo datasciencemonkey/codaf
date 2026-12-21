@@ -338,6 +338,9 @@ def agent_argv(prepared: PreparedWorker, prompt: str) -> list[str]:
         "--output-format",
         "stream-json",
         "--verbose",
+        # #239: managed settings only, no repo .mcp.json (codaf_wrapper.CLAUDE_ISOLATION_ARGS)
+        "--setting-sources=",
+        "--strict-mcp-config",
         "--permission-mode",
         "bypassPermissions",
     ]

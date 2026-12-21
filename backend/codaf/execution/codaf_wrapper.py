@@ -58,6 +58,12 @@ HARDENING_FILES = (
     "/etc/codex/requirements.toml",
 )
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+# Every claude launch, headless (#239) or omni (#217): `--setting-sources=` loads no user,
+# project or local settings, so a cloned repo's .claude/settings*.json cannot add permissions,
+# env or MCP approvals, and under `--setting-sources user` a user hook can rewrite a call
+# pf-guard approved (live, #199). The managed drop-in carries the gateway env and apiKeyHelper.
+# `--strict-mcp-config` ignores a repo's .mcp.json.
+CLAUDE_ISOLATION_ARGS = ("--setting-sources=", "--strict-mcp-config")
 
 
 def _git_env(work_dir: Path) -> dict[str, str]:
@@ -131,6 +137,7 @@ def build_harness_argv(manifest: dict[str, Any], instructions_text: str) -> list
         "--output-format",
         "stream-json",
         "--verbose",
+        *CLAUDE_ISOLATION_ARGS,
         "--permission-mode",
         "bypassPermissions",
     ]
@@ -441,13 +448,11 @@ DATABRICKS_CLI = "/usr/local/bin/databricks"
 OMNI_FILE = "omni.json"
 OMNI_HOST_LOG = "omni-host.log"
 CLAUDE_NATIVE_HARNESS = "claude-native"
-# `--setting-sources=` loads no user, project or local settings: under `--setting-sources user` a
-# user hook can rewrite a call pf-guard approved (live, #199). The managed drop-in carries the
-# gateway env and apiKeyHelper; `--strict-mcp-config` ignores a repo's .mcp.json. Claude runs
-# interactively in Omnigent's tmux, so a question dialog would park the turn: no AskUserQuestion
-# (one token, so the list option cannot swallow what Omnigent appends).
+# CLAUDE_ISOLATION_ARGS as headless. Claude runs interactively in Omnigent's tmux, so a question
+# dialog would park the turn: no AskUserQuestion (one token, so the list option cannot swallow
+# what Omnigent appends).
 OMNI_LAUNCH_ARGS = (
-    "--setting-sources=", "--strict-mcp-config", "--permission-mode", "bypassPermissions",
+    *CLAUDE_ISOLATION_ARGS, "--permission-mode", "bypassPermissions",
     "--disallowedTools=AskUserQuestion",
 )
 CLAUDE_NATIVE_AGENT_NAME = "claude-native-ui"  # the seeded agent (#199)
