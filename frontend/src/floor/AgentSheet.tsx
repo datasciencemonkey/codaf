@@ -192,6 +192,7 @@ export function AgentSheet({ agent, onSignIn }: { agent: AgentState; onSignIn?: 
           }
           onChooseLocation={openLocation}
           onSignIn={onSignIn}
+          onReload={() => void agent.reload()}
         />
 
         <AddSkill

@@ -963,3 +963,14 @@ summary.fp-review-row:focus-visible {
     animation: none;
   }
 }
+
+/* Why the last turn-on failed, as the server recorded it (#233): app-written, shown under the line */
+.fp-builtin-reason {
+  display: block;
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}

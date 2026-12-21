@@ -20,8 +20,9 @@ export interface AgentState extends ViewState<AgentView> {
   /** Read the agent view again (the sheet's "Try again"). */
   reload(): Promise<void>;
   /**
-   * The built-in skills went from turning on back to off: the publish failed. The view carries
-   * no reason, so the sheet can only say it didn't work.
+   * The built-in skills went from turning on back to off while this page watched: the publish
+   * failed just now (an alert). The reason, here or after a reload, is the view's
+   * `builtin.failed_reason` (#233).
    */
   turnOnFailed: boolean;
 }

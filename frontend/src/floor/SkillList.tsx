@@ -214,9 +214,15 @@ function BuiltinBox({
           </p>
         )}
       </div>
-      {(error || failed) && (
-        <p className="fp-sheet-error" role="alert">
+      {(error || failed || builtin.failed_reason) && (
+        // An alert only for what just happened here; a failure the view keeps is not news
+        <p className="fp-sheet-error" role={error || failed ? "alert" : undefined}>
           {error ?? "Couldn't turn on built-in skills. Try again."}
+          {builtin.failed_reason && (
+            <span className="fp-builtin-reason">
+              <AgentText text={builtin.failed_reason} />
+            </span>
+          )}
         </p>
       )}
     </div>
@@ -240,6 +246,7 @@ export function SkillList({
   onRemove,
   onChooseLocation,
   onSignIn,
+  onReload,
 }: {
   view: AgentView;
   turnOnFailed: boolean;
@@ -250,13 +257,19 @@ export function SkillList({
   onRemove(skill: SkillView): void;
   onChooseLocation(): void;
   onSignIn?: () => void;
+  /** Read the agent view again (after Unity Catalog couldn't be read). */
+  onReload(): void;
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const toggle = (key: string) => setExpanded((open) => (open === key ? null : key));
   const loc = view.skills_location;
-  // No Unity Catalog skills means "none" only when the catalog could be read; added skills are
-  // PartyFact's own records, listed signed in or not
-  const unread = !loc.can_write ? "Sign in with a code to list your skills." : !loc.catalog ? "Save the catalog to list your skills." : null;
+  // No Unity Catalog skills means "none" only when the catalog could be read (#233: a failed read
+  // has its own reason); added skills are PartyFact's own records, listed signed in or not
+  const unread = !loc.can_write
+    ? "Sign in with a code to list your skills."
+    : !loc.catalog
+      ? "Save the catalog to list your skills."
+      : loc.list_failed_reason;
 
   return (
     <div className="fp-skills">
@@ -305,8 +318,20 @@ export function SkillList({
                   );
                 })}
               </>
+            ) : group === "unity_catalog" && unread ? (
+              <p className="fp-muted fp-skill-empty">
+                <AgentText text={unread} />
+                {loc.list_failed_reason && unread === loc.list_failed_reason && (
+                  <>
+                    {" "}
+                    <button type="button" className="fp-text-btn" onClick={onReload}>
+                      Try again
+                    </button>
+                  </>
+                )}
+              </p>
             ) : skills.length === 0 ? (
-              <p className="fp-muted fp-skill-empty">{(group === "unity_catalog" && unread) || "No skills yet."}</p>
+              <p className="fp-muted fp-skill-empty">No skills yet.</p>
             ) : (
               <Rows
                 skills={skills}
