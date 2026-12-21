@@ -380,10 +380,13 @@
   overflow-wrap: anywhere;
 }
 
-/* The agent's own words take the feed's width under their time and kind, in the reading face */
+/* The agent's own words take the feed's width under their time and kind, in the reading face,
+   behind the quotation rule (AGENTS.md invariant 9): never mistaken for the app's own copy */
 .fp-feed-row[data-voice="agent"] .fp-feed-text {
   grid-column: 1 / -1;
-  padding: 0 0 var(--space-1);
+  margin: 2px 0 var(--space-1);
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--rule-strong);
   font-family: var(--font-sans);
   font-size: 13px;
   line-height: 20px;

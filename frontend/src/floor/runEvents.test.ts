@@ -42,6 +42,10 @@ describe("eventWords", () => {
     // Codex's own message and command, which the server leaves as JSON
     expect(words("item.completed", '{"item": {"id": "i1", "type": "agent_message", "text": "All 12 tests pass."}}')).toBe("All 12 tests pass.");
     expect(words("item.started", '{"item": {"type": "command_execution", "command": "pytest -q", "status": "in_progress"}}')).toBe("$ pytest -q");
+    // Its result keeps its output and exit code: shown whole
+    const failed = '{"item": {"type": "command_execution", "command": "pytest -q", "aggregated_output": "2 failed", "exit_code": 1, "status": "failed"}}';
+    expect(words("item.completed", failed)).toBe(failed);
+    expect(words("item.completed", '{"item": {"type": "agent_message", "text": "  "}}')).toBe('{"item": {"type": "agent_message", "text": "  "}}');
   });
 });
 

@@ -78,9 +78,10 @@ export function eventWords(e: RunEventView, bayOf: (runId: string) => number | n
   };
   const run = (id: string) => `run ${bay(id)}`;
   // Codex --json, which the server leaves as JSON: its own message, and a command it runs
+  // (a finished command keeps its output and exit code: it is shown whole, below)
   const item = isObject(data.item) ? data.item : null;
-  if (item?.type === "agent_message" && typeof item.text === "string") return item.text;
-  if (item?.type === "command_execution" && typeof item.command === "string") return `$ ${item.command}`;
+  if (e.kind === "item.completed" && item?.type === "agent_message" && typeof item.text === "string" && item.text.trim()) return item.text;
+  if (e.kind === "item.started" && item?.type === "command_execution" && typeof item.command === "string") return `$ ${item.command}`;
   const attempt = typeof data.attempt === "number" ? ` · attempt ${data.attempt}` : "";
   if (e.kind === "run_retried" && typeof data.parent_run_id === "string") return `Retry of ${run(data.parent_run_id)}${attempt}`;
   if (e.kind === "approvals_resumed" && typeof data.child_run_id === "string") return `Continued as ${run(data.child_run_id)}${attempt}`;
@@ -111,5 +112,6 @@ export function feedVoice(e: RunEventView): "agent" | null {
   if (AGENT_KINDS.has(e.kind)) return json ? null : "agent";
   if (!json) return null;
   const data = parse(e.text);
-  return isObject(data) && isObject(data.item) && data.item.type === "agent_message" && typeof data.item.text === "string" ? "agent" : null;
+  const item = isObject(data) && isObject(data.item) ? data.item : null;
+  return e.kind === "item.completed" && item?.type === "agent_message" && typeof item.text === "string" && item.text.trim() ? "agent" : null;
 }

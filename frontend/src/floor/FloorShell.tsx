@@ -130,7 +130,7 @@ export function FloorShell() {
     enabled: notifications.enabled,
     ready: runs.view !== null && approvals.view !== null,
     onOpen: (n: FloorNotice) => {
-      if ("run" in n.open) return navigate({ focusedRunId: n.open.run });
+      if ("run" in n.open) return navigate({ overlay: null, focusedRunId: n.open.run });
       const { card } = n.open;
       navigate({ overlay: null, focusedRunId: null });
       // After the closed overlay gives the Floor back
