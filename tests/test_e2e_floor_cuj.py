@@ -2402,13 +2402,13 @@ def test_floor_first_session_in_real_chrome(
         page.screenshot(path=str(shots / "271-home-hover-1440x900-light.png"))
         # The second action opens the agent's composer, docked beside Home
         if page.locator(".fp-agent").get_attribute("data-size") != "pill":
-            page.get_by_role("button", name="Close the agent panel").click()
+            page.get_by_role("button", name="Collapse to the composer").click()
         assert page.locator(".fp-agent").get_attribute("data-size") == "pill"
         home.get_by_role("button", name="Tell the agent what to validate").click()
         assert page.locator(".fp-agent").get_attribute("data-size") == "dock"
         focused = page.evaluate("document.activeElement.getAttribute('aria-label')")
         assert focused == "Message to the agent"
-        page.get_by_role("button", name="Close the agent panel").click()
+        page.get_by_role("button", name="Collapse to the composer").click()
         # ⌘K goes to the Floor and back; Open the Floor is a plain link to it
         for command, landing in (("Open the Floor", "#floor"), ("Home", "#home")):
             page.keyboard.press("Control+k")
