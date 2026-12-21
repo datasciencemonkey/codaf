@@ -1970,7 +1970,9 @@ def _check_sandboxes_290(browser: Any, origin: str, seen: _Seen, shots: Path) ->
     # As the owner sees it on any screen: picked, running, with Stop and Delete
     for theme in THEMES:
         for view, size in views(VIEWS).items():
-            ctx, pg = _open_page(browser, origin, seen, size, theme, "/#floor/agent", _PAST_FIRST_RUN)
+            ctx, pg = _open_page(
+                browser, origin, seen, size, theme, "/#floor/agent", _PAST_FIRST_RUN
+            )
             box = sandboxes(pg).get_by_role("list", name="Reusable Sandboxes")
             expect(box.get_by_role("radio")).to_be_checked()
             violations = pg.evaluate(_SHEET_VIOLATIONS_JS)
