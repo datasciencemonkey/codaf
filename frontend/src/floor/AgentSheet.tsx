@@ -41,6 +41,7 @@ export function AgentSheet({ agent, onSignIn }: { agent: AgentState; onSignIn?: 
   const [locationOpen, setLocationOpen] = useState<boolean | null>(null);
   const reviewHeads = useRef(new Map<string, HTMLHeadingElement>());
   const knownReviews = useRef<ReadonlySet<string> | null>(null);
+  const turnOnAsked = useRef(false);
   const locationInput = useRef<HTMLInputElement>(null);
 
   /**
@@ -78,15 +79,20 @@ export function AgentSheet({ agent, onSignIn }: { agent: AgentState; onSignIn?: 
     const f = focusAfter.current;
     if (!f) return;
     focusAfter.current = null;
-    if (!f.from.isConnected) f.to.current?.focus();
+    // Gone with the re-read, or folded away in a disclosure that closed
+    const hidden = !f.from.isConnected || (f.from.closest("details:not([open])") !== null && !f.from.closest("summary"));
+    if (hidden) f.to.current?.focus();
   });
 
-  // Built-in skills that came on while the sheet is open say so once
+  // Built-in skills that came on while the sheet is open say so once, even when the publish
+  // finished before the first re-read; the box and its button leave, so focus goes to the line
   const builtin = view?.builtin.state ?? null;
   const lastBuiltin = useRef(builtin);
   useEffect(() => {
-    if (lastBuiltin.current === "turning_on" && builtin === "on") {
+    if (builtin === "on" && lastBuiltin.current !== "on" && (lastBuiltin.current === "turning_on" || turnOnAsked.current)) {
+      turnOnAsked.current = false;
       setSkillsSaid({ text: "Built-in skills are on. The agent in chat can read them now.", tone: "ok" });
+      if (document.activeElement === document.body) skillsLine.current?.focus();
     }
     lastBuiltin.current = builtin;
   }, [builtin]);
@@ -104,7 +110,15 @@ export function AgentSheet({ agent, onSignIn }: { agent: AgentState; onSignIn?: 
   }, [pendingIds]);
 
   if (!view) {
-    return <p className="fp-muted">{error ? "Couldn't load the agent. Try again." : "Loading…"}</p>;
+    if (!error) return <p className="fp-muted">Loading…</p>;
+    return (
+      <p className="fp-sheet-error" role="alert">
+        Couldn't load skills. Try again.{" "}
+        <button type="button" className="fp-text-btn" onClick={() => void agent.reload()}>
+          Try again
+        </button>
+      </p>
+    );
   }
 
   const loc = view.skills_location;
@@ -146,6 +160,7 @@ export function AgentSheet({ agent, onSignIn }: { agent: AgentState; onSignIn?: 
                     key={`${a.addition_id}:${a.bundle_sha256}`}
                     addition={a}
                     blocked={reviewBlocked}
+                    canDiscard={loc.can_write}
                     busy={busy.has(key)}
                     error={errors[key] ?? null}
                     headingRef={(el) => {
@@ -166,7 +181,12 @@ export function AgentSheet({ agent, onSignIn }: { agent: AgentState; onSignIn?: 
           turnOnError={errors["turn_on"] ?? null}
           turningOn={busy.has("turn_on")}
           removing={[...busy].find((k) => k.startsWith("skill:"))?.slice(6) ?? null}
-          onTurnOn={() => void doAct("turn_on", { type: "turn_on_builtin" })}
+          onTurnOn={() => {
+            turnOnAsked.current = true;
+            void doAct("turn_on", { type: "turn_on_builtin" }).then((ok) => {
+              if (!ok) turnOnAsked.current = false;
+            });
+          }}
           onRemove={(skill) =>
             void doAct(`skill:${skill.skill_id}`, { type: "remove_skill", skill }, { say: setSkillsSaid, line: skillsLine, errorsToLine: true })
           }
@@ -192,7 +212,7 @@ export function AgentSheet({ agent, onSignIn }: { agent: AgentState; onSignIn?: 
           onOpen={setLocationOpen}
           busy={busy.has("location")}
           error={errors["location"] ?? null}
-          onSave={(catalog) => void doAct("location", { type: "save_location", catalog }, { say: setSkillsSaid })}
+          onSave={(catalog) => void doAct("location", { type: "save_location", catalog }, { say: setSkillsSaid, line: skillsLine })}
           inputRef={locationInput}
         />
       </section>

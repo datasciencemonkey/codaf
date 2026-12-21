@@ -60,8 +60,8 @@ export async function checkShownBundle(addition: SkillAdditionView): Promise<Bun
   const unshown = addition.files.map((f) => f.path).filter((path) => !shown.has(path));
   // A file that is neither shown nor an image is one the owner was never shown
   if (unshown.some((path) => !IMAGE.test(path))) return { kind: "mismatch" };
-  if (unshown.length > 0) return { kind: "unshown", paths: unshown };
   if (!globalThis.crypto?.subtle) return { kind: "no_crypto" };
+  if (unshown.length > 0) return { kind: "unshown", paths: unshown };
 
   const enc = new TextEncoder();
   const parts: Uint8Array<ArrayBuffer>[] = [];

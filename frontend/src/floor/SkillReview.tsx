@@ -90,6 +90,7 @@ function stateLine(
 export function SkillReview({
   addition,
   blocked,
+  canDiscard,
   busy,
   error,
   onApprove,
@@ -99,6 +100,8 @@ export function SkillReview({
   addition: SkillAdditionView;
   /** Why it can't be approved yet (signed out, no catalog), or null. */
   blocked: string | null;
+  /** Signed out, nothing can be decided: Discard is a write too. */
+  canDiscard: boolean;
   busy: boolean;
   error: string | null;
   onApprove(addition: SkillAdditionView): void;
@@ -209,7 +212,13 @@ export function SkillReview({
         </p>
       )}
       <div className="fp-review-actions">
-        <button type="button" className="fp-review-discard" disabled={busy} onClick={() => onDiscard(addition)}>
+        <button
+          type="button"
+          className="fp-review-discard"
+          disabled={busy || !canDiscard}
+          aria-describedby={canDiscard ? undefined : stateId}
+          onClick={() => onDiscard(addition)}
+        >
           Discard
         </button>
         <button

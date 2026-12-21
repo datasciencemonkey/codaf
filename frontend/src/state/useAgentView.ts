@@ -17,6 +17,8 @@ export interface AgentState extends ViewState<AgentView> {
   setPaused(paused: boolean): Promise<void>;
   /** One Agent sheet action (`agentActions.ts`), then the agent view reads again. Never rejects. */
   act(action: AgentAction): Promise<AgentOutcome>;
+  /** Read the agent view again (the sheet's "Try again"). */
+  reload(): Promise<void>;
   /**
    * The built-in skills went from turning on back to off: the publish failed. The view carries
    * no reason, so the sheet can only say it didn't work.
@@ -85,5 +87,5 @@ export function useAgentView(session: Session): AgentState {
     [act, live, csrfToken, notify, refreshAll]
   );
 
-  return { ...state, setPaused, act, turnOnFailed };
+  return { ...state, setPaused, act, reload, turnOnFailed };
 }

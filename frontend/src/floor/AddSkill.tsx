@@ -122,6 +122,7 @@ export function AddSkill({
               checked={source === s}
               onChange={() => {
                 setSource(s);
+                setFile(null);
                 setProblem(null);
               }}
             />

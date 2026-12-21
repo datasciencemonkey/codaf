@@ -79,9 +79,20 @@ export function SkillRack({ skills }: { skills: readonly SkillView[] }) {
   );
 }
 
-function SkillRow({ skill, onRemove, busy }: { skill: SkillView; onRemove(skill: SkillView): void; busy: boolean }) {
-  // An added skill's name and description are the author's words: revealed, never trusted
-  const untrusted = skill.source === "added";
+function SkillRow({
+  skill,
+  onRemove,
+  busy,
+  writable,
+}: {
+  skill: SkillView;
+  onRemove(skill: SkillView): void;
+  busy: boolean;
+  writable: boolean;
+}) {
+  // Only the built-ins are PartyFact's own words. An added skill is its author's, and a Unity
+  // Catalog skill may be anyone's with access to the schema: revealed, never trusted.
+  const untrusted = skill.source === "added" || skill.source === "unity_catalog";
   return (
     <li className="fp-skill-row" data-status={skill.status}>
       <SkillMark status={skill.status} />
@@ -95,6 +106,7 @@ function SkillRow({ skill, onRemove, busy }: { skill: SkillView; onRemove(skill:
           label={`Remove ${skill.name}`}
           note="Later runs won't have it."
           busy={busy}
+          disabled={!writable}
           onConfirm={() => onRemove(skill)}
         >
           <CloseIcon size={12} />
@@ -116,8 +128,10 @@ function Rows({
   onRemove,
   removing,
   label,
+  writable,
 }: {
   skills: readonly SkillView[];
+  writable: boolean;
   expanded: boolean;
   onExpand(): void;
   onRemove(skill: SkillView): void;
@@ -129,7 +143,7 @@ function Rows({
     <>
       <ul className="fp-skill-rows" aria-label={label}>
         {shown.map((s) => (
-          <SkillRow key={s.skill_id} skill={s} onRemove={onRemove} busy={removing === s.skill_id} />
+          <SkillRow key={s.skill_id} skill={s} onRemove={onRemove} busy={removing === s.skill_id} writable={writable} />
         ))}
       </ul>
       {skills.length > PREVIEW && (
@@ -285,6 +299,7 @@ export function SkillList({
                         onExpand={() => toggle(part)}
                         onRemove={onRemove}
                         removing={removing}
+                        writable={loc.can_write}
                       />
                     </div>
                   );
@@ -300,6 +315,7 @@ export function SkillList({
                 onExpand={() => toggle(group)}
                 onRemove={onRemove}
                 removing={removing}
+                writable={loc.can_write}
               />
             )}
           </div>

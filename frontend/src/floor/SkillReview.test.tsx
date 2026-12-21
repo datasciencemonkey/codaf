@@ -48,7 +48,7 @@ class SeenObserver {
 function renderReview(addition: SkillAdditionView, blocked: string | null = null) {
   const onApprove = vi.fn();
   const { container, unmount } = render(
-    <SkillReview addition={addition} blocked={blocked} busy={false} error={null} onApprove={onApprove} onDiscard={vi.fn()} />
+    <SkillReview addition={addition} blocked={blocked} canDiscard busy={false} error={null} onApprove={onApprove} onDiscard={vi.fn()} />
   );
   return { container, unmount, onApprove, approve: () => screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement };
 }
