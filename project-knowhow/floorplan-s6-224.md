@@ -89,9 +89,14 @@ Builds on S0 (`floorplan-s0-201.md`), S3's cards (`floorplan-s3-211.md`), S4's c
 - S2's `send` returns true even when the turn fails (it shows its own error turn), so "Couldn't send
   that." on the stage means only that no panel could take it, and the strip's Ask hint says only
   where the message is ("its reply is in the agent panel"), never that it was sent.
-- **The conversation read is not polled.** It is bound to the session's full refresh only: the
-  pinned-tab poll is a `Promise.all`, so one failing `/api/conversation` would stop every slice and
-  flip the Next line to "Can't reach PartyFact." for the whole tutorial.
+- **The conversation read never stalls the Floor.** It is bound only while the tutorial shows, and
+  its `poll` is its `load` (which commits a failure instead of throwing): the session's pinned-tab
+  poll is a `Promise.all`, so a rethrowing `/api/conversation` would stop every slice and flip the
+  Next line to "Can't reach PartyFact." for the whole tutorial (found by review).
+- **The owner's turn shows in `GET /api/conversation` only once its reply surface is stored**
+  (`codaf.a2ui_surfaces`), a moment after the 202. One re-read right after the send raced it on
+  the live backend after #221 (the CUJ caught it), so after the hand-off the hook re-reads every
+  2 s until the Ask station fills, for 20 s at most; the 15 s poll covers anything later.
 
 ## Pitfalls
 - **An example's selection must land in the same commit.** Selecting `org/repo` in a

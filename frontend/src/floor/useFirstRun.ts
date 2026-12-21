@@ -82,15 +82,16 @@ export function useFirstRun(
 ): FirstRunState {
   const { api, loadState } = session;
   const [memory, setMemory] = useState(readMemory);
-  // Read with every full refresh, never on the pinned-tab poll: a failing conversation read must
-  // not stall the whole Floor's live updates (the agent panel reads it on its own)
   const conversation = useView(useCallback(() => api.views.getConversation(), [api]));
   const gate = firstRunGate(memory, runs);
   const showing = gate === "show";
 
   // Only a Floor that shows the tutorial reads the conversation: once when it first shows, then
-  // with every full refresh (an install with runs, or past the tutorial, never asks)
+  // with the session's refreshes (an install with runs, or past the tutorial, never asks). Its
+  // poll commits a failure instead of throwing: one failing read must never stall the whole
+  // Floor's live updates (the session's poll is all-or-nothing)
   const { slice } = conversation;
+  const polled = useMemo<LiveSlice>(() => ({ load: slice.load, poll: slice.load }), [slice]);
   useEffect(() => {
     if (showing && loadState === "ready") void slice.load().then((commit) => commit());
   }, [showing, loadState, slice]);
@@ -105,6 +106,8 @@ export function useFirstRun(
 
   const [steppedIn, setSteppedIn] = useState(false);
   const [handedOff, setHandedOff] = useState(false);
+  // After the hand-off, until the owner's turn is in the conversation view
+  const [awaitingTurn, setAwaitingTurn] = useState(false);
   const [finished, setFinished] = useState(false);
   const view = conversation.view;
   const step = useMemo(
@@ -146,9 +149,9 @@ export function useFirstRun(
           setSendError(SEND_FAILED);
           return false;
         }
-        // The backend accepted the turn: the composer has gone to the agent
+        // The panel has it: the composer has gone to the agent
         setHandedOff(true);
-        (await conversation.slice.load())();
+        setAwaitingTurn(true);
         return true;
       } catch {
         setSendError(SEND_FAILED);
@@ -158,8 +161,28 @@ export function useFirstRun(
         setSending(false);
       }
     },
-    [conversation.slice]
+    []
   );
+
+  // The view lists a turn once its reply surface is stored, a moment after the send: read again
+  // every 2 s until the owner's turn is there, for 20 s at most (the 15 s poll after that)
+  const asked = step?.stations.find((s) => s.id === "ask")?.done ?? false;
+  useEffect(() => {
+    if (!awaitingTurn) return;
+    if (asked) {
+      setAwaitingTurn(false);
+      return;
+    }
+    let tries = 0;
+    const read = () => void slice.load().then((commit) => commit());
+    read();
+    const id = window.setInterval(() => {
+      tries += 1;
+      read();
+      if (tries >= 10) window.clearInterval(id);
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, [awaitingTurn, asked, slice]);
 
   const skip = useCallback(() => {
     remember("done");
@@ -168,13 +191,12 @@ export function useFirstRun(
   const finish = useCallback(() => setFinished(true), []);
 
   const active = step !== null && !finished;
-  const asked = step?.stations.find((s) => s.id === "ask")?.done ?? false;
   return {
     active,
     stage: active && !asked && !handedOff,
     holdsPanel: (active && !asked && !handedOff) || (gate === "wait" && memory !== "done" && !runsFailed),
     step: active ? step : null,
-    slices: showing ? [slice] : [],
+    slices: showing ? [polled] : [],
     sending,
     sendError,
     send,
