@@ -33,6 +33,7 @@ describe("secure-code client", () => {
           user_code: "WXYZ-1001",
           verification_uri: "https://ws.example.com/device/verification",
           tries_left: 3,
+          expires_in: 600,
           device_code: "dc-SERVER-ONLY",
           access_token: "fake-at",
         }),
@@ -49,6 +50,7 @@ describe("secure-code client", () => {
         userCode: "WXYZ-1001",
         verificationUri: "https://ws.example.com/device/verification",
         triesLeft: 3,
+        expiresIn: 600,
       },
     });
     const confirmed = await client.confirm("flow-150-abcdef", " CONF0001 ");

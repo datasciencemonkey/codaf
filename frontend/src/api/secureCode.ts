@@ -24,6 +24,8 @@ export interface CodeFlow {
   userCode: string;
   verificationUri: string;
   triesLeft: number;
+  /** Seconds the code stays valid from the start reply, or null when the reply names none. */
+  expiresIn: number | null;
 }
 
 /** A failed step. `message` is the backend's fixed copy, never IdP text. */
@@ -101,6 +103,7 @@ function asFlow(body: unknown): CodeFlow | null {
     userCode: b.user_code,
     verificationUri: b.verification_uri,
     triesLeft: typeof b.tries_left === "number" ? b.tries_left : 3,
+    expiresIn: typeof b.expires_in === "number" && b.expires_in > 0 ? b.expires_in : null,
   };
 }
 

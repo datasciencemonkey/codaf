@@ -33,6 +33,7 @@ export const FAKE_FLOW: CodeFlow = {
   userCode: "WXYZ-1234",
   verificationUri: "https://ws.example.com/device/verification",
   triesLeft: 3,
+  expiresIn: 600,
 };
 
 export const SIGNED_OUT: SecureCodeStatus = { state: "signed_out", renewsUntil: null, scopes: [] };
