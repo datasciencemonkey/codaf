@@ -845,6 +845,47 @@ async def test_agent_signed_in_lists_uc_added_and_pending_skills(
     assert review["bundle_sha256"] == pending["bundle_sha256"] and review["text_files"] == []
 
 
+async def test_agent_lists_every_published_added_skill_however_many_came_after(
+    db_conn: psycopg.AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#233: workers load every published addition, so "Added by you" lists every one, not only
+    those among the newest ``MAX_LISTED_ADDITIONS`` rows."""
+    monkeypatch.setattr(store, "MAX_LISTED_ADDITIONS", 2)
+    fake = FakeUc()
+    schema = "main.partyfact_owner"
+    fake.schemas.add(schema)
+    fake.skills[f"{schema}.pf-hello"] = {
+        "name": f"skills/{schema}.pf-hello", "bundle_name": "pf-hello",
+        "description": "Says hello.", "finalize_time": "2026-12-20T00:00:00Z",
+    }
+    await store.save_settings(db_conn, owner=OWNER, team_id="t1", catalog="main",
+                              schema="partyfact_owner")
+    bundle = bundle_from_files([("SKILL.md", GOOD_MD)])
+    old = await store.create_addition(db_conn, owner=OWNER, team_id="t1", source_kind="upload",
+                                      source_ref="pf-hello.zip", bundle=bundle)
+    await db_conn.execute(
+        "UPDATE codaf.skill_additions SET status = 'published', published_name = %s,"
+        " approved_at = NOW(), created_at = NOW() - INTERVAL '1 day' WHERE addition_id = %s",
+        (f"{schema}.pf-hello", old["addition_id"]),
+    )
+    for _ in range(2):
+        newer = await store.create_addition(db_conn, owner=OWNER, team_id="t1",
+                                            source_kind="upload", source_ref="x.zip",
+                                            bundle=bundle)
+        assert await store.reject_addition(db_conn, owner=OWNER,
+                                           addition_id=newer["addition_id"])
+    app = _app(db_conn)
+    app.state.skills_access = SkillsAccess(
+        provider=_Provider(True), workspace_host="https://ws", transport=fake.transport()
+    )
+
+    skills = (await _json(app, "/api/agent"))["skills"]
+
+    assert [(s["skill_id"], s["source"], s["status"], s["can_remove"]) for s in skills
+            if s["source"] in {"added", "unity_catalog"}] == [
+        (old["addition_id"], "added", "in_use", True)]
+
+
 # The smallest valid PNG header the validator accepts (magic bytes, then not UTF-8)
 _PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff"
 

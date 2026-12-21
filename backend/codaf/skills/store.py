@@ -115,13 +115,26 @@ async def create_addition(
 
 
 async def list_additions(conn: Any, owner: str) -> list[dict[str, Any]]:
+    """The newest ``MAX_LISTED_ADDITIONS`` additions plus every published one, newest first.
+
+    Workers load every published addition (``published_worker_skills``), so none may drop out
+    of the list however many attempts came after it (#233). One published row per name
+    (``finish_addition`` supersedes the rest), so that part is bounded by the owner's skills.
+    """
     cur = await conn.execute(
         """
         SELECT addition_id, source_kind, source_ref, skill_name, description,
                bundle_sha256, files,
                status, failure_reason, published_name, approved_at, created_at
-        FROM codaf.skill_additions
-        WHERE launched_by = %s ORDER BY created_at DESC, addition_id LIMIT %s
+        FROM (
+            SELECT addition_id, source_kind, source_ref, skill_name, description,
+                   bundle_sha256, files,
+                   status, failure_reason, published_name, approved_at, created_at,
+                   ROW_NUMBER() OVER (ORDER BY created_at DESC, addition_id) AS newest
+            FROM codaf.skill_additions WHERE launched_by = %s
+        ) a
+        WHERE newest <= %s OR status = 'published'
+        ORDER BY created_at DESC, addition_id
         """,
         (owner, MAX_LISTED_ADDITIONS),
     )
