@@ -264,7 +264,8 @@ async def test_get_maps_state_and_returns_none_when_missing() -> None:
         state=sdk.SandboxState.SANDBOX_STATE_STOPPING
     )
     info = await client.get(sandbox_id)
-    assert info is not None and info.state is SandboxState.STOPPED
+    # #290: a stopping Sandbox cannot be started yet, so it is told apart from a stopped one
+    assert info is not None and info.state is SandboxState.STOPPING
     assert await client.get("nope") is None
 
 
