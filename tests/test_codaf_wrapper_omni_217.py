@@ -1,0 +1,333 @@
+"""TDD (#217, PR1b): ``codaf_wrapper.py --omni`` runs the agent as an Omnigent session.
+
+The real wrapper runs against a stub ``omnigent`` binary (it records how it was started, then
+waits to be killed) and an in-process fake of the workspace Omnigent API behind the wrapper's
+``_urlopen``. The fake's "agent" does its work in a real git repo when the task message arrives.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import pytest
+
+from codaf.execution import codaf_wrapper
+
+WS = "https://ws-217.cloud.databricks.com"
+WSID = "7474645105283837"
+HOST_ID = "739f620d91a7465e848cd09ac11996c2"
+SESSION = "2191518998662205"
+TRANSCRIPT_ID = "3f2b8c1e-0a4d-4e6f-9b7a-1c2d3e4f5a6b"
+
+
+def _git(repo: Path, *args: str) -> str:
+    out = subprocess.run(  # noqa: S603
+        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@x", *args],  # noqa: S607
+        check=True, capture_output=True, text=True,
+    )
+    return out.stdout.strip()
+
+
+class _Response:
+    def __init__(self, status: int, body: Any) -> None:
+        self.status = status
+        self._raw = b"" if body is None else json.dumps(body).encode()
+
+    def read(self, _n: int = -1) -> bytes:
+        return self._raw
+
+    def __enter__(self) -> _Response:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+
+class FakeOmnigent:
+    """The workspace Omnigent API as the wrapper sees it. ``agent(text)`` is the session's
+    claude: it runs when the task message arrives; then the session reads ``running`` once and
+    ``idle`` after (or ``running`` forever when ``finishes`` is False)."""
+
+    def __init__(self, host_record: Path, agent: Callable[[str], None], *,
+                 finishes: bool = True, host_comes_online: bool = True) -> None:
+        self.host_record = host_record
+        self.agent = agent
+        self.finishes = finishes
+        self.host_comes_online = host_comes_online
+        self.calls: list[tuple[str, str, dict[str, str], Any]] = []
+        self.statuses: list[str] = []
+
+    def __call__(self, request: Any, timeout: float) -> _Response:
+        assert timeout > 0
+        body = json.loads(request.data) if request.data else None
+        url = urlsplit(request.full_url)
+        assert url.geturl().startswith(f"{WS}/api/2.0/omnigent/v1/")
+        path = url.path.removeprefix("/api/2.0/omnigent")
+        headers = {k.lower(): v for k, v in request.header_items()}
+        method = request.get_method()
+        self.calls.append((method, path, headers, body))
+        if (method, path) == ("GET", f"/v1/hosts/{HOST_ID}"):
+            online = self.host_comes_online and self.host_record.exists()
+            return _Response(200, {"id": HOST_ID, "status": "online" if online else "offline"})
+        if (method, path) == ("GET", "/v1/agents"):
+            return _Response(200, {"data": [
+                {"id": "ag-other", "name": "codex", "harness": "codex-native"},
+                {"id": "ag-claude", "name": "claude-native-ui", "harness": "claude-native"},
+            ]})
+        if (method, path) == ("POST", "/v1/sessions"):
+            return _Response(201, {"id": SESSION})
+        if (method, path) == ("GET", f"/v1/sessions/{SESSION}"):
+            status = self.statuses.pop(0) if self.statuses else "idle"
+            if not self.finishes and status == "idle" and self.calls_of("message"):
+                status = "running"
+            return _Response(200, {
+                "id": SESSION, "status": status, "runner_online": True,
+                "items": [{"type": "resource", "data": {"resource_id": "terminal_claude_main"}}],
+            })
+        if (method, path) == ("POST", f"/v1/sessions/{SESSION}/events"):
+            if body["type"] == "message":
+                self.agent(body["data"]["content"][0]["text"])
+                self.statuses = ["running", "idle"]
+            return _Response(202, {"queued": True})
+        raise AssertionError(f"unexpected Omnigent call {method} {path}")
+
+    def calls_of(self, event_type: str) -> list[Any]:
+        return [b for m, p, _, b in self.calls if p.endswith("/events") and b["type"] == event_type]
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> tuple[Path, str]:
+    work = tmp_path / "repo"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    (work / "a.txt").write_text("base\n")
+    _git(work, "add", "a.txt")
+    _git(work, "commit", "-q", "-m", "base")
+    base = _git(work, "rev-parse", "HEAD")
+    _git(work, "checkout", "-q", "-b", "codaf/7-run_o")
+    return work, base
+
+
+def _stub_omnigent(tmp_path: Path) -> tuple[Path, Path]:
+    """A fake ``omnigent``: records argv, env and pid, then waits to be killed."""
+    record = tmp_path / "host-record.json"
+    stub = tmp_path / "bin" / "omnigent"
+    stub.parent.mkdir()
+    stub.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys, time\n"
+        f"open({str(record)!r} + '.tmp', 'w').write(json.dumps("
+        "{'argv': sys.argv[1:], 'env': dict(os.environ), 'pid': os.getpid()}))\n"
+        f"os.replace({str(record)!r} + '.tmp', {str(record)!r})\n"
+        "time.sleep(300)\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    return stub, record
+
+
+def _claude(repo: Path, home: Path, *, approval: dict[str, object] | None = None,
+            run_folder: Path | None = None) -> Callable[[str], None]:
+    """The session's claude: commits a change and leaves its transcript where claude does."""
+    def agent(text: str) -> None:
+        assert text == "Do the ticket."
+        (repo / "hello.txt").write_text("hi")
+        _git(repo, "add", "hello.txt")
+        _git(repo, "commit", "-q", "-m", "hello")
+        if approval is not None and run_folder is not None:
+            run_folder.mkdir(parents=True, exist_ok=True)
+            (run_folder / "approval_requests.jsonl").write_text(json.dumps(approval) + "\n")
+            (repo / "wip.txt").write_text("not committed yet")
+        project = home / ".claude" / "projects" / codaf_wrapper.claude_project_dir(repo)
+        project.mkdir(parents=True)
+        (project / f"{TRANSCRIPT_ID}.jsonl").write_text(
+            json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n"
+            + json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "Wrote hello.txt. done"}]}}) + "\n"
+        )
+    return agent
+
+
+def _run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str],
+    fake: Callable[[Path], FakeOmnigent], *, wall_clock: int = 600, hardened: bool = True,
+) -> tuple[int, Path, FakeOmnigent, Path]:
+    work, base = repo
+    home = tmp_path / "home"
+    stub, record = _stub_omnigent(tmp_path)
+    api = fake(record)
+    monkeypatch.setattr(codaf_wrapper, "_real_home", lambda: str(home))
+    monkeypatch.setattr(codaf_wrapper, "OMNIGENT_BINARY", str(stub))
+    monkeypatch.setattr(codaf_wrapper, "OMNI_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(codaf_wrapper, "_urlopen", api)
+    monkeypatch.setattr(codaf_wrapper, "_sandbox_token", lambda: "sandbox-tok")
+    if hardened:
+        monkeypatch.setenv(codaf_wrapper.ALLOW_UNHARDENED_ENV, "1")
+    else:
+        monkeypatch.delenv(codaf_wrapper.ALLOW_UNHARDENED_ENV, raising=False)
+    run = tmp_path / "run"
+    monkeypatch.setenv("CODAF_RUN_FOLDER", str(run))
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "instructions.md").write_text("Do the ticket.")
+    manifest = {
+        "base_sha": base,
+        "branch": "codaf/7-run_o",
+        "harness": "claude",
+        "instructions_file": "instructions.md",
+        "wall_clock_limit_seconds": wall_clock,
+        "omni": {"workspace_host": WS, "workspace_id": WSID, "host_id": HOST_ID,
+                 "host_name": "sbx-run-o-1a2b", "title": "PartyFact run run_o"},
+    }
+    (bundle / "manifest.json").write_text(json.dumps(manifest))
+    rc = codaf_wrapper.run_manifest(bundle / "manifest.json", work_dir=work, omni=True)
+    return rc, run, api, record
+
+
+def _host_gone(record: Path) -> bool:
+    """The wrapper killed the host and reaped it (a zombie would still answer ``kill -0``)."""
+    try:
+        os.kill(json.loads(record.read_text())["pid"], 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+def test_an_omni_run_hosts_a_session_that_does_the_task_and_ends_with_result_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str]
+) -> None:
+    work, base = repo
+    home = tmp_path / "home"
+    rc, run, api, record = _run(
+        tmp_path, monkeypatch, repo, lambda rec: FakeOmnigent(rec, _claude(work, home))
+    )
+    assert rc == 0
+
+    # The host: the image's omnigent on the Sandbox's own credential, our PATH and claude pin.
+    host = json.loads(record.read_text())
+    assert host["argv"] == ["host", "--server", f"{WS}/api/2.0/omnigent?o={WSID}",
+                            "--non-interactive", "--no-open"]
+    env = host["env"]
+    assert env["PATH"] == "/opt/partyfact/bin:/usr/local/bin:/usr/bin:/bin"
+    assert env["OMNIGENT_CLAUDE_PATH"] == "/opt/partyfact/bin/claude"
+    assert (env["OMNIGENT_HOST_ID"], env["OMNIGENT_HOST_NAME"]) == (HOST_ID, "sbx-run-o-1a2b")
+    assert codaf_wrapper.ALLOW_UNHARDENED_ENV not in env
+    assert "sandbox-tok" not in env.values()  # the host reads its own credential
+    assert _host_gone(record)
+
+    # Every call routes to the host's replica on the Sandbox's own token.
+    for _m, _p, headers, _b in api.calls:
+        assert headers["x-databricks-org-id"] == WSID
+        assert headers["x-databricks-omnigent-slice-key"] == HOST_ID
+        assert headers["authorization"] == "Bearer sandbox-tok"
+    [create] = [b for m, p, _, b in api.calls if (m, p) == ("POST", "/v1/sessions")]
+    assert create == {
+        "agent_id": "ag-claude", "host_id": HOST_ID, "workspace": str(work),
+        "title": "PartyFact run run_o", "initial_items": [],
+        "terminal_launch_args": ["--setting-sources=", "--strict-mcp-config",
+                                 "--permission-mode", "bypassPermissions"],
+    }
+    assert len(api.calls_of("message")) == 1  # the task, after the runner was ready
+    assert len(api.calls_of("stop_session")) == 1
+    assert json.loads((run / "omni.json").read_text()) == {
+        "host_id": HOST_ID, "session_id": SESSION,
+    }
+
+    # Then the usual end: the bundle, the summary from claude's transcript, result.json last.
+    result = json.loads((run / "result.json").read_text())
+    assert result["status"] == "ok" and result["worker_mode"] == "omni"
+    assert result["bundle_sha256"] and (run / "result.bundle").exists()
+    assert result["summary"] == "Wrote hello.txt. done"
+    assert (run / "events.jsonl").read_text().count("\n") == 2
+
+
+def test_an_unhardened_sandbox_never_starts_a_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str]
+) -> None:
+    rc, run, api, record = _run(
+        tmp_path, monkeypatch, repo, lambda rec: FakeOmnigent(rec, lambda _t: None),
+        hardened=False,
+    )
+    assert rc == codaf_wrapper.HARDENING_MISSING_EXIT_CODE
+    assert json.loads((run / "result.json").read_text())["failure_reason"] == "hardening_failed"
+    assert not record.exists() and api.calls == []
+
+
+def test_the_session_is_stopped_at_the_wall_clock_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str]
+) -> None:
+    work, _ = repo
+    rc, run, api, record = _run(
+        tmp_path, monkeypatch, repo,
+        lambda rec: FakeOmnigent(rec, _claude(work, tmp_path / "home"), finishes=False),
+        wall_clock=1,
+    )
+    assert rc == 124
+    result = json.loads((run / "result.json").read_text())
+    assert result["timed_out"] is True and result["status"] == "failed"
+    assert len(api.calls_of("stop_session")) == 1
+    assert _host_gone(record)
+
+
+def test_a_host_that_never_comes_online_fails_the_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str]
+) -> None:
+    monkeypatch.setattr(codaf_wrapper, "OMNI_HOST_ONLINE_TIMEOUT_SECONDS", 0.3)
+    rc, run, api, record = _run(
+        tmp_path, monkeypatch, repo,
+        lambda rec: FakeOmnigent(rec, lambda _t: None, host_comes_online=False),
+    )
+    assert rc != 0
+    result = json.loads((run / "result.json").read_text())
+    assert (result["status"], result["failure_reason"]) == ("failed", "omni_host_offline")
+    assert not any(p == "/v1/sessions" for _m, p, _h, _b in api.calls)
+    assert _host_gone(record)
+
+
+def test_a_denied_call_lets_the_turn_go_idle_and_the_run_await_the_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str]
+) -> None:
+    work, _ = repo
+    denied = {"tool": "Bash", "command": "databricks jobs delete 1", "approvable": True}
+    agent = _claude(work, tmp_path / "home", approval=denied, run_folder=tmp_path / "run")
+    rc, run, _api, _record = _run(
+        tmp_path, monkeypatch, repo, lambda rec: FakeOmnigent(rec, agent)
+    )
+    assert rc == codaf_wrapper.ASK_HUMAN_EXIT_CODE
+    result = json.loads((run / "result.json").read_text())
+    assert result["status"] == "awaiting_input" and result["approval_requests"] == 1
+    # The next attempt is a new Sandbox, host and session: nothing to resume, wip.bundle only.
+    assert result["session_id"] is None and not (run / "session.jsonl").exists()
+    assert (run / "wip.bundle").exists()
+
+
+def test_report_json_sums_up_the_attempt_before_result_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str]
+) -> None:
+    work, _ = repo
+    _run(tmp_path, monkeypatch, repo,
+         lambda rec: FakeOmnigent(rec, _claude(work, tmp_path / "home")))
+    report = json.loads((tmp_path / "run" / "report.json").read_text())
+    assert report == {
+        "status": "ok", "exit_code": 0, "timed_out": False, "worker_mode": "omni",
+        "commit_count": 1, "changed_files": ["hello.txt"], "summary": "Wrote hello.txt. done",
+    }
+
+
+def test_main_passes_the_omni_flag(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake_run(path: Path, *, work_dir: Path | None = None, omni: bool = False) -> int:
+        seen.update(path=path, omni=omni)
+        return 0
+
+    monkeypatch.setattr(codaf_wrapper, "run_manifest", fake_run)
+    assert codaf_wrapper.main(["--omni", "--manifest", str(tmp_path / "m.json")]) == 0
+    assert seen == {"path": tmp_path / "m.json", "omni": True}
