@@ -14,13 +14,16 @@ import { AgentPanel } from "./AgentPanel";
 import { AgentSheet } from "./AgentSheet";
 import { ConnectionsPopover } from "./ConnectionsPopover";
 import { connectionsSummary } from "./connectionsText";
+import { FirstRun } from "./FirstRun";
 import { floorModel } from "./floorModel";
+import { GuardrailsSheet } from "./GuardrailsSheet";
 import { NeedsYou } from "./NeedsYou";
 import { NextLine } from "./NextLine";
 import { nextLine, type NextAction } from "./nextLine";
 import { Overlay } from "./Overlay";
 import { Section } from "./Section";
 import { TopBar } from "./TopBar";
+import { useFirstRun } from "./useFirstRun";
 import { useFloorRoute } from "./useFloorRoute";
 import "./floor.css";
 // After floor.css: the runs surface's own sheet layers over the shell's
@@ -42,7 +45,15 @@ export function FloorShell() {
   const connections = useConnectionsView(session);
   const flows = useConnectionFlows(session, connections);
   const agent = useAgentView(session);
-  const { reconnecting } = useLiveSync(session, [connections.slice, approvals.slice, runs.slice, agent.slice]);
+  // The first-run tutorial (S6): it reads the conversation only until it is over
+  const firstRun = useFirstRun(session, { runs: runs.view, pending: approvals.pending, connections: connections.view });
+  const { reconnecting } = useLiveSync(session, [
+    connections.slice,
+    approvals.slice,
+    runs.slice,
+    agent.slice,
+    ...firstRun.slices,
+  ]);
   const route = useFloorRoute();
   const { theme, toggleTheme } = useThemeMode();
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -81,6 +92,8 @@ export function FloorShell() {
     lastSeenSeconds: secondsSince(worker?.last_seen_at, now),
     working: model.working.length,
     shipped: model.shippedTotal,
+    firstRun: firstRun.step?.line ?? null,
+    firstRunInline: firstRun.stage,
   });
   const allowedHosts = connections.view?.allowed_link_hosts ?? [];
 
@@ -115,6 +128,12 @@ export function FloorShell() {
   const paletteCommands: PaletteCommand[] = [
     { id: "floor-connections", group: "Go to", label: "Connections", run: () => navigate({ overlay: "connections" }) },
     { id: "floor-agent", group: "Go to", label: "Agent settings", run: () => navigate({ overlay: "agent" }) },
+    {
+      id: "floor-guardrails",
+      group: "Go to",
+      label: "Guardrails",
+      run: () => navigate({ overlay: "guardrails", guardrailsRunId: undefined }),
+    },
     {
       id: "floor-group",
       group: "View",
@@ -168,6 +187,19 @@ export function FloorShell() {
             </p>
           )}
 
+          {ready && firstRun.active && (
+            <FirstRun
+              state={firstRun}
+              connections={connections}
+              flows={flows}
+              now={new Date(now)}
+              sendIsNext={line.action === null}
+              allowedHosts={allowedHosts}
+              onOpenGuardrails={() => navigate({ overlay: "guardrails", guardrailsRunId: undefined })}
+              onReview={reviewNeedsYou}
+            />
+          )}
+
           {ready && (
             <>
               <NeedsYou
@@ -178,16 +210,19 @@ export function FloorShell() {
                 onOpenRun={(runId) => navigate({ focusedRunId: runId })}
               />
 
-              <Floor
-                session={session}
-                view={runs.view}
-                working={model.working}
-                shipped={model.shipped}
-                stopped={model.stopped}
-                route={route}
-                now={now}
-                allowedHosts={allowedHosts}
-              />
+              {/* The tutorial's stage is the empty Floor; the runs take shape on the first send */}
+              {!firstRun.stage && (
+                <Floor
+                  session={session}
+                  view={runs.view}
+                  working={model.working}
+                  shipped={model.shipped}
+                  stopped={model.stopped}
+                  route={route}
+                  now={now}
+                  allowedHosts={allowedHosts}
+                />
+              )}
             </>
           )}
         </main>
@@ -209,6 +244,9 @@ export function FloorShell() {
       </Overlay>
       <Overlay open={route.overlay === "agent"} kind="sheet" title="Agent" onClose={closeOverlay}>
         <AgentSheet agent={agent} onSignIn={() => act("sign_in")} />
+      </Overlay>
+      <Overlay open={route.overlay === "guardrails"} kind="sheet" title="Guardrails" onClose={closeOverlay}>
+        <GuardrailsSheet run={runs.view?.runs.find((r) => r.run_id === route.guardrailsRunId) ?? null} />
       </Overlay>
     </div>
     {/* Outside the shell: the palette keeps the workstation's own button styles */}

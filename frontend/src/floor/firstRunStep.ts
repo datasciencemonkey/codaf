@@ -40,6 +40,8 @@ export interface FirstRunStep {
   proposal: ApprovalView | null;
   /** A pending approval for a run (the Step in station's card). */
   ask: ApprovalView | null;
+  /** Approve is next and the agent is still writing its reply (no proposal yet). */
+  drafting: boolean;
   /** The Next line's words when no earlier rule applies (§2.4 rule 10). */
   line: string;
 }
@@ -73,10 +75,11 @@ export function firstRunStep(f: FirstRunFacts): FirstRunStep {
   const stations = done.map(([id, isDone]) => ({ id, label: LABEL[id], done: isDone }));
   const current = stations.find((s) => !s.done)?.id ?? null;
 
-  return { stations, current, run: shipped ?? f.runs[0] ?? null, proposal, ask, line: lineFor(current, f, proposal) };
+  const drafting = current === "approve" && proposal === null && f.agentAnswering;
+  return { stations, current, run: shipped ?? f.runs[0] ?? null, proposal, ask, drafting, line: lineFor(current, drafting, proposal) };
 }
 
-function lineFor(current: StationId | null, f: FirstRunFacts, proposal: ApprovalView | null): string {
+function lineFor(current: StationId | null, drafting: boolean, proposal: ApprovalView | null): string {
   switch (current) {
     case "connect":
       return "Connect Databricks and GitHub to start.";
@@ -84,7 +87,7 @@ function lineFor(current: StationId | null, f: FirstRunFacts, proposal: Approval
       return "Ask the agent to validate a repo.";
     case "approve":
       if (proposal) return "Approve the run the agent drafted.";
-      return f.agentAnswering ? "The agent is drafting a run." : "Name a repo for the agent to validate.";
+      return drafting ? "The agent is drafting a run." : "Name a repo for the agent to validate.";
     case "watch":
       return "Your first run is starting.";
     case "step_in":

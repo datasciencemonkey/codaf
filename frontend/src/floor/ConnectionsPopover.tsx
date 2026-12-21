@@ -54,7 +54,8 @@ function backgroundLine(bg: DatabricksSide["background"], now: Date): string {
 
 const data = (text: string) => <span className="fp-data">{text}</span>;
 
-function databricksCard(
+/** The Databricks card's props; FirstRun's Connect station draws the same two cards inline (S6). */
+export function databricksCard(
   view: ConnectionsView,
   d: DatabricksSide,
   flows: ConnectionFlows,
@@ -97,7 +98,7 @@ function databricksCard(
   };
 }
 
-function githubCard(view: ConnectionsView, g: GitHubSide, flows: ConnectionFlows): DeviceCodeCardProps {
+export function githubCard(view: ConnectionsView, g: GitHubSide, flows: ConnectionFlows): DeviceCodeCardProps {
   const lines: ReactNode[] =
     g.state === "connected"
       ? [<>Connected as {data(g.login ?? "your GitHub account")}</>]

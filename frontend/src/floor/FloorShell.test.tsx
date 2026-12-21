@@ -99,9 +99,8 @@ describe("FloorShell", () => {
   it("runs on a fake scenario named in the hash (development builds only)", async () => {
     window.history.replaceState(null, "", "#floor?fake=firstRun");
     render(<FloorRoot />);
-    await waitFor(() =>
-      expect(nextLine().textContent).toContain("Connect GitHub so runs can open pull requests.")
-    );
-    expect(screen.getByText("Nothing is running.")).toBeTruthy();
+    // An empty install opens on the first-run tutorial (FirstRun.test.tsx)
+    await waitFor(() => expect(nextLine().textContent).toContain("Connect Databricks and GitHub to start."));
+    expect(screen.getByRole("heading", { name: "What do you want validated?" })).toBeTruthy();
   });
 });
