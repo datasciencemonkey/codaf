@@ -46,6 +46,12 @@ from 19:03:11Z (24 h after the last sign-in, minus 4 h) the Gate held every queu
   - It forgets a run once the run passes the Gate, and forgets every run the pass did not reach
     (no longer queued, or past `LIMIT 10`).
   - It clears them all while GitHub is disconnected, because the pass returns before the Gate.
+    It also clears them when the lease is lost, and `holds()` is empty on a worker that is not
+    the leader.
+  - It keeps a `base_commit` hold until the pin succeeds, so the hold stays shown while the pin
+    is retried.
+  - A caption that raises falls back to the Gate's own `reason`, so the words never stop a
+    dispatch pass.
 - **In memory, not a column.** That means no migration and no write on every tick. The Floor
   already reads this worker in-process (`busy_run_ids`, #266). Each pass renews it, so a
   restart loses nothing that the first tick does not rebuild.
@@ -58,10 +64,15 @@ from 19:03:11Z (24 h after the last sign-in, minus 4 h) the Gate held every queu
      - `connect_github`, with a different caption while GitHub is `not_set_up`;
      - `auth_runway`, while signed out or with a short runway;
      - `paused` (`worker.paused`).
-  3. Next comes the worker's record. A recorded `auth_runway` is dropped, because the request's
-     own read is newer than the last tick.
-- **`POST /api/auth/secure-code/confirm` wakes the worker**, the same way GitHub's poll does
-  (#258). A held run then starts within a second of signing in, not on the next 60 s tick.
+  3. Next comes the worker's record.
+     - A recorded `auth_runway` is dropped when the request read the sign-in itself, because
+       that read is newer than the last tick. It stands when the Floor can't read the sign-in
+       (an OBO-only build, or a read that raised).
+     - A check the `RunHold` literal doesn't name shows no hold, so a new Gate check can never
+       fail `/api/floor`.
+- **`POST /api/auth/secure-code/confirm` and `POST /api/worker/resume` wake the worker**, the
+  same way GitHub's poll does (#258). A held run then starts within a second, not on the next
+  60 s tick.
 
 ## Captions (`gate/holds.py`, `tests/test_run_holds_302.py`)
 | check | caption |
