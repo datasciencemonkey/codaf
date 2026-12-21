@@ -157,16 +157,22 @@ async def test_dispatch_run_proposes_one_unapproved_chat_ticket_on_the_repos_own
 async def test_dispatch_run_reuses_the_owners_factory_for_that_repo_unchanged(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
-    """Invariants 4 and 7: the repo's own allowed_paths and preference scope still apply."""
+    """Invariants 4 and 7: the repo's own allowed_paths and preference scope still apply. A
+    config saved before #205 naming the removed in_app target is passed over."""
+    await db_conn.execute(
+        "INSERT INTO codaf.factories (factory_id, team_id, launched_by, owner, name, config) "
+        "VALUES ('old', 'default', %s, %s, 'Old', %s::jsonb)",
+        (OWNER, OWNER, json.dumps({"intent": "x", "repo": REPO, "execution_target": "in_app"})),
+    )
     await FactoryRepo(db_conn).upsert_factory(
         factory_id="mine", team_id="default", launched_by=OWNER, owner=OWNER, name="Mine",
         config=FactoryConfig(intent="Ship", repo=REPO.upper(), allowed_paths=["src/**"]),
     )
     res = await dispatch_run(db_conn, owner_user=OWNER, repo=REPO, intent=INTENT, lookup=_Lookup())
     assert res["status"] == "pending_owner_approval"
-    assert await _rows(db_conn, "SELECT factory_id, config_version FROM codaf.factories") == [
-        ("mine", 1)
-    ]
+    assert await _rows(
+        db_conn, "SELECT factory_id, config_version FROM codaf.factories ORDER BY factory_id"
+    ) == [("mine", 1), ("old", 1)]
     assert await _rows(db_conn, "SELECT factory_id, paths FROM codaf.tickets") == [
         ("mine", ["src/**"])
     ]

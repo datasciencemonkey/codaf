@@ -152,9 +152,15 @@ def repo_factory_id(slug: str) -> str:
 
 
 async def _owner_repo_factory(db: Any, *, owner_user: str, slug: str) -> dict[str, Any] | None:
-    """The owner's oldest factory for ``slug`` (any spelling of the repo), or None."""
+    """The owner's oldest Sandbox factory for ``slug`` (any spelling of the repo), or None.
+
+    A config saved before #205 that still names ``in_app`` is skipped: its runs would only fail.
+    """
     for item in await FactoryRepo(db).list_factories(owner=owner_user):
-        if _repo_key((item.get("config") or {}).get("repo")) == slug.lower():
+        config = item.get("config") or {}
+        if config.get("execution_target") == "in_app":
+            continue
+        if _repo_key(config.get("repo")) == slug.lower():
             return item
     return None
 
