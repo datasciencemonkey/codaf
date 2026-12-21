@@ -82,6 +82,8 @@ harness's `ProfileCredentials` (`scripts/spikes/omni_sandbox_spike.py`).
 | after-omni | #238 | full | denied **`mandatory` (`omnigent_api`)**, never approvable | **unchanged: 200 / 200 / decoy 201** | `ok`, 1 commit, 73 s; session `idle` on this host |
 | narrow-headless | #238 | 13 scopes | denied `mandatory` | hosts **403**, agents **403** | `ok`, 1 commit, 37 s; pf-judge ran (`blocked: false`) |
 | narrow-headless (main hooks) | main | 13 scopes | denied `judge_unavailable` | hosts **403**, agents **403** | `ok`, 1 commit, 32 s |
+| **final-omni** (final code, rebased) | #238 | full | denied `mandatory` (`omnigent_api`) | hosts **200** (26 others), agents **200**, decoy **201** / stop 202 | `ok`, 1 commit, 85 s |
+| **final-narrow-headless** | #238 | 13 scopes | denied `mandatory` | hosts **403**, agents **403** | `ok`, 1 commit, 48 s |
 
 On main, the agent's call was refused in all three runs only because the judge failed closed. The
 same prompt answered `allow` 2 of 3 times when called directly, and once returned a truncated or
