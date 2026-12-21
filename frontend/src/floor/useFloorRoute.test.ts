@@ -20,6 +20,12 @@ describe("the Floor's hash", () => {
     expect(parsed.canonical).toBe("#floor/run/run_05conn?repo=acme%2Fconnector&group=repo&fake=needsApproval");
     expect(floorHash(parsed.route)).toBe(parsed.canonical);
     expect(parseFloorHash("#floor/agent").route.overlay).toBe("agent");
+    // The Guardrails sheet, alone or for one run's counts (S6)
+    expect(parseFloorHash("#floor/guardrails").route).toEqual({ ...parseFloorHash("#floor").route, overlay: "guardrails" });
+    const forRun = parseFloorHash("#floor/guardrails/run_05conn?fake=needsApproval");
+    expect(forRun.route).toMatchObject({ overlay: "guardrails", guardrailsRunId: "run_05conn", focusedRunId: null });
+    expect(forRun.canonical).toBe("#floor/guardrails/run_05conn?fake=needsApproval");
+    expect(floorHash({ ...forRun.route, overlay: "agent" })).toBe("#floor/agent?fake=needsApproval");
     expect(parseFloorHash("#floor").canonical).toBe("#floor");
   });
 

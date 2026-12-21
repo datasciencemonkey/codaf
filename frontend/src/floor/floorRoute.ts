@@ -8,9 +8,10 @@ import { HOME_SECTIONS } from "../home/routes";
  *   #floor/run/<run_id>        that run focused
  *   #floor/connections         the Connections popover
  *   #floor/agent               the Agent sheet
+ *   #floor/guardrails[/<id>]   the Guardrails sheet, optionally beside one run's counts (S6)
  *   ?repo=<owner/repo>&group=status|repo&fake=<scenario>
  */
-export type FloorOverlay = "connections" | "agent";
+export type FloorOverlay = "connections" | "agent" | "guardrails";
 export type FloorGroup = "status" | "repo";
 
 export interface FloorRoute {
@@ -20,6 +21,8 @@ export interface FloorRoute {
   group: FloorGroup;
   /** A fake scenario name; honoured only in development builds (spec §7.1). */
   fake: string | null;
+  /** The run whose guardrail counts opened the Guardrails sheet; absent otherwise. */
+  guardrailsRunId?: string;
 }
 
 export interface ParsedFloorHash {
@@ -54,15 +57,17 @@ export const LEGACY_FLOOR_REDIRECTS: Readonly<Record<string, { path: string; age
   terminal: { path: "" },
 };
 
-const OVERLAYS: ReadonlySet<string> = new Set<FloorOverlay>(["connections", "agent"]);
+const OVERLAYS: ReadonlySet<string> = new Set<FloorOverlay>(["connections", "agent", "guardrails"]);
 
 /** The hash for a route. Defaults (no filter, status grouping, no fake) are left out. */
 export function floorHash(route: FloorRoute): string {
   const path = route.focusedRunId
     ? `/run/${encodeURIComponent(route.focusedRunId)}`
-    : route.overlay
-      ? `/${route.overlay}`
-      : "";
+    : route.overlay === "guardrails" && route.guardrailsRunId
+      ? `/guardrails/${encodeURIComponent(route.guardrailsRunId)}`
+      : route.overlay
+        ? `/${route.overlay}`
+        : "";
   const query = new URLSearchParams();
   if (route.repoFilter) query.set("repo", route.repoFilter);
   if (route.group === "repo") query.set("group", "repo");
@@ -90,8 +95,13 @@ export function parseFloorHash(hash: string): ParsedFloorHash {
   let focusedRunId: string | null = null;
   let overlay: FloorOverlay | null = null;
   let agentDock = false;
+  let guardrailsRunId: string | null = null;
   const runMatch = path.match(/^run\/([^/]+)$/);
-  if (runMatch) {
+  const guardMatch = path.match(/^guardrails\/([^/]+)$/);
+  if (guardMatch) {
+    overlay = "guardrails";
+    guardrailsRunId = decodeSegment(guardMatch[1]);
+  } else if (runMatch) {
     // A malformed id (a bad %-escape) opens the plain Floor instead of throwing
     focusedRunId = decodeSegment(runMatch[1]);
   } else if (OVERLAYS.has(path)) {
@@ -109,6 +119,7 @@ export function parseFloorHash(hash: string): ParsedFloorHash {
     repoFilter: query.get("repo") || null,
     group,
     fake: query.get("fake") || null,
+    ...(guardrailsRunId ? { guardrailsRunId } : {}),
   };
   return { route, canonical: floorHash(route), agentDock, groupSet: query.has("group") };
 }
