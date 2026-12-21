@@ -23,7 +23,7 @@ import type { ApprovalsState } from "../state/useApprovals";
 import { useConversation } from "../state/useConversation";
 import type { Session } from "../state/useSession";
 import { AgentComposer } from "./AgentComposer";
-import { useAgentReceiver } from "./agentHandoff";
+import { useAgentOpener, useAgentReceiver } from "./agentHandoff";
 import {
   initialSize,
   narrower,
@@ -358,6 +358,8 @@ export function AgentPanel({
     openUp();
     composerRef.current?.focus();
   }, [openUp]);
+  // Home's "Tell the agent what to validate" (#271): the same open as ⌘J, while there is a panel
+  useAgentOpener(held ? null : openPanel);
 
   // ⌘J (Ctrl+J) closes and opens it; ⌘. (Ctrl+.) steps it wider, from Full back to the dock
   useEffect(() => {

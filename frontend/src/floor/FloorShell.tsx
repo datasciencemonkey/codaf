@@ -13,14 +13,18 @@ import { useRunsView } from "../state/useRunsView";
 import { useLiveSync, useSession } from "../state/useSession";
 import { AgentPanel } from "./AgentPanel";
 import { AgentSheet } from "./AgentSheet";
+import { openAgentComposer } from "./agentHandoff";
 import { ConnectionsPopover } from "./ConnectionsPopover";
 import { connectionsSummary } from "./connectionsText";
 import { cardAnchorId } from "./approvalText";
 import { FirstRun } from "./FirstRun";
 import { floorModel } from "./floorModel";
 import { useFloorNotices, type FloorNotice } from "./floorNotices";
+import { floorHash } from "./floorRoute";
 import { repoLabel } from "./runsModel";
 import { GuardrailsSheet } from "./GuardrailsSheet";
+import { Home } from "./Home";
+import { homeCounts } from "./homeModel";
 import { NeedsYou } from "./NeedsYou";
 import { NextLine } from "./NextLine";
 import { nextLine, type NextAction } from "./nextLine";
@@ -150,7 +154,19 @@ export function FloorShell() {
     }
   };
 
+  // Home (#271): the brand links it; its second action opens the agent's composer, which is on
+  // the Floor's first-run stage while the tutorial holds the panel
+  const homeHref = floorHash({ ...route, home: true, focusedRunId: null, overlay: null });
+  const askAgent = () => {
+    if (openAgentComposer()) return;
+    navigate({ home: undefined });
+    window.setTimeout(() => document.querySelector<HTMLElement>(".fp-beam-input")?.focus(), 0);
+  };
+
   const paletteCommands: PaletteCommand[] = [
+    route.home
+      ? { id: "floor-floor", group: "Go to", label: "Open the Floor", run: () => navigate({ home: undefined }) }
+      : { id: "floor-home", group: "Go to", label: "Home", run: () => navigate({ home: true }) },
     { id: "floor-connections", group: "Go to", label: "Connections", run: () => navigate({ overlay: "connections" }) },
     { id: "floor-agent", group: "Go to", label: "Agent settings", run: () => navigate({ overlay: "agent" }) },
     {
@@ -189,6 +205,8 @@ export function FloorShell() {
     <>
     <div className="fp-shell" data-testid="floor-shell">
       <TopBar
+        home={route.home === true}
+        homeHref={homeHref}
         connections={summary}
         devMode={connections.view?.dev_mode ?? false}
         theme={theme}
@@ -198,6 +216,21 @@ export function FloorShell() {
         onOpenAgent={() => navigate({ overlay: "agent" })}
       />
 
+      {route.home ? (
+        <Home
+          line={line}
+          counts={homeCounts({
+            checking: !ready || runs.view === null || approvals.view === null,
+            unreadable: unreachable,
+            model,
+          })}
+          connections={summary}
+          floorHref={floorHash({ ...route, home: undefined, overlay: null })}
+          onAction={act}
+          onOpenConnections={() => navigate({ overlay: "connections" })}
+          onAskAgent={askAgent}
+        />
+      ) : (
       <div className="fp-stage">
         <main className="fp-floor" aria-label="Runs">
           <NextLine line={line} onAction={() => line.action && act(line.action.kind)} />
@@ -254,6 +287,7 @@ export function FloorShell() {
           )}
         </main>
       </div>
+      )}
 
       <AgentPanel
         session={session}
