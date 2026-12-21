@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:3ff27728e46f00577f293d640a14c6162cb98c3cd0d1169143cb5de3387c9fea
+// shared/openapi.json sha256:6b517e6fa22687316f2966bf6a4889f2c825d2c1514cd5bdeebc247a7340060b
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -2893,6 +2893,181 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sandboxes/setting": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["SettingBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SandboxSettingsView"];
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sandboxes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SandboxSettingsView"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sandboxes/{name}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    name: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SandboxSettingsView"];
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sandboxes/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    name: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SandboxSettingsView"];
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/setup/status": {
         parameters: {
             query?: never;
@@ -3629,6 +3804,8 @@ export interface components {
             max_upload_bytes: number | null;
             /** @description Sandboxes and the injection judge (#278); null when this build has neither */
             install: components["schemas"]["InstallReadout"] | null;
+            /** @description The Sandbox setting and the owner's reusable Sandboxes (#290) */
+            sandboxes: components["schemas"]["SandboxSettingsView"] | null;
         };
         /**
          * ApprovalCommand
@@ -4397,6 +4574,61 @@ export interface components {
             attempt: number;
         };
         /**
+         * ReusableSandboxView
+         * @description One reusable Sandbox PartyFact created and hardened for the owner (#290).
+         *
+         *     Only Sandboxes PartyFact recorded as created are ever listed: no other Sandbox in the
+         *     workspace is shown or touched. Runs in it share it one at a time and can see earlier runs'
+         *     files. A deleted one is not listed.
+         */
+        ReusableSandboxView: {
+            /** Name */
+            name: string;
+            /**
+             * Status
+             * @description creating: being created and hardened (about half a minute); runs wait for it. failed: it could not be made, or its guardrails could not be confirmed. retired: deleted outside PartyFact. A stopped one stays ready: the next run starts it and hardens it again
+             * @enum {string}
+             */
+            status: "creating" | "ready" | "failed" | "retired";
+            /**
+             * Status Reason
+             * @description Why it failed, in plain words; app-written
+             */
+            status_reason: string | null;
+            /**
+             * State
+             * @description What the Sandboxes API says now. gone: deleted outside PartyFact. null: not asked (signed out, or the call failed)
+             */
+            state: ("running" | "stopping" | "stopped" | "starting" | "gone") | null;
+            /** Created At */
+            created_at: string;
+            /**
+             * In Use By Run Id
+             * @description The run using it now
+             */
+            in_use_by_run_id: string | null;
+            /**
+             * Selected
+             * @description The setting sends runs here
+             */
+            selected: boolean;
+            /**
+             * Can Select
+             * @description PUT /api/sandboxes/setting with mode reuse and this name accepts it
+             */
+            can_select: boolean;
+            /**
+             * Can Stop
+             * @description POST /api/sandboxes/{name}/stop accepts it: running and no run using it. Stopping keeps its files; the next run starts it again
+             */
+            can_stop: boolean;
+            /**
+             * Can Delete
+             * @description DELETE /api/sandboxes/{name} accepts it: no run is using it and it is not being created. Deleting removes its files
+             */
+            can_delete: boolean;
+        };
+        /**
          * RunArchiveReply
          * @description ``POST /api/runs/{run_id}/archive`` and ``/restore`` (#266): the attempt chain moved.
          */
@@ -4586,6 +4818,11 @@ export interface components {
              * @description The attempt this run retried or resumed, one of chain_run_ids (#278); null on a ticket's first attempt and on a relaunch of the same ticket
              */
             parent_run_id: string | null;
+            /**
+             * Waiting For Sandbox
+             * @description A queued run waits for this reusable Sandbox (#290): another run is using it (runs share it one at a time), or it is still being created. Show "Waiting for Sandbox <name>"; null otherwise
+             */
+            waiting_for_sandbox: string | null;
         };
         /**
          * RunsView
@@ -4631,6 +4868,42 @@ export interface components {
             url: string | null;
             /** Deleted At */
             deleted_at: string | null;
+            /**
+             * Reusable
+             * @description true: the owner's reusable Sandbox (#290). It is kept after the run, so the link stays live (state ended, deleted_at null) until the owner deletes it
+             */
+            reusable: boolean | null;
+        };
+        /**
+         * SandboxSettingsView
+         * @description The global Sandbox setting (#290): a new Sandbox for each run (the default), or reuse one.
+         *
+         *     Every mutating reply (``PUT /api/sandboxes/setting``, ``POST /api/sandboxes``, ``POST
+         *     /api/sandboxes/{name}/stop``, ``DELETE /api/sandboxes/{name}``) is this view.
+         */
+        SandboxSettingsView: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "new_each_run" | "reuse";
+            /**
+             * Sandbox Name
+             * @description The reusable Sandbox runs go to; null: new
+             */
+            sandbox_name: string | null;
+            /** Sandboxes */
+            sandboxes: components["schemas"]["ReusableSandboxView"][];
+            /**
+             * Can Create
+             * @description POST /api/sandboxes accepts it now
+             */
+            can_create: boolean;
+            /**
+             * Create Blocked Reason
+             * @description Why not, in plain words
+             */
+            create_blocked_reason: string | null;
         };
         /**
          * SandboxesReadout
@@ -4668,6 +4941,16 @@ export interface components {
             flow_id: string;
             /** Confirmation Code */
             confirmation_code: string;
+        };
+        /** SettingBody */
+        SettingBody: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "new_each_run" | "reuse";
+            /** Sandbox Name */
+            sandbox_name?: string | null;
         };
         /** SettingsBody */
         SettingsBody: {

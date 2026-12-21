@@ -8,6 +8,7 @@ import type {
   RunView,
 } from "../views";
 import { FAKE_CODES, type FakeRun, type World } from "./scenarios.fake";
+import { reusableLink, waitingForSandbox } from "./sandboxes.fake";
 
 /**
  * The Floorplan views (#198) composed from the fake's world, the way `backend/codaf/api/
@@ -132,14 +133,16 @@ export function runView(world: World, run: FakeRun): RunView {
   const sandbox: RunView["sandbox"] =
     run.state === "queued"
       ? null
-      : TERMINAL.has(run.state)
-        ? { name: sandboxName, state: "deleted", url: null, deleted_at: iso(last) }
-        : {
-            name: sandboxName,
-            state: run.state === "dispatched" ? "starting" : "running",
-            url: run.state === "dispatched" ? null : `https://${world.me.app_host}/sandboxes/${sandboxName}`,
-            deleted_at: null,
-          };
+      : (reusableLink(world, run, TERMINAL.has(run.state)) ??
+        (TERMINAL.has(run.state)
+          ? { name: sandboxName, state: "deleted", url: null, deleted_at: iso(last), reusable: false }
+          : {
+              name: sandboxName,
+              state: run.state === "dispatched" ? "starting" : "running",
+              url: run.state === "dispatched" ? null : `https://${world.me.app_host}/sandboxes/${sandboxName}`,
+              deleted_at: null,
+              reusable: false,
+            }));
   const pr = run.pr_url?.match(/\/pull\/(\d+)/);
   const chain = chainOf(world, run);
   const archived = Boolean(run.archived_at);
@@ -182,6 +185,7 @@ export function runView(world: World, run: FakeRun): RunView {
     can_archive: !archived && chain.every((r) => ARCHIVABLE.has(r.state)),
     chain_run_ids: chain.map((r) => r.run_id),
     parent_run_id: run.parent_run_id ?? null,
+    waiting_for_sandbox: archived ? null : waitingForSandbox(world, run),
   } satisfies RunView;
 }
 

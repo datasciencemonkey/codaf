@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createFakeApi, type FakeApi } from "../api/fake";
+import { REUSED_BOX, STOPPED_BOX } from "../api/fake/scenarios.fake";
 import type { SkillAdditionView } from "../api/views";
 import { agentAct, checkShownBundle } from "./agentActions";
 
@@ -63,6 +64,38 @@ describe("agentAct", () => {
 
     expect((await agentAct(api, CSRF, { type: "approve_skill", addition: review })).ok).toBe(true);
     expect(additionOf(api, review.addition_id).status).toBe("published");
+  });
+
+  it("changes where runs go, and creates, stops and deletes reusable Sandboxes (#290)", async () => {
+    const api = createFakeApi("reuseSandbox", { now: NOW });
+    const world = api.fake.world;
+    const busy = world.runs.find((r) => r.box === REUSED_BOX && r.state === "running")!.run_id;
+    // A refusal comes back in the backend's own words
+    expect(await agentAct(api, CSRF, { type: "stop_sandbox", name: REUSED_BOX })).toEqual({
+      ok: false,
+      error: `Run ${busy} is using it. Wait for the run to end, or cancel it`,
+    });
+    expect(await agentAct(api, CSRF, { type: "delete_sandbox", name: STOPPED_BOX })).toEqual({
+      ok: true,
+      said: `Deleted ${STOPPED_BOX} and its files.`,
+    });
+    expect(api.fake.requests).toContain(`DELETE /api/sandboxes/${STOPPED_BOX}`);
+    expect(await agentAct(api, CSRF, { type: "delete_sandbox", name: "omni-box" })).toEqual({
+      ok: false,
+      error: "No reusable Sandbox of yours has that name",
+    });
+    expect(await agentAct(api, CSRF, { type: "set_sandbox_mode", mode: "new_each_run" })).toEqual({
+      ok: true,
+      said: "Each new run gets a new Sandbox.",
+    });
+    expect(world.sandboxes).toMatchObject({ mode: "new_each_run", selected: null });
+    expect((await agentAct(api, CSRF, { type: "use_sandbox", name: REUSED_BOX })).ok).toBe(true);
+    expect(world.sandboxes).toMatchObject({ mode: "reuse", selected: REUSED_BOX });
+    expect(await agentAct(api, CSRF, { type: "create_sandbox" })).toEqual({
+      ok: true,
+      said: "Creating a reusable Sandbox. It takes about half a minute.",
+    });
+    expect(world.sandboxes?.boxes.filter((b) => b.status === "creating")).toHaveLength(1);
   });
 
   it("turns every other sheet action into one write on the existing modules", async () => {

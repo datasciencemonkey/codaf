@@ -2,6 +2,7 @@ import type { SkillAddition, SkillsPage } from "../skills";
 import type { PreferenceItem } from "../types";
 import type { AgentView, PreferenceView, SkillAdditionView, SkillView } from "../views";
 import { BUILTIN_SKILLS } from "./builtinSkills.fake";
+import { sandboxSettings } from "./sandboxes.fake";
 import type { World } from "./scenarios.fake";
 import { fakeBundleSha256, fakeSha256Hex } from "./sha256.fake";
 
@@ -290,6 +291,7 @@ export function agentView(world: World): AgentView {
     },
     preferences: world.preferences.map((p) => preferenceView(world, p)),
     install: installReadout(world),
+    sandboxes: sandboxSettings(world),
   } satisfies AgentView;
 }
 

@@ -70,8 +70,11 @@ function useArrived(url: string | null | undefined): boolean {
 }
 
 function SandboxLink({ sandbox, allowedHosts, detail }: { sandbox: RunView["sandbox"]; allowedHosts: readonly string[]; detail: boolean }) {
-  const url = sandbox?.state === "running" ? safeUrl(sandbox.url, allowedHosts) : null;
-  const arrived = useArrived(sandbox?.state === "running" ? sandbox.url : null);
+  // The owner's reusable Sandbox (#290) is kept after the run: its link stays live
+  const kept = sandbox?.state === "ended" && sandbox.reusable === true;
+  const live = sandbox?.state === "running" || kept;
+  const url = live ? safeUrl(sandbox.url, allowedHosts) : null;
+  const arrived = useArrived(live ? sandbox.url : null);
   if (!sandbox) return <Plain kind="sandbox">Sandbox not started yet</Plain>;
   const name = detail ? `Sandbox ${sandbox.name}` : "Sandbox";
   switch (sandbox.state) {
@@ -87,6 +90,14 @@ function SandboxLink({ sandbox, allowedHosts, detail }: { sandbox: RunView["sand
       }
       return <Plain kind="sandbox">{detail ? `${name} · running` : "Sandbox running"}</Plain>;
     case "ended":
+      if (kept && url) {
+        return (
+          <span className="fp-run-link-slot" data-link="sandbox" data-arrived={arrived || undefined}>
+            <OutLink href={url}>{name}</OutLink>
+          </span>
+        );
+      }
+      if (kept) return <Plain kind="sandbox">{detail ? `${name} · kept for later runs` : "Sandbox kept"}</Plain>;
       return <Plain kind="sandbox">{detail ? `${name} · ended` : "Sandbox ended"}</Plain>;
     default: {
       const at = clockTime(sandbox.deleted_at);

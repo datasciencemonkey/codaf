@@ -12,6 +12,7 @@ import type {
 } from "../types";
 import { agentFixture, type AgentFixture } from "./agent.fake";
 import { emptyConversation, type FakeConversation } from "./conversation.fake";
+import type { FakeSandboxes } from "./sandboxes.fake";
 
 /**
  * The Floorplan scenarios (spec §7.3; the GitHub-held two since #260, `archive` for #266), as today's route payloads. Every payload is typed
@@ -28,6 +29,7 @@ export const SCENARIOS = [
   "githubHeld",
   "githubNotSetUp",
   "archive",
+  "reuseSandbox",
 ] as const;
 
 export type ScenarioName = (typeof SCENARIOS)[number];
@@ -62,6 +64,8 @@ export interface FakeRun extends RunSummary {
   archived_at?: string | null;
   /** The attempt this one retried or resumed (`RunView.parent_run_id`, #278); unset: none. */
   parent_run_id?: string | null;
+  /** The owner's reusable Sandbox it ran in (#290, `sandboxes.fake.ts`); unset: a new one. */
+  box?: string;
 }
 
 export interface World {
@@ -92,6 +96,8 @@ export interface World {
   preferences: PreferenceItem[];
   /** The Agent sheet: skills, where they are stored, reviews (`agent.fake.ts`). */
   agent: AgentFixture;
+  /** The Sandbox setting and reusable Sandboxes (#290, `sandboxes.fake.ts`); unset: none yet. */
+  sandboxes?: FakeSandboxes;
   setup: SetupStatusData;
   omnigent: OmnigentStatusData;
   /** Route keys ("GET /api/runs", "POST /api/a2ui/turn", …) that answer with a fixed error. */
@@ -702,6 +708,45 @@ function errors(now: number): World {
   };
 }
 
+/**
+ * Reusing a Sandbox (#290): runs go to the owner's reusable `pf-box-1a2b3c4d5e`, one at a time.
+ * One run works in it, the next waits for it, and an earlier one that shipped from it keeps its
+ * link. A second reusable Sandbox is stopped (its files kept).
+ */
+export const REUSED_BOX = "pf-box-1a2b3c4d5e";
+export const STOPPED_BOX = "pf-box-9f8e7d6c5b";
+
+function reuseSandbox(now: number): World {
+  const w = withConversation(connected(baseWorld(now)));
+  const working: FakeRun = { ...seedRun(now, { n: 32, factory: CONNECTOR, state: "running", title: "check the User-Agent", ago: 4 * SEC }), box: REUSED_BOX };
+  const waiting = seedRun(now, { n: 33, factory: CONNECTOR, state: "queued", title: "retry on 429", ago: 2 * SEC });
+  const earlier: FakeRun = {
+    ...seedRun(now, {
+      n: 31,
+      factory: CONNECTOR,
+      state: "in_review",
+      title: "OAuth token refresh",
+      ago: 40 * MIN,
+      pr: 31,
+      results: shippedResults("Opened PR #31 with the evidence pack"),
+    }),
+    box: REUSED_BOX,
+  };
+  return {
+    ...w,
+    factories: [CONNECTOR],
+    runs: [working, waiting, earlier],
+    sandboxes: {
+      mode: "reuse",
+      selected: REUSED_BOX,
+      boxes: [
+        { name: REUSED_BOX, status: "ready", status_reason: null, state: "running", created_at: now - 2 * HOUR },
+        { name: STOPPED_BOX, status: "ready", status_reason: null, state: "stopped", created_at: now - 26 * HOUR },
+      ],
+    },
+  };
+}
+
 /** The world a scenario starts in, at `now`. */
 export function seedWorld(name: ScenarioName, now: number): World {
   switch (name) {
@@ -737,5 +782,7 @@ export function seedWorld(name: ScenarioName, now: number): World {
     }
     case "archive":
       return archive(now);
+    case "reuseSandbox":
+      return reuseSandbox(now);
   }
 }

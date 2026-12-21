@@ -10,7 +10,13 @@ import { OmniWatch, RunLinks } from "./RunLinks";
 const HOSTS = ["github.com", "partner.cloud.databricks.com"];
 const SB = "https://partner.cloud.databricks.com/sandboxes/pf-run-08";
 
-function links(sandbox: RunView["sandbox"], over: Partial<Parameters<typeof RunLinks>[0]> = {}) {
+type Link = NonNullable<RunView["sandbox"]>;
+
+function links(
+  given: (Omit<Link, "reusable"> & { reusable?: Link["reusable"] }) | null,
+  over: Partial<Parameters<typeof RunLinks>[0]> = {}
+) {
+  const sandbox: RunView["sandbox"] = given && { reusable: false, ...given };
   const { container, unmount } = render(
     <RunLinks sandbox={sandbox} omniSession={null} traceUrl={null} allowedHosts={HOSTS} {...over} />
   );
@@ -37,6 +43,16 @@ describe("RunLinks", () => {
     expect(links({ name: "pf-run-08", state: "ended", url: null, deleted_at: null }, { detail: true }).text).toBe("Sandbox pf-run-08 · endedNo Omni session");
   });
 
+  it("keeps a reusable Sandbox's link after the run, until the owner deletes it (#290)", () => {
+    const box = "https://partner.cloud.databricks.com/sandboxes/pf-box-1a2b3c4d5e";
+    const kept = { name: "pf-box-1a2b3c4d5e", state: "ended" as const, deleted_at: null, reusable: true };
+    expect(links({ ...kept, url: null })).toEqual({ text: "Sandbox kept", anchors: [] });
+    expect(links({ ...kept, url: box }).anchors).toEqual([["Sandbox", box]]);
+    expect(links({ ...kept, url: null }, { detail: true }).text).toBe("Sandbox pf-box-1a2b3c4d5e · kept for later runsNo Omni session");
+    // A run's own Sandbox that ended is still only ended, never a link
+    expect(links({ ...kept, name: "pf-run-08", url: SB, reusable: false })).toEqual({ text: "Sandbox ended", anchors: [] });
+  });
+
   it("shows the Omni session and the trace only as far as they are real", () => {
     const sandbox = { name: "pf-run-08", state: "running" as const, url: null, deleted_at: null };
     // A bay leaves a null session out; the focused bay says there is none
@@ -55,7 +71,7 @@ describe("RunLinks", () => {
     expect(links(sandbox, { detail: true, traceUrl: "https://evil.example/t1" }).anchors).toEqual([]);
 
     // Each link opens in a new tab and says so
-    render(<RunLinks sandbox={{ ...sandbox, url: SB }} omniSession={null} traceUrl={null} allowedHosts={HOSTS} />);
+    render(<RunLinks sandbox={{ ...sandbox, url: SB, reusable: false }} omniSession={null} traceUrl={null} allowedHosts={HOSTS} />);
     const a = screen.getByRole("link", { name: "Sandbox (opens in a new tab)" });
     expect([a.getAttribute("target"), a.getAttribute("rel")]).toEqual(["_blank", "noopener noreferrer"]);
   });
@@ -76,7 +92,7 @@ describe("RunLinks", () => {
   });
 
   it("draws a link in when the run's URL turns real, not when the allowed hosts arrive (§4.2 #6)", () => {
-    const sandbox = (url: string | null) => ({ name: "pf-run-08", state: "running" as const, url, deleted_at: null });
+    const sandbox = (url: string | null) => ({ name: "pf-run-08", state: "running" as const, url, deleted_at: null, reusable: false });
     const slot = (c: HTMLElement) => c.querySelector("[data-link=sandbox]")!;
     // Hosts load after the bay: the link was already real, so it just appears
     const late = render(<RunLinks sandbox={sandbox(SB)} omniSession={null} traceUrl={null} allowedHosts={[]} />);

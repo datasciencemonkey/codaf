@@ -11,6 +11,7 @@ import { SkillList, SkillRack } from "./SkillList";
 import { SkillReview } from "./SkillReview";
 import { SkillsLocation } from "./SkillsLocation";
 import { NotifySwitch, WorkSwitch, type NotificationsSwitch } from "./WorkSwitch";
+import { SandboxSettings } from "./SandboxSettings";
 import "./agent.styles.css";
 
 type Said = { text: string; tone: "ok" | "err" } | null;
@@ -28,8 +29,9 @@ function SaidLine({ said, lineRef }: { said: Said; lineRef: React.Ref<HTMLParagr
  * The Agent sheet (Floorplan spec §2.7, #223), from `AgentView`: every skill the agent has by
  * source and whether it is in use, the built-in pack's one switch (#280), adding a skill through
  * a plain-text review, where skills are stored, the one Work switch, what the agent has learned,
- * resetting its memory of the conversation, and Advanced (#269): the install readout and sharing
- * the built-in skills to Unity Catalog. Writes go through `useAgentView` (`agentActions.ts`); the
+ * resetting its memory of the conversation, where runs go (#290: a new Sandbox for each run, or
+ * a reusable one), and Advanced (#269): the install readout and sharing the built-in skills to
+ * Unity Catalog. Writes go through `useAgentView` (`agentActions.ts`); the
  * view is read again after each one, so the sheet always shows what the server holds.
  */
 export function AgentSheet({
@@ -50,6 +52,8 @@ export function AgentSheet({
   const [learnedSaid, setLearnedSaid] = useState<Said>(null);
   const [memorySaid, setMemorySaid] = useState<Said>(null);
   const [advancedSaid, setAdvancedSaid] = useState<Said>(null);
+  const [sandboxSaid, setSandboxSaid] = useState<Said>(null);
+  const sandboxLine = useRef<HTMLParagraphElement>(null);
   const skillsLine = useRef<HTMLParagraphElement>(null);
   const learnedLine = useRef<HTMLParagraphElement>(null);
   const memoryLine = useRef<HTMLParagraphElement>(null);
@@ -236,6 +240,20 @@ export function AgentSheet({
           </p>
         )}
         {notifications && <NotifySwitch notifications={notifications} />}
+      </section>
+
+      <section className="fp-sheet-section" aria-labelledby="floor-agent-sandboxes">
+        <h3 className="fp-sheet-head" id="floor-agent-sandboxes">
+          <span className="fp-label">Sandboxes</span>
+        </h3>
+        <p className="fp-muted">Where runs go: a new Sandbox for each run, or one Sandbox PartyFact made that you can go into afterwards.</p>
+        <SandboxSettings
+          settings={view.sandboxes}
+          busy={busy}
+          errors={errors}
+          onAct={(key, action) => void doAct(key, action, { say: setSandboxSaid, line: sandboxLine })}
+        />
+        <SaidLine said={sandboxSaid} lineRef={sandboxLine} />
       </section>
 
       <section className="fp-sheet-section" aria-labelledby="floor-agent-learned">

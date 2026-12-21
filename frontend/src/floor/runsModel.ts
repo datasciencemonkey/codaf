@@ -72,7 +72,9 @@ function githubHint(github: GitHubState | null | undefined): string {
 type TrackInput = Pick<
   RunView,
   "state" | "stage" | "queue_position" | "event_count" | "last_event_at" | "attempt" | "needs_you"
->;
+> &
+  // #290: the reusable Sandbox a queued run waits for; the Cell's own model leaves it out
+  Partial<Pick<RunView, "waiting_for_sandbox">>;
 
 /**
  * A run's mark and word (spec §2.3). A waiting state reads "Waiting for you" only while the
@@ -140,6 +142,9 @@ export function trackOf(run: TrackInput, now: number, github?: GitHubState | nul
     // Gate #6 holds it: the secure-code sign-in is gone, or ends before the run's wall clock
     // would (#272, #278). Signing in again (the Next line, Connections) lets it start
     caption = `Sign in again so this run can finish${tries}`;
+  } else if (run.state === "queued" && run.waiting_for_sandbox) {
+    // The owner's reusable Sandbox takes one run at a time (#290): another run is in it
+    caption = `Waiting for Sandbox ${run.waiting_for_sandbox}${tries}`;
   } else {
     caption += tries;
   }

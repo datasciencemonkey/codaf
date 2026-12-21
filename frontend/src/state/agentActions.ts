@@ -30,7 +30,13 @@ export type AgentAction =
   | { type: "use_preference"; preference: PreferenceView }
   | { type: "remove_preference"; preference: PreferenceView }
   | { type: "set_paused"; paused: boolean }
-  | { type: "reset_memory" };
+  | { type: "reset_memory" }
+  /** The Sandbox setting (#290): a new Sandbox for each run, or reuse one of PartyFact's. */
+  | { type: "set_sandbox_mode"; mode: "new_each_run" }
+  | { type: "use_sandbox"; name: string }
+  | { type: "create_sandbox" }
+  | { type: "stop_sandbox"; name: string }
+  | { type: "delete_sandbox"; name: string };
 
 export type AgentOutcome = { ok: true; said: string } | { ok: false; error: string };
 
@@ -102,6 +108,15 @@ const fromSkills = (outcome: SkillsOutcome, said: string, fallback: string): Age
 const fromReply = (reply: Reply<unknown>, said: string, fallback: string): AgentOutcome =>
   reply.ok ? { ok: true, said } : { ok: false, error: reply.status === 404 ? "This changed since you read it. It's up to date now." : fallback };
 
+/**
+ * A Sandbox write's refusal in the backend's own words (`api/sandboxes.py`: a run is using it,
+ * sign in first, not one of yours, the cap of 3); a status line is not words, so the fallback.
+ */
+const fromSandboxReply = (reply: Reply<unknown>, said: string, fallback: string): AgentOutcome =>
+  reply.ok
+    ? { ok: true, said }
+    : { ok: false, error: (reply.status === 404 || reply.status === 409) && !reply.error.startsWith("Request failed") ? reply.error : fallback };
+
 /** One Agent sheet action as one write. Never rejects. */
 export async function agentAct(api: PartyFactApi, csrf: string, action: AgentAction): Promise<AgentOutcome> {
   const skills = skillsClient(api.skills(() => csrf));
@@ -167,6 +182,36 @@ export async function agentAct(api: PartyFactApi, csrf: string, action: AgentAct
           await api.conversation.resetMemory(csrf),
           "Memory reset. Your runs and the conversation are unchanged.",
           "Couldn't reset the memory. Try again."
+        );
+      case "set_sandbox_mode":
+        return fromSandboxReply(
+          await api.sandboxes.setSetting("new_each_run", null, csrf),
+          "Each new run gets a new Sandbox.",
+          "Couldn't change where runs go. Try again."
+        );
+      case "use_sandbox":
+        return fromSandboxReply(
+          await api.sandboxes.setSetting("reuse", action.name, csrf),
+          `New runs go to Sandbox ${action.name}, one at a time.`,
+          "Couldn't change where runs go. Try again."
+        );
+      case "create_sandbox":
+        return fromSandboxReply(
+          await api.sandboxes.create(csrf),
+          "Creating a reusable Sandbox. It takes about half a minute.",
+          "Couldn't create a Sandbox. Try again."
+        );
+      case "stop_sandbox":
+        return fromSandboxReply(
+          await api.sandboxes.stop(action.name, csrf),
+          `Stopped ${action.name}. Its files stay; the next run starts it again.`,
+          `Couldn't stop ${action.name}. Try again.`
+        );
+      case "delete_sandbox":
+        return fromSandboxReply(
+          await api.sandboxes.remove(action.name, csrf),
+          `Deleted ${action.name} and its files.`,
+          `Couldn't delete ${action.name}. Try again.`
         );
       case "set_paused": {
         const reply = await api.runs.setWorkerPaused(action.paused, csrf);

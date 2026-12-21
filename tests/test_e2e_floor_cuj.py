@@ -1695,9 +1695,20 @@ def _first_session_rig(tmp_path: Path, pg_dsn: str) -> dict[str, Any]:
         ]
     )
 
-    async def _prepare(_client: Any, attempt: Any) -> Any:
-        checks = tuple(PreflightCheck(n, True) for n in REQUIRED_PREFLIGHT_CHECKS)
-        return PreparedWorker(attempt, checks, AGENT_BINARIES[attempt.harness])
+    class _Prepare:
+        """Every check passes; ``harden`` lets the real worker make a reusable Sandbox (#290)."""
+
+        async def __call__(self, _client: Any, attempt: Any) -> Any:
+            checks = tuple(PreflightCheck(n, True) for n in REQUIRED_PREFLIGHT_CHECKS)
+            return PreparedWorker(attempt, checks, AGENT_BINARIES[attempt.harness])
+
+        async def harden(self, _client: Any, attempt: Any, *, warehouse_id: Any = None) -> Any:
+            from codaf.execution.reusable import Hardening
+
+            return Hardening(attempt.attempt_id, attempt.run_id, attempt.run_folder,
+                             "abcdef0123456789", "0" * 64, "6d6ef6f7-79d5-4c78-9f1b-e84542c136cf")
+
+    _prepare = _Prepare()
 
     def _sandbox_client(ctx: Any) -> Any:
         client = InMemorySandboxClient(credential_provider=BrokerCredentialProvider(ctx.broker))
@@ -1919,6 +1930,72 @@ _ARCHIVE_CHAIN = re.compile(r"^Archive run \d+ and its other attempt$")
 _ARCHIVED_SAID = re.compile(r"^Run \d+ and its other attempt are in the Archive\.$")
 _NOTHING_ARCHIVED = "Nothing is archived. Finished runs you archive wait here."
 _RESTORED_SAID = re.compile(r"^Run \d+ and its other attempt are back on the Floor\.$")
+
+
+def _check_sandboxes_290(browser: Any, origin: str, seen: _Seen, shots: Path) -> None:
+    """The Agent sheet's Sandboxes (#290) on the live backend: a new Sandbox for each run by
+    default; Reuse opens the picker; a reusable Sandbox is created (the real worker creates and
+    hardens it on the fake Sandbox client), picked, stopped (its files kept), then deleted behind
+    the hold, the only way one is ever deleted. The setting falls back to a new one each run."""
+    from playwright.sync_api import expect
+
+    def sandboxes(page: Any) -> Any:
+        return page.get_by_role("dialog", name="Agent").get_by_role("region", name="Sandboxes")
+
+    ctx, page = _open_page(
+        browser, origin, seen, VIEWS["1440x900"], "light", "/#floor/agent", _PAST_FIRST_RUN
+    )
+    section = sandboxes(page)
+    fresh = section.get_by_role("radio", name="New Sandbox for each run (default)")
+    expect(fresh).to_be_checked()
+    section.get_by_role("radio", name="Reuse a Sandbox").check()
+    expect(section).to_contain_text(
+        "Runs share this Sandbox one at a time and can see earlier runs' files. It keeps running"
+        " until its 24-hour limit; if it stops, the next run restarts it."
+    )
+    expect(section).to_contain_text("No reusable Sandbox yet.")
+    said = section.locator(".fp-sheet-said")
+    section.get_by_role("button", name="Create a reusable Sandbox").click()
+    expect(said).to_have_text("Creating a reusable Sandbox. It takes about half a minute.")
+    row = section.get_by_role("list", name="Reusable Sandboxes").get_by_role("listitem")
+    expect(row).to_have_count(1)
+    expect(row).to_contain_text("Running", timeout=30_000)  # the worker hardened it
+    name = row.locator(".fp-box-name").inner_text()
+    row.get_by_role("radio").check()
+    expect(said).to_have_text(f"New runs go to Sandbox {name}, one at a time.")
+    ctx.close()
+
+    # As the owner sees it on any screen: picked, running, with Stop and Delete
+    for theme in THEMES:
+        for view, size in views(VIEWS).items():
+            ctx, pg = _open_page(browser, origin, seen, size, theme, "/#floor/agent", _PAST_FIRST_RUN)
+            box = sandboxes(pg).get_by_role("list", name="Reusable Sandboxes")
+            expect(box.get_by_role("radio")).to_be_checked()
+            violations = pg.evaluate(_SHEET_VIOLATIONS_JS)
+            assert violations == [], f"Sheet overflow in {view}: {violations[:5]}"
+            sandboxes(pg).scroll_into_view_if_needed()
+            pg.screenshot(path=str(shots / f"290-sandboxes-{view}-{theme}.png"))
+            seen.csp.extend(pg.evaluate("window.__csp"))
+            ctx.close()
+
+    ctx, page = _open_page(
+        browser, origin, seen, VIEWS["1440x900"], "light", "/#floor/agent", _PAST_FIRST_RUN
+    )
+    section = sandboxes(page)
+    said = section.locator(".fp-sheet-said")
+    row = section.get_by_role("list", name="Reusable Sandboxes").get_by_role("listitem")
+    row.get_by_role("button", name="Stop").click()
+    expect(said).to_have_text(f"Stopped {name}. Its files stay; the next run starts it again.")
+    expect(row).to_contain_text("Stopped · the next run starts it again")
+    row.get_by_role("button", name="Delete Sandbox").click()
+    expect(row).to_contain_text(f"Delete {name}? Its files go with it")
+    page.screenshot(path=str(shots / "290-sandboxes-delete-1440x900-light.png"))
+    row.get_by_role("button", name="Hold to delete").click()
+    row.get_by_role("button", name="Confirm delete").click()
+    expect(said).to_have_text(f"Deleted {name} and its files.")
+    expect(section.get_by_role("radio", name="New Sandbox for each run (default)")).to_be_checked()
+    seen.csp.extend(page.evaluate("window.__csp"))
+    ctx.close()
 
 
 def _check_archive_266(
@@ -2507,6 +2584,8 @@ def test_floor_first_session_in_real_chrome(
         rows = _first_session_rows(pg_dsn)
         # 8. Put the loop away: archive, restore, archive and delete it (#266)
         _check_archive_266(browser, origin, seen, shots, pg_dsn, rig["github"].calls)
+        # 9. Where runs go (#290): reuse a Sandbox PartyFact made, then delete it
+        _check_sandboxes_290(browser, origin, seen, shots)
         browser.close()
 
     origin_base = rig["origin"].base
