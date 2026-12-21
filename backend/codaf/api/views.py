@@ -84,7 +84,10 @@ class PullRequestLink(View):
     url: str
     number: int
     state: Literal["open", "merged", "closed"] | None = Field(
-        description="null: the app does not track a PR after opening it yet"
+        description=(
+            "What GitHub last said (closed: without merging); null until the app has asked."
+            " The worker asks every few minutes while GitHub is connected (#220)"
+        )
     )
 
 
@@ -217,8 +220,13 @@ class RunsView(View):
 class RunEventView(View):
     """One line of a run's activity (live frame ``run_event``)."""
 
-    seq: int
-    at: str
+    seq: int = Field(
+        description=(
+            "The line's number in its source: the codaf.events id, or the events.jsonl line"
+            " (the SSE id, `<id>` or `f:<line>`, is the unique key and the resume cursor)"
+        )
+    )
+    at: str = Field(description="ISO 8601, or empty when the line carries no time")
     kind: str = Field(description="tool_call, tool_output, ...")
     text: str = Field(description="Untrusted")
     guardrail: Literal["hook_denied", "judge_blocked", "judge_flagged"] | None
@@ -549,8 +557,8 @@ class AgentView(View):
 
 # --- Live event frames (shared/events.schema.json) -------------------------------------------
 # Server-sent events: `event: <event>` then `data: <JSON of data>`; the `id:` line carries the
-# resume cursor (Last-Event-ID). These are the Floorplan streams' frames; the routes that emit
-# them are the backend lane's next step.
+# resume cursor (Last-Event-ID). These are the Floorplan streams' frames (#220): `run_event` and
+# `run_end` on GET /api/floor/runs/{run_id}/stream, `turn` on GET /api/a2ui/stream/{turn_id}.
 
 
 class RunEndView(View):

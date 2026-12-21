@@ -136,6 +136,13 @@ class GitHubClient:
             return True
         return False
 
+    async def pull_request_state(self, repo: str, number: int) -> str:
+        """``open``, ``merged`` or ``closed`` (closed without merging), as GitHub says now."""
+        pr = await self._request("GET", f"/repos/{repo}/pulls/{int(number)}")
+        if pr.get("merged") is True or pr.get("merged_at"):
+            return "merged"
+        return "closed" if pr.get("state") == "closed" else "open"
+
     async def push_changes_via_git_data_api(
         self,
         *,

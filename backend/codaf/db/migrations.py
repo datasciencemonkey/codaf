@@ -659,6 +659,34 @@ MIGRATION_V183_SQL: tuple[str, ...] = (
     """,
 )
 
+MIGRATION_V184_SQL: tuple[str, ...] = (
+    # #220 part B, the Floorplan's conversation and run streams:
+    # * GET /api/conversation pages the owner's turns by (first envelope time, surface id) and
+    #   reads only each page turn's newest envelope. This index covers that aggregate, so it is
+    #   an index-only scan instead of sorting every envelope row (floorplan-asks-220.md).
+    """
+    CREATE INDEX IF NOT EXISTS idx_codaf_a2ui_surfaces_owner_turns
+    ON codaf.a2ui_surfaces (launched_by, surface_id, envelope_seq) INCLUDE (created_at)
+    WHERE conversation_id IS NOT NULL
+    """,
+    # * A turn that failed keeps its plain-words error on its last envelope row (the old UI
+    #   still reads that row's alert card), so the conversation reads it back as an error.
+    """
+    ALTER TABLE codaf.a2ui_surfaces
+    ADD COLUMN IF NOT EXISTS turn_error TEXT CHECK (char_length(turn_error) <= 300)
+    """,
+    # * The agent turn (its A2UI surface id) that proposed a run, and the runs its approval
+    #   queued: TurnView.approval_ids and run_ids. App-written only.
+    "ALTER TABLE codaf.intake ADD COLUMN IF NOT EXISTS turn_id TEXT",
+    "ALTER TABLE codaf.intake ADD COLUMN IF NOT EXISTS run_ids TEXT[]",
+    # * What GitHub last said about a run's PR (the worker asks while GitHub is connected).
+    """
+    ALTER TABLE codaf.runs
+    ADD COLUMN IF NOT EXISTS pr_state TEXT CHECK (pr_state IN ('open', 'merged', 'closed'))
+    """,
+    "ALTER TABLE codaf.runs ADD COLUMN IF NOT EXISTS pr_checked_at TIMESTAMPTZ",
+)
+
 # --- PartyFact build-plan issue 9 (partner skills, UC publish; #181/#187): versions 191–199 ----
 MIGRATION_V191_SQL: tuple[str, ...] = (
     # #187: the owner's UC skills location (catalog chosen at first run; schema
@@ -783,6 +811,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (181, "mcp_write_approval_service", MIGRATION_V181_SQL),
     (182, "conversation_summaries", MIGRATION_V182_SQL),
     (183, "chat_ticket_and_run_intent", MIGRATION_V183_SQL),
+    (184, "floor_turn_links_and_pr_state", MIGRATION_V184_SQL),
     (191, "skills_settings_and_additions", MIGRATION_V191_SQL),
 )
 

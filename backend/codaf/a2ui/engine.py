@@ -8,6 +8,7 @@ import re
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -145,6 +146,10 @@ class A2UISurfaceState:
     envelopes: list[dict[str, Any]] = field(default_factory=list)
     completed: bool = True
     updated: asyncio.Event = field(default_factory=asyncio.Event)
+    # #220: what the contract's `turn` frame says about an agent turn on this surface
+    started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    activity: str | None = None  # the step in plain words while the agent works
+    error: str | None = None  # plain words, once the turn failed
 
     @property
     def current_seq(self) -> int:
@@ -195,6 +200,34 @@ class A2UIEngine:
         if surf is not None:
             surf.completed = True
             surf.updated.set()
+
+    def set_activity(self, surface_id: str, activity: str | None) -> None:
+        """The agent turn's current step (#220), in plain words; None while it thinks."""
+        surf = self._surfaces.get(surface_id)
+        if surf is not None and surf.activity != activity:
+            surf.activity = activity
+            surf.updated.set()
+
+    async def record_turn_error(self, surface_id: str, error: str) -> None:
+        """Mark the turn on ``surface_id`` failed (#220), live and on its newest stored row, so
+        ``GET /api/conversation`` reads it back as an error. ``error`` is app-written plain
+        words, never upstream text."""
+        surf = self._surfaces.get(surface_id)
+        if surf is not None:
+            surf.error = error
+            surf.updated.set()
+        if self._db is None:
+            return
+        async with acquire_connection(self._db) as conn:
+            await conn.execute(
+                """
+                UPDATE codaf.a2ui_surfaces SET turn_error = %s
+                WHERE surface_id = %s AND envelope_seq = (
+                    SELECT MAX(envelope_seq) FROM codaf.a2ui_surfaces WHERE surface_id = %s
+                )
+                """,
+                (error, surface_id, surface_id),
+            )
 
     def emit(self, surface_id: str, message: dict[str, Any]) -> dict[str, Any]:
         validate_a2ui_message(message, workspace_host=self._workspace_host)
@@ -306,12 +339,14 @@ class A2UIEngine:
     def create_structured_surface(
         self,
         *,
-        title: str,
+        title: str | None,
         mode: str,
         blocks: list[dict[str, Any]],
         data_model: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Build and validate a structured custom-catalog surface (+ optional updateDataModel)."""
+        """Build and validate a structured custom-catalog surface (+ optional updateDataModel).
+
+        ``title=None`` leaves the card untitled (the catalog's ``Card.title`` is optional)."""
         surface_id = f"surf_{uuid.uuid4().hex[:12]}"
         children: list[dict[str, Any]] = []
         for idx, raw_block in enumerate(blocks):
@@ -348,7 +383,9 @@ class A2UIEngine:
                     {
                         "id": "root",
                         "component": "Card",
-                        "props": {"title": title.strip() or f"CoDAF ({mode})"},
+                        "props": (
+                            {} if title is None else {"title": title.strip() or f"CoDAF ({mode})"}
+                        ),
                         "children": children,
                     }
                 ],
@@ -371,7 +408,7 @@ class A2UIEngine:
         async with acquire_connection(self._db) as conn:
             cur = await conn.execute(
                 """
-                SELECT envelope_json
+                SELECT envelope_json, created_at, turn_error
                 FROM codaf.a2ui_surfaces
                 WHERE surface_id = %s
                 ORDER BY envelope_seq ASC
@@ -385,6 +422,8 @@ class A2UIEngine:
             surface_id=surface_id,
             envelopes=[dict(r[0]) for r in rows],
             completed=True,
+            started_at=min(r[1] for r in rows),
+            error=rows[-1][2],
         )
         self._surfaces[surface_id] = state
         self._surfaces.move_to_end(surface_id)

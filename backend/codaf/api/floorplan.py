@@ -84,7 +84,7 @@ from codaf.execution import approvals, omni
 from codaf.execution.artifacts import safe_read_input_question
 from codaf.github.links import _trusted_repo_base, trusted_issue_url
 from codaf.github.vault import DEFAULT_GITHUB_HOST
-from codaf.memory.conversation import owner_conversation_id
+from codaf.memory.conversation import TurnLinks, owner_conversation_id, turn_links
 from codaf.memory.preferences import PreferenceStore
 from codaf.skills import store
 from codaf.skills.bundle import MAX_ARCHIVE_BYTES, parse_frontmatter
@@ -149,8 +149,8 @@ def _repo_url(repo: str | None, host: str) -> str | None:
 # columns are read only for the runs shown.
 _BASE_SQL = f"""
     WITH {_SEQS}
-    SELECT r.run_id, r.state, r.target, r.harness, r.attempt, r.pr_url, r.pr_number, r.summary,
-           r.run_folder, r.started_at, r.ended_at, r.last_event_at,
+    SELECT r.run_id, r.state, r.target, r.harness, r.attempt, r.pr_url, r.pr_number, r.pr_state,
+           r.summary, r.run_folder, r.started_at, r.ended_at, r.last_event_at,
            f.config ->> 'repo', COALESCE(r.intent, f.config ->> 'intent'), f.config ->> 'track',
            t.title,
            s.seq,
@@ -183,8 +183,9 @@ _BASE_SQL = f"""
     ) a ON TRUE
 """  # noqa: S608 (the f-string only splices the constant _SEQS)
 _BASE_KEYS = (
-    "run_id", "state", "target", "harness", "attempt", "pr_url", "pr_number", "summary",
-    "run_folder", "started_at", "ended_at", "last_event_at", "repo", "intent", "track", "title",
+    "run_id", "state", "target", "harness", "attempt", "pr_url", "pr_number", "pr_state",
+    "summary", "run_folder", "started_at", "ended_at", "last_event_at", "repo", "intent",
+    "track", "title",
     "seq", "latest", "sandbox_name", "sandbox_state", "sandbox_created_at", "launched_at",
     "result_at", "sandbox_ended_at", "deleted_at", "omni_host_id", "omni_session_id",
     "has_requests", "has_pending_requests", "answered",
@@ -312,8 +313,8 @@ def _pr(row: dict[str, Any]) -> PullRequestLink | None:
         if match is None:
             return None
         number = int(match.group(1))
-    # Nothing records a PR's fate after it opens (no merge or close tracking yet): say so
-    return PullRequestLink(url=url, number=int(number), state=None)
+    # What GitHub last said (the worker asks while GitHub is connected, #220); null until then
+    return PullRequestLink(url=url, number=int(number), state=row["pr_state"])
 
 
 def _run_view(
@@ -1250,18 +1251,27 @@ async def conversation(
                 conversation_id=None, turns=[], older_cursor=None, in_flight_turn_id=None
             )
         conversation_id = str(row[0])
+        # #220: page the turns on (first time, newest seq) alone, an index-only scan of
+        # idx_codaf_a2ui_surfaces_owner_turns, then read just the page's newest envelopes
         cur = await conn.execute(
             """
-            SELECT surface_id, prompt, envelope_json, first_at FROM (
-                SELECT DISTINCT ON (surface_id) surface_id, prompt, envelope_json,
-                       MIN(created_at) OVER (PARTITION BY surface_id) AS first_at
+            WITH turns AS (
+                SELECT surface_id, MIN(created_at) AS first_at, MAX(envelope_seq) AS last_seq
                 FROM codaf.a2ui_surfaces
                 WHERE launched_by = %s AND conversation_id IS NOT NULL
-                ORDER BY surface_id, envelope_seq DESC
-            ) s
-            WHERE %s::timestamptz IS NULL OR (s.first_at, s.surface_id) < (%s::timestamptz, %s)
-            ORDER BY s.first_at DESC, s.surface_id DESC
-            LIMIT %s
+                GROUP BY surface_id
+            ), page AS (
+                SELECT * FROM turns t
+                WHERE %s::timestamptz IS NULL
+                   OR (t.first_at, t.surface_id) < (%s::timestamptz, %s)
+                ORDER BY t.first_at DESC, t.surface_id DESC
+                LIMIT %s
+            )
+            SELECT p.surface_id, a.prompt, a.envelope_json, p.first_at, a.turn_error
+            FROM page p
+            JOIN codaf.a2ui_surfaces a
+              ON a.surface_id = p.surface_id AND a.envelope_seq = p.last_seq
+            ORDER BY p.first_at DESC, p.surface_id DESC
             """,
             (
                 owner,
@@ -1272,28 +1282,40 @@ async def conversation(
             ),
         )
         rows = await cur.fetchall()
-    page = list(reversed(rows[:CONVERSATION_PAGE]))
+        page = list(reversed(rows[:CONVERSATION_PAGE]))
+        links = await turn_links(conn, owner=owner, turn_ids=[str(r[0]) for r in page])
     engine = getattr(request.app.state, "a2ui_engine", None)
     turns: list[TurnView] = []
     in_flight: str | None = None
-    for surface_id, prompt, envelope, first_at in page:
+    for surface_id, prompt, envelope, first_at, turn_error in page:
         live = engine.get_surface(str(surface_id)) if engine is not None else None
         streaming = live is not None and not live.completed
         if streaming:
             in_flight = str(surface_id)
-        common = {"created_at": first_at.isoformat(), "activity": None, "error": None,
-                  "approval_ids": [], "run_ids": []}
+        # #220: what the turn proposed and started; a failed turn says why, not with a card
+        link = links.get(str(surface_id), TurnLinks())
+        failed = turn_error is not None and not streaming
+        created = first_at.isoformat()
         turns.append(TurnView(turn_id=f"{surface_id}:owner", role="owner", text=prompt or "",
-                              surface=None, status="done", started_at=None, **common))
+                              surface=None, status="done", activity=None, started_at=None,
+                              error=None, approval_ids=[], run_ids=[], created_at=created))
         turns.append(
             TurnView(
                 turn_id=str(surface_id),
                 role="agent",
+                created_at=created,
                 text=None,
-                surface=envelope if isinstance(envelope, dict) else json.loads(envelope),
-                status="streaming" if streaming else "done",
-                started_at=first_at.isoformat(),
-                **common,
+                surface=(
+                    None
+                    if failed
+                    else envelope if isinstance(envelope, dict) else json.loads(envelope)
+                ),
+                status="streaming" if streaming else "error" if failed else "done",
+                activity=live.activity if streaming and live is not None else None,
+                started_at=created,
+                error=turn_error if failed else None,
+                approval_ids=list(link.approval_ids),
+                run_ids=list(link.run_ids),
             )
         )
     oldest = page[0] if page else None

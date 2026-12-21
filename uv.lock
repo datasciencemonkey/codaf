@@ -4,9 +4,9 @@ requires-python = ">=3.11, <3.13"
 resolution-markers = [
     "python_full_version >= '3.12' and sys_platform == 'emscripten'",
     "python_full_version >= '3.12' and sys_platform == 'win32'",
+    "python_full_version >= '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version < '3.12' and sys_platform == 'win32'",
     "python_full_version < '3.12' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 
@@ -235,7 +235,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=44.0.0" },
     { name = "databricks-agentbricks", specifier = ">=0.14.0,<0.15.0" },
     { name = "databricks-sdk", extras = ["sandbox"], specifier = ">=0.178.0,<1.0.0" },
-    { name = "fastapi", specifier = ">=0.115.0,<1.0.0" },
+    { name = "fastapi", specifier = ">=0.140.8,<1.0.0" },
     { name = "httpx", specifier = ">=0.28.0,<1.0.0" },
     { name = "openai-agents", specifier = ">=0.27.0,<0.28.0" },
     { name = "psutil", specifier = ">=6.0.0,<8.0.0" },

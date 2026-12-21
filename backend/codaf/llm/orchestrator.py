@@ -888,7 +888,7 @@ class AnthropicOrchestrator:
     def _final_surface(
         self,
         *,
-        title: str,
+        title: str | None,
         mode: str,
         blocks: list[dict[str, Any]],
         handoff: list[dict[str, Any]],

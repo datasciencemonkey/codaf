@@ -979,6 +979,18 @@
         }
       }
     },
+    "/api/conversation/memory/reset": {
+      "post": {
+        "tags": [
+          "floorplan"
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          }
+        }
+      }
+    },
     "/api/factories": {
       "get": {
         "tags": [
@@ -1022,6 +1034,76 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Upsert Factory Api Factories Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/floor/runs/{run_id}/stream": {
+      "get": {
+        "tags": [
+          "floorplan"
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/event-stream": {
+                "itemSchema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "string",
+                      "contentMediaType": "application/json",
+                      "contentSchema": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/RunEventView"
+                          },
+                          {
+                            "$ref": "#/components/schemas/RunEndView"
+                          }
+                        ],
+                        "title": "Streamitem Stream Floor Run Api Floor Runs  Run Id  Stream Get"
+                      }
+                    },
+                    "event": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "retry": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ]
                 }
               }
             }
@@ -4498,7 +4580,7 @@
               }
             ],
             "title": "State",
-            "description": "null: the app does not track a PR after opening it yet"
+            "description": "What GitHub last said (closed: without merging); null until the app has asked. The worker asks every few minutes while GitHub is connected (#220)"
           }
         },
         "additionalProperties": false,
@@ -4636,6 +4718,98 @@
         ],
         "title": "RepoSummary",
         "description": "One repo's chip and lane header. Counts cover every run, whatever the filter."
+      },
+      "RunEndView": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "queued",
+                  "dispatched",
+                  "running",
+                  "publishing",
+                  "awaiting_input",
+                  "needs_human",
+                  "paused_auth",
+                  "in_review",
+                  "done",
+                  "failed",
+                  "cancelled",
+                  "closed_unmerged"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State",
+            "description": "null when the run no longer exists"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "state"
+        ],
+        "title": "RunEndView"
+      },
+      "RunEventView": {
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "title": "Seq",
+            "description": "The line's number in its source: the codaf.events id, or the events.jsonl line (the SSE id, `<id>` or `f:<line>`, is the unique key and the resume cursor)"
+          },
+          "at": {
+            "type": "string",
+            "title": "At",
+            "description": "ISO 8601, or empty when the line carries no time"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "description": "tool_call, tool_output, ..."
+          },
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "Untrusted"
+          },
+          "guardrail": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "hook_denied",
+                  "judge_blocked",
+                  "judge_flagged"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Guardrail"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "seq",
+          "at",
+          "kind",
+          "text",
+          "guardrail"
+        ],
+        "title": "RunEventView",
+        "description": "One line of a run's activity (live frame ``run_event``)."
       },
       "RunInputRequest": {
         "properties": {

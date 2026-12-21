@@ -171,6 +171,7 @@ async def dispatch_run(
     repo: str,
     intent: str,
     lookup: RepoLookup = lookup_public_repo,
+    turn_id: str | None = None,
 ) -> dict[str, Any]:
     """Propose one run of ``intent`` on a public GitHub repo. Never approves, launches or gates.
 
@@ -183,6 +184,8 @@ async def dispatch_run(
     and one ``codaf.intake`` row (``source='main_agent'``) naming it, reused when queued already.
     The owner approves or dismisses it as a Proposed run in the Attention Queue; approval queues
     the run and the 6-check Gate decides when it starts, exactly as for a GitHub issue.
+    A new proposal records ``turn_id``, the agent turn that raised it (#220: the card and the run
+    chips under that turn); a reused one stays under the turn that first raised it.
     """
     ask = " ".join((intent or "").split())
     if not ask:
@@ -311,6 +314,7 @@ async def dispatch_run(
             factory_id=fid,
             source=DISPATCH_SOURCE,
             body=_launch_body(number),
+            turn_id=turn_id,
         )
     return _proposed(intake_id, found.slug, ask)
 
@@ -535,6 +539,7 @@ def build_new_tools(
     owner_user: str,
     secrets: tuple[str, ...] = (),
     repo_lookup: RepoLookup = lookup_public_repo,
+    turn_id: str | None = None,
 ) -> list[FunctionTool]:
     async def _dispatch(args: dict[str, Any]) -> dict[str, Any]:
         return await dispatch_run(
@@ -543,6 +548,7 @@ def build_new_tools(
             repo=str(args.get("repo") or ""),
             intent=str(args.get("intent") or ""),
             lookup=repo_lookup,
+            turn_id=turn_id,
         )
 
     async def _status(args: dict[str, Any]) -> dict[str, Any]:

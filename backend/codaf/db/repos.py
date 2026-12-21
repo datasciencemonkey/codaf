@@ -214,14 +214,16 @@ class IntakeRepo:
         factory_id: str,
         source: str,
         body: str,
+        turn_id: str | None = None,
     ) -> int:
         cur = await self._conn.execute(
             """
-            INSERT INTO codaf.intake (team_id, launched_by, factory_id, source, body, state)
-            VALUES (%s, %s, %s, %s, %s, 'queued')
+            INSERT INTO codaf.intake
+              (team_id, launched_by, factory_id, source, body, state, turn_id)
+            VALUES (%s, %s, %s, %s, %s, 'queued', %s)
             RETURNING intake_id
             """,
-            (team_id, launched_by, factory_id, source, body),
+            (team_id, launched_by, factory_id, source, body, turn_id),
         )
         row = await cur.fetchone()
         assert row is not None
