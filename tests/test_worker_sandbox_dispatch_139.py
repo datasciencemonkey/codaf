@@ -449,28 +449,43 @@ async def test_an_unrecordable_sandbox_is_deleted_and_the_launch_fails(
         await db_conn.execute("ALTER TABLE codaf.sandbox_attempts_off RENAME TO sandbox_attempts")
 
 
-async def test_reaper_spares_a_running_run_after_a_worker_restart(
+async def test_a_new_leader_fails_the_runs_a_restart_interrupted(
     pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any
 ) -> None:
-    # A fresh worker has nothing in memory, but Lakebase still says the run is running.
+    # #267: no process polls a run its worker left in flight, so it read Working for the hour
+    # until the stall detector. run_s1 is the live incident (a redeploy's stop() deleted its
+    # Sandbox mid-launch); run_s2 a crash that left its Sandbox up.
     await _seed(db_conn)
-    await db_conn.execute("UPDATE codaf.runs SET state = 'running' WHERE run_id = 'run_s1'")
     rig = _Rig()
-    box = await rig.client.create(SandboxSpec(name="pf-run-run_s1", idle_timeout_seconds=600))
-    await _record(db_conn, box.sandbox_id, "run_s1", "pf-run-run_s1")
-    worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
-    worker._target_resolver = rig.dispatcher
+    rig.client.add_exec_handler(
+        lambda c: (
+            ExecResult(exit_code=0, stdout="5\n", stderr="") if "pf-launch" in c.argv else None
+        )
+    )
+    old = await _worker(pg_dsn, db_conn, rig, tmp_path)
+    await old.tick()
+    await old.stop()
+    await _seed(db_conn, run_id="run_s2", issue=8)
+    await db_conn.execute("UPDATE codaf.runs SET state = 'running' WHERE run_id = 'run_s2'")
+    box = await rig.client.create(SandboxSpec(name="pf-run-run_s2", idle_timeout_seconds=600))
+    await _record(db_conn, box.sandbox_id, "run_s2", "pf-run-run_s2")
+
+    new = await _worker(pg_dsn, db_conn, rig, tmp_path)
+    new._target_resolver = rig.dispatcher
     try:
-        t1 = await worker.tick()
-        assert t1["reaped_sandboxes"] == []
-        assert [s.sandbox_id for s in rig.client.list_all()] == [box.sandbox_id]
-        # Once the run is terminal (stall detector / reconcile), the next sweep collects it.
-        await db_conn.execute("UPDATE codaf.runs SET state = 'needs_human' WHERE run_id = 'run_s1'")
-        worker._last_reap = None
-        t2 = await worker.tick()
-        assert t2["reaped_sandboxes"] == [box.sandbox_id]
+        for run_id in ("run_s1", "run_s2"):
+            state, summary, _, _ = await _run(db_conn, run_id)
+            assert state == "failed" and "app restarted" in summary
+        attempts = await _attempts(db_conn)
+        assert [(a["state"], a["failure_reason"]) for a in attempts] == [
+            ("lost", "app_restarted")
+        ] * 2
+        assert all(a["ended_at"] is not None for a in attempts)
+        t1 = await new.tick()
+        assert t1["reaped_sandboxes"] == [box.sandbox_id]
+        assert rig.client.list_all() == []
     finally:
-        await worker.stop()
+        await new.stop()
 
 
 async def test_reaper_collects_a_sandbox_left_by_a_crash_in_dispatched(

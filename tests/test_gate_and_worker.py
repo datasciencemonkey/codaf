@@ -108,7 +108,18 @@ async def test_fenced_worker_suspends_stall_in_paused_auth_and_attention_api(
     )
     runs = RunEventRepo(db_conn)
 
-    # Seed a stale sandbox run whose last_event_at is 2 hours old
+    # Start worker while PAUSED_AUTH -> it SUSPENDS stall detection on the sandbox run
+    lease = PostgresLeaderLease(pg_dsn)
+    paused_broker = FakeCredentialBroker(remaining_ttl_seconds=0, state="PAUSED_AUTH")
+    worker = FactoryWorker(
+        conn=db_conn,
+        lease=lease,
+        broker=paused_broker,
+        worker_id="w1",
+        stall_window_seconds=1800,
+    )
+    await worker.start_leader(WORKER_ADVISORY_LOCK_KEY)
+    # A stale sandbox run of this leader (one left by an earlier worker fails at start, #267)
     await runs.create_run(
         run_id="run-stale-sbx",
         team_id="t1",
@@ -122,18 +133,6 @@ async def test_fenced_worker_suspends_stall_in_paused_auth_and_attention_api(
         "UPDATE codaf.runs SET state = 'running', "
         "last_event_at = NOW() - INTERVAL '2 hours' WHERE run_id = 'run-stale-sbx'"
     )
-
-    # Start worker while PAUSED_AUTH -> it SUSPENDS stall detection on the sandbox run
-    lease = PostgresLeaderLease(pg_dsn)
-    paused_broker = FakeCredentialBroker(remaining_ttl_seconds=0, state="PAUSED_AUTH")
-    worker = FactoryWorker(
-        conn=db_conn,
-        lease=lease,
-        broker=paused_broker,
-        worker_id="w1",
-        stall_window_seconds=1800,
-    )
-    await worker.start_leader(WORKER_ADVISORY_LOCK_KEY)
     try:
         await worker.tick()
         cur = await db_conn.execute("SELECT run_id, state FROM codaf.runs ORDER BY run_id")
