@@ -28,7 +28,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, get_args
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
@@ -323,6 +323,9 @@ def _needs_you_reason(row: dict[str, Any], missing: _Missing) -> str | None:
     return "stopped" if row["state"] in _STOPPED_NEEDS_YOU else None
 
 
+_HOLD_CHECKS = frozenset(get_args(RunHold.model_fields["check"].annotation))
+
+
 class _WorkerHolds(NamedTuple):
     """What the worker last held queued runs on (``FactoryWorker.holds``), read once per
     request; empty without a worker (tests and rigs)."""
@@ -364,8 +367,10 @@ def _held_reason(row: dict[str, Any], missing: _Missing, worker: _WorkerHolds) -
             check="paused", caption="Runs are paused, so this one waits. Resume runs to start it."
         )
     held = worker.holds.get(str(row["run_id"]))
-    if held is None or held.check == "auth_runway":  # the sign-in is read above, not a tick ago
+    if held is None or held.check not in _HOLD_CHECKS:  # a check this contract can't name
         return None
+    if held.check == "auth_runway" and missing.auth_ttl_seconds is not None:
+        return None  # the sign-in was read above, which is newer than the worker's last pass
     return RunHold.model_validate({"check": held.check, "caption": held.caption})
 
 

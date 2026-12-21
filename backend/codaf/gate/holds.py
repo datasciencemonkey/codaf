@@ -27,6 +27,8 @@ def _duration(seconds: int) -> str:
 
 def _issues(numbers: list[int]) -> str:
     tags = [f"#{n}" for n in numbers]
+    if not tags:  # a custom Gate's dependency rule
+        return "its dependencies"
     if len(tags) == 1:
         return f"issue {tags[0]}"
     return f"issues {', '.join(tags[:-1])} and {tags[-1]}"

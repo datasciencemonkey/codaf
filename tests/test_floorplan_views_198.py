@@ -376,22 +376,27 @@ async def test_a_queued_run_waits_on_the_secure_code_sign_in(
 
 
 @pytest.mark.parametrize(
-    ("hold", "paused", "check"),
+    ("hold", "paused", "runway", "check"),
     [
         (GateHold("file_overlap", "Waiting for another run on this repo to finish."), False,
-         "file_overlap"),
+         None, "file_overlap"),
         # The sign-in is read per request: the worker's last pass is a tick behind a sign-in
-        (GateHold("auth_runway", "Sign in again so this run can start."), False, None),
-        (None, True, "paused"),
+        (GateHold("auth_runway", "Sign in again so this run can start."), False, 50_000, None),
+        # ...unless the Floor can't read it: then the worker's word stands
+        (GateHold("auth_runway", "Sign in again so this run can start."), False, None,
+         "auth_runway"),
+        (GateHold("a_new_check", "Waiting."), False, None, None),  # never a failing page
+        (None, True, None, "paused"),
     ],
 )
 async def test_a_queued_run_says_why_the_worker_holds_it(
-    db_conn: psycopg.AsyncConnection, hold: GateHold | None, paused: bool, check: str | None
+    db_conn: psycopg.AsyncConnection, hold: GateHold | None, paused: bool, runway: int | None,
+    check: str | None,
 ) -> None:
     # #302: run 06 read "Queued · 1st in line" while the Gate held it
     await _factory(db_conn)
     await _run(db_conn, "run-q", state="queued")
-    app = _app(db_conn)
+    app = _app(db_conn, None if runway is None else _secure_code_broker("RUNNING", runway))
     app.state.github_vault = GitHubTokenVault(client_id="Iv1.test")
     app.state.github_vault.set_token_for_testing("gho_test_memory_only", scopes=("repo",))
     holds = {} if hold is None else {"run-q": hold}

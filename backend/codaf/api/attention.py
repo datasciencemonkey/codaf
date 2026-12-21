@@ -1273,4 +1273,5 @@ async def resume_worker(request: Request) -> dict[str, bool]:
     worker = getattr(request.app.state, "worker", None)
     if worker is not None:
         worker.paused = False
+    wake_worker(worker)  # #302: the queued runs the pause held start now
     return {"paused": False}
