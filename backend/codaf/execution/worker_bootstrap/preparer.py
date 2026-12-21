@@ -18,9 +18,11 @@
 7. Upload the worker's skills archive (``codaf.skills.archive``: the Databricks agent skills,
    plus the track's partner skills when the attempt has a track, #181) and unpack it **as**
    ``sandbox-agent`` into ``~/.claude/skills`` (Claude Code) and ``~/.agents/skills`` (Codex),
-   then check every file's sha256 in both places.
+   then check every file's sha256 in both places. ``~/.pf-skills-plugin`` exposes the first as a
+   plugin, because claude runs with ``--setting-sources=`` and loads no user skills (#239).
 8. Write the harness's user launch file (``~/.claude/settings.json`` or ``~/.pfx/config.toml``)
-   as ``sandbox-agent``.
+   as ``sandbox-agent``. Claude launches no longer read theirs (``--setting-sources=``, #239);
+   the managed drop-in carries the same gateway env and ``apiKeyHelper``.
 
 Exactly two commands ever run as root, both with fixed argv: the install step and the start
 step. The skills step runs after the privilege drop and the preflight, so it cannot run as
@@ -33,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import json
 import logging
 import posixpath
 import re
@@ -55,6 +58,8 @@ from codaf.interfaces.worker import (
     AGENT_BINARIES,
     BOOTSTRAP_SCRIPT_PATH,
     BOOTSTRAP_SENTINEL_PATH,
+    SKILLS_PLUGIN_HOME_RELATIVE,
+    SKILLS_PLUGIN_NAME,
     AgentHarness,
     HardeningFailedError,
     PreflightCheck,
@@ -96,7 +101,14 @@ WRITE_USER_SH = (
 )
 # As sandbox-agent: $1 sha256, $2 staged tar, then the skill names. Each skill dir is replaced
 # whole (so an image's same-named skill cannot leave stale files), then every file is hashed.
+# The plugin dir (#239) is recreated each time: a manifest plus `skills` -> ~/.claude/skills.
 SKILL_DIRS = (".claude/skills", ".agents/skills")
+_SKILLS_PLUGIN_MANIFEST = json.dumps(
+    {"name": SKILLS_PLUGIN_NAME, "version": "1.0.0",
+     "description": "PartyFact worker skills (~/.claude/skills)"},
+    separators=(",", ":"),
+)
+assert "'" not in _SKILLS_PLUGIN_MANIFEST  # it sits inside single quotes in SKILLS_SH
 SKILLS_SH = (
     'set -eu; umask 022; sum=$1; tar_path=$2; shift 2; '
     'printf "%s  %s\\n" "$sum" "$tar_path" | sha256sum -c --status; '
@@ -104,6 +116,9 @@ SKILLS_SH = (
     'for s in "$@"; do rm -rf -- "${d:?}/$s"; done; '
     'tar -x -z -f "$tar_path" -C "$d" --no-same-owner --no-same-permissions; done; '
     'rm -f -- "$tar_path"; '
+    f'p="$HOME/{SKILLS_PLUGIN_HOME_RELATIVE}"; rm -rf -- "$p"; mkdir -p "$p/.claude-plugin"; '
+    f"printf '%s' '{_SKILLS_PLUGIN_MANIFEST}' > \"$p/.claude-plugin/plugin.json\"; "
+    'ln -s "$HOME/.claude/skills" "$p/skills"; '
     'for d in "$HOME/.claude/skills" "$HOME/.agents/skills"; do echo "DIR $d"; '
     '(cd "$d" && find "$@" -type f -exec sha256sum {} +); done'
 )

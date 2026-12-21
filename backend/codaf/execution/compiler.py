@@ -69,6 +69,9 @@ class RunBundleCompiler:
             "`.gitmodules`, `.gitattributes`, `.devcontainer/**`, `.vscode/**`, `.husky/**`, "
             "symlinks, submodules, LFS pointers, and secrets in any commit.",
             "- **Git history:** Commit linear changes only (no merge commits).",
+            # #239: claude runs with --setting-sources=, so it no longer loads these as memory
+            "- **Repo guidance:** If the repo has a `CLAUDE.md` or `AGENTS.md`, read it before "
+            "you start and follow its conventions; this contract wins on any conflict.",
             "- **Human input protocol:** If you genuinely cannot proceed without an owner "
             'decision, write `{"question": "<plain text>", "session_id": "<id>"}` to '
             "`$CODAF_RUN_FOLDER/input_request.json` and exit with code `42`.",

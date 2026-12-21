@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from tests.fake_sandbox import ExecCall, InMemorySandboxClient
 
+from codaf.execution import codaf_wrapper
 from codaf.execution.base import ExecutionTarget
 from codaf.execution.sandbox import (
     LAUNCH_SCRIPT,
@@ -271,7 +272,8 @@ def test_agent_argv_starts_with_the_raw_binary() -> None:
     )
     claude = PreparedWorker(claude_attempt, checks, AGENT_BINARIES[AgentHarness.CLAUDE])
     argv = agent_argv(claude, "p")
-    assert argv[:3] == ["/usr/local/libexec/claude", "-p", "p"]
+    # The wrapper's own default (its flags are asserted in test_codaf_wrapper_raw_binaries_140)
+    assert argv == codaf_wrapper.build_harness_argv({"harness": "claude"}, "p")
 
     # #191, verified live on 9cefok (Claude 2.1.348, Codex 0.178): resume by explicit id. Codex
     # takes its flags before `resume` (it rejects -s after it); never `--last` (cwd-scoped, it

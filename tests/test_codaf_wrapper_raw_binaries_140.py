@@ -16,6 +16,7 @@ from codaf.interfaces.worker import (
     AGENT_BINARIES,
     BOOTSTRAP_SENTINEL_PATH,
     CLAUDE_MANAGED_SETTINGS_DROPIN,
+    CLAUDE_SKILLS_PLUGIN_DIR,
     CODEX_REQUIREMENTS_PATH,
     AgentHarness,
 )
@@ -33,10 +34,14 @@ def test_wrapper_constants_match_the_interfaces() -> None:
         CODEX_REQUIREMENTS_PATH,
     )
     assert codaf_wrapper.CODEX_HOME_DIRNAME == files.CODEX_HOME_RELATIVE
+    assert codaf_wrapper.CLAUDE_SKILLS_PLUGIN_DIR == CLAUDE_SKILLS_PLUGIN_DIR
 
 
 def test_claude_argv_uses_the_raw_binary_and_stream_json() -> None:
     argv = codaf_wrapper.build_harness_argv({"harness": "claude"}, "do the task")
+    # #239: like the omni session, only managed settings load (no user, project or local
+    # settings) and no MCP server from a repo's .mcp.json (verified live,
+    # project-knowhow/headless-isolation-239.md).
     assert argv == [
         "/usr/local/libexec/claude",
         "-p",
@@ -44,6 +49,11 @@ def test_claude_argv_uses_the_raw_binary_and_stream_json() -> None:
         "--output-format",
         "stream-json",
         "--verbose",
+        "--setting-sources=",
+        "--strict-mcp-config",
+        # the worker skills, which --setting-sources= no longer loads from ~/.claude/skills
+        "--plugin-dir",
+        "/home/sandbox-agent/.pf-skills-plugin",
         "--permission-mode",
         "bypassPermissions",
     ]

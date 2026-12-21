@@ -189,6 +189,8 @@ link template), `execution/sandbox.py` (the branch, `ug upgrade`, `omni.json`), 
      (`claude-native-ui` by name, else the first claude-native one);
      `POST /v1/sessions` with `initial_items: []` and `terminal_launch_args:
      ["--setting-sources=", "--strict-mcp-config", "--permission-mode", "bypassPermissions"]`;
+     (#239: `--setting-sources=` also hides the worker skills in `~/.claude/skills`, so omni
+     sessions run without them; see `headless-isolation-239.md`)
      write `omni.json` (`{host_id, session_id}`) at once; wait for `runner_online` and the
      `terminal_claude_main` item; `POST /v1/sessions/<id>/events` with the instructions as a user
      message;

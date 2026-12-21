@@ -8,11 +8,12 @@ and invoked as:
 
 PartyFact (#140, spec §7.3): the agents are the **raw binaries** (never the image shims or
 ``ug``), launched with the verified recipes. Their config comes from files ``prepare_worker``
-wrote: ``~/.claude/settings.json`` (gateway env + ``apiKeyHelper``) and ``$HOME/.pfx/config.toml``
-for Codex, so the agent keeps the real ``$HOME``. A raw launch refuses to start unless the
-root-owned hardening files exist and every installed file still matches its sha256
-(``prepare_worker`` ran), so an unhardened Sandbox never runs an agent even if a caller skips
-``prepare_worker``. The gate applies to every launch, whatever the argv; only local tests opt
+wrote: for Claude the managed drop-in (gateway env + ``apiKeyHelper``; every claude launch passes
+``--setting-sources=``, so no user, project or local settings load, #239) and the skills plugin;
+for Codex ``$HOME/.pfx/config.toml``. The agent keeps the real ``$HOME``. A raw launch refuses
+to start unless the root-owned hardening files exist and every installed file still matches its
+sha256 (``prepare_worker`` ran), so an unhardened Sandbox never runs an agent even if a caller
+skips ``prepare_worker``. The gate applies to every launch, whatever the argv; only local tests opt
 out with ``CODAF_WRAPPER_ALLOW_UNHARDENED=1``, which the Sandbox launcher never sets.
 
 ``--omni`` (#217) runs the agent as an Omnigent session instead of ``claude -p``: the same gate,
@@ -50,6 +51,7 @@ CLAUDE_BINARY = "/usr/local/libexec/claude"
 CODEX_BINARY = "/usr/local/libexec/codex-package/bin/codex"
 CODEX_DEFAULT_MODEL = "system.ai.gpt-5-6-sol"
 CODEX_HOME_DIRNAME = ".pfx"  # $HOME/.pfx, never under /tmp
+CLAUDE_SKILLS_PLUGIN_DIR = "/home/sandbox-agent/.pf-skills-plugin"  # #239
 INSTALLED_MANIFEST = "/opt/partyfact/installed.sha256"
 HARDENING_FILES = (
     "/opt/partyfact/bootstrap.done",
@@ -58,6 +60,12 @@ HARDENING_FILES = (
     "/etc/codex/requirements.toml",
 )
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+# Every claude launch, headless (#239) or omni (#217): `--setting-sources=` loads no user,
+# project or local settings, so a cloned repo's .claude/settings*.json cannot add permissions,
+# env or MCP approvals, and under `--setting-sources user` a user hook can rewrite a call
+# pf-guard approved (live, #199). The managed drop-in carries the gateway env and apiKeyHelper.
+# `--strict-mcp-config` ignores a repo's .mcp.json.
+CLAUDE_ISOLATION_ARGS = ("--setting-sources=", "--strict-mcp-config")
 
 
 def _git_env(work_dir: Path) -> dict[str, str]:
@@ -131,6 +139,9 @@ def build_harness_argv(manifest: dict[str, Any], instructions_text: str) -> list
         "--output-format",
         "stream-json",
         "--verbose",
+        *CLAUDE_ISOLATION_ARGS,
+        "--plugin-dir",
+        CLAUDE_SKILLS_PLUGIN_DIR,  # the worker skills, which --setting-sources= does not load
         "--permission-mode",
         "bypassPermissions",
     ]
@@ -441,13 +452,12 @@ DATABRICKS_CLI = "/usr/local/bin/databricks"
 OMNI_FILE = "omni.json"
 OMNI_HOST_LOG = "omni-host.log"
 CLAUDE_NATIVE_HARNESS = "claude-native"
-# `--setting-sources=` loads no user, project or local settings: under `--setting-sources user` a
-# user hook can rewrite a call pf-guard approved (live, #199). The managed drop-in carries the
-# gateway env and apiKeyHelper; `--strict-mcp-config` ignores a repo's .mcp.json. Claude runs
-# interactively in Omnigent's tmux, so a question dialog would park the turn: no AskUserQuestion
-# (one token, so the list option cannot swallow what Omnigent appends).
+# CLAUDE_ISOLATION_ARGS as headless (but no --plugin-dir yet: Omnigent passes its own, and the
+# worker skills in a session are unverified, #239). Claude runs in Omnigent's tmux, so a question
+# dialog would park the turn: no AskUserQuestion (one token, so the list option cannot swallow
+# what Omnigent appends).
 OMNI_LAUNCH_ARGS = (
-    "--setting-sources=", "--strict-mcp-config", "--permission-mode", "bypassPermissions",
+    *CLAUDE_ISOLATION_ARGS, "--permission-mode", "bypassPermissions",
     "--disallowedTools=AskUserQuestion",
 )
 CLAUDE_NATIVE_AGENT_NAME = "claude-native-ui"  # the seeded agent (#199)
