@@ -835,7 +835,7 @@ async def test_agent_signed_out_lists_builtin_skills_in_use_and_the_worker(
     assert {s["status"] for s in builtin} == {"in_use"}
     assert view["builtin"] == {"state": "on", "count": len(builtin), "can_turn_on": False,
                                "blocked_reason": None, "destination": None,
-                               "failed_reason": None}
+                               "failed_reason": None, "can_turn_off": True}
     assert view["skills_location"] == {"catalog": None, "schema": None, "can_write": False,
                                        "blocked_reason": "Sign in with a code first.",
                                        "default_catalog": None, "list_failed_reason": None}

@@ -975,6 +975,45 @@
         }
       }
     },
+    "/api/agent/builtin-skills": {
+      "put": {
+        "tags": [
+          "floorplan"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BuiltinSkillsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuiltinSkillsSetting"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/conversation/memory/reset": {
       "post": {
         "tags": [
@@ -3389,16 +3428,17 @@
               "on"
             ],
             "title": "State",
-            "description": "Always on since #264: the chat agent reads them all from the app bundle, with no catalog and no publish. Every run gets the Databricks skills, and a run gets the Partner skills its track needs"
+            "description": "The built-in skill pack, all of them at once: on by default (#264), off when the owner turned it off (PUT /api/agent/builtin-skills, #280). On, the chat agent reads them all from the app bundle, every run gets the Databricks skills and a run gets the Partner skills its track needs; off, neither chat nor a run prepared after it gets any. Never turning_on since #264"
           },
           "count": {
             "type": "integer",
-            "title": "Count"
+            "title": "Count",
+            "description": "How many built-in skills the pack holds, on or off"
           },
           "can_turn_on": {
             "type": "boolean",
             "title": "Can Turn On",
-            "description": "False since #264: there is nothing to turn on"
+            "description": "True while the pack is off: PUT /api/agent/builtin-skills with {\"enabled\": true} turns it back on (#280)"
           },
           "blocked_reason": {
             "anyOf": [
@@ -3435,6 +3475,18 @@
             ],
             "title": "Failed Reason",
             "description": "Why the last turn-on failed, while they are off; app-written (#233). Null since #264"
+          },
+          "can_turn_off": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Can Turn Off",
+            "description": "True while the pack is on: PUT /api/agent/builtin-skills with {\"enabled\": false} turns every built-in skill off for the agent in chat and for runs prepared after it; a run already going keeps them (#280)"
           }
         },
         "additionalProperties": false,
@@ -3445,9 +3497,39 @@
           "can_turn_on",
           "blocked_reason",
           "destination",
-          "failed_reason"
+          "failed_reason",
+          "can_turn_off"
         ],
         "title": "BuiltinSkills"
+      },
+      "BuiltinSkillsBody": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "title": "BuiltinSkillsBody"
+      },
+      "BuiltinSkillsSetting": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "title": "BuiltinSkillsSetting",
+        "description": "``PUT /api/agent/builtin-skills``: the pack's stored switch (#280)."
       },
       "ConnectionsView": {
         "properties": {

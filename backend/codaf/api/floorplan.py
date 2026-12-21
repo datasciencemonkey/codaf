@@ -1066,6 +1066,7 @@ async def agent(request: Request) -> AgentView:
     async with request_db_connection(request) as conn:
         assert conn is not None
         settings = await store.get_settings(conn, owner)
+        pack_on = await store.builtin_skills_enabled(conn, owner)
         additions = await store.list_additions(conn, owner)
         pending, pending_total = await store.pending_additions(conn, owner, PENDING_REVIEWS)
         reviews = [
@@ -1086,14 +1087,15 @@ async def agent(request: Request) -> AgentView:
 
     # #264: the chat agent reads every built-in skill from the app bundle (runs get the
     # Databricks ones, and the Partner ones their track needs), so they are in use with no
-    # catalog and no publish. Their names are reserved: a UC
+    # catalog and no publish, until the owner turns the pack off (#280): then all are off.
+    # Their names are reserved, on or off: a UC
     # skill under one (folder or SKILL.md name) is never what chat loads, so it is not listed.
     builtin = builtin_skills()
     reserved = builtin_names()
     added_names = {a["published_name"] for a in additions if a["published_name"]}
     skills = [
         SkillView(skill_id=s.skill_id, name=s.name, description=s.description, source=s.source,
-                  status="in_use", status_reason=None, can_remove=False)
+                  status="in_use" if pack_on else "off", status_reason=None, can_remove=False)
         for s in builtin
     ]
     for row in sorted(published, key=lambda r: str(r.get("name") or "")):
@@ -1136,12 +1138,14 @@ async def agent(request: Request) -> AgentView:
             model=model if isinstance(model := getattr(main_agent, "model", None), str) else None,
         ),
         skills=skills,
-        # On by default (#264): nothing to turn on, nothing blocks it and no turn-on can fail.
-        # Sharing them to UC (POST /api/skills/publish-vendored) is optional and changes nothing
+        # On by default (#264), one owner switch for the pack (#280): nothing blocks it and no
+        # turn-on can fail. Sharing them to UC (POST /api/skills/publish-vendored) is optional
+        # and changes nothing
         builtin=BuiltinSkills(
-            state="on",
+            state="on" if pack_on else "off",
             count=len(builtin),
-            can_turn_on=False,
+            can_turn_on=not pack_on,
+            can_turn_off=pack_on,
             blocked_reason=None,
             destination=f"{settings['catalog']}.{settings['schema']}" if settings else None,
             failed_reason=None,
