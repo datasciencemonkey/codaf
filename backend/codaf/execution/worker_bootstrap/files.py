@@ -129,6 +129,27 @@ exec {CLAUDE_RAW_BINARY} "$@"
 # The worker's home (spec §7.3): the config pf-guard keeps the agent from writing (#217).
 WORKER_HOME = f"/home/{WORKER_USER}"
 
+# #250: the image has no pytest (and no pip). The root bootstrap installs these exact wheels
+# into the system Python with the image's own root-owned uv (``--require-hashes --no-deps
+# --only-binary :all:``: no resolver, no sdist build, so no package code runs as root) before
+# it drops privilege, so ``pytest`` and ``python3 -m pytest`` work and the agent cannot change
+# them. Best effort: a failed download leaves the run without pytest, as before. pytest 9.2
+# needs packaging and pygments too (colorama, exceptiongroup and tomli are not for Linux 3.12).
+WORKER_TOOLCHAIN_PATH = f"{PARTYFACT_ROOT}/toolchain.txt"
+WORKER_TOOLCHAIN: tuple[tuple[str, str, str], ...] = (
+    ("pytest", "9.2.0", "07acdcf88ec174f907dc01af70bf52d49b014bbab03faeeade31c96b18c2e588"),
+    ("pluggy", "1.7.0", "7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec"),
+    ("iniconfig", "2.3.1", "9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7"),
+    ("packaging", "26.4", "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"),
+    ("pygments", "2.21.0", "2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9"),
+)
+
+
+def toolchain_requirements() -> bytes:
+    return "".join(
+        f"{name}=={version} --hash=sha256:{sha}\n" for name, version, sha in WORKER_TOOLCHAIN
+    ).encode("ascii")
+
 
 @dataclass(frozen=True, slots=True)
 class PrefixRule:
@@ -398,6 +419,7 @@ def render_fixed_files(
             CODEX_MANAGED_CONFIG_PATH, codex_config(attempt, settings).encode("utf-8"), 0o644
         ),
         InstalledFile(CLAUDE_LAUNCHER_PATH, CLAUDE_LAUNCHER_SCRIPT, 0o755),
+        InstalledFile(WORKER_TOOLCHAIN_PATH, toolchain_requirements(), 0o644),
     )
     manifest = "".join(
         f"{hashlib.sha256(f.content).hexdigest()}  {f.path}\n" for f in rendered

@@ -180,3 +180,47 @@ def test_bootstrap_refuses_to_run_as_non_root(tmp_path: Path) -> None:
     )
     assert _run(tmp_path, text).returncode != 0
     assert not (root / BOOTSTRAP_SENTINEL_PATH.lstrip("/")).exists()
+
+
+@pytest.mark.parametrize(
+    ("uv_stat", "uv_rc", "uv_runs"),
+    [
+        ("0:regular file:-r-xr-xr-x", 0, True),
+        ("0:regular file:-r-xr-xr-x", 1, True),  # a failed install never fails the bootstrap
+        ("10086:regular file:-rwxr-xr-x", 0, False),  # a uv root does not own never runs
+        ("0:regular file:-rwxrwxr-x", 0, False),  # nor one its group can write
+    ],
+)
+def test_bootstrap_installs_the_pinned_test_toolchain_best_effort(
+    tmp_path: Path, uv_stat: str, uv_rc: int, uv_runs: bool
+) -> None:
+    # #250: workers had no pytest. Root installs the hash-pinned wheels with the image's uv
+    # before the privilege drop, so the agent can run pytest but never change it.
+    bin_dir = _stub_bin(tmp_path)
+    log = tmp_path / "calls.log"
+    (bin_dir / "stat").write_text(f'#!/bin/sh\necho "{uv_stat}"\n')
+    (bin_dir / "stat").chmod(0o755)
+    root = tmp_path / "root"
+    uv = root / "usr/local/bin/uv"
+    uv.parent.mkdir(parents=True)
+    uv.write_text(f'#!/bin/sh\necho "uv $*" >> "{log}"\nexit {uv_rc}\n')
+    uv.chmod(0o755)
+    text = script.render_bootstrap_script(
+        _plan(), prefix=str(root), path_env=f"{bin_dir}:/usr/bin:/bin"
+    )
+    proc = _run(tmp_path, text)
+    assert proc.returncode == 0, proc.stderr
+    assert (root / BOOTSTRAP_SENTINEL_PATH.lstrip("/")).read_text() == "a1"
+    assert not (root / "opt/partyfact/bootstrap.failed").exists()
+    calls = log.read_text()
+    uv_calls = [line for line in calls.splitlines() if line.startswith("uv ")]
+    if not uv_runs:
+        assert uv_calls == []
+        return
+    assert len(uv_calls) == 1
+    argv = uv_calls[0].split()
+    for flag in ("--no-config", "--system", "--require-hashes", "--no-deps"):
+        assert flag in argv
+    assert argv[argv.index("--only-binary") + 1] == ":all:"
+    assert argv[argv.index("-r") + 1] == f"{root}{files.WORKER_TOOLCHAIN_PATH}"
+    assert calls.index(uv_calls[0]) < calls.index("gpasswd -d sandbox-agent root")
