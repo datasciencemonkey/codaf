@@ -17,7 +17,7 @@ Invariants every implementation keeps:
   ``genie_ask`` uses the OBO token of the current request (``MainAgentTurn.obo_token``); since
   #221 it is how the agent itself answers data questions (one input, no modes: ``mode`` is
   metadata from older clients).
-  ``invoke_mcp_tool`` keeps the read-only allowlist; writes become Attention Queue items.
+  ``invoke_mcp_tool`` keeps the read-only allowlist; writes wait for the owner's approval.
 * **The Gate is never skipped.** ``dispatch_run(repo, intent)`` (#221) only creates a pending
   launch row naming one **unapproved** chat ticket (plus the repo's factory when the owner has
   none); the owner approves in the UI and the 6-check Gate runs as today. No tool can approve,

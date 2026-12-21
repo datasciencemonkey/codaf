@@ -137,7 +137,7 @@ async def dispatch_run(
     which is also its title, so the approval card shows all of it; ``CHAT_ISSUE_BASE``
     numbering, the factory's ``allowed_paths``; an identical unapproved one is reused),
     and one ``codaf.intake`` row (``source='main_agent'``) naming it, reused when queued already.
-    The owner approves or dismisses it as a Proposed run in the Attention Queue; approval queues
+    The owner approves or dismisses it as a proposed run in Needs you (the Floor); approval queues
     the run and the 6-check Gate decides when it starts, exactly as for a GitHub issue.
     A new proposal records ``turn_id``, the agent turn that raised it (#220: the card and the run
     chips under that turn); a reused one stays under the turn that first raised it.
@@ -215,7 +215,7 @@ async def dispatch_run(
         )
         pending = int((await cur.fetchone() or (0,))[0])
         if pending >= MAX_PENDING_PROPOSALS:
-            # The Attention Queue lists this many; one more would be hidden from the owner
+            # Needs you lists this many; one more would be hidden from the owner
             return {
                 "status": "too_many_pending_proposals",
                 "pending": pending,
@@ -282,7 +282,7 @@ def _proposed(intake_id: int, slug: str, intent: str) -> dict[str, Any]:
         "intent": intent,
         "note": (
             "Pending launch request recorded. Nothing has been approved or launched: the owner "
-            "approves or dismisses it as a Proposed run in the Attention Queue, and the 6-check "
+            "approves or dismisses it as a proposed run in Needs you, and the 6-check "
             "Gate still decides when an approved run starts."
         ),
     }
@@ -518,7 +518,7 @@ def build_new_tools(
             "dispatch_run",
             "Propose ONE run on a public GitHub repo for the owner to approve. It checks the repo "
             "exists, then records a PENDING proposal: it never approves or launches anything. The "
-            "owner approves it in the Attention Queue and the 6-check Gate still decides when it "
+            "owner approves it in Needs you and the 6-check Gate still decides when it "
             "starts. `repo_not_found` / `invalid_repo` mean no such public repo: say so.",
             {
                 "repo": {

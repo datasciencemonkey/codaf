@@ -50,7 +50,8 @@ backend/codaf/          # Python >=3.11,<3.13 FastAPI app, domain modules, CLI
   genie/                # Genie One MCP client (read-only allowlist + hash-bound OBO write approvals)
   github/               # In-memory GitHubTokenVault, in-process httpx REST + Git Data API, parser
   a2ui/                 # Custom-catalog A2UI v1.0 validator & SSE envelope streamer
-  llm/                  # Shared Unity Gateway LLMClient + mock test adapter
+  agentbricks/          # The embedded Agent Bricks main agent, the ONLY main agent (#182, #257): tools, cards, prompt, memory
+  llm/                  # Ticket drafter, plan hand-off, pricing, shared Unity Gateway LLMClient + mock test adapter
   memory/               # Anti-injection PreferenceStore (partial-unique active, 800-token cap)
   omnigent/             # Opt-in advisory-locked omni host supervisor (spike-gated)
   publisher/            # Hardened bare-repo BundleChecker, in-process GitHubPublisher, `publisher` slot (RunPublisher)
