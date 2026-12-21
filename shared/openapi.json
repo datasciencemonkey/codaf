@@ -389,9 +389,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Approve Proposal Api Proposals  Intake Id  Approve Post"
+                  "$ref": "#/components/schemas/ProposalApprovedReply"
                 }
               }
             }
@@ -783,9 +781,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Retry Run Api Runs  Run Id  Retry Post"
+                  "$ref": "#/components/schemas/RetryReply"
                 }
               }
             }
@@ -4242,6 +4238,54 @@
         "title": "JudgeFlag",
         "description": "A pf-judge flag. ``blocked``: the judge blocked the output; false: flagged, let through."
       },
+      "LaunchedTicket": {
+        "properties": {
+          "issue_number": {
+            "type": "integer",
+            "title": "Issue Number"
+          },
+          "launch_status": {
+            "type": "string",
+            "title": "Launch Status"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "run_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run State"
+          },
+          "already_active": {
+            "type": "boolean",
+            "title": "Already Active"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "issue_number",
+          "launch_status",
+          "run_id",
+          "run_state",
+          "already_active"
+        ],
+        "title": "LaunchedTicket"
+      },
       "NeedsYou": {
         "properties": {
           "reason": {
@@ -4432,6 +4476,40 @@
           "scope"
         ],
         "title": "PreferenceView"
+      },
+      "ProposalApprovedReply": {
+        "properties": {
+          "intake_id": {
+            "type": "integer",
+            "title": "Intake Id"
+          },
+          "state": {
+            "type": "string",
+            "const": "approved",
+            "title": "State"
+          },
+          "factory_id": {
+            "type": "string",
+            "title": "Factory Id"
+          },
+          "tickets": {
+            "items": {
+              "$ref": "#/components/schemas/LaunchedTicket"
+            },
+            "type": "array",
+            "title": "Tickets"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "intake_id",
+          "state",
+          "factory_id",
+          "tickets"
+        ],
+        "title": "ProposalApprovedReply",
+        "description": "``POST /api/proposals/{intake_id}/approve``: every ticket's run, in issue order."
       },
       "ProposalTicketApproval": {
         "properties": {
@@ -4718,6 +4796,31 @@
         ],
         "title": "RepoSummary",
         "description": "One repo's chip and lane header. Counts cover every run, whatever the filter."
+      },
+      "RetryReply": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "parent_run_id": {
+            "type": "string",
+            "title": "Parent Run Id"
+          },
+          "attempt": {
+            "type": "integer",
+            "title": "Attempt"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "parent_run_id",
+          "attempt"
+        ],
+        "title": "RetryReply",
+        "description": "``POST /api/runs/{run_id}/retry``: the new attempt's run."
       },
       "RunEndView": {
         "properties": {

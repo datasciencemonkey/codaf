@@ -18,7 +18,8 @@ Rules for every view:
 * Unknown fields are rejected (``extra="forbid"``), so a view never leaks a column by accident.
 
 This module holds models only. It is owned by the contract lane (AGENTS.md, "Two factories, one
-contract"); the routes that fill these views live in ``api/floorplan.py``.
+contract"); the routes that fill these views live in ``api/floorplan.py``, and the launch
+replies are filled in ``api/attention.py``.
 """
 
 from __future__ import annotations
@@ -553,6 +554,39 @@ class AgentView(View):
             " 64 KiB) (#233)"
         )
     )
+
+
+# --- Launch replies (#246) -------------------------------------------------------------------
+# The bodies `api/attention.py` already returned, now typed: the Floor's bay spawn reads
+# `tickets[].run_id` and `run_id`. `launch_status` and `run_state` stay plain strings: a reply
+# that failed validation would turn an approval that already committed into a 500, and a Literal
+# here would make the worker's `LaunchStatus` contract surface outside the contract lane. A new
+# key in either handler's reply needs its field here in the same PR (`extra="forbid"`).
+
+
+class LaunchedTicket(View):
+    issue_number: int
+    launch_status: str  # worker.launch.LaunchStatus, kept a string like run_state (see above)
+    run_id: str | None
+    run_state: str | None
+    already_active: bool
+
+
+class ProposalApprovedReply(View):
+    """``POST /api/proposals/{intake_id}/approve``: every ticket's run, in issue order."""
+
+    intake_id: int
+    state: Literal["approved"]
+    factory_id: str
+    tickets: list[LaunchedTicket]
+
+
+class RetryReply(View):
+    """``POST /api/runs/{run_id}/retry``: the new attempt's run."""
+
+    run_id: str
+    parent_run_id: str
+    attempt: int
 
 
 # --- Live event frames (shared/events.schema.json) -------------------------------------------

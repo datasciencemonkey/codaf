@@ -35,3 +35,18 @@ def test_production_serves_no_openapi_document() -> None:
         {"CODAF_DEV_MODE": "false", "CODAF_OWNER_USER": "owner-42", "CODAF_APP_HOST": "a.example"}
     )
     assert create_main_app(settings=settings).openapi_url is None
+
+
+def test_the_launch_replies_type_their_run_ids() -> None:
+    # #246: the Floor's bay spawn reads these, so the compat check (#204) must guard them
+    openapi = json.loads((ROOT / "shared/openapi.json").read_text(encoding="utf-8"))
+    schemas = openapi["components"]["schemas"]
+
+    def reply(path: str) -> dict:
+        body = openapi["paths"][path]["post"]["responses"]["200"]["content"]["application/json"]
+        return schemas[body["schema"]["$ref"].rsplit("/", 1)[-1]]
+
+    ticket = schemas[reply("/api/proposals/{intake_id}/approve")["properties"]["tickets"][
+        "items"]["$ref"].rsplit("/", 1)[-1]]
+    assert ticket["properties"]["run_id"]["anyOf"] == [{"type": "string"}, {"type": "null"}]
+    assert reply("/api/runs/{run_id}/retry")["properties"]["run_id"]["type"] == "string"
