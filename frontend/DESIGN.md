@@ -151,7 +151,7 @@ Restrained: Navy and Oat neutrals carry everything; colour appears only as meani
 
 ### Primary
 - **Lava** (#ff3621): the fill of the single next action, with Navy text (`--on-accent`; white on Lava is 3.6:1). Hover lightens to #ff5f46 so the Navy text gains contrast. As text, use Lava Ink (#bd2b26 light, #ff7a66 dark).
-- **Your Turn** (`--turn`, aliases Lava): reserved for the moment a run turns to the owner and an expired Databricks sign-in dot. Never a resting state. In Needs you a card's waiting ring turns Lava and pings once (700 ms) for its first 2 s on screen, then returns to ink.
+- **Your Turn** (`--turn`, aliases Lava): reserved for the moment a run turns to the owner, the ship's sweep, and an expired Databricks sign-in dot. Never a resting state. A card that arrives in Needs you has a Lava waiting ring for its first 2 s on screen, and one SVG ring pings out of it once (700 ms); the run's bay in Working is outlined in Lava with a Lava mark for the same 2 s. Then both are ink again.
 
 ### Neutral
 - **Oat Canvas** (#f9f7f4 light / #0b2026 dark): the ground under the grid.
@@ -226,6 +226,7 @@ Every Floor button is skinned through the **`--fp-btn-*` contract**: the base is
 - **Card buttons:** Deny (`.fp-card-secondary`, outline Rule Strong) and the one allow control (`.fp-card-primary`): an ink fill with Canvas text, never Lava. 32 px, 44 px on phones.
 - **Hold to allow** (`.fp-hold`): a pill outline button in ink inside a pill ring 5 px out (Rule Strong track). Held, the ring's ink stroke draws clockwise over the hold time (600 ms, linear, `--hold-ms`) and retracts in 2 beats on release; armed ("Confirm allow") the button fills ink with the ring closed. Under reduced motion the ring is gone and the label reads "Allow".
 - **Receipt** (`.fp-receipt`): the card collapsed in place to one 44 px line in a Rule box with no fill: bay · drawn mark (Ok check, or a muted cross for Denied) · verb (500, Ink) · mono time · mono subject, ellipsised.
+- **Stopped run's card** (`.fp-card[data-kind="stopped"]`): the approval card with the 2 px Stop edge inside its left border, the same amber edge a stopped ledger row has.
 - **Overlay** (`.fp-overlay`): popover centred 8 px under the bar, max 520 px (560 px for Connections, room for the code beside its step track); sheet pinned right with 8 px inset, max 480 px, over the scrim. Head 22/28 title with a close icon button over a Rule.
 - **Switch** (`.fp-switch`): 36 × 20, knob 14 px travelling 16 px; on = Ink track, Canvas knob.
 - **First-run stage** (`.fp-first[data-mode=stage]`, S6 #224, `floor/firstRun.styles.css`): a grid of 720 / 48 / 200 / 200 px. Rows: the station track, the Display headline with one 15/24 Ink Secondary line, the two sign-in cards (S3's `.fp-conns`, side by side, joined hairline) or, once both are on, one line with two Ok dots joined by a solid Ok hairline, the request beam, three example chips (mono 12, Rule outline, 32 px; 44 px on phones), and "Skip the walkthrough" right-aligned. Below 1180 px the detector sits beside the beam at up to 240 px; on phones it is a 104 px figure beside the headline and the beam is pinned to the bottom of the screen.
@@ -252,11 +253,25 @@ Every Floor button is skinned through the **`--fp-btn-*` contract**: the base is
 
 ### Motion (runs surface)
 
-State-driven, one-shot, CSS only: a segment draws in and the mark slides to the next station (`--dur-2`); one dot travels the active segment per real new event (`--dur-3` linear); a working run with no event for a minute goes hollow and says "quiet"; a link that turns real draws its underline in and its arrow moves 4 px (`--dur-2`); the focused detail and an opened lane fade in (`--dur-1`); a stop's amber edge fades in (`--dur-2`). Under reduced motion every one of them is off and the end state shows.
+State-driven, one-shot, CSS only (S1): a segment draws in and the mark slides to the next station (`--dur-2`); one dot travels the active segment per real new event (`--dur-3` linear); a working run with no event for a minute goes hollow and says "quiet"; a link whose own URL turns real draws its underline in and its arrow moves 4 px (`--dur-2`); the focused detail and an opened lane fade in (`--dur-1`). Under reduced motion every one of them is off and the end state shows.
+
+### Motion (the Floor's motion pass, S7)
+
+GSAP (`motion/floorMotion.ts`, `floor/FloorMotion.tsx`), read from the column either side of every commit, so each animation is a real change and plays once:
+
+- **Blocks that moved slide** from where they were (FLIP, transform only), `--dur-2`; `--dur-3` when a run ships or spawns in the same commit.
+- **Approve, allow, answer, try again:** the receipt replaces the card at once and snaps from 0.97 (`--dur-1`, `--ease-snap`). For that one beat the card's hairline frame holds its size, then closes on the receipt while what sat under it slides up (`--dur-2`). **Deny:** the receipt fades in and the frame closes at once, with no snap.
+- **Bay spawn:** the run the decision launched arrives from the card. The card's frame flies to the new bay (`--dur-3`) as the bay opens from its top edge into the room the rows make for it. A spawned bay that could not travel (reduced motion, no card on screen) is outlined in Ink Muted for 1 s.
+- **Ship:** the row flies from its bay to the top of Shipped over the rows between (on the canvas, above them) and lands on `--ease-snap` (`--dur-3`). One 1 px Lava hairline then sweeps its bottom edge and fades (700 ms). The Shipped count ticks.
+- **Your turn:** Needs you grows. The new card opens from its top edge as Working slides down, and its ring pings. A bay whose run turned to the owner is outlined and marked in Lava for 2 s, and rings once.
+- **Stop:** the amber edge fades in (`--dur-2`) on the row or card of a run that has just stopped. It never fades in on a page load, and nothing shakes.
+- **Counts** (sections, chips) tick: the new number rises or drops 6 px into place (`--dur-2`).
+
+A newer commit flies everything still in flight on from where it is on screen, on one timing, so nothing jumps and siblings stay in step. A hidden tab lands everything at once. At rest nothing runs: no tween, CSS animation or frame request. Under reduced motion nothing moves; the Lava turn colour, the spawned bay's outline and the receipts stay.
 
 ### Motion
 
-On one clock (`--beat` 70 ms): `--dur-1` 140 ms for hover and colour, `--dur-2` 280 ms for dots, chevrons and the switch; `--dur-3` 420 ms and `--dur-4` 700 ms are reserved for S1–S6 choreography. The agent panel's stretch to a wider size is laid out at its final width and revealed from its right edge by a GSAP `clip-path` tween over `--dur-3` (narrowing is instant); the Floor's dim under it is an opacity change over `--dur-2`. `--ease-out` (`cubic-bezier(0.16, 1, 0.3, 1)`) everywhere; `--ease-snap` (`cubic-bezier(0.34, 1.4, 0.64, 1)`) only for approve and ship. Under `prefers-reduced-motion: reduce`, all Floor transitions drop to 0 s and press scaling is off.
+On one clock (`--beat` 70 ms): `--dur-1` 140 ms for hover, colour and the approve snap, `--dur-2` 280 ms for dots, chevrons, the switch, collapses and slides, `--dur-3` 420 ms for flights (ship, spawn, the agent panel's stretch and the composer hand-off), `--dur-4` 700 ms for the ring ping and the ship sweep. The agent panel's stretch to a wider size is laid out at its final width and revealed from its right edge by a GSAP `clip-path` tween over `--dur-3` (narrowing is instant); the Floor's dim under it is an opacity change over `--dur-2`. `--ease-out` (`cubic-bezier(0.16, 1, 0.3, 1)`) everywhere, GSAP included (`motion/curves.ts`); `--ease-snap` (`cubic-bezier(0.34, 1.4, 0.64, 1)`) only for approve and ship. Under `prefers-reduced-motion: reduce`, all Floor transitions drop to 0 s and press scaling is off.
 
 ## Do's and Don'ts
 
