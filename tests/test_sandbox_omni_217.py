@@ -199,9 +199,14 @@ async def test_the_database_keeps_only_plain_omni_ids(db_conn: Any) -> None:
                 await db_conn.execute(insert, ("sbx-2", host_id, session_id))
 
 
-async def test_the_worker_records_the_attempts_omni_ids_while_it_runs(
+async def test_the_worker_records_the_attempts_omni_session_as_soon_as_it_opens(
     pg_dsn: str, db_conn: Any, tmp_path: Path
 ) -> None:
+    """#282: run_da222c88067c's session opened 23 s before the next 60 s tick recorded it, so
+    the Floor showed no session, then "live" for under 30 s. The opened session wakes the
+    worker, and the tick it wakes records it."""
+    import asyncio
+
     from test_worker_sandbox_dispatch_139 import _no_sleep as _yield  # yields to the worker
     from test_worker_sandbox_dispatch_139 import _Rig, _seed, _worker
 
@@ -224,16 +229,27 @@ async def test_the_worker_records_the_attempts_omni_ids_while_it_runs(
 
     rig.client.add_exec_handler(sandbox)
     worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
+    woken_with: list[str | None] = []  # the attempt's session id at each wake
+    wake = worker.wake
+
+    def spy() -> None:
+        [active] = worker._active.values()
+        woken_with.append(active.target.attempt.omni_session_id)
+        wake()
+
+    worker.wake = spy  # type: ignore[method-assign]
     try:
-        await worker.tick()
-        for _ in range(50):  # the target polls; the next tick records what it learned
-            await worker.tick()
-            cur = await db_conn.execute(
-                "SELECT omni_host_id, omni_session_id FROM codaf.sandbox_attempts"
-            )
-            host_id, session_id = (await cur.fetchone()) or (None, None)
-            if session_id is not None:
+        await worker.tick()  # dispatches; the attempt starts in the background
+        for _ in range(500):  # the start task opens the session while no tick runs
+            if SESSION in woken_with:
                 break
+            await asyncio.sleep(0)
+        assert SESSION in woken_with  # the session's own wake, not only the launch's
+        await worker.tick()  # the tick that wake starts
+        cur = await db_conn.execute(
+            "SELECT omni_host_id, omni_session_id FROM codaf.sandbox_attempts"
+        )
+        host_id, session_id = (await cur.fetchone()) or (None, None)
         assert host_id is not None and len(host_id) == 32
         assert session_id == SESSION
     finally:

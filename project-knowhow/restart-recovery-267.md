@@ -71,11 +71,13 @@ Exactly one `dispatch_run` call exists (`agentbricks.agent_messages`, 06:41:36Z)
 - The agent's text is the A2UI card frozen at 06:41. Its "Proposed runs in the Attention Queue"
   wording comes from `dispatch_run`'s tool text, which #257 (PR B) renames to Needs you.
 
-## Side finding (not fixed here)
+## Side finding (fixed in #282)
 The dev factory `test-factory` stores `config.repo` as `https://github.com/datasciencemonkey/partyfact-live-test`.
 `dispatch_run` reused it because `repo_slug` normalizes the URL. The views pass `config.repo` through
 raw, so `RunView.repo` and `RepoSummary.repo` show the URL, and `repo_url` is null
-(`_trusted_repo_base` accepts only `owner/name`).
+(`_trusted_repo_base` accepts only `owner/name`). The publisher also built
+`/repos/https://github.com/...` from it, which was the 404 of the first live publish. See
+`publish-404-282.md`: `FactoryConfig` now stores `owner/name` and migration 185 backfills it.
 
 ## Reading the live dev app as the owner (read-only)
 - **Lakebase.** The owner's own credential can SELECT `codaf.*` and `agentbricks.*`:

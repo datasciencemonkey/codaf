@@ -914,6 +914,9 @@ class FactoryWorker:
             set_resume = getattr(target, "set_resume", None)
             if resume_plan is not None and set_resume is not None:
                 set_resume(resume_plan)
+            set_on_change = getattr(target, "set_on_change", None)
+            if set_on_change is not None:  # #282: record the attempt's progress as it happens
+                set_on_change(self.wake)
 
             try:
                 handle = await target.create(

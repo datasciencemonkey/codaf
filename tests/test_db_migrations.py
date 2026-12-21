@@ -99,3 +99,38 @@ def test_grant_app_sp_only_sql_revokes_public_and_validates_identifier() -> None
 
     with pytest.raises(ValueError, match="identifier"):
         grant_app_sp_only_sql("bad; DROP TABLE codaf.runs;")
+
+
+async def test_migration_185_backfills_github_url_repos_as_owner_name(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    # #282 / #278 item 2: factories saved before FactoryConfig normalised the repo
+    from codaf.db.migrations import MIGRATION_V185_SQL, VERSIONED_MIGRATIONS
+    from codaf.github.public_repo import owner_name
+
+    assert (185, "factory_repo_owner_name") in {(v, n) for v, n, _ in VERSIONED_MIGRATIONS}
+    repos = [
+        "https://github.com/datasciencemonkey/partyfact-live-test",  # the dev factory
+        "https://github.com/acme/widgets.git",
+        " https://github.com/acme/widgets/ ",
+        "github.com/acme/tools",
+        "https://github.com/acme/web/tree/main/src",
+        "acme/plain",
+        "https://gitlab.com/acme/x",
+        "https://github.com/acme/x?tab=readme",
+        "http://github.com/acme/x",
+    ]
+    for i, repo in enumerate(repos):
+        await db_conn.execute(
+            "INSERT INTO codaf.factories (factory_id, team_id, launched_by, owner, name, config) "
+            "VALUES (%s, 't', 'u', 'u', 'n', jsonb_build_object('intent', 'x', 'repo', %s::text))",
+            (f"f{i}", repo),
+        )
+    for _ in range(2):  # applied once by run_migrations; a second pass changes nothing
+        for stmt in MIGRATION_V185_SQL:
+            await db_conn.execute(stmt)
+    cur = await db_conn.execute(
+        "SELECT config ->> 'repo' FROM codaf.factories ORDER BY substr(factory_id, 2)::int"
+    )
+    # The same answer as the write path's owner_name, for every shape seen in practice
+    assert [r[0] for r in await cur.fetchall()] == [owner_name(r) for r in repos]

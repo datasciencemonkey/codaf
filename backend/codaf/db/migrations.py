@@ -711,6 +711,31 @@ MIGRATION_V184_SQL: tuple[str, ...] = (
     "ALTER TABLE codaf.runs ADD COLUMN IF NOT EXISTS pr_checked_at TIMESTAMPTZ",
 )
 
+MIGRATION_V185_SQL: tuple[str, ...] = (
+    # #282 (#278 item 2): a factory saved with its repo as a GitHub URL made every Git Data API
+    # call /repos/https://github.com/... (GitHub: 404) and left RunView.repo_url null.
+    # FactoryConfig now writes owner/name; this rewrites the rows saved before. For the
+    # lowercase https://github.com/<owner>/<name> shapes (with or without the scheme, a .git,
+    # a trailing slash or a /tree/... path) it gives the same answer as
+    # codaf.github.public_repo.owner_name; any other row is left as written (the worker still
+    # reads it through FactoryConfig). Idempotent: an owner/name never matches again.
+    r"""
+    UPDATE codaf.factories
+    SET config = jsonb_set(
+            config, '{repo}',
+            to_jsonb(regexp_replace(
+                regexp_replace(
+                    btrim(config ->> 'repo'),
+                    '^(https://)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(/[^?#]*)?$',
+                    '\2/\3'),
+                '\.git$', ''))),
+        updated_at = NOW()
+    WHERE btrim(config ->> 'repo')
+          ~ '^(https://)?github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[^?#]*)?$'
+      AND config ->> 'repo' NOT LIKE '%..%'
+    """,
+)
+
 # --- PartyFact build-plan issue 9 (partner skills, UC publish; #181/#187): versions 191–199 ----
 MIGRATION_V191_SQL: tuple[str, ...] = (
     # #187: the owner's UC skills location (catalog chosen at first run; schema
@@ -851,6 +876,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (182, "conversation_summaries", MIGRATION_V182_SQL),
     (183, "chat_ticket_and_run_intent", MIGRATION_V183_SQL),
     (184, "floor_turn_links_and_pr_state", MIGRATION_V184_SQL),
+    (185, "factory_repo_owner_name", MIGRATION_V185_SQL),
     (191, "skills_settings_and_additions", MIGRATION_V191_SQL),
     (192, "builtin_skills_pack", MIGRATION_V192_SQL),
 )
