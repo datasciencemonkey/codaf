@@ -8,11 +8,10 @@ import { allowedHref } from "./approvalText";
 import { databricksCard, githubCard } from "./ConnectionsPopover";
 import { DeviceCodeCard } from "./DeviceCodeCard";
 import type { Station, StationId } from "./firstRunStep";
+import { useDetectorStyles } from "./detectorStyles";
 import { bayNumber } from "./floorModel";
 import { StartComposer } from "./StartComposer";
 import type { FirstRunState } from "./useFirstRun";
-// The detector's .pf-det-* rules, as the workstation's live event display imports them (#169)
-import "../home/home.css";
 import "./firstRun.styles.css";
 
 /**
@@ -247,6 +246,7 @@ export function FirstRun({
 }: FirstRunProps) {
   const titleId = useId();
   const fieldRef = useRef<HTMLInputElement>(null);
+  useDetectorStyles();
   const [text, setText] = useState("");
   const step = state.step!;
   const news = useStationNews(step.stations);

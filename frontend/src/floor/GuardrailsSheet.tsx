@@ -2,8 +2,7 @@ import { useId, useState } from "react";
 import type { RunView } from "../api/types";
 import { EventDisplaySvg } from "../home/eventDisplay/EventDisplaySvg";
 import { EMPTY_EVENT } from "../home/eventDisplay/model";
-// The detector's .pf-det-* rules, as the workstation's live event display imports them (#169)
-import "../home/home.css";
+import { useDetectorStyles } from "./detectorStyles";
 import { bayNumber } from "./floorModel";
 import { LAYERS, LAYERS_LEDE, LAYERS_TITLE, LIMITS, LIMITS_TITLE, runAtLayer } from "./guardrailsText";
 import "./guardrails.styles.css";
@@ -19,6 +18,7 @@ export function GuardrailsSheet({ run }: { run: RunView | null }) {
   const titleId = useId();
   const limitsId = useId();
   const [ring, setRing] = useState<number | null>(null);
+  useDetectorStyles();
   return (
     <div className="fp-guard">
       {run && <p className="fp-guard-run fp-data">{`Run ${bayNumber(run.seq)} · ${run.repo}`}</p>}

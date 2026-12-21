@@ -105,8 +105,13 @@ Builds on S0 (`floorplan-s0-201.md`), S3's cards (`floorplan-s3-211.md`), S4's c
 - **The detector at 96 px** (the sheet) draws hairlines too thin to see: its rings take
   `vector-effect: non-scaling-stroke` and the module bands are hidden. At 400 px its quadrant names
   and ring numbers need a larger drawn size (19 / 18 user units).
-- **The detector's CSS lives in `home.css`.** Import it (as the workstation's live event display
-  does) and wrap the figure in `.pf-tokens` for the `--pf-*` colours until S9 moves them to `:root`.
+- **The detector's CSS lives in `home.css`; never import it statically into the Floor.** vitest's
+  `css.include` lists `home.css`, so a static import injects its 1.7k lines into every Floor test's
+  document, and every Testing Library role query then runs jsdom's cascade over them: S1's Floor
+  tests went from 0.7 s to 4 s each and timed out under the full suite. `useDetectorStyles()`
+  (`floor/detectorStyles.ts`) imports it dynamically, only where a detector is drawn; in the app
+  it is already in the entry bundle while Home exists (no extra request), and S9 moves it with the
+  detector. Wrap the figure in `.pf-tokens` for the `--pf-*` colours until S9 moves them to `:root`.
 - **floor.css's reduced-motion rule only zeroes transitions.** A keyframe animation (the joined dots)
   needs its own `animation: none`.
 - **Focus moves to the composer when Connect fills only from the stage or the body**, never out of
