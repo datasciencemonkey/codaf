@@ -86,10 +86,11 @@ from codaf.github.vault import DEFAULT_GITHUB_HOST
 from codaf.memory.conversation import owner_conversation_id
 from codaf.memory.preferences import PreferenceStore
 from codaf.skills import store
-from codaf.skills.bundle import parse_frontmatter
+from codaf.skills.bundle import MAX_ARCHIVE_BYTES, parse_frontmatter
 from codaf.skills.databricks import ALL_DATABRICKS_SKILLS, DATABRICKS_SKILLS_ROOT
 from codaf.skills.partner import ALL_PARTNER_SKILLS, PARTNER_SKILLS_ROOT
 from codaf.skills.service import skills_access
+from codaf.skills.uc import UcSkillsError
 
 router = APIRouter(tags=["floorplan"])
 
@@ -1003,14 +1004,27 @@ _PREF_ORIGIN = {"llm_suggested": "suggested_in_chat", "human_prefer": "added_by_
 _PREF_STATUS = {"quarantined": "suggested", "active": "active"}
 
 
-async def _published_skills(access: Any, settings: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """The UC schema's skills, or none when they can't be read (signed out, no schema yet)."""
+async def _published_skills(
+    access: Any, settings: dict[str, Any] | None
+) -> tuple[list[dict[str, Any]], str | None]:
+    """The UC schema's skills, and why they couldn't be read (None: read, or no catalog yet)."""
     if settings is None:
-        return []
+        return [], None
     try:
-        return await access.client().list_skills(settings["catalog"], settings["schema"])
-    except Exception:  # the Agent sheet still loads; the legacy Skills view shows the error
-        return []
+        return await access.client().list_skills(settings["catalog"], settings["schema"]), None
+    except Exception as exc:  # the Agent sheet still loads, and says the list is unread (#233)
+        if isinstance(exc, UcSkillsError) and exc.status == 404:
+            return [], None  # the schema is not created yet: no skills
+        where = f"{settings['catalog']}.{settings['schema']}"
+        return [], f"Couldn't read the skills in {where}. Try again."
+
+
+async def _default_catalog(access: Any) -> str | None:
+    """The workspace default catalog, or None (none set, or it couldn't be read)."""
+    try:
+        return await access.client().default_catalog()
+    except Exception:  # only a prefill: the field still works empty
+        return None
 
 
 @router.get("/api/agent", response_model=AgentView)
@@ -1022,17 +1036,22 @@ async def agent(request: Request) -> AgentView:
         assert conn is not None
         settings = await store.get_settings(conn, owner)
         additions = await store.list_additions(conn, owner)
-        pending = [a for a in additions if a["status"] == "pending"][:PENDING_REVIEWS]
+        pending, pending_total = await store.pending_additions(conn, owner, PENDING_REVIEWS)
         reviews = [
             row
-            for a in pending
-            if (row := await store.get_addition(conn, owner, a["addition_id"])) is not None
+            for addition_id in pending
+            if (row := await store.get_addition(conn, owner, addition_id)) is not None
         ]
         prefs = await PreferenceStore(conn).list_preferences(owner=owner)
         cur = await conn.execute("SELECT factory_id, config ->> 'repo' FROM codaf.factories")
         repos = {str(r[0]): r[1] for r in await cur.fetchall()}
         heartbeat = await latest_worker_heartbeat(conn)
-    published = await _published_skills(access, settings) if signed_in else []
+    published, list_failed = (
+        await _published_skills(access, settings) if signed_in else ([], None)
+    )
+    default_catalog = (
+        await _default_catalog(access) if signed_in and settings is None else None
+    )
 
     task = getattr(request.app.state, "skills_publish_task", None)
     running = task is not None and hasattr(task, "done") and not task.done()
@@ -1098,12 +1117,19 @@ async def agent(request: Request) -> AgentView:
             can_turn_on=blocked is None and builtin_state == "off",
             blocked_reason=blocked if builtin_state == "off" else None,
             destination=f"{settings['catalog']}.{settings['schema']}" if settings else None,
+            failed_reason=(
+                settings["vendored_detail"]
+                if builtin_state == "off" and settings and settings["vendored_status"] == "failed"
+                else None
+            ),
         ),
         skills_location=SkillsLocation(
             catalog=settings["catalog"] if settings else None,
             schema=settings["schema"] if settings else None,
             can_write=signed_in,
             blocked_reason=None if signed_in else SIGN_IN_FIRST,
+            default_catalog=default_catalog,
+            list_failed_reason=list_failed,
         ),
         pending_skills=[
             SkillAdditionView(
@@ -1112,7 +1138,10 @@ async def agent(request: Request) -> AgentView:
                 description=r["description"],
                 source_kind=r["source_kind"],
                 source_ref=r["source_ref"],
-                files=[SkillFile(path=f["path"], size=int(f["size"])) for f in r["files"]],
+                files=[
+                    SkillFile(path=f["path"], size=int(f["size"]), sha256=f.get("sha256"))
+                    for f in r["files"]
+                ],
                 skill_md=r.get("skill_md") or "",
                 text_files=[SkillText(path=t["path"], text=t["text"]) for t in r["text_files"]],
                 bundle_sha256=r["bundle_sha256"],
@@ -1134,9 +1163,13 @@ async def agent(request: Request) -> AgentView:
                 origin_text=p["raw_signal"],
                 scope_repo=repos.get(str(p["factory_id"])) if p["scope"] == "factory" else None,
                 status=_PREF_STATUS.get(str(p["status"]), "replaced"),
+                pref_key=str(p["pref_key"]),
+                scope="one_repo" if p["scope"] == "factory" else "all_repos",
             )
             for p in prefs
         ],
+        pending_total=pending_total,
+        max_upload_bytes=MAX_ARCHIVE_BYTES,
     )
 
 

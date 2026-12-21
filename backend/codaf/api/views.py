@@ -442,6 +442,9 @@ class BuiltinSkills(View):
     can_turn_on: bool
     blocked_reason: str | None
     destination: str | None = Field(description="catalog.schema they publish to")
+    failed_reason: str | None = Field(
+        description="Why the last turn-on failed, while they are off; app-written (#233)"
+    )
 
 
 class SkillsLocation(View):
@@ -449,6 +452,19 @@ class SkillsLocation(View):
     schema_: str | None = Field(alias="schema")
     can_write: bool
     blocked_reason: str | None
+    default_catalog: str | None = Field(
+        description=(
+            "The workspace default catalog, to prefill the field while none is saved; null once"
+            " one is saved, signed out, or when the workspace has none (#233)"
+        )
+    )
+    list_failed_reason: str | None = Field(
+        description=(
+            "Set when reading the skills in catalog.schema failed, so their absence is not"
+            " \"none\"; null when they were read, or not tried (signed out: blocked_reason;"
+            " no catalog saved) (#233)"
+        )
+    )
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True, serialize_by_alias=True)
 
@@ -456,6 +472,13 @@ class SkillsLocation(View):
 class SkillFile(View):
     path: str
     size: int
+    sha256: str | None = Field(
+        description=(
+            "sha256 (hex) of an image's stored bytes, so a review can re-hash a bundle with an"
+            " image it cannot show (#233); null for a file shown as text, which the review"
+            " hashes from that text"
+        )
+    )
 
 
 class SkillText(View):
@@ -490,8 +513,19 @@ class PreferenceView(View):
     text: str
     origin: Literal["learned", "suggested_in_chat", "added_by_you"]
     origin_text: str | None
-    scope_repo: str | None = Field(description="null: all repos")
+    scope_repo: str | None = Field(
+        description="The repo of a one_repo preference; null: all repos, or a repo no longer known"
+    )
     status: Literal["suggested", "active", "replaced"]
+    pref_key: str | None = Field(
+        description=(
+            "What the agent is told it as (`- [scope] pref_key: value`); using a preference"
+            " replaces any in use with the same key (#233)"
+        )
+    )
+    scope: Literal["all_repos", "one_repo"] | None = Field(
+        description="one_repo with a null scope_repo: its repo is no longer known (#233)"
+    )
 
 
 class AgentView(View):
@@ -502,6 +536,15 @@ class AgentView(View):
     pending_skills: list[SkillAdditionView]
     worker: WorkerView
     preferences: list[PreferenceView]
+    pending_total: int | None = Field(
+        description="Every pending addition; pending_skills shows the newest 10 (#233)"
+    )
+    max_upload_bytes: int | None = Field(
+        description=(
+            "The largest file an upload may send (a .zip; a lone SKILL.md is also held to"
+            " 64 KiB) (#233)"
+        )
+    )
 
 
 # --- Live event frames (shared/events.schema.json) -------------------------------------------

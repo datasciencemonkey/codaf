@@ -15,6 +15,7 @@ import httpx
 import psycopg
 import pytest
 
+from codaf.api import floorplan
 from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.auth.secure_code import SecureCodeSignIn
@@ -24,7 +25,7 @@ from codaf.github.vault import GitHubTokenVault
 from codaf.memory.conversation import owner_conversation_id
 from codaf.protocols import FakeCredentialBroker
 from codaf.skills import store
-from codaf.skills.bundle import bundle_from_files
+from codaf.skills.bundle import MAX_ARCHIVE_BYTES, bundle_from_files
 from codaf.skills.publish import vendored_bundles
 from codaf.skills.service import SkillsAccess
 from secure_code_idp import SecureCodeIdP
@@ -782,9 +783,11 @@ async def test_agent_signed_out_lists_builtin_skills_off_and_the_worker(
         VALUES ('p1', 't1', %s, 'global', NULL, 'tests', 'Always run pytest -q before a PR',
                 'run pytest first', 'active', 'owner_turn_distilled', %s),
                ('p2', 't1', %s, 'factory', 'f1', 'merge', 'Use squash merges',
-                'squash please', 'quarantined', 'llm_suggested', %s)
+                'squash please', 'quarantined', 'llm_suggested', %s),
+               ('p3', 't1', %s, 'factory', 'f-gone', 'lint', 'Run ruff first',
+                'ruff please', 'quarantined', 'llm_suggested', %s)
         """,
-        (OWNER, OWNER, OWNER, OWNER),
+        (OWNER, OWNER, OWNER, OWNER, OWNER, OWNER),
     )
     await _factory(db_conn)
     app = _app(db_conn)
@@ -798,15 +801,21 @@ async def test_agent_signed_out_lists_builtin_skills_off_and_the_worker(
     assert {s["status"] for s in builtin} == {"off"}
     assert view["builtin"] == {"state": "off", "count": len(builtin), "can_turn_on": False,
                                "blocked_reason": "Sign in with a code first.",
-                               "destination": None}
+                               "destination": None, "failed_reason": None}
     assert view["skills_location"] == {"catalog": None, "schema": None, "can_write": False,
-                                       "blocked_reason": "Sign in with a code first."}
+                                       "blocked_reason": "Sign in with a code first.",
+                                       "default_catalog": None, "list_failed_reason": None}
     assert view["worker"] == {"paused": False, "online": None, "last_seen_at": None}
     prefs = {p["preference_id"]: p for p in view["preferences"]}
     assert (prefs["p1"]["origin"], prefs["p1"]["status"], prefs["p1"]["scope_repo"]) == (
         "learned", "active", None)
     assert (prefs["p2"]["origin"], prefs["p2"]["status"], prefs["p2"]["scope_repo"]) == (
         "suggested_in_chat", "suggested", "acme/conn")
+    # #233: the key the agent is told, and one repo even when that repo is no longer known
+    assert [(prefs[p]["pref_key"], prefs[p]["scope"], prefs[p]["scope_repo"])
+            for p in ("p1", "p2", "p3")] == [
+        ("tests", "all_repos", None), ("merge", "one_repo", "acme/conn"),
+        ("lint", "one_repo", None)]
 
 
 async def test_agent_signed_in_lists_uc_added_and_pending_skills(
@@ -843,6 +852,142 @@ async def test_agent_signed_in_lists_uc_added_and_pending_skills(
     assert review["skill_md"] == GOOD_MD.decode() and review["files"][0]["path"] == "SKILL.md"
     # Approving echoes the hash of exactly what was reviewed
     assert review["bundle_sha256"] == pending["bundle_sha256"] and review["text_files"] == []
+
+
+async def test_agent_prefills_the_workspace_default_catalog_until_one_is_saved(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    fake = FakeUc(default_catalog="main")
+    app = _app(db_conn)
+    app.state.skills_access = SkillsAccess(
+        provider=_Provider(True), workspace_host="https://ws", transport=fake.transport()
+    )
+
+    assert (await _json(app, "/api/agent"))["skills_location"]["default_catalog"] == "main"
+    await store.save_settings(db_conn, owner=OWNER, team_id="t1", catalog="dev",
+                              schema="partyfact_owner")
+    location = (await _json(app, "/api/agent"))["skills_location"]
+    assert (location["catalog"], location["default_catalog"]) == ("dev", None)
+
+
+async def test_agent_says_why_built_in_skills_failed_and_when_uc_could_not_be_read(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """#233: a failed read is not "no skills"; a schema not created yet is."""
+    fake = FakeUc()
+    fake.schemas.add("main.partyfact_owner")
+    fake.fail[("GET", "/api/2.1/unity-catalog/skills")] = 500
+    await store.save_settings(db_conn, owner=OWNER, team_id="t1", catalog="main",
+                              schema="partyfact_owner")
+    detail = "Unity Catalog upload skill file failed (HTTP 403, PERMISSION_DENIED)"
+    await store.set_vendored_result(db_conn, owner=OWNER, status="failed", detail=detail)
+    app = _app(db_conn)
+    app.state.skills_access = SkillsAccess(
+        provider=_Provider(True), workspace_host="https://ws", transport=fake.transport()
+    )
+
+    view = await _json(app, "/api/agent")
+
+    assert (view["builtin"]["state"], view["builtin"]["failed_reason"]) == ("off", detail)
+    assert view["skills_location"]["list_failed_reason"] == (
+        "Couldn't read the skills in main.partyfact_owner. Try again.")
+    fake.fail.clear()
+    fake.schemas.clear()  # not created yet: a 404, which is none
+    assert (await _json(app, "/api/agent"))["skills_location"]["list_failed_reason"] is None
+
+
+async def test_agent_counts_every_pending_review_beyond_those_shown(
+    db_conn: psycopg.AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(floorplan, "PENDING_REVIEWS", 1)
+    ids = [
+        (await store.create_addition(
+            db_conn, owner=OWNER, team_id="t1", source_kind="upload", source_ref="x.zip",
+            bundle=bundle_from_files([("SKILL.md", GOOD_MD)]),
+        ))["addition_id"]
+        for _ in range(2)
+    ]
+    app = _app(db_conn)
+    app.state.skills_access = SkillsAccess(provider=_Provider(False), workspace_host="https://ws")
+
+    view = await _json(app, "/api/agent")
+
+    assert [r["addition_id"] for r in view["pending_skills"]] == ids[1:]  # the newest
+    assert (view["pending_total"], view["max_upload_bytes"]) == (2, MAX_ARCHIVE_BYTES)
+
+
+async def test_agent_lists_every_published_added_skill_however_many_came_after(
+    db_conn: psycopg.AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#233: workers load every published addition, so "Added by you" lists every one, not only
+    those among the newest ``MAX_LISTED_ADDITIONS`` rows."""
+    monkeypatch.setattr(store, "MAX_LISTED_ADDITIONS", 2)
+    fake = FakeUc()
+    schema = "main.partyfact_owner"
+    fake.schemas.add(schema)
+    fake.skills[f"{schema}.pf-hello"] = {
+        "name": f"skills/{schema}.pf-hello", "bundle_name": "pf-hello",
+        "description": "Says hello.", "finalize_time": "2026-12-20T00:00:00Z",
+    }
+    await store.save_settings(db_conn, owner=OWNER, team_id="t1", catalog="main",
+                              schema="partyfact_owner")
+    bundle = bundle_from_files([("SKILL.md", GOOD_MD)])
+    old = await store.create_addition(db_conn, owner=OWNER, team_id="t1", source_kind="upload",
+                                      source_ref="pf-hello.zip", bundle=bundle)
+    await db_conn.execute(
+        "UPDATE codaf.skill_additions SET status = 'published', published_name = %s,"
+        " approved_at = NOW(), created_at = NOW() - INTERVAL '1 day' WHERE addition_id = %s",
+        (f"{schema}.pf-hello", old["addition_id"]),
+    )
+    for _ in range(2):
+        newer = await store.create_addition(db_conn, owner=OWNER, team_id="t1",
+                                            source_kind="upload", source_ref="x.zip",
+                                            bundle=bundle)
+        assert await store.reject_addition(db_conn, owner=OWNER,
+                                           addition_id=newer["addition_id"])
+    app = _app(db_conn)
+    app.state.skills_access = SkillsAccess(
+        provider=_Provider(True), workspace_host="https://ws", transport=fake.transport()
+    )
+
+    skills = (await _json(app, "/api/agent"))["skills"]
+
+    assert [(s["skill_id"], s["source"], s["status"], s["can_remove"]) for s in skills
+            if s["source"] in {"added", "unity_catalog"}] == [
+        (old["addition_id"], "added", "in_use", True)]
+
+
+# The smallest valid PNG header the validator accepts (magic bytes, then not UTF-8)
+_PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff"
+
+
+async def test_the_browsers_recipe_reproduces_bundle_sha256_from_the_view(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """#233: what the Agent sheet does (``frontend/src/state/agentActions.ts``): sha256 over every
+    ``path NUL sha256(UTF-8 of the shown text)`` in path order, and for an image it cannot show,
+    the file's own ``sha256`` from the view. A shown file has none: the browser hashes its text."""
+    notes = "Caf\u00e9 \u2764\ufe0f\r\nline two\n"
+    added = await store.create_addition(
+        db_conn, owner=OWNER, team_id="t1", source_kind="upload", source_ref="pf-hello.zip",
+        bundle=bundle_from_files(
+            [("SKILL.md", GOOD_MD), ("notes.md", notes.encode()), ("img/logo.png", _PNG)]
+        ),
+    )
+    app = _app(db_conn)
+    app.state.skills_access = SkillsAccess(provider=_Provider(False), workspace_host="https://ws")
+
+    [review] = (await _json(app, "/api/agent"))["pending_skills"]
+
+    shown = {"SKILL.md": review["skill_md"], **{t["path"]: t["text"] for t in review["text_files"]}}
+    assert sorted(shown) == ["SKILL.md", "notes.md"] and shown["notes.md"] == notes
+    file_sha = {f["path"]: f["sha256"] for f in review["files"]}
+    digest = hashlib.sha256()
+    assert [p for p, sha in file_sha.items() if sha is not None] == ["img/logo.png"]
+    for path in sorted(file_sha):
+        own = file_sha[path] or hashlib.sha256(shown[path].encode()).hexdigest()
+        digest.update(path.encode() + b"\0" + bytes.fromhex(own))
+    assert digest.hexdigest() == review["bundle_sha256"] == added["bundle_sha256"]
 
 
 # --- GET /api/conversation -------------------------------------------------------------------

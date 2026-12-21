@@ -12,10 +12,12 @@ runs it, imports it or renders it. The checks:
 * **Files:** regular files only (no symlink, hard link, device or directory entry with data), no
   executable bit, at most ``MAX_FILES`` files, ``MAX_FILE_BYTES`` each and ``MAX_TOTAL_BYTES``
   in all. Content must be UTF-8 text without NUL, or a PNG/JPEG/GIF image whose magic bytes
-  match its suffix; anything else (an ELF, a jar, a wheel) is refused as binary.
+  match its suffix; anything else (an ELF, a jar, a wheel) is refused as binary. An added
+  skill's text (every file that decodes as UTF-8, images included) has no hidden character
+  (``first_hidden``: nothing the owner's review would have to show as a code point).
 * **SKILL.md:** at most ``MAX_SKILL_MD_BYTES``, YAML frontmatter between ``---`` lines parsed
   with a safe loader that also refuses anchors and aliases (no alias bombs), a mapping with an
-  agentskills.io ``name`` and a nonblank ``description`` without control or bidi characters.
+  agentskills.io ``name`` and a nonblank ``description`` without hidden characters.
 
 Text files may be scripts (``.py``, ``.sh``): PartyFact never runs them. The main agent only
 reads skills through the Skills MCP, and the owner approves every added skill.
@@ -66,7 +68,21 @@ _IMAGE_MAGIC: dict[str, tuple[bytes, ...]] = {
     ".jpeg": (b"\xff\xd8\xff",),
     ".gif": (b"GIF87a", b"GIF89a"),
 }
-_BIDI = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200e\u200f")
+# Hidden in an added skill (#187, widened by #233): controls, format characters (bidi,
+# zero-width, the BOM, Unicode tags), private use, unassigned, and the line/paragraph separators,
+# plus every Default_Ignorable_Code_Point (Unicode DerivedCoreProperties.txt): fillers, joiners
+# and variation selectors that draw nothing. Code point ranges keep this source printable ASCII.
+# Cs: a lone surrogate never decodes from UTF-8, but a YAML escape ("\ud800") makes one
+_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cn", "Cs", "Zl", "Zp"})
+_DEFAULT_IGNORABLE = (
+    (0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160),
+    (0x17B4, 0x17B5), (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E),
+    (0x2060, 0x206F), (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)
+# Anything but tab, LF and printable ASCII: the only characters worth a closer look
+_NOT_PLAIN = re.compile(r"[^\t\n -~]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,7 +90,7 @@ class BundleLimits:
     max_file: int
     max_total: int
     max_skill_md: int
-    review: bool  # added skills: refuse control/bidi text and agent-config frontmatter keys
+    review: bool  # added skills: refuse hidden characters and agent-config frontmatter keys
 
 
 ADDED_LIMITS = BundleLimits(MAX_FILE_BYTES, MAX_TOTAL_BYTES, MAX_SKILL_MD_BYTES, review=True)
@@ -126,11 +142,86 @@ class _NoAliasLoader(yaml.SafeLoader):
         return super().compose_node(parent, index)
 
 
+# Emoji presentation bases outside So/Sm (emoji-variation-sequences.txt): double exclamation,
+# exclamation question mark, information source, wavy dash, part alternation mark
+_PRESENTATION_EXTRA = frozenset({0x203C, 0x2049, 0x2139, 0x3030, 0x303D})
+_KEYCAP_BASES = frozenset(b"#*0123456789")
+
+
+def _presents_previous(cp: int, prev: int | None, nxt: int | None) -> bool:
+    """U+FE0E/U+FE0F that presents the character before it: after a symbol (So/Sm, or one of
+    ``_PRESENTATION_EXTRA``) in the emoji ranges, or inside a keycap (``#``, ``*`` or a digit,
+    then U+20E3).
+
+    A narrowing of the Agent sheet's ``presentsPrevious``
+    (``frontend/src/floor/agentSheetText.ts``), which also lets a selector follow any digit,
+    ``#``, ``*``, punctuation or letter in U+2000-U+32FF and anything from U+1F000 (#233
+    review: a covert channel on every heading, bullet and curly quote). Never widen it past
+    that function: whatever the review would chip must stay refused."""
+    if cp not in (0xFE0E, 0xFE0F) or prev is None:
+        return False
+    if prev in _KEYCAP_BASES:
+        return nxt == 0x20E3
+    in_ranges = prev in (0xA9, 0xAE) or 0x2000 <= prev < 0x3300 or 0x1F000 <= prev <= 0x1FAFF
+    return in_ranges and (
+        prev in _PRESENTATION_EXTRA or unicodedata.category(chr(prev)) in {"So", "Sm"}
+    )
+
+
+def _is_hidden(ch: str, prev: str | None, nxt: str | None) -> bool:
+    cp = ord(ch)
+    if unicodedata.category(ch) in _HIDDEN_CATEGORIES:
+        return True
+    if any(lo <= cp <= hi for lo, hi in _DEFAULT_IGNORABLE):
+        return not _presents_previous(cp, ord(prev) if prev else None, ord(nxt) if nxt else None)
+    return False
+
+
+def first_hidden(text: str) -> tuple[int, int] | None:
+    """``(line, code point)`` of the first character the owner could not see in the review but
+    the model would still read, or None.
+
+    The Agent sheet's review shows each such character as a code point chip (``revealFile`` in
+    ``frontend/src/floor/agentSheetText.ts``). Everything it chips is refused here, so an added
+    skill never reaches the review with one: a CRLF line end, tab and LF pass; a lone CR, form
+    feed, zero-width joiner and BOM (even a leading one) do not. Beyond the chip set this also
+    refuses the Default_Ignorable characters the review does not chip (Mongolian free variation
+    selectors and the like), a presentation selector the review would let pass after a non-emoji
+    base (``_presents_previous``), and anything unassigned in this Python's Unicode version.
+    """
+    for match in _NOT_PLAIN.finditer(text):
+        i = match.start()
+        ch = match.group()
+        if ch == "\r" and text.startswith("\n", i + 1):
+            continue
+        if _is_hidden(ch, text[i - 1] if i else None, text[i + 1] if i + 1 < len(text) else None):
+            return text.count("\n", 0, i) + 1, ord(ch)
+    return None
+
+
 def _clean_untrusted(value: str, field: str) -> str:
-    for ch in value:
-        if ch in _BIDI or (unicodedata.category(ch)[0] == "C" and ch not in "\n\t"):
-            raise SkillBundleError(f"SKILL.md {field} contains control or bidi characters")
+    # The parsed value, not the raw text: a YAML escape ("\ufe01") hides only here
+    if (found := first_hidden(value)) is not None:
+        raise SkillBundleError(f"SKILL.md {field} contains a hidden character (U+{found[1]:04X})")
     return value.strip()
+
+
+def _check_parsed(meta: Any) -> None:
+    """Every key and string value of the parsed frontmatter, at any depth: a YAML escape is
+    ASCII in the reviewed file and hidden only once parsed, and agents read more keys than
+    name and description (#233 review). Iterative, so nesting cannot exhaust the stack."""
+    stack = [meta]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            stack.extend(node.keys())
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, str) and (found := first_hidden(node)) is not None:
+            raise SkillBundleError(
+                f"SKILL.md frontmatter contains a hidden character (U+{found[1]:04X})"
+            )
 
 
 def parse_frontmatter(text: str, *, review: bool = False) -> tuple[str, str]:
@@ -154,6 +245,8 @@ def parse_frontmatter(text: str, *, review: bool = False) -> tuple[str, str]:
         raise SkillBundleError(
             "SKILL.md frontmatter may not set hooks, allowed-tools or model for an added skill"
         )
+    if review:
+        _check_parsed(meta)
     name, description = meta.get("name"), meta.get("description")
     if not isinstance(name, str) or len(name) > MAX_NAME_CHARS or not SKILL_NAME_RE.fullmatch(
         name
@@ -200,31 +293,28 @@ def check_path(path: str) -> str:
     return path
 
 
-def _hidden(ch: str, index: int) -> bool:
-    """A character the owner cannot see in the preview but the model still reads: controls,
-    bidi, format (zero-width, Unicode tag "ASCII smuggling"), private-use and unassigned."""
-    if ch in "\n\r\t\f" or ch == "\u200d" or (ch == "\ufeff" and index == 0):
-        return False  # whitespace, the emoji joiner, a leading BOM
-    return ch in _BIDI or unicodedata.category(ch) in {"Cc", "Cf", "Co", "Cn"}
+def shown_text(data: bytes) -> str | None:
+    """A file as the owner's review shows it: strict UTF-8 text, or None (an image, listed by
+    name only). ``store.get_addition`` serves exactly these as text, and ``_check_content``
+    text-checks exactly these, whatever their suffix (#233: a ``.gif`` can be valid UTF-8)."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
 
 
 def _check_content(path: str, data: bytes, *, review: bool = True) -> None:
     suffix = Path(path).suffix.lower()
+    text = shown_text(data)
     if suffix in _IMAGE_MAGIC:
         if not data.startswith(_IMAGE_MAGIC[suffix]):
             raise SkillBundleError(f"{path} is not a {suffix[1:]} image")
-        return
-    if b"\0" in data:
+    elif text is None or "\0" in text:
         raise SkillBundleError(f"{path} is a binary file (only text and images are allowed)")
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        raise SkillBundleError(
-            f"{path} is a binary file (only text and images are allowed)"
-        ) from None
-    if review and any(_hidden(ch, i) for i, ch in enumerate(text)):
+    if review and text is not None and (found := first_hidden(text)) is not None:
         # Hidden text could reach the agent unseen in the owner's review (Trojan Source).
-        raise SkillBundleError(f"{path} contains control or bidi characters (hidden text)")
+        line, cp = found
+        raise SkillBundleError(f"{path} contains a hidden character (U+{cp:04X} on line {line})")
 
 
 def validate_bundle(
@@ -277,7 +367,7 @@ def _read_capped(stream: IO[bytes], path: str) -> bytes:
 def bundle_from_zip(data: bytes) -> SkillBundle:
     """A ``.zip`` upload, read in memory (never extracted)."""
     if len(data) > MAX_ARCHIVE_BYTES:
-        raise SkillBundleError(f"the archive is over {MAX_ARCHIVE_BYTES // (1024 * 1024)} MiB")
+        raise SkillBundleError(f"the archive is over {MAX_ARCHIVE_BYTES // 1024} KiB")
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
     except (zipfile.BadZipFile, ValueError):

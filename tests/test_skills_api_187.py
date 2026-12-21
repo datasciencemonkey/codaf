@@ -9,6 +9,7 @@ import asyncio
 import base64
 import io
 import json
+import logging
 import zipfile
 from typing import Any
 
@@ -26,6 +27,7 @@ from codaf.interfaces.credentials import (
 )
 from codaf.protocols import FakeCredentialBroker
 from codaf.skills import store
+from codaf.skills.bundle import bundle_from_files
 from codaf.skills.publish import vendored_bundles
 from codaf.skills.service import SIGN_IN_TO_ADD, SkillsAccess
 from skills_support import TOKEN, FakeUc
@@ -167,6 +169,26 @@ async def test_an_added_skill_is_published_only_after_the_owner_approves_that_bu
         ("pf-hello", {"SKILL.md": GOOD_MD, "ref.md": b"r\n"})]
     assert (await api.call("POST", path, {"expected_sha256": added["bundle_sha256"]})
             ).status_code == 409  # approve once
+
+
+async def test_a_published_skill_that_no_longer_passes_the_check_is_left_out_and_logged(
+    db_conn: psycopg.AsyncConnection, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#233 widened the hidden-character check; worker archives re-validate stored rows."""
+    added = await store.create_addition(
+        db_conn, owner="owner-1", team_id="t1", source_kind="upload", source_ref="x.zip",
+        bundle=bundle_from_files([("SKILL.md", GOOD_MD)]),
+    )
+    stored = {p: base64.b64encode(d).decode() for p, d in
+              {"SKILL.md": GOOD_MD, "ref.md": "a\u200db".encode()}.items()}
+    await db_conn.execute(
+        "UPDATE codaf.skill_additions SET status = 'published', approved_at = NOW(),"
+        " contents = %s::jsonb WHERE addition_id = %s",
+        (json.dumps(stored), added["addition_id"]),
+    )
+    with caplog.at_level(logging.WARNING, logger="codaf.skills.store"):
+        assert await store.published_worker_skills(db_conn) == []
+    assert "pf-hello" in caplog.text and "U+200D" in caplog.text
 
 
 async def test_add_skill_refuses_invalid_bundles_and_vendored_names(

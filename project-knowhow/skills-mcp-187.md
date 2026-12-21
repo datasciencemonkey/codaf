@@ -90,7 +90,8 @@ Tests: `tests/test_skill*_187.py`, `test_skills_*_187.py`, `test_url_scan_187.py
   full and the owner reads every byte they approve. Regular files only, no exec bit, no
   symlink/hard link, no duplicate zip member; UTF-8 text without NUL or hidden characters
   (`Cc`/`Cf`/`Co`/`Cn` and bidi, so zero-width and Unicode-tag "ASCII smuggling" text is refused;
-  ZWJ and a leading BOM allowed) or magic-checked png/jpeg/gif. Frontmatter through a `SafeLoader` subclass that
+  widened by #233 to everything the review chips, ZWJ and any BOM included: `skills-asks-233.md`)
+  or magic-checked png/jpeg/gif (text-checked too when it decodes as UTF-8). Frontmatter through a `SafeLoader` subclass that
   refuses anchors and aliases (deep nesting's `RecursionError` is a validation error);
   agentskills.io name; description ≤ 1024 chars; no `hooks`/`allowed-tools`/`model` keys.
   Vendored skills use `VENDORED_LIMITS` (the archive caps, no text review) and all pass.

@@ -9,11 +9,21 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
+import logging
 import secrets
 from typing import Any
 
-from codaf.skills.bundle import SKILL_MD, SkillBundle, SkillBundleError, validate_bundle
+from codaf.skills.bundle import (
+    SKILL_MD,
+    SkillBundle,
+    SkillBundleError,
+    shown_text,
+    validate_bundle,
+)
+
+logger = logging.getLogger(__name__)
 
 MAX_LISTED_ADDITIONS = 50
 
@@ -108,17 +118,44 @@ async def create_addition(
 
 
 async def list_additions(conn: Any, owner: str) -> list[dict[str, Any]]:
+    """The newest ``MAX_LISTED_ADDITIONS`` additions plus every published one, newest first.
+
+    Workers load every published addition (``published_worker_skills``), so none may drop out
+    of the list however many attempts came after it (#233). One published row per name
+    (``finish_addition`` supersedes the rest), so that part is bounded by the owner's skills.
+    """
     cur = await conn.execute(
         """
         SELECT addition_id, source_kind, source_ref, skill_name, description,
                bundle_sha256, files,
                status, failure_reason, published_name, approved_at, created_at
-        FROM codaf.skill_additions
-        WHERE launched_by = %s ORDER BY created_at DESC, addition_id LIMIT %s
+        FROM (
+            SELECT addition_id, source_kind, source_ref, skill_name, description,
+                   bundle_sha256, files,
+                   status, failure_reason, published_name, approved_at, created_at,
+                   ROW_NUMBER() OVER (ORDER BY created_at DESC, addition_id) AS newest
+            FROM codaf.skill_additions WHERE launched_by = %s
+        ) a
+        WHERE newest <= %s OR status = 'published'
+        ORDER BY created_at DESC, addition_id
         """,
         (owner, MAX_LISTED_ADDITIONS),
     )
     return [_addition(r) for r in await cur.fetchall()]
+
+
+async def pending_additions(conn: Any, owner: str, limit: int) -> tuple[list[str], int]:
+    """The ids of the newest ``limit`` pending additions, and how many are pending in all."""
+    cur = await conn.execute(
+        """
+        SELECT addition_id, COUNT(*) OVER () FROM codaf.skill_additions
+        WHERE launched_by = %s AND status = 'pending'
+        ORDER BY created_at DESC, addition_id LIMIT %s
+        """,
+        (owner, limit),
+    )
+    rows = await cur.fetchall()
+    return [r[0] for r in rows], int(rows[0][1]) if rows else 0
 
 
 async def get_addition(conn: Any, owner: str, addition_id: str) -> dict[str, Any] | None:
@@ -126,7 +163,9 @@ async def get_addition(conn: Any, owner: str, addition_id: str) -> dict[str, Any
 
     An added skill is at most 1 MiB (``bundle.MAX_TOTAL_BYTES``), so the owner can read every
     byte they approve (#187 review): ``skill_md`` and ``text_files[{path, text}]`` (images are
-    listed by name only).
+    listed by name only). While pending, each ``files`` entry also carries ``sha256``: the hash
+    of an image's stored bytes (the bytes the approval re-validates and re-hashes), and None for
+    a file shown as text, which the review hashes from its text itself (#233).
     """
     cur = await conn.execute(
         """
@@ -144,12 +183,18 @@ async def get_addition(conn: Any, owner: str, addition_id: str) -> dict[str, Any
         return None
     out = _addition(row[:-1])
     texts: list[dict[str, str]] = []
+    hashes: dict[str, str] = {}
     for path, raw in sorted((row[-1] or {}).items()):
         try:
-            text = base64.b64decode(raw, validate=True).decode("utf-8")
+            data = base64.b64decode(raw, validate=True)
         except (binascii.Error, ValueError, TypeError):
-            continue  # an image (listed by name only)
-        texts.append({"path": path, "text": text})
+            continue
+        if (text := shown_text(data)) is not None:
+            texts.append({"path": path, "text": text})
+        else:  # an image, listed by name only: its hash is all the review can bind it by
+            hashes[path] = hashlib.sha256(data).hexdigest()
+    if row[-1]:
+        out["files"] = [{**f, "sha256": hashes.get(f["path"])} for f in out["files"]]
     out["skill_md"] = next((t["text"] for t in texts if t["path"] == SKILL_MD), "")
     out["text_files"] = [t for t in texts if t["path"] != SKILL_MD]
     return out
@@ -283,6 +328,8 @@ async def published_worker_skills(conn: Any) -> list[tuple[str, dict[str, bytes]
     for name, contents in await cur.fetchall():
         try:
             out.append((name, _decode_bundle(contents).files))
-        except SkillBundleError:
-            continue
+        except SkillBundleError as exc:
+            # e.g. approved before #233 widened the hidden-character check. The view still
+            # lists it in use, so say so here (the name and message are app-checked text).
+            logger.warning("Added skill %s left out of worker archives: %s", name[:64], exc)
     return out

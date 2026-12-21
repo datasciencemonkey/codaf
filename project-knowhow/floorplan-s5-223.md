@@ -43,10 +43,9 @@ Builds on `floorplan-s0-201.md` (api boundary, fakes), `floorplan-s4-212.md` (`r
     symbol, an emoji or a keycap base;
   - private use;
   - unassigned (`/\p{Cn}/u`, kept as a literal regex by the safari14 build).
-  The card counts the chips. **This is the only defence for these.** The validator's `_hidden`
-  refuses `Cc`/`Cf`/`Co`/`Cn` and bidi but not variation selectors (`Mn`), so "variation selector
-  smuggling" passes (found by the #223 review). Its image branch returns after the magic bytes,
-  so a `.gif` that is valid UTF-8 is never text-checked, and `get_addition` then serves it as text.
+  The card counts the chips. Since #233 the validator refuses every character this chips
+  (`skills-asks-233.md`: `first_hidden`, parity measured), and text-checks every file that
+  decodes as UTF-8, images included, so an accepted skill shows none.
 - No Web Crypto means no approval here, in S4's words.
 
 ## The known gap, said plainly
@@ -140,6 +139,8 @@ Other honest calls:
   The schema is `partyfact_owner_201`.
 
 ## Backend asks (not done here)
+All done in #233 except `SkillView.status` from the agent's real skill set; see
+`skills-asks-233.md` for the fields and the frontend follow-ups.
 - `BuiltinSkills.failed_reason`: the vendored publish's failure (`skills_settings.vendored_detail`).
 - `SkillsLocation.default_catalog`: the workspace default, to prefill the catalog (the legacy page
   has it).
