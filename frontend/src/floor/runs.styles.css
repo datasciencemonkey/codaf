@@ -405,47 +405,22 @@
 /* ---------------------------------------------------------------- bays (§2.3) */
 
 /*
- * A working bay: the number and the Cell on the left, three lines beside them (what it checks,
- * its station track, its links and one action). Selectors carry `.fp-row` plus a modifier so
- * they out-rank the shell's S0 row grid in floor.css whatever the sheet order.
+ * A run's row. Its grid (number, glyph, what, state and links, time, actions) is the one every
+ * list shares: row.styles.css (#293). Here: what a run adds to it.
  */
 .fp-row.fp-run {
-  position: relative;
   cursor: pointer;
   scroll-margin: calc(var(--bar-h) + var(--space-4)) 0 var(--space-4);
 }
 
-.fp-row.fp-run-bay {
-  grid-template-columns: 28px 40px minmax(0, 1fr) auto;
-  grid-template-areas:
-    "bay glyph open when"
-    "bay glyph track track"
-    ". . foot foot";
-  align-items: center;
-  row-gap: var(--space-1);
-  padding: var(--space-3) 0;
-}
-
-.fp-run .fp-bay {
-  align-self: start;
-  line-height: 24px;
-}
-
-.fp-run-glyph {
-  grid-area: glyph;
-  align-self: start;
-  display: flex;
-  padding-top: 2px;
-}
-
 /* What it checks: the button that opens the bay, laid out as the row's title */
 .fp-run-open {
-  grid-area: open;
+  flex: 0 1 auto;
   min-width: 0;
   justify-content: flex-start;
   gap: 0;
-  font-size: 15px;
-  line-height: 24px;
+  font-size: inherit;
+  line-height: inherit;
   font-weight: 400;
   text-align: left;
   white-space: nowrap;
@@ -479,8 +454,6 @@
 }
 
 .fp-run-when {
-  grid-area: when;
-  justify-self: end;
   font-family: var(--font-mono);
   font-size: 13px;
   line-height: 20px;
@@ -501,21 +474,6 @@
   font-size: 13px;
   line-height: 20px;
   white-space: nowrap;
-}
-
-.fp-run-track {
-  grid-area: track;
-  display: flex;
-  min-width: 0;
-}
-
-.fp-run-foot {
-  grid-area: foot;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-4);
-  min-width: 0;
 }
 
 /* The one secondary action: quiet words until pointed at, never a second Lava. Links are
@@ -547,61 +505,12 @@
   background: var(--stop);
 }
 
-/* ---------------------------------------------------------------- the ledger (Shipped, Stopped) */
-
-.fp-row.fp-run-ledger {
-  grid-template-columns: 28px auto minmax(0, 1fr) auto 64px;
-  grid-template-areas: "bay mark open out when";
-}
-
-.fp-run-ledger .fp-run-open {
-  font-size: 13px;
-  line-height: 20px;
-}
-
-.fp-run-ledger .fp-bay {
-  line-height: 20px;
-}
-
-.fp-run-out {
-  grid-area: out;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-4);
-  min-width: 0;
-  font-size: 13px;
-  line-height: 20px;
-  white-space: nowrap;
-}
-
 /* ---------------------------------------------------------------- the focused bay (Sketch C) */
 
 .fp-row.fp-run[data-focused] {
   cursor: auto;
   border-bottom-color: var(--rule-strong);
   box-shadow: 0 -1px 0 var(--rule-strong);
-}
-
-.fp-row.fp-run-bay[data-focused] {
-  grid-template-areas:
-    "bay open open when"
-    ". detail detail detail";
-}
-
-/* Focused, the ledger line hands its PR and verdict to the detail and makes room for the status */
-.fp-row.fp-run-ledger[data-focused] {
-  grid-template-columns: 28px auto minmax(0, 1fr) auto;
-  grid-template-areas:
-    "bay mark open when"
-    ". detail detail detail";
-}
-
-.fp-run-ledger[data-focused] .fp-run-out {
-  display: none;
-}
-
-.fp-run-bay[data-focused] .fp-run-glyph {
-  display: none;
 }
 
 /* The focused header is the screen's Title (§5.1), and wraps rather than cut what it checks */
@@ -646,16 +555,7 @@
   line-height: 24px;
 }
 
-.fp-run[data-focused] :is(.fp-run-open, .fp-run-when) {
-  align-self: start;
-}
-
-.fp-run[data-focused] .fp-bay {
-  line-height: 28px;
-}
-
 .fp-detail {
-  grid-area: detail;
   min-width: 0;
   margin-top: var(--space-2);
   padding-bottom: var(--space-2);
@@ -1087,56 +987,11 @@
 /* ---------------------------------------------------------------- phone (§2.3 Sketch D) */
 
 @media (max-width: 640px) {
-  .fp-row.fp-run-bay {
-    grid-template-columns: 24px minmax(0, 1fr) auto;
-    grid-template-areas:
-      "bay open when"
-      ". track track"
-      ". foot foot";
-  }
-
-  .fp-run-glyph {
-    display: none;
-  }
-
   /* A caption that says what to do ("Waiting for GitHub. Connect it to start.") wraps rather
      than losing its end; the short ones stay one line */
   .fp-track-caption {
     white-space: normal;
     text-wrap: pretty;
-  }
-
-  .fp-run-open {
-    font-size: 13px;
-    line-height: 20px;
-  }
-
-  .fp-run .fp-bay {
-    line-height: 20px;
-  }
-
-  .fp-row.fp-run-ledger {
-    grid-template-columns: 24px auto minmax(0, 1fr) auto;
-    grid-template-areas:
-      "bay mark open when"
-      ". out out out";
-  }
-
-  /* A stopped row keeps its word on a phone: shape plus word, never colour alone */
-  .fp-row.fp-run-ledger .fp-mark-word {
-    position: static;
-    width: auto;
-    height: auto;
-    overflow: hidden;
-    clip: auto;
-  }
-
-  .fp-run-out:empty {
-    display: none;
-  }
-
-  .fp-run-foot {
-    flex-wrap: wrap;
   }
 
   /* The focused bay is a full-screen sheet under the top bar */
@@ -1147,10 +1002,6 @@
     bottom: 0;
     left: 0;
     z-index: 10;
-    grid-template-columns: 24px minmax(0, 1fr) auto;
-    grid-template-areas:
-      "bay open when"
-      "detail detail detail";
     align-content: start;
     overflow-y: auto;
     padding: var(--space-3) var(--space-4) var(--space-7);
@@ -1162,22 +1013,6 @@
   .fp-run[data-focused] .fp-run-open {
     font-size: 17px;
     line-height: 24px;
-  }
-
-  .fp-run[data-focused] .fp-bay {
-    line-height: 24px;
-    padding-top: 10px;
-  }
-
-  .fp-run[data-focused] .fp-run-open {
-    padding-top: 10px;
-  }
-
-  /* Not `:is(…, > .fp-mark)`: a relative selector there is dropped, and the shipped run's mark
-     fell into a stray grid cell at the sheet's bottom right (#260) */
-  .fp-run[data-focused] .fp-run-out,
-  .fp-run[data-focused] > .fp-mark {
-    display: none;
   }
 
   .fp-detail-grid {

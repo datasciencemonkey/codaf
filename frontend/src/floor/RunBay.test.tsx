@@ -6,7 +6,7 @@ import { FAKE_NOW, fakeRunView } from "../api/fake/runView.fake";
 import { RunBay } from "./RunBay";
 
 // Floorplan S1 (#209), spec §2.3: a run on the Floor is a numbered bay. At rest it shows its
-// number, its Cell, what it checks, its live station track, its links and one action; focused
+// number, its status glyph, what it checks, its live station track, its links and one action; focused
 // (`#floor/run/<id>`) it expands in place into the run's detail with its live activity.
 
 const HOSTS = ["github.com", "partner.cloud.databricks.com"];
@@ -29,7 +29,8 @@ describe("RunBay", () => {
     const { container, onFocus, onCancel } = bay();
     const row = container.querySelector("li")!;
     expect(row.querySelector(".fp-bay")?.textContent).toBe("Run 08");
-    expect(row.querySelector("svg.fp-cell")).toBeTruthy();
+    // Really working: its status glyph is the conveyor (#293)
+    expect(row.querySelector(".fp-row-glyph svg.fp-belt")).toBeTruthy();
     const open = screen.getByRole("button", { name: "acme/connector · check the User-Agent" });
     expect(open.getAttribute("aria-expanded")).toBe("false");
     expect(screen.getByRole("img", { name: "Station 3 of 5: Working" })).toBeTruthy();

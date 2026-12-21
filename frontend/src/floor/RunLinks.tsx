@@ -1,7 +1,8 @@
 import { useRef, type ReactNode } from "react";
 import type { RunView } from "../api/types";
 import { allowedHref } from "./approvalText";
-import { clockTime } from "./runsModel";
+import { parseEvidence } from "../runs/evidence";
+import { bayLabel, clockTime } from "./runsModel";
 import "./runs.styles.css";
 
 /**
@@ -182,5 +183,41 @@ export function RunLinks({
         </span>
       )}
     </span>
+  );
+}
+
+function DownArrow() {
+  return (
+    <svg className="fp-out" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true" focusable="false">
+      <path d="M5 2v6M2.5 5.5 5 8l2.5-2.5" fill="none" stroke="currentColor" strokeWidth="1.25" />
+    </svg>
+  );
+}
+
+/**
+ * What a finished run produced, on its row: its pull request (and, once GitHub says so, merged
+ * or closed), its evidence pack (a download, only when it is this run's own evidence route) and
+ * the pack's verdict.
+ */
+export function OutputLinks({ run, allowedHosts }: { run: RunView; allowedHosts: readonly string[] }) {
+  const pr = run.pr ? safeUrl(run.pr.url, allowedHosts) : null;
+  const pack = parseEvidence(run.evidence, run.run_id);
+  const verdict = pack?.status === "built" ? pack.pwaf.overall : null;
+  return (
+    <>
+      {run.pr && (pr ? <OutLink href={pr}>{`PR #${run.pr.number}`}</OutLink> : <span>{`PR #${run.pr.number}`}</span>)}
+      <PrState pr={run.pr} />
+      {pack?.zip_url && (
+        <a className="fp-run-link" href={pack.zip_url} download aria-label={`Evidence pack for run ${bayLabel(run.seq)} (download)`}>
+          Evidence
+          <DownArrow />
+        </a>
+      )}
+      {verdict && (
+        <span className="fp-verdict" data-verdict={verdict}>
+          {verdict}
+        </span>
+      )}
+    </>
   );
 }

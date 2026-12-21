@@ -78,14 +78,14 @@ describe("Floor grouped and filtered by repo", () => {
     const idle = within(lanes[1]).getByRole("button", { name: "acme/mcp-server" });
     expect(idle.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(idle);
-    expect(lanes[1].querySelectorAll(".fp-run-ledger")).toHaveLength(2);
+    expect(lanes[1].querySelectorAll(".fp-run:not(.fp-run-bay)")).toHaveLength(2);
     // The lane's first page of history fails: it can be asked for again
     api.fake.world.failures["GET /api/floor"] = { status: 503, body: { detail: "Not answering." } };
     await act(async () => fireEvent.click(within(lanes[1]).getByRole("button", { name: "Show all 6" })));
-    expect(lanes[1].querySelectorAll(".fp-run-ledger")).toHaveLength(5);
+    expect(lanes[1].querySelectorAll(".fp-run:not(.fp-run-bay)")).toHaveLength(5);
     delete api.fake.world.failures["GET /api/floor"];
     await act(async () => fireEvent.click(within(lanes[1]).getByRole("button", { name: "Show older" })));
-    await waitFor(() => expect(lanes[1].querySelectorAll(".fp-run-ledger")).toHaveLength(6));
+    await waitFor(() => expect(lanes[1].querySelectorAll(".fp-run:not(.fp-run-bay)")).toHaveLength(6));
   });
 
   it("after a restart, runs held for GitHub are queued bays that say so, counted under Working (#258, #260)", async () => {

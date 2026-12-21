@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { RunView } from "../api/types";
 import type { DecisionAction } from "../state/approvalDecisions";
 import type { ApprovalsState, Receipt } from "../state/useApprovals";
-import { AgentText, ApprovalCard, StoppedRunCard } from "./ApprovalCard";
-import { KNOWN_KINDS, cardAnchorId, clock, verbWord } from "./approvalText";
-import { bayNumber } from "./floorModel";
+import { ApprovalCard, StoppedRunCard } from "./ApprovalCard";
+import { KNOWN_KINDS, cardAnchorId, verbWord } from "./approvalText";
+import { RowFrame, RowGlyph, RowNumber, RowTime, RowWhat } from "./Row";
+import { receiptRow } from "./rowModel";
 import { Section } from "./Section";
 import "./needsYou.styles.css";
 
@@ -38,16 +39,17 @@ type Entry =
   | { key: string; group: number; at: string; card: "stopped"; run: RunView }
   | { key: string; group: number; at: string; card: "receipt"; receipt: Receipt };
 
-function ReceiptRow({ receipt, focus }: { receipt: Receipt; focus: boolean }) {
+function ReceiptRow({ receipt, focus, now }: { receipt: Receipt; focus: boolean; now: number }) {
   const ref = useRef<HTMLLIElement>(null);
   useEffect(() => {
     if (focus) ref.current?.focus({ preventScroll: true });
   }, [focus]);
-  const denied = receipt.verb === "denied";
+  const row = receiptRow(receipt);
   return (
-    <li
+    <RowFrame
       ref={ref}
       className="fp-receipt"
+      density={row.density}
       id={cardAnchorId(receipt.key)}
       // The card it replaces had this key: the motion pass collapses one into the other
       data-flip={`card:${receipt.key}`}
@@ -55,30 +57,18 @@ function ReceiptRow({ receipt, focus }: { receipt: Receipt; focus: boolean }) {
       data-launched={receipt.launched.join(" ") || undefined}
       data-verb={receipt.verb}
       tabIndex={-1}
-    >
-      <span className="fp-card-bay">{bayNumber(receipt.seq) ?? "—"}</span>
-      <svg className="fp-receipt-glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
-        {denied ? (
-          <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
-        ) : (
-          <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
-        )}
-      </svg>
-      <span className="fp-receipt-word">{verbWord(receipt.verb)}</span>{" "}
-      <time className="fp-receipt-time" dateTime={new Date(receipt.at).toISOString()}>
-        {clock(receipt.at)}
-      </time>
-      {receipt.subject && (
-        <>
-          {" · "}
-          <span className="fp-receipt-subject">
-            {receipt.agentWritten ? <AgentText text={receipt.subject} /> : receipt.subject}
-          </span>
+      number={<RowNumber seq={row.seq} />}
+      glyph={<RowGlyph glyph={row.glyph} />}
+      what={
+        <span className="fp-receipt-subject">
+          <RowWhat row={row} />
           {/* The one line has no room for the card's tag: it is said, not drawn */}
-          {receipt.agentWritten && <span className="fp-visually-hidden"> (agent-written text)</span>}
-        </>
-      )}
-    </li>
+          {row.agentWritten && row.what && <span className="fp-visually-hidden"> (agent-written text)</span>}
+        </span>
+      }
+      state={row.state?.kind === "word" && <span className="fp-receipt-word">{row.state.word}</span>}
+      when={<RowTime time={row.time} now={now} />}
+    />
   );
 }
 
@@ -159,7 +149,7 @@ export function NeedsYou({ approvals, stoppedRuns, now, allowedHosts, onOpenRun 
 
   const items = entries.map((e) =>
     e.card === "receipt" ? (
-      <ReceiptRow key={e.key} receipt={e.receipt} focus={focusKey === e.key} />
+      <ReceiptRow key={e.key} receipt={e.receipt} focus={focusKey === e.key} now={now} />
     ) : (
       <li key={e.key} className="fp-cards-item" data-flip={`card:${e.key}`} data-flip-kind={e.card === "stopped" ? "stop-card" : "card"}>
         {e.card === "approval" ? (

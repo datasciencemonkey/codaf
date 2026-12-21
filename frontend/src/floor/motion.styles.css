@@ -70,7 +70,11 @@
     color var(--dur-2) var(--ease-out);
 }
 
-.fp-run-bay[data-turn] .fp-track-mark {
+.fp-run-bay .fp-row-glyph .fp-mark {
+  transition: color var(--dur-2) var(--ease-out);
+}
+
+.fp-run-bay[data-turn] :is(.fp-track-mark, .fp-row-glyph .fp-mark) {
   color: var(--turn);
 }
 

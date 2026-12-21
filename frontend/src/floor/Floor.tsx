@@ -3,6 +3,8 @@ import type { RunsView, RunView } from "../api/types";
 import type { Session } from "../state/useSession";
 import { ArchiveLink } from "./ArchiveAction";
 import { floorHash, parseFloorHash } from "./floorRoute";
+import { SectionBelt } from "./Conveyor";
+import { anyBeltMoving } from "./conveyorModel";
 import { RepoBar } from "./RepoBar";
 import { RepoLane } from "./RepoLane";
 import { RunBay } from "./RunBay";
@@ -178,7 +180,12 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
         </>
       ) : (
         <>
-          <Section id="working" label="Working" count={runsFailed && groups.working.length === 0 ? null : groups.working.length}>
+          <Section
+            id="working"
+            label="Working"
+            count={runsFailed && groups.working.length === 0 ? null : groups.working.length}
+            adornment={<SectionBelt moving={anyBeltMoving(groups.working, now)} />}
+          >
             {groups.working.length > 0 ? (
               <WorkingBays runs={groups.working} ctx={ctx} />
             ) : runsFailed ? (

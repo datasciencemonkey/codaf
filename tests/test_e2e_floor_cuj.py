@@ -284,7 +284,7 @@ def _check_runs_surface_209(open_page: Any, origin: str, shots: Path) -> list[st
             ctx, page = open_page(size, theme, "/#floor")
             page.wait_for_function(_NEXT_SETTLED_JS)
             assert page.locator(".fp-run-bay").count() == 3, name
-            assert page.locator(".fp-run-ledger").count() == 1, name
+            assert page.locator(".fp-run:not(.fp-run-bay)").count() == 1, name
             work = page.locator("[data-run-id=run-work]")
             view = page.evaluate("fetch('/api/floor').then((r) => r.json())")
             needs = next(r for r in view["runs"] if r["run_id"] == "run-work")["needs_you"]
@@ -321,7 +321,7 @@ def _check_runs_surface_209(open_page: Any, origin: str, shots: Path) -> list[st
     chips.get_by_role("button", name="partner/mcp: 0 unfinished").click()
     assert page.evaluate("location.hash") == "#floor?repo=partner%2Fmcp"
     page.get_by_text("Nothing is running.").wait_for()
-    assert page.locator(".fp-run-ledger").count() == 1
+    assert page.locator(".fp-run:not(.fp-run-bay)").count() == 1
     page.get_by_role("radio", name="Repo").check()
     page.locator("[data-lane]").first.wait_for()
     assert page.locator("[data-lane]").evaluate_all("ls => ls.map(l => l.dataset.lane)") == [

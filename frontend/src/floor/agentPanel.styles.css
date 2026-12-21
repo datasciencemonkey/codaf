@@ -563,20 +563,24 @@
 
 /* ---------------------------------------------------------------- a decision under a turn */
 
-/* The card is S4's ApprovalCard (needsYou.styles.css). In the 400 px dock it takes S4's own
-   phone layout: no indent past the bay and mark, the title on its own line, repo and time under
-   it. (0,3,0) here, as this sheet loads before needsYou.styles.css. */
-.fp-agent[data-size="dock"] .fp-turn-approvals .fp-card {
-  --fp-card-indent: 0px;
+/* The card is S4's ApprovalCard (needsYou.styles.css) on the Floor's one row (row.styles.css,
+   #293), inside the panel's own margins. In the 400 px dock it takes the row's phone layout:
+   the ask under the head at the card's whole width, and a title that wraps. (0,4,0) here, as
+   this sheet loads before the others. */
+.fp-agent .fp-turn-approvals .fp-row.fp-card {
+  margin: 0;
+}
+
+.fp-agent[data-size="dock"] .fp-turn-approvals .fp-row.fp-card {
+  grid-template-areas:
+    "num glyph what when"
+    "body body body body";
   padding: var(--space-3);
 }
 
-.fp-agent[data-size="dock"] .fp-turn-approvals .fp-card-title {
-  flex-basis: calc(100% - 28px - 16px - 2 * var(--space-3));
-}
-
-.fp-agent[data-size="dock"] .fp-turn-approvals .fp-card-title + :is(.fp-card-repo, .fp-card-when) {
-  margin-left: calc(28px + 16px + 2 * var(--space-3));
+.fp-agent[data-size="dock"] .fp-turn-approvals .fp-card .fp-row-what {
+  flex-wrap: wrap;
+  white-space: normal;
 }
 
 /* Once decided, one mono receipt line */

@@ -37,15 +37,15 @@ describe("Floor runs surface", () => {
 
     const shipped = region(/^Shipped/);
     expect(shipped.querySelector(".fp-section-head .fp-count")?.textContent).toBe("12");
-    expect(shipped.querySelectorAll(".fp-run-ledger")).toHaveLength(5);
+    expect(shipped.querySelectorAll(".fp-run:not(.fp-run-bay)")).toHaveLength(5);
     // The first page held ten; "Show all" pages in the rest from the contract's cursor
     await act(async () => fireEvent.click(within(shipped).getByRole("button", { name: "Show all 12" })));
-    await waitFor(() => expect(shipped.querySelectorAll(".fp-run-ledger")).toHaveLength(12));
+    await waitFor(() => expect(shipped.querySelectorAll(".fp-run:not(.fp-run-bay)")).toHaveLength(12));
     expect(api.fake.requests.filter((r) => r === "GET /api/floor").length).toBeGreaterThan(1);
     expect(within(shipped).getByRole("button", { name: "Show fewer" })).toBeTruthy();
 
     // A run that only arrived with that page opens once, in place, with one stream
-    const older = shipped.querySelectorAll<HTMLElement>(".fp-run-ledger")[11];
+    const older = shipped.querySelectorAll<HTMLElement>(".fp-run:not(.fp-run-bay)")[11];
     fireEvent.click(within(older).getByRole("button", { name: /·/ }));
     await act(async () => {});
     expect(document.querySelectorAll(`[data-run-id="${older.dataset.runId}"]`)).toHaveLength(1);

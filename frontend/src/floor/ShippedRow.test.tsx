@@ -81,7 +81,7 @@ describe("ShippedRow", () => {
     dropped.container.remove();
     const pull = { url: "https://github.com/acme/connector/pull/41", number: 41 };
     const merged = row(shippedRun({ pr: { ...pull, state: "merged" } }));
-    expect(merged.container.querySelector(".fp-run-out .fp-pr-state")?.textContent).toBe("Merged");
+    expect(merged.container.querySelector(".fp-row-links .fp-pr-state")?.textContent).toBe("Merged");
     merged.container.remove();
     const closed = row(shippedRun({ pr: { ...pull, state: "closed" } }), { focused: true });
     expect(within(screen.getByRole("region", { name: "Run 04" })).getByText("Closed without merging")).toBeTruthy();

@@ -2,21 +2,23 @@ import { useEffect, useId, useRef, type MouseEvent, type ReactNode } from "react
 import type { RunView } from "../api/types";
 import { formatRelativeTime } from "./runText";
 import { CloseIcon } from "../components/Icons";
-import { AgentText } from "./ApprovalCard";
 import { ArchiveAction, DetailActions } from "./ArchiveAction";
-import { CellGlyph } from "./CellGlyph";
+import { RowFrame, RowGlyph, RowNumber, RowTime, RowWhat } from "./Row";
+import { runRow, type RowModel } from "./rowModel";
 import { RunDetail } from "./RunDetail";
-import { RunLinks } from "./RunLinks";
-import { bayLabel, repoLabel, runMark, shortDuration, type GitHubState } from "./runsModel";
+import { OutputLinks, RunLinks } from "./RunLinks";
+import { bayLabel, runMark, shortDuration, type GitHubState } from "./runsModel";
 import { StationTrack } from "./StationTrack";
 import "./runs.styles.css";
 
 /**
- * A run on the Floor: a numbered bay (Floorplan spec §2.3). At rest: the bay number, its Cell,
- * the repo and what it checks, when it last did something, its live station track, its Sandbox
- * and Omni session, and one action (Cancel while working, Try again once stopped). Focused
- * (`#floor/run/<id>`, click or Enter) it expands in place into `RunDetail`; on a phone that is
- * a full-screen sheet. Every agent-writable string is a text node.
+ * A run on the Floor (Floorplan spec §2.3), on the one row every list shares (#293, `Row.tsx`).
+ * Working, it is a bay: its number, its status glyph (the conveyor while it really works), the
+ * repo and what it checks, when it last did something; under that its live station track, its
+ * Sandbox and Omni session, and one action (Cancel while working, Try again once stopped).
+ * Shipped or stopped, it is one line of the ledger: its pull request, evidence and verdict, or
+ * where it stopped. Focused (`#floor/run/<id>`, click or Enter) it expands in place into
+ * `RunDetail`; on a phone that is a full-screen sheet. Every agent-writable string is a text node.
  */
 
 export interface BayHandlers {
@@ -41,18 +43,19 @@ export interface BayProps extends BayHandlers {
   github?: GitHubState | null;
 }
 
-/** The bay number, mono; "Run" is there for a screen reader. */
+/** The bay number of a run (`RowNumber`, which also draws the dash of a row with no run). */
 export function BayNumber({ seq }: { seq: number }) {
-  return (
-    <span className="fp-bay">
-      <span className="fp-visually-hidden">Run </span>
-      {bayLabel(seq)}
-    </span>
-  );
+  return <RowNumber seq={seq} />;
 }
 
 /** The repo and what the run checks: the button that opens and closes the bay. */
-export function BayOpen({ run, showRepo, focused, detailId, onFocus }: Pick<BayProps, "run" | "showRepo" | "focused" | "onFocus"> & { detailId: string }) {
+export function BayOpen({
+  run,
+  row,
+  focused,
+  detailId,
+  onFocus,
+}: Pick<BayProps, "run" | "focused" | "onFocus"> & { row: Pick<RowModel, "repo" | "what" | "agentWritten">; detailId: string }) {
   return (
     <button
       type="button"
@@ -61,42 +64,24 @@ export function BayOpen({ run, showRepo, focused, detailId, onFocus }: Pick<BayP
       aria-controls={focused ? detailId : undefined}
       onClick={() => onFocus(focused ? null : run.run_id)}
     >
-      {showRepo && (
-        <span className="fp-run-repo" title={run.repo}>
-          {repoLabel(run.repo)}
-        </span>
-      )}
-      {showRepo && <span className="fp-run-sep">{" · "}</span>}
-      <span className="fp-run-what">
-        <AgentText text={run.title ?? run.intent} />
-      </span>
+      <RowWhat row={row} title={run.repo} />
     </button>
   );
 }
 
-/** When it last did something; focused, how long it has been at it, and the close button. */
-export function BayWhen({ run, now, focused, at, onFocus }: Pick<BayProps, "run" | "now" | "focused" | "onFocus"> & { at: string | null }) {
-  if (focused) {
-    const { word } = runMark(run);
-    const ended = run.ended_at ? formatRelativeTime(run.ended_at, now) : null;
-    const since = Date.parse(run.started_at ?? run.created_at);
-    const how = ended ?? (Number.isNaN(since) ? null : shortDuration(now - since));
-    return (
-      <span className="fp-run-when fp-run-when-focused">
-        <span className="fp-run-status">{how ? `${word} · ${how}` : word}</span>
-        <button type="button" className="fp-icon-btn" aria-label={`Close run ${bayLabel(run.seq)}`} onClick={() => onFocus(null)}>
-          <CloseIcon size={14} />
-        </button>
-      </span>
-    );
-  }
-  const text = formatRelativeTime(at, now);
-  return text && at ? (
-    <time className="fp-run-when" dateTime={at}>
-      {text}
-    </time>
-  ) : (
-    <span className="fp-run-when">—</span>
+/** Focused: the state in a word, how long it has been at it, and the close button. */
+export function BayStatus({ run, now, onFocus }: Pick<BayProps, "run" | "now" | "onFocus">) {
+  const { word } = runMark(run);
+  const ended = run.ended_at ? formatRelativeTime(run.ended_at, now) : null;
+  const since = Date.parse(run.started_at ?? run.created_at);
+  const how = ended ?? (Number.isNaN(since) ? null : shortDuration(now - since));
+  return (
+    <span className="fp-run-when fp-run-when-focused">
+      <span className="fp-run-status">{how ? `${word} · ${how}` : word}</span>
+      <button type="button" className="fp-icon-btn" aria-label={`Close run ${bayLabel(run.seq)}`} onClick={() => onFocus(null)}>
+        <CloseIcon size={14} />
+      </button>
+    </span>
   );
 }
 
@@ -150,54 +135,77 @@ export function BayAction({ run, onCancel, onRetry, busy }: Pick<BayProps, "run"
   return null;
 }
 
-export function RunBay({ run, now, allowedHosts, focused, showRepo, github, onFocus, onCancel, onRetry, onArchive, busy }: BayProps) {
+/** The sections a run's row is drawn in on the Floor; each fills the same slots (`rowModel`). */
+export type FloorSection = "working" | "shipped" | "stopped";
+
+const FLIP_KIND: Record<FloorSection, string> = { working: "bay", shipped: "shipped", stopped: "stopped" };
+
+export function RunRow({ section, run, now, allowedHosts, focused, showRepo, github, onFocus, onCancel, onRetry, onArchive, busy }: BayProps & { section: FloorSection }) {
   const detailId = useId();
   const { rowRef, detailRef } = useBayFocus(focused);
+  const row = runRow(run, section, { now, showRepo, github });
+  const action = <BayAction run={run} onCancel={onCancel} onRetry={onRetry} busy={busy} />;
+  const offersAction = row.actions.some((a) => (a === "cancel" && onCancel) || (a === "retry" && onRetry));
   return (
-    <li
+    <RowFrame
       ref={rowRef}
-      className="fp-row fp-run fp-run-bay"
+      className={section === "working" ? "fp-run fp-run-bay" : "fp-run"}
+      // Focused, every row opens the same way: its head, then its detail
+      density={focused ? "open" : row.density}
       data-run-id={run.run_id}
       data-flip={`run:${run.run_id}`}
-      data-flip-kind="bay"
-      data-needs={run.needs_you?.reason}
+      data-flip-kind={FLIP_KIND[section]}
+      data-needs={section === "working" ? run.needs_you?.reason : undefined}
       data-state={run.state}
       data-agent={run.agent}
       data-focused={focused || undefined}
       onClick={rowClick(run.run_id, focused, onFocus)}
+      number={<RowNumber seq={row.seq} />}
+      glyph={<RowGlyph glyph={row.glyph} agent={run.agent} size={focused ? "bay" : "row"} />}
+      what={<BayOpen run={run} row={row} focused={focused} detailId={detailId} onFocus={onFocus} />}
+      when={focused ? <BayStatus run={run} now={now} onFocus={onFocus} /> : <RowTime time={row.time} now={now} />}
+      state={
+        focused || !row.state ? null : row.state.kind === "track" ? (
+          <StationTrack run={run} now={now} github={github} />
+        ) : (
+          <span className="fp-row-word">{row.state.word}</span>
+        )
+      }
+      links={
+        focused ? null : row.links.includes("places") ? (
+          <RunLinks sandbox={run.sandbox} omniSession={run.omni_session} traceUrl={run.trace_url} allowedHosts={allowedHosts} />
+        ) : row.links.includes("output") ? (
+          <OutputLinks run={run} allowedHosts={allowedHosts} />
+        ) : null
+      }
+      actions={!focused && offersAction ? action : null}
+      body={
+        focused && (
+          <RunDetail
+            id={detailId}
+            ref={detailRef}
+            run={run}
+            now={now}
+            allowedHosts={allowedHosts}
+            github={github}
+            action={
+              // An open bay's actions, side by side: Cancel or Try again, and Archive (#266)
+              <DetailActions>
+                {action}
+                <ArchiveAction run={run} onArchive={onArchive} busy={busy} />
+              </DetailActions>
+            }
+          />
+        )
+      }
     >
-      <BayNumber seq={run.seq} />
-      <span className="fp-run-glyph">
-        <CellGlyph run={run} />
-      </span>
-      <BayOpen run={run} showRepo={showRepo} focused={focused} detailId={detailId} onFocus={onFocus} />
-      <BayWhen run={run} now={now} focused={focused} at={run.last_event_at} onFocus={onFocus} />
-      {focused ? (
-        <RunDetail
-          id={detailId}
-          ref={detailRef}
-          run={run}
-          now={now}
-          allowedHosts={allowedHosts}
-          github={github}
-          action={
-            <DetailActions>
-              <BayAction run={run} onCancel={onCancel} onRetry={onRetry} busy={busy} />
-              <ArchiveAction run={run} onArchive={onArchive} busy={busy} />
-            </DetailActions>
-          }
-        />
-      ) : (
-        <>
-          <span className="fp-run-track">
-            <StationTrack run={run} now={now} github={github} />
-          </span>
-          <span className="fp-run-foot">
-            <RunLinks sandbox={run.sandbox} omniSession={run.omni_session} traceUrl={run.trace_url} allowedHosts={allowedHosts} />
-            <BayAction run={run} onCancel={onCancel} onRetry={onRetry} busy={busy} />
-          </span>
-        </>
-      )}
-    </li>
+      {/* The ship's one Lava hairline (§4.2 #12): invisible at rest, swept once when the run lands */}
+      {section === "shipped" && <span className="fp-ship-sweep" aria-hidden="true" />}
+    </RowFrame>
   );
+}
+
+/** A run under Working: a bay. */
+export function RunBay(props: BayProps) {
+  return <RunRow {...props} section="working" />;
 }
