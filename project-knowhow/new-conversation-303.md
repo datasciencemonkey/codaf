@@ -55,13 +55,21 @@ thread list: there is still one current conversation, and starting a fresh one i
   the turn (surface id), `/api/approvals/{id}` by the approval. A proposal raised before New
   conversation stays pending and approvable in Needs you (tested end to end).
 - The page reader is one function (`floorplan._conversation_page`) for both; the SQL takes the
-  scope as a constant fragment plus parameters (`# noqa: S608`). Index 187
-  `(launched_by, conversation_id, surface_id, envelope_seq) INCLUDE (created_at)` serves the
-  per-conversation read. Measured (throwaway EXPLAIN ANALYZE, pgserver 16.2, one owner, 12,000
-  envelope rows over 21 conversations): a started conversation's page aggregate is a bitmap
-  scan of index 187 (0.5 ms); the timeline before the first fresh start is a seq scan with a
-  hash anti join on the started rows (3.4 ms). That timeline stops growing at the first New
-  conversation, so it was left at that.
+  scope as a constant fragment plus parameters (`# noqa: S608`). While no conversation was ever
+  started (no pointer), the current scope's condition is `TRUE`, so `GET /api/conversation` is
+  the exact pre-#303 query on index 184 (the review measured the anti-join on that hot path at
+  41 ms vs 19 ms, 50k rows). Measured (throwaway EXPLAIN ANALYZE, pgserver 16.2, one owner,
+  12,000 envelope rows over 21 conversations): a started conversation's page aggregate is a
+  bitmap scan of index 187 (0.5 ms); the timeline before the first fresh start, read as an
+  earlier conversation, is a seq scan with a hash anti join on the started rows (3.4 ms). That
+  timeline stops growing at the first New conversation, so it was left at that.
+- `earlier_conversations` takes each conversation's first prompt with a `LATERAL ... LIMIT 1`:
+  `(array_agg(prompt ORDER BY ...))[1]` sorted every prompt (an 11 MB external merge sort at
+  50k rows, review).
+- The `run_genie_followup` A2UI event runs a turn inline (not through the turn route), so it
+  adds its own marker to `main_agent_turns_in_flight` under the lock too (review). The no-agent
+  path of `/api/a2ui/turn` (tests, builds without the runtime) still uses client or minted ids
+  and ignores the pointer; production always has the agent (#257).
 
 ## Reset conversation memory: folded into New conversation
 - New conversation does everything the reset does (the new conversation has no summary, and

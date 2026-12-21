@@ -1483,7 +1483,8 @@ async def current_conversation_view(
     owner = _owner(request)
     async with request_db_connection(request) as conn:
         assert conn is not None
-        scope = conversation_scope(owner, await current_conversation_id(conn, owner=owner))
+        current = await current_conversation_id(conn, owner=owner)
+        scope = conversation_scope(owner, current, current=True)
         conversation_id = scope.conversation_id
         if scope.before_first_fresh_start:
             cur = await conn.execute(

@@ -12,9 +12,11 @@ import psycopg
 import pytest
 from tests.agentbricks_support import FakeGateway, text, tool_call
 
+from codaf.a2ui.engine import A2UIEngine
 from codaf.agentbricks.store import conversation_session_id, owner_session_id
 from codaf.db.migrations import VERSIONED_MIGRATIONS
 from codaf.github.public_repo import PublicRepo
+from codaf.interfaces.main_agent import MainAgentResult, MainAgentTurn
 from codaf.memory.conversation import ConversationSummaryStore, owner_conversation_id
 from test_floorplan_asks_220 import _agent_app, _client, _frames, _turns
 from test_floorplan_views_198 import OWNER, _app, _conversation, _get, _json, _post, _surface
@@ -167,3 +169,33 @@ async def test_a_reply_in_flight_holds_the_new_conversation_and_old_turns_still_
     cur = await db_conn.execute("SELECT session_id FROM agentbricks.agent_sessions")
     assert {r[0] for r in await cur.fetchall()} == {
         owner_session_id(OWNER), conversation_session_id(OWNER, fresh["conversation_id"])}
+
+
+class _HeldAgent:
+    """A main agent whose turn waits for the test (the follow-up event runs it inline)."""
+
+    def __init__(self) -> None:
+        self.started, self.release = asyncio.Event(), asyncio.Event()
+
+    async def run_turn(self, turn: MainAgentTurn) -> MainAgentResult:
+        self.started.set()
+        await self.release.wait()
+        return MainAgentResult(conversation_id="c", text="ok", surface=None)
+
+
+async def test_a_follow_up_turn_holds_the_new_conversation_too(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    app = _app(db_conn)
+    app.state.a2ui_engine = engine = A2UIEngine(workspace_host="localhost:8000", db=db_conn)
+    app.state.main_agent = agent = _HeldAgent()
+    card = engine.create_turn_surface(mode="ask_genie", prompt="q", answer_text="a")
+    follow_up = asyncio.create_task(_post(app, "/api/a2ui/event", {
+        "surface_id": card["surface_id"], "expected_seq": 1, "action": "run_genie_followup",
+        "payload": {"prompt": "drill down"}}))
+    await asyncio.wait_for(agent.started.wait(), 10)
+
+    assert (await _post(app, "/api/conversation/new")).status_code == 409
+    agent.release.set()
+    assert (await follow_up).status_code == 200
+    assert (await _post(app, "/api/conversation/new")).status_code == 200

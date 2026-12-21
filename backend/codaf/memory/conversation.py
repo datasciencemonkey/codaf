@@ -130,7 +130,8 @@ _TITLE_CHARS = 120
 _BEFORE_FIRST_FRESH_START = """
     NOT EXISTS (
         SELECT 1 FROM codaf.conversations s
-        WHERE s.conversation_id = a.conversation_id AND s.started_at IS NOT NULL
+        WHERE s.conversation_id = a.conversation_id AND s.launched_by = a.launched_by
+          AND s.started_at IS NOT NULL
     )
 """
 
@@ -142,16 +143,27 @@ class ConversationScope:
     conversation_id: str
     # The #206 conversation: the whole timeline before the first New conversation
     before_first_fresh_start: bool
+    # ...while it is still current, so no conversation was started yet and nothing is excluded
+    # (the read stays index 184's, as before #303)
+    nothing_started: bool = False
 
     def where(self) -> tuple[str, tuple[str, ...]]:
         """A SQL condition on ``codaf.a2ui_surfaces a`` (a constant string) and its parameters."""
+        if self.nothing_started:
+            return "TRUE", ()
         if self.before_first_fresh_start:
             return _BEFORE_FIRST_FRESH_START, ()
         return "a.conversation_id = %s", (self.conversation_id,)
 
 
-def conversation_scope(owner: str, conversation_id: str) -> ConversationScope:
-    return ConversationScope(conversation_id, conversation_id == owner_conversation_id(owner))
+def conversation_scope(
+    owner: str, conversation_id: str, *, current: bool = False
+) -> ConversationScope:
+    """``current``: ``conversation_id`` is the owner's current one. If that is the #206
+    conversation, no conversation was started (one transaction ends the current one and starts
+    the next, so started rows and the pointer come together)."""
+    before = conversation_id == owner_conversation_id(owner)
+    return ConversationScope(conversation_id, before, nothing_started=before and current)
 
 
 async def current_conversation_id(conn: DbTarget, *, owner: str) -> str:
@@ -188,7 +200,8 @@ async def start_new_conversation(conn: DbTarget, *, owner: str, team_id: str) ->
     """
     async with acquire_connection(conn) as db, db.transaction():
         current = await current_conversation_id(db, owner=owner)
-        if not await _has_turns(db, owner=owner, scope=conversation_scope(owner, current)):
+        scope = conversation_scope(owner, current, current=True)
+        if not await _has_turns(db, owner=owner, scope=scope):
             return None
         # One NOW() for the transaction: the old one ends exactly when the new one starts
         await db.execute(
@@ -227,43 +240,69 @@ async def earlier_conversations(
     async with acquire_connection(conn) as db:
         cur = await db.execute(
             """
-            SELECT c.conversation_id, MIN(a.created_at), c.ended_at,
-                   COUNT(DISTINCT a.surface_id),
-                   (array_agg(a.prompt ORDER BY a.created_at, a.surface_id, a.envelope_seq))[1],
+            SELECT MIN(started_at) FROM codaf.conversations
+            WHERE launched_by = %s AND started_at IS NOT NULL
+            """,
+            (owner,),
+        )
+        first_fresh_start = (await cur.fetchone() or (None,))[0]
+        if first_fresh_start is None:  # nothing was started, so nothing is earlier
+            return [], 0
+        # The first prompt by a LIMIT 1 per conversation, never an array of every prompt
+        cur = await db.execute(
+            """
+            SELECT c.conversation_id, agg.first_at, c.ended_at, agg.turns, f.prompt,
                    COUNT(*) OVER ()
             FROM codaf.conversations c
-            JOIN codaf.a2ui_surfaces a
-              ON a.launched_by = c.launched_by AND a.conversation_id = c.conversation_id
+            CROSS JOIN LATERAL (
+                SELECT a.prompt FROM codaf.a2ui_surfaces a
+                WHERE a.launched_by = c.launched_by AND a.conversation_id = c.conversation_id
+                ORDER BY a.created_at, a.surface_id, a.envelope_seq
+                LIMIT 1
+            ) f
+            CROSS JOIN LATERAL (
+                SELECT MIN(a.created_at) AS first_at, COUNT(DISTINCT a.surface_id) AS turns
+                FROM codaf.a2ui_surfaces a
+                WHERE a.launched_by = c.launched_by AND a.conversation_id = c.conversation_id
+            ) agg
             WHERE c.launched_by = %s AND c.started_at IS NOT NULL AND c.ended_at IS NOT NULL
-            GROUP BY c.conversation_id, c.ended_at
             ORDER BY c.ended_at DESC, c.conversation_id DESC
             LIMIT %s
             """,
             (owner, limit),
         )
         started = await cur.fetchall()
-        cur = await db.execute(
-            "SELECT (SELECT MIN(started_at) FROM codaf.conversations "  # noqa: S608
-            "        WHERE launched_by = %s AND started_at IS NOT NULL), "
-            "       MIN(a.created_at), COUNT(DISTINCT a.surface_id), "
-            "       (array_agg(a.prompt ORDER BY a.created_at, a.surface_id, a.envelope_seq))[1] "
-            "FROM codaf.a2ui_surfaces a "
+        before = (
+            "FROM codaf.a2ui_surfaces a "  # noqa: S608 (constant fragment)
             "WHERE a.launched_by = %s AND a.conversation_id IS NOT NULL AND "
-            f"{_BEFORE_FIRST_FRESH_START}",
-            (owner, owner),
+            f"{_BEFORE_FIRST_FRESH_START}"
         )
-        first = await cur.fetchone()
+        cur = await db.execute(
+            f"SELECT MIN(a.created_at), COUNT(DISTINCT a.surface_id) {before}", (owner,)
+        )
+        began, turns = await cur.fetchone() or (None, 0)
+        prompt = None
+        if turns:
+            cur = await db.execute(
+                f"SELECT a.prompt {before} "
+                "ORDER BY a.created_at, a.surface_id, a.envelope_seq LIMIT 1",
+                (owner,),
+            )
+            prompt = (await cur.fetchone() or (None,))[0]
     total = int(started[0][5]) if started else 0
     found = [
-        EarlierConversation(str(cid), began, ended, int(turns), _title(prompt))
-        for cid, began, ended, turns, prompt, _total in started
+        EarlierConversation(str(cid), first_at, ended, int(n), _title(text))
+        for cid, first_at, ended, n, text, _total in started
     ]
-    if first is not None and first[0] is not None and int(first[2]) > 0:
-        ended, began, turns, prompt = first
+    if turns:  # the timeline before the first fresh start: the oldest, ended by it
         total += 1
         if len(found) < limit:
-            legacy = owner_conversation_id(owner)
-            found.append(EarlierConversation(legacy, began, ended, int(turns), _title(prompt)))
+            found.append(
+                EarlierConversation(
+                    owner_conversation_id(owner), began, first_fresh_start, int(turns),
+                    _title(prompt),
+                )
+            )
     return found, total
 
 
