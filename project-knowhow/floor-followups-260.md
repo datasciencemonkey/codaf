@@ -100,9 +100,10 @@ Builds on `floorplan-s9-249.md` (the flip), `github-gate-258.md` (`connect_githu
 ## Pitfalls
 - **A CSS edit and a capture in the same shell call can shoot the old sheet:** Vite's watcher
   had not picked the change up. Probe `getComputedStyle` when a shot looks unchanged.
-- **Arca load:** at load average 30+ on 8 vCPU, `main.test.tsx`'s 1 s `vi.waitFor` fails (on
-  `origin/main` too) and some Floor tests hit the 5 s timeout. They pass alone or with
-  `--testTimeout=30000`; CI's runner never showed it.
+- **Arca load:** at load average 30+ on 8 vCPU, `main.test.tsx`'s 1 s `vi.waitFor` failed (on
+  `origin/main` too; it waits 10 s now) and some Floor tests hit the 5 s timeout. They pass
+  alone or with `--testTimeout=30000`. The shell CUJ's "no frames after the Cell's pulse" check
+  failed twice at load 35-40 and passed 4 of 4 at load 20-25 (and on `origin/main` at 30).
 
 ## Not done here (asks)
 - **The attempt chain on one bay** needs a link between attempts in the contract: the database
