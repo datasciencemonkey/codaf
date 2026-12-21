@@ -46,7 +46,11 @@ export function Floor({ session, view, working, shipped, stopped, route, now, al
 
   const inRepo = (list: RunView[]) => (repoFilter ? list.filter((r) => r.repo === repoFilter) : list);
   const groups = { working: inRepo(working), shipped: inRepo(shipped), stopped: inRepo(stopped) };
-  const onScreen = [...groups.working, ...groups.shipped, ...groups.stopped].some((r) => r.run_id === focusedRunId);
+  // On screen means drawn by a list, including the older Shipped pages each list has loaded
+  // (status: the filter's scope; repo: every lane's own), so a run is never drawn twice
+  const laneScopes = repoFilter ? [repoFilter] : repos.map((r) => r.repo);
+  const paged = group === "repo" ? laneScopes.flatMap((scope) => history.older(scope)) : history.older(repoFilter ?? "");
+  const onScreen = [...groups.working, ...groups.shipped, ...paged, ...groups.stopped].some((r) => r.run_id === focusedRunId);
   const orphan = useFocusedRun(focusedRunId, onScreen, view);
 
   useEffect(() => {

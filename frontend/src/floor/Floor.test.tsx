@@ -43,6 +43,14 @@ describe("Floor runs surface", () => {
     await waitFor(() => expect(shipped.querySelectorAll(".fp-run-ledger")).toHaveLength(12));
     expect(api.fake.requests.filter((r) => r === "GET /api/floor").length).toBeGreaterThan(1);
     expect(within(shipped).getByRole("button", { name: "Show fewer" })).toBeTruthy();
+
+    // A run that only arrived with that page opens once, in place, with one stream
+    const older = shipped.querySelectorAll<HTMLElement>(".fp-run-ledger")[11];
+    fireEvent.click(within(older).getByRole("button", { name: /·/ }));
+    await act(async () => {});
+    expect(document.querySelectorAll(`[data-run-id="${older.dataset.runId}"]`)).toHaveLength(1);
+    expect(document.querySelectorAll(".fp-detail")).toHaveLength(1);
+    expect(api.fake.requests.filter((r) => r === `STREAM /api/runs/${older.dataset.runId}/stream`)).toHaveLength(1);
   });
 
   it("focuses a bay in place through the hash; Escape closes it; a deep link opens it", async () => {
