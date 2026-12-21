@@ -173,11 +173,16 @@ def app_rejects(codes: dict[str, tuple[str, str]]) -> bool:
     return True
 
 
-def spike_dropin(dropin: dict[str, Any]) -> dict[str, Any]:
-    """Our managed drop-in minus ``allowManagedHooksOnly`` (which would drop Omnigent's bridge
-    hooks), with every ``mcp__omnigent`` tool denied. The input is not changed."""
+def spike_dropin(
+    dropin: dict[str, Any], *, keep_managed_hooks_only: bool = False
+) -> dict[str, Any]:
+    """Our managed drop-in minus ``allowManagedHooksOnly`` (which drops Omnigent's bridge
+    hooks), with every ``mcp__omnigent`` tool denied. ``keep_managed_hooks_only`` keeps it, to
+    test whether a claude-native session works without the bridge hooks. The input is not
+    changed."""
     out = json.loads(json.dumps(dropin))
-    out.pop("allowManagedHooksOnly", None)
+    if not keep_managed_hooks_only:
+        out.pop("allowManagedHooksOnly", None)
     permissions = dict(out.get("permissions") or {})
     permissions["deny"] = [*permissions.get("deny", []), *OMNIGENT_MCP_DENY]
     out["permissions"] = permissions
@@ -921,8 +926,9 @@ class Spike:
         if rc != 0:
             raise RuntimeError("could not create the root-owned claude link")
         original = fixed_files.claude_dropin
+        keep = self.args.keep_managed_hooks_only
         fixed_files.claude_dropin = lambda attempt, settings: spike_dropin(
-            original(attempt, settings)
+            original(attempt, settings), keep_managed_hooks_only=keep
         )
         try:
             attempt = WorkerAttempt(
@@ -1501,7 +1507,8 @@ class Spike:
             await self.soft("gate_401_and_path", self.gate_401_and_path())
             session_id = await self.first_session()
             await self.soft("session_gates", self.session_gates(session_id))
-            await self.soft("matrix", self.matrix())
+            if not self.args.skip_matrix:
+                await self.soft("matrix", self.matrix())
             await self.soft("relaunch_gate", self.relaunch_gate(session_id))
             await self.soak(session_id)  # --skip-soak: reconnect + one turn, no waiting
         except Exception as exc:
@@ -1538,6 +1545,11 @@ def main() -> int:
     parser.add_argument("--out", default=".factory/omni-spike-199")
     parser.add_argument("--skip-soak", action="store_true")
     parser.add_argument("--workspace-id", default="7474645105283837", help="the ?o= workspace id")
+    parser.add_argument(
+        "--keep-managed-hooks-only", action="store_true",
+        help="keep allowManagedHooksOnly in the drop-in (does Omnigent work without its hooks?)",
+    )
+    parser.add_argument("--skip-matrix", action="store_true", help="skip the direct claude runs")
     parser.add_argument(
         "--issue-launch-args", action="store_true",
         help="launch the session with the issue's --setting-sources user (bypassable, see doc)",
