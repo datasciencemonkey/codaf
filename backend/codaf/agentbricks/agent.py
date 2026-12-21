@@ -10,9 +10,10 @@ PartyFact spec §5.1 (#182). One turn is one Agent Bricks **invocation**:
    ordered events and result, with idempotent ids, heartbeats and crash recovery.
 3. The ``@app.invoke`` handler runs an OpenAI Agents SDK ``Runner`` against the pinned ``system.ai``
    Claude model through Unity Gateway's OpenAI-compatible route (``/ai-gateway/mlflow/v1``) with
-   the per-turn OBO token, the session transcript in ``agentbricks`` keyed by owner, and only the
-   §5.1 tools (``codaf.agentbricks.tools``). It emits ``delta``/``tool_call``/``tool_result``
-   events and returns a token-free result. Since #206 the owner has one conversation: the model
+   the per-turn OBO token, the session transcript in ``agentbricks`` keyed by conversation (#303),
+   and only the §5.1 tools (``codaf.agentbricks.tools``). It emits ``delta``/``tool_call``/
+   ``tool_result`` events and returns a token-free result. Since #206 the owner has one current
+   conversation (#303: New conversation optionally starts a fresh one): the model
    sees only its latest turns (``codaf.agentbricks.memory``) plus the rolling Lakebase summary of
    the older ones (``codaf.memory.conversation``), which a cheap gateway call refreshes in the
    background after a turn.
@@ -73,7 +74,11 @@ from codaf.agentbricks.memory import (
 )
 from codaf.agentbricks.prompt import AGENT_TITLE, GENIE_PREAMBLE, MAIN_AGENT_SYSTEM_PROMPT
 from codaf.agentbricks.routing import AiDecideRouter, is_ambiguous, route_hint
-from codaf.agentbricks.store import build_runtime_store, owner_session, owner_session_id
+from codaf.agentbricks.store import (
+    build_runtime_store,
+    conversation_session,
+    conversation_session_id,
+)
 from codaf.agentbricks.tools import (
     RepoLookup,
     build_genie_tool,
@@ -253,9 +258,10 @@ class AgentBricksMainAgent:
         self._model_factory = model_factory
         self._skills_transport = skills_transport
         self._memory = memory or MemoryPolicy()
-        self._refreshes: dict[str, asyncio.Task[None]] = {}  # owner → in-flight summary refresh
+        # conversation → in-flight summary refresh (#303: summaries are per conversation)
+        self._refreshes: dict[str, asyncio.Task[None]] = {}
         self._closing = False
-        # owner → unsummarized turns at the last failed refresh: the next try waits for
+        # conversation → unsummarized turns at the last failed refresh: the next try waits for
         # summarize_every more turns instead of paying for the same failing call every turn
         self._refresh_backoff: dict[str, int] = {}
         self._openai: openai.AsyncOpenAI | None = None
@@ -374,8 +380,10 @@ class AgentBricksMainAgent:
     # --- Turn adapter -----------------------------------------------------------------------------
 
     async def _stream_turn(self, turn: MainAgentTurn) -> AsyncIterator[MainAgentEvent]:
-        # #206: one conversation per owner, whatever id the turn carries. Its turns are never
-        # read back here: the model's context is the bounded session replay plus the summary.
+        # #206: the owner's current conversation (#303: the one New conversation last started),
+        # whatever id the turn carries, so no turn reaches an earlier, read-only one. Its turns
+        # are never read back here: the model's context is the bounded session replay (its own
+        # session) plus its own summary.
         conv_id = await ensure_owner_conversation(
             self._conn,
             owner=turn.owner_user,
@@ -454,7 +462,7 @@ class AgentBricksMainAgent:
         self._admitted[invocation_id] = state
         request = {
             "id": invocation_id,
-            "session_id": owner_session_id(turn.owner_user),
+            "session_id": conversation_session_id(turn.owner_user, conv_id),
             "input": {
                 "conversation_id": conv_id,
                 "mode": turn.mode,
@@ -581,7 +589,7 @@ class AgentBricksMainAgent:
                 },
             )
         # #206: the rolling summary of older turns, untrusted, only as a delimited context message
-        await self._await_refresh(turn.owner_user)
+        await self._await_refresh(conv_id)
         summary = await ConversationSummaryStore(self._conn).load(
             owner=turn.owner_user, conversation_id=conv_id
         )
@@ -596,27 +604,27 @@ class AgentBricksMainAgent:
 
     # --- Rolling conversation summary (#206) -----------------------------------------------------
 
-    async def _await_refresh(self, owner: str) -> None:
-        task = self._refreshes.get(owner)
+    async def _await_refresh(self, conversation_id: str) -> None:
+        task = self._refreshes.get(conversation_id)
         if task is not None and not task.done():
             # wait() never cancels the refresh on timeout, and a cancelled turn still raises
             await asyncio.wait([task], timeout=_REFRESH_WAIT_SECONDS)
 
     def _schedule_refresh(self, state: _TurnState) -> None:
-        """Refresh the owner's summary in the background (the final card does not wait)."""
-        owner = state.turn.owner_user
-        running = self._refreshes.get(owner)
+        """Refresh the conversation's summary in the background (the final card does not wait)."""
+        key = state.conversation_id
+        running = self._refreshes.get(key)
         if self._closing or (running is not None and not running.done()):
             return
         task = asyncio.create_task(
             self._refresh_summary(state.turn, state.conversation_id, state.token),
             name="codaf-conversation-summary",
         )
-        self._refreshes[owner] = task
+        self._refreshes[key] = task
 
         def _forget(done: asyncio.Task[None]) -> None:
-            if self._refreshes.get(owner) is done:
-                del self._refreshes[owner]
+            if self._refreshes.get(key) is done:
+                del self._refreshes[key]
 
         task.add_done_callback(_forget)
 
@@ -636,7 +644,7 @@ class AgentBricksMainAgent:
             pending = await store.count_unsummarized(
                 owner=owner, conversation_id=conversation_id, through_seq=current.through_seq
             )
-            backoff = self._refresh_backoff.get(owner)
+            backoff = self._refresh_backoff.get(conversation_id)
             due = policy.refresh_at if backoff is None else backoff + policy.summarize_every
             if pending < max(policy.refresh_at, due):
                 return
@@ -702,9 +710,9 @@ class AgentBricksMainAgent:
                 model=policy.summary_model,
             )
             if saved:
-                self._refresh_backoff.pop(owner, None)
+                self._refresh_backoff.pop(conversation_id, None)
             else:  # empty (all reasoning), cut off, or a newer summary already landed
-                self._refresh_backoff[owner] = pending
+                self._refresh_backoff[conversation_id] = pending
                 logger.warning(
                     "Conversation summary not stored (%d chars, finish_reason=%s)",
                     len(text),
@@ -712,7 +720,7 @@ class AgentBricksMainAgent:
                 )
         except Exception as exc:
             if pending is not None:
-                self._refresh_backoff[owner] = pending
+                self._refresh_backoff[conversation_id] = pending
             logger.warning("Conversation summary not refreshed (%s)", type(exc).__name__)
 
     async def _terminal_status(self, invocation_id: str) -> dict[str, Any]:
@@ -923,7 +931,9 @@ class AgentBricksMainAgent:
             # Not admitted by stream_turn (e.g. POSTed straight to the server): no owner context,
             # no token, so never call the model or a tool.
             return {"outcome": "not_admitted", "detail": "Start turns from the PartyFact chat."}
-        session = owner_session(self._engine, owner=state.turn.owner_user)
+        session = conversation_session(
+            self._engine, owner=state.turn.owner_user, conversation_id=state.conversation_id
+        )
         started = time.monotonic()
         calls: list[tuple[str, Any]] = []  # (model, raw response) for every paid model call
         fallback = self._refusal_fallback_model
