@@ -26,6 +26,7 @@ Builds on `floorplan-s0-201.md` (api boundary, fakes), `floorplan-s4-212.md` (`r
   UTF-8, and a leading BOM survives `TextEncoder`. Paths are ASCII (`check_path`), so JS `sort()`
   is Python's `sorted()`. A different hash sends nothing ("What's shown here isn't what you'd
   approve…").
+- **Images are verified through `files[].sha256` since #236** (`floorplan-followups-236.md`); before that:
 - **Images cannot be re-hashed.** `get_addition` lists them by name only. A bundle with an
   image is `unshown`: approval rests on the server's hash alone, and the card says "1 image isn't
   shown here. Approve only if you trust where this skill came from." A file that is neither shown

@@ -777,7 +777,8 @@ NEVER = "databricks apps delete pf-cuj-212"
 
 
 def _seed_needs_you(pg_dsn: str) -> None:
-    """One of each decision a route accepts today: a proposal, two blocked calls, a question."""
+    """One of each decision a route accepts today: a proposal, two blocked calls, a question,
+    and a run's flagged content to dismiss (#236)."""
     with psycopg.connect(pg_dsn, autocommit=True) as db:
         cfg = {"intent": "validate partner/widget", "repo": "partner/widget", "harness": "claude"}
         db.execute(
@@ -797,17 +798,30 @@ def _seed_needs_you(pg_dsn: str) -> None:
             " NOW() - interval '3 minutes')",
             (OWNER,),
         )
-        for run_id, issue, summary in (
-            ("run-212-cmd", 1, None),
-            ("run-212-ask", 2, "Which OAuth scope should the test use?"),
+        for run_id, issue, summary, state in (
+            ("run-212-cmd", 1, None, "awaiting_input"),
+            ("run-212-ask", 2, "Which OAuth scope should the test use?", "awaiting_input"),
+            ("run-212-flag", 4, None, "in_review"),
         ):
             db.execute(
                 "INSERT INTO codaf.runs (run_id, team_id, launched_by, factory_id, issue_number,"
                 " attempt, target, harness, state, summary, started_at, last_event_at)"
-                " VALUES (%s, 't1', %s, 'f212', %s, 1, 'sandbox', 'claude', 'awaiting_input', %s,"
+                " VALUES (%s, 't1', %s, 'f212', %s, 1, 'sandbox', 'claude', %s, %s,"
                 " NOW() - interval '2 minutes', NOW() - interval '1 minute')",
-                (run_id, OWNER, issue, summary),
+                (run_id, OWNER, issue, state, summary),
             )
+        # The judge flagged (did not block) one tool output: the worker-recorded results event
+        results = {
+            "judge_flags": [{"tool": "WebFetch", "probability": 0.84, "blocked": False}],
+            "judge_flags_total": 1,
+            "judge_blocked_total": 0,
+        }
+        db.execute(
+            "INSERT INTO codaf.events (team_id, launched_by, factory_id, run_id, source, type,"
+            " data) VALUES ('t1', %s, 'f212', 'run-212-flag', 'run_folder', 'run_results',"
+            " %s::jsonb)",
+            (OWNER, json.dumps(results)),
+        )
         for command, approvable, reason in (
             (ALLOWABLE, True, None),
             (NEVER, False, "Never approvable: PartyFact self-protection (Databricks apps CLI)."),
@@ -834,11 +848,15 @@ def _decided(pg_dsn: str) -> dict[str, Any]:
             ).fetchall()
         )
         answers = [r[0] for r in db.execute("SELECT body FROM codaf.messages").fetchall()]
+        dismissed = [
+            r[0] for r in db.execute("SELECT run_id FROM codaf.judge_flag_dismissals").fetchall()
+        ]
     return {
         "intake": intake[0] if intake else None,
         "ticket_run": ticket_run[0] if ticket_run else None,
         "calls": calls,
         "answers": answers,
+        "dismissed": dismissed,
     }
 
 
@@ -892,7 +910,7 @@ def test_floor_needs_you_decisions_in_real_chrome(
                     ctx, page = _open_page(browser, origin, seen, size, theme, "/#floor")
                     needs = page.locator("section[data-section=needs]")
                     needs.wait_for()
-                    assert needs.locator("article.fp-card").count() == 4, name
+                    assert needs.locator("article.fp-card").count() == 5, name
                     assert page.locator(".fp-next-action").count() <= 1, name
                     violations = page.evaluate(_FLOOR_VIOLATIONS_JS)
                     assert violations == [], f"Layout overflow in {name}: {violations[:5]}"
@@ -959,10 +977,24 @@ def test_floor_needs_you_decisions_in_real_chrome(
             never.get_by_role("textbox", name="Note for the agent (optional)").fill("not this one")
             never.get_by_role("button", name="Deny").click()
             assert NEVER in receipt("Denied")
+
+            # Dismiss the flagged content, bound to the results it showed (#220, #236)
+            flag = needs.get_by_role("article", name="Review flagged content")
+            assert "flagged but let through (score 0.84)" in flag.inner_text()
+            flag.get_by_role("button", name="Dismiss").click()
+            assert "WebFetch" in receipt("Dismissed")
             assert page.evaluate(_MOTION_NOW_JS) == _STILL
             assert page.evaluate("window.__ghosts") == ghosts
             shot = shots / "212-needs-decided-1440x900-light.png"
             page.screenshot(path=str(shot), full_page=True)
+            assert needs.locator("article.fp-card").count() == 0
+
+            # A reload keeps every receipt: the view lists the owner's decisions (#220)
+            page.reload(wait_until="networkidle")
+            needs = page.locator("section[data-section=needs]")
+            needs.wait_for()
+            for verb in ("Approved", "Allowed", "Answered", "Denied", "Dismissed"):
+                receipt(verb)
             assert needs.locator("article.fp-card").count() == 0
             seen.csp.extend(page.evaluate("window.__csp"))
             ctx.close()
@@ -973,6 +1005,7 @@ def test_floor_needs_you_decisions_in_real_chrome(
     assert decided["ticket_run"] == "queued"
     assert decided["calls"] == {ALLOWABLE: "approved:", NEVER: "rejected:not this one"}
     assert decided["answers"] == ["read:catalog only"]
+    assert decided["dismissed"] == ["run-212-flag"]
     seen.assert_clean()
 
 
@@ -1226,6 +1259,18 @@ def test_floor_agent_sheet_in_real_chrome(
                 "aria-checked", "true"
             )
             page.screenshot(path=str(shots / "223-agent-done-1440x900-light.png"))
+
+            # Reset conversation memory (#236): asked first, saying only the summary goes
+            memory = reloaded.get_by_role("region", name="Memory")
+            memory.get_by_role("button", name="Reset conversation memory…").click()
+            ask = memory.get_by_role("group", name="Reset the agent's memory of your conversation?")
+            expect(ask).to_contain_text("This clears only the agent's summary of older messages.")
+            expect(ask.get_by_role("button", name="Cancel")).to_be_focused()
+            page.screenshot(path=str(shots / "236-memory-ask-1440x900-light.png"))
+            ask.get_by_role("button", name="Reset memory").click()
+            expect(memory.locator(".fp-sheet-said")).to_have_text(
+                "Memory reset. Your runs and the conversation are unchanged."
+            )
             seen.csp.extend(page.evaluate("window.__csp"))
             ctx.close()
             browser.close()
