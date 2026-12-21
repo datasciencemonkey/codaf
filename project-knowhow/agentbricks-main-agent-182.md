@@ -67,9 +67,9 @@ default on every target, Marketplace included (`agentbricks-only-257.md`); `orch
   emits a final `turn_finished` event and the adapter polls `GET` status every 20 ms instead.
 - **Tracing:** the Agents SDK exports traces to OpenAI by default; every run passes
   `RunConfig(tracing_disabled=True)`.
-- **Parity by construction:** the eight carried-over tools are the orchestrator's own
-  `@beta_async_tool` closures (`_build_bounded_tools`), bridged into `FunctionTool`s with the same
-  JSON schemas. Conversation rows (`codaf.conversations`, `codaf.turns`), alerts, the plan hand-off
+- **Parity by construction (until #257):** the eight carried-over tools were the orchestrator's
+  own `@beta_async_tool` closures, bridged into `FunctionTool`s with the same JSON schemas; since
+  #257 they are native in `agentbricks/bounded.py` (`agentbricks-only-257.md`). Conversation rows (`codaf.conversations`, `codaf.turns`), alerts, the plan hand-off
   and the final-card merge reuse the orchestrator helpers, and usage goes to `codaf.llm_calls`
   (Gate #5 spend). Moving those helpers out of `orchestrator.py` is part of retiring it.
 - **New tools:** `dispatch_run` writes one `codaf.intake` row (`source='main_agent'`, reused when an
@@ -115,8 +115,9 @@ default on every target, Marketplace included (`agentbricks-only-257.md`); `orch
   chat-completion chunks (tool call or text, plus a usage chunk), so the real
   `OpenAIChatCompletionsModel` client runs with no live call. `openai` 3.x uses `httpx2`.
 - Every test drops the `agentbricks` schema first; `db_conn` drops only `codaf`.
-- Chat CUJ: `CODAF_MAIN_AGENT=agentbricks CODAF_REQUIRE_CHROME=1 uv run --no-sync pytest -m chrome
-  tests/test_e2e_playwright_cuj.py` drives the same chat leg through the main agent.
+- Chat CUJs: the Floor's agent panel and first session run the real agent on a `FakeGateway`
+  (`_main_agent_slot` in `tests/test_e2e_floor_cuj.py`); the `CODAF_MAIN_AGENT` CI step is gone
+  (#257).
 
 ## Packaging
 - `openai-agents` 0.28.0 was in the proxy's JSON API but not its `/simple` index on 2026-12-19
