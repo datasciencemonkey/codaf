@@ -6,6 +6,10 @@
  * The dock sits in the Floor's right gutter: the stage is a centred 720 + 48 + 400 px grid, so
  * the gutter's right edge is half the leftover width in from the viewport (`--fp-agent-right`,
  * a fixed element's % is the viewport less its scrollbar, as the stage's is).
+ *
+ * The pill is not in the gutter: it rests in the window's own bottom-right corner
+ * (`--fp-pill-inset` from both edges), and the owner may move it (#265, `useComposerSpot.ts`
+ * sets `right` / `bottom` inline; the margin there matches this inset).
  */
 
 .fp-agent {
@@ -13,6 +17,7 @@
     var(--space-5),
     calc((100% - var(--floor-w) - var(--space-7) - var(--agent-w-dock)) / 2)
   );
+  --fp-pill-inset: var(--space-5);
   position: fixed;
   z-index: 15;
   top: calc(var(--bar-h) + var(--space-6));
@@ -50,8 +55,25 @@
 
 .fp-agent[data-size="pill"] {
   top: auto;
+  right: var(--fp-pill-inset);
+  bottom: var(--fp-pill-inset);
   width: 360px;
   box-shadow: var(--shadow-lg);
+}
+
+/* Moved by its frame (never from the field) or its grip */
+.fp-agent[data-floats] {
+  cursor: grab;
+}
+
+.fp-agent[data-floats] .fp-composer {
+  cursor: auto;
+}
+
+.fp-agent[data-moving],
+.fp-agent[data-moving] * {
+  cursor: grabbing;
+  user-select: none;
 }
 
 /* Glass only where the panel lies over the Floor (§5.3): alpha 0.94 keeps every text token at 4.5:1 */
@@ -174,12 +196,47 @@
   border-top: 0;
 }
 
-/* The pill's one line: the last reply, or the step the agent is on */
-.fp-agent-preview {
-  justify-content: flex-start;
-  width: 100%;
+/* The pill's head: the grip, the one line of the last reply (or the agent's step), and
+   "Reset position" once moved */
+.fp-agent-pill-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
   min-width: 0;
-  padding: var(--space-3) var(--space-3) 0;
+  padding: var(--space-1) var(--space-2) 0;
+}
+
+.fp-agent-grip {
+  flex: none;
+  width: 24px;
+  height: 32px;
+  cursor: grab;
+  touch-action: none;
+  --fp-btn-ink: var(--ink-muted);
+  --fp-btn-ink-hover: var(--ink);
+}
+
+.fp-agent[data-moving] .fp-agent-grip {
+  color: var(--ink);
+}
+
+.fp-shell .fp-agent-grip:active:not(:disabled) {
+  transform: none;
+}
+
+.fp-agent-reset {
+  flex: none;
+  padding: 0 var(--space-1);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.fp-agent-preview {
+  flex: 1 1 auto;
+  justify-content: flex-start;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0 var(--space-1);
   font-weight: 400;
   text-align: left;
   --fp-btn-ink: var(--ink-secondary);
@@ -554,6 +611,7 @@
 @media (max-width: 1179px) {
   .fp-agent {
     --fp-agent-right: var(--space-4);
+    --fp-pill-inset: var(--space-4);
     top: calc(var(--bar-h) + var(--space-4));
     bottom: var(--space-4);
     box-shadow: var(--shadow-lg);
@@ -602,9 +660,14 @@
     min-height: 44px;
   }
 
-  /* The last rows of the Floor clear the resting pill */
+  /* The last rows of the Floor clear the resting pill, and so does the end of a focused bay's
+     sheet (#265: it scrolls under the pill, its last line never stays there) */
   .fp-shell:has(> .fp-agent[data-size="pill"]) > .fp-stage {
     padding-bottom: 160px;
+  }
+
+  .fp-shell:has(> .fp-agent[data-size="pill"]) .fp-row.fp-run[data-focused] {
+    padding-bottom: calc(160px + env(safe-area-inset-bottom, 0px));
   }
 }
 

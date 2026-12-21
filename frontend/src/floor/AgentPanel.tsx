@@ -3,6 +3,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useId,
   useReducer,
   useRef,
   useState,
@@ -37,6 +38,7 @@ import { clock, verbWord } from "./approvalText";
 import { bayNumber } from "./floorModel";
 import { StateMark, stateMarkOf } from "./StateMark";
 import { TurnList } from "./TurnList";
+import { useComposerSpot } from "./useComposerSpot";
 // The Floor's sheet first: this one builds on its button reset, so it must come after it
 import "./floor.css";
 import "./agentPanel.styles.css";
@@ -175,6 +177,15 @@ function ExpandIcon({ wider: grow }: { wider: boolean }) {
   );
 }
 
+/** Six dots: the pill's drag handle. */
+function GripIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+      {[4, 8, 12].flatMap((y) => [6, 10].map((x) => <circle key={`${x}-${y}`} cx={x} cy={y} r="1.25" fill="currentColor" />))}
+    </svg>
+  );
+}
+
 export function AgentPanel({
   session,
   runs,
@@ -203,6 +214,11 @@ export function AgentPanel({
   const [announce, setAnnounce] = useState("");
 
   useEffect(() => void loadGsap(), []);
+
+  // The pill floats where the owner puts it (#265); on a phone it rests along the bottom
+  const floats = size === "pill" && !phone;
+  const pill = useComposerSpot({ panelRef, enabled: floats, margin: roomy ? 24 : 16, scope });
+  const gripHintId = useId();
 
   // The first-run composer's message (S6, `agentHandoff.ts`): open to the dock and send it
   // through this one conversation; the composer flies in from where the centre one was (§4.2 #1)
@@ -462,8 +478,12 @@ export function AgentPanel({
         aria-label="Agent"
         data-size={size}
         data-dragging={dragWidth !== null || undefined}
+        data-floats={floats || undefined}
+        data-moving={pill.moving || undefined}
         ref={panelRef}
-        style={dragWidth !== null ? ({ "--agent-drag-w": `${dragWidth}px` } as CSSProperties) : undefined}
+        style={dragWidth !== null ? ({ "--agent-drag-w": `${dragWidth}px` } as CSSProperties) : pill.style}
+        onPointerDown={pill.frame.onPointerDown}
+        onDoubleClick={pill.frame.onDoubleClick}
         onKeyDown={(e) => {
           if (e.key !== "Escape") return;
           if (COVERS.has(size)) resize("dock");
@@ -511,14 +531,41 @@ export function AgentPanel({
             </div>
           </header>
         ) : (
-          preview && (
-            <button type="button" className="fp-agent-preview" title="Open the agent (⌘J)" onClick={openPanel}>
-              <svg className="fp-turn-glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
-                <circle cx="8" cy="8" r="5.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
-                <circle cx="8" cy="8" r="2" fill="currentColor" />
-              </svg>
-              <span className="fp-agent-preview-text">{preview}</span>
-            </button>
+          (preview || floats) && (
+            <div className="fp-agent-pill-head">
+              {floats && (
+                <button
+                  type="button"
+                  ref={pill.gripRef}
+                  className="fp-agent-grip"
+                  aria-label="Move the agent composer"
+                  aria-describedby={gripHintId}
+                  title="Drag to move. Double-click to put it back."
+                  onKeyDown={pill.onGripKeyDown}
+                >
+                  <GripIcon />
+                </button>
+              )}
+              {floats && (
+                <span className="fp-visually-hidden" id={gripHintId}>
+                  Arrow keys move it; with Shift, further.
+                </span>
+              )}
+              {preview && (
+                <button type="button" className="fp-agent-preview" title="Open the agent (⌘J)" onClick={openPanel}>
+                  <svg className="fp-turn-glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+                    <circle cx="8" cy="8" r="5.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                    <circle cx="8" cy="8" r="2" fill="currentColor" />
+                  </svg>
+                  <span className="fp-agent-preview-text">{preview}</span>
+                </button>
+              )}
+              {pill.moved && (
+                <button type="button" className="fp-text-btn fp-agent-reset" onClick={pill.reset}>
+                  Reset position
+                </button>
+              )}
+            </div>
           )
         )}
 
