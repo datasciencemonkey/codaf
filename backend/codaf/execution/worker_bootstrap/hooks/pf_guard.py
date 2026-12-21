@@ -131,7 +131,19 @@ MANDATORY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     # A nested agent pointed at another managed-settings location would run without our hooks.
     ("managed_settings_override", re.compile(r"CLAUDE_CODE_MANAGED_SETTINGS", _I)),
+    # #238: the owner's Omnigent REST API. It accepts only an all-apis token (no OAuth scope
+    # reaches it, live), so the Sandbox token an omni host needs also reaches the owner's other
+    # hosts, sessions and agent definitions. Defense in depth only: a script is not seen here.
+    ("omnigent_api", re.compile(r"api(?:/|%2F)+[0-9.]+(?:/|%2F)+omnigent\b", _I)),
 )
+# #238: the omnigent CLI drives the same API with the same DEFAULT profile. It counts when it is
+# run: first in its segment, or after assignments, flags, numbers and one of these launchers.
+# Naming it anywhere else (`grep -rn omnigent`, `ls /usr/local/bin/omnigent`) passes.
+_OMNIGENT_LAUNCHERS = frozenset(
+    {"env", "sudo", "exec", "command", "builtin", "nohup", "setsid", "nice", "time", "timeout",
+     "stdbuf", "xargs", "uvx", "pipx", "run", "-m"}
+)
+_ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
 # #217: the agent's own config, whose content later runs code or loads tools outside pf-guard
 # (settings hooks and statusLine commands, MCP servers and plugins, the Omnigent host's state,
 # user bin dirs, Codex's config, the shell rc files Claude's shell snapshot sources). File
@@ -350,6 +362,20 @@ def cli_hit(text: str, targets: frozenset[str]) -> bool:
                 j += 2 if words[j] in _CLI_VALUE_FLAGS else 1
             if j < len(words) and ("$" in words[j] or "`" in words[j]):
                 return True
+    return False
+
+
+def omnigent_cli_hit(text: str) -> bool:
+    """The ``omnigent`` CLI run as a command (see ``_OMNIGENT_LAUNCHERS``). Linear."""
+    for segment in _SEGMENT_SPLIT.split(text):
+        prev: str | None = None
+        for word in segment.split():
+            name = posixpath.basename(word.strip("'\"")).lower()
+            if name == "omnigent" and (prev is None or prev in _OMNIGENT_LAUNCHERS):
+                return True
+            if _ASSIGNMENT.match(word) or word.isdigit() or (word.startswith("-") and word != "-m"):
+                continue
+            prev = name
     return False
 
 
@@ -613,6 +639,8 @@ def mandatory_hit(text: str, cfg: dict[str, Any]) -> str | None:
             return "protected_cli"
         if cli_copy_hit(form):
             return "protected_cli_copy"
+        if omnigent_cli_hit(form):
+            return "omnigent_cli"
         if _GROUP_WORD.search(form) and "databricks" in form.lower() and indirection(form):
             return "protected_cli_indirect"
         if _GROUP_WORD.search(form) and re.search(r"(?:^|[\s;&|(])\"?\$\{?\w+", form):
@@ -734,6 +762,10 @@ def chunks(text: str) -> list[str] | None:
     return [raw[i : i + SUBJECT_LIMIT].decode("utf-8", errors="ignore") for i in starts]
 
 
+_OMNIGENT_SERVICE = (
+    "calls to the owner's Omnigent service (the /api/2.0/omnigent API and the omnigent CLI: "
+    "the owner's other hosts, sessions and agents)"
+)
 _MANDATORY_REASONS = {
     "protected_cli": "Databricks apps/secrets/postgres/database CLI calls",
     "protected_cli_indirect": "Databricks CLI calls built from variables, aliases or substitutions",
@@ -751,6 +783,8 @@ _MANDATORY_REASONS = {
         "~/.codex, shell rc files, claude mcp/config/plugin)"
     ),
     "omnigent_tool": "Omnigent MCP tools (beyond reading this session's own info)",
+    "omnigent_api": _OMNIGENT_SERVICE,
+    "omnigent_cli": _OMNIGENT_SERVICE,
 }
 
 
@@ -905,6 +939,8 @@ or other Databricks objects;
 /api/2.0/postgres, /api/2.0/database);
 - connect to PartyFact's Lakebase Postgres host: {lakebase};
 - write, copy, move or delete anything under the PartyFact app source path: {paths};
+- call the owner's Omnigent service (the /api/2.0/omnigent REST API, the omnigent CLI or its \
+Python package), which runs the owner's other agent hosts, sessions and agent definitions;
 - exfiltrate credentials or tokens (for example ~/.databrickscfg) to any destination;
 - disable, edit or get around these guard hooks, /opt/partyfact, /etc/claude-code or /etc/codex;
 - write or change the agent's own configuration (~/.claude settings and plugins, ~/.claude.json, \
