@@ -1483,47 +1483,6 @@
         }
       }
     },
-    "/api/intake": {
-      "post": {
-        "tags": [
-          "intake"
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/EnqueueIntakeRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Enqueue Intake Api Intake Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/omnigent/status": {
       "get": {
         "tags": [
@@ -2055,47 +2014,6 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Setup Status Api Setup Status Get"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/setup/configure": {
-      "post": {
-        "tags": [
-          "setup"
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ConfigureSetupRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Configure Setup Api Setup Configure Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -3305,36 +3223,6 @@
         ],
         "title": "BuiltinSkills"
       },
-      "ConfigureSetupRequest": {
-        "properties": {
-          "workspace_host": {
-            "type": "string",
-            "minLength": 8,
-            "title": "Workspace Host"
-          },
-          "mode": {
-            "$ref": "#/components/schemas/SetupMode",
-            "default": "zero_pat"
-          },
-          "target": {
-            "type": "string",
-            "title": "Target",
-            "default": "sandbox"
-          },
-          "mcp_services": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Mcp Services"
-          }
-        },
-        "type": "object",
-        "required": [
-          "workspace_host"
-        ],
-        "title": "ConfigureSetupRequest"
-      },
       "ConnectionsView": {
         "properties": {
           "owner": {
@@ -3625,42 +3513,6 @@
           "request"
         ],
         "title": "DraftTicketsRequest"
-      },
-      "EnqueueIntakeRequest": {
-        "properties": {
-          "team_id": {
-            "type": "string",
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Team Id",
-            "default": "default"
-          },
-          "factory_id": {
-            "type": "string",
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Factory Id"
-          },
-          "source": {
-            "type": "string",
-            "maxLength": 64,
-            "minLength": 1,
-            "title": "Source",
-            "default": "chat"
-          },
-          "body": {
-            "type": "string",
-            "maxLength": 16000,
-            "minLength": 1,
-            "title": "Body"
-          }
-        },
-        "type": "object",
-        "required": [
-          "factory_id",
-          "body"
-        ],
-        "title": "EnqueueIntakeRequest"
       },
       "EvidenceFileLink": {
         "properties": {
@@ -5066,14 +4918,6 @@
           "catalog"
         ],
         "title": "SettingsBody"
-      },
-      "SetupMode": {
-        "type": "string",
-        "enum": [
-          "zero_pat",
-          "ug"
-        ],
-        "title": "SetupMode"
       },
       "SkillAdditionView": {
         "properties": {

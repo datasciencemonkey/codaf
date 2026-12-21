@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_committed_contract_matches_the_code() -> None:
     for rel, text in render_contract().items():
         committed = (ROOT / rel).read_text(encoding="utf-8")
-        assert committed == text, f"{rel} is stale: run `uv run python scripts/export_openapi.py`"
+        assert committed == text, f"{rel} is stale: run `uv run --no-sync python scripts/export_openapi.py`"
 
 
 def test_contract_carries_every_floorplan_view() -> None:

@@ -10,7 +10,7 @@ from handler names and docstrings, which are backend implementation details. The
 the paths, methods, parameters, bodies and schemas, so a docstring edit is not a contract
 change. Schema descriptions (the view models' field docs) stay.
 
-``uv run python scripts/export_openapi.py`` rewrites both files; ``--check`` only reports drift
+``uv run --no-sync python scripts/export_openapi.py`` rewrites both files; ``--check`` only reports drift
 (exit 1). ``tests/test_contract_drift_198.py`` fails while the committed files are stale.
 """
 
@@ -74,7 +74,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not args.check:
             path.write_text(text, encoding="utf-8")
     if args.check and stale:
-        print(f"Stale: {', '.join(stale)}. Run `uv run python scripts/export_openapi.py`.",
+        print(f"Stale: {', '.join(stale)}. Run `uv run --no-sync python scripts/export_openapi.py`.",
               file=sys.stderr)
         return 1
     print(f"{'Wrote' if stale else 'Up to date:'} {', '.join(stale) or OPENAPI + ', ' + EVENTS}")
