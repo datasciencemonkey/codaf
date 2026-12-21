@@ -44,6 +44,14 @@ Probe: `pf-spike-290-probe-*`, persistence on, deleted after.
   while sudo is back, before PartyFact can do anything.
 - **`kill -KILL -1` run as sandbox-agent ends every other process of that uid.** It never kills
   the caller, and root's processes are out of reach. Exec and upload still work afterwards.
+- **How a restart is told apart.**
+  - The API's `update_time` changes on every stop and start, and nothing inside the Sandbox can
+    change it. It did not change across two runs' execs and uploads.
+  - `/proc/sys/kernel/random/boot_id` and PID 1's start time change as well.
+  - A restart also mints a fresh 1 h DEFAULT token (`iat` is new).
+- **What is in a fresh home.** `~/.databrickscfg` is a symlink to the platform's
+  `/run/lakebox/databrickscfg` (tmpfs, `0600 sandbox-agent`). The only file in a fresh home not
+  owned by sandbox-agent is the root-owned `lost+found`. The home is mounted without `nosuid`.
 - **Nothing in the platform deletes a persistent Sandbox on its own:**
   - The inactivity timeout only stops it (and `0` turns auto-stop off).
   - The 24 h per-start cap stops it.
@@ -55,10 +63,11 @@ Probe: `pf-spike-290-probe-*`, persistence on, deleted after.
 - **`codaf.reusable_sandboxes`.**
   - The id is the name, `pf-box-<10 hex>`. It is chosen and recorded **before** the Sandbox
     exists (`SandboxSpec.sandbox_id`), so ownership always comes from this row.
-  - `status` is `creating`, `ready`, `failed` or `deleted`. A deleted row stays as the audit
-    record (`deleted_by`).
+  - `status` is `creating`, `ready`, `failed`, `retired` (stopped, restarted, out of date or
+    gone) or `deleted`. A deleted row stays as the audit record (`deleted_by`).
   - `hardening` (JSONB) holds the bootstrap's attempt id, its pseudo run id `box-<hex>`, its run
-    folder, the warehouse id, and the sha256 of the install manifest it wrote.
+    folder, the warehouse id, the sha256 of the install manifest it wrote, the kernel's boot id
+    and the platform's `update_time`.
   - An owner may have at most 3. They are created with persistence on and a 4 h idle timeout
     (a stop is not a delete).
 - **`codaf.sandbox_settings`.** One row per owner (proxy id = `runs.launched_by`): `mode` is
@@ -88,57 +97,107 @@ Probe: `pf-spike-290-probe-*`, persistence on, deleted after.
   yet" guard skips an ended reusable attempt.
 
 ## A run in a reused Sandbox
-1. **Dispatch.** The worker reads the run owner's setting. A run waits, queued, while another
-   run of that Sandbox is dispatched, running or publishing (in Lakebase or in memory), or while
-   it is `creating`. `RunView.waiting_for_sandbox` gives its name.
+1. **Dispatch.** The worker reads the run owner's setting.
+   - A run waits, queued, while another run holds the Sandbox: dispatched, running or
+     publishing in it (in Lakebase or in memory), being cancelled, or the Sandbox is still
+     `creating`. `RunView.waiting_for_sandbox` gives its name.
+   - The queued → dispatched CAS names the Sandbox (`runs.sandbox_id`) under the Sandbox row's
+     `FOR UPDATE` lock. Stop and Delete take the same lock and then look for a run in it, so
+     neither lands under a starting run.
 2. **Approved commands get a new Sandbox.** An attempt that carries approved commands (#191)
    gets a fresh one, because they are installed as root, once per attempt. A reused Sandbox has
    no root, and its one `approved.json` would grant them to every later run.
-3. **`create`** attaches: the Sandbox must still exist (`reusable_sandbox_gone`). The attempt row
-   has `reusable = true`.
-4. **`start`** happens inside the attempt budget:
-   - If the Sandbox is stopped, it is started (a STOPPING one is waited for first).
-   - `check_reused` re-renders the box's root files with **this** PartyFact and its settings,
-     and answers one of:
-     - `intact`: everything matches;
-     - `missing`: sudo is back, because a restart reset it;
-     - `drifted`: another version hardened it, and sudo is gone;
-     - otherwise `HardeningFailedError`: the box is marked `failed` with a plain reason, and the
-       setting falls back.
-   - `drifted`: stop, wait, start, and then treat it as missing.
-   - `missing`: the reset (`start`) runs first, then `ug upgrade` (omni), then
-     `harden(reused=True)` with a new shared attempt. The new hardening is written to the record.
-   - `prepare_reused` checks everything again: the manifest sha, the installed files, the
-     preflight and the work dir. Then comes the reset (`start`):
-     - it ends every other process;
-     - it removes `~/.local/lib/python3*`, `~/.pfx/AGENTS*.md` and both skill dirs;
-     - it refuses a setuid or setgid file under the home.
+3. **`create`** attaches: the Sandbox must still exist, or it is retired as `GONE`.
+4. **`start`** happens inside the attempt budget. **Nothing ever starts, stops or hardens
+   it.** It is retired, and the run fails with the plain reason:
+   - if it is not RUNNING;
+   - if the platform's `update_time` differs from the one recorded right after its hardening
+     (it changes on every stop and start, and root inside cannot change it);
+   - if `check_reused` says `restarted` (another kernel boot id, or sudo works again) or
+     `drifted` (this PartyFact or its settings, the warehouse id included, would install other
+     root files);
+   - if its guardrails do not match: it becomes `failed`, unless the error was a Sandbox API
+     hiccup.
 
-     After that it installs the skills and writes the launch file, as sandbox-agent. Nothing
-     runs as root.
+   Then `prepare_reused` checks everything again: the boot id, drift, the installed files, the
+   preflight and the work dir. The reset (`start`) follows. It ends every other process, clears
+   `~/.local/lib/python3*`, `~/.pfx/AGENTS*.md` and both skill dirs (failing closed if it
+   cannot, for example if they were locked with chmod), drops the setuid and setgid bits of the
+   agent's own files, and refuses any file under the home that is not the agent's. Only then
+   come the skills and the launch file, as sandbox-agent. Nothing runs as root.
 5. **Each run has its own work dir,** `~/.partyfact/<run_id>/`, and keeps it. The Omni host id
-   and session are per attempt, and the app opens the session (#253).
+   and session are per attempt, and the app opens the session (#253). The wrapper runs under
+   `python3 -I`, so it ignores Python's user site.
 6. **The hooks' logs.** The root `guard.json` is the box's, so it carries `shared_sandbox: true`.
-   `pf_common.log_folder` then takes the run's `CODAF_RUN_FOLDER`, which the wrapper sets for
-   the headless agent and the omni host. It takes it only if it is a sibling of the box's run
-   folder. This way approval requests and hook events land in each run's own folder.
+   `pf_common.log_folder` takes the run's `CODAF_RUN_FOLDER`, or, under Omnigent, where the
+   hooks do **not** get the wrapper's env (live: they logged into the box's folder), the run
+   named by the payload's `cwd` (`<home>/.partyfact/<run_id>/…`). Only a sibling of the box's
+   run folder is taken.
+7. **The end of the attempt.** The reset (`end`) runs: every process, the Omni host too, and the
+   user site. After a crash, the next leader runs the same reset on each reusable Sandbox where
+   a run was cut off (`_end_interrupted_in_reused`), and only if it is RUNNING.
 
 ## Routes (all reply `SandboxSettingsView`, also `AgentView.sandboxes`)
 - **`PUT /api/sandboxes/setting`** with `{"mode": "new_each_run"}` (which also means "stop using
   it") or `{"mode": "reuse", "sandbox_name": …}`. It answers 404 unless the box is the owner's,
   and 409 for a failed one.
 - **`POST /api/sandboxes`.** It writes the record, and the worker creates and hardens the box
-  (`prepare_reusable_sandboxes`, one task each). Asking again while one is being created returns
-  that one. It answers 409 when signed out, without hardening or at the cap.
-- **`POST /api/sandboxes/{name}/stop`.** It runs the end reset first, then the stop.
+  (`prepare_reusable_sandboxes`, one task each). It records the boot id and the platform's
+  `update_time` after the hardening. Asking again while one is being created returns that one.
+  It answers 409 when signed out, without hardening or at the cap.
+  - **A creation cut off by an app restart fails.** A Sandbox already exists under the id, and
+    nothing proves what ran in it.
+- **`POST /api/sandboxes/{name}/stop`.** It runs the end reset first, then the stop, and retires
+  the box (`RETIRED_BY_OWNER`): the files are kept for the owner, and runs no longer use it.
 - **`DELETE /api/sandboxes/{name}`.** It is idempotent, writes an audit event and makes the
   setting fall back.
 
 Stop and delete lock the row (`FOR UPDATE`) and answer 409 while a run holds the box or it is
 being created.
 
-## Live results
-See "Live results (9cefok)" below.
+## Residual risks (security review, accepted and shown to the owner)
+- **Runs in a reused Sandbox share one home and one uid.** A run can read and change earlier
+  runs' files. It can also leave files that change how later runs' shells, git and tools behave:
+  `~/.bashrc` and `~/.profile` (Claude's shell snapshot sources them), `~/.gitconfig`,
+  `~/.npmrc`, `~/.ssh/config`, `~/.omnigent` and `~/.ucode`.
+  - pf-guard refuses an agent's tool call that writes most of these, but not a script that does.
+  - The reset clears only Python's user site, Codex's global instructions and the skill dirs.
+  - A fresh `HOME` for each run would close this; that is not done.
+- **`~/.databrickscfg` is a symlink.** It points to the platform's `/run/lakebox/databrickscfg`,
+  and an earlier run can replace it. That breaks the judge in later runs, which then fail closed
+  and deny.
+- **The token stays alive.** The box holds a token with the owner's full permissions (#238) for
+  as long as it runs, up to 4 h idle after each run and even after the owner signs out. PartyFact
+  cannot stop or delete it while signed out: the owner can, from the workspace.
+- **The files may have changed.** Files the owner sees when going in may have been changed by
+  later runs. The run folder and its published bundle are the record. Treat the terminal as
+  agent-controlled.
+- **Any run's agent, reused or not, can stop a reusable Sandbox.** It can do that with its
+  token. The worst it gets is the box retired (a denial of service), never a run in a box that
+  was restarted.
+- **A Sandbox API answer is trusted.** If `update_time` ever changes for a benign reason (not
+  seen in two runs about 2 min apart), the box is retired by mistake: fail closed.
+- **The 24 h cap.** A box kept busy by back-to-back runs can hit the platform's 24 h per-start
+  cap mid-run. That run fails and the box is retired.
+
+## Live results (9cefok, 2026-12-21, `pf-spike-290-*`, deleted in `finally`)
+The `/tmp` harness drove the **real** `SandboxDispatcher.create_reusable`,
+`SandboxWorkerPreparer`, `SandboxTarget.use_reusable` (omni mode, app-opened sessions),
+`WorkspaceRunFolderReader` and `OmniSessions` on the public `partyfact-live-test` repo.
+
+| Step | Result |
+|---|---|
+| create and harden (ug upgrade, root bootstrap, boot id, update_time) | 21.7 s, RUNNING, persistence on, idle timeout 14400 s |
+| run 1, hello | `ok`, 42 s, its own Omni session, `hook_events.jsonl` in its own folder, Sandbox RUNNING after cleanup, no Omnigent process left |
+| run 2, hello | `ok`, 41 s, as above; `update_time` unchanged since the hardening |
+| Stop (22 s), then run 3 | refused in 0.8 s, `reusable_sandbox_retired` with the plain reason; the Sandbox stayed STOPPED (never started) and was not deleted |
+| the owner goes in afterwards | the work dirs of runs 1 and 2 kept; sudo is back (`SUDO`), which is why it is retired |
+
+- **Earlier rounds.** Before the review, the re-harden-after-restart path worked live too
+  (stop, start, `missing`, harden again, `ok`, 62 s). The review showed it is unsafe, so it was
+  removed.
+- **The hook-log bug.** One run showed the hook logs landing in the box's folder, not the
+  run's. That was fixed (by `cwd`) and verified again.
 
 ## Pitfalls
 - The #139 test rig's `rig.resolver` is a plain function. `reap` and `create_reusable` live on
