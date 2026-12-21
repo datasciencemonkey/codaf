@@ -7,6 +7,7 @@ contract run stream) and 18 (merged and closed PRs). Real app, real pgserver Pos
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -21,8 +22,10 @@ from codaf.agentbricks.store import AGENTBRICKS_SCHEMA, build_engine
 from codaf.api.a2ui import TURN_ACTIVITY
 from codaf.api.views import RunEndView, RunEventView, TurnView
 from codaf.auth.middleware import issue_csrf_token
+from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
 from codaf.db.migrations import VERSIONED_MIGRATIONS
 from codaf.github.public_repo import PublicRepo
+from codaf.github.vault import GitHubTokenVault
 from codaf.interfaces.main_agent import MAIN_AGENT_TOOLS
 from codaf.llm.orchestrator import AnthropicOrchestrator
 from codaf.memory.conversation import (
@@ -30,6 +33,9 @@ from codaf.memory.conversation import (
     ensure_owner_conversation,
     summary_prompt_block,
 )
+from codaf.protocols import FakeCredentialBroker
+from codaf.publisher.run_publisher import RunPublisher
+from codaf.worker.loop import FactoryWorker
 from test_floorplan_views_198 import BASE_URL, OWNER, _app, _event, _factory, _get, _post, _run
 
 # --- Migration 184 ---------------------------------------------------------------------------
@@ -107,12 +113,31 @@ async def test_resetting_memory_empties_the_summary_and_never_folds_older_turns_
 WS = "https://ws.cloud.databricks.com"
 
 
+class _HeldLookup:
+    """dispatch_run's repo check, held while the turn shows its step. Frames carry the current
+    step, so one that ends before the stream looks is never sent; the test client buffers the
+    whole stream, so the hold waits on the turn's state, then lets the stream loop run."""
+
+    def __init__(self) -> None:
+        self.engine: A2UIEngine | None = None
+        self.surface_id: str | None = None
+
+    async def __call__(self, slug: str) -> PublicRepo:
+        for _ in range(1000):
+            surf = self.engine.get_surface(self.surface_id or "") if self.engine else None
+            if surf is not None and surf.activity == TURN_ACTIVITY["dispatch_run"]:
+                await asyncio.sleep(0.2)
+                break
+            await asyncio.sleep(0.01)
+        return PublicRepo("found", slug, "main")
+
+
 async def _found(slug: str) -> PublicRepo:
     return PublicRepo("found", slug, "main")
 
 
 async def _agent_app(
-    db: psycopg.AsyncConnection, pg_dsn: str, gateway: FakeGateway
+    db: psycopg.AsyncConnection, pg_dsn: str, gateway: FakeGateway, lookup: Any = _found
 ) -> tuple[Any, AgentBricksMainAgent, dict[str, str]]:
     await db.execute(f"DROP SCHEMA IF EXISTS {AGENTBRICKS_SCHEMA} CASCADE")
     app = _app(db)
@@ -121,7 +146,7 @@ async def _agent_app(
     agent = AgentBricksMainAgent(
         conn=db, orchestrator=orch, a2ui_engine=engine, workspace_host=WS,
         engine=build_engine(pg_dsn), model=MODEL, transport=gateway.transport,
-        repo_lookup=_found,
+        repo_lookup=lookup,
     )
     app.state.a2ui_engine, app.state.orchestrator, app.state.main_agent = engine, orch, agent
     headers = {
@@ -144,11 +169,16 @@ def _frames(stream: str) -> list[tuple[str, Any]]:
     return out
 
 
-async def _turn(client: httpx.AsyncClient, headers: dict[str, str], prompt: str) -> list[Any]:
+async def _turn(
+    client: httpx.AsyncClient, headers: dict[str, str], prompt: str,
+    held: _HeldLookup | None = None,
+) -> list[Any]:
     accepted = await client.post(
         "/api/a2ui/turn", json={"mode": "plan_coding", "prompt": prompt}, headers=headers
     )
     assert accepted.status_code == 202, accepted.text
+    if held is not None:
+        held.surface_id = accepted.json()["surface_id"]
     async with client.stream("GET", accepted.json()["stream_url"], headers=headers) as sse:
         return _frames("".join([chunk async for chunk in sse.aiter_text()]))
 
@@ -165,10 +195,12 @@ async def test_a_turn_streams_its_steps_then_ends_done_with_the_proposal_it_rais
 ) -> None:
     ask = {"repo": "acme/conn", "intent": "add farewell(name) with a test"}
     gateway = FakeGateway([tool_call("dispatch_run", ask), text("Proposed for your approval.")])
-    app, agent, headers = await _agent_app(db_conn, pg_dsn, gateway)
+    held = _HeldLookup()
+    app, agent, headers = await _agent_app(db_conn, pg_dsn, gateway, lookup=held)
+    held.engine = app.state.a2ui_engine
     try:
         async with _client(app) as client:
-            frames = await _turn(client, headers, "validate acme/conn: add farewell(name)")
+            frames = await _turn(client, headers, "validate acme/conn: add farewell(name)", held)
             [proposal] = [a for a in (await client.get("/api/approvals", headers=headers)).json()
                           if a["kind"] == "run_proposal"]
             [ticket] = proposal["proposal"]["runs"]
@@ -301,3 +333,52 @@ async def test_the_floor_run_stream_of_a_missing_run_ends_cleanly_and_is_typed_i
     ]
     schemas = app.openapi()["components"]["schemas"]
     assert {"RunEventView", "RunEndView"} <= schemas.keys()
+
+
+# --- Item 18: merged and closed pull requests ------------------------------------------------
+
+GITHUB_TOKEN = "gho_test_memory_only_220"
+
+
+async def test_the_worker_records_merged_and_closed_prs_for_the_floor_through_the_vault(
+    db_conn: psycopg.AsyncConnection, pg_dsn: str
+) -> None:
+    await _factory(db_conn, repo="acme/conn")
+    for n, state in ((41, "in_review"), (42, "in_review"), (43, "done")):
+        await _run(db_conn, f"run-{n}", state=state, issue_number=n, pr_number=n,
+                   pr_url=f"https://github.com/acme/conn/pull/{n}")
+    asked: list[tuple[str, str]] = []
+
+    def github(request: httpx.Request) -> httpx.Response:
+        asked.append((request.url.path, request.headers["authorization"]))
+        number = int(request.url.path.rsplit("/", 1)[1])
+        return httpx.Response(200, json={"number": number, "state": "open" if number == 43
+                                         else "closed", "merged": number == 41})
+
+    vault = GitHubTokenVault(client_id="Iv1.test")
+    publisher = RunPublisher(vault=vault, transport=httpx.MockTransport(github))
+    worker = FactoryWorker(conn=db_conn, lease=PostgresLeaderLease(pg_dsn),
+                           broker=FakeCredentialBroker(), publisher=publisher)
+    await worker.start_leader(WORKER_ADVISORY_LOCK_KEY)
+    try:
+        assert await worker.track_pull_requests() == {}  # GitHub not connected: nothing asked
+        vault.set_token_for_testing(GITHUB_TOKEN, scopes=("repo",))
+        assert await worker.track_pull_requests() == {
+            "run-41": "merged", "run-42": "closed", "run-43": "open"}
+        asked.clear()
+        assert await worker.track_pull_requests() == {"run-43": "open"}  # merged/closed stay
+    finally:
+        await worker.stop()
+
+    # In process, through the vault's in-memory token, never written anywhere
+    assert asked == [("/repos/acme/conn/pulls/43", f"Bearer {GITHUB_TOKEN}")]
+    floor = (await _get(_app(db_conn), "/api/floor")).json()
+    assert {r["run_id"]: r["pr"]["state"] for r in floor["runs"]} == {
+        "run-41": "merged", "run-42": "closed", "run-43": "open"}
+    cur = await db_conn.execute(
+        "SELECT run_id, source, type FROM codaf.events ORDER BY event_id")
+    assert await cur.fetchall() == [("run-41", "github", "pull_request_merged"),
+                                    ("run-42", "github", "pull_request_closed")]
+    cur = await db_conn.execute("SELECT count(*) FROM codaf.events WHERE data::text LIKE %s",
+                                (f"%{GITHUB_TOKEN}%",))
+    assert await cur.fetchone() == (0,)

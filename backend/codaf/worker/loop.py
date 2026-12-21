@@ -5,7 +5,8 @@ worker records every Sandbox it creates in ``codaf.sandbox_attempts`` (fenced), 
 cleanly when the secure-code sign-in or the ``prepare_worker`` slot is missing, fails an attempt
 whose hardening failed, treats everything read back from the run folder as hostile, and every
 ``REAPER_INTERVAL_SECONDS`` asks the dispatcher to reap Sandboxes that it recorded and no live
-run uses.
+run uses. Every ``PR_CHECK_INTERVAL_SECONDS`` it asks GitHub, through the publisher (the
+vault's in-memory token), whether the PRs its runs opened were merged or closed (#220).
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ from codaf.execution.sandbox import (
     SandboxAttemptRecord,
 )
 from codaf.gate.evaluator import GateContext, GateEvaluator, TicketGateInput
+from codaf.github.errors import GitHubAPIError, GitHubRateLimitError
 from codaf.interfaces.worker import HardeningFailedError, WorkerHardeningUnavailableError
 from codaf.memory.preferences import PreferenceStore
 from codaf.protocols import CredentialBroker, LeaderLease
@@ -56,6 +58,10 @@ NO_CHANGES_SUMMARY = (
 
 DEFAULT_STALL_WINDOW_SECONDS = 3600
 DEFAULT_RUN_RETENTION_DAYS = 14
+# #220: how often open PRs are checked, and how many per pass (oldest checked first)
+PR_CHECK_INTERVAL_SECONDS = 300.0
+PR_CHECK_BATCH = 20
+_REPO_SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 TargetResolver = Callable[[str, dict[str, Any]], ExecutionTarget | None]
 OriginRepoResolver = Callable[[str, dict[str, Any]], Path | None]
@@ -177,6 +183,7 @@ class FactoryWorker:
         workspace_host: str = "https://localhost",
         reap_interval_seconds: float = REAPER_INTERVAL_SECONDS,
         monotonic: Callable[[], float] = time.monotonic,
+        pr_check_interval_seconds: float = PR_CHECK_INTERVAL_SECONDS,
     ) -> None:
         self._conn = conn
         self._lease = lease
@@ -198,6 +205,8 @@ class FactoryWorker:
         self._reap_interval = reap_interval_seconds
         self._monotonic = monotonic
         self._last_reap: float | None = None
+        self._pr_check_interval = pr_check_interval_seconds
+        self._last_pr_check: float | None = None
         # Evidence packs build in the background (#181) so a slow repo never holds up reconcile.
         self._evidence_tasks: set[asyncio.Task[None]] = set()
 
@@ -1335,6 +1344,88 @@ class FactoryWorker:
         self._last_reap = now
         return True
 
+    def _pr_check_due(self) -> bool:
+        now = self._monotonic()
+        last = self._last_pr_check
+        if last is not None and now - last < self._pr_check_interval:
+            return False
+        self._last_pr_check = now
+        return True
+
+    async def track_pull_requests(self) -> dict[str, str]:
+        """Record what GitHub says of the open PRs runs opened (#220): ``{run_id: state}``.
+
+        Asks through the publisher, in process with the vault's in-memory token (nothing when
+        GitHub is not connected), at most ``PR_CHECK_BATCH`` runs a pass, least recently checked
+        first. ``merged`` and ``closed`` are final here (a reopened PR keeps reading closed) and
+        each logs one ``github`` event. Writes are fenced; the run's own state never changes.
+        """
+        ask = getattr(self._publisher, "pull_request_state", None)
+        if ask is None or not await self._require_live_lease():
+            return {}
+        async with acquire_connection(self._conn) as db:
+            cur = await db.execute(
+                """
+                SELECT r.run_id, r.team_id, r.launched_by, r.factory_id, f.config ->> 'repo',
+                       r.pr_number, r.pr_state
+                FROM codaf.runs r JOIN codaf.factories f ON f.factory_id = r.factory_id
+                WHERE r.pr_number IS NOT NULL AND r.state IN ('in_review', 'done')
+                  AND r.pr_state IS DISTINCT FROM 'merged'
+                  AND r.pr_state IS DISTINCT FROM 'closed'
+                ORDER BY r.pr_checked_at NULLS FIRST, r.run_id
+                LIMIT %s
+                """,
+                (PR_CHECK_BATCH,),
+            )
+            rows = await cur.fetchall()
+        seen: dict[str, str] = {}
+        for run_id, team_id, launched_by, factory_id, repo, number, before in rows:
+            if not isinstance(repo, str) or not _REPO_SLUG.fullmatch(repo):
+                continue
+            try:
+                state = await ask(repo, int(number))
+            except GitHubRateLimitError:
+                logger.warning("GitHub rate-limited the PR check; retrying next interval")
+                break
+            except GitHubAPIError as exc:  # e.g. the repo is gone: check it again later
+                logger.warning("PR check of %s failed (HTTP %s)", run_id, exc.status_code)
+                state = None
+            except Exception as exc:  # signed out meanwhile, a network error: stop this pass
+                logger.warning("PR check stopped (%s)", type(exc).__name__)
+                break
+            else:
+                if state is None:  # GitHub is not connected
+                    break
+            if not await self._require_live_lease():
+                break
+            async with acquire_connection(self._conn) as db:
+                await db.execute(
+                    """
+                    UPDATE codaf.runs r
+                    SET pr_state = COALESCE(%s, r.pr_state), pr_checked_at = NOW()
+                    FROM codaf.leader l
+                    WHERE r.run_id = %s AND l.id = 1 AND l.epoch = %s
+                    """,
+                    (state, run_id, self._epoch),
+                )
+                if state in {"merged", "closed"} and state != before:
+                    await db.execute(
+                        """
+                        INSERT INTO codaf.events
+                          (team_id, launched_by, factory_id, run_id, source, type, data)
+                        SELECT %s, %s, %s, %s, 'github', %s, %s::jsonb
+                        FROM codaf.leader l WHERE l.id = 1 AND l.epoch = %s
+                        """,
+                        (
+                            team_id, launched_by, factory_id, run_id,
+                            f"pull_request_{state}", json.dumps({"pr_number": int(number)}),
+                            self._epoch,
+                        ),
+                    )
+            if state is not None:
+                seen[str(run_id)] = state
+        return seen
+
     async def _publish_completed_run(
         self,
         *,
@@ -1537,6 +1628,11 @@ class FactoryWorker:
                 reaped = await self.reap_sandboxes()
             except Exception:
                 logger.exception("Sandbox reaper failed; retrying next interval")
+        if self._pr_check_due():
+            try:
+                await self.track_pull_requests()
+            except Exception:
+                logger.exception("PR check failed; retrying next interval")
         pruned = self.prune_old_run_folders()
         return {
             "status": "ok",

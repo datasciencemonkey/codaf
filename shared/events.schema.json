@@ -566,10 +566,12 @@
       "description": "One line of a run's activity (live frame ``run_event``).",
       "properties": {
         "seq": {
+          "description": "The line's number in its source: the codaf.events id, or the events.jsonl line (the SSE id, `<id>` or `f:<line>`, is the unique key and the resume cursor)",
           "title": "Seq",
           "type": "integer"
         },
         "at": {
+          "description": "ISO 8601, or empty when the line carries no time",
           "title": "At",
           "type": "string"
         },

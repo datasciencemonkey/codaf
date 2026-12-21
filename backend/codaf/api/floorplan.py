@@ -149,8 +149,8 @@ def _repo_url(repo: str | None, host: str) -> str | None:
 # columns are read only for the runs shown.
 _BASE_SQL = f"""
     WITH {_SEQS}
-    SELECT r.run_id, r.state, r.target, r.harness, r.attempt, r.pr_url, r.pr_number, r.summary,
-           r.run_folder, r.started_at, r.ended_at, r.last_event_at,
+    SELECT r.run_id, r.state, r.target, r.harness, r.attempt, r.pr_url, r.pr_number, r.pr_state,
+           r.summary, r.run_folder, r.started_at, r.ended_at, r.last_event_at,
            f.config ->> 'repo', COALESCE(r.intent, f.config ->> 'intent'), f.config ->> 'track',
            t.title,
            s.seq,
@@ -183,8 +183,9 @@ _BASE_SQL = f"""
     ) a ON TRUE
 """  # noqa: S608 (the f-string only splices the constant _SEQS)
 _BASE_KEYS = (
-    "run_id", "state", "target", "harness", "attempt", "pr_url", "pr_number", "summary",
-    "run_folder", "started_at", "ended_at", "last_event_at", "repo", "intent", "track", "title",
+    "run_id", "state", "target", "harness", "attempt", "pr_url", "pr_number", "pr_state",
+    "summary", "run_folder", "started_at", "ended_at", "last_event_at", "repo", "intent",
+    "track", "title",
     "seq", "latest", "sandbox_name", "sandbox_state", "sandbox_created_at", "launched_at",
     "result_at", "sandbox_ended_at", "deleted_at", "omni_host_id", "omni_session_id",
     "has_requests", "has_pending_requests", "answered",
@@ -312,8 +313,8 @@ def _pr(row: dict[str, Any]) -> PullRequestLink | None:
         if match is None:
             return None
         number = int(match.group(1))
-    # Nothing records a PR's fate after it opens (no merge or close tracking yet): say so
-    return PullRequestLink(url=url, number=int(number), state=None)
+    # What GitHub last said (the worker asks while GitHub is connected, #220); null until then
+    return PullRequestLink(url=url, number=int(number), state=row["pr_state"])
 
 
 def _run_view(

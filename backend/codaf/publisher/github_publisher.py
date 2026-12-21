@@ -55,6 +55,16 @@ class GitHubPublisher:
     def _github_connected(self) -> bool:
         return True
 
+    async def pull_request_state(self, repo: str, number: int) -> str | None:
+        """What GitHub says of a PR this app opened (#220): ``open``, ``merged`` or ``closed``.
+
+        In process through the vault's in-memory token; None while GitHub is not connected.
+        GitHub errors propagate (token-free messages, ``codaf.github.errors``).
+        """
+        if not self._github_connected():
+            return None
+        return await self._gh.pull_request_state(repo, number)
+
     async def origin_for(self, repo: str, base_sha: str) -> Path:
         """The local bare origin holding ``base_sha`` (the evidence pack rebuilds its tree)."""
         return await self._origin_for(repo, base_sha)
