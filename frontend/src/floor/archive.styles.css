@@ -43,49 +43,14 @@
   margin: 0 0 var(--space-2);
 }
 
-.fp-row.fp-archive-row {
-  grid-template-columns: 28px auto minmax(0, 1fr) auto;
-  grid-template-areas:
-    "bay mark what when"
-    ". . meta actions";
-  row-gap: 2px;
-}
-
-.fp-archive-what {
-  grid-area: what;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ink-secondary);
-}
-
-.fp-archive-row .fp-run-when {
-  grid-area: when;
-}
-
-.fp-archive-meta {
-  grid-area: meta;
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-3);
-  min-width: 0;
-  font-size: 12px;
-  color: var(--ink-muted);
-}
-
-.fp-archive-actions {
-  grid-area: actions;
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-2);
+/* An archived run is the Floor's one row (row.styles.css, #293): when it was archived, its state
+   in a word, its pull request, then Restore and Delete. This sheet adds only the delete step */
+.fp-archive-row > .fp-row-body {
+  margin-top: var(--space-1);
 }
 
 /* Delete's last word before the hold: what goes and what stays */
 .fp-archive-confirm {
-  grid-column: 2 / -1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -112,7 +77,6 @@
 
 /* A refusal, on the row it is about: the backend's own words */
 .fp-archive-problem {
-  grid-column: 2 / -1;
   margin: var(--space-2) 0 0;
   font-size: 13px;
   line-height: 20px;
@@ -130,33 +94,7 @@
 }
 
 @media (max-width: 640px) {
-  .fp-row.fp-archive-row {
-    grid-template-columns: 24px auto minmax(0, 1fr) auto;
-    grid-template-areas:
-      "bay mark mark when"
-      ". what what what"
-      ". meta meta meta"
-      ". actions actions actions";
-  }
-
-  /* Shape plus word on a phone too, never colour alone */
-  .fp-row.fp-archive-row .fp-mark-word {
-    position: static;
-    width: auto;
-    height: auto;
-    overflow: hidden;
-    clip: auto;
-  }
-
-  .fp-archive-actions {
-    justify-content: flex-start;
-  }
-
-  .fp-archive-actions > .fp-run-action {
+  .fp-archive-row .fp-run-action {
     min-height: 44px;
-  }
-
-  .fp-archive-meta:empty {
-    display: none;
   }
 }

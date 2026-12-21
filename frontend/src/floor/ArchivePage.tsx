@@ -1,28 +1,22 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { AgentText } from "./ApprovalCard";
 import { HoldButton } from "./HoldButton";
-import { OutLink, safeUrl } from "./RunLinks";
-import { BayNumber } from "./RunBay";
-import { formatRelativeTime } from "./runText";
+import { RowFrame, RowGlyph, RowNumber, RowTime, RowWhat } from "./Row";
+import { runRow } from "./rowModel";
+import { OutputLinks } from "./RunLinks";
 import { bayLabel } from "./runsModel";
 import { Section } from "./Section";
-import { StateMark, stateMarkOf } from "./StateMark";
 import { useArchive, type ArchiveChain } from "./useArchive";
 import type { Session } from "../state/useSession";
 import "./archive.styles.css";
 
 /**
  * The Archive page (`#floor/archive`, #266), in place of the runs: every archived attempt
- * chain, newest first, one row each, with Restore and Delete. Delete cannot be undone, so it
+ * chain, newest first, one row each (the Floor's one row, #293), with Restore and Delete. Delete cannot be undone, so it
  * first says what it removes (every attempt) and what stays, then asks for the hold (two presses
  * from a keyboard or with reduced motion). Older pages load on "Show older". Every refusal is
  * the backend's own words, on the row it is about. Focus starts on the heading, and moves only
  * once a row has really left.
  */
-
-/** An archived run waits for nothing: the Floor's "Waiting for you" is a stop here. */
-const archivedMark = (state: string) =>
-  state === "needs_human" ? ({ mark: "stopped", word: "Stopped" } as const) : stateMarkOf(state);
 
 /** What Delete removes and what stays, for a chain of `attempts` runs. */
 export function deleteCopy(attempts: number): string {
@@ -140,54 +134,43 @@ function ArchiveRow({
 }) {
   const { run, attempts } = chain;
   const n = bayLabel(run.seq);
-  const { mark, word } = archivedMark(run.state);
-  const pr = run.pr ? safeUrl(run.pr.url, allowedHosts) : null;
-  const archived = formatRelativeTime(run.archived_at, now);
+  const row = runRow(run, "archived", { now, attempts });
   const confirmId = useId();
   const copyId = useId();
   return (
-    <li className="fp-row fp-archive-row" aria-label={`Run ${n}`} data-run-id={run.run_id} data-state={run.state}>
-      <BayNumber seq={run.seq} />
-      <StateMark mark={mark} word={word} />
-      <span className="fp-archive-what">
-        <span className="fp-run-repo">{run.repo}</span>
-        <span className="fp-run-sep">{" · "}</span>
-        <AgentText text={run.title ?? run.intent} />
-      </span>
-      {archived && run.archived_at ? (
-        <time className="fp-run-when" dateTime={run.archived_at}>
-          {`Archived ${archived}`}
-        </time>
-      ) : (
-        <span className="fp-run-when">—</span>
-      )}
-      <span className="fp-archive-meta">
-        {attempts > 1 && <span>{`${attempts} attempts`}</span>}
-        {run.pr && (pr ? <OutLink href={pr}>{`PR #${run.pr.number}`}</OutLink> : <span>{`PR #${run.pr.number}`}</span>)}
-      </span>
-      <span className="fp-archive-actions">
-        <button
-          type="button"
-          className="fp-run-action"
-          data-restore
-          aria-label={`Restore run ${n}`}
-          disabled={locked}
-          onClick={onRestore}
-        >
-          Restore
-        </button>
-        <button
-          type="button"
-          className="fp-run-action"
-          aria-label={`Delete run ${n}`}
-          aria-expanded={deleting}
-          aria-controls={deleting ? confirmId : undefined}
-          disabled={locked}
-          onClick={() => onDelete(!deleting)}
-        >
-          Delete
-        </button>
-      </span>
+    <RowFrame
+      className="fp-archive-row"
+      density={row.density}
+      aria-label={`Run ${n}`}
+      data-run-id={run.run_id}
+      data-state={run.state}
+      number={<RowNumber seq={row.seq} />}
+      glyph={<RowGlyph glyph={row.glyph} />}
+      what={<RowWhat row={row} title={run.repo} />}
+      when={<RowTime time={row.time} now={now} />}
+      state={row.state?.kind === "word" && <span className="fp-row-word">{row.state.word}</span>}
+      links={run.pr && <OutputLinks run={run} allowedHosts={allowedHosts} />}
+      actions={
+        <>
+          <button type="button" className="fp-run-action" data-restore aria-label={`Restore run ${n}`} disabled={locked} onClick={onRestore}>
+            Restore
+          </button>
+          <button
+            type="button"
+            className="fp-run-action"
+            aria-label={`Delete run ${n}`}
+            aria-expanded={deleting}
+            aria-controls={deleting ? confirmId : undefined}
+            disabled={locked}
+            onClick={() => onDelete(!deleting)}
+          >
+            Delete
+          </button>
+        </>
+      }
+      body={
+        (problem || deleting) && (
+          <>
       {problem && (
         <p className="fp-archive-problem" role="alert">
           {problem}
@@ -215,6 +198,9 @@ function ArchiveRow({
           </span>
         </div>
       )}
-    </li>
+          </>
+        )
+      }
+    />
   );
 }

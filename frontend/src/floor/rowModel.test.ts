@@ -56,6 +56,8 @@ describe("the row model", () => {
       time: { at: ended, label: null },
       actions: [],
     });
+    // The chain is one row (#293): a later attempt says which try shipped
+    expect(runRow({ ...run, attempt: 2 }, "shipped", { now: FAKE_NOW }).state).toEqual({ kind: "word", word: "2nd try" });
   });
 
   it("a stopped run: one line, where it stopped in words, and Try again when it can", () => {

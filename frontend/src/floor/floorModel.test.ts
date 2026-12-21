@@ -62,4 +62,18 @@ describe("floorModel repo counts", () => {
     const model = floorModel({ runs: [child, parent], repos: [fakeRepoSummary()], shipped_total: 0, shipped_cursor: null, archived_total: 0 }, []);
     expect([model.working.map((r) => r.seq), model.stopped.map((r) => r.seq), model.waiting]).toEqual([[2], [1], []]);
   });
+
+  it("draws an attempt chain as one row: the newest attempt, with the ones it retried inside it (#293)", () => {
+    const first = fakeRunView({ run_id: "run_01", seq: 1, state: "needs_human", needs_you: null, can_cancel: false });
+    const second = fakeRunView({ run_id: "run_02", seq: 2, attempt: 2, state: "failed", can_cancel: false, parent_run_id: "run_01" });
+    const third = fakeRunView({ run_id: "run_03", seq: 3, attempt: 3, parent_run_id: "run_02" });
+    // A relaunch of the same ticket names no parent, and a parent that has left the view is not drawn
+    const alone = fakeRunView({ run_id: "run_04", seq: 4, state: "cancelled", can_cancel: false, parent_run_id: "run_gone" });
+    const model = floorModel({ runs: [third, alone, second, first], repos: [fakeRepoSummary()], shipped_total: 0, shipped_cursor: null, archived_total: 0 }, []);
+    expect([model.working.map((r) => r.seq), model.stopped.map((r) => r.seq)]).toEqual([[3], [4]]);
+    expect(model.earlier.get("run_03")?.map((r) => r.seq)).toEqual([2, 1]);
+    expect(model.earlier.get("run_04")).toBeUndefined();
+    // The repo's bays are counted as the sections draw them: one for the chain
+    expect(model.repos[0]).toMatchObject({ working: 1, unfinished: 1 });
+  });
 });

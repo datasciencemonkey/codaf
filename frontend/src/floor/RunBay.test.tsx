@@ -78,4 +78,14 @@ describe("RunBay", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close run 08" }));
     expect(onFocus).toHaveBeenCalledWith(null);
   });
+
+  it("an open bay lists the attempts it retried, each opening its own run (#293)", () => {
+    const first = fakeRunView({ run_id: "run_06", seq: 6, state: "failed", stage: "working", can_cancel: false, ended_at: new Date(FAKE_NOW - 3_600_000).toISOString() });
+    const { onFocus } = bay({ focused: true, run: fakeRunView({ run_id: "run_08conn", attempt: 2, parent_run_id: "run_06" }), earlier: [first] });
+    const detail = screen.getByRole("region", { name: "Run 08" });
+    const attempt = within(detail).getByRole("button", { name: "Open run 06: Stopped at Working, 1h ago" });
+    expect(attempt.textContent).toBe("06Stopped at Working1h ago");
+    fireEvent.click(attempt);
+    expect(onFocus).toHaveBeenCalledWith("run_06");
+  });
 });

@@ -2,7 +2,7 @@ import type { ApprovalView, RunView } from "../api/types";
 import type { Receipt } from "../state/useApprovals";
 import { TITLES, verbWord } from "./approvalText";
 import { beltOf, type BeltModel } from "./conveyorModel";
-import { repoLabel, runMark, trackOf, type GitHubState } from "./runsModel";
+import { ordinal, repoLabel, runMark, trackOf, type GitHubState } from "./runsModel";
 import type { MarkKind } from "./StateMark";
 
 /**
@@ -60,13 +60,23 @@ type RowRun = Pick<
 export function runRow(
   run: RowRun,
   section: RunSection,
-  { now, showRepo = true, github }: { now: number; showRepo?: boolean; github?: GitHubState | null }
+  {
+    now,
+    showRepo = true,
+    github,
+    attempts = run.chain_run_ids?.length ?? 1,
+  }: {
+    now: number;
+    showRepo?: boolean;
+    github?: GitHubState | null;
+    /** How many attempts the row stands for, when the list knows better than the run's own chain. */
+    attempts?: number;
+  }
 ): RowModel {
   const belt = section === "working" ? beltOf(run, now) : null;
   const track = trackOf(run, now, github);
   // An archived run waits for nothing: the Floor's "Waiting for you" is a stop there
   const mark = section === "archived" && run.state === "needs_human" ? ({ mark: "stopped", word: "Stopped" } as const) : runMark(run);
-  const attempts = run.chain_run_ids?.length ?? 1;
   const base = {
     seq: run.seq,
     glyph: belt ? ({ kind: "belt", belt } as const) : ({ kind: "mark", ...mark } as const),
@@ -86,8 +96,15 @@ export function runRow(
         actions,
       };
     case "shipped":
-      // The section is the word; the pull request says the rest
-      return { ...base, density: "line", state: null, links: ["output"], time: { at: run.ended_at ?? run.last_event_at, label: null, as: "relative" }, actions: [] };
+      // The section is the word and the pull request says the rest; a later attempt says which
+      return {
+        ...base,
+        density: "line",
+        state: run.attempt >= 2 ? { kind: "word", word: `${ordinal(run.attempt)} try` } : null,
+        links: ["output"],
+        time: { at: run.ended_at ?? run.last_event_at, label: null, as: "relative" },
+        actions: [],
+      };
     case "stopped":
       return {
         ...base,

@@ -41,6 +41,8 @@ export interface BayProps extends BayHandlers {
   showRepo: boolean;
   /** The install's GitHub (`ConnectionsView.github.state`): what a run held for it says. */
   github?: GitHubState | null;
+  /** The attempts this run retried or resumed, newest first: drawn inside its open bay (#293). */
+  earlier?: readonly RunView[];
 }
 
 /** The bay number of a run (`RowNumber`, which also draws the dash of a row with no run). */
@@ -140,7 +142,7 @@ export type FloorSection = "working" | "shipped" | "stopped";
 
 const FLIP_KIND: Record<FloorSection, string> = { working: "bay", shipped: "shipped", stopped: "stopped" };
 
-export function RunRow({ section, run, now, allowedHosts, focused, showRepo, github, onFocus, onCancel, onRetry, onArchive, busy }: BayProps & { section: FloorSection }) {
+export function RunRow({ section, run, now, allowedHosts, focused, showRepo, github, earlier, onFocus, onCancel, onRetry, onArchive, busy }: BayProps & { section: FloorSection }) {
   const detailId = useId();
   const { rowRef, detailRef } = useBayFocus(focused);
   const row = runRow(run, section, { now, showRepo, github });
@@ -188,6 +190,8 @@ export function RunRow({ section, run, now, allowedHosts, focused, showRepo, git
             now={now}
             allowedHosts={allowedHosts}
             github={github}
+            earlier={earlier}
+            onOpenRun={onFocus}
             action={
               // An open bay's actions, side by side: Cancel or Try again, and Archive (#266)
               <DetailActions>

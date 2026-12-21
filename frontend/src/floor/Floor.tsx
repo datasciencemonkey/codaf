@@ -51,6 +51,8 @@ export interface FloorProps {
    * says so with Try again.
    */
   runsFailed?: boolean;
+  /** The attempts each run retried or resumed (`floorModel.earlier`): one bay per chain (#293). */
+  earlier?: ReadonlyMap<string, readonly RunView[]>;
 }
 
 /** An empty list the Floor could not read: what happened and the next step, never "none". */
@@ -70,7 +72,7 @@ function Unread({ onRetry }: { onRetry?: () => void }) {
   );
 }
 
-export function Floor({ session, view, repos: counts, working, shipped, stopped, route, now, allowedHosts, github, runsFailed = false }: FloorProps) {
+export function Floor({ session, view, repos: counts, working, shipped, stopped, route, now, allowedHosts, github, runsFailed = false, earlier }: FloorProps) {
   const { focusedRunId, repoFilter, group, navigate } = route;
   const actions = useBayActions(session);
   const history = useShippedHistory();
@@ -108,6 +110,7 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
     busyRunId: actions.busyRunId,
     showRepo: true,
     github,
+    earlier,
     onFocus: (runId) => navigate({ focusedRunId: runId }),
     onCancel: actions.cancel,
     onRetry: actions.retry,
@@ -232,6 +235,7 @@ function OrphanBay({ run, ctx }: { run: RunView; ctx: ListContext }) {
     focused: true,
     showRepo: true,
     github: ctx.github,
+    earlier: ctx.earlier?.get(run.run_id),
     onFocus: ctx.onFocus,
     onCancel: ctx.onCancel,
     onRetry: ctx.onRetry,

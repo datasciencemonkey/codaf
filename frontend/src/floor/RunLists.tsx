@@ -20,6 +20,8 @@ export interface ListContext extends Omit<BayHandlers, "busy"> {
   busyRunId: string | null;
   showRepo: boolean;
   github?: GitHubState | null;
+  /** The attempts each run retried or resumed, by run id (`floorModel.earlier`, #293). */
+  earlier?: ReadonlyMap<string, readonly RunView[]>;
 }
 
 const bayProps = (run: RunView, ctx: ListContext) => ({
@@ -29,6 +31,7 @@ const bayProps = (run: RunView, ctx: ListContext) => ({
   focused: ctx.focusedRunId === run.run_id,
   showRepo: ctx.showRepo,
   github: ctx.github,
+  earlier: ctx.earlier?.get(run.run_id),
   onFocus: ctx.onFocus,
   onCancel: ctx.onCancel,
   onRetry: ctx.onRetry,
