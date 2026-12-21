@@ -52,12 +52,15 @@ async def test_factories_and_preferences_routers_end_to_end_on_real_postgres(
                     "default_branch": "main",
                     "skills": ["superpowers"],
                     "execution_target": "sandbox",
+                    # #257: out of the contract; an old client that sends it is not refused
+                    "mcp_services": "anything",
                 },
             },
             headers=headers,
         )
         assert f_resp.status_code == 200
         assert f_resp.json()["config_version"] == 1
+        assert "mcp_services" not in f_resp.json()["config"]  # never stored
 
         listed = await client.get("/api/factories", headers=headers)
         assert listed.status_code == 200

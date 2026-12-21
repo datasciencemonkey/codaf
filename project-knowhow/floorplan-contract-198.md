@@ -180,3 +180,21 @@ The models live in `api/views.py`, under "Launch replies". The Floor's bay spawn
 - **The idempotent replay goes through the same model.** The cached `response_json` has the
   same keys, and `extra="forbid"` holds, because the stored dict is the one the model was
   built from.
+
+## Removing a request property whose model lives outside the contract lane (#257)
+- `UpsertFactoryRequest.config` was `codaf.db.repos.FactoryConfig`, which a `contract-` branch
+  may not edit. `api/factories.py` now subclasses it under the same class name, so the component
+  stays `FactoryConfig` (pydantic names the component after the class, and the stored model is
+  referenced by no route, so there is no collision), and overrides the field as
+  `mcp_services: SkipJsonSchema[Any] = Field(default=None, exclude=True)`. The property leaves
+  `shared/openapi.json`; a value a client still sends (any type: to the client it is now an
+  unknown key, so a 422 would be wrong) is dropped from `model_dump()`, so never stored, and
+  readers keep the stored model's default.
+- The class docstring is the component's `description` in the contract: keep implementation
+  notes in a comment above the class.
+- `scripts/check_contract_compat.py` reports the removal as breaking (expected: that is why it
+  is a contract PR); `frontend/src/api/schema.ts` keeps its old sha header until the next `fe-`
+  PR regenerates it (`schema.test.ts` only checks that the views the frontend names still exist).
+- Removing an `allowedActions` entry from `shared/a2ui-catalog.json` needs no code change: the
+  Python validator and `A2UISurface.tsx` both read the file. Stop every server-built card from
+  emitting the action first (here #257's PR B), or the card fails validation and is dropped.

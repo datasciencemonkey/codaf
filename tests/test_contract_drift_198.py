@@ -37,6 +37,15 @@ def test_production_serves_no_openapi_document() -> None:
     assert create_main_app(settings=settings).openapi_url is None
 
 
+def test_the_factory_upsert_request_has_no_mcp_services() -> None:
+    # #259: no worker loads factory MCP services, so a client never sends them (#257)
+    openapi = json.loads((ROOT / "shared/openapi.json").read_text(encoding="utf-8"))
+    schemas = openapi["components"]["schemas"]
+    config = schemas["UpsertFactoryRequest"]["properties"]["config"]["$ref"].rsplit("/", 1)[-1]
+    assert "intent" in schemas[config]["properties"]
+    assert "mcp_services" not in schemas[config]["properties"]
+
+
 def test_the_launch_replies_type_their_run_ids() -> None:
     # #246: the Floor's bay spawn reads these, so the compat check (#204) must guard them
     openapi = json.loads((ROOT / "shared/openapi.json").read_text(encoding="utf-8"))

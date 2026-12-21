@@ -269,8 +269,9 @@ def test_new_issue_url_is_built_only_from_a_validated_repo() -> None:
     assert MAX_PREFILLED_URL_CHARS == 8000
 
 
-def test_catalog_allows_sync_factory_issues_and_still_rejects_unknown_actions() -> None:
-    assert "sync_factory_issues" in ALLOWED_ACTIONS
+def test_catalog_refuses_the_retired_and_privileged_actions() -> None:
+    # #257: the Floor has no factory form or issue sync, so the catalog no longer allows them
+    assert not {"open_factory_form", "sync_factory_issues"} & ALLOWED_ACTIONS
     engine = A2UIEngine(workspace_host=WS_HOST)
 
     def _button(action: str) -> list[dict[str, Any]]:
@@ -289,10 +290,12 @@ def test_catalog_allows_sync_factory_issues_and_still_rejects_unknown_actions() 
         ]
 
     env = engine.create_structured_surface(
-        title="ok", mode="plan_coding", blocks=_button("sync_factory_issues")
+        title="ok", mode="plan_coding", blocks=_button("run_genie_followup")
     )
     assert env["envelope_seq"] == 1
-    for privileged in ("create_github_issue", "approve_ticket", ""):
+    for privileged in (
+        "sync_factory_issues", "open_factory_form", "create_github_issue", "approve_ticket", ""
+    ):
         with pytest.raises(A2UIValidationError, match="not allowlisted"):
             engine.create_structured_surface(
                 title="bad", mode="plan_coding", blocks=_button(privileged)

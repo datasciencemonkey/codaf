@@ -3938,14 +3938,6 @@
             "type": "array",
             "title": "Skills"
           },
-          "mcp_services": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Mcp Services",
-            "description": "Not used: workers load no factory MCP services (#259)"
-          },
           "execution_target": {
             "type": "string",
             "enum": [
@@ -4043,7 +4035,7 @@
           "repo"
         ],
         "title": "FactoryConfig",
-        "description": "Versioned factory configuration enforcing the 5 required fields from v4 spec."
+        "description": "Versioned factory configuration a client sends (workers load no factory MCP services)."
       },
       "GitHubConnection": {
         "properties": {

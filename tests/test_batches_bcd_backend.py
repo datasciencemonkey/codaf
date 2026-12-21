@@ -10,7 +10,6 @@ from typing import Any
 import httpx
 import psycopg
 
-from codaf.a2ui.engine import ALLOWED_ACTIONS
 from codaf.agentbricks.prompt import MAIN_AGENT_SYSTEM_PROMPT
 from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
@@ -196,8 +195,7 @@ async def test_genie_turn_persists_conversation_history_maps_genie_id_and_uses_i
         assert det_data["turns"][0]["mode"] == "ask_genie"
 
 
-def test_sandbox_capability_prompt_and_open_factory_form_catalog_action() -> None:
-    """D10: Catalog allows open_factory_form; the main agent's prompt explains Sandbox runs."""
-    assert "open_factory_form" in ALLOWED_ACTIONS
+def test_the_main_agent_prompt_explains_sandbox_runs() -> None:
+    """D10: the prompt tells the agent to check Sandbox readiness and explain the governed flow."""
     assert "list_sandboxes" in MAIN_AGENT_SYSTEM_PROMPT
     assert "isolated Databricks Sandboxes" in MAIN_AGENT_SYSTEM_PROMPT

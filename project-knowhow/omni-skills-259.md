@@ -90,10 +90,10 @@ its bridge, and the managed `deny: ["mcp__omnigent"]` hides it.
 - the upload of `mcp.json`;
 - the now-unused `workspace_host` parameter of `RunBundleCompiler.compile` and `FactoryWorker`.
 
-**Kept:** the `FactoryConfig.mcp_services` field. It is part of `UpsertFactoryRequest` in
-`shared/openapi.json`, and removing a property is breaking (`floorplan-contract-198.md`), so
-dropping it is a `contract-` PR. Its description now says it is not used (a prose change, which
-the compat check skips).
+**Kept, then half removed:** the `FactoryConfig.mcp_services` field. #257's contract PR took it
+out of `UpsertFactoryRequest` in `shared/openapi.json` (a value a client still sends is ignored,
+never stored; `floorplan-contract-198.md`). The stored field in `codaf.db.repos.FactoryConfig`
+stays, with its default, until a `be-` PR drops it.
 
 **If this is ever wanted, it needs:**
 - a generated `--mcp-config` with only allowlisted UC services, under `--strict-mcp-config`;
