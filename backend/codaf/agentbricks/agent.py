@@ -592,9 +592,10 @@ class AgentBricksMainAgent:
                 )
             except Exception as exc:
                 logger.warning("Summary usage not recorded (%s)", type(exc).__name__)
-            text = reply_text(response.choices[0].message.content) if response.choices else ""
+            choice = response.choices[0] if response.choices else None
+            text = reply_text(choice.message.content) if choice is not None else ""
             secrets = tuple(t for t in {token, turn.obo_token or ""} if t)
-            await store.save(
+            saved = await store.save(
                 owner=owner,
                 team_id=turn.team_id,
                 factory_id=turn.factory_id,
@@ -603,6 +604,12 @@ class AgentBricksMainAgent:
                 through_seq=batch[-1].last_seq,
                 model=policy.summary_model,
             )
+            if not saved:  # an empty reply (all reasoning, or cut off) or a newer one landed
+                logger.warning(
+                    "Conversation summary not stored (%d chars, finish_reason=%s)",
+                    len(text),
+                    getattr(choice, "finish_reason", None),
+                )
         except Exception as exc:
             logger.warning("Conversation summary not refreshed (%s)", type(exc).__name__)
 

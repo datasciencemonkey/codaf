@@ -229,6 +229,27 @@ async def test_older_turns_fold_into_a_rolling_summary_that_later_turns_see(
     assert await cur.fetchall() == [(DEFAULT_SUMMARY_MODEL, "conversation_summary", 300)]
 
 
+@pytest.mark.parametrize("failure", ["http_error", "empty_reply"])
+async def test_a_failed_summary_call_keeps_the_turn_and_stores_nothing(
+    seeded: psycopg.AsyncConnection,
+    ab_engine: Any,
+    failure: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    gateway = FakeGateway([text("ok")], summary="  <<< >>>  ")
+    if failure == "http_error":
+        gateway.summary_status = 503
+    agent = _agent(seeded, ab_engine, gateway, memory=MemoryPolicy(keep_turns=1, summarize_every=1))
+    try:
+        outcomes = [(await _run(agent, _turn(p)))[-1].payload["outcome"] for p in ("a", "b")]
+    finally:
+        await agent.aclose()
+    assert outcomes == ["ok", "ok"] and gateway.summary_requests
+    cur = await seeded.execute("SELECT count(*) FROM codaf.conversation_summaries")
+    assert await cur.fetchone() == (0,)
+    assert "Conversation summary not" in caplog.text and OBO not in caplog.text
+
+
 async def test_render_surface_builds_the_card_with_the_a2ui_engine(
     seeded: psycopg.AsyncConnection, ab_engine: Any
 ) -> None:

@@ -90,12 +90,15 @@ class FakeGateway:
     fail_from: int = 1  # with status != 200, the first failing call (1-based)
     summary: str | list[dict[str, Any]] = "The owner and the agent talked."
     summary_requests: list[dict[str, Any]] = field(default_factory=list)
+    summary_status: int = 200
 
     def __call__(self, request: httpx2.Request) -> httpx2.Response:
         body = json.loads(request.content.decode("utf-8"))
         record = {"url": str(request.url), "headers": dict(request.headers), "body": body}
         if not body.get("stream"):
             self.summary_requests.append(record)
+            if self.summary_status != 200:
+                return httpx2.Response(self.summary_status, json={"error": {"message": "down"}})
             return httpx2.Response(
                 200,
                 json={

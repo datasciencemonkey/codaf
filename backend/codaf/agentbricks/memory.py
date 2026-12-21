@@ -32,7 +32,7 @@ from codaf.memory.conversation import SUMMARY_MAX_BYTES, SummarizedTurn
 
 DEFAULT_SUMMARY_MODEL = "system.ai.claude-haiku-5-5"
 SUMMARY_MODE = "conversation_summary"  # codaf.llm_calls.mode: chat spend for Gate #5
-SUMMARY_MAX_TOKENS = 1500
+SUMMARY_MAX_TOKENS = 2500  # room for a thinking model; the stored text is capped separately
 _TURN_TEXT_CHARS = 2000
 
 _SUMMARIZER_PROMPT = (
