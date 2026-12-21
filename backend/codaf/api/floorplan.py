@@ -524,6 +524,15 @@ class _Decision(NamedTuple):
     receipt: str
 
 
+def _decision(stored: str, at: Any, approved: str = "Allowed") -> _Decision | None:
+    """A stored approve/reject state as the view's decision; None while still pending."""
+    if stored in {"pending", "queued"}:
+        return None
+    if stored == "rejected":
+        return _Decision("denied", at, "Denied")
+    return _Decision("approved", at, approved)  # approved, or (tool writes) executed
+
+
 def _approval(
     approval_id: str,
     kind: str,
@@ -629,11 +638,7 @@ async def _proposal_approvals(request: Request, conn: Any, scope: _Scope) -> lis
                 created_at,
                 # The approve route needs every named ticket: a gone one leaves only Deny
                 ["approve", "deny"] if len(known) == len(issues) else ["deny"],
-                decision=(
-                    None if state == "queued"
-                    else _Decision("approved", resolved_at, "Approved") if state == "approved"
-                    else _Decision("denied", resolved_at, "Denied")
-                ),
+                decision=_decision(state, resolved_at, approved="Approved"),
                 repo=config.get("repo"),
                 proposal=ApprovalProposal(
                     runs=[_proposed_run(config, tickets[(factory_id, n)], host) for n in known],
@@ -669,11 +674,7 @@ async def _command_approvals(_request: Request, conn: Any, scope: _Scope) -> lis
             "command",
             row[7],
             ["approve", "deny"] if row[5] else ["deny"],
-            decision=(
-                None if row[10] == "pending"
-                else _Decision("approved", row[11], "Allowed") if row[10] == "approved"
-                else _Decision("denied", row[11], "Denied")
-            ),
+            decision=_decision(row[10], row[11]),
             run_id=str(row[1]),
             seq=int(row[8]),
             repo=row[9],
@@ -765,12 +766,8 @@ async def _tool_write_approvals(
             "tool_write",
             row[5],
             ["approve", "deny"] if row[4] else ["deny"],
-            # `approved` is claimed and executing, `executed` done; both were allowed
-            decision=(
-                None if row[7] == "pending"
-                else _Decision("denied", row[8], "Denied") if row[7] == "rejected"
-                else _Decision("approved", row[8], "Allowed")
-            ),
+            # `approved` is claimed and executing, `executed` done: both were allowed
+            decision=_decision(row[7], row[8]),
             repo=row[6],
             tool_write=ApprovalToolWrite(
                 tool_name=str(row[1]),
@@ -820,9 +817,12 @@ async def _flag_approvals(_request: Request, conn: Any, scope: _Scope) -> list[A
     pending = 0
     for run_id, at, data, seq, repo, dismissed_at in await cur.fetchall():
         flags, _total, _blocked = judge_flags_and_totals(data)
-        if not flags or (dismissed_at is None and pending >= INJECTION_RUN_LIMIT):
+        if not flags:
             continue
-        pending += dismissed_at is None
+        if dismissed_at is None:
+            if pending == INJECTION_RUN_LIMIT:
+                continue  # the pending cards' cap, as before #220
+            pending += 1
         top = min(flags, key=lambda f: (not f["blocked"], -(f["probability"] or -1)))
         out.append(
             _approval(
