@@ -12,7 +12,7 @@ import { createViewsApi, type ViewsApi } from "./views";
 /**
  * The whole backend as the frontend sees it (Floorplan spec §7.1): one object, grouped by
  * resource. `views` is the Floorplan contract (generated types, `views.ts`) the Floor reads;
- * the rest are the legacy routes the workstation reads and every write still uses (`types.ts`).
+ * the rest are the legacy routes every write still uses (`types.ts`).
  * `createHttpApi` builds it on a transport: the real network by default, or the in-memory fake
  * (`fake/`) in development and tests.
  */

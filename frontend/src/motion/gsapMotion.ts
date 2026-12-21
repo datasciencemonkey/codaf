@@ -67,7 +67,7 @@ export function loadGsap(): Promise<Gsap | null> {
         return runtime;
       })
       .catch(() => {
-        // A failed chunk fetch must never break the workstation: stay static and allow a retry.
+        // A failed chunk fetch must never break the page: stay static and allow a retry.
         pending = null;
         return null;
       });

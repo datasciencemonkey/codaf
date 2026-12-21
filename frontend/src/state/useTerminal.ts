@@ -4,8 +4,8 @@ import { derivePhase, statusPollMs, type UgPhase } from "../terminal/readiness";
 import type { LiveSlice, Session } from "./useSession";
 
 /**
- * The Browser Terminal's wiring (off by default). The Floor never mounts the terminal (spec
- * §3.4, D2); this is the workstation's wiring, unchanged, so S9 can move it to `TerminalHost`.
+ * The Browser Terminal's wiring (off by default), as the retired workstation had it. The Floor
+ * never mounts the terminal (spec §3.4, D2); only `terminal/TerminalHost.tsx` reads this.
  */
 export interface TerminalState {
   tabs: TerminalTab[];

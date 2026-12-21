@@ -51,7 +51,7 @@ export interface SecureCodeClient {
 
 const BASE = "/api/auth/secure-code";
 
-/** The four routes, also used by the workstation's header control (`auth/SecureCodeSignIn`). */
+/** The four routes. */
 export const SECURE_CODE_PATHS = {
   status: BASE,
   start: `${BASE}/start`,

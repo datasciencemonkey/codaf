@@ -1,7 +1,7 @@
 # PartyFact "Floorplan" UI design
 
 - **Date:** 2026-12-21
-- **Status:** proposed; the FE factory builds from this file
+- **Status:** built through S9 (#249, 2026-12-21): the Floor is the app's one screen. Where S9 differs from §3.2 and §7.5 (the detector's `--pf-*` set stays on `.pf-tokens`; the terminal CUJs are `xfail(run=False)`), see `project-knowhow/floorplan-s9-249.md`
 - **Repo path once committed:** `docs/superpowers/specs/2026-12-20-partyfact-floorplan-design.md`
 - **Scope:** the whole frontend in `frontend/src`. This is a design spec, not an implementation.
 - **Supersedes:** the Home and Launch routes of `docs/superpowers/specs/2026-12-18-partyfact-home-launch-design.md`, and the "existing workstation views" list in `PRODUCT.md`. Both are updated in slice S9.

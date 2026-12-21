@@ -1,5 +1,7 @@
 # PartyFact — Home and Launch Pages: Design Specification
 
+> **Retired (Floorplan S9, #249, 2026-12-21).** Home and Launch are gone: every URL opens the Floor (`docs/superpowers/specs/2026-12-20-partyfact-floorplan-design.md` §2.1, §2.2). Launch lives on as the Floor's first-run stage, Home's guardrail sections as the Guardrails sheet, and the detector in `frontend/src/cell/eventDisplay/`. This file is kept as the record of what they were.
+
 **Date:** 2026-12-18
 **Product spec this builds on:** `docs/superpowers/specs/2026-12-18-partyfact-design.md` (PR #135). Every product fact here comes from it; where the two disagree, the product spec wins.
 **Product truth for design work:** `PRODUCT.md` (repo root).
