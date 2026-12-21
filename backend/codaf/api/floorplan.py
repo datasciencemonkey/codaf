@@ -2,7 +2,8 @@
 
 * ``GET /api/floor`` → ``RunsView`` (``?repo=owner/name``, ``?shipped_cursor=``)
 * ``GET /api/floor/runs/{run_id}`` → ``RunView``
-* ``GET /api/approvals`` → ``list[ApprovalView]``
+* ``GET /api/approvals`` → ``list[ApprovalView]`` (pending, plus the owner's recent decisions)
+* ``GET /api/approvals/{approval_id}`` → ``ApprovalView`` (pending, or the owner's decision)
 * ``GET /api/connections`` → ``ConnectionsView``
 * ``GET /api/agent`` → ``AgentView``
 * ``GET /api/conversation`` → ``ConversationView`` (the owner's one conversation; ``?before=``)
@@ -22,10 +23,11 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
@@ -96,6 +98,9 @@ STOPPED_LIMIT = 50
 CONVERSATION_PAGE = 25
 # Pending skill additions shown in full (each up to 1 MiB of text) on one Agent sheet load
 PENDING_REVIEWS = 10
+# /api/approvals also lists the owner's own decisions this recent (#220), the newest this many
+DECIDED_WINDOW = "24 hours"
+DECIDED_LIMIT = 50
 _ACTIVE = frozenset(
     {"queued", "dispatched", "running", "publishing", "awaiting_input", "paused_auth"}
 )
@@ -494,6 +499,29 @@ async def floor_run(run_id: str, request: Request) -> RunView:
 
 
 # --- Approvals -------------------------------------------------------------------------------
+# Each kind reads its pending approvals and the owner's own decisions in one query. A decision
+# is shown only to the user who made it (#220): another user's decision is not pending any
+# more, and it is not listed or looked up either.
+
+
+@dataclass(frozen=True, slots=True)
+class _Scope:
+    """Whose decisions to read besides the pending approvals, and how recent.
+
+    ``window`` is a Postgres interval (None: any time); ``only`` narrows to one approval, the
+    part of its id after the ``kind:`` prefix.
+    """
+
+    owner: str
+    window: str | None
+    only: str | None = None
+
+
+class _Decision(NamedTuple):
+    status: str
+    at: Any
+    # App-written: the verb alone, never agent or owner text. The browser adds the time.
+    receipt: str
 
 
 def _approval(
@@ -502,6 +530,7 @@ def _approval(
     created_at: Any,
     actions: list[str],
     *,
+    decision: _Decision | None = None,
     run_id: str | None = None,
     seq: int | None = None,
     repo: str | None = None,
@@ -514,16 +543,17 @@ def _approval(
     return ApprovalView(
         approval_id=approval_id,
         kind=kind,
-        status="pending",
+        status=decision.status if decision else "pending",
         created_at=created_at.isoformat(),
-        decided_at=None,
+        decided_at=decision.at.isoformat() if decision else None,
         run_id=run_id,
         seq=seq,
         repo=repo,
-        actions=actions,
-        requires_hold=requires_hold,
+        # Nothing is left to decide once decided
+        actions=[] if decision else actions,
+        requires_hold=requires_hold and decision is None,
         agent_text=agent_text,
-        receipt=None,
+        receipt=decision.receipt if decision else None,
         **fields,
     )
 
@@ -545,21 +575,36 @@ def _proposed_run(config: dict[str, Any], ticket: tuple[Any, ...], host: str) ->
     )
 
 
-async def _proposal_approvals(conn: Any, github_host: str) -> list[ApprovalView]:
+def _params(scope: _Scope, **extra: Any) -> dict[str, Any]:
+    return {"owner": scope.owner, "window": scope.window, "only": scope.only, **extra}
+
+
+# A decision row is the owner's and recent enough: `{col}` is its decision time
+_RECENT = "(%(window)s::interval IS NULL OR {col} > NOW() - %(window)s::interval)"
+
+
+async def _proposal_approvals(request: Request, conn: Any, scope: _Scope) -> list[ApprovalView]:
+    decided_recently = _RECENT.format(col="i.resolved_at")
     cur = await conn.execute(
-        """
-        SELECT i.intake_id, i.factory_id, i.body, i.created_at, f.config
+        f"""
+        SELECT i.intake_id, i.factory_id, i.body, i.created_at, f.config, i.state, i.resolved_at
         FROM codaf.intake i
         LEFT JOIN codaf.factories f ON f.factory_id = i.factory_id
-        WHERE i.source = %s AND i.state = 'queued'
-        ORDER BY i.intake_id DESC
-        LIMIT %s
-        """,
-        (MAIN_AGENT_INTAKE_SOURCE, MAX_PENDING_PROPOSALS),
+        WHERE i.source = %(source)s
+          AND (%(only)s::bigint IS NULL OR i.intake_id = %(only)s::bigint)
+          AND (i.state = 'queued'
+               OR (i.state IN ('approved', 'rejected') AND i.launched_by = %(owner)s
+                   AND {decided_recently}))
+        ORDER BY i.state <> 'queued', i.intake_id DESC
+        """,  # noqa: S608 (splices only the constant _RECENT)
+        _params(scope, source=MAIN_AGENT_INTAKE_SOURCE),
     )
+    fetched = await cur.fetchall()
+    # dispatch_run never files more than MAX_PENDING_PROPOSALS pending ones
+    pending = [r for r in fetched if r[5] == "queued"][:MAX_PENDING_PROPOSALS]
     rows = [
-        (int(r[0]), str(r[1]), issues, r[3], r[4] if isinstance(r[4], dict) else {})
-        for r in await cur.fetchall()
+        (int(r[0]), str(r[1]), issues, r[3], r[4] if isinstance(r[4], dict) else {}, r[5], r[6])
+        for r in [*pending, *(r for r in fetched if r[5] != "queued")]
         if (issues := proposal_issues(str(r[2]))) is not None
     ]
     if not rows:
@@ -573,9 +618,9 @@ async def _proposal_approvals(conn: Any, github_host: str) -> list[ApprovalView]
         (sorted({r[1] for r in rows}), sorted({n for r in rows for n in r[2]})),
     )
     tickets = {(str(t[0]), int(t[1])): t for t in await cur.fetchall()}
+    host = _github_host(request)
     out = []
-    for intake_id, factory_id, issues, created_at, config in rows:
-        repo = config.get("repo")
+    for intake_id, factory_id, issues, created_at, config, state, resolved_at in rows:
         known = [n for n in issues if (factory_id, n) in tickets]
         out.append(
             _approval(
@@ -584,12 +629,14 @@ async def _proposal_approvals(conn: Any, github_host: str) -> list[ApprovalView]
                 created_at,
                 # The approve route needs every named ticket: a gone one leaves only Deny
                 ["approve", "deny"] if len(known) == len(issues) else ["deny"],
-                repo=repo,
+                decision=(
+                    None if state == "queued"
+                    else _Decision("approved", resolved_at, "Approved") if state == "approved"
+                    else _Decision("denied", resolved_at, "Denied")
+                ),
+                repo=config.get("repo"),
                 proposal=ApprovalProposal(
-                    runs=[
-                        _proposed_run(config, tickets[(factory_id, n)], github_host)
-                        for n in known
-                    ],
+                    runs=[_proposed_run(config, tickets[(factory_id, n)], host) for n in known],
                     unknown_issues=[n for n in issues if n not in known],
                 ),
             )
@@ -597,19 +644,24 @@ async def _proposal_approvals(conn: Any, github_host: str) -> list[ApprovalView]
     return out
 
 
-async def _command_approvals(conn: Any) -> list[ApprovalView]:
+async def _command_approvals(_request: Request, conn: Any, scope: _Scope) -> list[ApprovalView]:
+    decided_recently = _RECENT.format(col="a.decided_at")
     cur = await conn.execute(
         f"""
         WITH {_SEQS}
         SELECT a.request_id, a.run_id, a.tool, a.command, a.reason, a.approvable,
-               a.not_approvable_reason, a.created_at, s.seq, f.config ->> 'repo'
+               a.not_approvable_reason, a.created_at, s.seq, f.config ->> 'repo', a.status,
+               a.decided_at
         FROM codaf.run_approval_requests a
         JOIN codaf.runs r ON r.run_id = a.run_id
         JOIN seqs s ON s.run_id = r.run_id
         LEFT JOIN codaf.factories f ON f.factory_id = r.factory_id
-        WHERE a.status = 'pending' AND r.state = 'awaiting_input'
+        WHERE (%(only)s::bigint IS NULL OR a.request_id = %(only)s::bigint)
+          AND ((a.status = 'pending' AND r.state = 'awaiting_input')
+               OR (a.status <> 'pending' AND a.decided_by = %(owner)s AND {decided_recently}))
         ORDER BY a.request_id
-        """  # noqa: S608
+        """,  # noqa: S608
+        _params(scope),
     )
     return [
         _approval(
@@ -617,6 +669,11 @@ async def _command_approvals(conn: Any) -> list[ApprovalView]:
             "command",
             row[7],
             ["approve", "deny"] if row[5] else ["deny"],
+            decision=(
+                None if row[10] == "pending"
+                else _Decision("approved", row[11], "Allowed") if row[10] == "approved"
+                else _Decision("denied", row[11], "Denied")
+            ),
             run_id=str(row[1]),
             seq=int(row[8]),
             repo=row[9],
@@ -635,26 +692,33 @@ async def _command_approvals(conn: Any) -> list[ApprovalView]:
     ]
 
 
-async def _question_approvals(request: Request, conn: Any) -> list[ApprovalView]:
+async def _question_approvals(request: Request, conn: Any, scope: _Scope) -> list[ApprovalView]:
+    # The run stays awaiting_input after the answer, until the worker resumes it (#220)
+    answered_recently = _RECENT.format(col="m.answered_at")
     cur = await conn.execute(
         f"""
         WITH {_SEQS}
-        SELECT r.run_id, r.summary, r.run_folder, r.last_event_at, s.seq, f.config ->> 'repo'
+        SELECT r.run_id, r.summary, r.run_folder, LEAST(r.last_event_at, m.answered_at), s.seq,
+               f.config ->> 'repo', m.answered_at
         FROM codaf.runs r
         JOIN seqs s ON s.run_id = r.run_id
         LEFT JOIN codaf.factories f ON f.factory_id = r.factory_id
-        WHERE r.state = 'awaiting_input'
+        LEFT JOIN LATERAL (
+            SELECT COALESCE(x.answered_at, x.at) AS answered_at, x.launched_by
+            FROM codaf.messages x
+            WHERE x.run_id = r.run_id AND x.direction = 'owner_to_run'
+        ) m ON TRUE
+        WHERE (%(only)s::text IS NULL OR r.run_id = %(only)s::text)
           AND NOT EXISTS (SELECT 1 FROM codaf.run_approval_requests a WHERE a.run_id = r.run_id)
-          AND NOT EXISTS (
-              SELECT 1 FROM codaf.messages m
-              WHERE m.run_id = r.run_id AND m.direction = 'owner_to_run'
-          )
+          AND ((m.answered_at IS NULL AND r.state = 'awaiting_input')
+               OR (m.launched_by = %(owner)s AND {answered_recently}))
         ORDER BY r.last_event_at DESC
-        """  # noqa: S608
+        """,  # noqa: S608
+        _params(scope),
     )
     allowed_root = getattr(request.app.state, "runs_root", None)
     out = []
-    for run_id, summary, run_folder, last_event_at, seq, repo in await cur.fetchall():
+    for run_id, summary, run_folder, created_at, seq, repo, answered_at in await cur.fetchall():
         question = (
             safe_read_input_question(Path(run_folder), allowed_root=allowed_root)
             if run_folder
@@ -664,8 +728,11 @@ async def _question_approvals(request: Request, conn: Any) -> list[ApprovalView]
             _approval(
                 f"question:{run_id}",
                 "question",
-                last_event_at,
+                created_at,
                 ["answer"],
+                decision=None if answered_at is None else _Decision(
+                    "answered", answered_at, "Answered"
+                ),
                 run_id=str(run_id),
                 seq=int(seq),
                 repo=repo,
@@ -675,16 +742,22 @@ async def _question_approvals(request: Request, conn: Any) -> list[ApprovalView]
     return out
 
 
-async def _tool_write_approvals(conn: Any) -> list[ApprovalView]:
+async def _tool_write_approvals(
+    _request: Request, conn: Any, scope: _Scope
+) -> list[ApprovalView]:
+    decided_recently = _RECENT.format(col="m.approved_at")
     cur = await conn.execute(
-        """
+        f"""
         SELECT m.approval_id, m.tool_name, m.args_json, m.args_sha256, m.mcp_service,
-               m.created_at, f.config ->> 'repo'
+               m.created_at, f.config ->> 'repo', m.status, m.approved_at
         FROM codaf.mcp_write_approvals m
         LEFT JOIN codaf.factories f ON f.factory_id = m.factory_id
-        WHERE m.status = 'pending'
+        WHERE (%(only)s::text IS NULL OR m.approval_id = %(only)s::text)
+          AND (m.status = 'pending'
+               OR (m.status <> 'pending' AND m.approved_by = %(owner)s AND {decided_recently}))
         ORDER BY m.created_at DESC
-        """
+        """,  # noqa: S608
+        _params(scope),
     )
     return [
         _approval(
@@ -692,6 +765,12 @@ async def _tool_write_approvals(conn: Any) -> list[ApprovalView]:
             "tool_write",
             row[5],
             ["approve", "deny"] if row[4] else ["deny"],
+            # `approved` is claimed and executing, `executed` done; both were allowed
+            decision=(
+                None if row[7] == "pending"
+                else _Decision("denied", row[8], "Denied") if row[7] == "rejected"
+                else _Decision("approved", row[8], "Allowed")
+            ),
             repo=row[6],
             tool_write=ApprovalToolWrite(
                 tool_name=str(row[1]),
@@ -704,39 +783,46 @@ async def _tool_write_approvals(conn: Any) -> list[ApprovalView]:
     ]
 
 
-async def _flag_approvals(conn: Any) -> list[ApprovalView]:
+async def _flag_approvals(_request: Request, conn: Any, scope: _Scope) -> list[ApprovalView]:
     # As the Attention Queue's `injection` cards (#157/#175): one per run, from the newest
-    # worker-recorded results event only, until the owner dismisses that event's flags (#220)
+    # worker-recorded results event only, until the owner dismisses that event's flags (#220).
+    # A dismissed card is listed for `window` after its dismissal, so its results may be up to
+    # INJECTION_WINDOW + window old.
+    dismissed_recently = _RECENT.format(col="d.dismissed_at")
     cur = await conn.execute(
         f"""
         WITH {_SEQS}
-        SELECT latest.run_id, latest.at, latest.data, s.seq, f.config ->> 'repo'
+        SELECT latest.run_id, latest.at, latest.data, s.seq, f.config ->> 'repo',
+               d.dismissed_at
         FROM (
             SELECT DISTINCT ON (e.run_id) e.run_id, e.event_id, e.at, e.data
             FROM codaf.events e
             WHERE e.type = 'run_results' AND e.source = 'run_folder'
-              AND e.at > NOW() - %s::interval
+              AND (%(only)s::text IS NULL OR e.run_id = %(only)s::text)
+              AND (%(window)s::interval IS NULL
+                   OR e.at > NOW() - %(flag_window)s::interval - %(window)s::interval)
             ORDER BY e.run_id, e.event_id DESC
         ) latest
         JOIN codaf.runs r ON r.run_id = latest.run_id
         JOIN seqs s ON s.run_id = r.run_id
         LEFT JOIN codaf.factories f ON f.factory_id = r.factory_id
+        LEFT JOIN codaf.judge_flag_dismissals d ON d.results_event_id = latest.event_id
         WHERE jsonb_typeof(latest.data -> 'judge_flags') = 'array'
           AND latest.data -> 'judge_flags' <> '[]'::jsonb
-          AND NOT EXISTS (
-              SELECT 1 FROM codaf.judge_flag_dismissals d
-              WHERE d.results_event_id = latest.event_id
-          )
-        ORDER BY latest.at DESC
-        LIMIT %s
+          AND ((d.results_event_id IS NULL AND latest.at > NOW() - %(flag_window)s::interval)
+               OR (d.launched_by = %(owner)s AND {dismissed_recently}))
+        ORDER BY d.results_event_id IS NOT NULL, latest.at DESC
+        LIMIT %(limit)s
         """,  # noqa: S608
-        (INJECTION_WINDOW, INJECTION_RUN_LIMIT),
+        _params(scope, flag_window=INJECTION_WINDOW, limit=INJECTION_RUN_LIMIT + DECIDED_LIMIT),
     )
     out = []
-    for run_id, at, data, seq, repo in await cur.fetchall():
+    pending = 0
+    for run_id, at, data, seq, repo, dismissed_at in await cur.fetchall():
         flags, _total, _blocked = judge_flags_and_totals(data)
-        if not flags:
+        if not flags or (dismissed_at is None and pending >= INJECTION_RUN_LIMIT):
             continue
+        pending += dismissed_at is None
         top = min(flags, key=lambda f: (not f["blocked"], -(f["probability"] or -1)))
         out.append(
             _approval(
@@ -744,6 +830,9 @@ async def _flag_approvals(conn: Any) -> list[ApprovalView]:
                 "flagged_content",
                 at,
                 ["dismiss"],
+                decision=None if dismissed_at is None else _Decision(
+                    "dismissed", dismissed_at, "Dismissed"
+                ),
                 run_id=str(run_id),
                 seq=int(seq),
                 repo=repo,
@@ -755,19 +844,47 @@ async def _flag_approvals(conn: Any) -> list[ApprovalView]:
     return out
 
 
+_KINDS = {
+    "proposal": _proposal_approvals,
+    "command": _command_approvals,
+    "question": _question_approvals,
+    "tool_write": _tool_write_approvals,
+    "flag": _flag_approvals,
+}
+# proposal:<intake_id>, command:<request_id>, tool_write:<approval_id>, question|flag:<run_id>
+_APPROVAL_ID = re.compile(
+    r"^(?:(proposal|command):([0-9]{1,18})|(tool_write|question|flag):([A-Za-z0-9_.:-]{1,128}))$"
+)
+
+
 @router.get("/api/approvals", response_model=list[ApprovalView])
 async def list_approvals(request: Request) -> list[ApprovalView]:
-    """Every pending decision, newest first."""
+    """Every pending decision, plus the owner's own decisions of the last ``DECIDED_WINDOW``
+    (newest ``DECIDED_LIMIT``, with their receipts), newest first."""
+    scope = _Scope(owner=_owner(request), window=DECIDED_WINDOW)
     async with request_db_connection(request) as conn:
         assert conn is not None
-        items = [
-            *await _proposal_approvals(conn, _github_host(request)),
-            *await _command_approvals(conn),
-            *await _question_approvals(request, conn),
-            *await _tool_write_approvals(conn),
-            *await _flag_approvals(conn),
-        ]
-    return sorted(items, key=lambda a: a.created_at, reverse=True)
+        items = [a for read in _KINDS.values() for a in await read(request, conn, scope)]
+    decided = sorted(
+        (a for a in items if a.status != "pending"), key=lambda a: str(a.decided_at), reverse=True
+    )
+    shown = [*(a for a in items if a.status == "pending"), *decided[:DECIDED_LIMIT]]
+    return sorted(shown, key=lambda a: a.created_at, reverse=True)
+
+
+@router.get("/api/approvals/{approval_id}", response_model=ApprovalView)
+async def get_approval(approval_id: str, request: Request) -> ApprovalView:
+    """One approval by id: pending, or decided by the owner at any time (its receipt)."""
+    match = _APPROVAL_ID.fullmatch(approval_id)
+    if match is None:
+        raise HTTPException(status_code=404, detail="Approval not found")
+    kind, key = (match.group(1), match.group(2)) if match.group(1) else match.group(3, 4)
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        found = await _KINDS[kind](request, conn, _Scope(_owner(request), None, key))
+    if not found:
+        raise HTTPException(status_code=404, detail="Approval not found")
+    return found[0]
 
 
 # --- Connections -----------------------------------------------------------------------------

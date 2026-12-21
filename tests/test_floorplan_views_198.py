@@ -176,15 +176,80 @@ async def _blocked_command(
     return int(row[0])
 
 
-async def _answer(db: psycopg.AsyncConnection, run_id: str, by: str = OWNER) -> None:
+async def _answer(
+    db: psycopg.AsyncConnection, run_id: str, by: str = OWNER, hours_ago: int = 0
+) -> None:
     await db.execute(
         """
         INSERT INTO codaf.messages
-          (team_id, launched_by, factory_id, run_id, direction, body, answered_at)
-        VALUES ('t1', %s, 'f1', %s, 'owner_to_run', 'use read:org', NOW())
+          (team_id, launched_by, factory_id, run_id, direction, body, at, answered_at)
+        VALUES ('t1', %s, 'f1', %s, 'owner_to_run', 'use read:org',
+                NOW() - make_interval(hours => %s), NOW() - make_interval(hours => %s))
         """,
-        (by, run_id),
+        (by, run_id, hours_ago, hours_ago),
     )
+
+
+async def _decided_of_every_kind(
+    db: psycopg.AsyncConnection, by: str, tag: str, issue: int, hours_ago: int = 0
+) -> list[str]:
+    """One approval of each kind that ``by`` decided ``hours_ago`` hours ago: their ids, in
+    the order proposal, command, question, tool_write, flag."""
+    await _ticket(db, issue, f"ticket {tag}")
+    cur = await db.execute(
+        """
+        INSERT INTO codaf.intake
+          (team_id, launched_by, factory_id, source, body, state, resolved_at)
+        VALUES ('t1', %s, 'f1', 'main_agent', %s, 'approved', NOW() - make_interval(hours => %s))
+        RETURNING intake_id
+        """,
+        (by, json.dumps({"action": "launch", "issues": [issue]}), hours_ago),
+    )
+    intake = await cur.fetchone()
+    assert intake is not None
+    await _run(db, f"cmd-{tag}", state="done", issue_number=issue + 1)
+    request_id = await _blocked_command(db, f"cmd-{tag}", "git push --force origin main")
+    await db.execute(
+        """
+        UPDATE codaf.run_approval_requests
+        SET status = 'approved', decided_by = %s, decided_at = NOW() - make_interval(hours => %s)
+        WHERE request_id = %s
+        """,
+        (by, hours_ago, request_id),
+    )
+    await _run(db, f"ask-{tag}", state="awaiting_input", issue_number=issue + 2)
+    await _answer(db, f"ask-{tag}", by=by, hours_ago=hours_ago)
+    await db.execute(
+        """
+        INSERT INTO codaf.mcp_write_approvals
+          (approval_id, team_id, launched_by, factory_id, tool_name, args_json, args_sha256,
+           status, approved_by, approved_at, mcp_service)
+        VALUES (%s, 't1', %s, 'f1', 'create_ticket', '{}', 'sha', 'executed', %s,
+                NOW() - make_interval(hours => %s), 'system.ai.genie_one_mcp')
+        """,
+        (f"mcp_{tag}", by, by, hours_ago),
+    )
+    await _run(db, f"flag-{tag}", state="in_review", issue_number=issue + 3)
+    cur = await db.execute(
+        """
+        INSERT INTO codaf.events (team_id, launched_by, factory_id, run_id, source, type, data)
+        VALUES ('t1', %s, 'f1', %s, 'run_folder', 'run_results', %s::jsonb)
+        RETURNING event_id
+        """,
+        (OWNER, f"flag-{tag}", json.dumps({"judge_flags": [{"tool": "Bash", "blocked": False}]})),
+    )
+    event = await cur.fetchone()
+    assert event is not None
+    await db.execute(
+        """
+        INSERT INTO codaf.judge_flag_dismissals
+          (results_event_id, run_id, team_id, launched_by, factory_id, dismissed_at)
+        VALUES (%s, %s, 't1', %s, 'f1', NOW() - make_interval(hours => %s))
+        """,
+        (event[0], f"flag-{tag}", by, hours_ago),
+    )
+    return [f"proposal:{intake[0]}", f"command:{request_id}", f"question:ask-{tag}",
+            f"tool_write:mcp_{tag}", f"flag:flag-{tag}"]
 
 
 def _by_id(view: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -487,6 +552,55 @@ async def test_approvals_offer_only_the_actions_a_route_accepts(
     assert (items["command"]["actions"], items["command"]["requires_hold"]) == (["deny"], False)
     assert items["command"]["command"]["not_approvable_reason"] == "Writes outside the repo"
     assert items["tool_write"]["actions"] == ["deny"]
+
+
+async def test_approvals_list_the_owners_recent_decisions_with_their_receipts(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    # #220: a receipt survives a reload, under its turn and in Needs you
+    await _factory(db_conn)
+    recent = await _decided_of_every_kind(db_conn, OWNER, "new", 10)
+    await _decided_of_every_kind(db_conn, OWNER, "old", 20, hours_ago=48)
+
+    items = await _json(_app(db_conn), "/api/approvals")
+
+    assert {a["approval_id"]: (a["status"], a["receipt"], a["actions"]) for a in items} == dict(
+        zip(recent, [("approved", "Approved", []), ("approved", "Allowed", []),
+                     ("answered", "Answered", []), ("approved", "Allowed", []),
+                     ("dismissed", "Dismissed", [])], strict=True)
+    )
+    assert all(a["decided_at"] and a["requires_hold"] is False for a in items)
+    [proposal] = (a["proposal"] for a in items if a["kind"] == "run_proposal")
+    assert proposal["runs"][0]["title"] == "ticket new"
+
+
+async def test_an_approval_looks_up_by_id_but_never_as_another_users_decision(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    await _factory(db_conn)
+    theirs = await _decided_of_every_kind(db_conn, "someone-else", "x", 10)
+    await _run(db_conn, "run-old", state="done", issue_number=30)
+    denied = await _blocked_command(db_conn, "run-old", "rm -rf build")
+    await db_conn.execute(
+        """
+        UPDATE codaf.run_approval_requests
+        SET status = 'rejected', decided_by = %s, decided_at = NOW() - INTERVAL '30 days'
+        WHERE request_id = %s
+        """,
+        (OWNER, denied),
+    )
+    await _run(db_conn, "run-ask", state="awaiting_input", issue_number=31)
+    app = _app(db_conn)
+
+    old = await _json(app, f"/api/approvals/command:{denied}")
+    pending = await _json(app, "/api/approvals/question:run-ask")
+
+    assert (old["status"], old["receipt"], old["command"]["command"]) == (
+        "denied", "Denied", "rm -rf build")
+    assert (pending["status"], pending["actions"]) == ("pending", ["answer"])
+    assert [a["approval_id"] for a in await _json(app, "/api/approvals")] == ["question:run-ask"]
+    for approval_id in [*theirs, "command:abc", "nope:1", "question:missing"]:
+        assert (await _get(app, f"/api/approvals/{approval_id}")).status_code == 404, approval_id
 
 
 async def test_dismissing_flagged_content_stops_it_waiting_until_new_flags_arrive(
