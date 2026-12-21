@@ -105,7 +105,8 @@ Tests: `tests/test_skill*_187.py`, `test_skills_*_187.py`, `test_url_scan_187.py
   that is always removed, then read with `tarfile` `r|` behind a 128 MiB decompression fuse.
 - **UC name:** `<cat>.<schema>.<skill>` read through the Files API with the secure-code token.
 - **Main agent:** `list_skills`, `load_skill`, `read_skill_files` FunctionTools (in
-  `MAIN_AGENT_TOOLS`), pinned to the owner's schema; names are bare skill ids (no dots, so no other
+  `MAIN_AGENT_TOOLS`). Since #264 a built-in name is served from the app bundle and the rest
+  from the owner's schema (`builtin-skills-on-264.md`); names are bare skill ids (no dots, so no other
   schema), paths go through `check_path`. `SkillsMcpClient` refuses any remote tool outside
   `READ_TOOLS` and never lists `skill_*` tools. Token: the turn's (OBO, else broker), in memory.
   **OBO reaching `/ai-gateway/skills/` is not verified live** (the app has the `ai-gateway` scope).
