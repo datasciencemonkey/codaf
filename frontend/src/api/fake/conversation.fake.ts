@@ -144,6 +144,7 @@ export function seedConversation(name: ScenarioName, world: World): FakeConversa
         ],
       };
     case "prShipped":
+    case "archive":
       // A long history: more than one page, so scrolling up loads older turns
       return {
         ...emptyConversation(),

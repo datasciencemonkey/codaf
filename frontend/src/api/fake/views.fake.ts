@@ -27,6 +27,15 @@ const TERMINAL = new Set(["in_review", "done", "failed", "cancelled", "closed_un
 const iso = (ms: number) => new Date(ms).toISOString();
 /** As live (`_trusted_repo_base`): a link only for an owner/name repo, never for one kept as a URL. */
 const repoUrl = (repo: string) => (/^[\w.-]+\/[\w.-]+$/.test(repo) ? `https://github.com/${repo}` : null);
+/** Finished: shipped, stopped, cancelled or failed (`run_archive.ARCHIVABLE_STATES`, #266). */
+export const ARCHIVABLE = new Set(["in_review", "done", "needs_human", "closed_unmerged", "cancelled", "failed"]);
+
+/** The attempt chain (#266): every run of `run`'s ticket, oldest attempt first. */
+export function chainOf(world: World, run: FakeRun): FakeRun[] {
+  return world.runs
+    .filter((r) => r.factory_id === run.factory_id && r.issue_number === run.issue_number)
+    .sort((a, b) => a.attempt - b.attempt);
+}
 
 function factoryOf(world: World, run: { factory_id: string }) {
   return world.factories.find((f) => f.factory_id === run.factory_id);
@@ -117,9 +126,8 @@ export function runView(world: World, run: FakeRun): RunView {
             deleted_at: null,
           };
   const pr = run.pr_url?.match(/\/pull\/(\d+)/);
-  const chain = world.runs
-    .filter((r) => r.factory_id === run.factory_id && r.issue_number === run.issue_number)
-    .sort((a, b) => a.attempt - b.attempt);
+  const chain = chainOf(world, run);
+  const archived = Boolean(run.archived_at);
   return {
     run_id: run.run_id,
     seq: run.seq ?? run.issue_number,
@@ -142,7 +150,8 @@ export function runView(world: World, run: FakeRun): RunView {
     omni_session: run.omni_session ?? null,
     trace_url: null,
     pr: pr && run.pr_url ? { url: run.pr_url, number: Number(pr[1]), state: run.pr_state ?? null } : null,
-    needs_you: needsYouOf(world, run),
+    // Archived (#266): it needs nothing from the owner and is restored, not retried
+    needs_you: archived ? null : needsYouOf(world, run),
     outcome: { summary: run.summary ?? null, reason: null },
     guardrails: {
       hook_denials_total: 0,
@@ -153,10 +162,9 @@ export function runView(world: World, run: FakeRun): RunView {
     },
     evidence: evidenceOf(run.results),
     can_cancel: ACTIVE.has(run.state),
-    can_retry: run.state === "failed" || run.state === "needs_human",
-    // #266: the fake archives nothing; a chain is the ticket's attempts, oldest first
-    archived_at: null,
-    can_archive: chain.every((r) => !ACTIVE.has(r.state)),
+    can_retry: !archived && (run.state === "failed" || run.state === "needs_human"),
+    archived_at: run.archived_at ?? null,
+    can_archive: !archived && chain.every((r) => ARCHIVABLE.has(r.state)),
     chain_run_ids: chain.map((r) => r.run_id),
   } satisfies RunView;
 }
@@ -164,7 +172,9 @@ export function runView(world: World, run: FakeRun): RunView {
 /** `GET /api/floor`: unfinished runs plus a page of Shipped, newest first. */
 export function runsView(world: World, q: URLSearchParams): RunsView {
   const repo = q.get("repo");
-  const all = world.runs
+  // #266: archived runs are on the Archive page only, out of every count here
+  const live = world.runs.filter((r) => !r.archived_at);
+  const all = live
     .map((r) => runView(world, r))
     .filter((r) => !repo || r.repo === repo)
     .sort((a, b) => b.seq - a.seq);
@@ -172,7 +182,7 @@ export function runsView(world: World, q: URLSearchParams): RunsView {
   const start = Number(q.get("shipped_cursor") ?? 0) || 0;
   const page = shipped.slice(start, start + SHIPPED_PAGE);
   const runs = start > 0 ? page : [...all.filter((r) => r.pr === null), ...page].sort((a, b) => b.seq - a.seq);
-  const repos = [...new Set(world.runs.map((r) => factoryOf(world, r)?.config.repo ?? "unknown/repo"))].map(
+  const repos = [...new Set(live.map((r) => factoryOf(world, r)?.config.repo ?? "unknown/repo"))].map(
     (name): RepoSummary => {
       const mine = all.filter((r) => r.repo === name);
       const latest = mine.map((r) => r.last_event_at).filter(Boolean).sort().pop() ?? null;
@@ -192,8 +202,7 @@ export function runsView(world: World, q: URLSearchParams): RunsView {
     repos,
     shipped_total: shipped.length,
     shipped_cursor: start + SHIPPED_PAGE < shipped.length ? String(start + SHIPPED_PAGE) : null,
-    // The fake archives nothing (#266)
-    archived_total: 0,
+    archived_total: world.runs.length - live.length,
   } satisfies RunsView;
 }
 
