@@ -128,7 +128,7 @@ components:
 
 # Design System: PartyFact Floor
 
-Scope: the Floor, the app's one screen since S9 (#249): every URL opens it at `#floor` (`frontend/src/floor/`, every class `fp-*`), and the old workstation, Home and Launch are gone. Tokens live in `frontend/src/styles.css` `:root` and `:root[data-theme="dark"]`; the rest of `styles.css` (the `codaf-*` rules) now skins only what the Floor does not draw itself: the A2UI replies in the agent panel, the Command Palette and the hidden Browser Terminal (`--console-*`), and a guard test fails on any `codaf-*` rule nothing renders. The detector (`cell/eventDisplay/`) carries its own sheet, `eventDisplay.styles.css`: its `--pf-*` palette on the token-only `.pf-tokens` and the `.pf-det-*` marks. Spec: `docs/superpowers/specs/2026-12-20-partyfact-floorplan-design.md` §5. Light and dark are both first class; every value above is the light value, dark values are in `.impeccable/design.json`.
+Scope: the Floor, the app's working screen since S9 (#249): every URL opens it at `#floor` (`frontend/src/floor/`, every class `fp-*`), and the old workstation, Home and Launch are gone. Since #271 a new Home (`#home`, `floor/home.styles.css`) sits in front of it as the drawing set's cover sheet, reached from the brand and ⌘K; the bare URL still opens the Floor. Tokens live in `frontend/src/styles.css` `:root` and `:root[data-theme="dark"]`; the rest of `styles.css` (the `codaf-*` rules) now skins only what the Floor does not draw itself: the A2UI replies in the agent panel, the Command Palette and the hidden Browser Terminal (`--console-*`), and a guard test fails on any `codaf-*` rule nothing renders. The detector (`cell/eventDisplay/`) carries its own sheet, `eventDisplay.styles.css`: its `--pf-*` palette on the token-only `.pf-tokens` and the `.pf-det-*` marks. Spec: `docs/superpowers/specs/2026-12-20-partyfact-floorplan-design.md` §5. Light and dark are both first class; every value above is the light value, dark values are in `.impeccable/design.json`.
 
 ## Overview
 
@@ -166,7 +166,7 @@ Restrained: Navy and Oat neutrals carry everything; colour appears only as meani
 - **Ok / Warn / Err**: connection dots, the joined hairline, PASS / WARN / FAIL verdict outlines, toast tones. Outline and text only, no tinted fills on the Floor.
 
 ### Named Rules
-**The One Lava Rule.** Exactly one Lava fill on any Floor screen: the Next line's action. A resting "waiting for you" mark is drawn in ink, not Lava; if a second Lava element appears, one of them is wrong. On the first-run stage the Next line carries no action (the sign-in cards act inline), and the request beam's round send button becomes the one Lava fill once there is text to send.
+**The One Lava Rule.** Exactly one Lava fill on any Floor screen: the Next line's action. A resting "waiting for you" mark is drawn in ink, not Lava; if a second Lava element appears, one of them is wrong. On the first-run stage the Next line carries no action (the sign-in cards act inline), and the request beam's round send button becomes the one Lava fill once there is text to send. On Home the one fill is Open the Floor: Home's Next line keeps its sentence, its action is a quiet text button, and its "Review" is dropped (the Floor is the review).
 
 **The Shape-First Rule.** Every state is a shape plus a word; colour is the third signal, never the only one.
 
@@ -176,6 +176,7 @@ Restrained: Navy and Oat neutrals carry everything; colour appears only as meani
 
 ### Hierarchy
 - **Display** (500, 56/60, -0.03em; 36/40 under 640 px, balanced, 11ch): the first-run headline "What do you want validated?" only. On that screen it, not the Next line, is the one oversized element.
+- **Home display** (500, 80/96, -0.035em; 56/64 under 1180 px, 36/40 under 640 px): Home's h1, two sentences on two lines, the second in Ink Muted. The brand's 8 px type scale and 120 % headline leading; its lede is 20/32 Ink Secondary (16/24 on phones).
 - **Next** (500, 22/28, -0.01em; 15/24 under 640 px): the Next line sentence and overlay titles. It is the screen's one oversized element (spec §1) everywhere but the first-run stage.
 - **Title** (500, 15/24): the brand name, a waiting row's question. Shell base text is 15/24.
 - **Body** (400 or 500, 13/20): rows, buttons, links, sheet lines.
@@ -207,7 +208,7 @@ Flat. Depth is hairlines and one glass layer.
 - **3 px** (`--radius`) on controls, tags, kbd, verdicts, toasts. **0** on rows, sections, the Next line. **6 px** (`--radius-lg`) on popovers and sheets (0 when full-screen on phones). Circles only for dots, the switch, the hold ring and the first-run request beam's send button (it sits on the detector's round core, as on Launch).
 - **Hairlines:** 1 px `--rule` replaces cards everywhere; dashed hairlines mean "not set up / unknown".
 - **State marks:** authored SVG, 16 px grid, 1.5 px stroke, `currentColor` (`StateMark.tsx`): queued (ring), starting (ring + quarter wedge), working (ring + dot), publishing (ring + three-quarter wedge), waiting (double ring), shipped (filled square), stopped (filled bar), cancelled (outlined square).
-- **Registration grid:** `.fp-shell::before`, 1 px dots at 24 px pitch, masked by a radial ellipse densest under the Floor column (half the dock and its gap left of centre on wide screens) so it fades toward the edges; fixed, non-interactive.
+- **Registration grid:** `.fp-shell::before`, 1 px dots at 24 px pitch, masked by a radial ellipse densest under the Floor column (half the dock and its gap left of centre on wide screens) so it fades toward the edges; fixed, non-interactive. Home hides it and draws its own line grid (below).
 
 ## Components
 
@@ -243,6 +244,16 @@ Every Floor button is skinned through the **`--fp-btn-*` contract**: the base is
   - **In flight:** the step label ("Thinking", or the agent's own) and a mono elapsed timer until the first chunk; then a 2 × 18 px Lava caret under the newest chunk while it streams (the only Lava besides the next action), and each new block fades in over `--dur-1` (none under reduced motion). No shimmer.
   - **Decisions under a turn:** S4's Approval card, in its compact (phone) layout while docked. After a decision, one mono receipt line ("✓ Approved 14:02").
   - **Composer:** Canvas field in a Rule Strong box, 3 px radius, the focus ring on the box; 15/24 (16 px on phones); a 32 px Ink send button (44 px on phones), outlined and muted while it can't send.
+
+### Home (#271, `Home.tsx`, `InteractiveGrid.tsx`, `home.styles.css`)
+
+The cover sheet of the drawing set: the plan above, a title strip at its foot. It reads nothing itself: FloorShell hands it the Floor's own Next line, counts and connections.
+
+- **Page** (`.fp-home`): stands in for the Floor's `.fp-stage` (so the agent panel dims and covers it the same way), at least the viewport under the bar, a flex column of the plan and the strip. Its column (`.fp-home-col`) is the Floor's: 720 px at the Floor's x, so Home and the Floor share an edge.
+- **Plan grid** (`.fp-grid`, a port of Magic UI's Interactive Grid Pattern, MIT, credited in the source): 48 px cells (two dot pitches) drawn as one SVG `<pattern>` of 1 px lines in ink at 9 % (8 % dark), masked like the dot grid. Its lines run through the column's left edge and end on a line at the strip's top (measured on resize, never per frame). The cell under a mouse or pen fills ink at 7 % (9 % dark) at once and fades out over `--dur-4` linear (a CSS animation, so it always ends), at most 8 lit cells at once; the lit cell also carries the approval card's two 2 px ink crop corners, which glide cell to cell (`--dur-1`). Touch lights nothing; reduced motion draws the grid and lights nothing; at rest nothing runs. `aria-hidden`.
+- **Display and lede** (Home display above), then two 48 px actions: **Open the Floor** (`.fp-home-open`, a link, the one Lava fill, Navy text, its arrow moves 4 px on hover) and **Tell the agent what to validate** (`.fp-home-ask`, Canvas fill so the lines never run through it, Rule Strong border, a ⌘J kbd hint; it opens the agent panel's composer, or the first-run stage's while the tutorial holds the panel). Stacked full width on phones, the kbd hidden.
+- **Title strip** (`.fp-home-strip`): full bleed, Oat Medium (`--rail`; Navy 800, `--surface-subtle`, in dark), a Rule Strong top. In the column: the NEXT row (96 px label column, the 22/28 sentence, `aria-live`, a quiet text action) over a Rule, then four cells split by Rule hairlines: Needs you, Working and Shipped (144 px each, three grid cells; the Floor's waiting, working and shipped marks in ink beside the Label, the count in Mono 24/32 tabular) and Connections (each sign-in's dot, name and state word; one button that opens the Connections popover). A count the Floor could not read is a muted em dash ("Unknown", or "Checking" until the first read), never a stale or made-up number. On phones the Next row stacks its action under the sentence, the counts take thirds and Connections a full row, and the strip runs on under the resting pill.
+- **Top bar:** the mark and name are a link to Home (`.fp-brand-link`, underlined on hover, 44 px on phones); they are the page's h1 on the Floor, and on Home the display is (`aria-current="page"` on the link).
 
 ### The runs surface (S1, `runs.styles.css`)
 

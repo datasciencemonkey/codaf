@@ -69,21 +69,29 @@
   stroke-width: 1;
 }
 
-/* Magic UI's timing on the Floor's clock: a quick fill in, a slow fade out */
+/*
+ * Magic UI's look on the Floor's clock: a cell lights at once and fades out slowly behind the
+ * pointer. The fade is an animation, not a transition, so it always runs and always ends (a
+ * transition from a value that never painted does not start, and its cell would never leave):
+ * the cell is dropped on its `animationend`. Linear: an ease-out fade leaves no trail.
+ */
 .fp-grid-cell {
   fill: var(--fp-grid-lit);
   fill-opacity: 0;
-  /* Out on the runs surface's linear: an ease-out fade would leave no trail behind the pointer */
-  transition: fill-opacity var(--dur-4) linear;
+  animation: fp-grid-fade var(--dur-4) linear;
 }
 
 .fp-grid-cell[data-lit] {
   fill-opacity: 1;
-  transition-duration: var(--dur-1);
+  animation: none;
 }
 
-@starting-style {
-  .fp-grid-cell[data-lit] {
+@keyframes fp-grid-fade {
+  from {
+    fill-opacity: 1;
+  }
+
+  to {
     fill-opacity: 0;
   }
 }

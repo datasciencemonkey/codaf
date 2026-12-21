@@ -38,7 +38,7 @@ import { cellAt, dimAll, GRID_CELL, gridPhase, lightCell, settle, type LitCell }
  * - The pointer is read on the host (the page), not per square, so the grid sits under the
  *   content with `pointer-events: none` and never takes a click, a selection or a hover.
  * - Nothing runs at rest: no timer and no frame loop. A move that stays in its cell sets no
- *   state; the fades are CSS transitions, and a faded cell leaves on its own `transitionend`.
+ *   state; the fade is a CSS animation, and a faded cell leaves on its own `animationend`.
  * - Mouse and pen only (a touch scroll lights nothing), and with reduced motion the grid is
  *   drawn but never lit.
  * - Lines run through the Floor column's edge (`alignRef`) and along the top of `stopRef`,
@@ -158,7 +158,7 @@ export function InteractiveGrid({ alignRef, stopRef }: InteractiveGridProps) {
           y={at(c).y + 1}
           width={GRID_CELL - 1}
           height={GRID_CELL - 1}
-          onTransitionEnd={() => settled(c.key)}
+          onAnimationEnd={() => settled(c.key)}
         />
       ))}
       {/* Mounted only while a cell is lit, so the corners come back in place, never gliding in */}
