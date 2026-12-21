@@ -51,7 +51,7 @@ from codaf.execution.sandbox import (
     SandboxAttemptRecord,
 )
 from codaf.gate.evaluator import GateContext, GateEvaluator, TicketGateInput
-from codaf.gate.holds import GateHold, base_commit_hold, gate_hold
+from codaf.gate.holds import GateHold, base_commit_hold, gate_hold, sandbox_hold
 from codaf.github.errors import GitHubAPIError, GitHubRateLimitError
 from codaf.interfaces.sandbox import SandboxState
 from codaf.interfaces.worker import HardeningFailedError, WorkerHardeningUnavailableError
@@ -864,6 +864,7 @@ class FactoryWorker:
                 # still being created (the Floor says "Waiting for Sandbox <name>").
                 box = await reusable.reuse_box_for(db, str(owner))
                 if box is not None and await self._box_busy(db, box):
+                    self._holds[run_id] = sandbox_hold(box.sandbox_id)  # #302
                     continue
 
             # #145: an approved run is queued at 'HEAD'. Pin it to the default branch's commit

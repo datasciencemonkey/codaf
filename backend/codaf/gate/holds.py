@@ -57,6 +57,14 @@ def base_commit_hold(repo: str, branch: str) -> GateHold:
     )
 
 
+def sandbox_hold(name: str) -> GateHold:
+    """After the Gate (#290): the owner's reusable Sandbox takes one run at a time."""
+    return GateHold(
+        "reusable_sandbox",
+        f"Waiting for Sandbox {name}: another run is using it, or it is still being set up.",
+    )
+
+
 def gate_hold(decision: GateDecision, ticket: TicketGateInput, ctx: GateContext) -> GateHold:
     """The words for a Gate ``decision`` that did not allow ``ticket`` under ``ctx``."""
     check = str(decision.failed_check)

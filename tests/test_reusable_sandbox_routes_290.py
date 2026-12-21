@@ -15,6 +15,7 @@ from tests.fake_sandbox import InMemorySandboxClient
 
 from codaf.auth.middleware import issue_csrf_token
 from codaf.execution import reusable
+from codaf.github.vault import GitHubTokenVault
 from codaf.interfaces.sandbox import SandboxSpec
 from test_floorplan_views_198 import BASE_URL, OWNER, _app, _factory, _json, _post, _run
 from test_run_archive_266 import _delete
@@ -161,8 +162,12 @@ async def test_the_floor_says_which_sandbox_a_queued_run_waits_for_and_keeps_the
         (BOX, BOX, OWNER),
     )
 
+    app.state.github_vault = GitHubTokenVault(client_id="Iv1.test")  # held for GitHub first
+    app.state.github_vault.set_token_for_testing("gho_test_memory_only", scopes=("repo",))
     runs = {r["run_id"]: r for r in (await _json(app, "/api/floor"))["runs"]}
     assert runs["run-b"]["waiting_for_sandbox"] == BOX
+    assert runs["run-b"]["held_reason"]["check"] == "reusable_sandbox"  # #302, before a tick
+    assert BOX in runs["run-b"]["held_reason"]["caption"]
     assert runs["run-a"]["waiting_for_sandbox"] is None
     assert runs["run-a"]["sandbox"]["reusable"] is True
 
@@ -171,6 +176,7 @@ async def test_the_floor_says_which_sandbox_a_queued_run_waits_for_and_keeps_the
                           "ended_at = NOW() WHERE run_id = 'run-a'")
     runs = {r["run_id"]: r for r in (await _json(app, "/api/floor"))["runs"]}
     assert runs["run-b"]["waiting_for_sandbox"] is None
+    assert runs["run-b"]["held_reason"] is None
     link = runs["run-a"]["sandbox"]
     assert (link["state"], link["deleted_at"], link["reusable"]) == ("ended", None, True)
 

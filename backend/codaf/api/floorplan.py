@@ -95,7 +95,7 @@ from codaf.db.pool import request_db_connection
 from codaf.db.repos import MAIN_AGENT_INTAKE_SOURCE, MAX_PENDING_PROPOSALS, FactoryConfig
 from codaf.execution import approvals, omni, reusable
 from codaf.execution.artifacts import safe_read_input_question
-from codaf.gate.holds import GateHold, auth_runway_hold
+from codaf.gate.holds import GateHold, auth_runway_hold, sandbox_hold
 from codaf.github.links import _trusted_repo_base, trusted_issue_url
 from codaf.github.vault import DEFAULT_GITHUB_HOST
 from codaf.memory.conversation import TurnLinks, owner_conversation_id, turn_links
@@ -342,10 +342,14 @@ def _worker_holds(request: Request) -> _WorkerHolds:
     )
 
 
-def _held_reason(row: dict[str, Any], missing: _Missing, worker: _WorkerHolds) -> RunHold | None:
+def _held_reason(
+    row: dict[str, Any], missing: _Missing, worker: _WorkerHolds, sandbox: str | None
+) -> RunHold | None:
     """#302: why the worker has not started this queued run. The install's holds come first
     and are read now, as ``needs_you`` is (so the two agree, and a hold clears the moment the
-    owner connects or signs in); then the Gate's ticket checks from the worker's last pass."""
+    owner connects or signs in); then the Gate's ticket checks from the worker's last pass, then
+    the owner's busy reusable Sandbox (``sandbox``, read now), which the worker checks after
+    the Gate."""
     if row["state"] != "queued" or not row["latest"] or row["archived_at"] is not None:
         return None
     if missing.github:
@@ -367,6 +371,8 @@ def _held_reason(row: dict[str, Any], missing: _Missing, worker: _WorkerHolds) -
             check="paused", caption="Runs are paused, so this one waits. Resume runs to start it."
         )
     held = worker.holds.get(str(row["run_id"]))
+    if held is None and sandbox is not None:  # #290: before the worker's next pass
+        held = sandbox_hold(sandbox)
     if held is None or held.check not in _HOLD_CHECKS:  # a check this contract can't name
         return None
     if held.check == "auth_runway" and missing.auth_ttl_seconds is not None:
@@ -485,6 +491,10 @@ def _run_view(
         evidence=evidence_data,
     )
     archived = row["archived_at"] is not None
+    # #290: the owner's reusable Sandbox is busy (one run at a time) or still being made
+    sandbox = (
+        (waiting_for or {}).get(str(row["launched_by"])) if row["state"] == "queued" else None
+    )
     # An archived run needs nothing from the owner; it is restored, not retried (#266)
     reason = None if archived else _needs_you_reason(row, missing)
     last_event = max(
@@ -517,7 +527,7 @@ def _run_view(
             if reason is None
             else NeedsYou(reason=reason, approval_ids=approval_ids if reason == "approval" else [])
         ),
-        held_reason=_held_reason(row, missing, worker),
+        held_reason=_held_reason(row, missing, worker, sandbox),
         outcome=RunOutcome(summary=results["summary"], reason=results["reason"]),
         guardrails=Guardrails(
             hook_denials_total=results["hook_denials_total"],
@@ -538,10 +548,7 @@ def _run_view(
         ),
         chain_run_ids=[run_id for run_id, _, _ in chain],
         parent_run_id=row["parent_run_id"],
-        # #290: the owner's reusable Sandbox is busy (one run at a time) or still being made
-        waiting_for_sandbox=(
-            (waiting_for or {}).get(str(row["launched_by"])) if row["state"] == "queued" else None
-        ),
+        waiting_for_sandbox=sandbox,
     )
 
 

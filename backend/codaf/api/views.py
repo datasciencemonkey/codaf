@@ -122,12 +122,14 @@ class RunHold(View):
         "spend_cap",
         "auth_runway",
         "base_commit",
+        "reusable_sandbox",
     ] = Field(
         description=(
             "connect_github: GitHub is not connected or not set up (#258); paused: the owner"
             " paused the worker; human_approval through auth_runway: the Gate check that failed"
             " (auth_runway is the sign-in, also when signed out); base_commit: the repo's default"
-            " branch could not be read yet, retried every tick"
+            " branch could not be read yet, retried every tick; reusable_sandbox: the owner's"
+            " reusable Sandbox (waiting_for_sandbox) is busy or still being set up (#290)"
         )
     )
     caption: str = Field(description="What to show in place of the queue position")

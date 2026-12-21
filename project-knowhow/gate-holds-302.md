@@ -70,6 +70,9 @@ from 19:03:11Z (24 h after the last sign-in, minus 4 h) the Gate held every queu
        (an OBO-only build, or a read that raised).
      - A check the `RunHold` literal doesn't name shows no hold, so a new Gate check can never
        fail `/api/floor`.
+  4. Last, with no record from the worker, comes the owner's busy reusable Sandbox
+     (`reusable.waiting_for`, the same read as `RunView.waiting_for_sandbox`, #290). The worker
+     checks the Sandbox after the Gate, so a Gate hold comes first.
 - **`POST /api/auth/secure-code/confirm` and `POST /api/worker/resume` wake the worker**, the
   same way GitHub's poll does (#258). A held run then starts within a second, not on the next
   60 s tick.
@@ -84,6 +87,7 @@ from 19:03:11Z (24 h after the last sign-in, minus 4 h) the Gate held every queu
 | spend_cap | "Waiting for tomorrow (UTC): about $5.00 more would pass this repo's daily spend cap of $25.00 ($22.00 spent today)." |
 | auth_runway | "Sign in again so this run can start: your Databricks sign-in ends in 3 h 27 min, before this run's 4 h time limit." / signed out: "Sign in to Databricks so this run can start." |
 | base_commit | "Waiting to read the newest commit of main on owner/repo. It tries again every minute." |
+| reusable_sandbox | "Waiting for Sandbox pf-box-1a2b: another run is using it, or it is still being set up." The worker checks this after the Gate (#290); the Floor also reads `waiting_for_sandbox` per request, for a run the worker has not reached yet. |
 | connect_github | "Connect GitHub so this run can start: every run ends in a pull request." / "GitHub isn't set up on this app, so this run can't start." |
 | paused | "Runs are paused, so this one waits. Resume runs to start it." |
 
