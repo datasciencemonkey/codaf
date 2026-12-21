@@ -77,16 +77,23 @@ export function WaitingRow({ waiting, now }: { waiting: WaitingItem; now: number
   return (
     <li className="fp-row fp-row-turn" data-key={waiting.key}>
       <span className="fp-bay">{waiting.bay ?? EMPTY}</span>
-      <StateMark mark="waiting" word="Waiting for you" />
+      {/* The section already says it; the word stays for screen readers */}
+      <StateMark mark="waiting" word="Waiting for you" showWord={false} />
       <span className="fp-row-repo">{waiting.repo ?? EMPTY}</span>
       <span className="fp-row-what">
         <span className="fp-row-title">{waiting.title}</span>
       </span>
       <When at={waiting.at} now={now} />
+      {/* Shown whole: the owner decides on exactly this text (a command, a question) */}
       {waiting.detail && (
         <span className="fp-row-detail">
           <span className={waiting.code ? "fp-row-quote fp-code" : "fp-row-quote"}>{waiting.detail}</span>
-          {waiting.agentText && <span className="fp-agent-text">Agent-written</span>}
+          {waiting.agentText && (
+            <>
+              {" "}
+              <span className="fp-agent-text">Agent-written</span>
+            </>
+          )}
         </span>
       )}
     </li>

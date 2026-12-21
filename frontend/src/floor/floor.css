@@ -98,7 +98,7 @@
 
 /* Agent-written text is said in words after the quote, not boxed (§2.8) */
 .fp-agent-text {
-  flex: none;
+  margin-left: var(--space-1);
   font-size: 13px;
   line-height: 20px;
   color: var(--ink-muted);
@@ -532,7 +532,7 @@
 .fp-row-turn {
   grid-template-areas:
     "bay mark repo what when"
-    ". . . detail .";
+    ". . . detail detail";
   row-gap: 2px;
   padding: var(--space-3) 0;
 }
@@ -564,18 +564,16 @@
 
 .fp-row-detail {
   grid-area: detail;
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .fp-row-quote {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   color: var(--ink-secondary);
+}
+
+.fp-row-quote.fp-code {
+  color: var(--ink);
 }
 
 .fp-empty {
@@ -1039,10 +1037,7 @@
       ". detail detail detail";
   }
 
-  .fp-row-detail {
-    flex-wrap: wrap;
-    row-gap: 0;
-  }
+
 
   .fp-overlay-popover .fp-overlay-panel,
   .fp-overlay-sheet .fp-overlay-panel {
