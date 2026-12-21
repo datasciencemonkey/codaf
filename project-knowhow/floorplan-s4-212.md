@@ -126,3 +126,26 @@ command approval is a browser-side re-hash).
 - The hold capture: take a `page.screenshot(clip=…)` while the pointer is still down. An element
   screenshot may scroll, which moves the button out from under the pointer, so `pointerleave`
   releases the hold.
+
+## Review (un-anchored reviewer: "approve with nits", nothing blocking)
+All five minor findings were fixed:
+- **A hold kept running after the button was disabled.** A second finger tapping Deny during a
+  hold sent Deny and then, 600 ms later, Approve. The timer's closure also read a stale `busy`.
+  The fix has two parts:
+  - `HoldButton` ends the hold and the armed step whenever it turns inactive;
+  - `useDecision` keeps one decision in flight per card with a ref, not render state, and
+    always settles (`try/finally`).
+- **Some agent-written strings skipped `revealHidden`**: proposal paths (what the approval binds
+  to), the tool name and service, the flag source, and receipt subjects. They now go through
+  `AgentText`. A receipt says "(agent-written text)" to assistive tech, because one line has no
+  room for the tag.
+- **`HIDDEN_RANGES` gained more invisible code points**: U+034F, U+17B4–U+17B5, U+2028–U+2029,
+  U+FFF9–U+FFFB and the tag characters U+E0000–U+E007F.
+- **No Web Crypto** (a non-secure context) now gets its own words instead of "This changed…",
+  and `plan()` runs inside the `try`, so `decide` really never rejects.
+- **The fake's resume now matches `resume_answered_runs`**: the answered run becomes `done`, and
+  attempt+1 is queued.
+
+The reviewer also noted a design point: a quick mouse click arms the two-step as well, so the
+hold is optional for mouse users too. That is deliberate (hold is never the only path), and the
+spec's cut list allows the two-step for everyone.
