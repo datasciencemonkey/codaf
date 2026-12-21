@@ -235,6 +235,10 @@ describe("AgentPanel", () => {
     // Titled by its first message, with every message it had
     const row = await within(sheet).findByRole("button", { name: /validate acme\/connector: check the User-Agent/ });
     expect(row.textContent).toContain("3 messages");
+    // Closing the sheet gives focus back to the menu button that opened it
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Agent" })).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(more));
   });
 
   it("does not stretch over the Floor while the owner is working on it", async () => {

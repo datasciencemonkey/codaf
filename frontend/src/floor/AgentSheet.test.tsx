@@ -164,5 +164,16 @@ describe("AgentSheet", () => {
 
     fireEvent.click(within(earlier).getByRole("button", { name: /Earlier conversations/ }));
     await waitFor(() => expect(document.activeElement).toBe(within(earlier).getByRole("button", { name: /OAuth token refresh/ })));
+
+    // Closed while one is open: the sheet opens on the list next time, and gives focus back
+    fireEvent.click(within(earlier).getByRole("button", { name: /OAuth token refresh/ }));
+    await within(earlier).findByRole("heading", { name: "validate acme/connector: OAuth token refresh" });
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Agent" })).toBeNull());
+    const opener = screen.getAllByRole("button", { name: /^Agent/ }).find((b) => b.getAttribute("aria-haspopup") === "dialog")!;
+    fireEvent.click(opener);
+    const again = await screen.findByRole("dialog", { name: "Agent" });
+    await within(again).findByRole("button", { name: /OAuth token refresh/ });
+    expect(within(again).queryByRole("heading", { name: "validate acme/connector: OAuth token refresh" })).toBeNull();
   });
 });

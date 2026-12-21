@@ -41,13 +41,15 @@ const messages = (n: number) => (n === 1 ? "1 message" : `${n} messages`);
  */
 export function EarlierConversations({ context }: { context: ConversationsContext }) {
   const { earlier } = context;
-  const { load, opened } = earlier;
+  const { load, opened, close } = earlier;
   const openers = useRef(new Map<string, HTMLButtonElement>());
   const lastOpened = useRef<string | null>(null);
 
   useEffect(() => {
     void load();
   }, [load]);
+  // The sheet always opens on the list: a conversation left open when it closed is not kept
+  useEffect(() => close, [close]);
 
   // Back from a conversation: focus returns to the row that opened it
   useEffect(() => {
@@ -56,7 +58,8 @@ export function EarlierConversations({ context }: { context: ConversationsContex
     lastOpened.current = null;
   }, [opened]);
 
-  if (opened) return <EarlierOpened context={context} />;
+  // Focus moves to the conversation only when its row opened it
+  if (opened) return <EarlierOpened context={context} focusOnOpen={lastOpened.current === opened.conversationId} />;
 
   const { list, listError } = earlier;
   if (!list) {
@@ -105,19 +108,23 @@ export function EarlierConversations({ context }: { context: ConversationsContex
   );
 }
 
-function EarlierOpened({ context }: { context: ConversationsContext }) {
+function EarlierOpened({ context, focusOnOpen }: { context: ConversationsContext; focusOnOpen: boolean }) {
   const { earlier, approvals, allowedHosts, runs, workspaceHost, onFocusRun } = context;
   const opened = earlier.opened!;
   const summary = earlier.list?.conversations.find((c) => c.conversation_id === opened.conversationId) ?? null;
   const head = useRef<HTMLHeadingElement>(null);
   const [said, setSaid] = useState<string | null>(null);
-  useEffect(() => head.current?.focus(), []);
+  const focusFirst = useRef(focusOnOpen);
+  useEffect(() => {
+    if (focusFirst.current) head.current?.focus();
+  }, []);
 
   const { decide } = approvals;
   const { reloadOpened } = earlier;
   const decideHere = async (action: DecisionAction) => {
     const result = await decide(action);
-    void reloadOpened();
+    // Only if the owner is still reading this one (`reloadOpened` checks)
+    void reloadOpened(opened.conversationId);
     return result;
   };
 
@@ -133,7 +140,7 @@ function EarlierOpened({ context }: { context: ConversationsContext }) {
         Read-only{summary ? ` · ${when(summary)} · ${messages(summary.turn_count)}` : ""}
       </p>
       <p className="fp-sheet-said" role="status">
-        {said}
+        {said ?? opened.olderError}
       </p>
       {opened.error ? (
         <p className="fp-sheet-error" role="alert">

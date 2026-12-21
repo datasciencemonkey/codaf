@@ -164,11 +164,15 @@ export function AgentPanel({
   // #303: a new conversation started here or in the Agent sheet; the panel starts over on it
   const { started } = earlier;
   const reloadAfterStart = conversation.reload;
-  useEffect(() => {
-    if (started > 0) void reloadAfterStart();
-  }, [started, reloadAfterStart]);
   const [asking, setAsking] = useState(false);
   const [askError, setAskError] = useState<string | null>(null);
+  useEffect(() => {
+    if (started === 0) return;
+    void reloadAfterStart();
+    // Started here or in the sheet: the question is answered either way
+    setAsking(false);
+    setAskError(null);
+  }, [started, reloadAfterStart]);
   const roomy = useMedia(ROOMY, true);
   const phone = useMedia(PHONE, false);
   const [state, dispatch] = useReducer(panelReducer, null, () => ({
@@ -178,6 +182,12 @@ export function AgentPanel({
   }));
   const { size } = state;
   const open = size !== "pill";
+  // A question asked in the open panel goes with it when the panel collapses
+  useEffect(() => {
+    if (open) return;
+    setAsking(false);
+    setAskError(null);
+  }, [open]);
   const panelRef = useRef<HTMLElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const scope = useMotionScope(panelRef);
@@ -670,8 +680,8 @@ export function AgentPanel({
                 void earlier.startNew().then((out) => {
                   if (!out.ok) return setAskError(out.error);
                   setAsking(false);
+                  // Said once, in the panel's live region (the emptied panel shows it too)
                   setAnnounce(out.said);
-                  notify(out.said, "ok");
                   composerRef.current?.focus();
                 })
               }

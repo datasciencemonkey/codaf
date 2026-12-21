@@ -90,7 +90,8 @@ export function AgentMenu({ items, onFocus, onBlur }: { items: AgentMenuItem[]; 
               className="fp-agent-menu-item"
               tabIndex={-1}
               onClick={() => {
-                close(false);
+                // Focus goes back to More first, so a sheet that opens remembers it as its opener
+                close(true);
                 item.onSelect();
               }}
             >
