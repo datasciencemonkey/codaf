@@ -3,36 +3,36 @@ import type { PartyFactApi } from "../api/client";
 import { useApi } from "../api/context";
 import { mutatingHeaders as headersFor } from "../api/http";
 import { useLiveRefresh } from "../hooks/useLiveRefresh";
-import type { Notice, NoticeTone } from "./workerTruth";
 
 export type LoadState = "loading" | "ready" | "error";
+
+export type NoticeTone = "ok" | "warn" | "err";
+
+/** The one notice on screen: an action's outcome, in words. */
+export interface Notice {
+  text: string;
+  tone: NoticeTone;
+}
 
 /** Applies what a slice read. Every slice's commit of one refresh runs in the same tick. */
 export type Commit = () => void;
 
 /**
  * One slice of live state (runs, attention, connections, …): how it reads, and how it commits.
- * `load` never rejects on a failed read: it skips what it could not read, exactly as the
- * workstation always has. `poll` (the pinned-tab refresh) rejects on a network error or a 5xx,
- * so the session shows "Reconnecting…" and backs off instead of an error page (#96).
+ * `load` never rejects on a failed read: it skips what it could not read. `poll` (the pinned-tab
+ * refresh) rejects on a network error or a 5xx, so the session shows "Reconnecting…" and backs
+ * off instead of an error page (#96).
  */
 export interface LiveSlice {
   load(): Promise<Commit>;
   poll?(): Promise<Commit>;
 }
 
-/** Throws when any read hit a 5xx: the poll's signal to back off. */
-export function failOn5xx(...reads: { status: number }[]): void {
-  const failed = reads.find((r) => r.status >= 500);
-  if (failed) throw new Error(`Background refresh failed (HTTP ${failed.status})`);
-}
-
 /**
  * The owner's session (#201): `/api/me` (CSRF, dev mode, owner, host), the load state, the one
  * notice on screen, and the full refresh every write ends with. Every state hook takes it.
  *
- * In fixture mode (`live: false`, the unit tests' `initialAttention`) nothing is requested and
- * writes are local no-ops, exactly as the workstation's fixture mode always behaved.
+ * In fixture mode (`live: false`) nothing is requested and writes are local no-ops.
  */
 export interface Session {
   api: PartyFactApi;

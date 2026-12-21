@@ -7,7 +7,7 @@ export interface PaletteCommand {
   label: string;
   group: string;
   shortcut?: string;
-  /** Short muted note on the right, e.g. a thread's mode or why an action is unavailable. */
+  /** Short muted note on the right, e.g. why an action is unavailable. */
   hint?: string;
   run: () => void;
 }
@@ -55,7 +55,7 @@ export function CommandPalette({ open, onClose, commands }: Props) {
     }
   }, [filtered.length, activeIndex]);
 
-  // The list scrolls (threads, factories and actions outgrow it), so keep the selection visible.
+  // The list scrolls (a repo per command outgrows it), so keep the selection visible.
   // Keyed on the selection and query, not the list: the app rebuilds its commands on every
   // live-state poll, which must not yank a list the user scrolled by hand.
   useEffect(() => {
@@ -92,7 +92,7 @@ export function CommandPalette({ open, onClose, commands }: Props) {
           <input
             ref={inputRef}
             aria-label="Filter commands"
-            placeholder="Jump to a view, factory or thread, or run an action..."
+            placeholder="Go to a view or a repo's runs, or run an action..."
             value={query}
             onChange={(e) => {
               // Enter runs the best (first) match: a row hovered before typing never keeps the

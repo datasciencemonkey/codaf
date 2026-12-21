@@ -1,7 +1,6 @@
 /**
  * The PartyFact mark: three concentric circles (docs/design/home-launch/reference.html).
- * Home's top bar and the workstation rail draw the same SVG; each passes its own class for size
- * and colour. The drawing is decorative: the brand name beside it is the accessible text.
+ * The Floor's top bar draws it, passing its own class for size and colour. The drawing is decorative: the brand name beside it is the accessible text.
  */
 export function PartyFactMark({ className }: { className: string }) {
   return (

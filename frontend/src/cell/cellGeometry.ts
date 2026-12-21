@@ -4,7 +4,7 @@
  * the WebGL `cellScene` both draw from these values, so the live picture lands on the static one.
  * Same geometry family as Home's detector: the run's line is `runArc`, a circle arc from the core.
  */
-import { polar, runArc, type Arc, type Point } from "../home/eventDisplay/geometry";
+import { polar, runArc, type Arc, type Point } from "./eventDisplay/geometry";
 import type { CellModel } from "./runToCellModel";
 
 export const VIEW = 100;

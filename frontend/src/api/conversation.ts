@@ -71,7 +71,7 @@ function sentTurn(body: unknown): SentTurn | null {
 /**
  * The chat with the main agent: saved threads, a turn and its A2UI stream, and surface events.
  * The contract replaces threads with one conversation per owner (`ConversationView`, D3); the
- * Floor's agent panel uses `sendOwnerTurn` and `streamTurn`, the workstation the rest.
+ * Floor's agent panel uses `sendOwnerTurn`, `streamTurn` and `sendSurfaceEvent`.
  */
 export interface ConversationApi {
   list(): Promise<Read<ConversationSummary[]>>;

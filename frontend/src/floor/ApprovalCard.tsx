@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { formatRelativeTime } from "../components/RunsPanel";
+import { formatRelativeTime } from "./runText";
 import type { ApprovalView, RunView } from "../api/types";
 import { isShowableCommand, type Decision, type DecisionAction } from "../state/approvalDecisions";
 import {

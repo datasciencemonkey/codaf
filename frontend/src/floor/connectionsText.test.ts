@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { EXPIRED_NOTE, githubPollProblem, githubStartProblem, secureCodeProblem } from "./connectionsText";
+import {
+  EXPIRED_NOTE,
+  formatRenewsUntil,
+  githubPollProblem,
+  githubStartProblem,
+  secureCodeProblem,
+} from "./connectionsText";
 
 // Spec §6.5: every sign-in problem reads in plain words, never a status code or a raw backend line.
 
@@ -38,5 +44,15 @@ describe("sign-in problems in plain words", () => {
       emptyCode: "Enter the confirmation code.",
       ownCopy: "That confirmation code didn't match 3 times. Start again.",
     });
+  });
+});
+
+describe("formatRenewsUntil", () => {
+  it("says today, tomorrow, or the date", () => {
+    const base = new Date(2026, 11, 18, 9, 0, 0);
+    const at = (d: Date) => d.getTime() / 1000;
+    expect(formatRenewsUntil(at(new Date(2026, 11, 18, 17, 30)), base)).toBe("17:30 today");
+    expect(formatRenewsUntil(at(new Date(2026, 11, 19, 8, 5)), base)).toBe("08:05 tomorrow");
+    expect(formatRenewsUntil(at(new Date(2026, 11, 21, 8, 5)), base)).toBe("08:05 on Dec 21");
   });
 });

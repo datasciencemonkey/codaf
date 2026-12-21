@@ -1,8 +1,8 @@
 import type { ReactNode, Ref } from "react";
 import type { RunView } from "../api/types";
-import { trackInfo } from "../home/tracks";
+import { trackInfo } from "./tracks";
 import { LiveCell } from "../cell/LiveCell";
-import { judgeScore, parseEvidence, type EvidencePackData } from "../runs/RunResults";
+import { judgeScore, parseEvidence, type EvidencePackData } from "../runs/evidence";
 import { AgentText } from "./ApprovalCard";
 import { guardrailsHashFor } from "./floorRoute";
 import { RunFeed } from "./RunFeed";

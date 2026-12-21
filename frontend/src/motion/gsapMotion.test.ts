@@ -28,6 +28,11 @@ function buildView(): HTMLElement {
   return view;
 }
 
+/** A recipe of the kind a scope plays: from hidden to rest, clearing its inline styles on landing. */
+function stage(gsap: import("./gsapMotion").Gsap, targets: Element | Element[]): void {
+  gsap.fromTo(targets, { opacity: 0, y: 6 }, { opacity: 1, y: 0, duration: 0.2, clearProps: "opacity,transform" });
+}
+
 const TWEENABLE = new Set(["opacity", "x", "y", "scale"]);
 const CONTROL = new Set([
   "duration",
@@ -63,7 +68,7 @@ describe("gsapMotion", () => {
     expect(view.innerHTML).not.toContain("style");
   });
 
-  it("lazy-loads GSAP and plays a view reveal inside a revertible gsap.context()", async () => {
+  it("lazy-loads GSAP and plays a recipe inside a revertible gsap.context()", async () => {
     stubMatchMedia(false);
     // A frozen clock: GSAP's ticker has not dispatched a frame when the first reveal starts. That
     // is the timing this test used to hit at random under load (GSAP then defers the from-state)
@@ -78,7 +83,7 @@ describe("gsapMotion", () => {
     expect(motion.motionEnabled()).toBe(true);
 
     const scope = motion.createMotionScope(() => view);
-    expect(scope.play((g) => motion.revealView(g, view))).toBe(true);
+    expect(scope.play((g) => stage(g, blocks))).toBe(true);
     // Entrance starts hidden, but only through inline opacity/transform
     expect(blocks.every((b) => b.style.opacity === "0")).toBe(true);
     expect(blocks.every((b) => b.style.transform !== "")).toBe(true);
@@ -90,7 +95,7 @@ describe("gsapMotion", () => {
     );
 
     // An interrupted choreography is reverted, never left half-faded
-    scope.play((g) => motion.revealView(g, view));
+    scope.play((g) => stage(g, blocks));
     expect(blocks[0].style.opacity).toBe("0");
     scope.dispose();
     expect(blocks.every((b) => b.style.opacity === "" && b.style.transform === "")).toBe(true);
@@ -99,14 +104,14 @@ describe("gsapMotion", () => {
     // Starting a new choreography on the scope first reverts the one still in flight
     const interrupted = vi.fn();
     scope.play((g) => g.to(blocks[0], { opacity: 0.5, duration: 1, onComplete: interrupted }));
-    scope.play((g) => motion.revealNotice(g, blocks[1]));
+    scope.play((g) => stage(g, blocks[1]));
     expect(gsap!.getTweensOf(blocks[0])).toHaveLength(0);
     expect(blocks[0].style.opacity).toBe("");
     gsap!.getTweensOf(blocks).forEach((t) => t.progress(1));
     expect(interrupted).not.toHaveBeenCalled();
   });
 
-  it("tweens transform and opacity only, across every recipe", async () => {
+  it("tweens transform and opacity only, in both overlay recipes", async () => {
     stubMatchMedia(false);
     const motion = await freshMotion();
     const gsap = (await motion.loadGsap())!;
@@ -132,15 +137,11 @@ describe("gsapMotion", () => {
     const [backdrop, panel, dot] = Array.from(view.children);
 
     motion.createMotionScope(() => view).play((g) => {
-      motion.revealView(g, view, dot);
       motion.revealOverlay(g, backdrop, panel, [dot]);
       motion.dismissOverlay(g, backdrop, panel, () => undefined);
-      motion.revealNotice(g, panel);
-      motion.pulseStatus(g, dot);
     });
-    motion.placeIndicator(panel as HTMLElement, { x: 4, y: 40, width: 200, height: 34 }, true);
 
-    expect(seen.length).toBeGreaterThan(12);
+    expect(seen.length).toBeGreaterThan(6);
     for (const vars of seen) {
       for (const key of Object.keys(vars)) {
         expect(TWEENABLE.has(key) || CONTROL.has(key), `unexpected tween property "${key}"`).toBe(true);
@@ -152,32 +153,13 @@ describe("gsapMotion", () => {
   it("is disabled cleanly under prefers-reduced-motion: reduce", async () => {
     stubMatchMedia(true);
     const motion = await freshMotion();
-    const gsap = (await motion.loadGsap())!;
+    await motion.loadGsap();
     const view = buildView();
-    const pill = view.children[0] as HTMLElement;
     const build = vi.fn();
 
     expect(motion.prefersReducedMotion()).toBe(true);
     expect(motion.motionEnabled()).toBe(false);
     expect(motion.createMotionScope(() => view).play(build)).toBe(false);
     expect(build).not.toHaveBeenCalled();
-
-    // The nav pill still lands on its target — instantly, with no tween
-    motion.placeIndicator(pill, { x: 0, y: 76, width: 216, height: 34 }, true);
-    expect(gsap.isTweening(pill)).toBe(false);
-    expect(pill.style.width).toBe("216px");
-    expect(pill.style.transform).toContain("76px");
-  });
-
-  it("places the nav pill directly before GSAP has loaded", async () => {
-    stubMatchMedia(false);
-    const motion = await freshMotion();
-    const pill = buildView().children[0] as HTMLElement;
-
-    motion.placeIndicator(pill, { x: 0, y: 38, width: 216, height: 34 }, true);
-
-    expect(motion.getGsap()).toBeNull();
-    expect(pill.style.transform).toBe("translate3d(0px, 38px, 0)");
-    expect(pill.style.height).toBe("34px");
   });
 });

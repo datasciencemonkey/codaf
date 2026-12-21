@@ -2,7 +2,7 @@
  * The Guardrails sheet (GuardrailsSheet.tsx, Floorplan spec §2.2, S6 #224): Home's five layers
  * as a numbered list split by hairlines, a small detector whose ring follows the pointer, and
  * the limits under a Rule. Text only reads Floor tokens; the detector reads --pf-* through
- * .pf-tokens (home.css) until S9.
+ * .pf-tokens (cell/eventDisplay).
  */
 
 .fp-guard {

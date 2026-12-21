@@ -1,4 +1,4 @@
-import type { Point } from "../home/eventDisplay/geometry";
+import type { Point } from "../cell/eventDisplay/geometry";
 import { BAND, RINGS, TICK, VIEW, CORE, bandBlock, layoutCell, ringArc } from "../cell/cellGeometry";
 import { runToCellModel, type CellRun } from "../cell/runToCellModel";
 import "./runs.styles.css";

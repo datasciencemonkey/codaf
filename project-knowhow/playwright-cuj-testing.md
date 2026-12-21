@@ -14,7 +14,10 @@ Every user-facing CoDAF feature and security boundary (CSP, Untrusted Agent Ques
   )
   ```
 
-## Standard E2E CUJ Verification Cycle (`tests/test_e2e_playwright_cuj.py`)
+## Standard E2E CUJ Verification Cycle (`tests/test_e2e_floor_cuj.py`)
+
+Since S9 (#249) the Floor is the only UI and `tests/test_e2e_floor_cuj.py` is the one UI CUJ file (its first-session CUJ carries the CSP, XSS and persistence proofs below); `tests/test_e2e_playwright_cuj.py` is only a forwarding shim for the CI Agent Bricks step. See [`floorplan-s9-249.md`](floorplan-s9-249.md).
+
 1. **Build fresh SPA assets first:** `cd frontend && npm test -- --run && npm run build`.
 2. **Boot real dependencies:**
    - Session-scoped real embedded PostgreSQL 16.2 (`pgserver==0.1.4`) via `pg_dsn` fixture.
@@ -22,7 +25,7 @@ Every user-facing CoDAF feature and security boundary (CSP, Untrusted Agent Ques
 3. **Assert real browser invariants on every cycle:**
    - **Zero console errors & zero uncaught page errors** (this caught a real `/favicon.ico` 404 in Chrome!).
    - **Real Chrome CSP enforcement:** inject `<img src="https://evil.example/tracking-pixel.gif">` via `page.evaluate` and assert `window.addEventListener("securitypolicyviolation", ...)` fires with `img-src`.
-   - **Real XSS / phishing inertness:** seed adversarial `<script>window.__xss=1</script> [phish](https://evil.example)` in `awaiting_input`, assert `window.__xss === undefined` and zero `<a>` tags rendered inside the `"Untrusted Agent Question"` banner.
-   - **Real end-to-end persistence:** click real UI buttons (Create Factory, Approve Ticket, Send Answer, Submit A2UI turn, Activate/Promote Preference, run live command in WebSocket Terminal, Pause/Resume Worker) and query **real PostgreSQL 16.2** afterward to confirm durable DB state.
+   - **Real XSS / phishing inertness:** give agent-written text adversarial markup (the first session's blocked call carries `<img src=x onerror=window.__xss=1>` in its reason), assert `window.__xss === undefined` and zero `<a>`/`<img>` inside the card. An approvable command itself can't carry markup: the app's `assess()` refuses anything not plain to read.
+   - **Real end-to-end persistence:** click real UI buttons (sign in, send a turn, approve a proposal, hold to allow, answer, deny, turn on skills, pause new runs) and query **real PostgreSQL 16.2** afterward to confirm durable DB state.
    - **Capture visual screenshots:** pass `CODAF_CUJ_SCREENSHOT_DIR` pointing into git-ignored `.factory/code-a-f/cuj-screenshots/` and visually inspect PNGs before opening the PR.
 4. **Iterate until green:** if Playwright surfaces any layout, 404, CSP, WebSocket, or persistence issue, fix it with a regression test, commit atomically, and re-run the full CUJ cycle.

@@ -1,5 +1,5 @@
 /**
- * The Floor's motion (Floorplan spec §4, #228), on the workstation's GSAP runtime
+ * The Floor's motion (Floorplan spec §4, #228), on the shared GSAP runtime
  * (`gsapMotion.ts`: the lazy `loadGsap()` chunk, `motionEnabled()` for reduced motion).
  *
  * One clock and one curve: every duration is a number of 70 ms beats (`--dur-1` … `--dur-4`),

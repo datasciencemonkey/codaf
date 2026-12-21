@@ -1,14 +1,13 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ConnectionsView } from "../api/types";
-import { EventDisplaySvg } from "../home/eventDisplay/EventDisplaySvg";
-import { EMPTY_EVENT } from "../home/eventDisplay/model";
+import { EventDisplaySvg } from "../cell/eventDisplay/EventDisplaySvg";
+import { EMPTY_EVENT } from "../cell/eventDisplay/model";
 import type { ConnectionFlows } from "../state/useConnectionFlows";
 import type { ViewState } from "../state/useView";
 import { allowedHref } from "./approvalText";
 import { databricksCard, githubCard } from "./ConnectionsPopover";
 import { DeviceCodeCard } from "./DeviceCodeCard";
 import type { Station, StationId } from "./firstRunStep";
-import { useDetectorStyles } from "./detectorStyles";
 import { bayNumber } from "./floorModel";
 import { StartComposer } from "./StartComposer";
 import type { FirstRunState } from "./useFirstRun";
@@ -246,7 +245,6 @@ export function FirstRun({
 }: FirstRunProps) {
   const titleId = useId();
   const fieldRef = useRef<HTMLInputElement>(null);
-  useDetectorStyles();
   const [text, setText] = useState("");
   const step = state.step!;
   const news = useStationNews(step.stations);

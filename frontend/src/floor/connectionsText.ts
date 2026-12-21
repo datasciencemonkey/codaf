@@ -107,3 +107,17 @@ export function spellCode(code: string): string {
   return code.split("").join(" ");
 }
 
+
+const pad2 = (n: number) => (n < 10 ? `0${n}` : String(n));
+const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+
+/** "14:05 today", "14:05 tomorrow" or "14:05 on Dec 21" (owner's local time). */
+export function formatRenewsUntil(epochSeconds: number, now: Date): string {
+  const at = new Date(epochSeconds * 1000);
+  const time = `${pad2(at.getHours())}:${pad2(at.getMinutes())}`;
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  if (dayKey(at) === dayKey(now)) return `${time} today`;
+  if (dayKey(at) === dayKey(tomorrow)) return `${time} tomorrow`;
+  const month = at.toLocaleString("en-US", { month: "short" });
+  return `${time} on ${month} ${at.getDate()}`;
+}
