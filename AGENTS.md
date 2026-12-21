@@ -63,7 +63,7 @@ frontend/               # React + TypeScript + Vite + Vitest SPA (@a2ui/react, x
 skills/codaf/           # Packaged Path A Omnigent skill (SKILL.md)
 skills/partner/         # Vendored Partner AI Dev-Kit skills, pinned (VENDORED.md); per-track worker skills
 skills/databricks/      # Vendored Databricks agent skills, pinned (VENDORED.md); every worker gets them
-scripts/                # Tool provisioning, Phase 0 spikes, Marketplace build audit
+scripts/                # Phase 0 spikes, Marketplace build audit, lockfile rewriter
 project-knowhow/        # Durable Markdown learnings captured before EVERY PR (project harness)
 docs/superpowers/specs/ # Approved design specification(s)
 tests/                  # pytest suites (real pgserver==0.1.4 Postgres + bare git repos)
