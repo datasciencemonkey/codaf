@@ -6,13 +6,15 @@
   same JSON schemas, same per-turn context (owner, OBO token, A2UI engine, read allowlist and
   write-approval queue). Parity is by construction; their rules are tested in
   ``tests/test_orchestrator*.py`` and ``tests/test_genie_and_a2ui.py``.
-* **New tools**: ``dispatch_run`` (records a pending launch only; never approves, launches, or
-  changes a Gate input), ``run_status`` (read-only), ``read_evidence`` (the stored evidence
-  pack summary, #187), and the read-only Skills MCP tools (#187, ``build_skills_tools``).
+* **New tools**: ``dispatch_run`` (#221: proposes one run on a public repo named in chat; never
+  approves, launches, or changes an approved ticket or a factory config), ``run_status``
+  (read-only), ``read_evidence`` (the stored evidence pack summary, #187), and the read-only
+  Skills MCP tools (#187, ``build_skills_tools``).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -22,18 +24,21 @@ from agents import FunctionTool, RunContextWrapper
 
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.db.repos import (
+    CHAT_ISSUE_BASE,
     MAIN_AGENT_INTAKE_SOURCE,
+    MAX_INTENT_CHARS,
     MAX_PENDING_PROPOSALS,
-    MAX_PROPOSAL_ISSUES,
+    FactoryConfig,
     FactoryRepo,
     IntakeRepo,
 )
 from codaf.evidence.store import load_evidence_summary
+from codaf.github.parser import compute_ticket_hash
+from codaf.github.public_repo import PublicRepo, lookup_public_repo, repo_slug
 from codaf.llm.orchestrator import cap_tool_result
 from codaf.skills.mcp import skills_tool_call
 
 DISPATCH_SOURCE = MAIN_AGENT_INTAKE_SOURCE
-MAX_DISPATCH_ISSUES = MAX_PROPOSAL_ISSUES
 
 
 REDACTED = "[REDACTED]"
@@ -114,92 +119,186 @@ def _json_tool(
     )
 
 
-async def dispatch_run(
-    conn: DbTarget, *, owner_user: str, factory_id: str, issues: list[int]
-) -> dict[str, Any]:
-    """Record a pending launch for the owner to approve. Never approves, launches or gates.
+RepoLookup = Callable[[str], Awaitable[PublicRepo]]
+_TITLE_CHARS = 120
 
-    Writes exactly one ``codaf.intake`` row (``source='main_agent'``, ``state='queued'``; an
-    identical queued request is reused). It never touches ``codaf.tickets`` approvals,
-    ``codaf.runs``, factory config, or any other Gate input, and never wakes the worker. The
-    owner still approves each ticket in the Attention Queue, and the 6-check Gate runs as today.
+
+def _repo_key(repo: Any) -> str | None:
+    try:
+        return repo_slug(str(repo or "")).lower()
+    except ValueError:
+        return None
+
+
+def chat_ticket_title(intent: str) -> str:
+    """The chat ticket's title (the PR title): the ask's first line, at most 120 characters."""
+    line = next((ln for ln in intent.splitlines() if ln.strip()), "")
+    title = " ".join(line.split())
+    return title if len(title) <= _TITLE_CHARS else title[: _TITLE_CHARS - 1].rstrip() + "…"
+
+
+def repo_factory_id(slug: str) -> str:
+    """The id of a repo's own factory (created by ``dispatch_run`` when the owner has none)."""
+    digest = hashlib.sha256(slug.lower().encode()).hexdigest()[:8]
+    return f"gh-{slug.lower().replace('/', '-')}"[:100] + f"-{digest}"
+
+
+async def _owner_repo_factory(db: Any, *, owner_user: str, slug: str) -> dict[str, Any] | None:
+    """The owner's oldest factory for ``slug`` (any spelling of the repo), or None."""
+    for item in await FactoryRepo(db).list_factories(owner=owner_user):
+        if _repo_key((item.get("config") or {}).get("repo")) == slug.lower():
+            return item
+    return None
+
+
+def _launch_body(issue_number: int) -> str:
+    return json.dumps({"action": "launch", "issues": [issue_number]})
+
+
+async def dispatch_run(
+    conn: DbTarget,
+    *,
+    owner_user: str,
+    repo: str,
+    intent: str,
+    lookup: RepoLookup = lookup_public_repo,
+) -> dict[str, Any]:
+    """Propose one run of ``intent`` on a public GitHub repo. Never approves, launches or gates.
+
+    #221: repos come from chat. The repo must pass the Sandbox clone rules and exist publicly
+    (``lookup``), else nothing is written and the agent can say it cannot find it. Then, in one
+    transaction: the owner's factory for the repo (created when there is none, never changed),
+    one **unapproved** chat ticket holding the ask (``CHAT_ISSUE_BASE`` numbering, the factory's
+    ``allowed_paths``, ``body_hash`` over title and intent; an identical unapproved one is reused),
+    and one ``codaf.intake`` row (``source='main_agent'``) naming it, reused when queued already.
+    The owner approves or dismisses it as a Proposed run in the Attention Queue; approval queues
+    the run and the 6-check Gate decides when it starts, exactly as for a GitHub issue.
     """
-    fid = (factory_id or "").strip()
-    if not isinstance(issues, list) or any(type(i) is not int for i in issues):
-        # No coercion (#184 review): "78" or True must not become a different issue list
-        raise ValueError("issues must be a list of integer issue numbers")
-    wanted = sorted(set(issues))
-    if not fid:
-        raise ValueError("factory_id is required")
-    if not wanted or len(wanted) > MAX_DISPATCH_ISSUES or any(i <= 0 for i in wanted):
-        raise ValueError(f"issues must be 1 to {MAX_DISPATCH_ISSUES} positive issue numbers")
-    body = json.dumps({"action": "launch", "issues": wanted}, sort_keys=True)
-    async with acquire_connection(conn) as db:
-        factory = await FactoryRepo(db).get_factory(fid)
-        if factory is None:
-            return {"status": "factory_not_found", "factory_id": fid}
-        cur = await db.execute(
-            """
-            SELECT issue_number, approved_by IS NOT NULL AND approved_body_hash = body_hash
-            FROM codaf.tickets
-            WHERE factory_id = %s AND issue_number = ANY(%s::int[])
-            """,
-            (fid, wanted),
-        )
-        known = {int(r[0]): bool(r[1]) for r in await cur.fetchall()}
-        if not known:
-            return {"status": "tickets_not_found", "factory_id": fid, "issues": wanted}
-        cur = await db.execute(
-            """
-            SELECT intake_id FROM codaf.intake
-            WHERE factory_id = %s AND source = %s AND body = %s AND state = 'queued'
-            ORDER BY intake_id ASC
-            LIMIT 1
-            """,
-            (fid, DISPATCH_SOURCE, body),
-        )
-        row = await cur.fetchone()
-        if row is None:
+    ask = (intent or "").strip()
+    if not ask or len(ask) > MAX_INTENT_CHARS:
+        raise ValueError(f"intent must be 1 to {MAX_INTENT_CHARS} characters")
+    try:
+        slug = repo_slug(repo)
+    except ValueError:
+        return {
+            "status": "invalid_repo",
+            "repo": str(repo or "")[:200],
+            "note": "Name a public GitHub repo as owner/name or https://github.com/owner/name.",
+        }
+    found = await lookup(slug)
+    if found.status == "not_found":
+        return {
+            "status": "repo_not_found",
+            "repo": slug,
+            "note": "GitHub has no public repo by that name. Tell the owner you can't find it "
+            "and ask them to check the owner/name; never guess another repo.",
+        }
+    if found.status != "found":
+        return {
+            "status": "repo_check_unavailable",
+            "repo": slug,
+            "note": "GitHub could not be reached to check the repo. Nothing was recorded; ask "
+            "the owner to try again shortly.",
+        }
+    title = chat_ticket_title(ask)
+    body_hash = compute_ticket_hash(title, ask)
+    async with acquire_connection(conn) as db, db.transaction():
+        factory = await _owner_repo_factory(db, owner_user=owner_user, slug=found.slug)
+        reuse: int | None = None
+        if factory is not None:
+            fid0 = str(factory["factory_id"])
+            # Serializes this factory's chat-ticket numbering (parallel tool calls in one turn)
+            await db.execute(
+                "SELECT 1 FROM codaf.factories WHERE factory_id = %s FOR UPDATE", (fid0,)
+            )
             cur = await db.execute(
-                "SELECT count(*) FROM codaf.intake WHERE source = %s AND state = 'queued'",
-                (DISPATCH_SOURCE,),
+                """
+                SELECT issue_number FROM codaf.tickets
+                WHERE factory_id = %s AND issue_number > %s AND body_hash = %s
+                  AND approved_by IS NULL
+                ORDER BY issue_number LIMIT 1
+                """,
+                (fid0, CHAT_ISSUE_BASE, body_hash),
             )
-            pending = await cur.fetchone()
-            if pending is not None and int(pending[0]) >= MAX_PENDING_PROPOSALS:
-                # The Attention Queue lists this many; one more would be hidden from the owner
-                return {
-                    "status": "too_many_pending_proposals",
-                    "pending": int(pending[0]),
-                    "note": "Ask the owner to approve or dismiss pending proposals first.",
-                }
-        intake_id = (
-            int(row[0])
-            if row is not None
-            else await IntakeRepo(db).enqueue(
-                team_id=str(factory["team_id"]),
-                launched_by=owner_user,
-                factory_id=fid,
-                source=DISPATCH_SOURCE,
-                body=body,
+            row = await cur.fetchone()
+            reuse = int(row[0]) if row is not None else None
+        if reuse is not None:
+            cur = await db.execute(
+                """
+                SELECT intake_id FROM codaf.intake
+                WHERE factory_id = %s AND source = %s AND body = %s AND state = 'queued'
+                ORDER BY intake_id LIMIT 1
+                """,
+                (fid0, DISPATCH_SOURCE, _launch_body(reuse)),
             )
+            queued = await cur.fetchone()
+            if queued is not None:
+                return _proposed(int(queued[0]), found.slug, ask)
+        cur = await db.execute(
+            "SELECT count(*) FROM codaf.intake WHERE source = %s AND state = 'queued'",
+            (DISPATCH_SOURCE,),
         )
+        pending = int((await cur.fetchone() or (0,))[0])
+        if pending >= MAX_PENDING_PROPOSALS:
+            # The Attention Queue lists this many; one more would be hidden from the owner
+            return {
+                "status": "too_many_pending_proposals",
+                "pending": pending,
+                "note": "Ask the owner to approve or dismiss pending proposals first.",
+            }
+        if factory is None:
+            factory = await FactoryRepo(db).upsert_factory(
+                factory_id=repo_factory_id(found.slug),
+                team_id="default",
+                launched_by=owner_user,
+                owner=owner_user,
+                name=found.slug,
+                config=FactoryConfig(
+                    intent=f"Runs the owner asks for in chat on {found.slug}.",
+                    repo=found.slug,
+                    default_branch=found.default_branch or "main",
+                    execution_target="sandbox",
+                ),
+            )
+        fid, team_id = str(factory["factory_id"]), str(factory["team_id"])
+        number = reuse
+        if number is None:
+            cur = await db.execute(
+                """
+                INSERT INTO codaf.tickets
+                  (factory_id, issue_number, team_id, launched_by, title, body_hash,
+                   depends_on, paths, intent)
+                SELECT %s, COALESCE(MAX(issue_number), %s) + 1, %s, %s, %s, %s, '{}', %s, %s
+                FROM codaf.tickets WHERE factory_id = %s AND issue_number > %s
+                RETURNING issue_number
+                """,
+                (
+                    fid, CHAT_ISSUE_BASE, team_id, owner_user, title, body_hash,
+                    list((factory.get("config") or {}).get("allowed_paths") or ["**"]), ask,
+                    fid, CHAT_ISSUE_BASE,
+                ),
+            )
+            number = int((await cur.fetchone() or (0,))[0])
+        intake_id = await IntakeRepo(db).enqueue(
+            team_id=team_id,
+            launched_by=owner_user,
+            factory_id=fid,
+            source=DISPATCH_SOURCE,
+            body=_launch_body(number),
+        )
+    return _proposed(intake_id, found.slug, ask)
+
+
+def _proposed(intake_id: int, slug: str, intent: str) -> dict[str, Any]:
     return {
         "status": "pending_owner_approval",
         "intake_id": intake_id,
-        "factory_id": fid,
-        "tickets": [
-            {
-                "issue": n,
-                "approval": "approved" if known[n] else "needs_owner_approval",
-            }
-            for n in wanted
-            if n in known
-        ],
-        "unknown_issues": [n for n in wanted if n not in known],
+        "repo": slug,
+        "intent": intent,
         "note": (
             "Pending launch request recorded. Nothing has been approved or launched: the owner "
-            "approves or dismisses it as a Proposed run in the Attention Queue, and every "
-            "approved ticket still waits for the 6-check Gate."
+            "approves or dismisses it as a Proposed run in the Attention Queue, and the 6-check "
+            "Gate still decides when an approved run starts."
         ),
     }
 
@@ -298,14 +397,19 @@ def build_skills_tools(
 
 
 def build_new_tools(
-    conn: DbTarget, *, owner_user: str, secrets: tuple[str, ...] = ()
+    conn: DbTarget,
+    *,
+    owner_user: str,
+    secrets: tuple[str, ...] = (),
+    repo_lookup: RepoLookup = lookup_public_repo,
 ) -> list[FunctionTool]:
     async def _dispatch(args: dict[str, Any]) -> dict[str, Any]:
         return await dispatch_run(
             conn,
             owner_user=owner_user,
-            factory_id=str(args.get("factory_id") or ""),
-            issues=args.get("issues"),  # type-checked in dispatch_run, never coerced
+            repo=str(args.get("repo") or ""),
+            intent=str(args.get("intent") or ""),
+            lookup=repo_lookup,
         )
 
     async def _status(args: dict[str, Any]) -> dict[str, Any]:
@@ -318,18 +422,23 @@ def build_new_tools(
     return [
         _json_tool(
             "dispatch_run",
-            "Record a PENDING launch request for existing GitHub tickets. It never approves, "
-            "launches, or changes Gate inputs: the owner still approves each ticket (Approve & "
-            "Launch in the Attention Queue) before the 6-check Gate runs.",
+            "Propose ONE run on a public GitHub repo for the owner to approve. It checks the repo "
+            "exists, then records a PENDING proposal: it never approves or launches anything. The "
+            "owner approves it in the Attention Queue and the 6-check Gate still decides when it "
+            "starts. `repo_not_found` / `invalid_repo` mean no such public repo: say so.",
             {
-                "factory_id": {"type": "string", "description": "Factory id of the tickets."},
-                "issues": {
-                    "type": "array",
-                    "items": {"type": "integer"},
-                    "description": "GitHub issue numbers already synced into the factory.",
+                "repo": {
+                    "type": "string",
+                    "description": "owner/name or https://github.com/owner/name, as the owner "
+                    "wrote it.",
+                },
+                "intent": {
+                    "type": "string",
+                    "maxLength": MAX_INTENT_CHARS,
+                    "description": "What the run should do, in the owner's words.",
                 },
             },
-            ["factory_id", "issues"],
+            ["repo", "intent"],
             _dispatch,
             secrets,
         ),

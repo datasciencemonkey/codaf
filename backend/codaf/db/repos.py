@@ -154,6 +154,17 @@ MAIN_AGENT_INTAKE_SOURCE = "main_agent"
 MAX_PROPOSAL_ISSUES = 50
 # Pending proposals at once: the Attention Queue lists exactly this many, so none is hidden
 MAX_PENDING_PROPOSALS = 50
+# #221: a run the owner asks for in chat (`dispatch_run(repo, intent)`) has no GitHub issue. Its
+# ticket is numbered above every real issue number, so (factory_id, issue_number) stays unique and
+# the approval and Gate path is unchanged; issue links and `Closes #N` skip these numbers.
+CHAT_ISSUE_BASE = 900_000_000
+# The owner's ask, stored on the chat ticket and on each run (migration 183 CHECKs the same cap)
+MAX_INTENT_CHARS = 4000
+
+
+def is_chat_issue(issue_number: int) -> bool:
+    """True for a chat ticket's number, which names no GitHub issue."""
+    return issue_number > CHAT_ISSUE_BASE
 
 
 class IntakeRepo:
