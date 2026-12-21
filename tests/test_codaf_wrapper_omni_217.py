@@ -250,7 +250,9 @@ def test_an_omni_run_hosts_a_session_that_does_the_task_and_ends_with_result_jso
     assert create == {
         "agent_id": "ag-claude", "host_id": HOST_ID, "workspace": str(work),
         "title": "PartyFact run run_o", "initial_items": [],
+        # #259: the worker skills, which --setting-sources= hides, as in headless runs
         "terminal_launch_args": ["--setting-sources=", "--strict-mcp-config",
+                                 "--plugin-dir", "/home/sandbox-agent/.pf-skills-plugin",
                                  "--permission-mode", "bypassPermissions",
                                  "--disallowedTools=AskUserQuestion"],
     }

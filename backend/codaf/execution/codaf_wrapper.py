@@ -452,13 +452,13 @@ DATABRICKS_CLI = "/usr/local/bin/databricks"
 OMNI_FILE = "omni.json"
 OMNI_HOST_LOG = "omni-host.log"
 CLAUDE_NATIVE_HARNESS = "claude-native"
-# CLAUDE_ISOLATION_ARGS as headless (but no --plugin-dir yet: Omnigent passes its own, and the
-# worker skills in a session are unverified, #239). Claude runs in Omnigent's tmux, so a question
-# dialog would park the turn: no AskUserQuestion (one token, so the list option cannot swallow
-# what Omnigent appends).
+# The headless isolation and worker skills (#239, #259: `--plugin-dir` is repeatable, so the
+# one Omnigent appends loads too). Claude runs in Omnigent's tmux, so a question dialog would
+# park the turn: no AskUserQuestion (one token, so the list option cannot swallow what Omnigent
+# appends).
 OMNI_LAUNCH_ARGS = (
-    *CLAUDE_ISOLATION_ARGS, "--permission-mode", "bypassPermissions",
-    "--disallowedTools=AskUserQuestion",
+    *CLAUDE_ISOLATION_ARGS, "--plugin-dir", CLAUDE_SKILLS_PLUGIN_DIR,
+    "--permission-mode", "bypassPermissions", "--disallowedTools=AskUserQuestion",
 )
 CLAUDE_NATIVE_AGENT_NAME = "claude-native-ui"  # the seeded agent (#199)
 # Omnigent caps a pasted message (8,000 characters without the host's long_session_messages
