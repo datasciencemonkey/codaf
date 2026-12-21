@@ -31,7 +31,8 @@ workstation, Home/Launch, secure-code and v1-loop CUJs into it (Floorplan spec Â
   never the agent's text), and nothing pings once the owner is looking.
 - The runs surface (#209, S1) on runs seeded into the live Postgres across two repos: numbered
   bays with station tracks (the queued one says why the Gate holds it and offers Connect
-  GitHub until GitHub is connected, #260, #302), the Sandbox said in plain words while its URL is null, the repo
+  GitHub until GitHub is connected, #260, #302), the Sandbox said in plain words while its
+  URL is null, the repo
   chips filtering the runs, repo lanes, and a focused bay whose activity arrives over the real
   ``/api/runs/<id>/stream`` SSE; Escape closes it.
 - The agent panel (S2, #210), on ``_live_floor`` with the main agent's model mocked: a
