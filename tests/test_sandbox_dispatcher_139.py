@@ -159,7 +159,6 @@ def _bundle(tmp_path: Path, *, harness: str = "claude") -> Path:
         encoding="utf-8",
     )
     (bundle / "instructions.md").write_text("Do the ticket.", encoding="utf-8")
-    (bundle / "mcp.json").write_text("{}", encoding="utf-8")
     return bundle
 
 

@@ -67,7 +67,6 @@ def test_compiled_bundle_carries_skills_paths_ask_protocol_and_http_mcp_config(
             repo="datasciencemonkey/codaf",
             allowed_paths=["src/**"],
             skills=["superpowers", "tdd"],
-            mcp_services=["system.ai.genie_one_mcp"],
         ),
         issue_number=55,
         branch="codaf/55-run-e2e-55",
@@ -75,7 +74,6 @@ def test_compiled_bundle_carries_skills_paths_ask_protocol_and_http_mcp_config(
         approved_title="Bump VALUE to 99",
         approved_body="Ship #55",
         preferences_prompt="",
-        workspace_host="https://ws.cloud.databricks.com",
     )
     instr_text = (bundle_dir / "instructions.md").read_text(encoding="utf-8")
     assert "superpowers" in instr_text
@@ -83,11 +81,6 @@ def test_compiled_bundle_carries_skills_paths_ask_protocol_and_http_mcp_config(
     # #239: claude no longer loads the repo's CLAUDE.md / AGENTS.md as memory
     assert "`CLAUDE.md` or `AGENTS.md`" in instr_text
     assert "src/**" in instr_text
-    mcp_cfg = json.loads((bundle_dir / "mcp.json").read_text(encoding="utf-8"))
-    assert mcp_cfg["mcpServers"]["system.ai.genie_one_mcp"]["type"] == "http"
-    assert mcp_cfg["mcpServers"]["system.ai.genie_one_mcp"]["url"].startswith(
-        "https://ws.cloud.databricks.com/ai-gateway/mcp-services/"
-    )
 
 
 def test_standalone_codaf_wrapper_cli_produces_bundle_and_result_json(

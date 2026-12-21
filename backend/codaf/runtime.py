@@ -461,7 +461,6 @@ async def bootstrap_runtime(
             conn=pool,
             lease=PostgresLeaderLease(dsn_source),
             broker=broker,
-            workspace_host=ws_host,
             target_resolver=target_resolver,
             publisher=components.build(SLOT_PUBLISHER, component_ctx),
         )

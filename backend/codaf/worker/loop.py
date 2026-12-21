@@ -181,7 +181,6 @@ class FactoryWorker:
         target_resolver: TargetResolver | None = None,
         publisher: GitHubPublisher | None = None,
         origin_repo_resolver: OriginRepoResolver | None = None,
-        workspace_host: str = "https://localhost",
         reap_interval_seconds: float = REAPER_INTERVAL_SECONDS,
         monotonic: Callable[[], float] = time.monotonic,
         pr_check_interval_seconds: float = PR_CHECK_INTERVAL_SECONDS,
@@ -197,7 +196,6 @@ class FactoryWorker:
         self._target_resolver = target_resolver
         self._publisher = publisher
         self._origin_repo_resolver = origin_repo_resolver
-        self._workspace_host = workspace_host
         self.paused = False
         self._epoch = 0
         self.degraded_reason: str | None = None
@@ -844,7 +842,6 @@ class FactoryWorker:
                 # #221: a chat run's own ask (approved with the ticket); else the ticket title
                 approved_body=str(run_intent or t_row[0]),
                 preferences_prompt=pref_ctx,
-                workspace_host=self._workspace_host,
                 parent_run_id=parent_run_id,
                 previous_attempt_context=prev_ctx,
                 owner_decisions=(

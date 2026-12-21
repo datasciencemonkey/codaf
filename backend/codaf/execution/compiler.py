@@ -25,7 +25,6 @@ class RunBundleCompiler:
         approved_title: str,
         approved_body: str,
         preferences_prompt: str,
-        workspace_host: str = "https://localhost",
         parent_run_id: str | None = None,
         previous_attempt_context: dict[str, Any] | None = None,
         owner_decisions: str | None = None,
@@ -42,7 +41,6 @@ class RunBundleCompiler:
             "harness": factory_config.harness,
             "engine": factory_config.engine,
             "wall_clock_limit_seconds": factory_config.wall_clock_limit_minutes * 60,
-            "mcp_services": list(factory_config.mcp_services),
             "skills": list(factory_config.skills),
             "allowed_paths": list(factory_config.allowed_paths),
             "instructions_file": "instructions.md",
@@ -118,18 +116,4 @@ class RunBundleCompiler:
         if preferences_prompt.strip():
             instructions.extend(["", preferences_prompt.strip()])
         instructions_path.write_text("\n".join(instructions) + "\n", encoding="utf-8")
-
-        base_url = workspace_host.rstrip("/")
-        if not base_url.startswith(("http://", "https://")):
-            base_url = f"https://{base_url}"
-        mcp_cfg = {
-            "mcpServers": {
-                svc: {
-                    "type": "http",
-                    "url": f"{base_url}/ai-gateway/mcp-services/{svc}",
-                }
-                for svc in factory_config.mcp_services
-            }
-        }
-        (dest_dir / "mcp.json").write_text(json.dumps(mcp_cfg, indent=2), encoding="utf-8")
         return manifest
