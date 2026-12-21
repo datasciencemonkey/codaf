@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FloorGroup } from "./floorRoute";
-import { repoChips, type RepoCounts } from "./runsModel";
+import { repoChips, repoLabel, type RepoCounts } from "./runsModel";
 import { MarkShape } from "./StateMark";
 import "./runs.styles.css";
 
@@ -27,11 +27,11 @@ function Chip({ repo, pressed, onSelect }: { repo: RepoCounts; pressed: boolean;
       type="button"
       className="fp-chip"
       aria-pressed={pressed}
-      aria-label={`${repo.repo}: ${n} unfinished${repo.needs_you > 0 ? ", needs you" : ""}`}
+      aria-label={`${repoLabel(repo.repo)}: ${n} unfinished${repo.needs_you > 0 ? ", needs you" : ""}`}
       onClick={() => onSelect(repo.repo)}
     >
       {repo.needs_you > 0 && <WaitingDot />}
-      <span className="fp-chip-name">{repo.repo}</span>
+      <span className="fp-chip-name">{repoLabel(repo.repo)}</span>
       <span className="fp-chip-count" data-tick={`chip:${repo.repo}`}>
         {n}
       </span>

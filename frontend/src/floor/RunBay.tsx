@@ -6,7 +6,7 @@ import { AgentText } from "./ApprovalCard";
 import { CellGlyph } from "./CellGlyph";
 import { RunDetail } from "./RunDetail";
 import { RunLinks } from "./RunLinks";
-import { bayLabel, runMark, shortDuration, type GitHubState } from "./runsModel";
+import { bayLabel, repoLabel, runMark, shortDuration, type GitHubState } from "./runsModel";
 import { StationTrack } from "./StationTrack";
 import "./runs.styles.css";
 
@@ -58,7 +58,7 @@ export function BayOpen({ run, showRepo, focused, detailId, onFocus }: Pick<BayP
       aria-controls={focused ? detailId : undefined}
       onClick={() => onFocus(focused ? null : run.run_id)}
     >
-      {showRepo && <span className="fp-run-repo">{run.repo}</span>}
+      {showRepo && <span className="fp-run-repo">{repoLabel(run.repo)}</span>}
       {showRepo && <span className="fp-run-sep">{" · "}</span>}
       <span className="fp-run-what">
         <AgentText text={run.title ?? run.intent} />

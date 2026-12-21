@@ -159,6 +159,18 @@ export const AGENT_LABEL: Record<RunView["agent"], string> = { claude: "Claude C
 
 /* ---------------------------------------------------------------- repos (D1) */
 
+const REPO_URL = /^(?:https?:\/\/[^/\s]+\/|git@[^:\s]+:)([^/\s?#]+)\/([^/\s?#]+?)(?:\.git)?\/?$/i;
+
+/**
+ * A repo as the owner reads it: `owner/name`. The contract says `RunView.repo` is that, but a
+ * run asked for by URL kept the URL live (2026-12-21), so a GitHub URL or SSH address is named
+ * by its last two parts. Display only: filters, keys and lanes keep the repo as the server sent it.
+ */
+export function repoLabel(repo: string): string {
+  const m = REPO_URL.exec(repo.trim());
+  return m ? `${m[1]}/${m[2]}` : repo;
+}
+
 /**
  * A repo's chip and lane counts as the sections draw them (#260). `needs_you` is the repo's
  * entries in Needs you (its pending cards and its stopped runs), `working` its bays under
@@ -256,10 +268,10 @@ const omniUrl = (r: RunView) => (r.omni_session?.state === "live" ? r.omni_sessi
  */
 export function announcement(previous: RunView | null, run: RunView): string | null {
   const name = `Run ${bayLabel(run.seq)}`;
-  if (previous === null) return `${name} added for ${run.repo}.`;
+  if (previous === null) return `${name} added for ${repoLabel(run.repo)}.`;
   if (previous.state !== run.state) {
     if ((run.state === "in_review" || run.state === "done") && run.pr) {
-      return `${name} shipped: pull request #${run.pr.number} opened for ${run.repo}.`;
+      return `${name} shipped: pull request #${run.pr.number} opened for ${repoLabel(run.repo)}.`;
     }
     if (run.state === "failed") return `${name} stopped.`;
     if (run.state === "cancelled") return `${name} was cancelled.`;

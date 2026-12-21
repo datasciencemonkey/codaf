@@ -16,6 +16,7 @@ import { ConnectionsPopover } from "./ConnectionsPopover";
 import { connectionsSummary } from "./connectionsText";
 import { FirstRun } from "./FirstRun";
 import { floorModel } from "./floorModel";
+import { repoLabel } from "./runsModel";
 import { GuardrailsSheet } from "./GuardrailsSheet";
 import { NeedsYou } from "./NeedsYou";
 import { NextLine } from "./NextLine";
@@ -160,7 +161,7 @@ export function FloorShell() {
     ...(runs.view?.repos ?? []).map((r) => ({
       id: `floor-repo-${r.repo}`,
       group: "View",
-      label: `Show runs for ${r.repo}`,
+      label: `Show runs for ${repoLabel(r.repo)}`,
       run: () => navigate({ repoFilter: r.repo }),
     })),
   ];

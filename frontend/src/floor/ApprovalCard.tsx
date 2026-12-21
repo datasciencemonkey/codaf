@@ -12,6 +12,7 @@ import {
   textSize,
 } from "./approvalText";
 import { bayNumber } from "./floorModel";
+import { repoLabel } from "./runsModel";
 import { guardrailsHashFor } from "./floorRoute";
 import { HoldButton } from "./HoldButton";
 import { StateMark } from "./StateMark";
@@ -91,7 +92,7 @@ function CardHead({
       <h3 className="fp-card-title" id={titleId}>
         {title}
       </h3>
-      {repo && <span className="fp-card-repo">{repo}</span>}
+      {repo && <span className="fp-card-repo">{repoLabel(repo)}</span>}
       {when && at && (
         <time className="fp-card-when" dateTime={at}>
           {when}
@@ -154,7 +155,7 @@ function ProposalBody({ approval, allowedHosts }: { approval: ApprovalView; allo
                   <AgentText text={r.title ?? r.intent} />
                 </span>
                 <span className="fp-card-meta">
-                  {r.repo} · {agentName(r.agent)} ·{" "}
+                  {repoLabel(r.repo)} · {agentName(r.agent)} ·{" "}
                   {issue ? (
                     <a className="fp-link" href={issue} target="_blank" rel="noopener noreferrer">
                       #{r.issue_number} ↗

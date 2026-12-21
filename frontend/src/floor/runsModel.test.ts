@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FAKE_NOW, fakeRepoSummary, fakeRunView } from "../api/fake/runView.fake";
 import type { RunView } from "../api/types";
-import { announcement, lanesOf, ordinal, repoChips, trackOf } from "./runsModel";
+import { announcement, lanesOf, ordinal, repoChips, repoLabel, trackOf } from "./runsModel";
 
 // Floorplan S1 (#209): the runs surface's pure model. Where a run is on its five stations and
 // what that says in words; the repo chips and lanes (D1); what a live region announces.
@@ -66,6 +66,18 @@ describe("ordinal", () => {
     expect([1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 101, 112].map(ordinal)).toEqual([
       "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "23rd", "101st", "112th",
     ]);
+  });
+});
+
+describe("repoLabel", () => {
+  it("names a repo owner/name, however the run was given it", () => {
+    // Live, a run asked for by URL kept the URL as its repo
+    expect(repoLabel("https://github.com/datasciencemonkey/partyfact-demo")).toBe("datasciencemonkey/partyfact-demo");
+    expect(repoLabel("https://github.com/acme/connector.git/")).toBe("acme/connector");
+    expect(repoLabel("git@github.com:acme/connector.git")).toBe("acme/connector");
+    expect(repoLabel("acme/connector")).toBe("acme/connector");
+    // Anything else is shown as it came
+    expect(repoLabel("https://github.com/acme")).toBe("https://github.com/acme");
   });
 });
 
