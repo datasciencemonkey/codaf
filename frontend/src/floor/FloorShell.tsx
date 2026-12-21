@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { CommandPalette, type PaletteCommand } from "../components/CommandPalette";
 import { CloseIcon } from "../components/Icons";
+import { useAttentionNotifications, useNotificationPreference } from "../hooks/useAttentionNotifications";
 import { useAttentionTitle } from "../hooks/useAttentionTitle";
 import { useThemeMode } from "./theme";
 import { prefersReducedMotion } from "../motion/gsapMotion";
@@ -14,8 +15,10 @@ import { AgentPanel } from "./AgentPanel";
 import { AgentSheet } from "./AgentSheet";
 import { ConnectionsPopover } from "./ConnectionsPopover";
 import { connectionsSummary } from "./connectionsText";
+import { cardAnchorId } from "./approvalText";
 import { FirstRun } from "./FirstRun";
 import { floorModel } from "./floorModel";
+import { useFloorNotices, type FloorNotice } from "./floorNotices";
 import { repoLabel } from "./runsModel";
 import { GuardrailsSheet } from "./GuardrailsSheet";
 import { NeedsYou } from "./NeedsYou";
@@ -53,13 +56,13 @@ export function FloorShell() {
     pending: approvals.pending,
     connections: connections.view,
   });
-  const { reconnecting } = useLiveSync(session, [
-    connections.slice,
-    approvals.slice,
-    runs.slice,
-    agent.slice,
-    ...firstRun.slices,
-  ]);
+  // Desktop notifications (spec §2.10, #260): a backgrounded tab keeps polling while they are on
+  const notifications = useNotificationPreference();
+  const { reconnecting } = useLiveSync(
+    session,
+    [connections.slice, approvals.slice, runs.slice, agent.slice, ...firstRun.slices],
+    { pollWhileHidden: notifications.enabled }
+  );
   const route = useFloorRoute();
   const { theme, toggleTheme } = useThemeMode();
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -110,14 +113,30 @@ export function FloorShell() {
   const { setPaused } = agent;
   const togglePause = useCallback(() => void guard(() => setPaused(!paused)), [guard, setPaused, paused]);
 
-  // "Review" brings Needs you to the top under the bar and puts focus on its first card
-  const reviewNeedsYou = () => {
+  // "Review" brings Needs you to the top under the bar and puts focus on its first card (or on
+  // the one a notification named, while it is still there)
+  const reviewNeedsYou = (card?: string) => {
     const head = document.getElementById("floor-section-needs");
     if (!head) return;
     head.scrollIntoView?.({ block: "start", behavior: prefersReducedMotion() ? "auto" : "smooth" });
-    const first = head.closest("section")?.querySelector<HTMLElement>(".fp-card");
+    const named = card ? document.getElementById(cardAnchorId(card)) : null;
+    const first = named ?? head.closest("section")?.querySelector<HTMLElement>(".fp-card");
     (first ?? head).focus({ preventScroll: true });
   };
+
+  const notices = useFloorNotices({ runs: runs.view?.runs, cards: model.cards, stoppedAsks: model.stoppedAsks });
+  useAttentionNotifications({
+    notices,
+    enabled: notifications.enabled,
+    ready: runs.view !== null && approvals.view !== null,
+    onOpen: (n: FloorNotice) => {
+      if ("run" in n.open) return navigate({ focusedRunId: n.open.run });
+      const { card } = n.open;
+      navigate({ overlay: null, focusedRunId: null });
+      // After the closed overlay gives the Floor back
+      window.setTimeout(() => reviewNeedsYou(card), 0);
+    },
+  });
 
   const act = (kind: NextAction) => {
     if (kind === "retry") void session.refreshAll();
@@ -252,7 +271,7 @@ export function FloorShell() {
         <ConnectionsPopover connections={connections} flows={flows} now={new Date(now)} />
       </Overlay>
       <Overlay open={route.overlay === "agent"} kind="sheet" title="Agent" onClose={closeOverlay}>
-        <AgentSheet agent={agent} onSignIn={() => act("sign_in")} />
+        <AgentSheet agent={agent} notifications={notifications} onSignIn={() => act("sign_in")} />
       </Overlay>
       <Overlay
         open={route.overlay === "guardrails"}

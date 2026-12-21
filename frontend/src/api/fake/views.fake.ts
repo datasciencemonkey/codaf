@@ -232,7 +232,7 @@ function pendingApprovals(world: World): ApprovalView[] {
   return world.attention.flatMap((item): ApprovalView[] => {
     const run = world.runs.find((r) => r.run_id === item.run_id);
     const factory = world.factories.find((f) => f.factory_id === (item.factory_id ?? run?.factory_id));
-    const where = { run_id: run?.run_id ?? null, seq: run?.issue_number ?? null, repo: factory?.config.repo ?? null };
+    const where = { run_id: run?.run_id ?? null, seq: run ? (run.seq ?? run.issue_number) : null, repo: factory?.config.repo ?? null };
     const at = item.created_at ?? run?.last_event_at ?? iso(world.now);
     switch (item.kind) {
       case "proposed_run":

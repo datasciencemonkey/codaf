@@ -9,7 +9,7 @@ import { MemoryReset } from "./MemoryReset";
 import { SkillList, SkillRack } from "./SkillList";
 import { SkillReview } from "./SkillReview";
 import { SkillsLocation } from "./SkillsLocation";
-import { WorkSwitch } from "./WorkSwitch";
+import { NotifySwitch, WorkSwitch, type NotificationsSwitch } from "./WorkSwitch";
 import "./agent.styles.css";
 
 type Said = { text: string; tone: "ok" | "err" } | null;
@@ -30,7 +30,16 @@ function SaidLine({ said, lineRef }: { said: Said; lineRef: React.Ref<HTMLParagr
  * and resetting its memory of the conversation. Writes go through `useAgentView` (`agentActions.ts`); the view is read again after
  * each one, so the sheet always shows what the server holds.
  */
-export function AgentSheet({ agent, onSignIn }: { agent: AgentState; onSignIn?: () => void }) {
+export function AgentSheet({
+  agent,
+  notifications,
+  onSignIn,
+}: {
+  agent: AgentState;
+  /** The desktop-notifications opt-in (spec §2.10); the sheet leaves it out without one. */
+  notifications?: NotificationsSwitch;
+  onSignIn?: () => void;
+}) {
   const { view, error, act, turnOnFailed } = agent;
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const inFlight = useRef(new Set<string>());
@@ -244,6 +253,7 @@ export function AgentSheet({ agent, onSignIn }: { agent: AgentState; onSignIn?: 
             {errors["pause"]}
           </p>
         )}
+        {notifications && <NotifySwitch notifications={notifications} />}
       </section>
 
       <section className="fp-sheet-section" aria-labelledby="floor-agent-learned">

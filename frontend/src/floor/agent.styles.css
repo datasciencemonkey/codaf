@@ -25,6 +25,10 @@
   color: var(--err);
 }
 
+.fp-sheet-said[data-tone="warn"] {
+  color: var(--warn);
+}
+
 .fp-sheet-said:focus-visible {
   outline: var(--focus-ring);
   outline-offset: 2px;

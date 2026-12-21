@@ -9,6 +9,8 @@ import type { RepoCounts } from "./runsModel";
 export interface FloorModel {
   /** The keys of everything that needs the owner: pending approvals, then stopped runs. */
   waiting: string[];
+  /** The pending approvals Needs you draws a card for. */
+  cards: ApprovalView[];
   /** Runs that stopped and ask to be tried again (Needs you, §2.8). */
   stoppedAsks: RunView[];
   working: RunView[];
@@ -47,6 +49,7 @@ export function floorModel(runs: RunsView | null, approvals: readonly ApprovalVi
   const inRepo = (repo: string) => (x: { repo: string | null }) => x.repo === repo;
   return {
     waiting: [...cards.map((a) => a.approval_id), ...stoppedAsks.map((r) => `stopped:${r.run_id}`)],
+    cards,
     stoppedAsks,
     working,
     shipped: all.filter((r) => r.pr !== null),
