@@ -59,9 +59,10 @@ describe("AgentSheet", () => {
     expect(turnOn.disabled).toBe(true);
 
     fireEvent.click(within(sheet).getByRole("button", { name: "Choose where" }));
-    const catalog = within(sheet).getByRole("textbox", { name: "Catalog" });
+    const catalog = within(sheet).getByRole("textbox", { name: "Catalog" }) as HTMLInputElement;
     await waitFor(() => expect(document.activeElement).toBe(catalog));
-    fireEvent.change(catalog, { target: { value: "main" } });
+    // Prefilled with the workspace's default catalog (`default_catalog`, #233): one press saves it
+    expect(catalog.value).toBe("main");
     fireEvent.click(within(sheet).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(saidIn(sheet).textContent).toBe("Saved."));
     expect(sheet.querySelector(".fp-where-value")?.textContent).toBe("main.partyfact_you");
