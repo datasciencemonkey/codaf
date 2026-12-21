@@ -13,7 +13,7 @@ An Arca-like, single-user personal AI workstation and software delivery factory 
 Before deploying CoDAF into a Databricks workspace:
 
 1. **Workspace Previews & Region:**
-   - Enable **Databricks Sandbox** (AWS supported regions; `in_app` fallback covers other workspaces for small trusted tasks).
+   - Enable **Databricks Sandbox** (AWS supported regions). Every run goes to a Sandbox; there is no in-app fallback (removed in #205).
    - Enable **Workspace Device Code Authorization** (for 24h offline U2M CLI sessions; OBO interactive mode still works if disabled).
    - Enable **Lakebase Postgres** and create the app's database instance (`codaf-db` by default).
    - Optional: enable **Managed Omnigent** if opting into Agent Mode (`CODAF_ENABLE_OMNIGENT_HOST=true`).

@@ -103,4 +103,5 @@ the SDK), `backend/codaf/execution/sandbox.py` (dispatcher, target, reaper, comp
   suspends, so a non-yielding poll loop starves the event loop.
 - The image still has passwordless sudo before `prepare_worker` (`sudo -n true` → 0 live).
 - Not done in v1 (follow-ups): a secure-code sign-out mid-run makes polling wait silently until
-  the budget ends; `in_app` runs get no target (v1 turns `in_app` off) and stay queued.
+  the budget ends; `in_app` runs get no target and stay queued (#205 removed `in_app`; configs
+  saved before it still parse, so this still holds for them).

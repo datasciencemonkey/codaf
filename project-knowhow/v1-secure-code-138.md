@@ -98,9 +98,9 @@ audit enforces this). Routes are in `api/auth.py`; the header control is
   `forget()` would have deleted the secure-code row) was removed in #160.
 - The legacy `/api/auth/device-code/*` routes and `offline_oauth_enabled` were removed in #193
   (`remove-passkeys-193.md`).
-- `broker.get_model_serving_token` rotates the single-use refresh token with `scope=model-serving`.
-  On this broker that could narrow or kill the full-scope session. Only `execution/in_app.py` calls
-  it, and in-app is off in v1. Guard it before enabling in-app.
+- `broker.get_model_serving_token` rotated the single-use refresh token with `scope=model-serving`,
+  which could narrow or kill the full-scope session. Only `execution/in_app.py` called it; both
+  were deleted in #205 (`remove-in-app-205.md`).
 - `_paused_due_to_error` is in memory only. After a restart, a dead refresh token reads as signed
   in until the next token request fails.
 

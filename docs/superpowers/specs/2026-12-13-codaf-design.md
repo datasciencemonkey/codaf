@@ -1,6 +1,6 @@
 # CoDAF (CoDA Factory) — Design Specification (v4)
 
-> **Superseded in part (2026-12-18).** The product is now **PartyFact**, specified in [`2026-12-18-partyfact-design.md`](2026-12-18-partyfact-design.md). Where the two conflict, **PartyFact wins**. Superseded areas: the in-app browser terminal / `xterm.js` (now behind a flag, OFF), passkeys / WebAuthn step-up (dropped), `ug configure` and the `ug` agent setup mode (workers run raw agents in Sandboxes), the Night Owl plugin (replaced by the in-app "Sign in with secure code" button), the CLI-based Sandbox adapter (now SDK), and the `user_authorization` scope list (see PartyFact §11). Everything else here still stands.
+> **Superseded in part (2026-12-18).** The product is now **PartyFact**, specified in [`2026-12-18-partyfact-design.md`](2026-12-18-partyfact-design.md). Where the two conflict, **PartyFact wins**. Superseded areas: the in-app browser terminal / `xterm.js` (now behind a flag, OFF), passkeys / WebAuthn step-up (dropped), `ug configure` and the `ug` agent setup mode (workers run raw agents in Sandboxes), the Night Owl plugin (replaced by the in-app "Sign in with secure code" button), the CLI-based Sandbox adapter (now SDK), the `user_authorization` scope list (see PartyFact §11), and the `in_app` worktree execution target (removed in #205: every run goes to a Sandbox; PartyFact §12). Everything else here still stands.
 
 **Date:** 2026-12-13  
 **Repository:** `datasciencemonkey/codaf`  
@@ -16,7 +16,7 @@
 - **Industry:** One developer's single-user CoDAF Databricks App instance (owning one Databricks owner identity, one in-memory GitHub session, and one set of Factories).
 - **Factory:** One versioned project configuration inside an Industry (intent, repo/branch, skills, `mcp_services`, execution target, caps).
 - **Ticket:** One GitHub issue (source of truth in GitHub).
-- **Run:** One isolated execution attempt against a Ticket on a Sandbox or `in_app` worktree.
+- **Run:** One isolated execution attempt against a Ticket on a Sandbox *(the `in_app` worktree target was removed in #205)*.
 
 ---
 
@@ -123,7 +123,7 @@ Global auth states: `UNAUTHENTICATED` → `INTERACTIVE_OBO_ONLY` | `RUNNING` →
 **Single `codaf` Postgres schema** (Lakebase Postgres in prod; real embedded Postgres via `pgserver==0.1.4` dev-only on Python `3.11`/`3.12` in tests; migrations run under an advisory lock). Every operational row carries `team_id`, `launched_by`, and `factory_id`:
 
 - `codaf.leader` (`id INT PRIMARY KEY CHECK (id = 1), epoch BIGINT NOT NULL DEFAULT 0, holder TEXT, renewed_at TIMESTAMPTZ`) — **single authoritative fencing row**.
-- `codaf.factories` (`factory_id PK, team_id, launched_by, owner, name, config JSONB, config_version, created_at, updated_at`) — 5 required fields: `intent`, `repo` + `default_branch`, `skills`, `mcp_services` (`list[str]`, default `["system.ai.genie_one_mcp"]`), `execution_target` (`sandbox` | `in_app`).
+- `codaf.factories` (`factory_id PK, team_id, launched_by, owner, name, config JSONB, config_version, created_at, updated_at`) — 5 required fields: `intent`, `repo` + `default_branch`, `skills`, `mcp_services` (`list[str]`, default `["system.ai.genie_one_mcp"]`), `execution_target` (`sandbox`; `in_app` was removed in #205 and `POST /api/factories` refuses it with 422).
 - `codaf.intake` (`intake_id BIGSERIAL PK, team_id, launched_by, factory_id, source, body, state, created_at, claimed_at, resolved_at`) — claimed via `SELECT ... FOR UPDATE SKIP LOCKED`.
 - `codaf.tickets` (`(factory_id, issue_number) PK, team_id, launched_by, title, body_hash, depends_on INT[], paths TEXT[], gate_state, approved_by, approved_at, approved_body_hash, approved_paths TEXT[], approved_depends_on INT[], est_usd, updated_at`) — mirror; GitHub always wins; approval bound to exact `body_hash` + `paths` + `depends_on` (prevents approval TOCTOU!).
 - `codaf.runs` (`run_id PK, team_id, launched_by, factory_id, issue_number, attempt, parent_run_id, target, sandbox_name, command_id, session_id, base_sha, bundle_sha256, run_folder, harness, state, fencing_epoch BIGINT DEFAULT 0, exit_code, bundle_check JSONB, pr_url, pr_number, ci_state, usd_spent, summary, last_event_at, started_at, ended_at, sandbox_deleted_at`)
@@ -176,7 +176,7 @@ Global auth states: `UNAUTHENTICATED` → `INTERACTIVE_OBO_ONLY` | `RUNNING` →
 1. **Human Approval (TOCTOU-safe):** `tickets.approved_by` MUST be set via WebAuthn-verified `owner_browser`, AND the ticket's live GitHub `body_hash`, `paths`, and `depends_on` MUST still match `(approved_body_hash, approved_paths, approved_depends_on)`. If the issue was edited after approval, re-approval is required. *(Superseded in part: "WebAuthn-verified" becomes an authenticated `owner_browser` request, PartyFact §12; the TOCTOU checks stand.)*
 2. **Dependencies:** All `Depends on: #N` issues closed with `state_reason == "completed"` OR merged PR.
 3. **File Overlap:** Normalized POSIX prefix/fnmatch intersection; explicit `shared_manifests` policy (`pyproject.toml`, `uv.lock`, `frontend/package.json`, `package-lock.json`, `tests/conftest.py`, serialized by default).
-4. **Concurrency:** Below `factory.max_concurrency` and `industry.max_concurrency` (default 10 sandbox, hard cap **2** `in_app`).
+4. **Concurrency:** Below `factory.max_concurrency` and `industry.max_concurrency` (default 10). *(The hard cap of 2 `in_app` runs went with the `in_app` target, #205.)*
 5. **Spend Cap:** `estimated_usd + today_spend <= daily_cap` (defaults: `$5`/ticket, `$25`/day factory soft cap, `$50`/day industry cap). Hard cap enforced by Unity Gateway user budgets (verified block vs alert in S5/S6).
 6. **Auth Runway:** `broker.remaining_ttl >= factory.wall_clock_limit` (default `4h`, strictly `< 24h`). *(Superseded: PartyFact §6.4.)*
 
@@ -190,7 +190,7 @@ Global auth states: `UNAUTHENTICATED` → `INTERACTIVE_OBO_ONLY` | `RUNNING` →
 
 - **Foreground wrapper (`codaf_wrapper.py`):** Runs in foreground, launches harness inside named `tmux`, tails `events.jsonl` to stdout, enforces `wall_clock_limit`, creates `result.bundle`, computes `bundle_sha256` + `bundle_bytes`, writes `result.json` **LAST** (atomic primary completion signal, also echoing `bundle_sha256` on stdout), and exits with harness's real exit code.
 - **Session-snapshot `ask_human` resume (Claude-only MVP):** `ask_human` hook writes `input_request.json` + Claude session snapshot + `wip.bundle` and exits sentinel `42`, allowing immediate Sandbox teardown. When `owner_browser` answers in Attention Queue (rendered strictly as plain unformatted text inside an **"Untrusted Agent Question"** banner), worker spawns a fresh target hydrated from snapshot + `wip.bundle` and runs `claude -p --resume <session_id>`. Issue #6 includes a **local smoke test against the real `claude` CLI** verifying snapshot portability, `--resume` across `tool_use`, and exit code `42`. *(Extended: PartyFact §9.5 adds Codex resume and hook-denial approvals.)*
-- **`in_app` token refresh:** `InAppWorktreeTarget` supplies an ephemeral `apiKeyHelper` script reading short-lived access tokens from `CredentialBroker` so 4-hour runs refresh cleanly past 1h without exposing refresh tokens.
+- **`in_app` token refresh** *(removed in #205 with the `in_app` target)*: `InAppWorktreeTarget` supplied an ephemeral `apiKeyHelper` script reading short-lived access tokens from `CredentialBroker` so 4-hour runs refresh cleanly past 1h without exposing refresh tokens.
 - **Retention & compute budget:** Prune Workspace run folders > 14 days; app container (`2 vCPU / 6 GB`): max 2 PTYs + max 2 `in_app` worktrees, 1 GB scratch cap, cgroup v1/v2 guard (verified in S9).
 
 ### 5.5 Explicit Mode Control, Custom-Catalog A2UI v1.0 (`@a2ui/react`) & Safe Preferences *(Decided)*
