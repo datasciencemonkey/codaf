@@ -123,3 +123,12 @@ export function parseFloorHash(hash: string): ParsedFloorHash {
   };
   return { route, canonical: floorHash(route), agentDock, groupSet: query.has("group") };
 }
+
+/**
+ * The hash that opens the Guardrails sheet beside one run's counts (S6), keeping the filter, the
+ * grouping and the fake: a plain link from anywhere a run's guardrails are shown.
+ */
+export function guardrailsHashFor(runId: string, current: string = window.location.hash): string {
+  const { route } = parseFloorHash(current);
+  return floorHash({ ...route, focusedRunId: null, overlay: "guardrails", guardrailsRunId: runId });
+}

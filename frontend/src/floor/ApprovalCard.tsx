@@ -12,6 +12,7 @@ import {
   textSize,
 } from "./approvalText";
 import { bayNumber } from "./floorModel";
+import { guardrailsHashFor } from "./floorRoute";
 import { HoldButton } from "./HoldButton";
 import { StateMark } from "./StateMark";
 
@@ -256,7 +257,12 @@ function FlagBody({ approval }: { approval: ApprovalView }) {
       ) : (
         "Content"
       )}
-      {` was ${flag.blocked ? "blocked" : "flagged but let through"}${score}.`}
+      {` was ${flag.blocked ? "blocked" : "flagged but let through"}${score}. `}
+      {approval.run_id && (
+        <a className="fp-link" href={guardrailsHashFor(approval.run_id)}>
+          What the guardrails catch
+        </a>
+      )}
     </p>
   );
 }

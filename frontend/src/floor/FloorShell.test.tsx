@@ -96,6 +96,17 @@ describe("FloorShell", () => {
     }
   });
 
+  it("opens the Guardrails sheet from a run's guardrail line, with that run's counts (S6)", async () => {
+    renderFloor(createFakeApi("needsApproval"), "#floor/run/run_04conn");
+    const detail = await screen.findByRole("region", { name: "Run 04" });
+    fireEvent.click(within(detail).getByRole("link", { name: "What these catch" }));
+    await waitFor(() => expect(window.location.hash).toBe("#floor/guardrails/run_04conn"));
+    const sheet = screen.getByRole("dialog", { name: "Guardrails" });
+    expect(within(sheet).getByText("Run 04 · acme/connector")).toBeTruthy();
+    expect(within(sheet).getByText("This run: 1 piece of content blocked.")).toBeTruthy();
+    expect(within(sheet).getByRole("region", { name: "What these layers do not catch" })).toBeTruthy();
+  });
+
   it("runs on a fake scenario named in the hash (development builds only)", async () => {
     window.history.replaceState(null, "", "#floor?fake=firstRun");
     render(<FloorRoot />);
