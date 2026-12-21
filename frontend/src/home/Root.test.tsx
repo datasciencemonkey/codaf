@@ -98,6 +98,18 @@ describe("Root route switch", () => {
     expect(pageOf(container)).toBe("home");
   });
 
+  it("mounts the Floor preview on #floor beside the untouched workstation (Floorplan D7)", () => {
+    go("#floor");
+    const floor = <main data-testid="floor-stub" />;
+    const { container } = render(<Root workstation={workstation} launch={launch} floor={floor} />);
+    expect(screen.getByTestId("floor-stub")).toBeTruthy();
+    expect(container.querySelector(".codaf-shell")).toBeNull();
+
+    navigate("#workspace");
+    expect(screen.queryByTestId("floor-stub")).toBeNull();
+    expect(container.querySelector(".codaf-topbar-title")?.textContent).toBe("Chat");
+  });
+
   it("keeps the theme the owner picked on Home when the workstation opens", () => {
     go("");
     window.localStorage.setItem("codaf-theme", "light");

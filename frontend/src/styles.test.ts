@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import { describe, expect, it } from "vitest";
 import css from "./styles.css?raw";
+import floorCss from "./floor/floor.css?raw";
 import homeCss from "./home/home.css?raw";
 
 // The one stylesheet test file (it absorbed styles.{dailyDriver,mobile,onboardingPrefs,runsPanel}).
@@ -322,6 +323,61 @@ describe("workstation palette (#161)", () => {
     expect(declarations(".codaf-pill.is-landed")).toMatch(/background:\s*var\(--hit\)/);
     expect(declarations(".codaf-pill.is-warn,\n.codaf-pill.is-stopped")).toMatch(/border-color:\s*var\(--warn-border\)/);
     expect(declarations(".codaf-pill.is-drafted")).toMatch(/border-style:\s*dashed/);
+  });
+
+  // Floorplan spec §5.4 (#201): additive tokens; nothing existing changes before S9
+  it("adds the Floorplan timing, spacing and layout tokens, the same in both themes", () => {
+    expect(light).toMatchObject({
+      beat: "70ms", "dur-1": "140ms", "dur-2": "280ms", "dur-3": "420ms", "dur-4": "700ms",
+      "ease-snap": "cubic-bezier(0.34, 1.4, 0.64, 1)",
+      "space-1": "4px", "space-2": "8px", "space-3": "12px", "space-4": "16px",
+      "space-5": "24px", "space-6": "32px", "space-7": "48px", "space-8": "72px",
+      radius: "3px", "radius-lg": "6px", "bar-h": "56px", "floor-w": "720px",
+      "agent-w-dock": "400px", "agent-w-wide": "min(760px, 60vw)", "agent-rail": "88px",
+      "glass-blur": "20px", turn: "var(--accent)", "focus-ring": "2px solid var(--ink)",
+    });
+    const darkOnly = tokens(css, ':root[data-theme="dark"]');
+    expect(Object.keys(darkOnly).filter((k) => k in light && /^(beat|dur-|space-|radius|bar-|floor-|agent-w|agent-rail|glass-|ease-)/.test(k))).toEqual([]);
+  });
+
+  it("draws the agents and the stop mark in the event display's own colours", () => {
+    const pf = {
+      light: tokens(homeCss, ".pf-page,\n.pf-tokens"),
+      dark: tokens(homeCss, ':root[data-theme="dark"] .pf-page,\n:root[data-theme="dark"] .pf-tokens'),
+    };
+    for (const theme of ["light", "dark"] as const) {
+      for (const [token, pfToken] of [["agent-claude", "claude"], ["agent-codex", "codex"], ["stop", "deposit"]]) {
+        expect(themes[theme][token], `${theme} --${token}`).toBe(pf[theme][`pf-${pfToken}`].toLowerCase());
+      }
+    }
+  });
+
+  it("keeps every text token at 4.5:1 on the agent panel glass over its worst-case backdrop", () => {
+    // §5.3: the glass sits over the Floor, whose darkest (light) or lightest (dark) content is
+    // the theme's own ink; at alpha 0.88 --ok and --accent-ink fell under 4.5:1
+    const failures: string[] = [];
+    for (const [theme, t] of Object.entries(themes)) {
+      for (const backdrop of ["ink", "canvas"]) {
+        const glass = over(rgba(t["panel-glass"]), rgba(t[backdrop]));
+        for (const fg of ["ink", "ink-secondary", "ink-muted", "accent-ink", "ok", "warn", "err", "info"]) {
+          const r = ratio(rgba(t[fg]), glass);
+          if (r < 4.5) failures.push(`${theme} --${fg} on glass over --${backdrop}: ${r.toFixed(2)}`);
+        }
+      }
+    }
+    expect(failures).toEqual([]);
+  });
+
+  it("styles every fp-* class the Floor renders, in floor/floor.css", () => {
+    const defined = new Set(floorCss.match(/\.fp-[a-z0-9-]+/g)?.map((c) => c.slice(1)));
+    const missing = new Set<string>();
+    for (const [file, src] of Object.entries(sources)) {
+      for (const cls of src.match(/\bfp-[a-z0-9-]+/g) ?? []) {
+        if (!defined.has(cls)) missing.add(`${cls} (${file})`);
+      }
+    }
+    expect(defined.size).toBeGreaterThan(10);
+    expect([...missing]).toEqual([]);
   });
 
   it("keeps a judge block (solid amber) apart from a flag that let the output through (outline)", () => {

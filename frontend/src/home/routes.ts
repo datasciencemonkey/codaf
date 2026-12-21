@@ -5,10 +5,10 @@
  * understands (`#attention`, `#workspace`, `#settings/preferences`, …) and every unknown hash
  * still goes to the workstation, which keeps its own routing and its Attention Queue fallback.
  */
-export type PageRoute = "home" | "launch" | "workstation";
+export type PageRoute = "home" | "launch" | "workstation" | "floor";
 
 /** The pages drawn by PageShell, outside the workstation. */
-export type ShellPage = Exclude<PageRoute, "workstation">;
+export type ShellPage = Exclude<PageRoute, "workstation" | "floor">;
 
 /** In-page anchors on Home. Following one must not leave Home for the workstation. */
 export const HOME_SECTIONS = ["run", "layers", "back", "tracks", "before"] as const;
@@ -23,6 +23,8 @@ export function resolvePageRoute(hash: string): PageRoute {
   const raw = hash.replace(/^#\/?/, "");
   if (raw === "" || raw === "home") return "home";
   if (raw === "launch") return "launch";
+  // The Floorplan preview (spec §2.1, D7): `#floor`, `#floor/<path>` and `#floor?<query>`
+  if (/^floor(?:[/?]|$)/.test(raw)) return "floor";
   if ((HOME_SECTIONS as readonly string[]).includes(raw)) return "home";
   return "workstation";
 }

@@ -1,0 +1,26 @@
+import type { ReactNode } from "react";
+
+/** A Floor section: a mono label, a hairline to the edge, and its count (spec §2.3). */
+export function Section({
+  id,
+  label,
+  count,
+  children,
+}: {
+  id: string;
+  label: string;
+  count: number;
+  children: ReactNode;
+}) {
+  const headingId = `floor-section-${id}`;
+  return (
+    <section className="fp-section" aria-labelledby={headingId} data-section={id}>
+      <h2 className="fp-section-head" id={headingId} tabIndex={-1}>
+        <span className="fp-label">{label}</span>
+        <span className="fp-section-rule" aria-hidden="true" />
+        <span className="fp-count">{count}</span>
+      </h2>
+      {children}
+    </section>
+  );
+}

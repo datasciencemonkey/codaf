@@ -27,8 +27,8 @@ describe("the api boundary", () => {
   });
 
   it("keeps URLs out of the Floor: it reads the API through hooks only", () => {
-    expect(offenders(/\/api\//, (p) => p.startsWith("../floor/") || p.startsWith("../cell/"))).toEqual(
-      []
-    );
+    // A URL literal ("/api/…"), not an import path ("../api/…")
+    const url = /["'`]\/api\//;
+    expect(offenders(url, (p) => p.startsWith("../floor/") || p.startsWith("../cell/"))).toEqual([]);
   });
 });
