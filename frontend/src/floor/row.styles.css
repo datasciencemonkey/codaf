@@ -228,6 +228,12 @@
     margin-left: auto;
   }
 
+  /* An open row's track or state has its own line, so the links and the action always share
+     the next one (Sketch D) */
+  .fp-row[data-density="open"] .fp-row-state {
+    flex: 0 0 100%;
+  }
+
   /* The conveyor at the phone's glyph width */
   .fp-row .fp-belt {
     width: 28px;
@@ -245,7 +251,10 @@
     grid-template-columns: var(--row-num) auto minmax(0, 1fr) auto;
   }
 
+  /* Focused, the conveyor is the desktop row's size: larger, and the title keeps its room */
   .fp-row[data-focused] .fp-belt {
-    margin-top: 5px;
+    width: 40px;
+    height: 20px;
+    margin-top: 2px;
   }
 }
