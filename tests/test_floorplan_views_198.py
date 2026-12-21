@@ -288,7 +288,7 @@ async def test_floor_composes_a_working_run_into_a_bay(db_conn: psycopg.AsyncCon
     assert run["sandbox"] == {
         "name": "pf-run-run-a", "state": "running", "url": None, "deleted_at": None,
     }
-    # Not built yet, so null rather than invented
+    # A headless attempt has no Omni session (#217); no trace link yet: null, never invented
     assert run["omni_session"] is None and run["trace_url"] is None
     assert run["pr"] is None and run["needs_you"] is None and run["queue_position"] is None
     assert (run["can_cancel"], run["can_retry"]) == (True, False)

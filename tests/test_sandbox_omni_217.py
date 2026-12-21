@@ -253,3 +253,43 @@ async def test_the_worker_records_the_attempts_omni_ids_while_it_runs(
         assert session_id == SESSION
     finally:
         await worker.stop()
+
+
+async def test_the_floor_links_each_runs_omni_session_built_from_its_ids(db_conn: Any) -> None:
+    from dataclasses import replace
+
+    from test_floorplan_views_198 import (
+        _app,
+        _attempt,
+        _by_id,
+        _factory,
+        _json,
+        _run,
+        _secure_code_broker,
+    )
+
+    await _factory(db_conn)
+    for run_id, issue, attempt in (
+        ("run-live", 1, {}), ("run-starting", 2, {}), ("run-over", 3, {"result": True}),
+    ):
+        await _run(db_conn, run_id, issue_number=issue)
+        await _attempt(db_conn, run_id, **attempt)
+    await db_conn.execute(
+        "UPDATE codaf.sandbox_attempts SET omni_host_id = %s, omni_session_id = "
+        "CASE WHEN run_id = 'run-starting' THEN NULL ELSE %s END, "
+        "ended_at = CASE WHEN run_id = 'run-over' THEN NOW() END",
+        ("a" * 32, SESSION),
+    )
+    app = _app(db_conn, _secure_code_broker("RUNNING"))
+    app.state.settings = replace(app.state.settings, workspace_id=WSID)
+
+    runs = _by_id(await _json(app, "/api/floor"))
+
+    url = f"https://ws.example/omnigent/c/{SESSION}?o={WSID}"  # a template and ids, never stored
+    assert runs["run-live"]["omni_session"] == {"state": "live", "url": url, "ended_at": None}
+    assert runs["run-starting"]["omni_session"] == {
+        "state": "starting", "url": None, "ended_at": None,
+    }
+    over = runs["run-over"]["omni_session"]
+    assert (over["state"], over["url"]) == ("ended", url)  # the link outlives the Sandbox
+    assert over["ended_at"] is not None
