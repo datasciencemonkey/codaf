@@ -319,6 +319,65 @@ function SafeMarkdown({ text, workspaceHost }: { text: string; workspaceHost: st
   );
 }
 
+/** How wide the agent panel should be to show a surface (Floorplan spec §2.5). */
+export type PreferredWidth = "dock" | "wide";
+
+/**
+ * Mono characters a code line may hold before it overflows the 400 px dock: about 320 px of
+ * code box at DM Mono 13 px (0.6 em, 7.8 px a character).
+ */
+export const DOCK_CODE_COLUMNS = 44;
+
+const longestLine = (text: string) => Math.max(0, ...text.split("\n").map((l) => l.length));
+
+/** A Markdown text that holds a pipe table with more than three columns, or a wide fence. */
+function markdownIsWide(text: string): boolean {
+  const lines = text.split("\n");
+  let fence: string[] | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.trimStart().startsWith("```")) {
+      if (fence && longestLine(fence.join("\n")) > DOCK_CODE_COLUMNS) return true;
+      fence = fence ? null : [];
+      continue;
+    }
+    if (fence) fence.push(line);
+    else if (line.includes("|") && i + 1 < lines.length && isGfmSeparatorLine(lines[i + 1])) {
+      if (splitGfmTableRow(line).length > 3) return true;
+    }
+  }
+  return fence !== null && longestLine(fence.join("\n")) > DOCK_CODE_COLUMNS;
+}
+
+/**
+ * The width a surface asks for: "wide" when it holds a table of more than three columns, a
+ * diff, or code wider than the dock; otherwise "dock". The agent panel stretches on it.
+ */
+export function preferredWidth(envelope: A2UIEnvelope): PreferredWidth {
+  const wide = (node: A2UIComponentNode, depth: number): boolean => {
+    if (depth > catalog.maxDepth) return false;
+    const props = node.props ?? {};
+    switch (node.component) {
+      case "DiffPreview":
+        return true;
+      case "Table": {
+        const columns = Array.isArray(props.columns) ? props.columns.length : 0;
+        const rows = Array.isArray(props.rows) ? (props.rows as unknown[]) : [];
+        const cells = Math.max(0, ...rows.map((r) => (Array.isArray(r) ? r.length : 1)));
+        return Math.max(columns, cells) > 3;
+      }
+      case "CodeBlock":
+        return longestLine(String(props.code ?? "")) > DOCK_CODE_COLUMNS;
+      case "Markdown":
+        return markdownIsWide(String(props.text ?? ""));
+      default:
+        return (node.children ?? []).some((c) => wide(c, depth + 1));
+    }
+  };
+  const components = envelope.message.updateComponents?.components ?? [];
+  return components.some((c) => wide(c, 1)) ? "wide" : "dock";
+}
+
 function CopyableCodeBlock({ code, language }: { code: string; language?: string }) {
   const [copied, setCopied] = useState(false);
 
