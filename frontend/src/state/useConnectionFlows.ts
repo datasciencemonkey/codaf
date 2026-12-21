@@ -121,9 +121,14 @@ export function useConnectionFlows(session: Session, connections: ViewState<Conn
   const endFlow = useCallback(
     (side: "databricks" | "github", flowId: string, error: string | null) => {
       dismiss(flowId);
-      const set = side === "databricks" ? setDb : setGh;
-      (side === "databricks" ? dbGen : ghGen).current += 1;
-      set((s) => ({ ...s, flow: null, busy: null, error, restart: error !== null }));
+      const ended = { flow: null, busy: null, error, restart: error !== null };
+      if (side === "databricks") {
+        dbGen.current += 1;
+        setDb((s) => ({ ...s, ...ended }));
+      } else {
+        ghGen.current += 1;
+        setGh((s) => ({ ...s, ...ended }));
+      }
       if (error) setAnnouncement(error);
     },
     [dismiss]
