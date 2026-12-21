@@ -40,6 +40,7 @@ from codaf.api.attention import (
 )
 from codaf.api.run_archive import ARCHIVABLE_STATES
 from codaf.api.runs import _run_results, _secure_code_signed_out
+from codaf.api.setup import injection_judge, sandbox_reachability
 from codaf.api.views import (
     AgentReadiness,
     AgentView,
@@ -59,6 +60,8 @@ from codaf.api.views import (
     EvidencePackView,
     GitHubConnection,
     Guardrails,
+    InjectionJudgeReadout,
+    InstallReadout,
     NeedsYou,
     OmniSessionLink,
     OwnerView,
@@ -69,6 +72,7 @@ from codaf.api.views import (
     RunOutcome,
     RunsView,
     RunView,
+    SandboxesReadout,
     SandboxLink,
     SkillAdditionView,
     SkillFile,
@@ -1153,6 +1157,29 @@ async def _default_catalog(access: Any) -> str | None:
         return None
 
 
+async def _install(state: Any) -> InstallReadout | None:
+    """#278: ``/api/setup/status``'s Sandboxes and injection-judge rows (#163), read the same way
+    (the Sandboxes answer is cached; a first read waits for one list probe, at most 4 s)."""
+    try:
+        reach = await sandbox_reachability(state)
+    except Exception:  # the sheet still loads; null says the row is unknown, never "unreachable"
+        reach = None
+    judge = injection_judge(state)
+    if reach is None and judge is None:
+        return None
+    return InstallReadout(
+        sandboxes=None if reach is None else SandboxesReadout(
+            state=reach.state,
+            checked_at=(
+                None if reach.checked_at is None
+                else datetime.fromtimestamp(reach.checked_at, UTC).isoformat()
+            ),
+            error=reach.error,
+        ),
+        injection_judge=None if judge is None else InjectionJudgeReadout(**judge),
+    )
+
+
 @router.get("/api/agent", response_model=AgentView)
 async def agent(request: Request) -> AgentView:
     owner = _owner(request)
@@ -1294,6 +1321,7 @@ async def agent(request: Request) -> AgentView:
         ],
         pending_total=pending_total,
         max_upload_bytes=MAX_ARCHIVE_BYTES,
+        install=await _install(request.app.state),
     )
 
 

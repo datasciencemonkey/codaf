@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -20,6 +21,7 @@ from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.auth.secure_code import SecureCodeSignIn
 from codaf.config import load_settings
+from codaf.execution.worker_bootstrap import SandboxWorkerPreparer, WorkerGuardSettings
 from codaf.genie.client import GenieOneClient
 from codaf.github.vault import GitHubTokenVault
 from codaf.memory.conversation import owner_conversation_id
@@ -30,6 +32,7 @@ from codaf.skills.publish import vendored_bundles
 from codaf.skills.service import SkillsAccess
 from secure_code_idp import SecureCodeIdP
 from skills_support import FakeUc
+from test_setup_status_163 import _Api, _client
 from test_skill_bundle_187 import GOOD_MD
 from test_skills_api_187 import _Provider
 
@@ -905,6 +908,25 @@ async def test_agent_signed_in_lists_uc_added_and_pending_skills(
     assert review["skill_md"] == GOOD_MD.decode() and review["files"][0]["path"] == "SKILL.md"
     # Approving echoes the hash of exactly what was reviewed
     assert review["bundle_sha256"] == pending["bundle_sha256"] and review["text_files"] == []
+
+
+async def test_agent_carries_the_install_readout(db_conn: psycopg.AsyncConnection) -> None:
+    # #278 item 7: the Sandboxes and injection-judge rows of /api/setup/status (#163,
+    # test_setup_status_163.py has how each is read), on the Agent sheet
+    app = _app(db_conn)
+    app.state.skills_access = SkillsAccess(provider=_Provider(False), workspace_host="https://ws")
+    assert (await _json(app, "/api/agent"))["install"] is None  # a build with neither
+
+    app.state.sandbox_client = _client(_Api())
+    app.state.prepare_worker = SandboxWorkerPreparer(WorkerGuardSettings(warehouse_id="abc123"))
+    install = (await _json(app, "/api/agent"))["install"]
+
+    sandboxes = install["sandboxes"]
+    assert (sandboxes["state"], sandboxes["error"]) == ("reachable", None)
+    assert datetime.fromisoformat(sandboxes["checked_at"]).utcoffset() is not None
+    assert install["injection_judge"] == {
+        "warehouse_id": "abc123", "block_threshold": 0.9, "flag_threshold": 0.8,
+    }
 
 
 async def test_agent_prefills_the_workspace_default_catalog_until_one_is_saved(

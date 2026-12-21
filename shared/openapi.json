@@ -3083,6 +3083,17 @@
             ],
             "title": "Max Upload Bytes",
             "description": "The largest file an upload may send (a .zip; a lone SKILL.md is also held to 64 KiB) (#233)"
+          },
+          "install": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InstallReadout"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sandboxes and the injection judge (#278); null when this build has neither"
           }
         },
         "additionalProperties": false,
@@ -3096,7 +3107,8 @@
           "worker",
           "preferences",
           "pending_total",
-          "max_upload_bytes"
+          "max_upload_bytes",
+          "install"
         ],
         "title": "AgentView"
       },
@@ -4479,6 +4491,75 @@
         "title": "HookDenial",
         "description": "A pf-guard denial from the run's results (untrusted: read from the agent's hook log)."
       },
+      "InjectionJudgeReadout": {
+        "properties": {
+          "warehouse_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warehouse Id",
+            "description": "null: the worker discovers a serverless PRO warehouse inside the Sandbox"
+          },
+          "block_threshold": {
+            "type": "number",
+            "title": "Block Threshold",
+            "description": "A score at or above it blocks the output"
+          },
+          "flag_threshold": {
+            "type": "number",
+            "title": "Flag Threshold",
+            "description": "A score at or above it, below block_threshold, flags but lets it through"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "warehouse_id",
+          "block_threshold",
+          "flag_threshold"
+        ],
+        "title": "InjectionJudgeReadout",
+        "description": "What every run's pf-judge is configured with (config only, no warehouse call)."
+      },
+      "InstallReadout": {
+        "properties": {
+          "sandboxes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SandboxesReadout"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null: no Sandbox client in this build, or it could not be read"
+          },
+          "injection_judge": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InjectionJudgeReadout"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null: no worker preparer in this build"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sandboxes",
+          "injection_judge"
+        ],
+        "title": "InstallReadout",
+        "description": "The install's run prerequisites, as ``GET /api/setup/status`` reports them (#278)."
+      },
       "JudgeFlag": {
         "properties": {
           "tool": {
@@ -5731,6 +5812,53 @@
         ],
         "title": "SandboxLink",
         "description": "``ended``: the attempt is over (failed, lost, timed out, cancelled) but not yet deleted."
+      },
+      "SandboxesReadout": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "reachable",
+              "unreachable",
+              "needs_sign_in"
+            ],
+            "title": "State",
+            "description": "needs_sign_in: signed out, so nothing was called"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At",
+            "description": "When the API last answered; null signed out"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error",
+            "description": "The SDK error's type name only, when unreachable"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "state",
+          "checked_at",
+          "error"
+        ],
+        "title": "SandboxesReadout",
+        "description": "Whether the Sandboxes API answers the owner's secure-code sign-in (#163): the last SDK\ncall's outcome, or one cached list probe (never a create)."
       },
       "ScanHits": {
         "properties": {
