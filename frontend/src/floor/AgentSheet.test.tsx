@@ -55,18 +55,19 @@ describe("AgentSheet", () => {
     const api = createFakeApi("runsInFlight");
     const sheet = await openSheet(api);
     const pack = within(sheet).getByRole("switch", { name: "Built-in skills" });
-    const builtinOff = () => within(sheet).getByRole("group", { name: /Built in/ }).querySelectorAll(".fp-skill-row[data-status=off]").length;
-    expect(builtinOff()).toBe(0);
+    // The rack has a slot per skill: the 57 built-ins, then one Unity Catalog skill that is off
+    const off = () => sheet.querySelectorAll(".fp-rack-slot[data-status=off]").length;
+    expect(off()).toBe(1);
 
     fireEvent.click(pack);
     await waitFor(() => expect(pack.getAttribute("aria-checked")).toBe("false"));
     expect(saidIn(sheet).textContent).toBe("Built-in skills are off. New runs and the agent in chat won't use them.");
-    expect(builtinOff()).toBe(6);
+    expect(off()).toBe(58);
     expect(api.fake.world.agent.builtinOn).toBe(false);
 
     fireEvent.click(pack);
     await waitFor(() => expect(pack.getAttribute("aria-checked")).toBe("true"));
-    expect(builtinOff()).toBe(0);
+    expect(off()).toBe(1);
     expect(api.fake.requests.filter((r) => r === "PUT /api/agent/builtin-skills")).toHaveLength(2);
   });
 

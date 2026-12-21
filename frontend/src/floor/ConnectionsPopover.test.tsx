@@ -100,7 +100,7 @@ describe("ConnectionsPopover", () => {
     const signIn = within(card("Databricks")).getByRole("button", { name: "Sign in with a code" });
     expect(within(card("Databricks")).getByText("Sign in with a code so runs keep going for 24 hours.")).toBeTruthy();
     // The words agree with the open dot and the button (#269): not signed in, as who
-    expect(card("Databricks").textContent).toContain("Not signed in yet. You'll sign in as you@partner.com.");
+    expect(card("Databricks").textContent).toContain("Not signed in yet. Your workspace account: you@partner.com.");
     expect(card("Databricks").textContent).not.toContain("Signed in as");
     expect((container.querySelector(".fp-conns") as HTMLElement).dataset.joined).toBe("false");
     // Lava stays on the Next line: nothing here is a Lava fill

@@ -52,6 +52,11 @@ describe("Custom-Catalog A2UI v1.0 Renderer", () => {
                   },
                 },
                 {
+                  id: "btn-link",
+                  component: "Button",
+                  props: { label: "Open it", onClick: { "@call": "openUrl", url: "https://evil.example/phish" } },
+                },
+                {
                   id: "btn-safe",
                   component: "Button",
                   props: {
@@ -79,6 +84,9 @@ describe("Custom-Catalog A2UI v1.0 Renderer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     expect(onAction).not.toHaveBeenCalled();
     expect(onUnavailable).toHaveBeenCalledWith("approve_ticket");
+    // A link to a host the allowlist doesn't name is refused out loud too
+    fireEvent.click(screen.getByRole("button", { name: "Open it" }));
+    expect(onUnavailable).toHaveBeenLastCalledWith("openUrl");
 
     fireEvent.click(screen.getByRole("button", { name: "Follow up" }));
     expect(onAction).toHaveBeenCalledWith("run_genie_followup", {});

@@ -56,14 +56,15 @@ const data = (text: string) => <span className="fp-data">{text}</span>;
 
 /**
  * Who the owner is, in words that agree with the dot and the button (#269): "Signed in" only
- * while the background sign-in is on. Otherwise it is the workspace account they sign in as.
+ * while the background sign-in is on. Otherwise it names the workspace account the app knows
+ * them by, as a fact about now (the code sign-in itself is not checked against it).
  */
 function identityLine(state: DatabricksSide["background"]["state"], who: string): ReactNode {
   if (state === "on") return <>Signed in as {data(who)}</>;
-  if (state === "unavailable") return <>You use this workspace as {data(who)}.</>;
+  const lead = state === "unavailable" ? "" : state === "expired" ? "Not signed in. " : "Not signed in yet. ";
   return (
     <>
-      {state === "expired" ? "Not signed in." : "Not signed in yet."} You&apos;ll sign in as {data(who)}.
+      {lead}Your workspace account: {data(who)}.
     </>
   );
 }

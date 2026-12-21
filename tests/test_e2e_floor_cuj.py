@@ -2391,7 +2391,8 @@ def test_floor_first_session_in_real_chrome(
         assert put.value.url.endswith("/api/agent/builtin-skills"), put.value.url
         assert put.value.status == 200
         expect(pack).to_have_attribute("aria-checked", "false")
-        expect(builtin.locator(".fp-skill-row[data-status=off]")).to_have_count(6)
+        # Every one of them: the rack has a slot per skill, and no other skill is listed here
+        expect(sheet.locator(".fp-rack-slot[data-status=off]")).to_have_count(57)
         expect(builtin).to_contain_text(
             "Off: new runs and the agent in chat won't use built-in skills."
         )
@@ -2401,7 +2402,7 @@ def test_floor_first_session_in_real_chrome(
         page.screenshot(path=str(shots / "269-pack-off-1440x900-light.png"))
         pack.click()
         expect(pack).to_have_attribute("aria-checked", "true")
-        expect(builtin.locator(".fp-skill-row[data-status=in_use]")).to_have_count(6)
+        expect(sheet.locator(".fp-rack-slot[data-status=in_use]")).to_have_count(57)
         page.keyboard.press("Escape")
         sheet.wait_for(state="detached")
         seen.csp.extend(page.evaluate("window.__csp"))

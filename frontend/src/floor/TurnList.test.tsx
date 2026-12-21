@@ -144,6 +144,20 @@ describe("TurnList", () => {
     expect(lead()).toHaveLength(1);
   });
 
+  it("takes the Genie line only from PartyFact's own leading block, never from words inside a reply", () => {
+    const quoted = `The agent once said: ${GENIE_PREAMBLE}`;
+    const surface = (seq: number, text: string) =>
+      ({
+        envelope_seq: seq,
+        surface_id: "q",
+        message: { version: "1.0", updateComponents: { surfaceId: "q", components: [{ id: "m", component: "Markdown", props: { text } }] } },
+      }) as TurnView["surface"];
+    const first = turn("q", "agent", { status: "streaming", surface: surface(1, quoted) });
+    const { rerender, props } = list([turn("q:owner", "owner"), first]);
+    rerender(<TurnList {...props} turns={[turn("q:owner", "owner"), { ...first, surface: surface(2, "Something else.") }]} />);
+    expect(screen.queryByText(GENIE_PREAMBLE)).toBeNull();
+  });
+
   it("mounts only the newest turns, shows earlier ones on request, then loads older pages", () => {
     const turns = ["1", "2", "3"].flatMap((n) => [turn(`${n}:owner`, "owner"), turn(n, "agent")]);
     const { props, rerender } = list(turns, { cap: 4, hasOlder: true });

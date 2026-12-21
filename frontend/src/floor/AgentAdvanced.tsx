@@ -17,7 +17,7 @@ export function InstallReadout({ install }: { install: AgentView["install"] }) {
     const id = window.setInterval(() => setNow(Date.now()), 30_000);
     return () => window.clearInterval(id);
   }, [checkedAt]);
-  if (install === null) return <p className="fp-muted">This build has no install readout.</p>;
+  if (install == null) return <p className="fp-muted">This build has no install readout.</p>;
   const rows: Array<[string, string]> = [
     ["Sandboxes", sandboxesLine(install.sandboxes, now)],
     ["Injection judge", judgeLine(install.injection_judge)],
@@ -63,7 +63,7 @@ export function ShareBuiltin({
     <div className="fp-share">
       <p className="fp-share-title">Share built-in skills to Unity Catalog (for other tools)</p>
       <p className="fp-muted">
-        PartyFact doesn&apos;t need this: the agent in chat and runs read the built-in skills from the app. Sharing copies
+        PartyFact doesn&apos;t need this: while Built-in skills is on, the agent in chat and runs read them from the app. Sharing copies
         all {count} into {where ? <span className="fp-data">{where}</span> : "your skills schema"} for other tools that read
         skills from Unity Catalog. It doesn&apos;t turn anything on or off.
       </p>

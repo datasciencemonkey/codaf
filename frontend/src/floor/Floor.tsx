@@ -122,8 +122,6 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
     <ArchiveLink total={view?.archived_total} href={floorHash({ ...route, focusedRunId: null, overlay: null, archive: true })} />
   );
 
-  // Never read: the counts are unknown too (a later failed read keeps the last good view)
-  const unread = runsFailed && view === null;
   const filtered = repoFilter ? repos.find((r) => r.repo === repoFilter) : null;
   const shippedTotal = repoFilter ? (filtered?.shipped ?? 0) : (view?.shipped_total ?? 0);
 
@@ -175,11 +173,12 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
           {lanesOf(repoFilter ? repos.filter((r) => r.repo === repoFilter) : repos, groups).map((lane) => (
             <RepoLane key={lane.repo.repo} lane={lane} ctx={ctx} history={history} />
           ))}
+          {runsFailed && repos.length === 0 && <Unread onRetry={() => void session.refreshAll()} />}
           {archiveLink}
         </>
       ) : (
         <>
-          <Section id="working" label="Working" count={unread ? null : groups.working.length}>
+          <Section id="working" label="Working" count={runsFailed && groups.working.length === 0 ? null : groups.working.length}>
             {groups.working.length > 0 ? (
               <WorkingBays runs={groups.working} ctx={ctx} />
             ) : runsFailed ? (
@@ -188,7 +187,7 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
               <p className="fp-empty">Nothing is running.</p>
             )}
           </Section>
-          <Section id="shipped" label="Shipped" count={unread ? null : shippedTotal}>
+          <Section id="shipped" label="Shipped" count={runsFailed && groups.shipped.length === 0 ? null : shippedTotal}>
             {groups.shipped.length === 0 ? (
               runsFailed ? <Unread /> : <p className="fp-empty">Pull requests land here.</p>
             ) : (

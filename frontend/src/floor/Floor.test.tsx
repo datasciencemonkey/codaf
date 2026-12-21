@@ -61,8 +61,9 @@ describe("Floor runs surface", () => {
     const shipped = region(/^Shipped/);
     expect(shipped.textContent).toContain("Couldn't read the runs.");
     expect(document.body.textContent).not.toMatch(/Nothing is running|Pull requests land here/);
-    // Unread is not none: no count until the runs are read
+    // Unread is not none: no count while an empty list can't be read
     expect(working.querySelector(".fp-count")?.textContent).toBe("–");
+    expect(shipped.querySelector(".fp-count")?.textContent).toBe("–");
 
     delete api.fake.world.failures["GET /api/floor"];
     await act(async () => fireEvent.click(within(working).getByRole("button", { name: "Try again" })));

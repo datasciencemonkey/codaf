@@ -734,8 +734,12 @@ export function A2UISurface({ envelope, workspaceHost, onAction, onUnavailable }
             const url = String(onClickSpec.url ?? "");
             if (isAllowedOpenUrl(url, workspaceHost)) {
               window.open(url, "_blank", "noopener,noreferrer");
+            } else {
+              onUnavailable?.("openUrl");
             }
-          } else if (onClickSpec["@call"] === "invoke_codaf_action") {
+          } else if (onClickSpec["@call"] !== "invoke_codaf_action") {
+            onUnavailable?.(String(onClickSpec["@call"] ?? ""));
+          } else {
             const act = String(onClickSpec.action ?? "");
             if (ALLOWED_CATALOG_ACTIONS.has(act)) {
               const basePayload = (onClickSpec.payload as Record<string, unknown>) ?? {};

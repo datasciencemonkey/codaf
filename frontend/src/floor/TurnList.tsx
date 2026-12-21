@@ -76,15 +76,15 @@ function withoutEcho(envelope: A2UIEnvelope, echo: string | null): A2UIEnvelope 
  */
 export const GENIE_PREAMBLE = "I'm going to gather context from Genie before I answer your question.";
 
-function says(nodes: readonly A2UIComponentNode[], text: string, depth = 0): boolean {
-  return (
-    depth <= 12 &&
-    nodes.some(
-      (n) =>
-        ((n.component === "Markdown" || n.component === "Text") && typeof n.props?.text === "string" && n.props.text.includes(text)) ||
-        says(n.children ?? [], text, depth + 1)
-    )
-  );
+/** The first block of words in a card, depth first: where PartyFact puts its own line. */
+function firstWords(nodes: readonly A2UIComponentNode[], depth = 0): string | null {
+  if (depth > 12) return null;
+  for (const n of nodes) {
+    if ((n.component === "Markdown" || n.component === "Text") && typeof n.props?.text === "string") return n.props.text;
+    const inner = firstWords(n.children ?? [], depth + 1);
+    if (inner !== null) return inner;
+  }
+  return null;
 }
 
 function AgentGlyph() {
@@ -116,10 +116,14 @@ function AgentTurn({
   const started = Date.parse(turn.started_at ?? turn.created_at);
   // Once the turn has said it is asking Genie One, the line stays in the turn (#269), above a
   // card that doesn't say it (Genie's own), and once only when the card does (the final one)
-  const saysGenie = envelope !== null && says(envelope.message.updateComponents?.components ?? [], GENIE_PREAMBLE);
-  const askedGenie = useRef(false);
-  if (saysGenie) askedGenie.current = true;
-  const keepGenieLine = askedGenie.current && !saysGenie && envelope !== null;
+  // (only from a card's leading block, never from words inside a reply)
+  const saysGenie =
+    envelope !== null && (firstWords(envelope.message.updateComponents?.components ?? []) ?? "").startsWith(GENIE_PREAMBLE);
+  const [askedGenie, setAskedGenie] = useState(false);
+  useEffect(() => {
+    if (saysGenie) setAskedGenie(true);
+  }, [saysGenie]);
+  const keepGenieLine = askedGenie && !saysGenie && envelope !== null;
   return (
     <li className="fp-turn" data-kind="agent" data-status={turn.status}>
       <AgentGlyph />
