@@ -47,7 +47,12 @@ workstation, Home/Launch, secure-code and v1-loop CUJs into it (Floorplan spec Â
   (pf-guard stopped a call; hold to allow it, the agent's hostile text shown as text) ->
   collect (the resumed attempt's bundle passes the real BundleChecker and publisher; the PR
   lands in Shipped). Each step is shot at 2 viewports x 2 themes. Chrome's CSP blocks a remote
-  image, no secret reaches the page, and closing the walkthrough ends it for good.
+  image, no secret reaches the page, and closing the walkthrough ends it for good. Then the
+  composer floats (#265): closed, it rests in the window's bottom-right corner; dragged by its
+  frame (never from the field) it stays in the window as that resizes and is remembered; the
+  grip's arrow keys move it; a double-click on the frame or Reset position glides it back
+  (instantly under reduced motion). On a phone it stays along the bottom, and the end of the
+  shipped run's focused sheet stays clear of it.
 - The live Cell (S8, #227) in the focused bay: the three.js chunk loads only on focus, the
   scene takes over from S1's SVG Cell (still the named picture), issues no GL draw call and
   requests no frame at rest, moves only when a real run event arrives over the SSE stream, and
@@ -1646,6 +1651,144 @@ def _first_session_rows(pg_dsn: str) -> dict[str, Any]:
             "intake": [i[0] for i in intake]}
 
 
+# The pill, measured from the layout viewport a fixed element sits in (no scrollbar)
+_PILL_JS = """() => {
+    const p = document.querySelector('.fp-agent');
+    const r = p.getBoundingClientRect();
+    const de = document.documentElement;
+    return {size: p.dataset.size, width: Math.round(r.width), top: Math.round(r.top),
+            left: Math.round(r.left), right: Math.round(de.clientWidth - r.right),
+            bottom: Math.round(de.clientHeight - r.bottom), inline: p.style.right,
+            gliding: p.style.transform !== '', spot: localStorage.getItem('pf-agent-pill-spot')};
+}"""
+_PILL_AT_REST = "() => document.querySelector('.fp-agent').style.transform === ''"
+# The end of a focused bay's phone sheet, scrolled all the way down, and the pill's top
+_SHEET_END_JS = """() => {
+    const sheet = document.querySelector('.fp-run[data-focused]');
+    sheet.scrollTop = sheet.scrollHeight;
+    const ends = [...sheet.querySelectorAll('*')].map((el) => el.getBoundingClientRect())
+        .filter((r) => r.width > 0 && r.height > 0).map((r) => r.bottom);
+    return {end: Math.max(...ends),
+            pill: document.querySelector('.fp-agent').getBoundingClientRect().top};
+}"""
+
+
+def _check_floating_composer_265(browser: Any, origin: str, seen: _Seen, shots: Path) -> None:
+    """The agent composer floats (#265). Closed, it rests in the window's own bottom-right
+    corner, never the dock gutter's. The owner drags it by its frame (never from the field); it
+    stays in the window as that resizes and is remembered; the grip's arrow keys move it; a
+    double-click on the frame, or Reset position, glides it back (no glide under reduced
+    motion). Opened, it is the dock as ever. On a phone it rests along the bottom, ignores a
+    stored spot, and the end of a focused bay's sheet stays clear of it."""
+    closed = f"{_PAST_FIRST_RUN}; window.localStorage.setItem('pf-agent-panel', 'pill')"
+    desktops = {"1440x900": (1440, 900), "2560x1440": (2560, 1440)}
+    for theme in THEMES:
+        for name, size in (desktops if FULL_MATRIX else {"1440x900": desktops["1440x900"]}).items():
+            ctx, page = _open_page(browser, origin, seen, size, theme, "/#floor", closed)
+            page.wait_for_function(_NEXT_SETTLED_JS)
+            page.locator(".fp-agent-preview").wait_for()  # the pill has its full height
+            pill = page.evaluate(_PILL_JS)
+            # 24 px from the window's edges at any width (it was the dock gutter's corner)
+            assert (pill["size"], pill["right"], pill["bottom"], pill["width"]) == (
+                "pill", 24, 24, 360
+            ), (name, pill)
+            page.screenshot(path=str(shots / f"265-corner-{name}-{theme}.png"))
+            if name != "1440x900":
+                seen.csp.extend(page.evaluate("window.__csp"))
+                ctx.close()
+                continue
+
+            # From the field it never moves: that drag selects text
+            field = page.get_by_role("textbox", name="Message to the agent").bounding_box()
+            assert field is not None
+            page.mouse.move(field["x"] + 40, field["y"] + 12)
+            page.mouse.down()
+            page.mouse.move(field["x"] - 260, field["y"] - 188, steps=6)
+            page.mouse.up()
+            assert page.evaluate(_PILL_JS)["right"] == 24
+            # By the grip: it follows the pointer and is kept for this browser
+            grip = page.get_by_role("button", name="Move the agent composer")
+            box = grip.bounding_box()
+            assert box is not None
+            x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            page.mouse.move(x, y)
+            page.mouse.down()
+            page.mouse.move(x - 600, y - 400, steps=12)
+            page.mouse.up()
+            moved = page.evaluate(_PILL_JS)
+            assert abs(moved["right"] - 624) <= 1 and abs(moved["bottom"] - 424) <= 1, moved
+            assert moved["spot"] is not None, moved
+            page.screenshot(path=str(shots / f"265-dragged-{name}-{theme}.png"))
+            page.reload(wait_until="networkidle")
+            page.wait_for_function(_NEXT_SETTLED_JS)
+            page.locator(".fp-agent-preview").wait_for()
+            again = page.evaluate(_PILL_JS)
+            assert (again["right"], again["bottom"]) == (moved["right"], moved["bottom"]), again
+            # A smaller window keeps all of it inside, under the bar; a bigger one gives it back
+            # (the panel re-reads the window on its resize event, a render later)
+            page.set_viewport_size({"width": 900, "height": 600})
+            page.wait_for_function(
+                f"() => {{ const p = ({_PILL_JS})(); return Math.min(p.left, p.right, p.bottom)"
+                " >= 16 && p.top >= 56 + 16 && window.innerWidth === 900; }"
+            )
+            page.set_viewport_size({"width": size[0], "height": size[1]})
+            page.wait_for_function(f"() => ({_PILL_JS})().right === {moved['right']}")
+            # The grip's arrow keys: 8 px a press, 64 with Shift
+            grip.focus()
+            page.keyboard.press("ArrowLeft")
+            page.keyboard.press("Shift+ArrowUp")
+            page.wait_for_function(_PILL_AT_REST)
+            keyed = page.evaluate(_PILL_JS)
+            assert (keyed["right"], keyed["bottom"]) == (moved["right"] + 8, moved["bottom"] + 64)
+            # A double-click on the frame (beside the field) glides it back to the corner
+            page.locator(".fp-agent").dblclick(position={"x": 4, "y": 60})
+            assert page.evaluate(_PILL_JS)["gliding"] is True
+            page.wait_for_function(_PILL_AT_REST)
+            home = page.evaluate(_PILL_JS)
+            assert (home["right"], home["bottom"], home["inline"], home["spot"]) == (
+                24, 24, "", None
+            ), home
+            # Reduced motion: Reset position puts it back at once, and focus stays on the grip
+            page.emulate_media(reduced_motion="reduce")
+            grip.press("Shift+ArrowLeft")
+            page.get_by_role("button", name="Reset position").click()
+            reset = page.evaluate(_PILL_JS)
+            assert (reset["right"], reset["gliding"], reset["spot"]) == (24, False, None), reset
+            assert page.evaluate("document.activeElement.getAttribute('aria-label')") == (
+                "Move the agent composer"
+            )
+            page.emulate_media(reduced_motion="no-preference")
+            # Opened, it is the dock where it always was: the spot is the pill's alone
+            grip.press("Shift+ArrowLeft")
+            page.get_by_role("textbox", name="Message to the agent").press_sequentially("h")
+            page.wait_for_function(_SIZE_IS.format("dock"))
+            assert page.evaluate(_PILL_JS)["inline"] == ""
+            seen.csp.extend(page.evaluate("window.__csp"))
+            ctx.close()
+
+        # Phone: along the bottom, no grip, a stored spot ignored; a focused bay's sheet ends
+        # clear of it (it scrolls under the pill, its last line never stays there)
+        kept = json.dumps({"x": "left", "dx": 40, "y": "top", "dy": 100})
+        spot = f"window.localStorage.setItem('pf-agent-pill-spot', '{kept}')"
+        ctx, page = _open_page(
+            browser, origin, seen, VIEWS["390x844"], theme, "/#floor", f"{closed}; {spot}"
+        )
+        page.wait_for_function(_NEXT_SETTLED_JS)
+        pill = page.evaluate(_PILL_JS)
+        assert (pill["left"], pill["right"], pill["bottom"], pill["inline"]) == (
+            12, 12, 12, ""
+        ), pill
+        assert page.locator(".fp-agent-grip").count() == 0
+        page.locator("section[data-section=shipped] .fp-run-open").first.click()
+        page.locator(".fp-run[data-focused]").wait_for()
+        page.wait_for_timeout(400)  # the detail's fade-in has landed
+        sheet = page.evaluate(_SHEET_END_JS)
+        assert sheet["end"] <= sheet["pill"], sheet
+        page.screenshot(path=str(shots / f"265-phone-focused-390x844-{theme}.png"))
+        seen.csp.extend(page.evaluate("window.__csp"))
+        ctx.close()
+
+
 def test_floor_first_session_in_real_chrome(
     pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1893,6 +2036,9 @@ def test_floor_first_session_in_real_chrome(
         assert page.locator("section.fp-first").count() == 0
         seen.csp.extend(page.evaluate("window.__csp"))
         ctx.close()
+
+        # 7. Past the walkthrough, the composer floats (#265), on this install's shipped run
+        _check_floating_composer_265(browser, origin, seen, shots)
         browser.close()
 
     rows = _first_session_rows(pg_dsn)

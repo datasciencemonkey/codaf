@@ -1,0 +1,71 @@
+# The floating agent composer (#265)
+
+The agent panel's pill (its closed size, S2 `floorplan-s2-agent-panel-210.md`) rests in the
+window's bottom-right corner, and the owner may move it. Dock, Wide and Full are unchanged.
+
+## The bug: the pill took the dock's gutter offset
+- `.fp-agent` sets `right: var(--fp-agent-right)`, where `--fp-agent-right` is
+  `max(24px, (100% - 1168px) / 2)`: the right edge of the dock's gutter beside the centred
+  720 + 48 + 400 stage. The pill rule (`[data-size="pill"]`) overrode `top` and `width` but not
+  `right`, so the pill sat at the gutter's corner. Owner's screenshot: 3346 device px at DPR 2 is
+  1673 CSS px, so `(1673 - 1168) / 2` is about 252 CSS px, or about 505 device px, in from the edge.
+- Fix: the pill has its own `--fp-pill-inset` (24 px; 16 px below 1180 px, as the dock's
+  margins) for `right` and `bottom`. `useComposerSpot`'s `margin` (`roomy ? 24 : 16`) must
+  match it.
+- **Also found:** on a phone the pill was 360 px wide, not spanning the bottom: the desktop
+  `.fp-agent[data-size="pill"] { width: 360px }` (0,2,0) beat the phone `.fp-agent
+  { width: auto }` (0,1,0). The phone pill rule now sets `width: auto` itself.
+
+## Where things are
+- `frontend/src/floor/composerSpot.ts` (pure, `composerSpot.test.ts`): `Offsets` are the CSS
+  `right` / `bottom` (the pill grows upward). A moved pill is kept as a `Spot`, its distance
+  from the **nearer** side and the nearer top or bottom, so a resize keeps it near the same
+  edges. `spotOf` returns null in the corner (a drop in the corner is the reset). `clampOffsets`
+  keeps the margin from every edge and stays under the 56 px bar; a window too small for the
+  pill gets the corner. `parseSpot` takes only `{x: left|right, dx, y: top|bottom, dy}` with
+  finite numbers from 0 to 100 000 (anything else in `localStorage["pf-agent-pill-spot"]`
+  is ignored).
+- `frontend/src/floor/useComposerSpot.ts`: the hook (viewport, box, drag, keys, glide,
+  storage). Enabled only for the pill, and never on a phone, where the sheet places it and no
+  inline style is set.
+- `AgentPanel.tsx`: `data-floats` / `data-moving` on the aside, the frame handlers on the aside,
+  the pill head (grip, preview, "Reset position"), and the pill-to-dock flight.
+
+## Mechanics worth knowing
+- **The frame** is the aside less `textarea, input, a, .fp-composer, button:not(.fp-agent-grip)`
+  (the grip is the frame). Pointer capture goes on the aside. A move under 4 px is a click.
+  `dblclick` is checked against the same selector, because a double-click in the field selects
+  a word.
+- **Viewport:** `documentElement.clientWidth/clientHeight` (a fixed element's box, without the
+  scrollbar). jsdom gives 0, so it falls back to `innerWidth/innerHeight` (1024 x 768). The
+  box is `offsetWidth/offsetHeight` (transforms don't change it) plus a `ResizeObserver`
+  (guarded: jsdom has none).
+- **A resize re-renders a render later.** The resize listener's `setState` is a default-lane
+  update, so `page.evaluate` right after `set_viewport_size` can read the old place. (The
+  `matchMedia` flip at 1180 px is synchronous, through `useSyncExternalStore`.) The CUJ waits
+  for the clamped place with `wait_for_function("() => …")`.
+- **Glide (reset over `--dur-3`, an arrow step over `--dur-1`) is a FLIP through the panel's
+  one `MotionScope`.** Measure `from` before the state change; that includes any in-flight
+  transform, so a held arrow key stays continuous. Measure `to` inside `scope.play`, after it
+  has reverted the previous tween. `scope.play` returns false under reduced motion, so there is
+  no glide and nothing to branch on. The stretch, the hand-off and the glide share the scope,
+  so a new one reverts the last.
+- **The pill-to-dock flight** reuses the first-run hand-off's `handoffFrom` (the foot's rect).
+  It is captured only when the open or close will really change the size (`flyFrom`). A rect
+  left behind by a no-op would fly a later, unrelated transition from a stale place.
+- **Phone:** the focused bay is a `position: fixed` sheet, so the stage's `padding-bottom: 160px`
+  never reached it, and its end sat under the pill. `agentPanel.styles.css` pads it from
+  `.fp-shell:has(> .fp-agent[data-size="pill"]) .fp-row.fp-run[data-focused]`, which leaves
+  `runs.styles.css` alone.
+
+## Verifying
+- `npm run dev:fake -- --port <free>`, `#floor?fake=runsInFlight` with
+  `localStorage["pf-agent-panel"] = "pill"`; `#floor/run/run_08conn?fake=runsInFlight` at
+  390 x 844 for the phone sheet.
+- CUJ: `_check_floating_composer_265`, run from the end of
+  `test_floor_first_session_in_real_chrome` (that install has a shipped run to focus). It drags
+  from the grip's centre with `page.mouse`, double-clicks the frame at `position={"x": 4, "y": 60}`
+  (the foot's padding, beside the field), and switches to reduced motion mid-page with
+  `page.emulate_media(reduced_motion="reduce")`. Wait for `.fp-agent-preview` before measuring:
+  the pill grows when the conversation's last reply arrives, which moves a top-anchored spot's
+  `bottom`.
