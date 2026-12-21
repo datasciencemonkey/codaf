@@ -1,12 +1,14 @@
-"""Anti-injection PreferenceStore & owner-turn distiller: NFKC sanitize, verbatim quotes (#72)."""
+"""Anti-injection PreferenceStore: NFKC sanitize, quarantine, verbatim raw signals (#72).
+
+The owner-turn ``PreferenceDistiller`` was deleted in #278: it lost its only caller, the retired
+orchestrator's never-enabled auto-distill hook (#273). Git keeps it if it is wanted back.
+"""
 
 from __future__ import annotations
 
-import json
 import re
 import unicodedata
 import uuid
-from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -37,27 +39,6 @@ _DISALLOWED_BIDI_AND_ZW = frozenset(
 )
 _MD_HEADING_RE = re.compile(r"^\s*#{1,6}\s")
 _PREF_KEY_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
-
-PREFERENCE_DISTILL_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "additionalProperties": False,
-    "required": ["suggestions"],
-    "properties": {
-        "suggestions": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "additionalProperties": False,
-                "required": ["pref_key", "value_text", "quote"],
-                "properties": {
-                    "pref_key": {"type": "string"},
-                    "value_text": {"type": "string"},
-                    "quote": {"type": "string"},
-                },
-            },
-        }
-    },
-}
 
 
 class PreferenceError(ValueError):
@@ -399,105 +380,3 @@ class PreferenceStore:
         )
         return rendered
 
-
-class PreferenceDistiller:
-    """Low-effort structured-output distiller reading ONLY stored owner_browser user turns (#72)."""
-
-    def __init__(
-        self,
-        *,
-        conn: psycopg.AsyncConnection,
-        client_factory: Callable[[str], Any],
-        model: str = "claude-opus-5-5",
-    ) -> None:
-        self._conn = conn
-        self._client_factory = client_factory
-        self._model = model
-
-    async def distill_from_owner_turn(
-        self,
-        *,
-        turn_id: int,
-        owner_user: str,
-        principal: str,
-        token: str,
-    ) -> list[dict[str, Any]]:
-        """Distill quarantined preferences from a stored owner user turn with verbatim quote."""
-        PreferenceStore._require_owner_browser(principal)
-
-        cur = await self._conn.execute(
-            """
-            SELECT team_id, factory_id, role, content_blocks, principal
-            FROM codaf.turns
-            WHERE turn_id = %s
-              AND launched_by = %s
-              AND role = 'user'
-              AND principal = 'owner_browser'
-            """,
-            (turn_id, owner_user),
-        )
-        row = await cur.fetchone()
-        if row is None or str(row[2]) != "user" or str(row[4]) != "owner_browser":
-            return []
-
-        team_id = str(row[0])
-        factory_id = str(row[1] or "").strip()
-        if not factory_id:
-            return []
-
-        blocks = list(row[3] or [])
-        turn_text = "\n".join(
-            str(b.get("text") or "")
-            for b in blocks
-            if isinstance(b, dict) and b.get("type") == "text"
-        ).strip()
-        if not turn_text:
-            return []
-
-        client = self._client_factory(token)
-        msg = await client.messages.create(
-            model=self._model,
-            max_tokens=1024,
-            output_config={
-                "effort": "low",
-                "format": {"type": "json_schema", "schema": PREFERENCE_DISTILL_SCHEMA},
-            },
-            system=(
-                "Extract ONLY explicit durable user style preferences stated directly by the "
-                "owner in the message below. Every suggestion MUST include a verbatim `quote` "
-                "substring copied exactly from the user message."
-            ),
-            messages=[{"role": "user", "content": turn_text}],
-        )
-        raw_text = "\n".join(
-            b.text for b in msg.content if getattr(b, "type", None) == "text"
-        ).strip()
-        try:
-            parsed = json.loads(raw_text or '{"suggestions": []}')
-        except json.JSONDecodeError:
-            return []
-        suggestions = parsed.get("suggestions") if isinstance(parsed, dict) else []
-
-        store = PreferenceStore(self._conn)
-        created: list[dict[str, Any]] = []
-        for item in suggestions or []:
-            quote = str(item.get("quote") or "").strip()
-            # Verbatim provenance check: quote MUST be an exact substring of the stored owner turn
-            if not quote or quote not in turn_text:
-                continue
-            try:
-                pref = await store.suggest_quarantined(
-                    principal=principal,
-                    team_id=team_id,
-                    owner=owner_user,
-                    factory_id=factory_id,
-                    pref_key=str(item.get("pref_key") or ""),
-                    value_text=str(item.get("value_text") or ""),
-                    raw_signal=quote,
-                    source_type="owner_turn_distilled",
-                    source_ref=f"turn:{turn_id}",
-                )
-                created.append(pref)
-            except PreferenceError:
-                continue
-        return created
