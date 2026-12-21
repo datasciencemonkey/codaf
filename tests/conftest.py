@@ -138,6 +138,21 @@ def pg_dsn() -> Iterator[str]:
         shutil.rmtree(data_dir, ignore_errors=True)
 
 
+@pytest.fixture(autouse=True)
+def _new_install_for_pg_dsn_tests(request: pytest.FixtureRequest) -> None:
+    """A test on ``pg_dsn`` without ``db_conn`` starts from no ``codaf`` schema (#240).
+
+    The server is shared by every test on an xdist worker, so such a test used to inherit
+    whatever ran before it there: ``codaf.cred_key_checks`` rows that lock a runtime boot with
+    another ``v1:`` key (``CredKeyUnavailableError``, #195), and tables that hid a missing
+    migration. ``db_conn`` already gives a fresh, migrated schema.
+    """
+    if "pg_dsn" not in request.fixturenames or "db_conn" in request.fixturenames:
+        return
+    with psycopg.connect(request.getfixturevalue("pg_dsn"), autocommit=True) as conn:
+        conn.execute("DROP SCHEMA IF EXISTS codaf CASCADE")
+
+
 @pytest_asyncio.fixture
 async def db_conn(pg_dsn: str) -> AsyncIterator[psycopg.AsyncConnection]:
     """Yield an async psycopg connection with a fresh, migrated codaf schema per test."""

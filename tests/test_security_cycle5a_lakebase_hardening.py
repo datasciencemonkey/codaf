@@ -80,6 +80,7 @@ async def test_hkdf_multi_key_ring_rotates_and_decrypts_legacy_sha256_rows(
 
 async def test_lakebase_sp_oauth_provider_tls_verify_full_and_redacted_repr(
     pg_dsn: str,
+    db_conn: psycopg.AsyncConnection,  # #240: a fresh, migrated schema (the lease needs it)
 ) -> None:
     # Remote prod DSN upgrades empty/require -> sslmode=verify-full + explicit CA bundle
     hardened = enforce_tls_conninfo(
