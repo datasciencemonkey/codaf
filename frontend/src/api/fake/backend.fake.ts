@@ -9,7 +9,8 @@ import {
   stepConversation,
 } from "./conversation.fake";
 import { FAKE_CODE_TTL, FAKE_CODES, seedWorld, type FakeRun, type ScenarioName, type World } from "./scenarios.fake";
-import { agentView, approvalsView, connectionsView, runsView, runView } from "./views.fake";
+import { agentRoutes, agentView } from "./agent.fake";
+import { approvalsView, connectionsView, runsView, runView } from "./views.fake";
 
 /**
  * An in-memory PartyFact backend behind the `Transport` seam (Floorplan spec §7.3, #201).
@@ -169,7 +170,6 @@ export function createFakeBackend(
     ["GET", /^\/api\/a2ui\/conversations\/([^/]+)$/, (m) => world.details[decodeURIComponent(m[1])] ? ok(world.details[decodeURIComponent(m[1])]) : notFound],
     ["GET", /^\/api\/terminal\/sessions$/, () => ok({ sessions: [], max_sessions: 2 })],
     ["GET", /^\/api\/terminal\/ug\/status$/, () => ok({ phase: "disabled", enabled: false, installed: false, configured: false })],
-    ["GET", /^\/api\/skills$/, () => ok(world.skills)],
     [
       "GET",
       /^\/api\/auth\/secure-code$/,
@@ -350,8 +350,8 @@ export function createFakeBackend(
     // The owner's one conversation (#210): the reply streams in steps on `advance`
     ["POST", /^\/api\/a2ui\/turn$/, (_m, body) => ({ status: 202, body: { status: "accepted", ...startTurn(world, String(body.prompt ?? "")) } })],
     ["POST", /^\/api\/a2ui\/event$/, () => ok()],
-    ["PUT", /^\/api\/skills\/settings$/, (_m, body) => ((world.skills = { ...world.skills, settings: { catalog: String(body.catalog), schema: "partyfact_you" } }), ok())],
-    ["POST", /^\/api\/skills\/publish-vendored$/, () => ((world.skills = { ...world.skills, vendored: { status: "published", detail: "57 skills", running: false, progress: null } }), ok())],
+    // The Agent sheet's skills and preferences writes (S5)
+    ...agentRoutes(world),
   ];
 
   function answer(method: string, path: string, query: URLSearchParams, headers: Headers, body: Body): Answer {

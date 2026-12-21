@@ -64,13 +64,19 @@ export type SkillInput =
 
 export type SkillDecision = "approve" | "reject" | "remove";
 
+/**
+ * What a decision names: the addition, and for approve the sha256 of the bundle the owner
+ * reviewed (`SkillAdditionView.bundle_sha256` on the Floor). Approve is never sent without it.
+ */
+export type SkillAdditionRef = Pick<SkillAddition, "addition_id"> & { bundle_sha256?: string };
+
 /** A write's outcome; `message` is the backend's plain-words error, or null when it sent none. */
 export type SkillsOutcome = { ok: true } | { ok: false; message: string | null };
 
 export interface SkillsClient {
   page(): Promise<{ ok: true; page: SkillsPage } | { ok: false; reachable: boolean }>;
   addition(additionId: string): Promise<SkillAdditionDetail | null>;
-  decide(addition: SkillAddition, action: SkillDecision): Promise<SkillsOutcome>;
+  decide(addition: SkillAdditionRef, action: SkillDecision): Promise<SkillsOutcome>;
   saveCatalog(catalog: string): Promise<SkillsOutcome>;
   publishBundled(): Promise<SkillsOutcome>;
   add(input: SkillInput): Promise<SkillsOutcome>;
@@ -144,14 +150,16 @@ export function skillsClient(api: SkillsApi): SkillsClient {
       const body = await resp.json().catch(() => null);
       return resp.ok ? asDetail(body) : null;
     },
-    decide: (addition, action) =>
-      outcome(
+    async decide(addition, action) {
+      if (action === "approve" && !addition.bundle_sha256) return { ok: false, message: null };
+      return outcome(
         api.send(
           "POST",
           `${additionPath(addition.addition_id)}/${action}`,
           action === "approve" ? { expected_sha256: addition.bundle_sha256 } : undefined
         )
-      ),
+      );
+    },
     saveCatalog: (catalog) => outcome(api.send("PUT", "/api/skills/settings", { catalog })),
     publishBundled: () => outcome(api.send("POST", "/api/skills/publish-vendored")),
     add: (input) => outcome(api.send("POST", "/api/skills/additions", input)),

@@ -208,7 +208,7 @@ export function FloorShell() {
         <ConnectionsPopover connections={connections} flows={flows} now={new Date(now)} />
       </Overlay>
       <Overlay open={route.overlay === "agent"} kind="sheet" title="Agent" onClose={closeOverlay}>
-        <AgentSheet view={agent.view} onTogglePause={togglePause} />
+        <AgentSheet agent={agent} onSignIn={() => act("sign_in")} />
       </Overlay>
     </div>
     {/* Outside the shell: the palette keeps the workstation's own button styles */}

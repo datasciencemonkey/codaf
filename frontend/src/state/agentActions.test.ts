@@ -1,0 +1,100 @@
+import { describe, expect, it } from "vitest";
+import { createFakeApi, type FakeApi } from "../api/fake";
+import type { SkillAdditionView } from "../api/views";
+import { agentAct, checkShownBundle } from "./agentActions";
+
+// Floorplan S5 (#223): every Agent sheet action is one write through the existing skills and
+// preferences modules, and approving a skill is bound to the very bundle the sheet showed.
+
+const NOW = Date.parse("2026-12-21T14:00:00Z");
+const CSRF = "fake-csrf";
+
+async function firstReview(api: FakeApi): Promise<SkillAdditionView> {
+  const view = await api.views.getAgent();
+  return view.pending_skills[0];
+}
+
+const additionOf = (api: FakeApi, id: string) => api.fake.world.agent.additions.find((a) => a.addition_id === id)!;
+
+describe("agentAct", () => {
+  it("approves a skill with the sha256 of the files shown, through the skills module", async () => {
+    const api = createFakeApi("needsApproval", { now: NOW });
+    const review = await firstReview(api);
+    expect(await checkShownBundle(review)).toEqual({ kind: "verified" });
+
+    const outcome = await agentAct(api, CSRF, { type: "approve_skill", addition: review });
+
+    expect(outcome).toEqual({ ok: true, said: "Added pr-conventions. It applies from the next run." });
+    expect(api.fake.requests).toContain(`POST /api/skills/additions/${review.addition_id}/approve`);
+    expect(additionOf(api, review.addition_id).status).toBe("published");
+  });
+
+  it("sends nothing when what was shown is not the bundle the hash names", async () => {
+    const api = createFakeApi("needsApproval", { now: NOW });
+    const review = await firstReview(api);
+    const tampered = [
+      { ...review, skill_md: review.skill_md.replace("Squash merge", "Rebase") },
+      { ...review, text_files: [] },
+    ];
+    for (const addition of tampered) {
+      expect(await checkShownBundle(addition)).toEqual({ kind: "mismatch" });
+      const outcome = await agentAct(api, CSRF, { type: "approve_skill", addition });
+      expect(outcome.ok).toBe(false);
+      expect(!outcome.ok && outcome.error).toBe("What's shown here isn't what you'd approve. Discard it and check the skill again.");
+    }
+    expect(api.fake.requests.some((r) => r.endsWith("/approve"))).toBe(false);
+    expect(additionOf(api, review.addition_id).status).toBe("pending");
+  });
+
+  it("binds a bundle with an image it cannot show to the server's hash, and names the image", async () => {
+    const api = createFakeApi("errors", { now: NOW });
+    const review = await firstReview(api);
+    expect(await checkShownBundle(review)).toEqual({ kind: "unshown", paths: ["assets/logo.png"] });
+
+    expect((await agentAct(api, CSRF, { type: "approve_skill", addition: review })).ok).toBe(true);
+    expect(additionOf(api, review.addition_id).status).toBe("published");
+  });
+
+  it("turns every other sheet action into one write on the existing modules", async () => {
+    const api = createFakeApi("needsApproval", { now: NOW });
+    const view = await api.views.getAgent();
+    const added = view.skills.find((s) => s.source === "added" && s.can_remove)!;
+    const suggested = view.preferences.find((p) => p.status === "suggested")!;
+    const active = view.preferences.find((p) => p.status === "active")!;
+    const review = view.pending_skills[0];
+
+    const said = async (action: Parameters<typeof agentAct>[2]) => {
+      const outcome = await agentAct(api, CSRF, action);
+      expect(outcome.ok, action.type).toBe(true);
+      return outcome.ok ? outcome.said : "";
+    };
+    expect(await said({ type: "turn_on_builtin" })).toBe("Turning on built-in skills…");
+    expect(await said({ type: "save_location", catalog: " main " })).toBe("Saved.");
+    expect(await said({ type: "check_skill", input: { source: "git", url: "https://github.com/acme/skills/tree/main/lint-rules" } })).toBe(
+      "It passed the check. Review every file, then approve."
+    );
+    expect(await said({ type: "discard_skill", addition: review })).toBe("Discarded pr-conventions. Nothing was added.");
+    expect(await said({ type: "remove_skill", skill: added })).toBe("Removed acme-style. Later runs won't have it.");
+    expect(await said({ type: "use_preference", preference: suggested })).toBe("The agent uses this from now on.");
+    expect(await said({ type: "remove_preference", preference: active })).toBe("Removed. The agent won't be told this again.");
+
+    expect(api.fake.requests.filter((r) => !r.startsWith("GET"))).toEqual([
+      "POST /api/skills/publish-vendored",
+      "PUT /api/skills/settings",
+      "POST /api/skills/additions",
+      `POST /api/skills/additions/${review.addition_id}/reject`,
+      `POST /api/skills/additions/${added.skill_id}/remove`,
+      `POST /api/preferences/${suggested.preference_id}/activate`,
+      `DELETE /api/preferences/${active.preference_id}`,
+    ]);
+  });
+
+  it("never rejects: a refused write or a lost connection comes back in plain words", async () => {
+    const api = createFakeApi("firstRun", { now: NOW });
+    const refused = await agentAct(api, CSRF, { type: "check_skill", input: { source: "uc", name: "main.shared.lint" } });
+    expect(refused).toEqual({ ok: false, error: "Sign in with secure code to add skills" });
+
+    const offline: FakeApi = { ...api, skills: () => ({ get: () => Promise.reject(new TypeError("Failed to fetch")), send: () => Promise.reject(new TypeError("Failed to fetch")) }) };
+    expect(await agentAct(offline, CSRF, { type: "turn_on_builtin" })).toEqual({ ok: false, error: "Couldn't reach PartyFact. Try again." });
+  });
+});

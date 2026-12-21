@@ -767,33 +767,6 @@
   font: inherit;
 }
 
-.fp-sheet-line {
-  margin: var(--space-2) 0 0;
-  font-size: 13px;
-  line-height: 20px;
-}
-
-.fp-skill-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  border-top: 1px solid var(--rule);
-}
-
-.fp-skill {
-  display: grid;
-  grid-template-columns: minmax(0, 160px) minmax(0, 1fr);
-  gap: var(--space-3);
-  padding: var(--space-2) 0;
-  border-bottom: 1px solid var(--rule);
-}
-
-.fp-skill > * {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .fp-switch-row {
   display: flex;
   align-items: center;
