@@ -104,6 +104,11 @@ def test_zip_bomb_stops_at_the_file_cap() -> None:
         (b"---\nname: pf-x\ndescription: \"ok \\u202e evil\"\n---\n", "hidden character"),
         # A YAML escape puts a variation selector in the parsed value only (#233)
         (b"---\nname: pf-x\ndescription: \"ok \\ufe01 evil\"\n---\n", "U\\+FE01"),
+        # A lone surrogate cannot be stored; refused like any other hidden character (#233)
+        (b"---\nname: pf-x\ndescription: \"ok \\ud800\"\n---\n", "U\\+D800"),
+        # Every other parsed value too: agents read more of the frontmatter than these two
+        (b"---\nname: pf-x\ndescription: y\nmetadata:\n  note: \"go \\U000E0049\"\n---\n",
+         "frontmatter contains a hidden character \\(U\\+E0049"),
         (b"---\na: &x [1, 2]\nb: *x\nname: pf-x\ndescription: y\n---\n", "anchors"),
         (b"---\nname: [unclosed\n---\n", "valid YAML"),
         (b"---\nname: x\nn: " + b"[" * 5000 + b"\n---\n", "valid YAML"),
@@ -111,7 +116,8 @@ def test_zip_bomb_stops_at_the_file_cap() -> None:
     ],
     # Explicit ids: a bytes value becomes the test id (5 KB here; see test_skill_sources_187)
     ids=["no-frontmatter", "unclosed", "list", "bad-name", "blank-description", "bidi",
-         "variation-selector", "anchors", "bad-yaml", "deep-yaml", "hooks-key"],
+         "variation-selector", "surrogate", "other-key", "anchors", "bad-yaml", "deep-yaml",
+         "hooks-key"],
 )
 def test_skill_md_frontmatter_is_checked(skill_md: bytes, message: str) -> None:
     with pytest.raises(SkillBundleError, match=message):

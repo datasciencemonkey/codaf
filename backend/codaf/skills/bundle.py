@@ -72,7 +72,8 @@ _IMAGE_MAGIC: dict[str, tuple[bytes, ...]] = {
 # zero-width, the BOM, Unicode tags), private use, unassigned, and the line/paragraph separators,
 # plus every Default_Ignorable_Code_Point (Unicode DerivedCoreProperties.txt): fillers, joiners
 # and variation selectors that draw nothing. Code point ranges keep this source printable ASCII.
-_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cn", "Zl", "Zp"})
+# Cs: a lone surrogate never decodes from UTF-8, but a YAML escape ("\ud800") makes one
+_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cn", "Cs", "Zl", "Zp"})
 _DEFAULT_IGNORABLE = (
     (0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160),
     (0x17B4, 0x17B5), (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E),
@@ -192,6 +193,24 @@ def _clean_untrusted(value: str, field: str) -> str:
     return value.strip()
 
 
+def _check_parsed(meta: Any) -> None:
+    """Every key and string value of the parsed frontmatter, at any depth: a YAML escape is
+    ASCII in the reviewed file and hidden only once parsed, and agents read more keys than
+    name and description (#233 review). Iterative, so nesting cannot exhaust the stack."""
+    stack = [meta]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            stack.extend(node.keys())
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, str) and (found := first_hidden(node)) is not None:
+            raise SkillBundleError(
+                f"SKILL.md frontmatter contains a hidden character (U+{found[1]:04X})"
+            )
+
+
 def parse_frontmatter(text: str, *, review: bool = False) -> tuple[str, str]:
     """``(name, description)`` from SKILL.md's YAML frontmatter, or ``SkillBundleError``."""
     lines = text.split("\n")
@@ -213,6 +232,8 @@ def parse_frontmatter(text: str, *, review: bool = False) -> tuple[str, str]:
         raise SkillBundleError(
             "SKILL.md frontmatter may not set hooks, allowed-tools or model for an added skill"
         )
+    if review:
+        _check_parsed(meta)
     name, description = meta.get("name"), meta.get("description")
     if not isinstance(name, str) or len(name) > MAX_NAME_CHARS or not SKILL_NAME_RE.fullmatch(
         name
