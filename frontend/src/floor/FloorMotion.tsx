@@ -68,7 +68,7 @@ export class FloorMotion extends Component<FloorMotionProps> {
     const root = this.root();
     if (!root || prev.view !== this.props.view) return null;
     const measured = motionEnabled() && visible();
-    return { snapshot: readFloor(root, measured ? "visual" : null).snapshot, measured };
+    return { snapshot: readFloor(root, measured ? getGsap() : null).snapshot, measured };
   }
 
   componentDidUpdate(_prev: FloorMotionProps, _state: unknown, before: Before): void {
@@ -80,7 +80,7 @@ export class FloorMotion extends Component<FloorMotionProps> {
 
     const gsap = getGsap();
     const moving = before.measured && gsap !== null && motionEnabled() && visible();
-    const read = readFloor(root, moving ? "layout" : null);
+    const read = readFloor(root, moving ? gsap : null);
     const plan = planMotion(before.snapshot, read.snapshot, origins);
     for (const l of plan.launches) this.launched.set(l.runId, { from: l.from, at: now });
     for (const s of plan.spawns) this.launched.delete(s.key.slice("run:".length));

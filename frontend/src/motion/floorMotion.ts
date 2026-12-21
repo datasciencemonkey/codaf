@@ -75,8 +75,13 @@ export interface FlipNode {
   kind: string;
   /** The nearest `[data-flip]` ancestor, whose own move this block's move includes. */
   parent: string | null;
-  /** Null when nothing was measured (reduced motion, GSAP not here, a hidden tab). */
+  /**
+   * Where the block sits in the layout, read with every in-flight transform lifted. Null when
+   * nothing was measured (reduced motion, GSAP not here, a hidden tab).
+   */
   rect: Box | null;
+  /** How far an earlier commit's flight still has it from `rect` (its own translate, px). */
+  offset?: { x: number; y: number };
   /** A run's `RunView.state`. */
   state?: string;
   /** A run's `needs_you.reason`, when it needs the owner. */
@@ -101,18 +106,20 @@ export interface FloorRead {
 }
 
 /**
- * Reads the Floor's blocks and counts, with their rects unless `measure` is null (one layout
- * read). "visual" is where things are on screen, part-way through a flight included; "layout" is
- * where they sit, read with every in-flight transform lifted for the read (and put back before
- * anything paints).
+ * Reads the Floor's blocks and counts. With `gsap` (motion on) it also measures each block where
+ * it sits in the layout (one layout read, every in-flight transform lifted for the read and put
+ * back before anything paints), and notes how far a block still in flight is from there. A block
+ * part-way through a snap is never mistaken for one that moved.
  */
-export function readFloor(root: Element, measure: "visual" | "layout" | null): FloorRead {
+export function readFloor(root: Element, gsap: Gsap | null): FloorRead {
   const sx = window.scrollX;
   const sy = window.scrollY;
   const lifted: [HTMLElement | SVGElement, string][] = [];
-  if (measure === "layout") {
+  const offsets = new Map<Element, { x: number; y: number }>();
+  if (gsap) {
     for (const el of owners.keys()) {
       if (!(el instanceof HTMLElement || el instanceof SVGElement) || !el.style.transform) continue;
+      offsets.set(el, { x: Number(gsap.getProperty(el, "x")) || 0, y: Number(gsap.getProperty(el, "y")) || 0 });
       lifted.push([el, el.style.transform]);
       el.style.transform = "none";
     }
@@ -121,7 +128,7 @@ export function readFloor(root: Element, measure: "visual" | "layout" | null): F
   const blocks = new Map<string, HTMLElement>();
   for (const el of Array.from(root.querySelectorAll<HTMLElement>("[data-flip]"))) {
     const d = el.dataset;
-    const r = measure !== null ? el.getBoundingClientRect() : null;
+    const r = gsap ? el.getBoundingClientRect() : null;
     const up = el.parentElement?.closest<HTMLElement>("[data-flip]");
     nodes.set(d.flip!, {
       key: d.flip!,
@@ -132,6 +139,7 @@ export function readFloor(root: Element, measure: "visual" | "layout" | null): F
       needs: d.needs,
       verb: d.verb,
       launched: d.launched ? d.launched.split(" ").filter(Boolean) : undefined,
+      offset: offsets.get(el),
     });
     blocks.set(d.flip!, el);
   }
@@ -238,7 +246,9 @@ export function planMotion(before: FloorSnapshot, after: FloorSnapshot, launched
   plan.ships.sort((a, b) => (after.nodes.get(a.key)!.rect?.y ?? 0) - (after.nodes.get(b.key)!.rect?.y ?? 0));
   plan.ships.forEach((s, i) => Object.assign(s, { sweep: i === 0, delay: i * BEAT }));
 
-  // FLIP: what moved, each block by its own share of the move (a parent carries its children)
+  // FLIP: what moved in the layout, each block by its own share of the move (a parent carries its
+  // children). A block still in flight from an earlier commit that did not move again keeps that
+  // flight; one that moved again starts from where it is on screen (its own offset added)
   const delta = new Map<string, { dx: number; dy: number }>();
   for (const node of after.nodes.values()) {
     const was = before.nodes.get(node.key);
@@ -249,16 +259,15 @@ export function planMotion(before: FloorSnapshot, after: FloorSnapshot, launched
   for (const [key, d] of delta) {
     const node = after.nodes.get(key)!;
     const parent = node.parent ? delta.get(node.parent) : undefined;
-    const dx = d.dx - (parent?.dx ?? 0);
-    const dy = d.dy - (parent?.dy ?? 0);
-    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
-    const from = before.nodes.get(key)!.rect!;
-    if (!onScreen(from, after.viewport) && !onScreen(node.rect!, after.viewport)) continue;
+    const own = { dx: d.dx - (parent?.dx ?? 0), dy: d.dy - (parent?.dy ?? 0) };
+    if (Math.abs(own.dx) < 0.5 && Math.abs(own.dy) < 0.5) continue;
+    const was = before.nodes.get(key)!;
+    if (!onScreen(was.rect!, after.viewport) && !onScreen(node.rect!, after.viewport)) continue;
     const ship = plan.ships.find((s) => s.key === key);
     plan.slides.push({
       key,
-      dx,
-      dy,
+      dx: own.dx + (was.offset?.x ?? 0),
+      dy: own.dy + (was.offset?.y ?? 0),
       delay: ship ? ship.delay : snapping ? DUR[1] : 0,
       duration: travelling ? DUR[3] : DUR[2],
     });
@@ -279,17 +288,23 @@ const SVG = "http://www.w3.org/2000/svg";
 
 /** Document box to the viewport's, for the fixed ghost frame. */
 const toView = (b: Box, v: Box): Box => ({ x: b.x - v.x, y: b.y - v.y, w: b.w, h: b.h });
-const attrs = (b: Box) => ({ x: b.x + 0.5, y: b.y + 0.5, width: Math.max(0, b.w - 1), height: Math.max(0, b.h - 1) });
 
 /**
  * A hairline frame that travels from one rect to another over the Floor: how a card becomes its
  * receipt or its run's bay without stretching either one's text. It is drawn in SVG (attribute
- * tweens keep the stroke 1 px at any size), takes no input, and is removed when it lands.
+ * tweens keep the stroke 1 px at any size), only as big as the area it crosses, takes no input,
+ * and is removed when it lands.
  */
 function ghostFrame(tl: ReturnType<Gsap["timeline"]>, from: Box, to: Box, at: number, travel: number, ghosts: Element[]): void {
+  const x = Math.floor(Math.min(from.x, to.x));
+  const y = Math.floor(Math.min(from.y, to.y));
+  const w = Math.ceil(Math.max(from.x + from.w, to.x + to.w)) - x;
+  const h = Math.ceil(Math.max(from.y + from.h, to.y + to.h)) - y;
+  const attrs = (b: Box) => ({ x: b.x - x + 0.5, y: b.y - y + 0.5, width: Math.max(0, b.w - 1), height: Math.max(0, b.h - 1) });
   const svg = document.createElementNS(SVG, "svg");
   svg.setAttribute("class", "fp-flip-ghost");
   svg.setAttribute("aria-hidden", "true");
+  Object.assign(svg.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
   const rect = document.createElementNS(SVG, "rect");
   rect.setAttribute("class", "fp-flip-ghost-frame");
   for (const [k, v] of Object.entries(attrs(from))) rect.setAttribute(k, String(v));

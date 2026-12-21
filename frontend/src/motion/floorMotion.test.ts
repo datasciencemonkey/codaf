@@ -57,6 +57,20 @@ describe("planMotion", () => {
     ]);
   });
 
+  it("leaves a block still in flight alone unless it moved again, then flies it on from where it is", () => {
+    const before = snap([
+      { key: "card:a", kind: "receipt", rect: box(100, 44), offset: { x: 9, y: 0 } },
+      { key: "section:working", kind: "section", rect: box(300), offset: { x: 0, y: 60 } },
+    ]);
+    const after = snap([
+      { key: "card:a", kind: "receipt", rect: box(100, 44) },
+      { key: "section:working", kind: "section", rect: box(380) },
+    ]);
+    expect(planMotion(before, after, empty).slides).toEqual([
+      { key: "section:working", dx: 0, dy: -20, delay: 0, duration: DUR[2] },
+    ]);
+  });
+
   it("collapses a decided card into its receipt: an approve snaps first, a deny does not", () => {
     const card = (k: string, y: number) => ({ key: k, kind: "card", parent: "section:needs", rect: box(y, 200) });
     const before = snap([card("card:p", 100), card("card:c", 312), { key: "section:working", kind: "section", rect: box(560) }]);
