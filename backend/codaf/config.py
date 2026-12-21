@@ -89,7 +89,6 @@ class Settings:
     workspace_id: str | None = None
     allow_unverified_proxy: bool = False
     enable_terminal: bool = False
-    enable_in_app: bool = False
     enable_omnigent_host: bool = False
     # #182: the chat main agent behind POST /api/a2ui/turn (MAIN_AGENT_CHOICES).
     main_agent: str = "orchestrator"
@@ -211,7 +210,6 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
         )
     default_local_exec = dev_mode or build_variant != "marketplace"
     enable_terminal = _parse_bool(source.get("CODAF_ENABLE_TERMINAL"), default=default_local_exec)
-    enable_in_app = _parse_bool(source.get("CODAF_ENABLE_IN_APP"), default=default_local_exec)
     enable_omnigent_host = _parse_bool(source.get("CODAF_ENABLE_OMNIGENT_HOST"), default=False)
     main_agent = (source.get("CODAF_MAIN_AGENT") or "orchestrator").strip().lower()
     if main_agent not in MAIN_AGENT_CHOICES:
@@ -248,7 +246,6 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
         workspace_id=ws_id or None,
         allow_unverified_proxy=allow_unverified_proxy,
         enable_terminal=enable_terminal,
-        enable_in_app=enable_in_app,
         enable_omnigent_host=enable_omnigent_host,
         main_agent=main_agent,
     )

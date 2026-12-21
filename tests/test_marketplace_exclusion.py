@@ -221,11 +221,10 @@ def test_secure_code_allowlist_does_not_exempt_other_core_bans(tmp_path: Path) -
     assert not any("databricks_cli" in e for e in errors), errors
 
 
-# --- #136 / PartyFact §11, §19: terminal and in_app are OFF on every target ---
+# --- #136 / PartyFact §11, §19: the terminal is OFF on every target ---
 
 OFF_EVERYWHERE = {
     "enable_terminal": "CODAF_ENABLE_TERMINAL",
-    "enable_in_app": "CODAF_ENABLE_IN_APP",
 }
 
 
@@ -257,7 +256,7 @@ def _target_app_env(dab: dict, target: str) -> dict[str, str]:
     return env
 
 
-def test_every_target_keeps_terminal_and_in_app_off() -> None:
+def test_every_target_keeps_the_terminal_off() -> None:
     import yaml
 
     dab = yaml.safe_load((REPO_ROOT / "databricks.yml").read_text())
@@ -272,11 +271,11 @@ def test_every_target_keeps_terminal_and_in_app_off() -> None:
             assert _effective_vars(dab, target)[var_name] == "false", (target, var_name)
 
 
-def test_every_target_boots_with_terminal_and_in_app_off() -> None:
-    """The env each target deploys, read by the real settings loader, keeps both off.
+def test_every_target_boots_with_the_terminal_off() -> None:
+    """The env each target deploys, read by the real settings loader, keeps it off.
 
-    Also forced to the dev build variant, where terminal and in_app default ON when their
-    env line is missing, so a dropped wiring line cannot hide behind the marketplace default.
+    Also forced to the dev build variant, where the terminal defaults ON when its env line is
+    missing, so a dropped wiring line cannot hide behind the marketplace default.
     """
     import yaml
 
@@ -297,7 +296,6 @@ def test_every_target_boots_with_terminal_and_in_app_off() -> None:
                 env["CODAF_BUILD_VARIANT"] = variant
             settings = load_settings(env)
             assert settings.enable_terminal is False, (target, variant)
-            assert settings.enable_in_app is False, (target, variant)
 
 
 def _rewrite_dab(root: Path, mutate) -> None:
@@ -309,7 +307,7 @@ def _rewrite_dab(root: Path, mutate) -> None:
     dab_path.write_text(yaml.safe_dump(dab, sort_keys=False))
 
 
-def test_audit_fails_when_any_target_turns_terminal_or_in_app_on(
+def test_audit_fails_when_any_target_turns_the_terminal_on(
     tmp_path: Path,
 ) -> None:
     root = _copy_minimal_repo(tmp_path)
@@ -321,17 +319,19 @@ def test_audit_fails_when_any_target_turns_terminal_or_in_app_on(
             "enable_terminal",
             lambda d: d["variables"]["enable_terminal"].update(default="true"),
         ),
-        "dev enable_in_app": (
-            "enable_in_app",
-            lambda d: d["targets"]["dev"].setdefault("variables", {}).update(enable_in_app="true"),
+        "dev enable_terminal": (
+            "enable_terminal",
+            lambda d: d["targets"]["dev"]
+            .setdefault("variables", {})
+            .update(enable_terminal="true"),
         ),
         "new target enable_terminal": (
             "enable_terminal",
             lambda d: d["targets"].update(staging={"variables": {"enable_terminal": "TRUE"}}),
         ),
-        "missing enable_in_app variable": (
-            "enable_in_app",
-            lambda d: d["variables"].pop("enable_in_app"),
+        "missing enable_terminal variable": (
+            "enable_terminal",
+            lambda d: d["variables"].pop("enable_terminal"),
         ),
     }
     for case, (var_name, mutate) in cases.items():
@@ -342,30 +342,27 @@ def test_audit_fails_when_any_target_turns_terminal_or_in_app_on(
 
 
 def test_audit_fails_when_app_env_drops_or_hardcodes_the_off_flags(tmp_path: Path) -> None:
-    """Without the env wiring the app falls back to code defaults (in_app on in dev)."""
+    """Without the env wiring the app falls back to code defaults (terminal on in dev)."""
     root = _copy_minimal_repo(tmp_path)
     original = (root / "databricks.yml").read_text()
 
     def _app_env(d: dict) -> list:
         return d["resources"]["apps"]["codaf_app"]["config"]["env"]
 
-    def _drop_in_app(d: dict) -> None:
+    def _drop_terminal(d: dict) -> None:
         env = _app_env(d)
-        env[:] = [e for e in env if e["name"] != "CODAF_ENABLE_IN_APP"]
+        env[:] = [e for e in env if e["name"] != "CODAF_ENABLE_TERMINAL"]
 
     def _hardcode_terminal(d: dict) -> None:
         for e in _app_env(d):
             if e["name"] == "CODAF_ENABLE_TERMINAL":
                 e["value"] = "true"
 
-    for env_name, mutate in (
-        ("CODAF_ENABLE_IN_APP", _drop_in_app),
-        ("CODAF_ENABLE_TERMINAL", _hardcode_terminal),
-    ):
+    for mutate in (_drop_terminal, _hardcode_terminal):
         (root / "databricks.yml").write_text(original)
         _rewrite_dab(root, mutate)
         errors = audit_repo(root)
-        assert any(env_name in e for e in errors), (env_name, errors)
+        assert any("CODAF_ENABLE_TERMINAL" in e for e in errors), (mutate.__name__, errors)
 
 
 # --- #136 review fixes: no way to turn the flags back on that the audit cannot see ---
@@ -454,7 +451,7 @@ def test_audit_rejects_symlinks_in_core(tmp_path: Path) -> None:
 
 
 def test_audit_pins_app_yaml_to_the_marketplace_build_variant(tmp_path: Path) -> None:
-    """Outside the marketplace variant, terminal and in_app default ON when their env is unset."""
+    """Outside the marketplace variant, the terminal defaults ON when its env is unset."""
     root = _copy_minimal_repo(tmp_path)
     app = root / "app.yaml"
     app.write_text(app.read_text().replace("value: marketplace", "value: dev"))
