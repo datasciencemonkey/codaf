@@ -115,10 +115,19 @@
           },
           "title": "Runs",
           "type": "array"
+        },
+        "unknown_issues": {
+          "description": "Named tickets that no longer exist",
+          "items": {
+            "type": "integer"
+          },
+          "title": "Unknown Issues",
+          "type": "array"
         }
       },
       "required": [
-        "runs"
+        "runs",
+        "unknown_issues"
       ],
       "title": "ApprovalProposal",
       "type": "object"
@@ -374,6 +383,7 @@
     },
     "ProposedRun": {
       "additionalProperties": false,
+      "description": "One ticket of a proposal. Approving echoes ``issue_number``, ``body_hash``, ``paths``\nand ``depends_on`` back, so the decision binds to the ticket as shown (#184).",
       "properties": {
         "repo": {
           "title": "Repo",
@@ -403,13 +413,57 @@
           ],
           "description": "Untrusted",
           "title": "Title"
+        },
+        "issue_number": {
+          "title": "Issue Number",
+          "type": "integer"
+        },
+        "body_hash": {
+          "title": "Body Hash",
+          "type": "string"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Paths",
+          "type": "array"
+        },
+        "depends_on": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Depends On",
+          "type": "array"
+        },
+        "est_usd": {
+          "title": "Est Usd",
+          "type": "number"
+        },
+        "issue_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Built only from the factory's repo",
+          "title": "Issue Url"
         }
       },
       "required": [
         "repo",
         "intent",
         "agent",
-        "title"
+        "title",
+        "issue_number",
+        "body_hash",
+        "paths",
+        "depends_on",
+        "est_usd",
+        "issue_url"
       ],
       "title": "ProposedRun",
       "type": "object"

@@ -167,6 +167,12 @@ def _by_id(view: dict[str, Any]) -> dict[str, dict[str, Any]]:
 # --- GET /api/floor --------------------------------------------------------------------------
 
 
+def _secure_code_broker(state: str) -> FakeCredentialBroker:
+    broker = FakeCredentialBroker(state=state)
+    SecureCodeSignIn(workspace_host="https://ws.example", broker=broker)
+    return broker
+
+
 async def test_floor_composes_a_working_run_into_a_bay(db_conn: psycopg.AsyncConnection) -> None:
     await _factory(db_conn, track="connected_isv")
     await _ticket(db_conn, 7, "check the User-Agent")
@@ -230,6 +236,27 @@ async def test_floor_needs_you_names_the_runs_pending_approvals(
     assert runs["run-ask"]["needs_you"]["approval_ids"] == ["question:run-ask"]
 
 
+@pytest.mark.parametrize(("broker_state", "reason"), [("RUNNING", None),
+                                                      ("UNAUTHENTICATED", "sign_in")])
+async def test_floor_run_with_every_approval_decided_waits_on_the_resume(
+    db_conn: psycopg.AsyncConnection, broker_state: str, reason: str | None
+) -> None:
+    # The worker queues the next attempt only with the secure-code sign-in (spec §6.4)
+    await _factory(db_conn)
+    await _run(db_conn, "run-a", state="awaiting_input")
+    request_id = await _blocked_command(db_conn, "run-a", "git push --force origin main")
+    await db_conn.execute(
+        "UPDATE codaf.run_approval_requests SET status = 'approved' WHERE request_id = %s",
+        (request_id,),
+    )
+    app = _app(db_conn, _secure_code_broker(broker_state))
+
+    run = _by_id(await _json(app, "/api/floor"))["run-a"]
+
+    assert (run["needs_you"] or {}).get("reason") == reason
+    assert await _json(app, "/api/approvals") == []  # nothing left to decide
+
+
 async def test_floor_stopped_run_shows_how_far_it_got_and_its_deleted_sandbox(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
@@ -237,6 +264,7 @@ async def test_floor_stopped_run_shows_how_far_it_got_and_its_deleted_sandbox(
     await _run(db_conn, "run-a", state="failed", summary="hardening_failed: sudo still on")
     await _attempt(db_conn, "run-a", state="failed", deleted=True)
     await _run(db_conn, "run-b", state="failed", issue_number=8)
+    await _attempt(db_conn, "run-b", state="lost", launched=False)
     await _run(db_conn, "run-b2", state="queued", issue_number=8, attempt=2)
 
     runs = _by_id(await _json(_app(db_conn), "/api/floor"))
@@ -248,6 +276,8 @@ async def test_floor_stopped_run_shows_how_far_it_got_and_its_deleted_sandbox(
     assert (a["can_retry"], a["needs_you"]["reason"]) == (True, "stopped")
     # A retried attempt is history: its newer attempt is the one in line
     assert runs["run-b"]["needs_you"] is None and runs["run-b"]["can_retry"] is False
+    # Over but not yet reaped: the Sandbox is neither running nor deleted
+    assert runs["run-b"]["sandbox"]["state"] == "ended"
     assert runs["run-b2"]["queue_position"] == 1 and runs["run-b2"]["stage"] == "queued"
 
 
@@ -267,8 +297,9 @@ async def test_floor_carries_guardrails_and_evidence_from_the_results(
 
     run = _by_id(await _json(_app(db_conn), "/api/floor"))["run-a"]
 
+    # The app does not follow a PR after opening it, so its state is unknown, not "open"
     assert run["pr"] == {"url": "https://github.com/acme/conn/pull/41", "number": 41,
-                         "state": "open"}
+                         "state": None}
     assert run["stage"] == "shipped" and run["outcome"]["summary"] == "Opened the PR"
     g = run["guardrails"]
     assert (g["judge_blocked_total"], g["judge_flagged_total"]) == (1, 1)
@@ -360,8 +391,13 @@ async def test_approvals_unify_every_pending_kind(db_conn: psycopg.AsyncConnecti
     }
     proposal = next(a for a in items.values() if a["kind"] == "run_proposal")
     assert proposal["run_id"] is None and proposal["actions"] == ["approve", "deny"]
-    assert proposal["proposal"] == {"runs": [{"repo": "acme/conn", "intent": "validate acme/conn",
-                                              "agent": "claude", "title": "check OAuth scopes"}]}
+    assert proposal["proposal"] == {
+        "runs": [{"repo": "acme/conn", "intent": "validate acme/conn", "agent": "claude",
+                  "title": "check OAuth scopes", "issue_number": 3, "body_hash": "h",
+                  "paths": [], "depends_on": [], "est_usd": 5.0,
+                  "issue_url": "https://github.com/acme/conn/issues/3"}],
+        "unknown_issues": [],
+    }
     cmd = items[f"command:{request_id}"]
     assert (cmd["run_id"], cmd["repo"], cmd["requires_hold"]) == ("run-cmd", "acme/conn", True)
     assert cmd["agent_text"] == "the branch has a bad merge commit"
@@ -404,6 +440,7 @@ async def test_approvals_offer_only_the_actions_a_route_accepts(
     items = {a["kind"]: a for a in await _json(_app(db_conn), "/api/approvals")}
 
     assert items["run_proposal"]["actions"] == ["deny"]
+    assert items["run_proposal"]["proposal"] == {"runs": [], "unknown_issues": [99]}
     assert items["command"]["approval_id"] == f"command:{request_id}"
     assert (items["command"]["actions"], items["command"]["requires_hold"]) == (["deny"], False)
     assert items["command"]["command"]["not_approvable_reason"] == "Writes outside the repo"
@@ -426,7 +463,7 @@ async def test_connections_before_any_sign_in(
 
     assert view["owner"] == {"user_name": OWNER_SUB, "display_name": None}
     assert view["workspace_host"] == "localhost" and view["dev_mode"] is True
-    assert view["allowed_link_hosts"] == ["github.com", "localhost"]
+    assert view["allowed_link_hosts"] == ["github.com", "localhost"]  # app_host is localhost
     assert view["databricks"]["background"]["state"] == "unavailable"
     assert view["databricks"]["flow"] is None
     assert view["github"] == {"state": "not_set_up", "login": None, "flow": None}
@@ -453,6 +490,7 @@ async def test_connections_ready_when_both_are_connected(
     view = await _json(app, "/api/connections")
 
     assert view["workspace_host"] == "adb-1.azuredatabricks.net"
+    assert view["allowed_link_hosts"] == ["github.com", "adb-1.azuredatabricks.net", "localhost"]
     assert view["databricks"]["background"] == {
         "state": "on", "expires_at": "2027-01-15T09:00:00+00:00", "unavailable_reason": None,
     }
@@ -533,6 +571,8 @@ async def test_agent_signed_in_lists_uc_added_and_pending_skills(
     [review] = view["pending_skills"]
     assert review["addition_id"] == pending["addition_id"] and review["status"] == "pending"
     assert review["skill_md"] == GOOD_MD.decode() and review["files"][0]["path"] == "SKILL.md"
+    # Approving echoes the hash of exactly what was reviewed
+    assert review["bundle_sha256"] == pending["bundle_sha256"] and review["text_files"] == []
 
 
 # --- GET /api/conversation -------------------------------------------------------------------

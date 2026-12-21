@@ -2709,13 +2709,26 @@
               }
             ],
             "title": "Not Ready Reason"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model",
+            "description": "The main agent's model; null when unknown"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "ready",
-          "not_ready_reason"
+          "not_ready_reason",
+          "model"
         ],
         "title": "AgentReadiness"
       },
@@ -2859,12 +2872,21 @@
             },
             "type": "array",
             "title": "Runs"
+          },
+          "unknown_issues": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Unknown Issues",
+            "description": "Named tickets that no longer exist"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "runs"
+          "runs",
+          "unknown_issues"
         ],
         "title": "ApprovalProposal"
       },
@@ -4352,6 +4374,44 @@
             ],
             "title": "Title",
             "description": "Untrusted"
+          },
+          "issue_number": {
+            "type": "integer",
+            "title": "Issue Number"
+          },
+          "body_hash": {
+            "type": "string",
+            "title": "Body Hash"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Paths"
+          },
+          "depends_on": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Depends On"
+          },
+          "est_usd": {
+            "type": "number",
+            "title": "Est Usd"
+          },
+          "issue_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issue Url",
+            "description": "Built only from the factory's repo"
           }
         },
         "additionalProperties": false,
@@ -4360,9 +4420,16 @@
           "repo",
           "intent",
           "agent",
-          "title"
+          "title",
+          "issue_number",
+          "body_hash",
+          "paths",
+          "depends_on",
+          "est_usd",
+          "issue_url"
         ],
-        "title": "ProposedRun"
+        "title": "ProposedRun",
+        "description": "One ticket of a proposal. Approving echoes ``issue_number``, ``body_hash``, ``paths``\nand ``depends_on`` back, so the decision binds to the ticket as shown (#184)."
       },
       "PullRequestLink": {
         "properties": {
@@ -4375,13 +4442,21 @@
             "title": "Number"
           },
           "state": {
-            "type": "string",
-            "enum": [
-              "open",
-              "merged",
-              "closed"
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "open",
+                  "merged",
+                  "closed"
+                ]
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "State"
+            "title": "State",
+            "description": "null: the app does not track a PR after opening it yet"
           }
         },
         "additionalProperties": false,
@@ -4835,7 +4910,7 @@
           "can_retry"
         ],
         "title": "RunView",
-        "description": "One run (a bay on the Floor).\n\nGrouping: **Needs you** = ``needs_you`` is not null; **Shipped** = ``pr`` is not null;\n**Working** = ``state`` is queued, dispatched, running or publishing; anything else is\n**Stopped**."
+        "description": "One run (a bay on the Floor).\n\nFloor section, first match wins: **Needs you** when ``needs_you`` is not null; **Working**\nwhen ``state`` is queued, dispatched, running, publishing, awaiting_input or paused_auth;\n**Shipped** when ``state`` is in_review or done and ``pr`` is not null; else **Stopped**."
       },
       "RunsView": {
         "properties": {
@@ -4892,6 +4967,7 @@
             "enum": [
               "starting",
               "running",
+              "ended",
               "deleted"
             ],
             "title": "State"
@@ -4928,7 +5004,8 @@
           "url",
           "deleted_at"
         ],
-        "title": "SandboxLink"
+        "title": "SandboxLink",
+        "description": "``ended``: the attempt is over (failed, lost, timed out, cancelled) but not yet deleted."
       },
       "ScanHits": {
         "properties": {
@@ -5039,6 +5116,19 @@
             "title": "Skill Md",
             "description": "Untrusted: shown as plain text"
           },
+          "text_files": {
+            "items": {
+              "$ref": "#/components/schemas/SkillText"
+            },
+            "type": "array",
+            "title": "Text Files",
+            "description": "Every other text file, so the owner reads all they approve (#187)"
+          },
+          "bundle_sha256": {
+            "type": "string",
+            "title": "Bundle Sha256",
+            "description": "Approving echoes it back as expected_sha256"
+          },
           "status": {
             "type": "string",
             "enum": [
@@ -5069,6 +5159,8 @@
           "source_ref",
           "files",
           "skill_md",
+          "text_files",
+          "bundle_sha256",
           "status",
           "status_reason"
         ],
@@ -5092,6 +5184,26 @@
           "size"
         ],
         "title": "SkillFile"
+      },
+      "SkillText": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "Untrusted: shown as plain text"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "path",
+          "text"
+        ],
+        "title": "SkillText"
       },
       "SkillView": {
         "properties": {

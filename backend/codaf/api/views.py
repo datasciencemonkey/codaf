@@ -1,10 +1,12 @@
 """Floorplan view models: the contract between the frontend and backend factories (#198).
 
-The fields follow the Floorplan spec's §7.2 ("The view models: exact fields the FE needs"):
-names and meanings are binding, paths are the backend's choice. ``scripts/export_openapi.py``
-writes them to ``shared/openapi.json`` (through the read-only routes in ``api/floorplan.py``) and
-the live frames below to ``shared/events.schema.json``; a drift test keeps both committed files
-equal to this module.
+The fields follow the Floorplan spec's §7.2 ("The view models: exact fields the FE needs",
+``docs/superpowers/specs/2026-12-20-partyfact-floorplan-design.md``, committed by #201): names
+and meanings are binding, paths are the backend's choice. Fields beyond the spec exist only to
+bind an owner decision to what was shown (hashes, paths), or because the issue asked for them.
+``scripts/export_openapi.py`` writes them to ``shared/openapi.json`` (through the read-only
+routes in ``api/floorplan.py``) and the live frames below to ``shared/events.schema.json``; a
+drift test keeps both committed files equal to this module.
 
 Rules for every view:
 
@@ -64,8 +66,10 @@ class RepoSummary(View):
 
 
 class SandboxLink(View):
+    """``ended``: the attempt is over (failed, lost, timed out, cancelled) but not yet deleted."""
+
     name: str
-    state: Literal["starting", "running", "deleted"]
+    state: Literal["starting", "running", "ended", "deleted"]
     url: str | None = Field(description="null until the Sandbox UI link format is known")
     deleted_at: str | None
 
@@ -79,7 +83,9 @@ class OmniSessionLink(View):
 class PullRequestLink(View):
     url: str
     number: int
-    state: Literal["open", "merged", "closed"]
+    state: Literal["open", "merged", "closed"] | None = Field(
+        description="null: the app does not track a PR after opening it yet"
+    )
 
 
 class NeedsYou(View):
@@ -162,9 +168,9 @@ class EvidencePackView(View):
 class RunView(View):
     """One run (a bay on the Floor).
 
-    Grouping: **Needs you** = ``needs_you`` is not null; **Shipped** = ``pr`` is not null;
-    **Working** = ``state`` is queued, dispatched, running or publishing; anything else is
-    **Stopped**.
+    Floor section, first match wins: **Needs you** when ``needs_you`` is not null; **Working**
+    when ``state`` is queued, dispatched, running, publishing, awaiting_input or paused_auth;
+    **Shipped** when ``state`` is in_review or done and ``pr`` is not null; else **Stopped**.
     """
 
     run_id: str
@@ -222,14 +228,24 @@ class RunEventView(View):
 
 
 class ProposedRun(View):
+    """One ticket of a proposal. Approving echoes ``issue_number``, ``body_hash``, ``paths``
+    and ``depends_on`` back, so the decision binds to the ticket as shown (#184)."""
+
     repo: str
     intent: str = Field(description="Untrusted")
     agent: AgentName
     title: str | None = Field(description="Untrusted")
+    issue_number: int
+    body_hash: str
+    paths: list[str]
+    depends_on: list[int]
+    est_usd: float
+    issue_url: str | None = Field(description="Built only from the factory's repo")
 
 
 class ApprovalProposal(View):
     runs: list[ProposedRun]
+    unknown_issues: list[int] = Field(description="Named tickets that no longer exist")
 
 
 class ApprovalCommand(View):
@@ -373,6 +389,7 @@ class ConversationView(View):
 class AgentReadiness(View):
     ready: bool
     not_ready_reason: str | None
+    model: str | None = Field(description="The main agent's model; null when unknown")
 
 
 class SkillView(View):
@@ -407,6 +424,11 @@ class SkillFile(View):
     size: int
 
 
+class SkillText(View):
+    path: str
+    text: str = Field(description="Untrusted: shown as plain text")
+
+
 class SkillAdditionView(View):
     addition_id: str
     name: str = Field(description="Untrusted")
@@ -415,6 +437,10 @@ class SkillAdditionView(View):
     source_ref: str
     files: list[SkillFile]
     skill_md: str = Field(description="Untrusted: shown as plain text")
+    text_files: list[SkillText] = Field(
+        description="Every other text file, so the owner reads all they approve (#187)"
+    )
+    bundle_sha256: str = Field(description="Approving echoes it back as expected_sha256")
     status: Literal["pending", "failed"]
     status_reason: str | None
 

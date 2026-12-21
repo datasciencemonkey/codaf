@@ -31,23 +31,39 @@ Field lists come from the Floorplan spec §7.2 ("The view models: exact fields t
   FastAPI serializes responses by alias, so the JSON key is `schema`.
 
 ## Mapping decisions (from existing data)
-- `seq` = the run's place in `(started_at, run_id)` order over all runs (one `_SEQ` SQL
-  expression, so the Floor and Approvals agree).
+- `seq` = the run's place in `(started_at, run_id)` order over all runs: one `ROW_NUMBER()`
+  CTE (`_SEQS`) joined by every query, so the Floor and Approvals agree. Not a correlated
+  `COUNT(*)` per row (quadratic, and `codaf.runs` has no `(started_at, run_id)` index).
 - `stage` = the furthest station: `pr_url` → shipped; else by state; a stopped run falls back
   to its newest `codaf.sandbox_attempts` row (`result_at` → publishing, `launched_at` →
   working, any attempt → sandbox).
 - `sandbox_deleted_at` is real: `sandbox_attempts.deleted_at` (written by cleanup and the
   reaper). The `codaf.runs.sandbox_deleted_at` column is never written; don't read it.
 - `needs_you`: only the latest attempt of a ticket (a retried run is history).
-  `awaiting_input` → approval (its pending `command:<request_id>` ids, else
-  `question:<run_id>`); `paused_auth` or signed-out live Sandbox run → sign_in;
-  `needs_human`/`failed` → stopped.
+  `awaiting_input` → approval while it has a pending request (`command:<request_id>`) or no
+  request rows at all (`question:<run_id>`). Once **every** request is decided the worker's
+  `resume_decided_runs` queues attempt+1 only with the secure-code sign-in
+  (`_new_attempts_allowed`), so signed out → sign_in, signed in → null (about to resume).
+  `paused_auth` or a signed-out live Sandbox run → sign_in; `needs_human`/`failed` → stopped.
+- `sandbox.state`: `deleted` (`deleted_at`), `ended` (attempt `ended_at` or a terminal attempt
+  state, not yet reaped: added beyond the spec's three states, because "running" would lie),
+  `starting` (`created`/`prepared`), else `running`.
+- `pr.state` is null: nothing follows a PR after it opens (`closed_unmerged` has no writer and
+  `done` is only set on resumed `awaiting_input` parents, which have no PR).
 - Approval ids: `proposal:<intake_id>`, `command:<request_id>`, `tool_write:<approval_id>`,
   `question:<run_id>`, `flag:<run_id>`. `actions` lists only decisions an existing route
   accepts: a proposal naming a deleted ticket, a non-approvable command and a pre-#184 MCP write
   get `["deny"]`; flagged content gets `[]` (no dismiss route yet).
-- `tool_write` adds `arguments_sha256` and `mcp_service` beyond the spec so an approve call can
-  bind to what was shown (the #184 rule); `command` already has `command_sha256`.
+- Decisions bind to what was shown, so the views carry what the approve routes need, beyond
+  the spec where it lacks them: `ProposedRun` has `issue_number`, `body_hash`, `paths`,
+  `depends_on` (plus `est_usd`, `issue_url`) and `ApprovalProposal.unknown_issues`;
+  `tool_write` has `arguments_sha256` and `mcp_service` (#184); `SkillAdditionView` has
+  `bundle_sha256` and every `text_files` entry (#187: the owner reads every byte). `command`
+  already has `command_sha256`. The Agent sheet shows at most 10 pending additions in full.
+- `allowed_link_hosts` = GitHub, the secure-code workspace host, and `settings.app_host` (what
+  the A2UI `openUrl` validator allows), so the frontend and backend allowlists agree.
+- `AgentView.agent.model` (the issue asked for it) reads only a public `model` attribute of the
+  main agent; none has one yet, so it is null.
 - Always null for now: `sandbox.url`, `omni_session`, `trace_url`, `owner.display_name`,
   both device `flow`s (pending flows are private to the sign-in services), turn `activity` and
   `error`. Never `pending` for Databricks or GitHub for the same reason. `approval_ids` and

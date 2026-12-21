@@ -66,6 +66,7 @@ from codaf.api.views import (
     SkillAdditionView,
     SkillFile,
     SkillsLocation,
+    SkillText,
     SkillView,
     TurnView,
     WorkerView,
@@ -76,7 +77,7 @@ from codaf.db.pool import request_db_connection
 from codaf.db.repos import MAIN_AGENT_INTAKE_SOURCE, MAX_PENDING_PROPOSALS
 from codaf.execution import approvals
 from codaf.execution.artifacts import safe_read_input_question
-from codaf.github.links import _trusted_repo_base
+from codaf.github.links import _trusted_repo_base, trusted_issue_url
 from codaf.github.vault import DEFAULT_GITHUB_HOST
 from codaf.memory.preferences import PreferenceStore
 from codaf.skills import store
@@ -90,12 +91,14 @@ router = APIRouter(tags=["floorplan"])
 SHIPPED_PAGE = 20
 STOPPED_LIMIT = 50
 CONVERSATION_PAGE = 25
+# Pending skill additions shown in full (each up to 1 MiB of text) on one Agent sheet load
+PENDING_REVIEWS = 10
 _ACTIVE = frozenset(
     {"queued", "dispatched", "running", "publishing", "awaiting_input", "paused_auth"}
 )
-_WORKING = frozenset({"queued", "dispatched", "running", "publishing"})
 _SHIPPED = frozenset({"in_review", "done"})
 _RETRYABLE = frozenset({"needs_human", "failed"})
+_ATTEMPT_ENDED = frozenset({"hardening_failed", "failed", "lost", "timed_out", "cancelled"})
 _STOPPED_NEEDS_YOU = frozenset({"needs_human", "failed"})
 _NEEDS_SIGN_IN = frozenset({"dispatched", "running"})
 _TRACKS = frozenset({"connected_isv", "mcpm", "built_on", "delta_sharing"})
@@ -105,10 +108,11 @@ SIGN_IN_FIRST = "Sign in with a code first."
 CHOOSE_LOCATION_FIRST = "Choose where skills are stored first."
 AGENT_NOT_SET_UP = "The agent isn't set up on this install."
 SECURE_CODE_UNAVAILABLE = "Sign-in with a code isn't available on this app."
-# The bay number: the run's place in start order, the same expression in every query
-_SEQ = (
-    "(SELECT COUNT(*) FROM codaf.runs o "
-    "WHERE (o.started_at, o.run_id) <= (r.started_at, r.run_id))"
+# The bay number: the run's place in start order. One CTE, joined by every query that shows a
+# seq (``JOIN seqs s ON s.run_id = r.run_id``), so the Floor and Approvals always agree.
+_SEQS = (
+    "seqs AS (SELECT run_id, ROW_NUMBER() OVER (ORDER BY started_at, run_id) AS seq "
+    "FROM codaf.runs)"
 )
 
 
@@ -134,31 +138,39 @@ def _repo_url(repo: str | None, host: str) -> str | None:
 # read for all of them: it picks the Floor's runs and counts the repo chips. The events-derived
 # columns are read only for the runs shown.
 _BASE_SQL = f"""
+    WITH {_SEQS}
     SELECT r.run_id, r.state, r.target, r.harness, r.attempt, r.pr_url, r.pr_number, r.summary,
            r.run_folder, r.started_at, r.ended_at, r.last_event_at,
            f.config ->> 'repo', f.config ->> 'intent', f.config ->> 'track', t.title,
-           {_SEQ},
+           s.seq,
            NOT EXISTS (
                SELECT 1 FROM codaf.runs newer
                WHERE newer.factory_id = r.factory_id AND newer.issue_number = r.issue_number
                  AND newer.attempt > r.attempt
            ),
-           a.sandbox_name, a.state, a.created_at, a.launched_at, a.result_at, a.deleted_at
+           a.sandbox_name, a.state, a.created_at, a.launched_at, a.result_at, a.ended_at,
+           a.deleted_at,
+           EXISTS (SELECT 1 FROM codaf.run_approval_requests q WHERE q.run_id = r.run_id),
+           EXISTS (
+               SELECT 1 FROM codaf.run_approval_requests q
+               WHERE q.run_id = r.run_id AND q.status = 'pending'
+           )
     FROM codaf.runs r
+    JOIN seqs s ON s.run_id = r.run_id
     JOIN codaf.factories f ON f.factory_id = r.factory_id
     LEFT JOIN codaf.tickets t
       ON t.factory_id = r.factory_id AND t.issue_number = r.issue_number
     LEFT JOIN LATERAL (
-        SELECT sandbox_name, state, created_at, launched_at, result_at, deleted_at
+        SELECT sandbox_name, state, created_at, launched_at, result_at, ended_at, deleted_at
         FROM codaf.sandbox_attempts sa WHERE sa.run_id = r.run_id
         ORDER BY sa.created_at DESC LIMIT 1
     ) a ON TRUE
-"""  # noqa: S608 (the f-string only splices the constant _SEQ)
+"""  # noqa: S608 (the f-string only splices the constant _SEQS)
 _BASE_KEYS = (
     "run_id", "state", "target", "harness", "attempt", "pr_url", "pr_number", "summary",
     "run_folder", "started_at", "ended_at", "last_event_at", "repo", "intent", "track", "title",
     "seq", "latest", "sandbox_name", "sandbox_state", "sandbox_created_at", "launched_at",
-    "result_at", "deleted_at",
+    "result_at", "sandbox_ended_at", "deleted_at", "has_requests", "has_pending_requests",
 )
 _DETAIL_SQL = """
     SELECT r.run_id, ev.newest_at, COALESCE(ev.n, 0), rr.data, ep.data
@@ -190,7 +202,11 @@ def _needs_you_reason(row: dict[str, Any], signed_out: bool) -> str | None:
     if not row["latest"]:
         return None  # a newer attempt of the same ticket carries on
     if row["state"] == "awaiting_input":
-        return "approval"
+        if row["has_pending_requests"] or not row["has_requests"]:
+            return "approval"  # a blocked command to decide, or the agent's question
+        # Every request is decided: the worker queues the next attempt, which needs the
+        # secure-code sign-in (spec §6.4), so signed out the run waits on that
+        return "sign_in" if signed_out else None
     if row["state"] == "paused_auth" or _sign_in_required(row, signed_out):
         return "sign_in"
     return "stopped" if row["state"] in _STOPPED_NEEDS_YOU else None
@@ -200,9 +216,9 @@ def _group(row: dict[str, Any], signed_out: bool) -> str:
     """The Floor section, first match wins (``RunView``'s docstring)."""
     if _needs_you_reason(row, signed_out) is not None:
         return "needs_you"
-    if row["state"] in _WORKING:
+    if row["state"] in _ACTIVE:
         return "working"
-    if row["state"] in _SHIPPED and row["pr_url"]:
+    if row["state"] in _SHIPPED and _pr(row) is not None:
         return "shipped"
     return "stopped"
 
@@ -232,8 +248,10 @@ def _sandbox(row: dict[str, Any]) -> SandboxLink | None:
         return None
     if row["deleted_at"] is not None:
         state = "deleted"
-    elif row["sandbox_state"] == "created":
-        state = "starting"
+    elif row["sandbox_ended_at"] is not None or row["sandbox_state"] in _ATTEMPT_ENDED:
+        state = "ended"
+    elif row["sandbox_state"] in {"created", "prepared"}:
+        state = "starting"  # created, then the root bootstrap; the agent is not launched yet
     else:
         state = "running"
     return SandboxLink(
@@ -251,8 +269,8 @@ def _pr(row: dict[str, Any]) -> PullRequestLink | None:
         if match is None:
             return None
         number = int(match.group(1))
-    state = {"closed_unmerged": "closed", "done": "merged"}.get(row["state"], "open")
-    return PullRequestLink(url=url, number=int(number), state=state)
+    # Nothing records a PR's fate after it opens (no merge or close tracking yet): say so
+    return PullRequestLink(url=url, number=int(number), state=None)
 
 
 def _run_view(
@@ -339,6 +357,7 @@ async def _run_approval_ids(conn: Any, run_ids: list[str]) -> dict[str, list[str
         pending = ids.setdefault(str(run_id), [])
         if status == "pending":
             pending.append(f"command:{int(request_id)}")
+    # No request rows: the run is waiting on its question
     return {r: ids.get(r, [f"question:{r}"]) for r in run_ids}
 
 
@@ -498,7 +517,24 @@ def _approval(
     )
 
 
-async def _proposal_approvals(conn: Any) -> list[ApprovalView]:
+def _proposed_run(config: dict[str, Any], ticket: tuple[Any, ...], host: str) -> ProposedRun:
+    _factory_id, number, title, body_hash, paths, depends_on, est_usd = ticket
+    return ProposedRun(
+        repo=str(config.get("repo") or ""),
+        intent=str(config.get("intent") or ""),
+        agent=config.get("harness") or "claude",
+        title=title,
+        issue_number=int(number),
+        body_hash=str(body_hash),
+        paths=list(paths or []),
+        depends_on=[int(x) for x in (depends_on or [])],
+        est_usd=float(est_usd),
+        # Built only from the owner-registered factory repo, never from ticket text
+        issue_url=trusted_issue_url(config.get("repo"), int(number), host=host),
+    )
+
+
+async def _proposal_approvals(conn: Any, github_host: str) -> list[ApprovalView]:
     cur = await conn.execute(
         """
         SELECT i.intake_id, i.factory_id, i.body, i.created_at, f.config
@@ -519,16 +555,17 @@ async def _proposal_approvals(conn: Any) -> list[ApprovalView]:
         return []
     cur = await conn.execute(
         """
-        SELECT factory_id, issue_number, title FROM codaf.tickets
+        SELECT factory_id, issue_number, title, body_hash, paths, depends_on, est_usd
+        FROM codaf.tickets
         WHERE factory_id = ANY(%s::text[]) AND issue_number = ANY(%s::int[])
         """,
         (sorted({r[1] for r in rows}), sorted({n for r in rows for n in r[2]})),
     )
-    titles = {(str(t[0]), int(t[1])): t[2] for t in await cur.fetchall()}
+    tickets = {(str(t[0]), int(t[1])): t for t in await cur.fetchall()}
     out = []
     for intake_id, factory_id, issues, created_at, config in rows:
         repo = config.get("repo")
-        known = [n for n in issues if (factory_id, n) in titles]
+        known = [n for n in issues if (factory_id, n) in tickets]
         out.append(
             _approval(
                 f"proposal:{intake_id}",
@@ -539,14 +576,10 @@ async def _proposal_approvals(conn: Any) -> list[ApprovalView]:
                 repo=repo,
                 proposal=ApprovalProposal(
                     runs=[
-                        ProposedRun(
-                            repo=str(repo or ""),
-                            intent=str(config.get("intent") or ""),
-                            agent=config.get("harness") or "claude",
-                            title=titles[(factory_id, n)],
-                        )
+                        _proposed_run(config, tickets[(factory_id, n)], github_host)
                         for n in known
-                    ]
+                    ],
+                    unknown_issues=[n for n in issues if n not in known],
                 ),
             )
         )
@@ -556,10 +589,12 @@ async def _proposal_approvals(conn: Any) -> list[ApprovalView]:
 async def _command_approvals(conn: Any) -> list[ApprovalView]:
     cur = await conn.execute(
         f"""
+        WITH {_SEQS}
         SELECT a.request_id, a.run_id, a.tool, a.command, a.reason, a.approvable,
-               a.not_approvable_reason, a.created_at, {_SEQ}, f.config ->> 'repo'
+               a.not_approvable_reason, a.created_at, s.seq, f.config ->> 'repo'
         FROM codaf.run_approval_requests a
         JOIN codaf.runs r ON r.run_id = a.run_id
+        JOIN seqs s ON s.run_id = r.run_id
         LEFT JOIN codaf.factories f ON f.factory_id = r.factory_id
         WHERE a.status = 'pending' AND r.state = 'awaiting_input'
         ORDER BY a.request_id
@@ -592,8 +627,10 @@ async def _command_approvals(conn: Any) -> list[ApprovalView]:
 async def _question_approvals(request: Request, conn: Any) -> list[ApprovalView]:
     cur = await conn.execute(
         f"""
-        SELECT r.run_id, r.summary, r.run_folder, r.last_event_at, {_SEQ}, f.config ->> 'repo'
+        WITH {_SEQS}
+        SELECT r.run_id, r.summary, r.run_folder, r.last_event_at, s.seq, f.config ->> 'repo'
         FROM codaf.runs r
+        JOIN seqs s ON s.run_id = r.run_id
         LEFT JOIN codaf.factories f ON f.factory_id = r.factory_id
         WHERE r.state = 'awaiting_input'
           AND NOT EXISTS (SELECT 1 FROM codaf.run_approval_requests a WHERE a.run_id = r.run_id)
@@ -657,7 +694,8 @@ async def _flag_approvals(conn: Any) -> list[ApprovalView]:
     # worker-recorded results event only. No route dismisses them yet, so no actions.
     cur = await conn.execute(
         f"""
-        SELECT latest.run_id, latest.at, latest.data, {_SEQ}, f.config ->> 'repo'
+        WITH {_SEQS}
+        SELECT latest.run_id, latest.at, latest.data, s.seq, f.config ->> 'repo'
         FROM (
             SELECT DISTINCT ON (e.run_id) e.run_id, e.at, e.data
             FROM codaf.events e
@@ -666,6 +704,7 @@ async def _flag_approvals(conn: Any) -> list[ApprovalView]:
             ORDER BY e.run_id, e.event_id DESC
         ) latest
         JOIN codaf.runs r ON r.run_id = latest.run_id
+        JOIN seqs s ON s.run_id = r.run_id
         LEFT JOIN codaf.factories f ON f.factory_id = r.factory_id
         WHERE jsonb_typeof(latest.data -> 'judge_flags') = 'array'
           AND latest.data -> 'judge_flags' <> '[]'::jsonb
@@ -703,7 +742,7 @@ async def list_approvals(request: Request) -> list[ApprovalView]:
     async with request_db_connection(request) as conn:
         assert conn is not None
         items = [
-            *await _proposal_approvals(conn),
+            *await _proposal_approvals(conn, _github_host(request)),
             *await _command_approvals(conn),
             *await _question_approvals(request, conn),
             *await _tool_write_approvals(conn),
@@ -761,7 +800,8 @@ async def connections(request: Request) -> ConnectionsView:
             user_name=bound.user_name if bound is not None else _owner(request), display_name=None
         ),
         workspace_host=workspace_host,
-        allowed_link_hosts=list(dict.fromkeys([github_host, workspace_host])),
+        # GitHub, the workspace, and the host the A2UI openUrl validator allows (app_host)
+        allowed_link_hosts=list(dict.fromkeys([github_host, workspace_host, settings.app_host])),
         dev_mode=bool(settings.dev_mode),
         databricks=DatabricksConnection(background=background, flow=None),
         github=GitHubConnection(state=github_state, login=gh.get("login"), flow=None),
@@ -812,11 +852,11 @@ async def agent(request: Request) -> AgentView:
         assert conn is not None
         settings = await store.get_settings(conn, owner)
         additions = await store.list_additions(conn, owner)
+        pending = [a for a in additions if a["status"] == "pending"][:PENDING_REVIEWS]
         reviews = [
             row
-            for a in additions
-            if a["status"] == "pending"
-            and (row := await store.get_addition(conn, owner, a["addition_id"])) is not None
+            for a in pending
+            if (row := await store.get_addition(conn, owner, a["addition_id"])) is not None
         ]
         prefs = await PreferenceStore(conn).list_preferences(owner=owner)
         cur = await conn.execute("SELECT factory_id, config ->> 'repo' FROM codaf.factories")
@@ -875,7 +915,12 @@ async def agent(request: Request) -> AgentView:
     main_agent = getattr(request.app.state, "main_agent", None)
     ready = main_agent is not None or getattr(request.app.state, "orchestrator", None) is not None
     return AgentView(
-        agent=AgentReadiness(ready=ready, not_ready_reason=None if ready else AGENT_NOT_SET_UP),
+        agent=AgentReadiness(
+            ready=ready,
+            not_ready_reason=None if ready else AGENT_NOT_SET_UP,
+            # Only a public `model` attribute counts; none of today's agents expose one
+            model=model if isinstance(model := getattr(main_agent, "model", None), str) else None,
+        ),
         skills=skills,
         builtin=BuiltinSkills(
             state=builtin_state,
@@ -899,6 +944,8 @@ async def agent(request: Request) -> AgentView:
                 source_ref=r["source_ref"],
                 files=[SkillFile(path=f["path"], size=int(f["size"])) for f in r["files"]],
                 skill_md=r.get("skill_md") or "",
+                text_files=[SkillText(path=t["path"], text=t["text"]) for t in r["text_files"]],
+                bundle_sha256=r["bundle_sha256"],
                 status="pending",
                 status_reason=None,
             )
