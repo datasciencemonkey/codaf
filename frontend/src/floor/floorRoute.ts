@@ -128,12 +128,14 @@ export function parseFloorHash(hash: string): ParsedFloorHash {
   } else if (path === "archive") {
     archive = true;
   } else {
-    // A legacy name maps through the table. One that went to the default, or a name nobody
-    // knows, opens Home unless the hash asked for the Floor
-    const legacy = LEGACY_FLOOR_REDIRECTS[path];
+    // A legacy name maps through the table (its own keys only: `#constructor` is unknown). One
+    // that went to the default, or a name nobody knows, opens Home, unless the hash asked for the
+    // Floor or names a filter or a grouping (those are about the runs, #271)
+    const legacy = Object.hasOwn(LEGACY_FLOOR_REDIRECTS, path) ? LEGACY_FLOOR_REDIRECTS[path] : undefined;
     if (legacy?.path) overlay = legacy.path as FloorOverlay;
     agentDock = legacy?.agentDock === true;
-    if (!floor && (!legacy || legacy.home)) home = true;
+    const aboutRuns = query.has("repo") || query.has("group");
+    if (!floor && !aboutRuns && (!legacy || legacy.home)) home = true;
   }
 
   const route: FloorRoute = {

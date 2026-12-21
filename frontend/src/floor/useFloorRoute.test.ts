@@ -39,6 +39,10 @@ describe("the Floor's hash", () => {
       ["#launch", "#home", false],
       ["#tracks", "#home", false],
       ["#no-such-view", "#home", false],
+      // A name on Object.prototype is unknown too, not a table row
+      ["#constructor", "#home", false],
+      // A filter or a grouping is about the runs: it stays on the Floor (#271)
+      ["#?repo=acme%2Fconnector", "#floor?repo=acme%2Fconnector", false],
       ["#workspace", "#floor", true],
       ["#attention", "#floor", false],
       ["#factories", "#floor", false],
