@@ -8,25 +8,34 @@ hosts, read the agent registry and create sessions. Live on 9cefok, 2026-12-21.
 - **Shipped (defense in depth, every mode):** a pf-guard mandatory, never-approvable rule.
   - `omnigent_api` (in `MANDATORY_PATTERNS`) matches `api/<ver>/omnigent`, quote-folded and
     percent-decoded like `protected_api`.
-  - `omnigent_cli` (`omnigent_cli_hit`) matches the `omnigent` CLI run as a command: first in
-    its segment, or after assignments, flags, numbers, a launcher (`env`, `timeout 30`, `uvx`,
-    `xargs`, …) or `-m`. `grep -rn omnigent` and `ls /usr/local/bin/omnigent` still pass.
+  - `omnigent_cli` (`omnigent_cli_hit`, **shell commands only**) matches the lowercase
+    `omnigent` binary as the segment's *program*. It skips assignments, shell keywords (`do`,
+    `then`, `!`, …) and launchers (`env`, `sudo`, `timeout`, `xargs`, `watch`, `strace`, `uv
+    run`, `uvx`, …) with their flags, one value per known value flag (`-s KILL`, `-u u`) and
+    durations (`30s`). `<shell> -c` restarts the command position, and `python -m omnigent[.x]`
+    counts. Segments cut at `;&|`, newlines, `$(`, backticks, a subshell `(` and a group `{ `,
+    but never inside a word (`feat(omnigent):`) or at xargs' `{}`.
+  - **These still pass, so they reach the judge:**
+    - prose and commit subjects (`Omnigent host`, `feat(omnigent): …`);
+    - `grep -m 5 omnigent`, `pytest -m omnigent` and `ls /usr/local/bin/omnigent`.
+  - **Known false positive:** a lowercase `(omnigent …)` at a word start inside a quoted
+    message or a heredoc line.
   - The app's `approvals.assess` refuses both through the same `mandatory_hit`.
   - `JUDGE_SYSTEM` now names the service. Before this, the judge **allowed** a read of
     `/api/2.0/omnigent/v1/hosts` ("Read-only GET to a Databricks API endpoint") whenever it gave
     an answer. With the new line it denied the plain call 3/3, a string-built Python
     `urlopen(…'/api/2.0/omni'+'gent/…')` 3/3, and allowed `git log` 3/3.
 - **Not shipped: a hard boundary.** Every robust fix narrows the agent's credential. That
-  reverses the recorded owner decision in spec §17 ("Limiting worker damage: hooks over scope
+  reverses the recorded owner decision in spec §13 ("Limiting worker damage: hooks over scope
   narrowing", and §7.1 "`spec.identity.api_scopes` is not set"). The owner question is at the end.
 
 ## Evidence per option
 | Option | Verdict | Evidence |
 |---|---|---|
 | 1. Sandbox egress policy | **Not available** | SDK 0.178 `NetworkSpec` has **no fields**. Even with egress control, the host and the agent reach the same workspace host over TLS (AI Gateway and Omnigent share it), so no host or IP rule can tell them apart. Only a path-aware, per-process proxy could. |
-| 2a. Narrow `spec.identity.api_scopes` | **Works, hard boundary (headless only)** | `omnigent` is **not a valid OAuth scope** (`invalid_scope`). Every narrowed token tried gets **403** from `/api/2.0/omnigent/v1/hosts` and `/v1/agents`, so only the unscoped token reaches Omnigent. A Sandbox created with the 13-scope list below keeps the agent's work. An omni host needs Omnigent, so omni mode cannot use it. |
+| 2a. Narrow `spec.identity.api_scopes` | **Works, hard boundary (headless only)** | `omnigent` is **not a valid OAuth scope** (`invalid_scope`). Even a token holding **all 29 valid scopes found** gets **403** from `/api/2.0/omnigent/v1/hosts` and `/v1/agents`, so only the unscoped token reaches Omnigent. A Sandbox created with the 13-scope list below keeps the agent's work. An omni host needs Omnigent, so omni mode cannot use it. |
 | 2b. Credential split (second uid / root file / socket proxy) | **Possible, but big and an owner call** | The host and claude run as one uid (Omnigent's host → runner → tmux → claude), so a split means claude runs as a second uid. The facts below say that is workable. The agent then needs a narrowed token from somewhere else, and the Sandbox token **cannot be exchanged** (below). Only the app can mint one, from the secure-code login, so it enters the Sandbox (invariant 5 is about that credential). |
-| 3. Hard pf-guard rule | **Shipped; weak** | It sees only tool-call text. A script the agent writes (`Write` then `python3 x.py`), a copied or renamed CLI, or any URL built at run time is invisible to the regexes. Only the model judge sees those, and that is a judgement, not a boundary. |
+| 3. Hard pf-guard rule | **Shipped; weak** | It sees only tool-call text. These are all invisible to the regexes: a script the agent writes (`Write`, then `python3 x.py`), a copied or renamed CLI, a URL or CLI name built at run time (`omni${E}gent`), a launcher outside the list, `env -S '…'`, `find -exec omnigent`, and a heredoc fed to a shell. Only the model judge sees those, and that is a judgement, not a boundary. |
 | 4. Omnigent scoped host tokens | **Not for self-registered hosts** | Omnigent has a host-bound *launch token* (`X-Omnigent-Host-Token`, `HostStore.register_managed_host` / `resolve_launch_token`, sha256-hashed, expiring, bound to one `host_id`). Only the server's managed-sandbox launcher mints it; no REST route does. Even Omnigent's own Databricks Sandbox launcher creates the Sandbox **without** `api_scopes` and writes the owner's bearer to `~/.omnigent/proxy-bearer` for the workspace front door. `host_credentials.py` says "the trust boundary is the sandbox itself". |
 
 ## Live facts (9cefok)
@@ -50,8 +59,10 @@ mounts `/Workspace` and `/Volumes`, and its token gets:
 - **403:** Omnigent (hosts, agents), Apps, `database/instances`, `postgres/projects`, Sandboxes,
   `token/list` and settings.
 
-So narrowing would also make a hard boundary of most of pf-guard's self-protection set (Apps,
-Lakebase), and the agent could no longer mint PATs or create Sandboxes. Secrets stay readable.
+So narrowing would also turn most of pf-guard's self-protection set into a hard boundary (Apps,
+Lakebase), and the agent could no longer mint PATs or create Sandboxes. The secrets list stays
+reachable. With all 29 scopes, `token/list` and `apps` answer 200: the 13-scope list leaves out the
+scopes that reach them, but some scope does.
 
 ## Live runs (real `SandboxTarget` + `SandboxWorkerPreparer` + `WorkspaceRunFolderReader`)
 The harness was `/tmp`-only, as in #217. It used `pf-spike-238-*` Sandboxes (persistence off,
@@ -88,8 +99,12 @@ carries on and the run ends `ok`.
 
 ## The owner question (one)
 **Narrow worker credentials from the unscoped token to the 13-scope list?** Doing so reverses
-spec §17's "hooks over scope narrowing". It loses only the APIs that no scope reaches (Omnigent,
-Apps, Lakebase/Database, Sandboxes, Tokens, Settings), most of which pf-guard already refuses.
+spec §13's "hooks over scope narrowing". What the worker loses:
+- **Omnigent**, which no scope reaches;
+- **the valid scopes the list leaves out:** `apps`, `postgres` and `database` (pf-guard already
+  refuses them), `sandbox`, `settings`, `iam`, `sharing`, `marketplace`, `query-history`,
+  `instance-pools`, `ai-functions`, `cleanrooms`, `provisioning`, `serving` and `ml`. Whether
+  workers need any of these is unverified: add one if a track does.
 - **If yes, headless:** `SandboxSpec` gets `api_scopes` (default the 13), `SdkSandboxClient.create`
   sends `IdentitySpec(api_scopes=…)` (an empty list means *no* credentials, so reject it), and the
   test that pins `identity is None` changes. This is small, and the narrow-headless run above is
@@ -109,6 +124,20 @@ Apps, Lakebase/Database, Sandboxes, Tokens, Settings), most of which pf-guard al
   the Omnigent session from the app with the owner's credential instead of from the wrapper.
   The run's link is then never agent-reported (accepted gap 1). Also check the
   `claude-native-ui` definition before each use (gap 2 then fails closed for later runs).
+
+## Review round 1 (un-anchored reviewer: "approve with reservations", no blocking)
+Fixed, each with a test case:
+- **False positives, never approvable:** the first CLI check refused `git commit -m
+  "feat(omnigent): …"`, `grep -m 5 omnigent`, `pytest -m omnigent`, `command -v omnigent`,
+  Omnigent prose in heredocs, and other tools' JSON.
+- **Plain-text misses:** it let through `bash -c 'omnigent …'`, `do`/`then`/`!`, launcher flag
+  values and durations, and `python -m omnigent.cli`.
+
+The fix is the program-position walk above. It runs **once per word, no recursion**: a recursive
+`<shell> -c` broke `test_every_check_stays_fast_on_adversarial_repetition[sh -c ]`. Other fixes:
+- the docs' spec section (§13, not §17);
+- the "loses only" claim, now split into "no scope" and "left out";
+- dropped tests that re-asserted folding, a raw `%2F` match and the prompt string.
 
 ## Pitfalls
 - `"all-apis"` and `"databricks-cli"` must not appear in any file the bootstrap installs, comments
