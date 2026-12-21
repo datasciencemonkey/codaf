@@ -142,26 +142,38 @@ class _NoAliasLoader(yaml.SafeLoader):
         return super().compose_node(parent, index)
 
 
-def _presents_previous(cp: int, prev: int | None) -> bool:
-    """U+FE0E/U+FE0F right after a symbol, an emoji or a keycap base: text or emoji presentation,
-    which the review shows as part of that character. The same test as the Agent sheet's
-    ``presentsPrevious`` (``frontend/src/floor/agentSheetText.ts``); keep the two identical."""
+# Emoji presentation bases outside So/Sm (emoji-variation-sequences.txt): double exclamation,
+# exclamation question mark, information source, wavy dash, part alternation mark
+_PRESENTATION_EXTRA = frozenset({0x203C, 0x2049, 0x2139, 0x3030, 0x303D})
+_KEYCAP_BASES = frozenset(b"#*0123456789")
+
+
+def _presents_previous(cp: int, prev: int | None, nxt: int | None) -> bool:
+    """U+FE0E/U+FE0F that presents the character before it: after a symbol (So/Sm, or one of
+    ``_PRESENTATION_EXTRA``) in the emoji ranges, or inside a keycap (``#``, ``*`` or a digit,
+    then U+20E3).
+
+    A narrowing of the Agent sheet's ``presentsPrevious``
+    (``frontend/src/floor/agentSheetText.ts``), which also lets a selector follow any digit,
+    ``#``, ``*``, punctuation or letter in U+2000-U+32FF and anything from U+1F000 (#233
+    review: a covert channel on every heading, bullet and curly quote). Never widen it past
+    that function: whatever the review would chip must stay refused."""
     if cp not in (0xFE0E, 0xFE0F) or prev is None:
         return False
-    return (
-        0x2000 <= prev < 0x3300
-        or prev >= 0x1F000
-        or prev in (0x23, 0x2A, 0xA9, 0xAE)
-        or 0x30 <= prev <= 0x39
+    if prev in _KEYCAP_BASES:
+        return nxt == 0x20E3
+    in_ranges = prev in (0xA9, 0xAE) or 0x2000 <= prev < 0x3300 or 0x1F000 <= prev <= 0x1FAFF
+    return in_ranges and (
+        prev in _PRESENTATION_EXTRA or unicodedata.category(chr(prev)) in {"So", "Sm"}
     )
 
 
-def _is_hidden(ch: str, prev: str | None) -> bool:
+def _is_hidden(ch: str, prev: str | None, nxt: str | None) -> bool:
     cp = ord(ch)
     if unicodedata.category(ch) in _HIDDEN_CATEGORIES:
         return True
     if any(lo <= cp <= hi for lo, hi in _DEFAULT_IGNORABLE):
-        return not _presents_previous(cp, ord(prev) if prev else None)
+        return not _presents_previous(cp, ord(prev) if prev else None, ord(nxt) if nxt else None)
     return False
 
 
@@ -174,14 +186,15 @@ def first_hidden(text: str) -> tuple[int, int] | None:
     skill never reaches the review with one: a CRLF line end, tab and LF pass; a lone CR, form
     feed, zero-width joiner and BOM (even a leading one) do not. Beyond the chip set this also
     refuses the Default_Ignorable characters the review does not chip (Mongolian free variation
-    selectors and the like) and anything unassigned in this Python's Unicode version.
+    selectors and the like), a presentation selector the review would let pass after a non-emoji
+    base (``_presents_previous``), and anything unassigned in this Python's Unicode version.
     """
     for match in _NOT_PLAIN.finditer(text):
         i = match.start()
         ch = match.group()
         if ch == "\r" and text.startswith("\n", i + 1):
             continue
-        if _is_hidden(ch, text[i - 1] if i else None):
+        if _is_hidden(ch, text[i - 1] if i else None, text[i + 1] if i + 1 < len(text) else None):
             return text.count("\n", 0, i) + 1, ord(ch)
     return None
 

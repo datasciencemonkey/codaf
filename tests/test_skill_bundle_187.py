@@ -134,6 +134,8 @@ def test_skill_md_frontmatter_is_checked(skill_md: bytes, message: str) -> None:
         ("\U0001f600\U000e0100", "U+E0100"),  # only U+FE0E/U+FE0F present an emoji
         ("a\ufe0f", "U+FE0F"),  # emoji presentation after a letter
         ("\u2764\ufe0f\ufe0f", "U+FE0F"),  # a second selector follows a selector, not a base
+        ("# Title 1\ufe0f", "U+FE0F"),  # a keycap base presents only as a keycap (U+20E3)
+        ("\u201cquoted\u201d\ufe0e", "U+FE0E"),  # punctuation is no emoji base (#233 review)
         ("x\u3164y", "U+3164"),  # Hangul filler: a letter that draws nothing
         ("\U0001f469\u200d\U0001f4bb", "U+200D"),  # the zero-width joiner the review chips
         ("\ufeffnotes", "U+FEFF"),  # a leading BOM (chipped by the review)
@@ -142,7 +144,8 @@ def test_skill_md_frontmatter_is_checked(skill_md: bytes, message: str) -> None:
         ("a\u2028b", "U+2028"),
     ],
     ids=["vs", "vs-supplement", "presentation-after-letter", "presentation-twice",
-         "hangul-filler", "zwj", "leading-bom", "lone-cr", "form-feed", "line-separator"],
+         "keycap-base-alone", "after-punctuation", "hangul-filler", "zwj", "leading-bom",
+         "lone-cr", "form-feed", "line-separator"],
 )
 def test_added_text_refuses_every_character_the_review_would_reveal(
     text: str, code_point: str
@@ -152,7 +155,8 @@ def test_added_text_refuses_every_character_the_review_would_reveal(
 
 
 def test_an_emojis_own_presentation_selector_keycaps_crlf_and_tabs_still_pass() -> None:
-    text = "\u2764\ufe0f ok\r\n1\ufe0f\u20e3\tdone\r\n\u00a9\ufe0e \U0001f600\ufe0e\n"
+    text = ("\u2764\ufe0f ok\r\n1\ufe0f\u20e3\tdone\r\n\u00a9\ufe0e \U0001f600\ufe0e\n"
+            "#\ufe0f\u20e3 \u203c\ufe0f \u2194\ufe0f\n")
     bundle = validate_bundle({"SKILL.md": GOOD_MD, "notes.md": text.encode()})
     assert bundle.files["notes.md"].decode() == text
 
