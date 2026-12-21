@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:4d83ecd4e9cafca1aa1ceba00ac89a7156757d28fe8583ab03c0e8b73f564583
+// shared/openapi.json sha256:23f6300b6f76235d68ab2bdf345246210c1f0dc9014bbf5186e9c8897387ad03
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -3592,23 +3592,30 @@ export interface components {
         BuiltinSkills: {
             /**
              * State
+             * @description Always on since #264: the chat agent reads them all from the app bundle, with no catalog and no publish. Every run gets the Databricks skills, and a run gets the Partner skills its track needs
              * @enum {string}
              */
             state: "off" | "turning_on" | "on";
             /** Count */
             count: number;
-            /** Can Turn On */
+            /**
+             * Can Turn On
+             * @description False since #264: there is nothing to turn on
+             */
             can_turn_on: boolean;
-            /** Blocked Reason */
+            /**
+             * Blocked Reason
+             * @description Null since #264: nothing blocks them
+             */
             blocked_reason: string | null;
             /**
              * Destination
-             * @description catalog.schema they publish to
+             * @description catalog.schema that sharing them to Unity Catalog (POST /api/skills/publish-vendored, optional since #264) publishes to
              */
             destination: string | null;
             /**
              * Failed Reason
-             * @description Why the last turn-on failed, while they are off; app-written (#233)
+             * @description Why the last turn-on failed, while they are off; app-written (#233). Null since #264
              */
             failed_reason: string | null;
         };
@@ -3771,7 +3778,7 @@ export interface components {
         };
         /**
          * FactoryConfig
-         * @description Versioned factory configuration enforcing the 5 required fields from v4 spec.
+         * @description Versioned factory configuration a client sends (workers load no factory MCP services).
          */
         FactoryConfig: {
             /** Intent */
@@ -3785,11 +3792,6 @@ export interface components {
             default_branch: string;
             /** Skills */
             skills?: string[];
-            /**
-             * Mcp Services
-             * @description Not used: workers load no factory MCP services (#259)
-             */
-            mcp_services?: string[];
             /**
              * Execution Target
              * @default sandbox
