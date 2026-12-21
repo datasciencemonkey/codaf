@@ -99,7 +99,8 @@ The owner offered the Rive CLI. Evidence, on `@rive-app/canvas-lite` 2.60.0 (the
   `connect-src 'self'` blocks both. `RuntimeLoader.setWasmUrl` would self-host it.
 - **Size.** `rive.js` 132 kB gzip plus `rive.wasm` 385 kB gzip (the full `@rive-app/canvas` is
   166 kB plus 1,008 kB). This whole change (the conveyor and the one row) is +1.1 kB gzip of JS
-  and -0.2 kB of CSS in the lazy Floor chunk, the entry chunk unchanged, with no dependency.
+  in the lazy Floor chunk (85.14 to 86.20 kB), its CSS and the entry chunk unchanged, with no
+  dependency.
 - **The file.** The runtime's README: a `.riv` that ships needs a Rive account, and free exports
   play a Rive splash screen.
 - It draws to a canvas, so the Floor's tokens and both themes would have to be passed in.
