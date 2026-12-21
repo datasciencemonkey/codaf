@@ -92,12 +92,20 @@ Builds on `floorplan-s9-249.md` (the flip), `github-gate-258.md` (`connect_githu
 - **Feed lines that are raw JSON** (`floor_stream.row_view` dumps `data` when there is no text):
   `eventWords` words `run_retried` ("Retry of run 01 · attempt 2") and `approvals_resumed`
   ("Continued as run 02 · attempt 2"), naming the run by bay number through a `RunBayLookup`
-  context the Floor provides (else its id). Any other JSON object reads as its fields.
+  context the Floor provides (else its id). Any other flat JSON object reads as its fields; one
+  with a nested value is shown whole. `line_view`'s `_rest_json` fallback puts an agent's
+  stream-json `tool_use` line there (`{"message": {… "input": {"command": …}}}`), and listing
+  only the flat fields left "session id 8f1c…": the command was gone (#260 review).
 - **Skill review paths on a phone:** `overflow-wrap: anywhere` plus a size column took
   `assets/logo.png` to `assets/logo.pn` / `g`. Now the path has `<wbr>` after each slash,
   `overflow-wrap: break-word`, and under 640 px the size sits under the path (`grid-row: 2`).
 
 ## Pitfalls
+- **An optional parameter on a click handler gets the event.** `reviewNeedsYou(card?)` passed
+  straight as `onClick` received the MouseEvent as `card` (TypeError in `cardAnchorId`); TS
+  accepts `(card?: string) => void` where `() => void` is expected. Wrap it: `() => f()`.
+- **No regex lookbehind in the bundle:** Vite 6's default targets include Safari 14, and esbuild
+  leaves `(?<=…)` as a `RegExp` that throws there (before 16.4).
 - **A CSS edit and a capture in the same shell call can shoot the old sheet:** Vite's watcher
   had not picked the change up. Probe `getComputedStyle` when a shot looks unchanged.
 - **Arca load:** at load average 30+ on 8 vCPU, `main.test.tsx`'s 1 s `vi.waitFor` failed (on
