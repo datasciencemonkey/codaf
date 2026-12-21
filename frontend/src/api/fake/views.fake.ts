@@ -186,6 +186,8 @@ export function runView(world: World, run: FakeRun): RunView {
     chain_run_ids: chain.map((r) => r.run_id),
     parent_run_id: run.parent_run_id ?? null,
     waiting_for_sandbox: archived ? null : waitingForSandbox(world, run),
+    // #304: the fake holds no queued run at the Gate; its Floor slice fills this in
+    held_reason: null,
   } satisfies RunView;
 }
 

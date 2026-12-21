@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:6b517e6fa22687316f2966bf6a4889f2c825d2c1514cd5bdeebc247a7340060b
+// shared/openapi.json sha256:ddcb6a31b2179911301479f78b0e0eab749a5051123699c7ba6b6496bbb21d86
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -1218,6 +1218,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/conversation/new": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ConversationView"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/conversation/memory/reset": {
         parameters: {
             query?: never;
@@ -1672,6 +1707,89 @@ export interface paths {
                 };
                 header?: never;
                 path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ConversationView"];
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/conversation/earlier": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["EarlierConversationsView"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/conversation/earlier/{conversation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    before?: string | null;
+                };
+                header?: never;
+                path: {
+                    conversation_id: string;
+                };
                 cookie?: never;
             };
             requestBody?: never;
@@ -4161,6 +4279,50 @@ export interface components {
             /** Request */
             request: string;
         };
+        /**
+         * EarlierConversationView
+         * @description One conversation New conversation replaced (#303). Read-only: no route writes to it.
+         */
+        EarlierConversationView: {
+            /**
+             * Conversation Id
+             * @description Read its turns at /api/conversation/earlier/{conversation_id}
+             */
+            conversation_id: string;
+            /**
+             * Title
+             * @description The owner's first message in it, cut to 120 characters; render as text
+             */
+            title: string | null;
+            /**
+             * Started At
+             * @description Its first turn
+             */
+            started_at: string;
+            /**
+             * Ended At
+             * @description When New conversation replaced it
+             */
+            ended_at: string;
+            /**
+             * Turn Count
+             * @description The owner's messages in it, each with the agent's reply
+             */
+            turn_count: number;
+        };
+        /** EarlierConversationsView */
+        EarlierConversationsView: {
+            /**
+             * Conversations
+             * @description Newest first, at most 50
+             */
+            conversations: components["schemas"]["EarlierConversationView"][];
+            /**
+             * Total
+             * @description Every earlier conversation that has turns
+             */
+            total: number;
+        };
         /** EvidenceFileLink */
         EvidenceFileLink: {
             /** Name */
@@ -4695,6 +4857,23 @@ export interface components {
             /** Guardrail */
             guardrail: ("hook_denied" | "judge_blocked" | "judge_flagged") | null;
         };
+        /**
+         * RunHold
+         * @description Why the worker has not started a queued run yet (#302), in plain words.
+         */
+        RunHold: {
+            /**
+             * Check
+             * @description connect_github: GitHub is not connected or not set up (#258); paused: the owner paused the worker; human_approval through auth_runway: the Gate check that failed (auth_runway is the sign-in, also when signed out); base_commit: the repo's default branch could not be read yet, retried every tick; reusable_sandbox: the owner's reusable Sandbox (waiting_for_sandbox) is busy or still being set up (#290)
+             * @enum {string}
+             */
+            check: "connect_github" | "paused" | "human_approval" | "dependencies" | "file_overlap" | "concurrency" | "spend_cap" | "auth_runway" | "base_commit" | "reusable_sandbox";
+            /**
+             * Caption
+             * @description What to show in place of the queue position
+             */
+            caption: string;
+        };
         /** RunInputRequest */
         RunInputRequest: {
             /** Answer */
@@ -4791,6 +4970,8 @@ export interface components {
             trace_url: string | null;
             pr: components["schemas"]["PullRequestLink"] | null;
             needs_you: components["schemas"]["NeedsYou"] | null;
+            /** @description Why this queued run has not started (#302); null when it is simply next in line, or not queued. Its check agrees with needs_you when that is set */
+            held_reason: components["schemas"]["RunHold"] | null;
             outcome: components["schemas"]["RunOutcome"];
             guardrails: components["schemas"]["Guardrails"];
             evidence: components["schemas"]["EvidencePackView"] | null;
