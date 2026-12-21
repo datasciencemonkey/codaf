@@ -41,7 +41,8 @@ The owner's one long-running conversation with the main agent, in a panel on the
 - The legacy stream replays every envelope from seq 0 (`Last-Event-ID` aside) as `event: a2ui`,
   then `event: end`. `streamTurn` keeps only increasing `envelope_seq`, and also passes the
   contract's `event: turn` frames (a whole `TurnView`, `shared/events.schema.json`) straight
-  through, finishing on `status` done or error. No route emits `turn` frames yet.
+  through, finishing on `status` done or error. The backend emits them since #220 (one on open,
+  one per step change, then done or error just before `end`; `floorplan-asks-220.md`).
 - `POST /api/a2ui/turn` answers 202 `{conversation_id, surface_id, stream_url}` with an agent
   configured, else 200 with the finished envelope (no stream). Both map to `SentTurn`.
 - The panel sends the view's `conversation_id`. With the main agent (#206) the backend ignores

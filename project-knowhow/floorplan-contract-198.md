@@ -24,8 +24,9 @@ Field lists come from the Floorplan spec §7.2 ("The view models: exact fields t
   them from handler names and docstrings, so keeping them would turn a docstring edit into
   contract drift. Schema descriptions stay (they document the view fields).
 - `shared/events.schema.json` is `TypeAdapter(EventFrame).json_schema(mode="serialization")`
-  of a discriminated union on `event` (`run_event`, `run_end`, `turn`, `approval`). No route
-  emits these frames yet: that is the backend lane's next step.
+  of a discriminated union on `event` (`run_event`, `run_end`, `turn`, `approval`). Since #220
+  `/api/floor/runs/{id}/stream` sends `run_event`/`run_end` and `/api/a2ui/stream/{id}` adds
+  `turn` frames (`floorplan-asks-220.md`); nothing sends `approval` yet.
 - A Pydantic field called `schema` shadows `BaseModel.schema`: use
   `schema_: ... = Field(alias="schema")` with `populate_by_name=True, serialize_by_alias=True`.
   FastAPI serializes responses by alias, so the JSON key is `schema`.
@@ -48,8 +49,9 @@ Field lists come from the Floorplan spec §7.2 ("The view models: exact fields t
 - `sandbox.state`: `deleted` (`deleted_at`), `ended` (attempt `ended_at` or a terminal attempt
   state, not yet reaped: added beyond the spec's three states, because "running" would lie),
   `starting` (`created`/`prepared`), else `running`.
-- `pr.state` is null: nothing follows a PR after it opens (`closed_unmerged` has no writer and
-  `done` is only set on resumed `awaiting_input` parents, which have no PR).
+- `pr.state` is what GitHub last said (the worker asks, #220); null until it has asked.
+  `closed_unmerged` still has no writer, and `done` is only set on resumed `awaiting_input`
+  parents, which have no PR.
 - Approval ids: `proposal:<intake_id>`, `command:<request_id>`, `tool_write:<approval_id>`,
   `question:<run_id>`, `flag:<run_id>`. `actions` lists only decisions an existing route
   accepts: a proposal naming a deleted ticket, a non-approvable command and a pre-#184 MCP write
@@ -64,9 +66,9 @@ Field lists come from the Floorplan spec §7.2 ("The view models: exact fields t
   the A2UI `openUrl` validator allows), so the frontend and backend allowlists agree.
 - `AgentView.agent.model` (the issue asked for it) reads only a public `model` attribute of the
   main agent; none has one yet, so it is null.
-- Always null for now: `sandbox.url`, `omni_session`, `trace_url`, `owner.display_name`,
-  turn `activity` and `error`. `approval_ids` and `run_ids` on turns are empty lists. The device
-  `flow`s are filled since #220 (`floorplan-asks-220.md`); Databricks is still never `pending`.
+- Always null for now: `sandbox.url`, `omni_session`, `trace_url`, `owner.display_name`. Since
+  #220 turns carry `activity`, `error`, `approval_ids` and `run_ids`, and the device `flow`s are
+  filled (`floorplan-asks-220.md`); Databricks is still never `pending`.
 
 ## Pitfalls
 - An ISO timestamp in a query string loses its `+` (decoded as a space). Opaque cursors must

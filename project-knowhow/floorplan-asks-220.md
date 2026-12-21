@@ -1,8 +1,8 @@
 # Floorplan backend asks, part A: sign-ins in progress, decided approvals, flag dismissal (#220)
 
-Items 1, 2, 6, 7, 8, 9 and 12 of #220 (connections and approvals). Part B (conversation and
-turns: items 3, 4, 10, 11, 13 to 15) follows #221. Builds on `floorplan-contract-198.md`,
-`floorplan-s3-211.md` and `floorplan-s4-212.md`.
+Items 1, 2, 6, 7, 8, 9 and 12 of #220 (connections and approvals). Part B (the conversation
+and the live streams: items 3, 4, 10, 11, 13 to 19) is below. Builds on
+`floorplan-contract-198.md`, `floorplan-s3-211.md` and `floorplan-s4-212.md`.
 
 ## Sign-ins in progress (`ConnectionsView.*.flow`)
 - Both services now keep what the owner reads next to the device code, and expose it through
@@ -87,3 +87,113 @@ turns: items 3, 4, 10, 11, 13 to 15) follows #221. Builds on `floorplan-contract
   `2.0` stays `2.0` in Python but parses to `2` in JS, and JSONB turns `1e16` into an integer.
   `test_a_tool_writes_hash_is_the_documented_canonical_json_of_its_preview` pins the recipe
   through the real queue path (`GenieOneClient.invoke_tool`).
+
+# Part B: the conversation and the live streams (items 3, 4, 10, 11, 13 to 19)
+
+Builds on `one-conversation-206.md`, `one-input-221.md`, `floorplan-s1-209.md` and
+`floorplan-s2-agent-panel-210.md`. Tests: `tests/test_floorplan_asks_220.py` (plus the title
+test in `test_agentbricks_main_agent_182.py`). Migration **184** (build-plan issue 8's block).
+
+## Reset conversation memory (item 3): `POST /api/conversation/memory/reset` → 204
+- `api/conversation.py` (new module, no body). `ConversationSummaryStore.reset` stores an
+  **empty** summary with `through_seq` = the conversation's newest `codaf.turns.seq` and model
+  `owner_reset`. Deleting the row instead would set `through_seq` back to 0 and the next refresh
+  would fold every old turn (the injected text too) into a new summary.
+- Race-safe for free: `save()` only writes when its `through_seq` is newer, so a refresh that
+  started before the reset cannot put the old summary back. No turns yet: nothing to store.
+- It does not touch the replay: the agent still sees its latest turns verbatim
+  (`agentbricks.agent_messages`, library-owned) until newer turns push them out.
+- AGENTS.md invariant 7 now names the reset as the one other summary write.
+
+## The conversation read (item 4): index 184 plus a query that can use it
+- Measured (throwaway `/tmp/pf220b/explain_conversation.py`, pgserver 16.2, one owner, 3
+  envelopes a turn, `EXPLAIN ANALYZE` median of 7):
+  | turns × envelope size | old `DISTINCT ON` | old + index | new query | new + index |
+  |---|---|---|---|---|
+  | 10k × ~0.8 KB (inline) | 228 ms | 78 ms | 20 ms | **12.8 ms** (index-only) |
+  | 10k × ~2 KB (toasted) | 65 ms | 41 ms | 9 ms | 9 ms (seq scan) |
+  | 50k × ~2 KB (toasted) | 150 ms | 151 ms | 47 ms | 47 ms (seq scan) |
+- The win is mostly the query: the old one carried every envelope row (its JSON) through a
+  window function and two sorts. The new one aggregates `(MIN(created_at), MAX(envelope_seq))`
+  per surface, pages that, then joins the primary key for the page's 26 newest envelopes.
+  `idx_codaf_a2ui_surfaces_owner_turns (launched_by, surface_id, envelope_seq) INCLUDE
+  (created_at) WHERE conversation_id IS NOT NULL` makes the aggregate an index-only scan when
+  the heap is wide; with toasted JSON the heap is small and the planner seq-scans either way.
+- Still O(turns) per read (an exact first-envelope page needs a per-turn row). Fine at a
+  single owner's scale; revisit past ~100k turns.
+
+## Turn frames on `/api/a2ui/stream/{turn_id}` (items 10, 11, 14)
+- The legacy `a2ui` envelopes and `end` stay (the old UI reads only those). Added: a `turn`
+  frame (a whole `TurnView`, no `id:` line so `Last-Event-ID` stays the envelope seq) when the
+  stream opens, whenever the step changes, and a last one (`done` or `error`) right before `end`.
+- Steps are **state, not events**: `A2UISurfaceState.activity`, set by the route from the
+  agent's `TOOL_CALL` (`TURN_ACTIVITY`, plain words, one per `MAIN_AGENT_TOOLS` name, no
+  ellipsis: the Floor appends " · 0:07") and cleared on `TOOL_RESULT`. A tool that finishes
+  before the stream loop looks is never shown. That is fine for a label; a test must hold the
+  tool (the test client, httpx `ASGITransport`, buffers the whole streamed body, so a test can
+  never wait for a frame: hold on the turn's state, then sleep briefly).
+- The legacy progress cards keep `_TOOL_STATUS_LABELS` (the old UI shows them).
+- Errors: `A2UIEngine.record_turn_error` sets the live error and `codaf.a2ui_surfaces.turn_error`
+  on the newest stored row (the old UI's alert card row), so `GET /api/conversation` reads the
+  turn back as `status: "error"`, `error`, `surface: null`. The words are app-written
+  (`plain_turn_error`: outcome or exception class), never upstream text. Main-agent outcomes
+  other than `ok` (rate limit, auth, iteration cap, interrupted) come back as DONE, not ERROR:
+  the route checks `done["outcome"]`.
+- The error frame's `surface` is null even though the a2ui frame before it carried the alert
+  card: the Floor's `turnUpdate` applies `surface: null`, so the card goes and the words stay.
+- **Links (item 11).** `MainAgentTurn.turn_id` (the surface id) reaches `dispatch_run`, which
+  writes `codaf.intake.turn_id` on a **new** proposal (a reused queued one stays under the turn
+  that first raised it). `approve_proposal` writes `intake.run_ids`. `memory.conversation.
+  turn_links` reads both (owner-scoped) for the stream's last frame and the conversation read.
+  Run ids appear only after approval, i.e. on the conversation re-read the Floor already does.
+- **Title (item 14).** `_final_envelope` drops a card title equal to the prompt (whitespace and
+  case folded); `create_structured_surface(title=None)` builds an untitled `Card` (the catalog's
+  `Card.title` is optional). Default titles ("CoDAF Planner") stay for the old UI.
+
+## The contract run stream: `GET /api/floor/runs/{run_id}/stream` (items 16, 17, 19)
+- **A new path, not the legacy one.** Both formats name their frame `run_event`, so "alongside"
+  on one stream would show the old UI every line twice (its `formatTranscriptLine` renders a
+  `RunEventView` as raw JSON). The legacy `/api/runs/{id}/stream` is unchanged (404 before
+  streaming, `end` with `missing`); `runs.tail_run_events` is the shared reader.
+- FastAPI 0.166's native SSE (`response_class=EventSourceResponse`, an async generator yielding
+  `ServerSentEvent`, return annotation `AsyncIterator[RunEventView | RunEndView]`) documents the
+  stream as `text/event-stream` with `itemSchema.properties.data.contentSchema` → both views
+  land in `components.schemas`. It also adds `Cache-Control: no-cache`, `X-Accel-Buffering: no`
+  and its own `: ping` every 15 s. A `ServerSentEvent` item skips validation, so the views are
+  built (validated) before yielding.
+- Why not `responses={200: {"model": ...}}` on the legacy route: the model lands under the
+  route's media type, `application/json`, whose schema was `{}`; adding `$ref` there is a
+  breaking change to the compat check.
+- Mapping: a row → `seq` = `event_id`, `kind` = its type, `text` = the first of the
+  workstation's text keys (`text`, `message`, ..., `$ command`), else its JSON. A `run_results`
+  row with guardrails reads "1 command blocked · 1 piece of content flagged, not blocked" and
+  carries the worst (`judge_blocked` > `hook_denied` > `judge_flagged`). A line → `seq` = its line
+  number; pf-guard `deny` → `hook_denied` (text the command); pf-judge records → blocked or
+  flagged through `listed_judge_flags`, so a score in the block band is a block whatever the
+  record says, and the text is only the tool (the judge's own text is never shown). `at` is the
+  row time, else the line's own timestamp, else empty. `seq` can repeat across the two
+  sources; the SSE id (`<event_id>` / `f:<line>`) is the key, as the Floor already uses it.
+- A run that never existed (or was deleted) ends at once with `run_end` `state: null`.
+
+## Merged and closed PRs (item 18)
+- `GitHubClient.pull_request_state` (`GET /repos/{repo}/pulls/{n}`: `merged` → merged, `state`
+  closed → closed, else open) behind `GitHubPublisher.pull_request_state`, which returns None
+  while the vault holds no token. The token never leaves process memory.
+- `FactoryWorker.track_pull_requests` runs from `tick()` every `PR_CHECK_INTERVAL_SECONDS`
+  (300): at most `PR_CHECK_BATCH` (20) `in_review`/`done` runs with a PR number and no final
+  state, least recently checked first (`runs.pr_checked_at`). Fenced writes of `runs.pr_state`;
+  one `github` event (`pull_request_merged` / `pull_request_closed`) on the change. A rate limit
+  or a sign-out stops the pass; a 404 bumps `pr_checked_at` and moves on.
+- Merged and closed are final here: a reopened PR keeps reading closed. The run's own state is
+  unchanged (`closed_unmerged` still has no writer); moving runs on GitHub's word is a decision
+  for later. The factory's `config.repo` must be `owner/name` (what the publisher used).
+
+## Not done here
+- **Item 13 (`TurnRequest.mode` optional) is breaking under #204**, verified with
+  `check_contract_compat.compare`: `required` losing `mode` is "no longer required" and a
+  `default` is an added keyword (a nullable `anyOf` is a type change too). It needs a
+  `contract-` PR (`mode: Literal[...] = "plan_coding"` in `api/a2ui.py`); no backend work is
+  left, the agent already ignores `mode`.
+- **Item 15** was already true: with no main agent and no orchestrator `agent.ready` is false
+  with "The agent isn't set up on this install." (`test_agent_signed_out_lists_builtin_...`).
+  Every runtime attaches the orchestrator, so a deployed app always reads ready.
