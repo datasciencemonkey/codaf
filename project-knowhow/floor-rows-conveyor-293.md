@@ -62,7 +62,8 @@ the Archive (`floorplan-archive-266.md`) and `parent_run_id` (`backend-followups
 - A parent that is not in the view is not drawn, and a relaunch of the same ticket has no parent
   (`backend-followups-278.md`), so it stays a row of its own.
 - The repo counts follow, since they are counted from the same lists.
-- The fake's `parent_run_id` is the attempt before it in `chainOf`.
+- The fake's `parent_run_id` is each `FakeRun`'s own field (#297): a seeded chain must set it, or
+  the chain does not fold.
 
 ## The conveyor
 - **Drawn only for `running` and `publishing`.** Its work piece stands at the run's station
@@ -98,9 +99,9 @@ The owner offered the Rive CLI. Evidence, on `@rive-app/canvas-lite` 2.60.0 (the
 - **Hosting.** The default `rive.wasm` URL is `unpkg.com`, with `cdn.jsdelivr.net` as fallback;
   `connect-src 'self'` blocks both. `RuntimeLoader.setWasmUrl` would self-host it.
 - **Size.** `rive.js` 132 kB gzip plus `rive.wasm` 385 kB gzip (the full `@rive-app/canvas` is
-  166 kB plus 1,008 kB). This whole change (the conveyor and the one row) is +1.1 kB gzip of JS
-  in the lazy Floor chunk (85.14 to 86.20 kB), its CSS and the entry chunk unchanged, with no
-  dependency.
+  166 kB plus 1,008 kB). This whole change (the conveyor, the one row and the attempt chain) is
+  +1.9 kB gzip of JS in the lazy Floor chunk (85.14 to 87.07 kB), its CSS and the entry chunk
+  unchanged, with no dependency.
 - **The file.** The runtime's README: a `.riv` that ships needs a Rive account, and free exports
   play a Rive splash screen.
 - It draws to a canvas, so the Floor's tokens and both themes would have to be passed in.
