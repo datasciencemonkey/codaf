@@ -16,6 +16,7 @@ import psycopg
 import pytest
 
 from codaf.app import create_main_app
+from codaf.auth.middleware import issue_csrf_token
 from codaf.auth.secure_code import SecureCodeSignIn
 from codaf.config import load_settings
 from codaf.github.vault import GitHubTokenVault
@@ -49,6 +50,18 @@ async def _get(app: Any, path: str) -> httpx.Response:
         transport=httpx.ASGITransport(app=app, client=("203.0.113.5", 44444)), base_url=BASE_URL
     ) as client:
         return await client.get(path, headers={"X-Forwarded-User": OWNER})
+
+
+async def _post(app: Any, path: str) -> httpx.Response:
+    headers = {
+        "X-Forwarded-User": OWNER,
+        "Origin": BASE_URL,
+        "X-CoDAF-CSRF": issue_csrf_token(app.state.settings.csrf_secret, OWNER),
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("203.0.113.5", 44444)), base_url=BASE_URL
+    ) as client:
+        return await client.post(path, headers=headers)
 
 
 async def _json(app: Any, path: str) -> Any:
@@ -474,6 +487,33 @@ async def test_approvals_offer_only_the_actions_a_route_accepts(
     assert (items["command"]["actions"], items["command"]["requires_hold"]) == (["deny"], False)
     assert items["command"]["command"]["not_approvable_reason"] == "Writes outside the repo"
     assert items["tool_write"]["actions"] == ["deny"]
+
+
+async def test_dismissing_flagged_content_stops_it_waiting_until_new_flags_arrive(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    # #220: without a dismiss, a flag waits in Needs you for its whole 7-day window
+    await _factory(db_conn)
+    flags = {"judge_flags": [{"tool": "WebFetch", "probability": 0.93, "blocked": True}]}
+    await _run(db_conn, "run-flag", state="in_review", issue_number=4)
+    await _event(db_conn, "run-flag", "run_folder", "run_results", flags)
+    await _run(db_conn, "run-clean", state="in_review", issue_number=5)
+    await _event(db_conn, "run-clean", "run_folder", "run_results", {"judge_flags": []})
+    app = _app(db_conn)
+    [flag] = await _json(app, "/api/approvals")
+    assert (flag["approval_id"], flag["actions"]) == ("flag:run-flag", ["dismiss"])
+
+    dismissed = await _post(app, "/api/runs/run-flag/flags/dismiss")
+
+    assert dismissed.json() == {"run_id": "run-flag", "status": "dismissed"}
+    assert [a for a in await _json(app, "/api/approvals") if a["status"] == "pending"] == []
+    assert (await _post(app, "/api/runs/run-flag/flags/dismiss")).status_code == 409
+    assert (await _post(app, "/api/runs/run-clean/flags/dismiss")).status_code == 404
+    # The flags stay in the run's results, and a newer results event with flags waits again
+    run = await _json(app, "/api/floor/runs/run-flag")
+    assert run["guardrails"]["judge_blocked_total"] == 1
+    await _event(db_conn, "run-flag", "run_folder", "run_results", flags)
+    assert [a["status"] for a in await _json(app, "/api/approvals")] == ["pending"]
 
 
 # --- GET /api/connections --------------------------------------------------------------------

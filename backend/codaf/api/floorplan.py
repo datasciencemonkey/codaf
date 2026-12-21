@@ -706,13 +706,13 @@ async def _tool_write_approvals(conn: Any) -> list[ApprovalView]:
 
 async def _flag_approvals(conn: Any) -> list[ApprovalView]:
     # As the Attention Queue's `injection` cards (#157/#175): one per run, from the newest
-    # worker-recorded results event only. No route dismisses them yet, so no actions.
+    # worker-recorded results event only, until the owner dismisses that event's flags (#220)
     cur = await conn.execute(
         f"""
         WITH {_SEQS}
         SELECT latest.run_id, latest.at, latest.data, s.seq, f.config ->> 'repo'
         FROM (
-            SELECT DISTINCT ON (e.run_id) e.run_id, e.at, e.data
+            SELECT DISTINCT ON (e.run_id) e.run_id, e.event_id, e.at, e.data
             FROM codaf.events e
             WHERE e.type = 'run_results' AND e.source = 'run_folder'
               AND e.at > NOW() - %s::interval
@@ -723,6 +723,10 @@ async def _flag_approvals(conn: Any) -> list[ApprovalView]:
         LEFT JOIN codaf.factories f ON f.factory_id = r.factory_id
         WHERE jsonb_typeof(latest.data -> 'judge_flags') = 'array'
           AND latest.data -> 'judge_flags' <> '[]'::jsonb
+          AND NOT EXISTS (
+              SELECT 1 FROM codaf.judge_flag_dismissals d
+              WHERE d.results_event_id = latest.event_id
+          )
         ORDER BY latest.at DESC
         LIMIT %s
         """,  # noqa: S608
@@ -739,7 +743,7 @@ async def _flag_approvals(conn: Any) -> list[ApprovalView]:
                 f"flag:{run_id}",
                 "flagged_content",
                 at,
-                [],
+                ["dismiss"],
                 run_id=str(run_id),
                 seq=int(seq),
                 repo=repo,

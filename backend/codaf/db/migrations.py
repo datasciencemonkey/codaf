@@ -591,6 +591,22 @@ MIGRATION_V172_SQL: tuple[str, ...] = (
     """,
 )
 
+MIGRATION_V173_SQL: tuple[str, ...] = (
+    # #220: the owner dismissed a run's flagged-content card. Bound to the results event it
+    # showed, so a newer results event with flags waits again; the flags stay in the results.
+    """
+    CREATE TABLE IF NOT EXISTS codaf.judge_flag_dismissals (
+        results_event_id BIGINT PRIMARY KEY
+            REFERENCES codaf.events(event_id) ON DELETE CASCADE,
+        run_id TEXT NOT NULL,
+        team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        factory_id TEXT NOT NULL,
+        dismissed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+)
+
 # --- PartyFact build-plan issue 8 (embed the MainAgent, #182/#184): versions 181–189 ---------
 MIGRATION_V181_SQL: tuple[str, ...] = (
     # #184: the MCP service a write was queued for. Approval executes on exactly this service
@@ -736,6 +752,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (151, "sandbox_attempts", MIGRATION_V151_SQL),
     (171, "events_run_indexes", MIGRATION_V171_SQL),
     (172, "run_approval_requests", MIGRATION_V172_SQL),
+    (173, "judge_flag_dismissals", MIGRATION_V173_SQL),
     (181, "mcp_write_approval_service", MIGRATION_V181_SQL),
     (182, "conversation_summaries", MIGRATION_V182_SQL),
     (191, "skills_settings_and_additions", MIGRATION_V191_SQL),
