@@ -2388,10 +2388,13 @@ def test_floor_first_session_in_real_chrome(
         assert sheet.get_by_role("button", name="Turn on built-in skills").count() == 0
         with page.expect_response(lambda r: r.request.method == "PUT") as put:
             pack.click()
-        assert (put.value.url.endswith("/api/agent/builtin-skills"), put.value.status) == (True, 200)
+        assert put.value.url.endswith("/api/agent/builtin-skills"), put.value.url
+        assert put.value.status == 200
         expect(pack).to_have_attribute("aria-checked", "false")
         expect(builtin.locator(".fp-skill-row[data-status=off]")).to_have_count(6)
-        expect(builtin).to_contain_text("Off: new runs and the agent in chat won't use built-in skills.")
+        expect(builtin).to_contain_text(
+            "Off: new runs and the agent in chat won't use built-in skills."
+        )
         expect(sheet.locator(".fp-sheet-said").first).to_have_text(
             "Built-in skills are off. New runs and the agent in chat won't use them."
         )
