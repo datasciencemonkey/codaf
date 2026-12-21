@@ -737,6 +737,20 @@ MIGRATION_V191_SQL: tuple[str, ...] = (
     ON codaf.skill_additions (launched_by, created_at DESC)
     """,
 )
+MIGRATION_V192_SQL: tuple[str, ...] = (
+    # #280: the owner's built-in skill pack switch (all 57 at once). No row means on; off, the
+    # chat agent's skills tools and the skills of every run prepared after it get none of them.
+    """
+    CREATE TABLE IF NOT EXISTS codaf.builtin_skills_settings (
+        owner_user TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        factory_id TEXT,
+        enabled BOOLEAN NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+)
 
 # --- Migration numbering (PartyFact spec §18, #137) -------------------------------------------
 # Versions 1..LEGACY_MAX_VERSION predate PartyFact and are frozen: never add another one there.
@@ -813,6 +827,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (183, "chat_ticket_and_run_intent", MIGRATION_V183_SQL),
     (184, "floor_turn_links_and_pr_state", MIGRATION_V184_SQL),
     (191, "skills_settings_and_additions", MIGRATION_V191_SQL),
+    (192, "builtin_skills_pack", MIGRATION_V192_SQL),
 )
 
 

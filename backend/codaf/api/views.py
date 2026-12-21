@@ -454,13 +454,19 @@ class SkillView(View):
 class BuiltinSkills(View):
     state: Literal["off", "turning_on", "on"] = Field(
         description=(
-            "Always on since #264: the chat agent reads them all from the app bundle, with no"
-            " catalog and no publish. Every run gets the Databricks skills, and a run gets the"
-            " Partner skills its track needs"
+            "The built-in skill pack, all of them at once: on by default (#264), off when the"
+            " owner turned it off (PUT /api/agent/builtin-skills, #280). On, the chat agent reads"
+            " them all from the app bundle, every run gets the Databricks skills and a run gets"
+            " the Partner skills its track needs; off, neither chat nor a run prepared after it"
+            " gets any. Never turning_on since #264"
         )
     )
-    count: int
-    can_turn_on: bool = Field(description="False since #264: there is nothing to turn on")
+    count: int = Field(description="How many built-in skills the pack holds, on or off")
+    can_turn_on: bool = Field(
+        description="False since #264: the old turn-on (POST /api/skills/publish-vendored, a"
+        " share to Unity Catalog) turns nothing on. While state is off, PUT"
+        " /api/agent/builtin-skills with {\"enabled\": true} turns the pack back on (#280)"
+    )
     blocked_reason: str | None = Field(description="Null since #264: nothing blocks them")
     destination: str | None = Field(
         description=(
@@ -472,6 +478,17 @@ class BuiltinSkills(View):
         description="Why the last turn-on failed, while they are off; app-written (#233)."
         " Null since #264"
     )
+    can_turn_off: bool | None = Field(
+        description="True while the pack is on: PUT /api/agent/builtin-skills with"
+        " {\"enabled\": false} turns every built-in skill off for the agent in chat and for"
+        " runs prepared after it; a run already going keeps them (#280)"
+    )
+
+
+class BuiltinSkillsSetting(View):
+    """``PUT /api/agent/builtin-skills``: the pack's stored switch (#280)."""
+
+    enabled: bool
 
 
 class SkillsLocation(View):

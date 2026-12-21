@@ -3,6 +3,9 @@
 Builds on `skills-mcp-187.md` (the Skills MCP, reserved names), `skills-asks-233.md` (the view
 fields) and `partner-skills-181.md` (the vendored trees and the worker archive).
 
+**Since #280** the owner can turn the whole pack off (`builtin-skills-pack-280.md`): `builtin.state`
+is then `off`, and every built-in `SkillView` is `off`.
+
 ## Why they were "off"
 Runs already unpacked the bundled skills (`skills/archive.py`: the 39 Databricks skills always,
 and the 18 Partner skills a run's track needs). The chat agent was the exception: `list_skills`, `load_skill` and `read_skill_files` read only through the Skills MCP,
