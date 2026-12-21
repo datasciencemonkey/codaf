@@ -18,8 +18,11 @@ import pytest
 
 import codaf.worker.loop as loop_mod
 from codaf.auth.middleware import issue_csrf_token
+from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
 from codaf.evidence.tree import EvidenceTreeError
 from codaf.execution.sandbox import SandboxTarget
+from codaf.protocols import FakeCredentialBroker
+from codaf.worker.loop import FactoryWorker
 from test_floorplan_views_198 import (
     BASE_URL,
     OWNER,
@@ -312,3 +315,27 @@ async def test_the_worker_reports_a_run_busy_until_it_stops_writing_to_it(
     finally:
         release.set()
         await worker.stop()
+
+
+async def test_a_pr_check_records_nothing_for_a_run_deleted_while_github_answered(
+    pg_dsn: str, db_conn: psycopg.AsyncConnection
+) -> None:
+    await _factory(db_conn)
+    await _run(db_conn, "run-41", state="in_review", issue_number=41, pr_number=41,
+               pr_url="https://github.com/acme/conn/pull/41")
+
+    class DeletedMeanwhile:
+        async def pull_request_state(self, repo: str, number: int) -> str:
+            await db_conn.execute("DELETE FROM codaf.runs WHERE run_id = 'run-41'")
+            return "merged"
+
+    worker = FactoryWorker(conn=db_conn, lease=PostgresLeaderLease(pg_dsn),
+                           broker=FakeCredentialBroker(), publisher=DeletedMeanwhile())
+    await worker.start_leader(WORKER_ADVISORY_LOCK_KEY)
+    try:
+        await worker.track_pull_requests()
+    finally:
+        await worker.stop()
+
+    cur = await db_conn.execute("SELECT count(*) FROM codaf.events")
+    assert await cur.fetchone() == (0,)

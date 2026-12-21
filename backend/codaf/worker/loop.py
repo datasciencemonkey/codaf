@@ -1484,17 +1484,21 @@ class FactoryWorker:
                     break
             if not await self._require_live_lease():
                 break
-            async with acquire_connection(self._conn) as db:
-                await db.execute(
+            # One transaction, and the event only for a row still there: a run the owner deleted
+            # meanwhile (#266) gets no event, and a delete waits for this run's row lock
+            async with acquire_connection(self._conn) as db, db.transaction():
+                cur = await db.execute(
                     """
                     UPDATE codaf.runs r
                     SET pr_state = COALESCE(%s, r.pr_state), pr_checked_at = NOW()
                     FROM codaf.leader l
                     WHERE r.run_id = %s AND l.id = 1 AND l.epoch = %s
+                    RETURNING r.run_id
                     """,
                     (state, run_id, self._epoch),
                 )
-                if state in {"merged", "closed"} and state != before:
+                updated = await cur.fetchone() is not None
+                if updated and state in {"merged", "closed"} and state != before:
                     await db.execute(
                         """
                         INSERT INTO codaf.events
