@@ -5658,7 +5658,8 @@
               "ask_genie",
               "plan_coding"
             ],
-            "title": "Mode"
+            "title": "Mode",
+            "default": "plan_coding"
           },
           "prompt": {
             "type": "string",
@@ -5702,7 +5703,6 @@
         },
         "type": "object",
         "required": [
-          "mode",
           "prompt"
         ],
         "title": "TurnRequest"

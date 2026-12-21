@@ -90,13 +90,15 @@ async def test_chat_turn_streams_the_main_agents_cards_and_its_invocation_is_rea
             assert gateway.requests[0]["headers"]["authorization"] == f"Bearer {OBO}"
 
             # #206: a turn without a conversation_id (or with an old thread's) appends to the
-            # owner's one conversation instead of minting conv_<hex>
+            # owner's one conversation instead of minting conv_<hex>. #242: the new Floor sends
+            # no `mode` at all (every turn goes to the agent).
             assert body["conversation_id"] == owner_conversation_id("owner-42")
             again = await client.post(
                 "/api/a2ui/turn",
-                json={"mode": "plan_coding", "prompt": "And now?", "conversation_id": "conv_x"},
+                json={"prompt": "And now?", "conversation_id": "conv_x"},
                 headers=hdrs,
             )
+            assert again.status_code == 202
             async with client.stream("GET", again.json()["stream_url"], headers=hdrs) as sse:
                 assert "event: end" in "".join([chunk async for chunk in sse.aiter_text()])
             assert again.json()["conversation_id"] == body["conversation_id"]

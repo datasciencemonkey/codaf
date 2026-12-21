@@ -109,7 +109,7 @@ def _safe_turn_error_message(exc: Exception, mode: str) -> str:
 
 
 class TurnRequest(BaseModel):
-    mode: Literal["ask_genie", "plan_coding"]
+    mode: Literal["ask_genie", "plan_coding"] = "plan_coding"
     prompt: str = Field(min_length=1, max_length=8000)
     factory_id: str | None = None
     conversation_id: str | None = None
