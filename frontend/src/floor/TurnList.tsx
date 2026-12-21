@@ -1,0 +1,223 @@
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { A2UISurface, type A2UIEnvelope } from "../a2ui/A2UISurface";
+import { envelopeOf } from "../api/conversation";
+import type { RunView, TurnView } from "../api/types";
+import { formatElapsed } from "./agentPanelModel";
+import { bayNumber } from "./floorModel";
+
+/**
+ * The conversation in the agent panel (Floorplan spec §2.5): the owner's words and the agent's
+ * replies, oldest at the top. A reply is drawn by `A2UISurface`; the approvals it raised are
+ * native cards from `renderApproval` (D6: never A2UI actions), and the runs it started are
+ * chips that focus their bay.
+ *
+ * In flight: the step label and a mono elapsed timer until the first chunk, then a caret at the
+ * end of the reply while it streams. Each new chunk fades in (CSS, none under reduced motion).
+ *
+ * One long conversation: only the newest `cap` turns are mounted. "Show earlier messages" (or
+ * scrolling to the top) mounts the older ones already loaded, then asks for the next page. A new
+ * message from the owner trims the window back to the newest `cap`.
+ */
+export interface TurnListProps {
+  turns: TurnView[];
+  /** Epoch ms, for the elapsed timer. */
+  now: number;
+  workspaceHost: string;
+  /** For the run chips' bay numbers. */
+  runs: RunView[];
+  hasOlder: boolean;
+  loadingOlder: boolean;
+  onLoadOlder(): void;
+  onFocusRun(runId: string): void;
+  onRetry(turnId: string): void;
+  onAction(envelope: A2UIEnvelope, action: string, payload: Record<string, unknown>): void;
+  /** The native card for an approval a turn raised. */
+  renderApproval(approvalId: string): ReactNode;
+  /** The most turns mounted at once (more only while the owner reads back). */
+  cap?: number;
+}
+
+export const MOUNTED_TURNS = 120;
+/** Older turns mounted per "Show earlier messages". */
+const REVEAL_STEP = 50;
+/** Within this many px of an edge counts as at it. */
+const EDGE_PX = 48;
+
+const dayOf = (iso: string) => new Date(iso).toDateString();
+
+function dayLabel(iso: string, now: number): string {
+  const day = new Date(iso);
+  const today = new Date(now);
+  if (day.toDateString() === today.toDateString()) return "Today";
+  if (day.toDateString() === new Date(now - 86_400_000).toDateString()) return "Yesterday";
+  return day.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+}
+
+function AgentGlyph() {
+  return (
+    <svg className="fp-turn-glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+      <circle cx="8" cy="8" r="5.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
+      <circle cx="8" cy="8" r="2" fill="currentColor" />
+    </svg>
+  );
+}
+
+function AgentTurn({ turn, now, last, props }: { turn: TurnView; now: number; last: boolean; props: TurnListProps }) {
+  const envelope = envelopeOf(turn.surface);
+  const streaming = turn.status === "streaming";
+  const started = Date.parse(turn.started_at ?? turn.created_at);
+  return (
+    <li className="fp-turn" data-kind="agent" data-status={turn.status}>
+      <AgentGlyph />
+      <div className="fp-turn-body">
+        {envelope ? (
+          <div className="fp-turn-surface" data-streaming={streaming || undefined}>
+            <A2UISurface
+              envelope={envelope}
+              workspaceHost={props.workspaceHost}
+              onAction={(action, payload) => props.onAction(envelope, action, payload)}
+            />
+            {streaming && <span className="fp-caret" aria-hidden="true" />}
+          </div>
+        ) : streaming ? (
+          <p className="fp-turn-wait" role="status">
+            <span className="fp-visually-hidden">The agent is working. </span>
+            <span>{turn.activity ?? "Thinking"}</span>
+            <span className="fp-data" aria-hidden="true">
+              {" · "}
+              {formatElapsed(now - started)}
+            </span>
+          </p>
+        ) : turn.surface !== null ? (
+          <p className="fp-turn-error">This reply couldn't be shown.</p>
+        ) : null}
+        {turn.status === "error" && (
+          <div className="fp-turn-error" role="alert">
+            <span>{turn.error ?? "Couldn't finish that reply. Try again."}</span>
+            {last && (
+              <button type="button" className="fp-text-btn" onClick={() => props.onRetry(turn.turn_id)}>
+                Try again
+              </button>
+            )}
+          </div>
+        )}
+        {turn.approval_ids.length > 0 && (
+          <div className="fp-turn-approvals">
+            {turn.approval_ids.map((id) => (
+              <Fragment key={id}>{props.renderApproval(id)}</Fragment>
+            ))}
+          </div>
+        )}
+        {turn.run_ids.length > 0 && (
+          <p className="fp-turn-runs">
+            {turn.run_ids.map((id) => {
+              const bay = bayNumber(props.runs.find((r) => r.run_id === id)?.seq);
+              return (
+                <button key={id} type="button" className="fp-run-chip" onClick={() => props.onFocusRun(id)}>
+                  {bay ? `Run ${bay}` : "Run"}
+                  <span aria-hidden="true"> ↗</span>
+                </button>
+              );
+            })}
+          </p>
+        )}
+      </div>
+    </li>
+  );
+}
+
+export function TurnList(props: TurnListProps) {
+  const { turns, now, hasOlder, loadingOlder, onLoadOlder, cap = MOUNTED_TURNS } = props;
+  const scroller = useRef<HTMLDivElement | null>(null);
+  // Older turns mounted above the newest `cap`, while the owner reads back
+  const [revealed, setRevealed] = useState(0);
+  const askedOlder = useRef<number | null>(null);
+  const start = Math.max(0, turns.length - cap - revealed);
+  const mounted = turns.slice(start);
+
+  // The owner sent a new message: back to the newest `cap`
+  const lastOwner = [...turns].reverse().find((t) => t.role === "owner")?.turn_id ?? null;
+  const seenOwner = useRef(lastOwner);
+  if (seenOwner.current !== lastOwner) {
+    seenOwner.current = lastOwner;
+    if (revealed !== 0) setRevealed(0);
+  }
+
+  // A page fetched for "Show earlier messages" is mounted when it lands
+  useEffect(() => {
+    if (askedOlder.current === null || turns.length <= askedOlder.current) return;
+    const added = turns.length - askedOlder.current;
+    askedOlder.current = null;
+    setRevealed((r) => r + added);
+  }, [turns.length]);
+
+  const showEarlier = () => {
+    if (start > 0) setRevealed((r) => r + Math.min(REVEAL_STEP, start));
+    else if (hasOlder && !loadingOlder) {
+      askedOlder.current = turns.length;
+      onLoadOlder();
+    }
+  };
+
+  // Keep the reader where they are: pinned to the newest turn unless they scrolled up, and
+  // anchored on the same turn when older ones mount above it
+  const firstId = mounted[0]?.turn_id ?? null;
+  const layout = useRef({ firstId, height: 0, atBottom: true });
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const prev = layout.current;
+    if (prev.firstId !== null && prev.firstId !== firstId && el.scrollHeight > prev.height && !prev.atBottom) {
+      el.scrollTop += el.scrollHeight - prev.height;
+    } else if (prev.atBottom) {
+      el.scrollTop = el.scrollHeight;
+    }
+    layout.current = { firstId, height: el.scrollHeight, atBottom: prev.atBottom };
+  });
+
+  const onScroll = () => {
+    const el = scroller.current;
+    if (!el) return;
+    layout.current.atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= EDGE_PX;
+    layout.current.height = el.scrollHeight;
+    if (el.scrollTop <= EDGE_PX && el.scrollHeight > el.clientHeight && (start > 0 || hasOlder)) showEarlier();
+  };
+
+  const lastId = turns.at(-1)?.turn_id;
+  return (
+    <div className="fp-turns-scroll" ref={scroller} onScroll={onScroll}>
+      {(start > 0 || hasOlder) && (
+        <button type="button" className="fp-text-btn fp-turns-earlier" disabled={loadingOlder} onClick={showEarlier}>
+          {loadingOlder ? "Loading earlier messages…" : "Show earlier messages"}
+        </button>
+      )}
+      <ol className="fp-turns" aria-label="Conversation">
+        {mounted.map((turn, i) => {
+          const divider = i === 0 || dayOf(mounted[i - 1].created_at) !== dayOf(turn.created_at);
+          return (
+            <Fragment key={turn.turn_id}>
+              {divider && (
+                <li className="fp-turn-day" data-kind="day">
+                  <span className="fp-label">{dayLabel(turn.created_at, now)}</span>
+                </li>
+              )}
+              {turn.role === "owner" ? (
+                <li className="fp-turn" data-kind="owner">
+                  <span className="fp-turn-who" aria-hidden="true">
+                    you
+                  </span>
+                  <p className="fp-turn-text">
+                    <span className="fp-visually-hidden">You: </span>
+                    {turn.text}
+                  </p>
+                </li>
+              ) : (
+                <AgentTurn turn={turn} now={now} last={turn.turn_id === lastId} props={props} />
+              )}
+            </Fragment>
+          );
+        })}
+      </ol>
+    </div>
+  );
+}

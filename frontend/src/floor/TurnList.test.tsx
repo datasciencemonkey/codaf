@@ -1,0 +1,110 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import type { RunView, TurnView } from "../api/types";
+import { TurnList, type TurnListProps } from "./TurnList";
+
+// Floorplan S2 (#210, spec §2.5, §2.8): the conversation, newest at the bottom.
+
+const NOW = Date.parse("2026-12-21T15:00:07Z");
+
+function turn(id: string, role: TurnView["role"], over: Partial<TurnView> = {}): TurnView {
+  return {
+    turn_id: id,
+    role,
+    created_at: "2026-12-21T15:00:00Z",
+    text: role === "owner" ? `asked ${id}` : null,
+    surface:
+      role === "agent"
+        ? ({
+            envelope_seq: 1,
+            surface_id: id,
+            message: {
+              version: "1.0",
+              updateComponents: { surfaceId: id, components: [{ id: "t", component: "Text", props: { text: `reply ${id}` } }] },
+            },
+          } as TurnView["surface"])
+        : null,
+    status: "done",
+    activity: null,
+    started_at: role === "agent" ? "2026-12-21T15:00:00Z" : null,
+    error: null,
+    approval_ids: [],
+    run_ids: [],
+    ...over,
+  };
+}
+
+function list(turns: TurnView[], over: Partial<TurnListProps> = {}) {
+  const props: TurnListProps = {
+    turns,
+    now: NOW,
+    workspaceHost: "partner.cloud.databricks.com",
+    runs: [{ run_id: "run_08conn", seq: 8 } as RunView],
+    hasOlder: false,
+    loadingOlder: false,
+    onLoadOlder: vi.fn(),
+    onFocusRun: vi.fn(),
+    onRetry: vi.fn(),
+    onAction: vi.fn(),
+    renderApproval: (id) => <p>approval card {id}</p>,
+    ...over,
+  };
+  return { props, ...render(<TurnList {...props} />) };
+}
+
+describe("TurnList", () => {
+  it("draws the owner's words and the agent's reply, with run chips that focus the bay and native approval cards", () => {
+    const { props } = list([
+      turn("a:owner", "owner", { created_at: "2026-12-20T09:00:00Z" }),
+      turn("a", "agent", { created_at: "2026-12-20T09:00:01Z" }),
+      turn("b:owner", "owner"),
+      turn("b", "agent", { run_ids: ["run_08conn"], approval_ids: ["proposal:3"] }),
+    ]);
+    const items = screen.getAllByRole("listitem");
+    // A day divider between yesterday's turns and today's
+    expect(items.map((li) => li.dataset.kind)).toEqual(["day", "owner", "agent", "day", "owner", "agent"]);
+    expect(within(items[4]).getByText("asked b:owner")).toBeTruthy();
+    expect(within(items[5]).getByText("reply b")).toBeTruthy();
+    expect(within(items[5]).getByText("approval card proposal:3")).toBeTruthy();
+    fireEvent.click(within(items[5]).getByRole("button", { name: "Run 08" }));
+    expect(props.onFocusRun).toHaveBeenCalledWith("run_08conn");
+  });
+
+  it("shows the step label and the elapsed time until the reply streams, then a caret; an error offers Try again", () => {
+    const waiting = turn("c", "agent", { surface: null, status: "streaming", activity: "Asking Genie" });
+    const { rerender, props } = list([turn("c:owner", "owner"), waiting]);
+    expect(screen.getByRole("status").textContent).toBe("The agent is working. Asking Genie · 0:07");
+
+    rerender(<TurnList {...props} turns={[turn("c:owner", "owner"), { ...waiting, activity: null }]} />);
+    expect(screen.getByRole("status").textContent).toContain("Thinking · 0:07");
+
+    rerender(<TurnList {...props} turns={[turn("c:owner", "owner"), turn("c", "agent", { status: "streaming" })]} />);
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByText("reply c")).toBeTruthy();
+    expect(document.querySelector(".fp-caret")).not.toBeNull();
+
+    const failed = turn("c", "agent", { surface: null, status: "error", error: "Couldn't finish that reply. Try again." });
+    rerender(<TurnList {...props} turns={[turn("c:owner", "owner"), failed]} />);
+    expect(document.querySelector(".fp-caret")).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain("Couldn't finish that reply. Try again.");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(props.onRetry).toHaveBeenCalledWith("c");
+  });
+
+  it("mounts only the newest turns, shows earlier ones on request, then loads older pages", () => {
+    const turns = ["1", "2", "3"].flatMap((n) => [turn(`${n}:owner`, "owner"), turn(n, "agent")]);
+    const { props, rerender } = list(turns, { cap: 4, hasOlder: true });
+    expect(screen.getAllByRole("listitem").filter((li) => li.dataset.kind !== "day")).toHaveLength(4);
+    expect(screen.queryByText("asked 1:owner")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show earlier messages" }));
+    expect(screen.getByText("asked 1:owner")).toBeTruthy();
+    expect(props.onLoadOlder).not.toHaveBeenCalled();
+
+    // Everything in memory is on screen: the next request asks the server
+    fireEvent.click(screen.getByRole("button", { name: "Show earlier messages" }));
+    expect(props.onLoadOlder).toHaveBeenCalledTimes(1);
+    rerender(<TurnList {...props} cap={4} hasOlder={false} />);
+    expect(screen.queryByRole("button", { name: "Show earlier messages" })).toBeNull();
+  });
+});
