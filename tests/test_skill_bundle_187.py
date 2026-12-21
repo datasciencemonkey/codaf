@@ -12,6 +12,7 @@ import zipfile
 import pytest
 
 from codaf.skills.bundle import (
+    MAX_ARCHIVE_BYTES,
     MAX_FILE_BYTES,
     MAX_FILES,
     SkillBundleError,
@@ -79,6 +80,11 @@ def test_zip_upload_refuses_hostile_entries(
 ) -> None:
     with pytest.raises(SkillBundleError, match=message):
         bundle_from_zip(_zip([("SKILL.md", GOOD_MD, REG), *entries]))
+
+
+def test_an_oversized_upload_names_the_cap_in_kib() -> None:
+    with pytest.raises(SkillBundleError, match=f"over {MAX_ARCHIVE_BYTES // 1024} KiB"):
+        bundle_from_zip(b"\0" * (MAX_ARCHIVE_BYTES + 1))
 
 
 def test_zip_bomb_stops_at_the_file_cap() -> None:

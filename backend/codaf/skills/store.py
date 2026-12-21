@@ -163,8 +163,9 @@ async def get_addition(conn: Any, owner: str, addition_id: str) -> dict[str, Any
 
     An added skill is at most 1 MiB (``bundle.MAX_TOTAL_BYTES``), so the owner can read every
     byte they approve (#187 review): ``skill_md`` and ``text_files[{path, text}]`` (images are
-    listed by name only). While pending, each ``files`` entry also carries the ``sha256`` of its
-    stored bytes (#233), the bytes the approval re-validates and re-hashes.
+    listed by name only). While pending, each ``files`` entry also carries ``sha256``: the hash
+    of an image's stored bytes (the bytes the approval re-validates and re-hashes), and None for
+    a file shown as text, which the review hashes from its text itself (#233).
     """
     cur = await conn.execute(
         """
@@ -188,10 +189,11 @@ async def get_addition(conn: Any, owner: str, addition_id: str) -> dict[str, Any
             data = base64.b64decode(raw, validate=True)
         except (binascii.Error, ValueError, TypeError):
             continue
-        hashes[path] = hashlib.sha256(data).hexdigest()
-        if (text := shown_text(data)) is not None:  # else an image (listed by name only)
+        if (text := shown_text(data)) is not None:
             texts.append({"path": path, "text": text})
-    if hashes:
+        else:  # an image, listed by name only: its hash is all the review can bind it by
+            hashes[path] = hashlib.sha256(data).hexdigest()
+    if row[-1]:
         out["files"] = [{**f, "sha256": hashes.get(f["path"])} for f in out["files"]]
     out["skill_md"] = next((t["text"] for t in texts if t["path"] == SKILL_MD), "")
     out["text_files"] = [t for t in texts if t["path"] != SKILL_MD]

@@ -966,7 +966,7 @@ async def test_the_browsers_recipe_reproduces_bundle_sha256_from_the_view(
 ) -> None:
     """#233: what the Agent sheet does (``frontend/src/state/agentActions.ts``): sha256 over every
     ``path NUL sha256(UTF-8 of the shown text)`` in path order, and for an image it cannot show,
-    the file's own ``sha256`` from the view."""
+    the file's own ``sha256`` from the view. A shown file has none: the browser hashes its text."""
     notes = "Caf\u00e9 \u2764\ufe0f\r\nline two\n"
     added = await store.create_addition(
         db_conn, owner=OWNER, team_id="t1", source_kind="upload", source_ref="pf-hello.zip",
@@ -983,10 +983,9 @@ async def test_the_browsers_recipe_reproduces_bundle_sha256_from_the_view(
     assert sorted(shown) == ["SKILL.md", "notes.md"] and shown["notes.md"] == notes
     file_sha = {f["path"]: f["sha256"] for f in review["files"]}
     digest = hashlib.sha256()
+    assert [p for p, sha in file_sha.items() if sha is not None] == ["img/logo.png"]
     for path in sorted(file_sha):
-        own = (hashlib.sha256(shown[path].encode()).hexdigest() if path in shown
-               else file_sha[path])
-        assert own == file_sha[path]
+        own = file_sha[path] or hashlib.sha256(shown[path].encode()).hexdigest()
         digest.update(path.encode() + b"\0" + bytes.fromhex(own))
     assert digest.hexdigest() == review["bundle_sha256"] == added["bundle_sha256"]
 

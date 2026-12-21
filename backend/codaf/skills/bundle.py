@@ -367,7 +367,7 @@ def _read_capped(stream: IO[bytes], path: str) -> bytes:
 def bundle_from_zip(data: bytes) -> SkillBundle:
     """A ``.zip`` upload, read in memory (never extracted)."""
     if len(data) > MAX_ARCHIVE_BYTES:
-        raise SkillBundleError(f"the archive is over {MAX_ARCHIVE_BYTES // (1024 * 1024)} MiB")
+        raise SkillBundleError(f"the archive is over {MAX_ARCHIVE_BYTES // 1024} KiB")
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
     except (zipfile.BadZipFile, ValueError):

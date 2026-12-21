@@ -460,8 +460,9 @@ class SkillsLocation(View):
     )
     list_failed_reason: str | None = Field(
         description=(
-            "Set when the skills in catalog.schema could not be read, so their absence is not"
-            " \"none\"; null when they were read or there was nothing to read (#233)"
+            "Set when reading the skills in catalog.schema failed, so their absence is not"
+            " \"none\"; null when they were read, or not tried (signed out: blocked_reason;"
+            " no catalog saved) (#233)"
         )
     )
 
@@ -473,8 +474,9 @@ class SkillFile(View):
     size: int
     sha256: str | None = Field(
         description=(
-            "sha256 (hex) of the file's stored bytes, so a review can re-hash an image it cannot"
-            " show (#233); a shown text file is hashed from its text instead. null: unknown"
+            "sha256 (hex) of an image's stored bytes, so a review can re-hash a bundle with an"
+            " image it cannot show (#233); null for a file shown as text, which the review"
+            " hashes from that text"
         )
     )
 
@@ -538,7 +540,10 @@ class AgentView(View):
         description="Every pending addition; pending_skills shows the newest 10 (#233)"
     )
     max_upload_bytes: int | None = Field(
-        description="The largest skill file an upload may send (#233)"
+        description=(
+            "The largest file an upload may send (a .zip; a lone SKILL.md is also held to"
+            " 64 KiB) (#233)"
+        )
     )
 
 
