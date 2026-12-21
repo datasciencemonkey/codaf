@@ -450,6 +450,7 @@ class SandboxTarget:
         self._deadline: float | None = None
         self._finished = False
         self._resume: approvals.ResumePlan | None = None
+        self._on_change: Callable[[], None] | None = None
         self.attempt: SandboxAttemptRecord | None = None
         # Omnigent sessions run claude-native only, and the session link needs the `?o=` id.
         self._workspace_id = workspace_id
@@ -470,6 +471,15 @@ class SandboxTarget:
     def set_resume(self, plan: approvals.ResumePlan) -> None:
         """This attempt follows the owner's decisions on ``plan.parent_run_id`` (§9.5)."""
         self._resume = plan
+
+    def set_on_change(self, callback: Callable[[], None]) -> None:
+        """Called whenever ``attempt`` changes (a state, the Omni host, the session's id), so
+        the worker records it at once, not on its next 60 s tick (#282)."""
+        self._on_change = callback
+
+    def _changed(self) -> None:
+        if self._on_change is not None:
+            self._on_change()
 
     @property
     def idle_timeout_seconds(self) -> int:
@@ -493,6 +503,7 @@ class SandboxTarget:
             self.attempt.result_at = now
         if state in _ENDED_STATES and self.attempt.ended_at is None:
             self.attempt.ended_at = now
+        self._changed()
 
     async def _require_secure_code(self) -> None:
         if self._credentials.kind is not CredentialKind.SECURE_CODE:
@@ -917,6 +928,7 @@ class SandboxTarget:
         except omni.OmniSessionError as exc:
             raise SandboxRunError(exc.failure_reason, str(exc)) from None
         record.omni_session_id = session_id
+        self._changed()  # the run's link: the Floor shows the session live from now
         handoff = json.dumps({"host_id": host_id, "session_id": session_id}).encode()
         await self._client.upload(
             handle.sandbox_id, f"{work}/bundle/{omni.SESSION_HANDOFF_FILE}", handoff, mode=0o644
