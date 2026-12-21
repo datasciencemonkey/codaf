@@ -229,7 +229,7 @@ async def test_ug_provisioner_install_pypi_fallback_and_system_ai_configure(
     assert "--model-location" in cfg_argv
     assert cfg_argv[cfg_argv.index("--model-location") + 1] == "system.ai"
     assert "--use-pat" not in cfg_argv
-    assert "DATABRICKS_BEARER_COMMAND" in cfg_env
+    assert "codaf.terminal.bearer_helper" in cfg_env["DATABRICKS_BEARER_COMMAND"]
     assert "DATABRICKS_BEARER" not in cfg_env
     assert "DATABRICKS_CLIENT_SECRET" not in cfg_env
 

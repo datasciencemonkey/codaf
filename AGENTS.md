@@ -79,9 +79,9 @@ Pass internal Databricks proxies only on the command line on this Arca — never
 # Backend deps (Python 3.11 + uv). Never `uv sync` here: with the proxy as index it re-resolves and
 # rewrites uv.lock with internal proxy URLs. Install the locked set into a venv instead, then use
 # `uv run --no-sync` for everything (a bare `uv run` syncs too):
-uv venv --python 3.11 .venv
-uv export --frozen --no-hashes --dev > /tmp/codaf-req.txt
-uv pip install --index-url https://pypi-proxy.cloud.databricks.com/simple -r /tmp/codaf-req.txt
+uv venv --python 3.11 --allow-existing .venv
+uv export --frozen --no-hashes --dev > .venv/codaf-req.txt
+uv pip install --index-url https://pypi-proxy.cloud.databricks.com/simple -r .venv/codaf-req.txt
 # Backend tests (real pgserver Postgres). Fast suite: pyproject addopts = -m "not chrome and not terminal" -n 4 (pytest-xdist); add -n 0 to debug serially
 uv run --no-sync pytest -q
 # Browser Terminal tests (off-by-default feature): backend test_terminal*.py + terminal Chrome CUJs

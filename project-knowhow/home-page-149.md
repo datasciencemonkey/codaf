@@ -43,7 +43,8 @@ Verified while building Home on top of the shell (#147) and the SVG detector (#1
 
 ## Matching the reference pixel for pixel
 - The stage at 1440×900 diffs to 0 px over 40/255 in both themes, below the top bar (the shell's
-  toggle shifts the nav). The method: render `reference.html?page=home&still=1&theme=…` and the
+  toggle shifts the nav). The method: render `reference.html?page=home&still=1&theme=…` (git-ignored
+  since #200: rebuild it as in `local-dev-and-ci.md`) and the
   app in the same viewport, then compare element boxes (`getBoundingClientRect` + `scrollY`) for
   mapped selectors. That finds offsets to the pixel, faster than reading screenshots.
 - The workstation's global rules that leak into `.pf-page` and had to be undone:
