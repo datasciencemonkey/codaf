@@ -114,7 +114,7 @@ describe("useConnectionFlows", () => {
     expect(count(api, "POST /api/github/auth/poll")).toBe(2);
   });
 
-  it("shows GitHub connected when a poll finds it already is (a lost reply, or connected in another tab)", async () => {
+  it("shows GitHub connected when a poll or a start finds it already is (a lost reply, or connected in another tab)", async () => {
     const api = createFakeApi("firstRun", { now: NOW });
     await mount(api);
     act(() => flows.startGitHub());
@@ -127,6 +127,18 @@ describe("useConnectionFlows", () => {
     };
     await tick(2_000);
     expect(flows.github).toMatchObject({ state: "connected", login: "partner-dev", flow: null, error: null });
+    act(() => flows.disconnectGitHub());
+    await tick();
+    expect(flows.github?.state).toBe("disconnected");
+
+    // A start from a stale view: the vault already holds a token, so the route answers 409 (#220)
+    api.fake.world.github.login = "partner-dev";
+    const reads = count(api, "GET /api/connections");
+    act(() => flows.startGitHub());
+    await tick();
+    expect(flows.github).toMatchObject({ state: "connected", login: "partner-dev", flow: null, error: null });
+    expect(flows.announcement).toBe("GitHub connected.");
+    expect(count(api, "GET /api/connections")).toBe(reads + 1);
   });
 
   it("picks up flows already in progress, ends each at its expiry, and never brings back a cancelled one", async () => {

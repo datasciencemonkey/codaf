@@ -288,6 +288,8 @@ export function createFakeBackend(
       "POST",
       /^\/api\/github\/auth\/start$/,
       () => {
+        // As `GitHubTokenVault.start_device_flow` once it holds a token (#220)
+        if (world.github.login) return { status: 409, body: { detail: "GitHub is already connected." } };
         world.github.flowId = nextId("gh_flow");
         world.github.expiresAt = world.now + FAKE_CODE_TTL.github;
         return ok({

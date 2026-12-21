@@ -25,7 +25,8 @@ import type { ViewState } from "./useView";
  *   polls at once if the interval has passed, so approving on GitHub shows here without waiting
  *   out a throttled background timer. A blip (network, 429, 5xx) keeps polling until the expiry.
  * - **Success** shows from the reply itself, then only the Connections view is read again (not
- *   every view), so nothing slower holds up the reveal.
+ *   every view), so nothing slower holds up the reveal. A start or a poll that finds GitHub
+ *   already connected (409 "already connected", 400 "already authenticated") is success too.
  * - **Expiry** ends a flow at its `expires_at` with "That sign-in expired. Start again."
  */
 
@@ -139,8 +140,8 @@ export function useConnectionFlows(session: Session, connections: ViewState<Conn
   // --- GitHub -------------------------------------------------------------------------------
 
   const connectedGitHub = useCallback(
-    (flowId: string, login: string | null) => {
-      dismiss(flowId);
+    (flowId: string | null, login: string | null) => {
+      if (flowId) dismiss(flowId);
       ghGen.current += 1;
       setGh({ ...IDLE, revealed: { login } });
       setAnnouncement(`GitHub connected${login ? ` as ${login}` : ""}.`);
@@ -205,6 +206,8 @@ export function useConnectionFlows(session: Session, connections: ViewState<Conn
       .catch(() => ({ ok: false as const, status: 0, error: "" }))
       .then((reply) => {
         if (gen !== ghGen.current) return;
+        // 409: the vault already holds a token (connected in another tab, or this view is stale)
+        if (!reply.ok && reply.status === 409) return connectedGitHub(null, null);
         if (!reply.ok || !reply.data) {
           setGh({ ...IDLE, error: githubStartProblem(reply.ok ? 0 : reply.status) });
           return;
@@ -225,7 +228,7 @@ export function useConnectionFlows(session: Session, connections: ViewState<Conn
         });
         setAnnouncement(`GitHub code ${spellCode(d.user_code)}. Copy it, then open GitHub.`);
       });
-  }, [api, csrfToken, gh.busy, ghFlow]);
+  }, [api, csrfToken, gh.busy, ghFlow, connectedGitHub]);
 
   const cancelGitHub = useCallback(() => {
     if (ghFlow) dismiss(ghFlow.flow_id);
