@@ -52,7 +52,7 @@ function stubTransport(reply: { status: number; body: unknown }) {
 }
 
 describe("conversation api: the agent panel's turns", () => {
-  it("sends the owner's message in plan_coding to their conversation and names the reply's turn", async () => {
+  it("sends the owner's message to their conversation, naming no mode, and names the reply's turn", async () => {
     const accepted = stubTransport({
       status: 202,
       body: { status: "accepted", conversation_id: "conv_1", surface_id: "surf_9", stream_url: "/api/a2ui/stream/surf_9" },
@@ -62,9 +62,8 @@ describe("conversation api: the agent panel's turns", () => {
     const { url, init } = accepted.sent[0];
     expect(url).toBe("/api/a2ui/turn");
     expect(new Headers(init?.headers).get("X-CoDAF-CSRF")).toBe("csrf-1");
-    // No mode toggle on the Floor: plan_coding until Genie is the agent's tool, never a factory
+    // No mode on the Floor (TurnRequest.mode is optional since #243: the agent decides), never a factory
     expect(JSON.parse(String(init?.body))).toEqual({
-      mode: "plan_coding",
       prompt: "validate acme/connector: check the User-Agent",
       factory_id: null,
       conversation_id: "conv_1",
