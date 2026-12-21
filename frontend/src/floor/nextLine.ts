@@ -1,7 +1,8 @@
 /**
  * The Next line (Floorplan spec §2.4): one sentence naming the single next thing, with at most
- * one action. Derived, never stored; the first rule that matches wins. The tutorial step
- * (rule 10) arrives with the first-run slice; until then a bare install gets its last line.
+ * one action. Derived, never stored; the first rule that matches wins. Rule 10 is the first-run
+ * tutorial's step (`firstRunStep.ts`, S6): earlier rules still win, so a missing sign-in or a
+ * run waiting for the owner is always what the line says first.
  */
 export interface NextLineInput {
   loading: boolean;
@@ -20,6 +21,10 @@ export interface NextLineInput {
   lastSeenSeconds: number | null;
   working: number;
   shipped: number;
+  /** The first-run tutorial's line for its current step (rule 10); null or absent after it. */
+  firstRun?: string | null;
+  /** The first-run stage shows both sign-in cards inline, so rules 4 and 5 need no button. */
+  firstRunInline?: boolean;
 }
 
 export type NextAction = "retry" | "sign_in" | "review" | "connect_github" | "resume";
@@ -48,6 +53,9 @@ export function nextLine(i: NextLineInput): NextLine {
     const text = i.waiting === 1 ? "1 run is waiting for you." : `${i.waiting} runs are waiting for you.`;
     return line(text, { kind: "review", label: "Review" });
   }
+  if (i.firstRun && i.firstRunInline && (i.github === "disconnected" || i.background === "off")) {
+    return line(i.firstRun);
+  }
   if (i.github === "disconnected") {
     return line("Connect GitHub so runs can open pull requests.", { kind: "connect_github", label: "Connect" });
   }
@@ -62,5 +70,5 @@ export function nextLine(i: NextLineInput): NextLine {
     return line(`${i.working} ${i.working === 1 ? "run" : "runs"} working. Nothing needed from you.`);
   }
   if (i.shipped > 0) return line("Tell the agent what to validate next.");
-  return line("Tell the agent what to validate first.");
+  return line(i.firstRun ?? "Tell the agent what to validate first.");
 }

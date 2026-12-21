@@ -122,14 +122,17 @@ describe("ConnectionsPopover", () => {
   });
 });
 
-describe("Connections on the Floor (first run)", () => {
+describe("Connections on the Floor (nothing connected, walkthrough over)", () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     window.history.replaceState(null, "", "#floor");
+    // The first-run stage draws these cards inline instead (FirstRun.test.tsx)
+    window.localStorage.setItem("pf-first-run-done", "1");
   });
   afterEach(() => {
     vi.useRealTimers();
     window.history.replaceState(null, "", window.location.pathname);
+    window.localStorage.clear();
   });
 
   it("Connect on the Next line opens the popover with the GitHub code; approving moves focus on to Databricks", async () => {

@@ -166,7 +166,7 @@ Restrained: Navy and Oat neutrals carry everything; colour appears only as meani
 - **Ok / Warn / Err**: connection dots, the joined hairline, PASS / WARN / FAIL verdict outlines, toast tones. Outline and text only, no tinted fills on the Floor.
 
 ### Named Rules
-**The One Lava Rule.** Exactly one Lava fill on any Floor screen: the Next line's action. A resting "waiting for you" mark is drawn in ink, not Lava; if a second Lava element appears, one of them is wrong.
+**The One Lava Rule.** Exactly one Lava fill on any Floor screen: the Next line's action. A resting "waiting for you" mark is drawn in ink, not Lava; if a second Lava element appears, one of them is wrong. On the first-run stage the Next line carries no action (the sign-in cards act inline), and the request beam's round send button becomes the one Lava fill once there is text to send.
 
 **The Shape-First Rule.** Every state is a shape plus a word; colour is the third signal, never the only one.
 
@@ -175,7 +175,8 @@ Restrained: Navy and Oat neutrals carry everything; colour appears only as meani
 **Words:** DM Sans 400/500 only. **Labels and data:** self-hosted DM Mono (`@fontsource/dm-mono` 400/500).
 
 ### Hierarchy
-- **Next** (500, 22/28, -0.01em; 15/24 under 640 px): the Next line sentence and overlay titles. It is the screen's one oversized element (spec §1) until the first-run Display (56/60) arrives in S6.
+- **Display** (500, 56/60, -0.03em; 36/40 under 640 px, balanced, 11ch): the first-run headline "What do you want validated?" only. On that screen it, not the Next line, is the one oversized element.
+- **Next** (500, 22/28, -0.01em; 15/24 under 640 px): the Next line sentence and overlay titles. It is the screen's one oversized element (spec §1) everywhere but the first-run stage.
 - **Title** (500, 15/24): the brand name, a waiting row's question. Shell base text is 15/24.
 - **Body** (400 or 500, 13/20): rows, buttons, links, sheet lines.
 - **Label** (DM Mono 500, 11/16, uppercase, +0.08em, Ink Secondary): section labels (NEXT, NEEDS YOU, WORKING, SHIPPED, sheet heads).
@@ -186,7 +187,7 @@ Restrained: Navy and Oat neutrals carry everything; colour appears only as meani
 ## Layout
 
 - **Top bar:** sticky, 56 px (`--bar-h`), three-column grid (brand / Connections centred / ⌘K, theme, Agent), 24 px side padding.
-- **Stage:** grid of the 720 px Floor column (`--floor-w`) plus the 400 px agent-dock gutter (`--agent-w-dock`) with a 48 px gap, centred; padding 32 / 24 / 72. The gutter stays empty so docking never reflows the Floor. Below 1180 px the gutter is dropped and the dock will overlay.
+- **Stage:** grid of the 720 px Floor column (`--floor-w`) plus the 400 px agent-dock gutter (`--agent-w-dock`) with a 48 px gap, centred; padding 32 / 24 / 72. The gutter stays empty so docking never reflows the Floor. Below 1180 px the gutter is dropped and the dock will overlay. **One exception, the first-run stage (S6):** nothing docks before the first message, so the stage lends the gutter to the empty detector the request beam runs into; every other child of the column keeps 720 px, and the first send hands the composer to the dock in that same place.
 - **Rhythm:** 4 px scale (`--space-1..8`: 4, 8, 12, 16, 24, 32, 48, 72). Sections sit 32 px apart.
 - **Next line:** grid 56 px label / text / action, min 72 px tall, Rule Strong above and below.
 - **Run bay (S1):** grid 28 / 40 / 1fr / auto (bay, Cell, what, when) over three lines: the repo (500, Ink) and what it checks (400, Ink Secondary) at 15/24; the station track with its caption; the Sandbox and Omni session words or links with one quiet action on the right. 12 px padding, closed by a Rule hairline. **Ledger row (Shipped, Stopped):** 28 / auto / 1fr / auto / 64 (bay, mark, what, PR · Evidence · verdict, when) at 13/20. Neither has a card or a fill.
@@ -203,7 +204,7 @@ Flat. Depth is hairlines and one glass layer.
 
 ## Shapes
 
-- **3 px** (`--radius`) on controls, tags, kbd, verdicts, toasts. **0** on rows, sections, the Next line. **6 px** (`--radius-lg`) on popovers and sheets (0 when full-screen on phones). Circles only for dots and the switch.
+- **3 px** (`--radius`) on controls, tags, kbd, verdicts, toasts. **0** on rows, sections, the Next line. **6 px** (`--radius-lg`) on popovers and sheets (0 when full-screen on phones). Circles only for dots, the switch, the hold ring and the first-run request beam's send button (it sits on the detector's round core, as on Launch).
 - **Hairlines:** 1 px `--rule` replaces cards everywhere; dashed hairlines mean "not set up / unknown".
 - **State marks:** authored SVG, 16 px grid, 1.5 px stroke, `currentColor` (`StateMark.tsx`): queued (ring), starting (ring + quarter wedge), working (ring + dot), publishing (ring + three-quarter wedge), waiting (double ring), shipped (filled square), stopped (filled bar), cancelled (outlined square).
 - **Registration grid:** `.fp-shell::before`, 1 px dots at 24 px pitch, masked by a radial ellipse densest under the Floor column (half the dock and its gap left of centre on wide screens) so it fades toward the edges; fixed, non-interactive.
@@ -227,6 +228,12 @@ Every Floor button is skinned through the **`--fp-btn-*` contract**: the base is
 - **Receipt** (`.fp-receipt`): the card collapsed in place to one 44 px line in a Rule box with no fill: bay · drawn mark (Ok check, or a muted cross for Denied) · verb (500, Ink) · mono time · mono subject, ellipsised.
 - **Overlay** (`.fp-overlay`): popover centred 8 px under the bar, max 520 px (560 px for Connections, room for the code beside its step track); sheet pinned right with 8 px inset, max 480 px, over the scrim. Head 22/28 title with a close icon button over a Rule.
 - **Switch** (`.fp-switch`): 36 × 20, knob 14 px travelling 16 px; on = Ink track, Canvas knob.
+- **First-run stage** (`.fp-first[data-mode=stage]`, S6 #224, `floor/firstRun.styles.css`): a grid of 720 / 48 / 200 / 200 px. Rows: the station track, the Display headline with one 15/24 Ink Secondary line, the two sign-in cards (S3's `.fp-conns`, side by side, joined hairline) or, once both are on, one line with two Ok dots joined by a solid Ok hairline, the request beam, three example chips (mono 12, Rule outline, 32 px; 44 px on phones), and "Skip the walkthrough" right-aligned. Below 1180 px the detector sits beside the beam at up to 240 px; on phones it is a 104 px figure beside the headline and the beam is pinned to the bottom of the screen.
+- **Station track** (`.fp-first-track`): five (six with "Step in") equal columns; each a 16 px node over a mono number and an uppercase mono label (Ink Muted until reached). The track into a station is a dashed Rule Strong hairline with a 2 px ink line that draws over it (scaleX, `--dur-2`, one beat late) when the station before it is done. Node: todo is a Rule Strong ring; now is an ink ring with a dot (45 %); done is the dot grown to fill it. On phones the labels hide and the current station's name is one mono line under the dots.
+- **Request beam** (`.fp-beam`, Launch's): a 56 px field (Surface, Rule Strong, 3 px; mono placeholder `validate org/repo: what to check`) at the column's width, a 1 px hairline (Rule Strong, ink while there is text) to a 56 px round send button whose centre sits on the detector's core. The button is outline and muted when empty, an ink fill with text, and Lava only as the one next action.
+- **Ghost detector** (`.fp-first-ghost`): Home's detector, empty (rings, quadrants, ring numbers), 400 px in the gutter, centred on the beam; a caption above it: "01 Your first run appears here." and "What the rings are" (opens the Guardrails sheet).
+- **First-run strip** (`.fp-first[data-mode=strip]`): after the first send, under the Next line: the FIRST RUN label in an 88 px column, the track, then one 13/20 hint line (what happens next and where, with "Show me" to Needs you, or the Omni session link once real) and "Skip the walkthrough" on the right; a Rule closes it.
+- **Guardrails sheet** (`.fp-guard`, `floor/guardrails.styles.css`): the sheet frame; for a run, its mono "Run 05 · repo" over a Rule; a 96 px detector (1 px non-scaling rings; the hovered layer's ring goes to 2 px ink) beside the 15/24 title and lede; the five layers as numbered rows split by Rule hairlines (mono number, 15/24 heading, 13/20 text, a mono synthetic example after a 2 px Stop tick, and in ink after a 2 px Stop edge what this run's guardrails did there); then "What these layers do not catch" as a list.
 - **Agent panel** (`.fp-agent`, S2 #210, `floor/agentPanel.styles.css`): `data-size` pill / dock / wide / full. Dock: 400 px, Surface, Rule border, 6 px radius, fixed in the gutter (`right: max(24px, (100% - 1168px) / 2)`, top aligned with the Next line, 24 px off the bottom), no shadow while it sits beside the Floor (`--shadow-lg` below 1180 px, where it overlays). Wide: `--agent-w-wide`, `--panel-glass` with the 20 px blur, `--shadow-lg`; the Floor under it goes to 0.4 opacity and inert. Full: from the bar to the bottom, right of an 88 px rail of the active runs (bay number + mark), the conversation held to a 960 px measure. Pill: 360 px at the gutter's bottom-right corner, `--shadow-lg`, one muted line of the last reply over the composer. Phone: the pill spans the bottom with 12 px margins; every open size is one bottom sheet from 8 px under the bar, 6 px top corners.
   - **Conversation:** a ledger, not bubbles. A 24 px gutter holds a mono "YOU" or the agent glyph (a ring with a dot); text is Body 15/24. Each exchange opens on a Rule hairline; a day divider is a muted Label and a hairline. A reply is the A2UI surface without card chrome: the card title (unless it only repeats the owner's words) is an 11 px mono muted line, tables are hairline with mono uppercase heads, code keeps the console surface. Run chips are 28 px mono outline buttons ("Run 08 ↗").
   - **In flight:** the step label ("Thinking", or the agent's own) and a mono elapsed timer until the first chunk; then a 2 × 18 px Lava caret under the newest chunk while it streams (the only Lava besides the next action), and each new block fades in over `--dur-1` (none under reduced motion). No shimmer.
@@ -258,7 +265,7 @@ On one clock (`--beat` 70 ms): `--dur-1` 140 ms for hover and colour, `--dur-2` 
 - **Do** draw a resting waiting run as the ink double ring; use `--turn` only for the turn-to-owner moment.
 - **Do** separate content with 1 px `--rule` hairlines on 0-radius rows.
 - **Do** put labels, bay numbers, ids, counts and times in DM Mono (labels 11/16, 500, uppercase, +0.08em; data tabular).
-- **Do** keep the Floor column at 720 px and leave the 400 px dock gutter empty at 1180 px and up.
+- **Do** keep the Floor column at 720 px and leave the 400 px dock gutter empty at 1180 px and up (the first-run stage's detector is the one exception, until the first send docks the panel there).
 - **Do** skin new buttons through `--fp-btn-*` variables only.
 - **Do** give every phone control a 44 px target.
 - **Do** pair every state mark with its word (in Needs you the section is the word; it stays in the accessibility tree).
@@ -272,5 +279,5 @@ On one clock (`--beat` 70 ms): `--dur-1` 140 ms for hover and colour, `--dur-2` 
 - **Don't** put glass anywhere but the top bar and the agent panel at Wide and Full (and the Full rail), at 0.94.
 - **Don't** use `--ease-snap` for anything but approve and ship.
 - **Don't** use icon-font glyphs for state; use the authored 1.5 px SVG marks.
-- **Don't** use a radius other than 0, 3 px or 6 px.
+- **Don't** use a radius other than 0, 3 px or 6 px (circles only where Shapes lists them).
 - **Don't** set Lava as text on Oat (3.4:1); use Lava Ink.

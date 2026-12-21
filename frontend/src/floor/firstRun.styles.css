@@ -1,0 +1,660 @@
+/*
+ * The first-run tutorial level (FirstRun.tsx, Floorplan spec §2.9, S6 #224).
+ *
+ * The stage is Launch's composition on the Floor: the Display headline, both sign-ins, and the
+ * request beam running out of the 720 px column into an empty detector that sits where the agent
+ * dock will dock. The dock gutter is empty until the first message is sent (nothing docks
+ * before), so the stage borrows it for the detector; the Floor column itself never moves, and
+ * the first send hands the composer to the dock in the same place. Everything else in the
+ * column keeps its 720 px.
+ *
+ * Text reads only Floor tokens; the detector reads --pf-* through .pf-tokens (home.css) until S9.
+ * Motion: a station's node fills and the track draws on to it once, when its real condition
+ * becomes true (§4.2 #21); floor.css drops every transition to 0 s under reduced motion.
+ */
+
+/* ---------------------------------------------------------------- the stage borrows the gutter */
+
+@media (min-width: 1180px) {
+  .fp-stage:has(> .fp-floor > .fp-first[data-mode="stage"]) > .fp-floor {
+    grid-column: 1 / -1;
+  }
+
+  .fp-stage:has(> .fp-floor > .fp-first[data-mode="stage"]) > .fp-floor > :not(.fp-first) {
+    max-width: var(--floor-w);
+  }
+}
+
+/* ---------------------------------------------------------------- the stage */
+
+.fp-first[data-mode="stage"] {
+  --beam-h: 56px;
+  --ghost: calc(var(--agent-w-dock));
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, var(--floor-w)) var(--space-7) calc(var(--ghost) / 2) calc(var(--ghost) / 2);
+  grid-template-areas:
+    "track    .    .    ."
+    "intro    .    .    ."
+    "connect  .    .    ."
+    "beam     beam beam ."
+    "examples .    .    ."
+    "foot     .    .    .";
+  row-gap: var(--space-5);
+  margin-top: var(--space-5);
+}
+
+.fp-first[data-mode="stage"] > .fp-first-trackbox {
+  grid-area: track;
+}
+
+.fp-first-trackbox {
+  min-width: 0;
+}
+
+/* The current station's name under the dots: phones only (the track carries it elsewhere) */
+.fp-first-now {
+  display: none;
+  margin: var(--space-2) 0 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+.fp-first-intro {
+  grid-area: intro;
+  padding-top: var(--space-3);
+}
+
+.fp-first-title {
+  margin: 0;
+  font-size: 56px;
+  line-height: 60px;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+  max-width: 11ch;
+}
+
+.fp-first-sub {
+  margin: var(--space-4) 0 0;
+  max-width: 52ch;
+  font-size: 15px;
+  line-height: 24px;
+  color: var(--ink-secondary);
+}
+
+.fp-first[data-mode="stage"] > .fp-first-cards,
+.fp-first[data-mode="stage"] > .fp-first-joined {
+  grid-area: connect;
+}
+
+/* Both connected: the two dots joined by a solid Ok hairline that draws in once (§4.2 #19) */
+.fp-first-joined {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+}
+
+.fp-first-dots {
+  position: relative;
+  display: inline-flex;
+  gap: 20px;
+}
+
+.fp-first-dots i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+
+.fp-first-dots::after {
+  content: "";
+  position: absolute;
+  top: 3.5px;
+  left: 8px;
+  width: 20px;
+  border-top: 1px solid var(--ok);
+  transform-origin: left center;
+}
+
+/* Drawn in once, only when Connect fills while the page is open */
+.fp-first-joined[data-fresh] .fp-first-dots::after {
+  animation: fp-first-join var(--dur-2) var(--ease-out) var(--beat) both;
+}
+
+@keyframes fp-first-join {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+/* ---------------------------------------------------------------- the request beam */
+
+.fp-beam {
+  grid-area: beam;
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  /* The send button's centre sits on the detector's core */
+  margin-right: calc(var(--beam-h) / -2);
+}
+
+.fp-beam-field {
+  flex: 0 1 var(--floor-w);
+  min-width: 0;
+}
+
+.fp-shell .fp-beam-input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: var(--beam-h);
+  padding: 0 var(--space-5);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 17px;
+  line-height: 24px;
+}
+
+.fp-shell .fp-beam-input:hover:not(:focus-visible) {
+  border-color: var(--ink-muted);
+}
+
+.fp-shell .fp-beam-input:focus-visible {
+  border-color: var(--ink);
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.fp-beam-input::placeholder {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 15px;
+}
+
+/* The hairline from the field to the core; ink while there is something to send */
+.fp-beam-wire {
+  flex: 1 0 var(--space-5);
+  border-top: 1px solid var(--rule-strong);
+  transition: border-color var(--dur-1) var(--ease-out);
+}
+
+.fp-beam[data-has-text] .fp-beam-wire {
+  border-top-color: var(--ink);
+}
+
+.fp-shell .fp-beam .fp-vertex {
+  flex: none;
+  width: var(--beam-h);
+  height: var(--beam-h);
+  border-radius: 50%;
+  --fp-btn-bg: var(--surface);
+  --fp-btn-border: var(--rule-strong);
+  --fp-btn-ink: var(--ink-muted);
+}
+
+.fp-vertex svg {
+  width: 22px;
+  height: 22px;
+}
+
+.fp-shell .fp-beam[data-has-text] .fp-vertex {
+  --fp-btn-bg: var(--ink);
+  --fp-btn-border: var(--ink);
+  --fp-btn-ink: var(--canvas);
+  --fp-btn-bg-hover: var(--ink-secondary);
+  --fp-btn-border-hover: var(--ink-secondary);
+}
+
+/* The send is the screen's single next action: the one Lava fill (DESIGN.md, the One Lava Rule) */
+.fp-shell .fp-beam[data-primary] .fp-vertex {
+  --fp-btn-bg: var(--accent);
+  --fp-btn-border: var(--accent);
+  --fp-btn-ink: var(--on-accent);
+  --fp-btn-bg-hover: var(--accent-hover);
+  --fp-btn-border-hover: var(--accent-hover);
+}
+
+.fp-shell .fp-beam .fp-vertex:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+.fp-beam[aria-busy="true"] .fp-vertex {
+  cursor: progress;
+}
+
+.fp-beam-error {
+  position: absolute;
+  top: calc(100% + var(--space-2));
+  left: 0;
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--err);
+}
+
+/* The agent isn't ready yet: said plainly, not as an error */
+.fp-beam-wait {
+  color: var(--ink-secondary);
+}
+
+/* ---------------------------------------------------------------- the ghost of the first run */
+
+.fp-first-ghost {
+  grid-column: 3 / 5;
+  grid-row: beam;
+  align-self: center;
+  position: relative;
+  z-index: 0;
+  width: 100%;
+  aspect-ratio: 1;
+  /* Centred on the beam, reaching into the empty gutter above and below it */
+  margin: calc((var(--ghost) - var(--beam-h)) / -2) 0;
+  pointer-events: none;
+}
+
+.fp-first-ghost .pf-det {
+  width: 100%;
+  height: 100%;
+}
+
+/* At this size the quadrant names and ring numbers need a larger drawn size to stay legible */
+.fp-first-ghost .pf-det-label {
+  font-size: 19px;
+}
+
+.fp-first-ghost .pf-det-ringno {
+  font-size: 18px;
+}
+
+.fp-first-ghost-cap {
+  position: absolute;
+  bottom: calc(100% + var(--space-3));
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: center;
+  column-gap: var(--space-2);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+  pointer-events: auto;
+}
+
+.fp-first-ghost-cap .fp-bay {
+  color: var(--ink-muted);
+}
+
+/* ---------------------------------------------------------------- examples and foot */
+
+.fp-first-examples {
+  grid-area: examples;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.fp-shell .fp-first-examples .fp-first-example {
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 400;
+  --fp-btn-border: var(--rule);
+  --fp-btn-ink: var(--ink-secondary);
+  --fp-btn-bg-hover: var(--surface-subtle);
+  --fp-btn-border-hover: var(--rule-strong);
+  --fp-btn-ink-hover: var(--ink);
+}
+
+.fp-first-foot {
+  grid-area: foot;
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* ---------------------------------------------------------------- the station track */
+
+.fp-first-track {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fp-first-track[data-count="6"] {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+.fp-first-station {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas:
+    "node node"
+    "n    name";
+  justify-items: start;
+  column-gap: var(--space-2);
+  row-gap: var(--space-2);
+}
+
+/* The track into a station: dashed until the station before it is done, then ink draws over it */
+.fp-first-station + .fp-first-station::before,
+.fp-first-station + .fp-first-station::after {
+  content: "";
+  position: absolute;
+  top: 7px;
+  left: calc(-100% + 22px);
+  right: calc(100% + 6px);
+  pointer-events: none;
+}
+
+.fp-first-station + .fp-first-station::before {
+  border-top: 1px dashed var(--rule-strong);
+}
+
+.fp-first-station + .fp-first-station::after {
+  border-top: 2px solid var(--ink);
+  top: 6.5px;
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform var(--dur-2) var(--ease-out) var(--beat);
+}
+
+.fp-first-station[data-reached]::after {
+  transform: scaleX(1);
+}
+
+.fp-first-node {
+  grid-area: node;
+  position: relative;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--rule-strong);
+  border-radius: 50%;
+  background: var(--canvas);
+  transition: border-color var(--dur-2) var(--ease-out);
+}
+
+.fp-first-node::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: 50%;
+  background: var(--ink);
+  transform: scale(0);
+  transition: transform var(--dur-2) var(--ease-out);
+}
+
+.fp-first-station[data-state="current"] .fp-first-node,
+.fp-first-station[data-state="done"] .fp-first-node {
+  border-color: var(--ink);
+}
+
+/* Now: a ring with a dot (the working mark). Done: the dot grows to fill it */
+.fp-first-station[data-state="current"] .fp-first-node::after {
+  transform: scale(0.45);
+}
+
+.fp-first-station[data-state="done"] .fp-first-node::after {
+  transform: scale(1);
+}
+
+.fp-first-station-n {
+  grid-area: n;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+}
+
+.fp-first-station-name {
+  grid-area: name;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+.fp-first-station[data-state="current"] .fp-first-station-name,
+.fp-first-station[data-state="done"] .fp-first-station-name {
+  color: var(--ink);
+}
+
+/* ---------------------------------------------------------------- the strip */
+
+.fp-first[data-mode="strip"] {
+  margin-top: var(--space-5);
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--rule);
+}
+
+.fp-first-strip {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  align-items: start;
+  column-gap: var(--space-4);
+}
+
+.fp-first-strip-foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin: var(--space-3) 0 0 calc(88px + var(--space-4));
+}
+
+.fp-first-striplabel {
+  margin: 0;
+  padding-top: 1px;
+  font-weight: 500;
+}
+
+.fp-shell .fp-first-skip {
+  flex: none;
+  min-height: 20px;
+  font-weight: 400;
+}
+
+.fp-first-hint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+}
+
+.fp-first-hint .fp-text-btn {
+  min-height: 0;
+  vertical-align: baseline;
+}
+
+.fp-first[data-mode="strip"] > .fp-first-cards {
+  margin: var(--space-5) 0 0 calc(88px + var(--space-4));
+}
+
+/* ---------------------------------------------------------------- narrower: no gutter */
+
+@media (max-width: 1179px) {
+  .fp-first[data-mode="stage"] {
+    --ghost: min(240px, 34vw);
+    grid-template-columns: minmax(0, 1fr) calc(var(--ghost) / 2) calc(var(--ghost) / 2);
+    grid-template-areas:
+      "track    track    track"
+      "intro    intro    ."
+      "connect  connect  connect"
+      "beam     beam     ."
+      "examples examples examples"
+      "foot     foot     foot";
+  }
+
+  /* No empty gutter to reach into: the detector takes its own height beside the beam */
+  .fp-first-ghost {
+    grid-column: 2 / 4;
+    margin: 0;
+  }
+
+  .fp-first-ghost-cap {
+    position: static;
+    margin-top: var(--space-2);
+    justify-content: flex-start;
+  }
+
+  .fp-first-ghost .pf-det-label,
+  .fp-first-ghost .pf-det-ringno {
+    display: none;
+  }
+}
+
+/* ---------------------------------------------------------------- phone */
+
+@media (max-width: 640px) {
+  .fp-first[data-mode="stage"] {
+    --beam-h: 48px;
+    --ghost: 104px;
+    grid-template-columns: minmax(0, 1fr) var(--ghost);
+    grid-template-areas:
+      "track    track"
+      "intro    ghost"
+      "connect  connect"
+      "examples examples"
+      "beam     beam"
+      "foot     foot";
+    column-gap: var(--space-3);
+    row-gap: var(--space-5);
+    margin-top: var(--space-5);
+  }
+
+  .fp-first-title {
+    font-size: 36px;
+    line-height: 40px;
+  }
+
+  .fp-first-ghost {
+    grid-area: ghost;
+    align-self: start;
+  }
+
+  .fp-first-ghost-cap {
+    display: none;
+  }
+
+  /* The composer pinned to the bottom of the screen (§2.9). The ground runs to the screen's
+     edges as a shadow, so the beam's own box stays inside the Floor column */
+  .fp-beam {
+    position: sticky;
+    bottom: 0;
+    margin: 0;
+    padding: var(--space-3) 0;
+    gap: var(--space-2);
+    background: var(--canvas);
+    box-shadow:
+      0 -1px 0 var(--rule),
+      calc(-1 * var(--space-4)) 0 0 var(--canvas),
+      var(--space-4) 0 0 var(--canvas);
+  }
+
+  .fp-shell .fp-beam-input {
+    padding: 0 var(--space-3);
+    font-size: 15px;
+  }
+
+  .fp-beam-input::placeholder {
+    font-size: 13px;
+  }
+
+  .fp-beam-field {
+    flex: 1 1 auto;
+  }
+
+  .fp-beam-wire {
+    display: none;
+  }
+
+  .fp-beam-error {
+    position: static;
+    flex-basis: 100%;
+  }
+
+  .fp-beam {
+    flex-wrap: wrap;
+  }
+
+  .fp-shell .fp-first-examples .fp-first-example,
+  .fp-shell .fp-first-foot .fp-text-btn,
+  .fp-shell .fp-first-ghost-cap .fp-text-btn,
+  .fp-shell .fp-first-strip-foot .fp-first-skip,
+  .fp-shell .fp-first-hint .fp-text-btn {
+    min-height: 44px;
+  }
+
+  .fp-first-foot {
+    justify-content: flex-start;
+  }
+
+  /* Five dots in a row; the current station's name is the one line under them */
+  .fp-first-now {
+    display: block;
+  }
+
+  .fp-first-station .fp-first-station-name,
+  .fp-first-station .fp-first-station-n {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .fp-first-station + .fp-first-station::before,
+  .fp-first-station + .fp-first-station::after {
+    left: calc(-100% + 22px);
+  }
+
+  .fp-first-strip {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--space-3);
+  }
+
+  .fp-first-strip-foot {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-2);
+    margin-left: 0;
+  }
+
+  .fp-first[data-mode="strip"] > .fp-first-cards {
+    margin-left: 0;
+  }
+}
+
+/* ---------------------------------------------------------------- reduced motion */
+
+/* floor.css drops every transition to 0 s; the one keyframe here goes too */
+@media (prefers-reduced-motion: reduce) {
+  .fp-first-joined[data-fresh] .fp-first-dots::after {
+    animation: none;
+  }
+}

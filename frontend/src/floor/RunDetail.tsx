@@ -4,6 +4,7 @@ import { trackInfo } from "../home/tracks";
 import { judgeScore, parseEvidence, type EvidencePackData } from "../runs/RunResults";
 import { AgentText } from "./ApprovalCard";
 import { CellGlyph } from "./CellGlyph";
+import { guardrailsHashFor } from "./floorRoute";
 import { RunFeed } from "./RunFeed";
 import { OutLink, RunLinks, safeUrl } from "./RunLinks";
 import { AGENT_LABEL, bayLabel, guardrailWords } from "./runsModel";
@@ -110,7 +111,12 @@ function Guardrails({ run }: { run: RunView }) {
   const more = g.hook_denials.length + g.judge_flags.length > 0;
   return (
     <div className="fp-detail-guard">
-      <p className="fp-detail-text">{`Guardrails: ${words.length ? words.join(" · ") : "nothing blocked or flagged"}`}</p>
+      <p className="fp-detail-text">
+        {`Guardrails: ${words.length ? words.join(" · ") : "nothing blocked or flagged"} `}
+        <a className="fp-link" href={guardrailsHashFor(run.run_id)}>
+          What these catch
+        </a>
+      </p>
       {more && (
         <>
           <ul className="fp-detail-guard-list">

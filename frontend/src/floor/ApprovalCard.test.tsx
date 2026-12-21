@@ -112,6 +112,10 @@ describe("ApprovalCard", () => {
     expect(within(card()).getAllByRole("button")).toEqual([open]);
     fireEvent.click(open);
     expect(onOpenRun).toHaveBeenCalledWith(flag.run_id);
+    // What the judge is, and what it does not catch: the Guardrails sheet for this run (S6)
+    expect(within(card()).getByRole("link", { name: "What the guardrails catch" }).getAttribute("href")).toBe(
+      `#floor/guardrails/${flag.run_id}`
+    );
   });
 
   it("says why a decision failed on the card and keeps the card", async () => {

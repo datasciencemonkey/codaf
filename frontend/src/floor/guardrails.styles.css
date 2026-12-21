@@ -1,0 +1,159 @@
+/*
+ * The Guardrails sheet (GuardrailsSheet.tsx, Floorplan spec §2.2, S6 #224): Home's five layers
+ * as a numbered list split by hairlines, a small detector whose ring follows the pointer, and
+ * the limits under a Rule. Text only reads Floor tokens; the detector reads --pf-* through
+ * .pf-tokens (home.css) until S9.
+ */
+
+.fp-guard {
+  display: grid;
+  gap: var(--space-5);
+}
+
+.fp-guard-run {
+  margin: 0;
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--rule);
+  color: var(--ink);
+}
+
+.fp-guard-head {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.fp-guard-fig {
+  width: 96px;
+  aspect-ratio: 1;
+}
+
+/* At 96 px the drawing's own strokes scale to a hair: draw its rings at 1 px on screen instead */
+.fp-guard-fig .pf-det-ring,
+.fp-guard-fig .pf-det-ring-strong,
+.fp-guard-fig .pf-det-core,
+.fp-guard-fig .pf-det-sector {
+  vector-effect: non-scaling-stroke;
+}
+
+.fp-guard-fig .pf-det-module {
+  display: none;
+}
+
+.fp-guard-fig .pf-det > g > .pf-det-ring,
+.fp-guard-fig .pf-det > g > .pf-det-ring-strong {
+  transition:
+    stroke var(--dur-1) var(--ease-out),
+    stroke-width var(--dur-1) var(--ease-out);
+}
+
+/* The layer under the pointer: its ring goes to ink at 2 px, as on Home (§6.3) */
+.fp-guard-fig[data-ring="1"] .pf-det > g:nth-of-type(1) > .pf-det-ring,
+.fp-guard-fig[data-ring="2"] .pf-det > g:nth-of-type(2) > .pf-det-ring,
+.fp-guard-fig[data-ring="3"] .pf-det > g:nth-of-type(3) > .pf-det-ring,
+.fp-guard-fig[data-ring="4"] .pf-det > g:nth-of-type(4) > .pf-det-ring,
+.fp-guard-fig[data-ring="5"] .pf-det > g:nth-of-type(5) > .pf-det-ring-strong {
+  stroke: var(--pf-ink);
+  stroke-width: 2;
+}
+
+/* The ring numbers and quadrant names are unreadable at this size */
+.fp-guard-fig .pf-det-ringno,
+.fp-guard-fig .pf-det-label {
+  display: none;
+}
+
+.fp-guard-title {
+  margin: 0;
+  font-size: 15px;
+  line-height: 24px;
+  font-weight: 500;
+}
+
+.fp-guard-lede {
+  margin: var(--space-1) 0 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+}
+
+.fp-guard-layers {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--rule);
+}
+
+.fp-guard-layer {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.fp-guard-n {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 24px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+}
+
+.fp-guard-h {
+  margin: 0;
+  font-size: 15px;
+  line-height: 24px;
+  font-weight: 500;
+}
+
+.fp-guard-text {
+  margin: var(--space-1) 0 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+}
+
+/* A synthetic example: mono, with an amber tick like Home's (never mistaken for a real event) */
+.fp-guard-ev {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink-muted);
+}
+
+.fp-guard-ev::before {
+  content: "";
+  flex: none;
+  width: 2px;
+  height: 12px;
+  background: var(--stop);
+}
+
+/* What this run's guardrails did at this layer: the real count, in ink, after a stop edge */
+.fp-guard-caught {
+  margin: var(--space-2) 0 0;
+  padding-left: var(--space-2);
+  border-left: 2px solid var(--stop);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.fp-guard-limits ul {
+  margin: var(--space-2) 0 0;
+  padding: 0 0 0 var(--space-5);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+}
+
+.fp-guard-limits li + li {
+  margin-top: var(--space-1);
+}

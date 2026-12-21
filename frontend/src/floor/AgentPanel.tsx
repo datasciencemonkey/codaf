@@ -21,6 +21,7 @@ import type { ApprovalsState } from "../state/useApprovals";
 import { useConversation } from "../state/useConversation";
 import type { Session } from "../state/useSession";
 import { AgentComposer } from "./AgentComposer";
+import { useAgentReceiver } from "./agentHandoff";
 import {
   initialSize,
   narrower,
@@ -65,6 +66,12 @@ export interface AgentPanelProps {
   agent: { ready: boolean; not_ready_reason: string | null } | null;
   /** The old Chat's hash opened the Floor: start docked. */
   agentDock: boolean;
+  /**
+   * The first-run stage owns the composer (S6, #224): the panel stays mounted (it takes the
+   * stage's first message) but draws nothing, so there is one composer on screen. It appears
+   * when the stage hands it that message.
+   */
+  held?: boolean;
   onFocusRun(runId: string): void;
   onOpenSettings(): void;
 }
@@ -126,6 +133,7 @@ export function AgentPanel({
   allowedHosts,
   agent,
   agentDock,
+  held = false,
   onFocusRun,
   onOpenSettings,
 }: AgentPanelProps) {
@@ -146,6 +154,21 @@ export function AgentPanel({
   const [announce, setAnnounce] = useState("");
 
   useEffect(() => void loadGsap(), []);
+
+  // The first-run composer's message (S6, `agentHandoff.ts`): open to the dock and send it
+  // through this one conversation; the composer flies in from where the centre one was (§4.2 #1)
+  const handoffFrom = useRef<DOMRect | null>(null);
+  const sendTurn = conversation.send;
+  useAgentReceiver(
+    useCallback(
+      async ({ text, from }: { text: string; from: DOMRect | null }) => {
+        handoffFrom.current = from;
+        dispatch({ type: "open" });
+        return sendTurn(text);
+      },
+      [sendTurn]
+    )
+  );
 
   // The owner's open or closed choice survives a reload; Wide and Full are for this reading only
   useEffect(() => {
@@ -195,7 +218,8 @@ export function AgentPanel({
   }, [inFlight, conversation.turns]);
 
   // Wide and Full (and the phone sheet) cover the Floor: it dims and goes inert
-  const covers = COVERS.has(size) || (phone && open);
+  // Held (the first-run stage owns the composer), it covers nothing; when it appears, it may
+  const covers = !held && (COVERS.has(size) || (phone && open));
   useLayoutEffect(() => {
     const floor = panelRef.current?.parentElement?.querySelector<HTMLElement>(":scope > .fp-stage");
     if (!floor) return;
@@ -227,6 +251,20 @@ export function AgentPanel({
       );
     });
   }, [size, phone, scope]);
+
+  // Hand-off FLIP: from the centre composer's box to this one's, translation only (no text
+  // scaling), 420 ms on the one curve; reduced motion skips it (`scope.play`)
+  useLayoutEffect(() => {
+    const from = handoffFrom.current;
+    const foot = panelRef.current?.querySelector<HTMLElement>(".fp-agent-foot");
+    if (!open || held || !from || !foot) return;
+    handoffFrom.current = null;
+    const to = foot.getBoundingClientRect();
+    if (!to.width) return;
+    scope.play((gsap) => {
+      gsap.from(foot, { x: from.left - to.left, y: from.top - to.top, duration: 0.42, ease: "expo.out", clearProps: "transform" });
+    });
+  }, [open, held, scope]);
 
   const resize = useCallback((next: AgentSize) => dispatch({ type: "resize", size: next }), []);
   const openPanel = useCallback(() => {
@@ -345,6 +383,8 @@ export function AgentPanel({
   const activeRuns = runs.filter((r) => r.pr === null && ACTIVE.has(r.state));
 
   const empty = conversation.loaded && conversation.turns.length === 0;
+
+  if (held) return null;
 
   return (
     <>
