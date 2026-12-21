@@ -73,22 +73,26 @@ tests/                  # pytest suites (real pgserver==0.1.4 Postgres + bare gi
 
 ## 4. Local Dev & Verification Commands
 
-Pass internal Databricks proxies strictly via environment variables on this Arca — never write internal proxy URLs into committed lockfiles:
+Pass internal Databricks proxies only on the command line on this Arca — never write internal proxy URLs into committed lockfiles (`git diff --stat uv.lock` must be empty before every commit):
 
 ```bash
-# Backend deps & tests (Python 3.11 + uv + real pgserver Postgres)
-UV_DEFAULT_INDEX="https://pypi-proxy.cloud.databricks.com/simple" uv sync --python 3.11 --dev
-# Fast suite: pyproject addopts = -m "not chrome and not terminal" -n 4 (pytest-xdist); add -n 0 to debug serially
+# Backend deps (Python 3.11 + uv). Never `uv sync` here: with the proxy as index it re-resolves and
+# rewrites uv.lock with internal proxy URLs. Install the locked set into a venv instead, then use
+# `uv run --no-sync` for everything (a bare `uv run` syncs too):
+uv venv --python 3.11 .venv
+uv export --frozen --no-hashes --dev > /tmp/codaf-req.txt
+uv pip install --index-url https://pypi-proxy.cloud.databricks.com/simple -r /tmp/codaf-req.txt
+# Backend tests (real pgserver Postgres). Fast suite: pyproject addopts = -m "not chrome and not terminal" -n 4 (pytest-xdist); add -n 0 to debug serially
 uv run --no-sync pytest -q
 # Browser Terminal tests (off-by-default feature): backend test_terminal*.py + terminal Chrome CUJs
 CODAF_REQUIRE_CHROME=1 uv run --no-sync pytest -q -m terminal
 
 # Marketplace exclusion audit (must pass on every PR): the DAB-synced tree, then the git tree a listing ships
-uv run python scripts/audit_marketplace_build.py
-uv run python scripts/audit_marketplace_build.py --git-ref HEAD
+uv run --no-sync python scripts/audit_marketplace_build.py
+uv run --no-sync python scripts/audit_marketplace_build.py --git-ref HEAD
 
 # Backend lint
-uv run ruff check backend scripts tests
+uv run --no-sync ruff check backend scripts tests
 
 # Frontend deps, unit tests & production build
 cd frontend && npm ci && npm test -- --run && npm run build

@@ -5,7 +5,8 @@ Verified lessons from Issue #1 on this Databricks Arca host.
 ## `uv` Offline Runs After Editing `pyproject.toml`
 - Editing `pyproject.toml` causes plain `uv run pytest` to try re-resolving build deps (`hatchling`) against public `pypi.org`, which fails DNS on this Arca.
 - Workflow:
-  - In a fresh worktree on Arca where `uv.lock` already has public `files.pythonhosted.org` URLs, `uv sync --frozen` fails because public PyPI is firewalled. Instead run `UV_DEFAULT_INDEX="https://pypi-proxy.cloud.databricks.com/simple" uv sync --python 3.11 --dev && git checkout -- uv.lock` (restoring the clean public lockfile immediately).
+  - In a fresh worktree on Arca where `uv.lock` already has public `files.pythonhosted.org` URLs, `uv sync --frozen` fails because public PyPI is firewalled. Install the locked set without syncing: `uv venv --python 3.11 .venv && uv export --frozen --no-hashes --dev > /tmp/req.txt && uv pip install --index-url https://pypi-proxy.cloud.databricks.com/simple -r /tmp/req.txt` (AGENTS.md §4).
+  - **Pitfall (#200):** `UV_DEFAULT_INDEX=<proxy> uv sync --python 3.11 --dev`, the old AGENTS.md §4 command, rewrites `uv.lock` with `pypi-proxy.cloud.databricks.com` URLs (seen again 2026-12-20), and a later `git checkout -- uv.lock` is easy to forget; `git diff --stat uv.lock` must be empty before every commit.
   - When intentionally adding/updating dependencies: `UV_DEFAULT_INDEX="https://pypi-proxy.cloud.databricks.com/simple" uv lock --python 3.11` followed by `uv run --no-sync python scripts/rewrite_lockfiles.py`.
   - For fast local test/lint runs with unchanged deps: `uv run --no-sync pytest -v` and `uv run --no-sync ruff check backend scripts tests`.
 
@@ -17,3 +18,7 @@ Verified lessons from Issue #1 on this Databricks Arca host.
 ## DAB Schema Placement
 - `user_api_scopes` (`model-serving`, `sql`, `genie`, `files`, `vector-search`) belongs on the `resources.apps.<name>` object in root `databricks.yml`, **not** in `app.yaml`.
 - `app.yaml` sets `command: ["python", "-m", "codaf.server"]` and `PYTHONPATH: backend` so the `backend/codaf/` layout imports cleanly without editable install assumptions in the Apps runtime.
+
+## Generated design documents (#200)
+- `docs/design/home-launch/{reference,design}.html` are git-ignored build outputs. After `npm ci` in `frontend/`:
+  `python3 docs/design/home-launch/build.py frontend/node_modules/@fontsource/dm-sans/files frontend/node_modules/@fontsource/dm-mono/files` rebuilds `reference.html` byte-identically. For `design.html`, first convert each `shots/*.png` with `ffmpeg -i <png> -c:v libwebp -quality 84 <dir>/<name>.webp`, then run `build_design.py <dm-sans dir> <dm-mono dir> <dir>`; only the embedded WebP bytes differ between encoder versions.

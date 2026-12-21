@@ -22,4 +22,4 @@ Verified lessons captured while building and testing CoDAF Issue #4 against real
 - Always construct `PG*` DSNs via `psycopg.conninfo.make_conninfo(...)` — string-interpolated `postgresql://{user}:{password}@...` crashes with `psycopg.ProgrammingError` whenever `PGPASSWORD` contains `@`, `:`, `#`, `%`, or `/`.
 
 ## `uv sync` in Fresh Worktrees
-- Running `UV_DEFAULT_INDEX=https://pypi-proxy.cloud.databricks.com/simple uv sync` without `--frozen` rewrites `uv.lock` with internal proxy URLs (caught automatically by `scripts/audit_marketplace_build.py`). Prefer `uv sync --frozen` when dependencies haven't changed, or run `scripts/rewrite_lockfiles.py` after intentional lock updates.
+- Running `UV_DEFAULT_INDEX=https://pypi-proxy.cloud.databricks.com/simple uv sync` without `--frozen` rewrites `uv.lock` with internal proxy URLs (caught automatically by `scripts/audit_marketplace_build.py`). Don't `uv sync` on Arca: install with the `uv venv` + `uv export --frozen` + `uv pip install` recipe in AGENTS.md §4, and run `scripts/rewrite_lockfiles.py` after intentional lock updates.

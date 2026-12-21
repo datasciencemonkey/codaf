@@ -54,6 +54,27 @@ re-checked on main f87d13f before acting on it.
 - `test_backend_cycle5b_supervision_and_readiness` also seeds a 10-minute heartbeat. It was left
   alone (cycle5b is on the do-not-touch list).
 
+## Cleanup A (#200): what moved, and the survey "duplicates" that were not
+- **Moved, not deleted.** The `SandboxClient` fake is `tests/fake_sandbox.py`
+  (`from tests.fake_sandbox import ExecCall, InMemorySandboxClient`); nothing test-only ships in
+  `backend/codaf`. Idempotency-Key lives on with the attention routes, so its proofs moved when
+  `/api/intake` went: concurrency is a 10-transaction test on `reserve_or_replay_idempotency`
+  (`test_backend_cycle5b_idempotency_and_cas`), the 422 body mismatch uses ticket approve, and
+  the exact replay is `test_delivery_loop_launch::test_browser_approve_idempotency_key_replays_the_launched_run`.
+- **The PTY bearer command** is asserted in `test_terminal_ug_wiring.py` only: the builder at the
+  env test, the `ug configure` env in the provisioner test.
+- **Kept on purpose:**
+  - terminal off: `test_marketplace_exclusion::test_every_target_boots_with_terminal_and_in_app_off`
+    checks each DAB target's env; `test_marketplace_terminal_off.py` checks what "off" does at
+    runtime (no metadata service or bearer sidecar) and in the API (`disabled`, 503s).
+  - `test_delete_is_idempotent_and_hides_the_sandbox` in `test_interfaces_sandbox_137` and
+    `test_sandbox_sdk_client_139`: one contract, two implementations (the fake and the SDK
+    client), so two code paths.
+  - `/api/health`: `test_app_and_route_audit` owns the route and its pre-claim opening. The
+    others use it as a liveness probe or positive control for something else: CSP headers, the
+    real TCP listener, surviving a worker crash, and the locked boot (`serve_app`'s separate
+    no-runtime path).
+
 ## How to find the next duplicate
 - grep for the asserted constant or call (`is_overridden`, `STALE_HEARTBEAT_SECONDS`, the literal
   path). Then read the product code to see whether two tests run **different branches**. Similar
