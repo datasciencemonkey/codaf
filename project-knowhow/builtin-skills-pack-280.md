@@ -101,6 +101,8 @@ Remove, and the owner put them there.
 - There is no per-skill 404 any more: there is no per-skill route.
 
 ## Frontend follow-ups (fe lane)
+**Done in #269** (`fe-followups-269.md`): the switch, the rows, the off copy and the deletions below. 
+
 - **Add the pack switch.** Call `PUT /api/agent/builtin-skills` from `agentAct`, then read the
   view again. The copy: "Off: new runs and the agent in chat won't use it." There is no "Turn on
   built-in skills" box.
