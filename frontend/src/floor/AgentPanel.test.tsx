@@ -145,6 +145,29 @@ describe("AgentPanel", () => {
     expect(within(raised).getAllByText(/acme\/web/).length).toBeGreaterThan(0);
   });
 
+  it("says a retired action on an old card isn't available here, instead of doing nothing (#269)", async () => {
+    const api = createFakeApi("runsInFlight");
+    const old = api.fake.world.conversation.turns.find((t) => t.role === "agent")!;
+    // A card from before #274 removed `open_factory_form` from the catalog
+    old.surface = {
+      envelope_seq: 1,
+      surface_id: old.turn_id,
+      message: {
+        version: "1.0",
+        updateComponents: {
+          surfaceId: old.turn_id,
+          components: [
+            { id: "b", component: "Button", props: { label: "Set up the repo", onClick: { "@call": "invoke_codaf_action", action: "open_factory_form" } } },
+          ],
+        },
+      },
+    } as typeof old.surface;
+    await openFloor(api);
+    await act(async () => void fireEvent.click(within(panel()).getByRole("button", { name: "Set up the repo" })));
+    expect(screen.getByText("That action isn't available here.")).toBeTruthy();
+    expect(api.fake.requests).not.toContain("POST /api/a2ui/event");
+  });
+
   it("keeps each turn's decision as its receipt across a reload: from the view's 24 h, or looked up by id", async () => {
     const api = createFakeApi("needsApproval");
     const w = api.fake.world;

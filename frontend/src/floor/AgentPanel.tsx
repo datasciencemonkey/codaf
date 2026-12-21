@@ -82,6 +82,8 @@ export interface AgentPanelProps {
 }
 
 const ROOMY = "(min-width: 1180px)";
+/** A reply's control the Floor can't do: allowlisted but not offered here, or not allowlisted. */
+const UNAVAILABLE = "That action isn't available here.";
 const PHONE = "(max-width: 640px)";
 const COVERS = new Set<AgentSize>(["wide", "full"]);
 
@@ -450,8 +452,8 @@ export function AgentPanel({
         return;
       }
       if (action !== "save_preference_suggestion") {
-        // The factory actions and the ticket preview do nothing on the Floor (spec §6.4)
-        notify("That action isn't available here.", "err");
+        // The ticket preview does nothing on the Floor (spec §6.4)
+        notify(UNAVAILABLE, "err");
         return;
       }
       const reply = await api.conversation.sendSurfaceEvent(envelope, action, payload, csrfToken);
@@ -697,6 +699,8 @@ export function AgentPanel({
                 onFocusRun={focusRun}
                 onRetry={(id) => void conversation.retry(id)}
                 onAction={(env, action, payload) => void onAction(env, action, payload)}
+                // A retired action on an old card (#274 removed the factory ones, #269)
+                onUnavailable={() => notify(UNAVAILABLE, "err")}
                 renderApproval={(id) => (
                   <TurnApproval id={id} approvals={approvals} allowedHosts={allowedHosts} onDecide={decideHere} onOpenRun={focusRun} />
                 )}

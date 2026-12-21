@@ -66,16 +66,19 @@ describe("Custom-Catalog A2UI v1.0 Renderer", () => {
       },
     };
 
+    const onUnavailable = vi.fn();
     const { container } = render(
-      <A2UISurface envelope={env} workspaceHost="ws.cloud.databricks.com" onAction={onAction} />
+      <A2UISurface envelope={env} workspaceHost="ws.cloud.databricks.com" onAction={onAction} onUnavailable={onUnavailable} />
     );
 
     expect(container.querySelector("img")).toBeNull();
     expect(container.querySelector("script")).toBeNull();
     expect(screen.getByTestId("a2ui-blocked")).toBeTruthy();
 
+    // Not allowlisted (a privileged or retired action, #269): never sent, and the host is told
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     expect(onAction).not.toHaveBeenCalled();
+    expect(onUnavailable).toHaveBeenCalledWith("approve_ticket");
 
     fireEvent.click(screen.getByRole("button", { name: "Follow up" }));
     expect(onAction).toHaveBeenCalledWith("run_genie_followup", {});

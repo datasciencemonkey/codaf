@@ -31,6 +31,8 @@ export interface TurnListProps {
   onFocusRun(runId: string): void;
   onRetry(turnId: string): void;
   onAction(envelope: A2UIEnvelope, action: string, payload: Record<string, unknown>): void;
+  /** A reply's control named an action the catalog doesn't allow (a retired one, #269). */
+  onUnavailable?(action: string): void;
   /** The native card for an approval a turn raised. */
   renderApproval(approvalId: string): ReactNode;
   /** The most turns mounted at once (more only while the owner reads back). */
@@ -103,6 +105,7 @@ function AgentTurn({
               envelope={envelope}
               workspaceHost={props.workspaceHost}
               onAction={(action, payload) => props.onAction(served!, action, payload)}
+              onUnavailable={props.onUnavailable}
             />
             {streaming && <span className="fp-caret" aria-hidden="true" />}
           </div>
