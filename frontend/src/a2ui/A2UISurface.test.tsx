@@ -340,5 +340,13 @@ describe("Custom-Catalog A2UI v1.0 Renderer", () => {
     expect(preferredWidth(card(md("| a | b | c |\n| --- | --- | --- |\n| 1 | 2 | 3 |")))).toBe("dock");
     expect(preferredWidth(card(md("| a | b | c | d |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 |")))).toBe("wide");
     expect(preferredWidth(card(md("```\n" + "y".repeat(60) + "\n```")))).toBe("wide");
+    // The agent is told to prefer @path bindings into the data model: measure what renders
+    const bound: A2UIEnvelope = {
+      ...card({ id: "t", component: "Table", props: { columns: { "@path": "/t/columns" }, rows: { "@path": "/t/rows" } } }),
+    };
+    bound.message.updateDataModel = { t: { columns: ["a", "b", "c", "d", "e"], rows: {} } };
+    expect(preferredWidth(bound)).toBe("wide");
+    // A reply far longer than any screen is measured without spreading it onto the stack
+    expect(preferredWidth(card(code("x\n".repeat(200_000))))).toBe("dock");
   });
 });

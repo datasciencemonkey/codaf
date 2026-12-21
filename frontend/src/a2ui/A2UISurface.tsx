@@ -329,7 +329,18 @@ export type PreferredWidth = "dock" | "wide";
  */
 export const DOCK_CODE_COLUMNS = 40;
 
-const longestLine = (text: string) => Math.max(0, ...text.split("\n").map((l) => l.length));
+/** Whether any line of `text` is longer than `limit`: a loop, never a spread, so huge text is safe. */
+function hasLineLongerThan(text: string, limit: number): boolean {
+  let start = 0;
+  while (start <= text.length) {
+    const end = text.indexOf("\n", start);
+    const stop = end === -1 ? text.length : end;
+    if (stop - start > limit) return true;
+    if (end === -1) return false;
+    start = end + 1;
+  }
+  return false;
+}
 
 /** A Markdown text that holds a pipe table with more than three columns, or a wide fence. */
 function markdownIsWide(text: string): boolean {
@@ -338,7 +349,7 @@ function markdownIsWide(text: string): boolean {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (line.trimStart().startsWith("```")) {
-      if (fence && longestLine(fence.join("\n")) > DOCK_CODE_COLUMNS) return true;
+      if (fence && fence.some((l) => l.length > DOCK_CODE_COLUMNS)) return true;
       fence = fence ? null : [];
       continue;
     }
@@ -347,7 +358,7 @@ function markdownIsWide(text: string): boolean {
       if (splitGfmTableRow(line).length > 3) return true;
     }
   }
-  return fence !== null && longestLine(fence.join("\n")) > DOCK_CODE_COLUMNS;
+  return fence !== null && fence.some((l) => l.length > DOCK_CODE_COLUMNS);
 }
 
 /**
@@ -355,22 +366,28 @@ function markdownIsWide(text: string): boolean {
  * diff, or code wider than the dock; otherwise "dock". The agent panel stretches on it.
  */
 export function preferredWidth(envelope: A2UIEnvelope): PreferredWidth {
+  const dataModel = envelope.message.updateDataModel ?? {};
   const wide = (node: A2UIComponentNode, depth: number): boolean => {
     if (depth > catalog.maxDepth) return false;
-    const props = node.props ?? {};
+    // Measure what renders: `{"@path": …}` props resolve against the data model, as below
+    const prop = (key: string) => resolveProp(node.props?.[key], dataModel);
     switch (node.component) {
       case "DiffPreview":
         return true;
       case "Table": {
-        const columns = Array.isArray(props.columns) ? props.columns.length : 0;
-        const rows = Array.isArray(props.rows) ? (props.rows as unknown[]) : [];
-        const cells = Math.max(0, ...rows.map((r) => (Array.isArray(r) ? r.length : 1)));
-        return Math.max(columns, cells) > 3;
+        const columns = prop("columns");
+        const rows = prop("rows");
+        if (Array.isArray(columns) && columns.length > 3) return true;
+        return Array.isArray(rows) && rows.some((r) => Array.isArray(r) && r.length > 3);
       }
-      case "CodeBlock":
-        return longestLine(String(props.code ?? "")) > DOCK_CODE_COLUMNS;
-      case "Markdown":
-        return markdownIsWide(String(props.text ?? ""));
+      case "CodeBlock": {
+        const code = prop("code");
+        return typeof code === "string" && hasLineLongerThan(code, DOCK_CODE_COLUMNS);
+      }
+      case "Markdown": {
+        const text = prop("text");
+        return typeof text === "string" && markdownIsWide(text);
+      }
       default:
         return (node.children ?? []).some((c) => wide(c, depth + 1));
     }
