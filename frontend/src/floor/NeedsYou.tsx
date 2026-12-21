@@ -47,6 +47,10 @@ function ReceiptRow({ receipt, focus }: { receipt: Receipt; focus: boolean }) {
       ref={ref}
       className="fp-receipt"
       id={cardAnchorId(receipt.key)}
+      // The card it replaces had this key: the motion pass collapses one into the other
+      data-flip={`card:${receipt.key}`}
+      data-flip-kind="receipt"
+      data-launched={receipt.launched.join(" ") || undefined}
       data-verb={receipt.verb}
       tabIndex={-1}
     >
@@ -86,10 +90,16 @@ export function NeedsYou({ approvals, stoppedRuns, now, allowedHosts, onOpenRun 
   if (seen.current === null && approvals.view !== null) {
     seen.current = new Map(approvals.view.map((a) => [a.approval_id, -Infinity]));
   }
+  // The Floor's clock only moves on a refresh; the turn colour ends on its own timer (§4.2 #8)
+  const [clock, setClock] = useState(0);
+  const at = Math.max(now, clock);
+  let freshUntil = Infinity;
   const freshness = (key: string) => {
     if (seen.current === null) return false;
-    if (!seen.current.has(key)) seen.current.set(key, now);
-    return now - seen.current.get(key)! < FRESH_MS;
+    if (!seen.current.has(key)) seen.current.set(key, at);
+    const until = seen.current.get(key)! + FRESH_MS;
+    if (until > at) freshUntil = Math.min(freshUntil, until);
+    return until > at;
   };
 
   const onDecide = useCallback(
@@ -133,31 +143,36 @@ export function NeedsYou({ approvals, stoppedRuns, now, allowedHosts, onOpenRun 
       .map((r): Entry => ({ key: r.key, group: r.key.startsWith("stopped:") ? 1 : 0, at: r.createdAt, card: "receipt", receipt: r })),
   ].sort((a, b) => a.group - b.group || Date.parse(a.at) - Date.parse(b.at));
 
+  const items = entries.map((e) =>
+    e.card === "receipt" ? (
+      <ReceiptRow key={e.key} receipt={e.receipt} focus={focusKey === e.key} />
+    ) : (
+      <li key={e.key} className="fp-cards-item" data-flip={`card:${e.key}`} data-flip-kind={e.card === "stopped" ? "stop-card" : "card"}>
+        {e.card === "approval" ? (
+          <ApprovalCard
+            approval={e.approval}
+            now={now}
+            allowedHosts={allowedHosts}
+            onDecide={(action) => onDecide(e.key, action)}
+            onOpenRun={onOpenRun}
+            fresh={freshness(e.key)}
+          />
+        ) : (
+          <StoppedRunCard run={e.run} now={now} onDecide={(action) => onDecide(e.key, action)} onOpenRun={onOpenRun} />
+        )}
+      </li>
+    )
+  );
+  useEffect(() => {
+    if (freshUntil === Infinity) return;
+    const t = window.setTimeout(() => setClock(Math.max(Date.now(), freshUntil)), Math.max(0, freshUntil - Date.now()));
+    return () => window.clearTimeout(t);
+  }, [freshUntil]);
+
   if (entries.length === 0) return null;
   return (
     <Section id="needs" label="Needs you" count={cards.length + stopped.length}>
-      <ul className="fp-cards">
-        {entries.map((e) =>
-          e.card === "receipt" ? (
-            <ReceiptRow key={e.key} receipt={e.receipt} focus={focusKey === e.key} />
-          ) : (
-            <li key={e.key} className="fp-cards-item">
-              {e.card === "approval" ? (
-                <ApprovalCard
-                  approval={e.approval}
-                  now={now}
-                  allowedHosts={allowedHosts}
-                  onDecide={(action) => onDecide(e.key, action)}
-                  onOpenRun={onOpenRun}
-                  fresh={freshness(e.key)}
-                />
-              ) : (
-                <StoppedRunCard run={e.run} now={now} onDecide={(action) => onDecide(e.key, action)} onOpenRun={onOpenRun} />
-              )}
-            </li>
-          )
-        )}
-      </ul>
+      <ul className="fp-cards">{items}</ul>
       <p className="fp-visually-hidden" role="status">
         {said}
       </p>

@@ -222,17 +222,27 @@ export function lanesOf(repos: readonly RepoSummary[], groups: RunGroups): Lane[
 /** Two or more digits, mono (spec §2.3). */
 export const bayLabel = (seq: number) => String(seq).padStart(2, "0");
 
+const sandboxUrl = (r: RunView) => (r.sandbox?.state === "running" ? r.sandbox.url : null);
+const omniUrl = (r: RunView) => (r.omni_session?.state === "live" ? r.omni_session.url : null);
+
 /**
- * What the live region says when a run it has already seen changes state (§4.2 #12–14): a
- * shipped pull request, a stop, a cancel. Nothing on first sight or for a state it keeps.
+ * What the polite live region says for each change the Floor animates (§4.2): a run added (#2),
+ * shipped (#12), stopped (#13) or cancelled (#14), a run that turned to the owner (#8), a Sandbox
+ * or Omni session link that became real (#6). `previous` is the run in the last read, or null
+ * for a run first seen in this one (the first read itself says nothing). One sentence per run.
  */
-export function announcement(previous: RunState | undefined, run: RunView): string | null {
-  if (previous === undefined || previous === run.state) return null;
+export function announcement(previous: RunView | null, run: RunView): string | null {
   const name = `Run ${bayLabel(run.seq)}`;
-  if ((run.state === "in_review" || run.state === "done") && run.pr) {
-    return `${name} shipped: pull request #${run.pr.number} opened for ${run.repo}.`;
+  if (previous === null) return `${name} added for ${run.repo}.`;
+  if (previous.state !== run.state) {
+    if ((run.state === "in_review" || run.state === "done") && run.pr) {
+      return `${name} shipped: pull request #${run.pr.number} opened for ${run.repo}.`;
+    }
+    if (run.state === "failed") return `${name} stopped.`;
+    if (run.state === "cancelled") return `${name} was cancelled.`;
   }
-  if (run.state === "failed") return `${name} stopped.`;
-  if (run.state === "cancelled") return `${name} was cancelled.`;
+  if (!previous.needs_you && run.needs_you && run.needs_you.reason !== "stopped") return `${name} is waiting for you.`;
+  if (!sandboxUrl(previous) && sandboxUrl(run)) return `${name}: its Sandbox is ready.`;
+  if (!omniUrl(previous) && omniUrl(run)) return `${name}: its Omni session is live.`;
   return null;
 }

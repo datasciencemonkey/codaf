@@ -26,27 +26,9 @@ import {
 import { useMotionScope } from "../motion/useMotion";
 import { OUTER_BAND } from "./eventDisplay/geometry";
 
-export const BEAT_MS = 70;
-
-/** CSS's cubic-bezier(x1, y1, x2, y2) as an easing function of progress, for GSAP. */
-export function cubicBezier(x1: number, y1: number, x2: number, y2: number): (x: number) => number {
-  const at = (a: number, b: number, t: number) => 3 * (1 - t) ** 2 * t * a + 3 * (1 - t) * t * t * b + t ** 3;
-  return (x) => {
-    if (x <= 0 || x >= 1) return x <= 0 ? 0 : 1;
-    // x(t) is monotonic for 0 ≤ x1, x2 ≤ 1: bisect it
-    let lo = 0;
-    let hi = 1;
-    for (let i = 0; i < 30; i++) {
-      const t = (lo + hi) / 2;
-      if (at(x1, x2, t) < x) lo = t;
-      else hi = t;
-    }
-    return at(y1, y2, (lo + hi) / 2);
-  };
-}
-
-/** The one curve (`--pf-ease` in home.css). */
-export const PF_EASE = cubicBezier(0.16, 1, 0.3, 1);
+// The clock and the curve moved to the Floor's motion module (Floorplan spec §3.2, #228)
+import { BEAT_MS, EASE_OUT as PF_EASE } from "../motion/curves";
+export { BEAT_MS, PF_EASE };
 
 /* ------------------------------------------------------------------ */
 /* The collision: runs draw outward, then their results land          */

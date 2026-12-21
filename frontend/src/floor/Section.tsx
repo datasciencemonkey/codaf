@@ -14,11 +14,13 @@ export function Section({
 }) {
   const headingId = `floor-section-${id}`;
   return (
-    <section className="fp-section" aria-labelledby={headingId} data-section={id}>
+    <section className="fp-section" aria-labelledby={headingId} data-section={id} data-flip={`section:${id}`} data-flip-kind="section">
       <h2 className="fp-section-head" id={headingId} tabIndex={-1}>
         <span className="fp-label">{label}</span>
         <span className="fp-section-rule" aria-hidden="true" />
-        <span className="fp-count">{count}</span>
+        <span className="fp-count" data-tick={`section:${id}`}>
+          {count}
+        </span>
       </h2>
       {children}
     </section>

@@ -14,6 +14,7 @@ import { preferredWidth, type A2UIEnvelope } from "../a2ui/A2UISurface";
 import { envelopeOf } from "../api/conversation";
 import type { RunView } from "../api/types";
 import { CloseIcon, SlidersIcon } from "../components/Icons";
+import { DUR, EASE_OUT } from "../motion/curves";
 import { loadGsap } from "../motion/gsapMotion";
 import { useMotionScope } from "../motion/useMotion";
 import type { DecisionAction } from "../state/approvalDecisions";
@@ -247,7 +248,7 @@ export function AgentPanel({
       gsap.fromTo(
         el,
         { clipPath: `inset(0 0 0 ${grow}px)` },
-        { clipPath: "inset(0 0 0 0px)", duration: 0.42, ease: "expo.out", clearProps: "clipPath" }
+        { clipPath: "inset(0 0 0 0px)", duration: DUR[3], ease: EASE_OUT, clearProps: "clipPath" }
       );
     });
   }, [size, phone, scope]);
@@ -262,7 +263,7 @@ export function AgentPanel({
     const to = foot.getBoundingClientRect();
     if (!to.width) return;
     scope.play((gsap) => {
-      gsap.from(foot, { x: from.left - to.left, y: from.top - to.top, duration: 0.42, ease: "expo.out", clearProps: "transform" });
+      gsap.from(foot, { x: from.left - to.left, y: from.top - to.top, duration: DUR[3], ease: EASE_OUT, clearProps: "transform" });
     });
   }, [open, held, scope]);
 

@@ -1,0 +1,109 @@
+/*
+ * The Floor's motion pass (Floorplan spec §4, #228): what `FloorMotion` draws or flags. The
+ * movement itself is GSAP (motion/floorMotion.ts); this sheet holds the pieces it moves, at rest,
+ * and the cues that are colour or outline, which stay under reduced motion (§4.1 #8). Every cue
+ * here is set by a real state change and taken off again; none is a resting state.
+ */
+
+/* A card's registration corners (its two ink crop marks) travelling to its receipt, or to the
+   bay of the run it launched (§4.2 #2, #10): fixed over everything but overlays, no input */
+.fp-flip-ghost {
+  position: fixed;
+  z-index: 16;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.fp-flip-ghost-frame {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1;
+  stroke-linecap: square;
+}
+
+/* A shipped row in flight passes over the bays between: above them, on the canvas */
+.fp-row.fp-run[data-flying] {
+  z-index: 2;
+  background: var(--canvas);
+}
+
+/* The ship's one Lava hairline along the row's bottom edge (§4.2 #12); GSAP sweeps it once */
+.fp-ship-sweep {
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 1px;
+  background: var(--turn);
+  opacity: 0;
+  transform: scaleX(0);
+  transform-origin: left center;
+  pointer-events: none;
+}
+
+/* The your-turn ping: one SVG ring around the waiting mark (§4.2 #8), invisible at rest */
+.fp-mark-ping {
+  stroke: var(--turn);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.fp-mark-glyph,
+.fp-track-svg {
+  overflow: visible;
+}
+
+/* A bay whose run just turned to the owner: its frame and mark are Lava for 2 s, then ink */
+.fp-row.fp-run-bay {
+  outline: 1px solid transparent;
+  outline-offset: -1px;
+  transition: outline-color var(--dur-2) var(--ease-out);
+}
+
+.fp-row.fp-run-bay[data-turn] {
+  outline-color: var(--turn);
+}
+
+.fp-run-bay .fp-track-mark {
+  transition:
+    transform var(--dur-2) var(--ease-out),
+    color var(--dur-2) var(--ease-out);
+}
+
+.fp-run-bay[data-turn] .fp-track-mark {
+  color: var(--turn);
+}
+
+/* A spawned bay that did not travel from its card (reduced motion, or no card on screen) is
+   outlined for 1 s (§4.2 #2) */
+.fp-row.fp-run[data-spawned] {
+  outline: 1px solid var(--ink-muted);
+  outline-offset: -1px;
+}
+
+/* A stop (§4.2 #13): the amber edge is drawn at rest; it fades in only when the run just
+   stopped, never on a page load. A stopped run's card in Needs you carries the same edge */
+.fp-run[data-just-stopped]::before {
+  animation: fp-fade var(--dur-2) var(--ease-out) 1;
+}
+
+.fp-card[data-kind="stopped"] {
+  box-shadow: inset 2px 0 0 var(--stop);
+}
+
+.fp-cards-item[data-just-stopped] .fp-card[data-kind="stopped"] {
+  animation: fp-stop-edge var(--dur-2) var(--ease-out) 1;
+}
+
+@keyframes fp-stop-edge {
+  from {
+    box-shadow: inset 2px 0 0 transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fp-run[data-just-stopped]::before,
+  .fp-cards-item[data-just-stopped] .fp-card[data-kind="stopped"] {
+    animation: none;
+  }
+}

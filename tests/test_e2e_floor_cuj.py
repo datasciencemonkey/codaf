@@ -18,6 +18,11 @@ and drives headless Chrome:
 - Needs you (S4, #212): on seeded approvals, approve a run, hold to allow a command, answer a
   question and deny a command; each card collapses to its receipt and the database holds the
   decision, bound to what the card showed. It boots its own server through ``_live_floor``.
+  The motion pass (S7, #228) rides the same flow: the approve's card frame collapses into its
+  receipt, the run it launched (the reply's run id on the receipt) arrives as a bay, and then
+  nothing is left running (no ghost frame, inline style, document animation or
+  requestAnimationFrame call); under reduced motion the answer and the deny reach their
+  receipts with no animation at all.
 - The runs surface (#209, S1) on runs seeded into the live Postgres across two repos: numbered
   bays with station tracks, the Sandbox said in plain words while its URL is null, the repo
   chips filtering the runs, repo lanes, and a focused bay whose activity arrives over the real
@@ -837,6 +842,38 @@ def _decided(pg_dsn: str) -> dict[str, Any]:
     }
 
 
+# The motion pass (S7, #228): count ghost frames and requestAnimationFrame calls from page load
+_MOTION_PROBE = """
+(() => {
+  const raf = window.requestAnimationFrame.bind(window);
+  window.__raf = 0;
+  window.requestAnimationFrame = (cb) => { window.__raf++; return raf(cb); };
+  window.__ghosts = 0;
+  new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes)
+    if (n.classList && n.classList.contains('fp-flip-ghost')) window.__ghosts++; })
+    .observe(document, { childList: true, subtree: true });
+})();
+"""
+
+_MOTION_NOW_JS = """() => ({
+  ghosts: document.querySelectorAll('.fp-flip-ghost').length,
+  styled: [...document.querySelectorAll('[data-flip], [data-tick], .fp-ship-sweep, .fp-mark-ping')]
+    .filter((e) => (e.getAttribute('style') || '') !== '').length,
+  animations: document.getAnimations().length,
+})"""
+
+_STILL = {"ghosts": 0, "styled": 0, "animations": 0}
+
+
+def _at_rest(page: Any) -> None:
+    """Nothing runs at rest: no ghost, inline style or animation, and no frame is asked for."""
+    page.wait_for_timeout(2500)  # past GSAP's ticker auto-sleep (120 idle frames)
+    assert page.evaluate(_MOTION_NOW_JS) == _STILL
+    before = page.evaluate("window.__raf")
+    page.wait_for_timeout(1000)
+    assert page.evaluate("window.__raf") == before
+
+
 def test_floor_needs_you_decisions_in_real_chrome(
     pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -864,7 +901,9 @@ def test_floor_needs_you_decisions_in_real_chrome(
                     seen.csp.extend(page.evaluate("window.__csp"))
                     ctx.close()
 
-            ctx, page = _open_page(browser, origin, seen, VIEWS["1440x900"], "light", "/#floor")
+            ctx, page = _open_page(
+                browser, origin, seen, VIEWS["1440x900"], "light", "/#floor", init=_MOTION_PROBE
+            )
             needs = page.locator("section[data-section=needs]")
             needs.wait_for()
 
@@ -878,6 +917,15 @@ def test_floor_needs_you_decisions_in_real_chrome(
                 "button", name="Approve run"
             ).click()
             assert "check the OAuth scopes" in receipt("Approved")
+            # The card's frame closed on its receipt; the run it launched arrives as a bay
+            bay = page.locator("li.fp-run-bay", has_text="check the OAuth scopes")
+            bay.wait_for()
+            launched = needs.locator("li.fp-receipt", has_text="Approved").get_attribute(
+                "data-launched"
+            )
+            assert launched == bay.get_attribute("data-run-id")
+            assert page.evaluate("window.__ghosts") >= 1
+            _at_rest(page)
 
             # Hold to allow: the ring closes over 600 ms under a held pointer
             hold = needs.get_by_role("button", name="Hold to allow")
@@ -891,12 +939,18 @@ def test_floor_needs_you_decisions_in_real_chrome(
             page.wait_for_timeout(500)
             page.mouse.up()
             assert ALLOWABLE in receipt("Allowed")
+            _at_rest(page)
+
+            # Under reduced motion every decision still reaches its receipt, with nothing moving
+            page.emulate_media(reduced_motion="reduce")
+            ghosts = page.evaluate("window.__ghosts")
 
             # Answer the question, in plain text
             ask = needs.get_by_role("article", name="The agent asks:")
             ask.get_by_role("textbox", name="Your answer").fill("read:catalog only")
             ask.get_by_role("button", name="Send").click()
             assert "read:catalog only" in receipt("Answered")
+            assert page.evaluate(_MOTION_NOW_JS) == _STILL
 
             # Deny the command that can never be allowed, with a note for the agent
             never = needs.get_by_role("article", name="Allow this command?")
@@ -905,6 +959,8 @@ def test_floor_needs_you_decisions_in_real_chrome(
             never.get_by_role("textbox", name="Note for the agent (optional)").fill("not this one")
             never.get_by_role("button", name="Deny").click()
             assert NEVER in receipt("Denied")
+            assert page.evaluate(_MOTION_NOW_JS) == _STILL
+            assert page.evaluate("window.__ghosts") == ghosts
             shot = shots / "212-needs-decided-1440x900-light.png"
             page.screenshot(path=str(shot), full_page=True)
             assert needs.locator("article.fp-card").count() == 0

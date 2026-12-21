@@ -43,23 +43,6 @@ afterEach(() => {
   window.history.replaceState(null, "", window.location.pathname);
 });
 
-describe("the one curve (§9)", () => {
-  it("is CSS's cubic-bezier(0.16, 1, 0.3, 1)", async () => {
-    const { PF_EASE } = await freshMotion();
-    expect(PF_EASE(0)).toBe(0);
-    expect(PF_EASE(1)).toBe(1);
-    // Values from an independent bisection of the same Bézier
-    for (const [x, y] of [
-      [0.1, 0.49439],
-      [0.25, 0.82562],
-      [0.5, 0.97178],
-      [0.75, 0.99768],
-    ]) {
-      expect(PF_EASE(x)).toBeCloseTo(y, 4);
-    }
-  });
-});
-
 describe("the collision sequence (§9)", () => {
   it("draws each mark out from 250 ms, one every 70 ms over 900 ms, then lands it 1 s after its start", async () => {
     stubMatchMedia();

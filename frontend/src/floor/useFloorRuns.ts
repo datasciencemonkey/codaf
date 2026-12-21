@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useApi } from "../api/context";
-import type { RunState, RunsView, RunView } from "../api/types";
+import type { RunsView, RunView } from "../api/types";
 import type { Session } from "../state/useSession";
 import { announcement, bayLabel } from "./runsModel";
 
@@ -162,17 +162,20 @@ export function useFocusedRun(runId: string | null, onScreen: boolean, version: 
 /* ---------------------------------------------------------------- the live region */
 
 /**
- * The sentence a polite live region says when a run it has seen ships, stops or is cancelled
- * (§4.2 #12–14: "Pull request opened for <repo>."). The first read only learns the states.
+ * The sentences a polite live region says for what changed since the last read (§4.2: a run
+ * added, shipped, stopped or cancelled, a turn to the owner, a link that became real). The first
+ * read only learns the runs; a run counts as added only the first time this session sees it.
  */
 export function useRunAnnouncer(runs: readonly RunView[] | undefined): string {
-  const seen = useRef<Map<string, RunState> | null>(null);
+  const seen = useRef<Map<string, RunView> | null>(null);
   const [message, setMessage] = useState("");
   useEffect(() => {
     if (!runs) return;
     const before = seen.current;
-    const said = before ? runs.map((r) => announcement(before.get(r.run_id), r)).filter((m): m is string => m !== null) : [];
-    seen.current = new Map(runs.map((r) => [r.run_id, r.state]));
+    const said = before ? runs.map((r) => announcement(before.get(r.run_id) ?? null, r)).filter((m): m is string => m !== null) : [];
+    // Every run seen this session, not just the last read: an old shipped run back on the server's
+    // page (another left it) is not "added"
+    seen.current = new Map([...(before ?? []), ...runs.map((r) => [r.run_id, r] as const)]);
     if (said.length) setMessage(said.join(" "));
   }, [runs]);
   return message;

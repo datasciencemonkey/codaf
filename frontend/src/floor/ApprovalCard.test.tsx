@@ -16,7 +16,7 @@ const approvals = approvalsView(world);
 const byId = (id: string) => approvals.find((a) => a.approval_id === id)!;
 const kind = (k: ApprovalView["kind"]) => approvals.find((a) => a.kind === k)!;
 
-function renderCard(approval: ApprovalView, decision: Decision = { ok: true, verb: "allowed" }) {
+function renderCard(approval: ApprovalView, decision: Decision = { ok: true, verb: "allowed", launched: [] }) {
   const onDecide = vi.fn<(a: DecisionAction) => Promise<Decision>>().mockResolvedValue(decision);
   const onOpenRun = vi.fn();
   const view = render(
@@ -28,7 +28,7 @@ function renderCard(approval: ApprovalView, decision: Decision = { ok: true, ver
 describe("ApprovalCard", () => {
   it("lists each proposed run and approves exactly that proposal; a gone run leaves only Deny", async () => {
     const proposal = kind("run_proposal");
-    const { card, onDecide, rerender } = renderCard(proposal, { ok: true, verb: "approved" });
+    const { card, onDecide, rerender } = renderCard(proposal, { ok: true, verb: "approved", launched: [] });
     expect(within(card()).getByRole("heading").textContent).toBe("Approve this run?");
     expect(within(card()).getByText("validate the share")).toBeTruthy();
     expect(card().textContent).toContain("Claude Code");
@@ -90,7 +90,7 @@ describe("ApprovalCard", () => {
 
   it("answers a question with a plain text field", async () => {
     const question = kind("question");
-    const { card, onDecide } = renderCard(question, { ok: true, verb: "answered" });
+    const { card, onDecide } = renderCard(question, { ok: true, verb: "answered", launched: [] });
     expect(within(card()).getByRole("heading").textContent).toBe("The agent asks:");
     expect(card().textContent).toContain("Which OAuth scope should the test use?");
     const send = within(card()).getByRole("button", { name: "Send" }) as HTMLButtonElement;
@@ -140,7 +140,7 @@ describe("ApprovalCard", () => {
 describe("StoppedRunCard", () => {
   it("says why the run stopped and tries it again", async () => {
     const stopped = runView(world, world.runs.find((r) => r.state === "failed")!);
-    const onDecide = vi.fn<(a: DecisionAction) => Promise<Decision>>().mockResolvedValue({ ok: true, verb: "retried" });
+    const onDecide = vi.fn<(a: DecisionAction) => Promise<Decision>>().mockResolvedValue({ ok: true, verb: "retried", launched: [] });
     render(<StoppedRunCard run={stopped} now={NOW} onDecide={onDecide} onOpenRun={vi.fn()} />);
     const card = screen.getByRole("article");
     expect(within(card).getByRole("heading").textContent).toBe("Run stopped");

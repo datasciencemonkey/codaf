@@ -21,7 +21,8 @@ import type { ApprovalView, RunView } from "../api/types";
 
 export type ReceiptVerb = "approved" | "allowed" | "denied" | "answered" | "retried";
 
-export type Decision = { ok: true; verb: ReceiptVerb } | { ok: false; error: string };
+/** `launched`: the runs the write started (a proposal's tickets, a retry's new attempt). */
+export type Decision = { ok: true; verb: ReceiptVerb; launched: string[] } | { ok: false; error: string };
 
 export type DecisionAction =
   | { type: "approve"; approval: ApprovalView }
@@ -123,6 +124,18 @@ function verbOf(action: DecisionAction): ReceiptVerb {
   return action.approval.kind === "run_proposal" ? "approved" : "allowed";
 }
 
+/** The runs a write's reply says it started: `{tickets: [{run_id}]}` or a retry's `{run_id}`. */
+function launchedBy(action: DecisionAction, data: unknown): string[] {
+  const body = (data ?? {}) as { run_id?: unknown; tickets?: { run_id?: unknown }[] };
+  const ids =
+    action.type === "retry"
+      ? [body.run_id]
+      : action.type === "approve" && action.approval.kind === "run_proposal"
+        ? (Array.isArray(body.tickets) ? body.tickets : []).map((t) => t?.run_id)
+        : [];
+  return ids.filter((id): id is string => typeof id === "string" && id !== "");
+}
+
 /** Send one decision. Never rejects: a failure comes back as plain words for the card. */
 export async function decide(api: PartyFactApi, csrf: string, action: DecisionAction): Promise<Decision> {
   if (!csrf) return { ok: false, error: UNREACHABLE };
@@ -134,7 +147,7 @@ export async function decide(api: PartyFactApi, csrf: string, action: DecisionAc
   } catch {
     return { ok: false, error: UNREACHABLE };
   }
-  if (reply.ok) return { ok: true, verb: verbOf(action) };
+  if (reply.ok) return { ok: true, verb: verbOf(action), launched: launchedBy(action, reply.data) };
   if (reply.status === 409) return { ok: false, error: CHANGED };
   if (reply.status === 404) return { ok: false, error: DECIDED };
   return { ok: false, error: `Couldn't ${phrase(action)}. Try again.` };

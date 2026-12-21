@@ -91,13 +91,21 @@ describe("lanesOf", () => {
 });
 
 describe("announcement", () => {
-  it("says when a run ships, stops or is cancelled, and nothing for a run it has not seen", () => {
+  it("says each change the Floor animates, once, in words (§4.2: every animation has its sentence)", () => {
     const before = fakeRunView({ state: "publishing", stage: "publishing" });
     const shipped = fakeRunView({ state: "in_review", stage: "shipped", pr: { url: "https://github.com/acme/connector/pull/42", number: 42, state: null } });
-    expect(announcement("publishing", shipped)).toBe("Run 08 shipped: pull request #42 opened for acme/connector.");
-    expect(announcement("running", fakeRunView({ state: "failed" }))).toBe("Run 08 stopped.");
-    expect(announcement("queued", fakeRunView({ state: "cancelled" }))).toBe("Run 08 was cancelled.");
-    expect(announcement(undefined, shipped)).toBeNull();
-    expect(announcement("publishing", before)).toBeNull();
+    const running = fakeRunView({ state: "running", sandbox: { name: "pf-run-08", state: "starting", url: null, deleted_at: null } });
+    expect(announcement(before, shipped)).toBe("Run 08 shipped: pull request #42 opened for acme/connector.");
+    expect(announcement(running, fakeRunView({ state: "failed" }))).toBe("Run 08 stopped.");
+    expect(announcement(running, fakeRunView({ state: "cancelled" }))).toBe("Run 08 was cancelled.");
+    // A run first seen after the first read, a turn to the owner, a link that became real
+    expect(announcement(null, fakeRunView({ state: "queued" }))).toBe("Run 08 added for acme/connector.");
+    expect(announcement(running, { ...running, state: "awaiting_input", needs_you: { reason: "approval", approval_ids: ["command:1"] } })).toBe(
+      "Run 08 is waiting for you."
+    );
+    expect(announcement(running, { ...running, sandbox: { name: "pf-run-08", state: "running", url: "https://x.example/sb", deleted_at: null } })).toBe(
+      "Run 08: its Sandbox is ready."
+    );
+    expect(announcement(before, before)).toBeNull();
   });
 });

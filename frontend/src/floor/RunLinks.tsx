@@ -42,15 +42,18 @@ function Plain({ children, kind }: { children: ReactNode; kind: string }) {
   );
 }
 
-/** True once `url` turns real after the first render: the reveal plays for that change only. */
-function useArrived(url: string | null): boolean {
-  const first = useRef(url);
-  return url !== null && first.current === null;
+/**
+ * True once the run's own URL turns real after the first render: the reveal plays for that state
+ * change only, and never because the allowed hosts arrived after the bay did.
+ */
+function useArrived(url: string | null | undefined): boolean {
+  const first = useRef(url ?? null);
+  return Boolean(url) && first.current === null;
 }
 
 function SandboxLink({ sandbox, allowedHosts, detail }: { sandbox: RunView["sandbox"]; allowedHosts: readonly string[]; detail: boolean }) {
   const url = sandbox?.state === "running" ? safeUrl(sandbox.url, allowedHosts) : null;
-  const arrived = useArrived(url);
+  const arrived = useArrived(sandbox?.state === "running" ? sandbox.url : null);
   if (!sandbox) return <Plain kind="sandbox">Sandbox not started yet</Plain>;
   const name = detail ? `Sandbox ${sandbox.name}` : "Sandbox";
   switch (sandbox.state) {
@@ -76,7 +79,7 @@ function SandboxLink({ sandbox, allowedHosts, detail }: { sandbox: RunView["sand
 
 function OmniLink({ session, allowedHosts, detail }: { session: RunView["omni_session"]; allowedHosts: readonly string[]; detail: boolean }) {
   const url = session?.state === "live" ? safeUrl(session.url, allowedHosts) : null;
-  const arrived = useArrived(url);
+  const arrived = useArrived(session?.state === "live" ? session.url : null);
   if (!session) return detail ? <Plain kind="omni">No Omni session</Plain> : null;
   switch (session.state) {
     case "starting":

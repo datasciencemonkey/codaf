@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { RunsView, RunView } from "../api/types";
 import type { Session } from "../state/useSession";
 import { RepoBar } from "./RepoBar";
@@ -11,6 +11,8 @@ import { ShippedRow, StoppedRow } from "./ShippedRow";
 import type { FloorRouteState } from "./useFloorRoute";
 import { useBayActions, useFocusedRun, useRunAnnouncer, useShippedHistory } from "./useFloorRuns";
 import "./runs.styles.css";
+// Last: the motion pass's sheet layers over the runs surface's
+import { FloorMotion } from "./FloorMotion";
 
 /** Shipped is the history: the newest few, then "Show all" (spec §2.3). */
 const SHIPPED_PREVIEW = 5;
@@ -42,6 +44,7 @@ export function Floor({ session, view, working, shipped, stopped, route, now, al
   const actions = useBayActions(session);
   const history = useShippedHistory();
   const said = useRunAnnouncer(view?.runs);
+  const live = useRef<HTMLParagraphElement | null>(null);
   const repos = useMemo(() => orderRepos(view?.repos ?? []), [view?.repos]);
 
   const inRepo = (list: RunView[]) => (repoFilter ? list.filter((r) => r.repo === repoFilter) : list);
@@ -91,7 +94,7 @@ export function Floor({ session, view, working, shipped, stopped, route, now, al
       )}
 
       {focusedRunId && !onScreen && (
-        <section className="fp-section fp-focus-alone" aria-label="Focused run">
+        <section className="fp-section fp-focus-alone" aria-label="Focused run" data-flip="section:focus" data-flip-kind="section">
           {orphan.run ? (
             <ul className="fp-rows">
               <OrphanBay run={orphan.run} ctx={ctx} />
@@ -133,13 +136,15 @@ export function Floor({ session, view, working, shipped, stopped, route, now, al
               />
             )}
           </Section>
-          <StoppedList runs={groups.stopped} ctx={ctx} />
+          <StoppedList runs={groups.stopped} ctx={ctx} flip="stopped" />
         </>
       )}
 
-      <p className="fp-visually-hidden" aria-live="polite">
+      <p className="fp-visually-hidden" aria-live="polite" ref={live}>
         {said}
       </p>
+      {/* Plays what each commit changed on the column, Needs you included (§4.2) */}
+      <FloorMotion anchor={live} view={`${focusedRunId ?? ""}|${repoFilter ?? ""}|${group}`} />
     </>
   );
 }
