@@ -7,14 +7,14 @@ Sandbox is then created with, so ownership always comes from this row and never 
 alone. Sandboxes PartyFact did not create are never listed here, so never touched.
 
 Lifecycle of a record: ``creating`` (the worker creates it with persistence on and runs the
-root bootstrap and hardening once), then ``ready`` or ``failed``; ``retired`` once it stopped or
-restarted, or another PartyFact version hardened it: a restart gives the image's sudo back while
-earlier runs' files are still in its home, and any run's agent holds a token that can stop one
-(#290 security review), so PartyFact never hardens one again and never runs in it again. The
-owner can still go in. ``deleted`` once the owner deletes it (the row stays: it is the audit
-record). No PartyFact path deletes a reusable Sandbox by itself (``SandboxClient.delete``
-refuses its id). A setting that points at one that is no longer ready falls back to
-``new_each_run``.
+root bootstrap and hardening), then ``ready`` or ``failed``. A stopped one is started again by
+the next run and hardened again (owner decision, 2026-12-21; accepted residual: a restart gives
+the image's sudo back and its boot runs the image's own code from the persisted home before
+PartyFact can harden it again, so a file an earlier run planted there gets root once per
+restart). ``failed``: its guardrails could not be confirmed. ``retired``: deleted outside
+PartyFact. ``deleted`` once the owner deletes it (the row stays: it is the audit record). No
+PartyFact path deletes a reusable Sandbox by itself (``SandboxClient.delete`` refuses its id). A
+setting that points at one that is no longer ready falls back to ``new_each_run``.
 
 Runs in a reused Sandbox go one at a time: a queued run waits while another run of the owner
 is dispatched, running or publishing in it, or while it is being created.
@@ -45,20 +45,6 @@ MAX_REUSABLE_SANDBOXES = 3
 # (accepted live, spec reads "0s"), so it runs until the platform's 24 h per-start cap or a Stop.
 REUSABLE_IDLE_TIMEOUT_SECONDS = 0
 REASON_MAX_CHARS = 500
-_GO_IN = " It keeps its files for you to look at; delete it when you're done, and create another"
-RETIRED_STOPPED = (
-    "It stopped (its 24-hour limit, or a Stop), and a restart gives back root access in it"
-    " while earlier runs' files are still there, so PartyFact no longer runs in it." + _GO_IN
-)
-RETIRED_RESTARTED = (
-    "It restarted since PartyFact hardened it, which gives back root access in it, so PartyFact"
-    " no longer runs in it." + _GO_IN
-)
-RETIRED_DRIFTED = (
-    "PartyFact's guardrails changed since it was hardened, and they can only be installed in a"
-    " new Sandbox, so PartyFact no longer runs in it." + _GO_IN
-)
-RETIRED_BY_OWNER = "You stopped it, so PartyFact no longer runs in it." + _GO_IN
 GONE = "It no longer exists: it was deleted outside PartyFact"
 
 # #290, as sandbox-agent in a reused Sandbox. kill(-1) ends every other process of the uid
@@ -285,19 +271,6 @@ async def fall_back_from(conn: Any, sandbox_id: str) -> None:
         WHERE sandbox_id = %s
         """,
         (sandbox_id,),
-    )
-
-
-async def retire(conn: Any, *, sandbox_id: str, reason: str) -> None:
-    """The owner stopped a ready one: PartyFact no longer runs in it; the setting falls back."""
-    await fall_back_from(conn, sandbox_id)
-    await conn.execute(
-        """
-        UPDATE codaf.reusable_sandboxes
-        SET status = 'retired', status_reason = %s, updated_at = NOW()
-        WHERE sandbox_id = %s AND status = 'ready'
-        """,
-        (short_reason(reason), sandbox_id),
     )
 
 

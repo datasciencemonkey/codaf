@@ -8,10 +8,11 @@ whose hardening failed, treats everything read back from the run folder as hosti
 run uses. Every ``PR_CHECK_INTERVAL_SECONDS`` it asks GitHub, through the publisher (the
 vault's in-memory token), whether the PRs its runs opened were merged or closed (#220).
 
-#290: when the owner's setting reuses a Sandbox, the worker creates and hardens it once
+#290: when the owner's setting reuses a Sandbox, the worker creates and hardens it
 (``prepare_reusable_sandboxes``), sends the owner's runs to it one at a time (a queued run waits
-while another holds it), and never deletes it: the reaper leaves out every reusable Sandbox, and
-every other path only ends the attempt (``SandboxTarget.cleanup``).
+while another holds it; a stopped one is started and hardened again by the next run), and never
+deletes it: the reaper leaves out every reusable Sandbox, and every other path only ends the
+attempt (``SandboxTarget.cleanup``).
 """
 
 from __future__ import annotations
@@ -1363,17 +1364,24 @@ class FactoryWorker:
         return cur.rowcount == 1
 
     async def _record_box_changes(self, db: Any, target: ExecutionTarget) -> None:
-        """#290: the attempt found its reusable Sandbox unusable (stopped, restarted, another
-        PartyFact version, gone, or its guardrails changed): retire it, fenced, once. The
-        setting then falls back to a new Sandbox for each run."""
+        """#290, fenced, written once each: the new hardening an attempt gave its reusable Sandbox
+        after a restart (it stays ready), or why the attempt found it unusable (deleted outside
+        PartyFact, or its guardrails changed): the setting then falls back."""
         box = getattr(target, "reusable_box", None)
-        retire = getattr(target, "box_retire", None)
-        if not isinstance(box, reusable.ReusableBox) or not isinstance(retire, tuple):
+        if not isinstance(box, reusable.ReusableBox):
             return
-        status, reason = retire
-        await self._update_box(db, box.sandbox_id, status=status, hardening=None, reason=reason)
         t: Any = target
-        t.box_retire = None
+        hardening = getattr(target, "box_hardening", None)
+        if isinstance(hardening, reusable.Hardening):
+            await self._update_box(db, box.sandbox_id, status=reusable.STATUS_READY,
+                                   hardening=hardening, reason=None)
+            t.box_hardening = None
+        retire = getattr(target, "box_retire", None)
+        if isinstance(retire, tuple):
+            status, reason = retire
+            await self._update_box(db, box.sandbox_id, status=status, hardening=None,
+                                   reason=reason)
+            t.box_retire = None
 
     async def _update_box(
         self,

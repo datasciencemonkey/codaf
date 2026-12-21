@@ -5350,7 +5350,7 @@
               "retired"
             ],
             "title": "Status",
-            "description": "creating: being created and hardened (about half a minute); runs wait for it. retired: it stopped or restarted (or PartyFact's guardrails changed), and a restart gives back root access in it, so runs no longer use it; it keeps its files for the owner to look at until deleted. failed: it could not be made, or its guardrails could not be confirmed"
+            "description": "creating: being created and hardened (about half a minute); runs wait for it. failed: it could not be made, or its guardrails could not be confirmed. retired: deleted outside PartyFact. A stopped one stays ready: the next run starts it and hardens it again"
           },
           "status_reason": {
             "anyOf": [
@@ -5412,7 +5412,7 @@
           "can_stop": {
             "type": "boolean",
             "title": "Can Stop",
-            "description": "POST /api/sandboxes/{name}/stop accepts it: running and no run using it. Stopping keeps its files and retires it for runs"
+            "description": "POST /api/sandboxes/{name}/stop accepts it: running and no run using it. Stopping keeps its files; the next run starts it again"
           },
           "can_delete": {
             "type": "boolean",

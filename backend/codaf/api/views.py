@@ -666,10 +666,9 @@ class ReusableSandboxView(View):
     status: Literal["creating", "ready", "failed", "retired"] = Field(
         description=(
             "creating: being created and hardened (about half a minute); runs wait for it."
-            " retired: it stopped or restarted (or PartyFact's guardrails changed), and a"
-            " restart gives back root access in it, so runs no longer use it; it keeps its"
-            " files for the owner to look at until deleted. failed: it could not be made, or"
-            " its guardrails could not be confirmed"
+            " failed: it could not be made, or its guardrails could not be confirmed."
+            " retired: deleted outside PartyFact. A stopped one stays ready: the next run"
+            " starts it and hardens it again"
         )
     )
     status_reason: str | None = Field(description="Why it failed, in plain words; app-written")
@@ -688,7 +687,7 @@ class ReusableSandboxView(View):
     can_stop: bool = Field(
         description=(
             "POST /api/sandboxes/{name}/stop accepts it: running and no run using it. Stopping"
-            " keeps its files and retires it for runs"
+            " keeps its files; the next run starts it again"
         )
     )
     can_delete: bool = Field(

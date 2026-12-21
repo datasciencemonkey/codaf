@@ -10,6 +10,19 @@ The owner asked for one global Sandbox setting (2026-12-21):
 - Hardening removes sudo, so it is done only to Sandboxes PartyFact made.
 - No PartyFact path deletes a reusable Sandbox by itself. The owner's **Delete** button is the
   only one that does: 404 unless it is theirs, and 409 while a run is using it.
+- **Never idle-stop.** `inactivity_timeout` is 0, so it runs until the platform's 24 h cap or a
+  Stop.
+- **Restart, re-harden, reuse (#296).** A reusable Sandbox found stopped (a Stop, the platform,
+  or an agent) is started again before the next run, and the root bootstrap runs again. That
+  bootstrap uses absolute paths only and reads and runs nothing from the home. The run then
+  gets its own fresh folder.
+- **The accepted residual.** The owner relies on the guardrails and the judge to catch
+  destructive actions. In plain words: **earlier runs' home-folder files run during the image's
+  boot, before PartyFact hardens the Sandbox again, so a planted file gets root once per
+  restart.** The image runs `ug configure` with Python's user site on, from the home, while sudo
+  is back.
+  - The un-anchored security review had made this blocking, and the earlier design retired a
+    restarted Sandbox instead of hardening it again.
 
 Code:
 - `execution/reusable.py`: the records, the setting and the reset script.
@@ -63,8 +76,9 @@ Probe: `pf-spike-290-probe-*`, persistence on, deleted after.
 - **`codaf.reusable_sandboxes`.**
   - The id is the name, `pf-box-<10 hex>`. It is chosen and recorded **before** the Sandbox
     exists (`SandboxSpec.sandbox_id`), so ownership always comes from this row.
-  - `status` is `creating`, `ready`, `failed`, `retired` (stopped, restarted, out of date or
-    gone) or `deleted`. A deleted row stays as the audit record (`deleted_by`).
+  - `status` is `creating`, `ready`, `failed` (its guardrails could not be confirmed),
+    `retired` (deleted outside PartyFact) or `deleted`. A stopped one stays `ready`. A deleted
+    row stays as the audit record (`deleted_by`).
   - `hardening` (JSONB) holds the bootstrap's attempt id, its pseudo run id `box-<hex>`, its run
     folder, the warehouse id, the sha256 of the install manifest it wrote, the kernel's boot id
     and the platform's `update_time`.
@@ -109,23 +123,35 @@ Probe: `pf-spike-290-probe-*`, persistence on, deleted after.
    gets a fresh one, because they are installed as root, once per attempt. A reused Sandbox has
    no root, and its one `approved.json` would grant them to every later run.
 3. **`create`** attaches: the Sandbox must still exist, or it is retired as `GONE`.
-4. **`start`** happens inside the attempt budget. **Nothing ever starts, stops or hardens
-   it.** It is retired, and the run fails with the plain reason:
-   - if it is not RUNNING;
-   - if the platform's `update_time` differs from the one recorded right after its hardening
-     (it changes on every stop and start, and root inside cannot change it);
-   - if `check_reused` says `restarted` (another kernel boot id, or sudo works again) or
-     `drifted` (this PartyFact or its settings, the warehouse id included, would install other
-     root files);
-   - if its guardrails do not match: it becomes `failed`, unless the error was a Sandbox API
-     hiccup.
+4. **`start`** happens inside the attempt budget (`_reused_steps`).
+   - **Stopped or stopping:** wait until it is STOPPED, then start it.
+   - **Restarted:** the platform's `update_time` differs from the one recorded after its
+     hardening (it changes on every stop and start, and root inside cannot change it), or
+     `check_reused` says `restarted` (another kernel boot id, or sudo works again). Either way,
+     **harden again** (`_harden_again`), with nothing read or run from the home:
+     1. the reset (`start`) first: it ends what the image's boot started and clears Python's user
+        site, and anything but `PF_OK` fails closed;
+     2. `ug upgrade` (omni) as `/usr/bin/nohup /usr/local/bin/ug`;
+     3. `harden` with the **recorded** warehouse id (discovery would run the CLI, which reads
+        `~/.databrickscfg`), and `/usr/bin/nohup /usr/bin/sudo` and `/usr/bin/sudo`, never a
+        PATH lookup;
+     4. the new boot id and `update_time` are written to the record. The box stays `ready`.
+   - **`drifted`:** this PartyFact or its settings, the warehouse id included, would install
+     other root files, and sudo is gone. Stop it, start it, then harden again as above.
+   - **Its guardrails changed with sudo gone:** `HardeningFailedError`. The box becomes `failed`
+     and the setting falls back, unless the error was a Sandbox API hiccup.
 
-   Then `prepare_reused` checks everything again: the boot id, drift, the installed files, the
-   preflight and the work dir. The reset (`start`) follows. It ends every other process, clears
-   `~/.local/lib/python3*`, `~/.pfx/AGENTS*.md` and both skill dirs (failing closed if it
-   cannot, for example if they were locked with chmod), drops the setuid and setgid bits of the
-   agent's own files, and refuses any file under the home that is not the agent's. Only then
-   come the skills and the launch file, as sandbox-agent. Nothing runs as root.
+   Then `prepare_reused` checks everything again:
+   - the boot id, drift, the installed files (so `hardening_present()` holds), the preflight and
+     the work dir;
+   - then the reset (`start`). It ends every other process, so none keeps the groups that the
+     hardening removed. It clears `~/.local/lib/python3*`, `~/.pfx/AGENTS*.md` and both skill
+     dirs, failing closed if it cannot (for example if they were locked with chmod). It drops the
+     setuid and setgid bits of the agent's own files, and refuses any file under the home that
+     is not the agent's.
+   - then the skills and the launch file, as sandbox-agent. Nothing runs as root.
+
+   The wrapper's own `hardening_present()` gate runs again before the agent starts.
 5. **Each run has its own work dir,** `~/.partyfact/<run_id>/`, and keeps it. The Omni host id
    and session are per attempt, and the app opens the session (#253). The wrapper runs under
    `python3 -I`, so it ignores Python's user site.
@@ -148,8 +174,9 @@ Probe: `pf-spike-290-probe-*`, persistence on, deleted after.
   It answers 409 when signed out, without hardening or at the cap.
   - **A creation cut off by an app restart fails.** A Sandbox already exists under the id, and
     nothing proves what ran in it.
-- **`POST /api/sandboxes/{name}/stop`.** It runs the end reset first, then the stop, and retires
-  the box (`RETIRED_BY_OWNER`): the files are kept for the owner, and runs no longer use it.
+- **`POST /api/sandboxes/{name}/stop`.** It runs the end reset first (so the next boot finds no
+  Python startup files), then the stop. The box stays `ready` and selected, and the next run
+  starts it and hardens it again.
 - **`DELETE /api/sandboxes/{name}`.** It is idempotent, writes an audit event and makes the
   setting fall back.
 
@@ -173,13 +200,20 @@ being created.
 - **The files may have changed.** Files the owner sees when going in may have been changed by
   later runs. The run folder and its published bundle are the record. Treat the terminal as
   agent-controlled.
-- **Any run's agent, reused or not, can stop a reusable Sandbox.** It can do that with its
-  token. The worst it gets is the box retired (a denial of service), never a run in a box that
-  was restarted.
+- **Accepted by the owner (#296): root once per restart.** Earlier runs' home-folder files run
+  during the image's boot, before PartyFact hardens it again, so a planted file gets root once
+  per restart.
+  - Any run's agent (reused or not) can cause a restart with its token: stop the Sandbox, then
+    any exec starts it.
+  - A root process started then survives `kill -1`. It could restore the hardening byte for
+    byte, and then change the hooks for later runs.
+  - What still holds: the reset at each run's end (so a clean stop leaves no Python startup
+    files), the home scan for files only root makes (setuid ones included), and pf-guard plus
+    the judge on every tool call.
 - **A Sandbox API answer is trusted.** If `update_time` ever changes for a benign reason (not
-  seen in two runs about 2 min apart), the box is retired by mistake: fail closed.
+  seen in two runs about 2 min apart), the box is just hardened again.
 - **The 24 h cap.** A box kept busy by back-to-back runs can hit the platform's 24 h per-start
-  cap mid-run. That run fails and the box is retired.
+  cap mid-run. That run fails, and the next one starts the box and hardens it again.
 
 ## Live results (9cefok, 2026-12-21, `pf-spike-290-*`, deleted in `finally`)
 The `/tmp` harness drove the **real** `SandboxDispatcher.create_reusable`,
@@ -194,11 +228,21 @@ The `/tmp` harness drove the **real** `SandboxDispatcher.create_reusable`,
 | Stop (22 s), then run 3 | refused in 0.8 s, `reusable_sandbox_retired` with the plain reason; the Sandbox stayed STOPPED (never started) and was not deleted |
 | the owner goes in afterwards | the work dirs of runs 1 and 2 kept; sudo is back (`SUDO`), which is why it is retired |
 
-- **Earlier rounds.** Before the review, the re-harden-after-restart path worked live too
-  (stop, start, `missing`, harden again, `ok`, 62 s). The review showed it is unsafe, so it was
-  removed.
+- **#296, the owner's restart decision**, on `pf-spike-296-*`: see "Live: restart, harden again,
+  reuse" below.
+- **Earlier rounds.** The retire design was proved live: after a Stop, run 3 was refused in
+  0.8 s and the Sandbox was never started. Before that, a first re-harden version also passed
+  (62 s).
 - **The hook-log bug.** One run showed the hook logs landing in the box's folder, not the
   run's. That was fixed (by `cwd`) and verified again.
+
+### Live: restart, harden again, reuse (#296, 9cefok, `pf-spike-296-*`, deleted in `finally`)
+| Step | Result |
+|---|---|
+| create and harden | 24.4 s, RUNNING, persistence on, `idle_timeout` 0 (no idle stop) |
+| run 1, hello | `ok`, 41 s, `hook_events.jsonl` in its own folder, no Omnigent process left |
+| Stop | 22.3 s to STOPPED |
+| run 2, hello | started it, found it restarted (`update_time`), reset, `ug upgrade`, hardened again (new attempt id), then `ok`, 55.8 s (about 15 s more than a run without a restart); sudo gone afterwards (`NO_SUDO`); both runs' work dirs kept |
 
 ## Pitfalls
 - The #139 test rig's `rig.resolver` is a plain function. `reap` and `create_reusable` live on

@@ -8,12 +8,11 @@
   created under) is written now; the worker creates it with persistence on and runs the same
   root bootstrap and hardening as a run Sandbox, once. Asking again while one is being created
   returns that one. 409 when signed out, without the hardening, or at the cap of 3.
-* ``POST /api/sandboxes/{name}/stop``: stop it. Its files are kept for the owner to look at, and
-  it is retired: a restart gives the image's sudo back while earlier runs' files are still in
-  its home, so PartyFact never runs in it again (the setting falls back). ``DELETE
-  /api/sandboxes/{name}``: delete it, the only path that ever does (with an audit record; the
-  setting falls back). Both 404 for anything that is not the owner's reusable Sandbox, and 409
-  while a run is using it or it is being created. Idempotent.
+* ``POST /api/sandboxes/{name}/stop``: stop it. Its files are kept, and the next run in it
+  starts it again and hardens it again. ``DELETE /api/sandboxes/{name}``: delete it, the only
+  path that ever does (with an audit record; the setting falls back). Both 404 for anything
+  that is not the owner's reusable Sandbox, and 409 while a run is using it or it is being
+  created. Idempotent.
 
 Every reply is the ``SandboxSettingsView`` (also ``AgentView.sandboxes``). Guarded like every
 mutating route by ``TrustBoundaryMiddleware`` (owner + JWKS + Origin + CSRF); the Path A socket
@@ -236,8 +235,8 @@ async def stop_reusable(name: str, request: Request) -> SandboxSettingsView:
                 raise HTTPException(status_code=409, detail=NO_CLIENT)
             info = await _sandbox_call(request, client.get(box.sandbox_id))
             if info is not None and info.state is SandboxState.RUNNING:
-                # End every process in it and clear Python's user site first: the image runs
-                # unisolated python at boot, when a restart has given sudo back
+                # End every process in it and clear Python's user site first: at the next start
+                # the image runs unisolated python from the home, with sudo, before PartyFact
                 await _sandbox_call(
                     request,
                     client.exec(box.sandbox_id, reusable.reused_reset_argv("end"),
@@ -245,7 +244,6 @@ async def stop_reusable(name: str, request: Request) -> SandboxSettingsView:
                 )
             if info is not None and info.state is not SandboxState.STOPPED:
                 await _sandbox_call(request, client.stop(box.sandbox_id))
-            await reusable.retire(conn, sandbox_id=box.sandbox_id, reason=reusable.RETIRED_BY_OWNER)
         view = await settings_view(request, conn, owner)
     emit_security_audit("reusable_sandbox_stopped", actor=owner, details={"sandbox": box.name})
     return view

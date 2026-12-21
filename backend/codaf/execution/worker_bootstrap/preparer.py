@@ -25,14 +25,13 @@
    as ``sandbox-agent``. Claude launches no longer read theirs (``--setting-sources=``, #239);
    the managed drop-in carries the same gateway env and ``apiKeyHelper``.
 
-**Reusable Sandboxes (#290).** ``harden`` runs only steps 1-6, once, when PartyFact creates one,
-and records the kernel's boot id. Before each run in it, ``check_reused`` says whether that
-hardening is intact, restarted (a restart keeps only the home and gives the image's sudo back)
-or from another PartyFact version, and ``prepare_reused`` checks it again, runs the preflight,
-ends every process an earlier run left, clears what a later process would load on its own
-(Python's user site, Codex's global instructions, the skill dirs), refuses a home with a file
-only root could have made, and then does steps 7-8 for the run. A reusable Sandbox is never
-hardened twice: one that restarted is retired.
+**Reusable Sandboxes (#290).** ``harden`` runs only steps 1-6, when PartyFact creates one and
+again after each restart (a restart keeps only the home and gives the image's sudo back), and
+records the kernel's boot id. Before each run in it, ``check_reused`` says whether that
+hardening is intact, restarted or from another PartyFact version, and ``prepare_reused`` checks
+it again, runs the preflight, ends every process an earlier run left, clears what a later
+process would load on its own (Python's user site, Codex's global instructions, the skill dirs),
+refuses a home with a file only root could have made, and then does steps 7-8 for the run.
 
 Exactly two commands ever run as root, both with fixed argv: the install step and the start
 step. The skills step runs after the privilege drop and the preflight, so it cannot run as
@@ -91,7 +90,8 @@ INSTALL_SH = (
     'set -e; install -D -o root -g root -m 0700 "$2" "$3"; rm -f "$2"; '
     'printf "%s  %s\\n" "$1" "$3" | sha256sum -c --status || { rm -f "$3"; exit 1; }'
 )
-START_SH = 'nohup sudo -n /bin/bash "$1" >/dev/null 2>&1 </dev/null &'
+# Absolute paths (#290): after a reusable Sandbox restarts, nothing here may come from a PATH
+START_SH = '/usr/bin/nohup /usr/bin/sudo -n /bin/bash "$1" >/dev/null 2>&1 </dev/null &'
 POLL_SH = (
     'if [ -e "$2" ]; then echo FAILED; head -c 512 "$2"; '
     'elif [ -e "$1" ]; then echo DONE; head -c 256 "$1"; '
@@ -249,20 +249,31 @@ class SandboxWorkerPreparer:
 
     # --- reusable Sandboxes (#290) ------------------------------------------------------------
 
-    async def harden(self, sandbox_client: SandboxClient, attempt: WorkerAttempt) -> Hardening:
-        """Steps 1-6 only, once, for a reusable Sandbox's own bootstrap ``attempt``
-        (``shared_sandbox``, no approvals), on the Sandbox PartyFact just created."""
+    async def harden(
+        self,
+        sandbox_client: SandboxClient,
+        attempt: WorkerAttempt,
+        *,
+        warehouse_id: str | None = None,
+    ) -> Hardening:
+        """Steps 1-6 only, for a reusable Sandbox's own bootstrap ``attempt`` (``shared_sandbox``,
+        no approvals): when PartyFact creates it, and again after each restart.
+
+        ``warehouse_id``: the one it was hardened with before, so a re-harden discovers nothing
+        (discovery runs the CLI, which reads ``~/.databrickscfg`` from the persisted home). An
+        install setting still wins.
+        """
         if not attempt.shared_sandbox or attempt.approved_commands:
             raise ValueError("a reusable Sandbox's bootstrap is shared and has no approvals")
         checks: list[PreflightCheck] = []
 
         async def steps() -> Hardening:
-            warehouse_id, plan = await self._root(sandbox_client, attempt, checks)
+            used, plan = await self._root(sandbox_client, attempt, checks, warehouse_id)
             return Hardening(
                 attempt_id=attempt.attempt_id,
                 run_id=attempt.run_id,
                 run_folder=attempt.run_folder,
-                warehouse_id=warehouse_id,
+                warehouse_id=used,
                 manifest_sha256=_manifest_sha256(plan),
                 boot_id=await self._boot_id(sandbox_client, attempt),
             )
@@ -375,10 +386,18 @@ class SandboxWorkerPreparer:
         )
 
     async def _root(
-        self, client: SandboxClient, attempt: WorkerAttempt, checks: list[PreflightCheck]
+        self,
+        client: SandboxClient,
+        attempt: WorkerAttempt,
+        checks: list[PreflightCheck],
+        known_warehouse: str | None = None,
     ) -> tuple[str, BootstrapPlan]:
         """Steps 1-6: the root bootstrap, its verification and the preflight."""
-        warehouse_id = await self._warehouse(client, attempt)
+        warehouse_id = (
+            validate_warehouse_id(known_warehouse)
+            if known_warehouse and not self.settings.warehouse_id
+            else await self._warehouse(client, attempt)
+        )
         plan = self._plan(attempt, warehouse_id)
         await self._install_and_start(client, attempt, render_bootstrap_script(plan))
         await self._await_sentinel(client, attempt)
@@ -454,7 +473,7 @@ class SandboxWorkerPreparer:
         staged = staging_path(attempt.attempt_id)
         await client.upload(attempt.sandbox_id, staged, data, mode=0o600)
         digest = hashlib.sha256(data).hexdigest()
-        install = ("sudo", "-n", "/bin/sh", "-c", INSTALL_SH, "pf-install", digest, staged,
+        install = ("/usr/bin/sudo", "-n", "/bin/sh", "-c", INSTALL_SH, "pf-install", digest, staged,
                    BOOTSTRAP_SCRIPT_PATH)
         await self._exec(client, attempt, install, "bootstrap install")
         start = ("/bin/sh", "-c", START_SH, "pf-start", BOOTSTRAP_SCRIPT_PATH)

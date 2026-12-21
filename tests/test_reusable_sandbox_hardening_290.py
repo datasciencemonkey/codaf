@@ -168,3 +168,17 @@ def test_the_reset_clears_python_and_codex_startup_files_even_when_locked(
     assert reset("start") == "PF_OK"
     assert not (tmp_path / ".claude/skills").exists()
     assert tool.stat().st_mode & 0o6000 == 0  # the agent's own setuid bit, dropped
+
+
+async def test_hardening_again_after_a_restart_reads_and_runs_nothing_from_the_home() -> None:
+    client, image, run, _prep, hardening = await _hardened()
+    image.installed.clear()  # a restart reset everything but the home
+    image.boot_id = "1f726af0-fc41-4d51-bfb3-80206d728bc1"
+    client.exec_calls.clear()
+    # A fresh preparer has no warehouse cached: the recorded one is used, nothing discovered
+    again = await _preparer().harden(client, _shared(run), warehouse_id=hardening.warehouse_id)
+    argvs = [c.argv for c in client.exec_calls]
+    assert all(a[0].startswith("/") for a in argvs)  # absolute programs, never a PATH lookup
+    assert not any(a[:3] == ("/usr/bin/python3", "-I", "-c") for a in argvs)  # no discovery
+    assert "/usr/bin/nohup /usr/bin/sudo -n /bin/bash" in preparer.START_SH
+    assert (again.warehouse_id, again.boot_id) == (hardening.warehouse_id, image.boot_id)

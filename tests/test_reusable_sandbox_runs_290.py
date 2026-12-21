@@ -60,8 +60,10 @@ class _ReusePrepare:
         self.calls.append("new")
         return _prepared(attempt)
 
-    async def harden(self, client: Any, attempt: WorkerAttempt) -> Hardening:
-        self.calls.append("harden")
+    async def harden(
+        self, client: Any, attempt: WorkerAttempt, *, warehouse_id: str | None = None
+    ) -> Hardening:
+        self.calls.append(f"harden:{warehouse_id}")
         self.hardened.append(attempt)
         return Hardening(attempt.attempt_id, attempt.run_id, attempt.run_folder,
                          "abcdef0123456789", "e" * 64, "c" * 36)
@@ -117,6 +119,10 @@ async def _reuse(db: psycopg.AsyncConnection, rig: _Rig, *, status: str = "ready
     info = await rig.client.create(SandboxSpec(name=BOX, idle_timeout_seconds=600,
                                                persistence_enabled=True, sandbox_id=BOX))
     hardening = dataclasses.replace(HARDENING, platform_updated_at=info.updated_at)
+    # The reset answers like the real one in a clean home
+    rig.client.add_exec_handler(
+        lambda c: ExecResult(0, "PF_OK\n", "") if "pf-reset" in c.argv else None
+    )
     await db.execute(
         """
         INSERT INTO codaf.reusable_sandboxes
@@ -293,14 +299,15 @@ async def test_restart_recovery_and_the_reaper_never_delete_a_reusable_sandbox(
 
 
 @pytest.mark.parametrize("how", ["stopped", "restarted", "drifted"])
-async def test_a_stopped_restarted_or_older_sandbox_is_retired_never_started_or_hardened(
+async def test_a_stopped_restarted_or_older_sandbox_is_hardened_again_and_reused(
     how: str, pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any
 ) -> None:
+    """Owner decision: start it, run the root bootstrap again, then the run goes on in it."""
     await _seed(db_conn, 7)
     prepare = _ReusePrepare(state="drifted" if how == "drifted" else "intact")
     rig = _Rig(prepare=prepare, result={"status": "failed", "exit_code": 1})
     await _reuse(db_conn, rig)
-    if how in {"stopped", "restarted"}:  # its 24 h cap, or a Stop (any run's agent can stop it)
+    if how in {"stopped", "restarted"}:  # a Stop, the 24 h cap, or anyone's call
         await rig.client.stop(BOX)
     if how == "restarted":  # and started again (the owner going in, or an agent's exec)
         await rig.client.start(BOX)
@@ -313,15 +320,21 @@ async def test_a_stopped_restarted_or_older_sandbox_is_retired_never_started_or_
         await worker.tick()
     finally:
         await worker.stop()
+    assert rig.client.starts == ([] if how == "restarted" else [BOX])
+    assert rig.client.stops == ([BOX] if how == "drifted" else [])  # only to drop an old version
+    [shared] = prepare.hardened
+    assert shared.shared_sandbox and shared.run_id == "box-0a1b2c3d4e"
+    # The recorded warehouse (no discovery from the home); the reset came first
+    assert prepare.calls[-2:] == ["harden:abcdef0123456789", f"prepare:{shared.attempt_id}"]
+    assert _resets(rig)[0] == "start"
+    status, _, stored = await _box_row(db_conn)
+    new = Hardening.from_json(stored)
+    info = await rig.client.get(BOX)
+    assert status == "ready" and new is not None and info is not None
+    assert (new.attempt_id, new.platform_updated_at) == (shared.attempt_id, info.updated_at)
+    assert await reusable.get_setting(db_conn, OWNER) == ("reuse", BOX)
     state, summary, _, _ = await _run(db_conn, "run_7")
-    reason = {"stopped": reusable.RETIRED_STOPPED, "restarted": reusable.RETIRED_RESTARTED,
-              "drifted": reusable.RETIRED_DRIFTED}[how]
-    assert state == "needs_human" and reason in summary
-    status, why, _ = await _box_row(db_conn)
-    assert (status, why) == ("retired", reason)
-    assert await reusable.get_setting(db_conn, OWNER) == ("new_each_run", None)
-    assert (rig.client.starts, rig.client.stops, prepare.hardened) == ([], [], [])
-    assert "prepare:att-box1" not in prepare.calls
+    assert state == "needs_human" and "status=failed" in summary  # the run itself ran
     _kept(rig, await _attempts(db_conn))
 
 
@@ -411,7 +424,7 @@ async def test_the_worker_creates_and_hardens_a_reusable_sandbox_once(
         assert info.idle_timeout_seconds == 0  # never idle-stops (owner decision)
         assert box.status == "ready" and box.hardening is not None
         assert box.hardening.platform_updated_at == info.updated_at
-        assert prepare.calls == ["harden"]
+        assert prepare.calls == ["harden:None"]
         assert await reusable.get_setting(db_conn, OWNER) == ("reuse", created.sandbox_id)
         return
     expected = "sudo still allowed" if case == "hardening_failed" else "cut off"
