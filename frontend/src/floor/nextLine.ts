@@ -23,6 +23,8 @@ export interface NextLineInput {
   shipped: number;
   /** The first-run tutorial's line for its current step (rule 10); null or absent after it. */
   firstRun?: string | null;
+  /** The first-run stage shows both sign-in cards inline, so rules 4 and 5 need no button. */
+  firstRunInline?: boolean;
 }
 
 export type NextAction = "retry" | "sign_in" | "review" | "connect_github" | "resume";
@@ -50,6 +52,9 @@ export function nextLine(i: NextLineInput): NextLine {
   if (i.waiting > 0) {
     const text = i.waiting === 1 ? "1 run is waiting for you." : `${i.waiting} runs are waiting for you.`;
     return line(text, { kind: "review", label: "Review" });
+  }
+  if (i.firstRun && i.firstRunInline && (i.github === "disconnected" || i.background === "off")) {
+    return line(i.firstRun);
   }
   if (i.github === "disconnected") {
     return line("Connect GitHub so runs can open pull requests.", { kind: "connect_github", label: "Connect" });
