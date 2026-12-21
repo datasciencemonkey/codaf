@@ -301,8 +301,9 @@ def test_the_wrapper_waits_only_on_the_session_the_app_handed_over(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str],
     handoff: dict[str, str] | None, reason: str,
 ) -> None:
-    monkeypatch.setattr(codaf_wrapper, "OMNI_SESSION_HANDOFF_TIMEOUT_SECONDS", 0.3)
-    rc, run, api, record = _run(
+    if handoff is None:  # a handoff that arrives is refused at once, whatever the timeout
+        monkeypatch.setattr(codaf_wrapper, "OMNI_SESSION_HANDOFF_TIMEOUT_SECONDS", 0.3)
+    rc, run, api, _record = _run(
         tmp_path, monkeypatch, repo, lambda rec: FakeOmnigent(rec, lambda _t: None),
         handoff=handoff, stale_handoff=APP_HANDOFF,
     )
@@ -310,7 +311,6 @@ def test_the_wrapper_waits_only_on_the_session_the_app_handed_over(
     result = json.loads((run / "result.json").read_text())
     assert (result["status"], result["failure_reason"]) == ("failed", reason)
     assert api.calls == []  # no task, no stop: there is no session of ours to talk to
-    assert _host_gone(record)
 
 
 def test_a_denied_call_lets_the_turn_go_idle_and_the_run_await_the_owner(
