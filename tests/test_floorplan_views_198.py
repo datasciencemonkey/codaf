@@ -261,8 +261,8 @@ def _by_id(view: dict[str, Any]) -> dict[str, dict[str, Any]]:
 # --- GET /api/floor --------------------------------------------------------------------------
 
 
-def _secure_code_broker(state: str) -> FakeCredentialBroker:
-    broker = FakeCredentialBroker(state=state)
+def _secure_code_broker(state: str, ttl: int = 21600) -> FakeCredentialBroker:
+    broker = FakeCredentialBroker(state=state, remaining_ttl_seconds=ttl)
     SecureCodeSignIn(workspace_host="https://ws.example", broker=broker)
     return broker
 
@@ -332,19 +332,30 @@ async def test_a_queued_run_waits_on_github_until_it_is_connected(
     assert (await _json(app, "/api/floor/runs/run-q"))["needs_you"] is None
 
 
+@pytest.mark.parametrize(
+    ("state", "ttl", "limit_minutes", "reason"),
+    [
+        ("UNAUTHENTICATED", 21600, None, "sign_in"),  # #272: signed out
+        ("RUNNING", 3 * 3600, None, "sign_in"),  # #278: under the default 240-minute limit
+        ("RUNNING", 3 * 3600, 120, None),  # the sign-in outlasts this factory's limit
+    ],
+)
 async def test_a_queued_run_waits_on_the_secure_code_sign_in(
-    db_conn: psycopg.AsyncConnection,
+    db_conn: psycopg.AsyncConnection, state: str, ttl: int, limit_minutes: int | None,
+    reason: str | None,
 ) -> None:
-    # #272: signed out, the worker's Gate #6 (auth runway) holds every queued run, so a run the
-    # owner just started would sit queued with no reason; Needs you says to sign in instead
-    await _factory(db_conn)
+    # The worker's Gate #6 (auth runway) holds a queued run while the sign-in has less time left
+    # than the run's wall-clock limit (none at all signed out), so a run the owner just started
+    # would sit queued with no reason; Needs you says to sign in again instead
+    limit = {} if limit_minutes is None else {"wall_clock_limit_minutes": limit_minutes}
+    await _factory(db_conn, **limit)
     await _run(db_conn, "run-q", state="queued")
-    app = _app(db_conn, _secure_code_broker("UNAUTHENTICATED"))
+    app = _app(db_conn, _secure_code_broker(state, ttl))
     app.state.github_vault = GitHubTokenVault(client_id="Iv1.test")
     app.state.github_vault.set_token_for_testing("gho_test_memory_only", scopes=("repo",))
 
     run = await _json(app, "/api/floor/runs/run-q")
-    assert run["needs_you"] == {"reason": "sign_in", "approval_ids": []}
+    assert (run["needs_you"] or {}).get("reason") == reason
 
 
 async def test_floor_needs_you_names_the_runs_pending_approvals(

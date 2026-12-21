@@ -81,7 +81,7 @@ from codaf.api.views import (
 from codaf.auth.secure_code import SecureCodeError, sign_in_for
 from codaf.bootstrap.verifier import inspect_installed_tools
 from codaf.db.pool import request_db_connection
-from codaf.db.repos import MAIN_AGENT_INTAKE_SOURCE, MAX_PENDING_PROPOSALS
+from codaf.db.repos import MAIN_AGENT_INTAKE_SOURCE, MAX_PENDING_PROPOSALS, FactoryConfig
 from codaf.execution import approvals, omni
 from codaf.execution.artifacts import safe_read_input_question
 from codaf.github.links import _trusted_repo_base, trusted_issue_url
@@ -172,7 +172,8 @@ _BASE_SQL = f"""
            EXISTS (
                SELECT 1 FROM codaf.messages m
                WHERE m.run_id = r.run_id AND m.direction = 'owner_to_run'
-           )
+           ),
+           f.config ->> 'wall_clock_limit_minutes'
     FROM codaf.runs r
     JOIN seqs s ON s.run_id = r.run_id
     JOIN codaf.factories f ON f.factory_id = r.factory_id
@@ -191,7 +192,7 @@ _BASE_KEYS = (
     "track", "title", "factory_id", "issue_number", "launched_by", "archived_at",
     "seq", "latest", "sandbox_name", "sandbox_state", "sandbox_created_at", "launched_at",
     "result_at", "sandbox_ended_at", "deleted_at", "omni_host_id", "omni_session_id",
-    "has_requests", "has_pending_requests", "answered",
+    "has_requests", "has_pending_requests", "answered", "wall_clock_limit_minutes",
 )
 _DETAIL_SQL = """
     SELECT r.run_id, ev.newest_at, COALESCE(ev.n, 0), rr.data, ep.data
@@ -228,12 +229,41 @@ class _Missing(NamedTuple):
 
     sign_in: bool  # the secure-code sign-in (``_secure_code_signed_out``)
     github: bool  # #258: the worker starts no queued run until GitHub is connected
+    # #278: what Gate #6 compares with a queued run's wall-clock limit; None when unreadable
+    auth_ttl_seconds: int | None
 
 
 async def _missing(request: Request) -> _Missing:
     vault = getattr(request.app.state, "github_vault", None)
     github = vault is None or not vault.status().get("authenticated")
-    return _Missing(sign_in=await _secure_code_signed_out(request), github=github)
+    return _Missing(
+        sign_in=await _secure_code_signed_out(request), github=github,
+        auth_ttl_seconds=await _auth_ttl_seconds(request),
+    )
+
+
+async def _auth_ttl_seconds(request: Request) -> int | None:
+    """The sign-in's seconds left as the worker's Gate #6 reads them: the same broker object
+    (``runtime`` gives the app and the worker one), so the Floor and the Gate agree."""
+    try:
+        return int(await request.app.state.broker.remaining_ttl_seconds())
+    except Exception:  # no hold shown rather than a page that fails
+        return None
+
+
+_DEFAULT_WALL_CLOCK_MINUTES = int(FactoryConfig.model_fields["wall_clock_limit_minutes"].default)
+
+
+def _short_runway(row: dict[str, Any], missing: _Missing) -> bool:
+    """Gate #6 (auth runway) holds this queued run: the sign-in ends before the run's
+    wall-clock limit would (``FactoryConfig.wall_clock_limit_minutes``, 240 by default)."""
+    if missing.auth_ttl_seconds is None:
+        return False
+    try:
+        limit = int(row["wall_clock_limit_minutes"])
+    except (TypeError, ValueError):  # unset: the config's default, as the worker parses it
+        limit = _DEFAULT_WALL_CLOCK_MINUTES
+    return missing.auth_ttl_seconds < limit * 60
 
 
 def _sign_in_required(row: dict[str, Any], signed_out: bool) -> bool:
@@ -247,8 +277,9 @@ def _needs_you_reason(row: dict[str, Any], missing: _Missing) -> str | None:
     if row["state"] == "queued":
         if missing.github:
             return "connect_github"
-        # #272: signed out, Gate #6 (auth runway) holds every queued run without a word
-        return "sign_in" if missing.sign_in else None
+        # Gate #6 (auth runway) holds a queued run without a word: signed out (#272), or in the
+        # sign-in's last hours, once less is left than the run's wall-clock limit (#278)
+        return "sign_in" if missing.sign_in or _short_runway(row, missing) else None
     signed_out = missing.sign_in
     if row["state"] == "awaiting_input":
         if row["has_pending_requests"]:
