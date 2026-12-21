@@ -227,6 +227,11 @@ Every Floor button is skinned through the **`--fp-btn-*` contract**: the base is
 - **Receipt** (`.fp-receipt`): the card collapsed in place to one 44 px line in a Rule box with no fill: bay · drawn mark (Ok check, or a muted cross for Denied) · verb (500, Ink) · mono time · mono subject, ellipsised.
 - **Overlay** (`.fp-overlay`): popover centred 8 px under the bar, max 520 px (560 px for Connections, room for the code beside its step track); sheet pinned right with 8 px inset, max 480 px, over the scrim. Head 22/28 title with a close icon button over a Rule.
 - **Switch** (`.fp-switch`): 36 × 20, knob 14 px travelling 16 px; on = Ink track, Canvas knob.
+- **Agent panel** (`.fp-agent`, S2 #210, `floor/agentPanel.styles.css`): `data-size` pill / dock / wide / full. Dock: 400 px, Surface, Rule border, 6 px radius, fixed in the gutter (`right: max(24px, (100% - 1168px) / 2)`, top aligned with the Next line, 24 px off the bottom), no shadow while it sits beside the Floor (`--shadow-lg` below 1180 px, where it overlays). Wide: `--agent-w-wide`, `--panel-glass` with the 20 px blur, `--shadow-lg`; the Floor under it goes to 0.4 opacity and inert. Full: from the bar to the bottom, right of an 88 px rail of the active runs (bay number + mark), the conversation held to a 960 px measure. Pill: 360 px at the gutter's bottom-right corner, `--shadow-lg`, one muted line of the last reply over the composer. Phone: the pill spans the bottom with 12 px margins; every open size is one bottom sheet from 8 px under the bar, 6 px top corners.
+  - **Conversation:** a ledger, not bubbles. A 24 px gutter holds a mono "YOU" or the agent glyph (a ring with a dot); text is Body 15/24. Each exchange opens on a Rule hairline; a day divider is a muted Label and a hairline. A reply is the A2UI surface without card chrome: the card title (unless it only repeats the owner's words) is an 11 px mono muted line, tables are hairline with mono uppercase heads, code keeps the console surface. Run chips are 28 px mono outline buttons ("Run 08 ↗").
+  - **In flight:** the step label ("Thinking", or the agent's own) and a mono elapsed timer until the first chunk; then a 2 × 18 px Lava caret under the newest chunk while it streams (the only Lava besides the next action), and each new block fades in over `--dur-1` (none under reduced motion). No shimmer.
+  - **Decisions under a turn:** the boxed card (Rule Strong, 6 px): 15/24 title, the proposed runs on hairlines, the agent's words quoted with "Agent-written", Deny (outline) and Approve run (Ink fill, Canvas text; never Lava). After a decision, one mono receipt line ("Approved 14:02").
+  - **Composer:** Canvas field in a Rule Strong box, 3 px radius, the focus ring on the box; 15/24 (16 px on phones); a 32 px Ink send button (44 px on phones), outlined and muted while it can't send.
 
 ### The runs surface (S1, `runs.styles.css`)
 
@@ -244,7 +249,7 @@ State-driven, one-shot, CSS only: a segment draws in and the mark slides to the 
 
 ### Motion
 
-On one clock (`--beat` 70 ms): `--dur-1` 140 ms for hover and colour, `--dur-2` 280 ms for dots, chevrons and the switch; `--dur-3` 420 ms and `--dur-4` 700 ms are reserved for S1–S6 choreography. `--ease-out` (`cubic-bezier(0.16, 1, 0.3, 1)`) everywhere; `--ease-snap` (`cubic-bezier(0.34, 1.4, 0.64, 1)`) only for approve and ship. Under `prefers-reduced-motion: reduce`, all Floor transitions drop to 0 s and press scaling is off.
+On one clock (`--beat` 70 ms): `--dur-1` 140 ms for hover and colour, `--dur-2` 280 ms for dots, chevrons and the switch; `--dur-3` 420 ms and `--dur-4` 700 ms are reserved for S1–S6 choreography. The agent panel's stretch to a wider size is laid out at its final width and revealed from its right edge by a GSAP `clip-path` tween over `--dur-3` (narrowing is instant); the Floor's dim under it is an opacity change over `--dur-2`. `--ease-out` (`cubic-bezier(0.16, 1, 0.3, 1)`) everywhere; `--ease-snap` (`cubic-bezier(0.34, 1.4, 0.64, 1)`) only for approve and ship. Under `prefers-reduced-motion: reduce`, all Floor transitions drop to 0 s and press scaling is off.
 
 ## Do's and Don'ts
 
@@ -264,7 +269,7 @@ On one clock (`--beat` 70 ms): `--dur-1` 140 ms for hover and colour, `--dur-2` 
 
 ### Don't:
 - **Don't** add cards, KPI tiles, sidebars or tinted status pills to the Floor.
-- **Don't** put glass anywhere but the top bar and, from its slice, the agent panel at 0.94.
+- **Don't** put glass anywhere but the top bar and the agent panel at Wide and Full (and the Full rail), at 0.94.
 - **Don't** use `--ease-snap` for anything but approve and ship.
 - **Don't** use icon-font glyphs for state; use the authored 1.5 px SVG marks.
 - **Don't** use a radius other than 0, 3 px or 6 px.
