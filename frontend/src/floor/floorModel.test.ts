@@ -27,7 +27,7 @@ const command = (id: string, repo: string): ApprovalView => ({
 });
 
 describe("floorModel repo counts", () => {
-  it("counts each repo's Needs you entries and Working bays the way the sections draw them", () => {
+  it("counts a run that needs the owner as needs you, not as working, as the server does (#302)", () => {
     const held = { reason: "connect_github" as const, approval_ids: [] };
     const view: RunsView = {
       runs: [
@@ -47,19 +47,31 @@ describe("floorModel repo counts", () => {
     };
     const model = floorModel(view, [command("command:1", "acme/connector"), command("command:2", "acme/connector")]);
     expect(model.working.map((r) => r.seq)).toEqual([5, 6, 7]);
-    // Needs you holds two cards for acme/connector and acme/mcp's stopped run; the held runs are
-    // bays under Working, and the chip's number is still each repo's unfinished runs
+    // acme/connector: run 05 (its two cards are one run's ask, counted once) and the held run
+    // 06. acme/mcp: the held run 07 and the stopped run 04. The held runs are still bays under
+    // Working, and the chip's number is each repo's unfinished runs
     expect(model.repos.map(({ repo, needs_you, working, shipped, unfinished }) => [repo, needs_you, working, shipped, unfinished])).toEqual([
-      ["acme/connector", 2, 2, 3, 2],
-      ["acme/mcp", 1, 1, 0, 2],
+      ["acme/connector", 2, 0, 3, 2],
+      ["acme/mcp", 2, 0, 0, 2],
     ]);
+    // A card with no run of its own (a proposal) is counted on its own
+    const proposal = floorModel({ ...view, runs: [] }, [{ ...command("run_proposal:1", "acme/connector"), run_id: null }]);
+    expect(proposal.repos[0]).toMatchObject({ needs_you: 1, working: 0 });
   });
 
-  it("keeps a stopped run that was tried again out of Working: the new attempt carries on (#260)", () => {
-    // The retry route leaves the parent needs_human; only the latest attempt asks (needs_you)
-    const parent = fakeRunView({ run_id: "run_01", seq: 1, state: "needs_human", needs_you: null, can_cancel: false });
-    const child = fakeRunView({ run_id: "run_02", seq: 2, attempt: 2 });
-    const model = floorModel({ runs: [child, parent], repos: [fakeRepoSummary()], shipped_total: 0, shipped_cursor: null, archived_total: 0 }, []);
-    expect([model.working.map((r) => r.seq), model.stopped.map((r) => r.seq), model.waiting]).toEqual([[2], [1], []]);
+  it("draws an attempt chain as one row: the newest attempt, with the ones it retried inside it (#293)", () => {
+    const first = fakeRunView({ run_id: "run_01", seq: 1, state: "needs_human", needs_you: null, can_cancel: false });
+    const second = fakeRunView({ run_id: "run_02", seq: 2, attempt: 2, state: "failed", can_cancel: false, parent_run_id: "run_01" });
+    const third = fakeRunView({ run_id: "run_03", seq: 3, attempt: 3, parent_run_id: "run_02" });
+    // A relaunch of the same ticket names no parent, and a parent that has left the view is not drawn
+    const alone = fakeRunView({ run_id: "run_04", seq: 4, state: "cancelled", can_cancel: false, parent_run_id: "run_gone" });
+    const model = floorModel({ runs: [third, alone, second, first], repos: [fakeRepoSummary()], shipped_total: 0, shipped_cursor: null, archived_total: 0 }, []);
+    expect([model.working.map((r) => r.seq), model.stopped.map((r) => r.seq)]).toEqual([[3], [4]]);
+    expect(model.earlier.get("run_03")?.map((r) => r.seq)).toEqual([2, 1]);
+    expect(model.earlier.get("run_04")).toBeUndefined();
+    // The retry route leaves the parent needs_human with nothing waiting (#260): not Working, no ask
+    expect(model.waiting).toEqual([]);
+    // The repo's bays are counted as the sections draw them: one for the chain
+    expect(model.repos[0]).toMatchObject({ working: 1, unfinished: 1 });
   });
 });

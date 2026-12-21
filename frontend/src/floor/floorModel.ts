@@ -16,6 +16,11 @@ export interface FloorModel {
   working: RunView[];
   shipped: RunView[];
   stopped: RunView[];
+  /**
+   * The attempts each drawn run retried or resumed, newest first, by its run id (#293): an
+   * attempt chain is one row, the newest attempt's, and these are drawn inside its open bay.
+   */
+  earlier: Map<string, RunView[]>;
   queued: number;
   shippedTotal: number;
   /** Every repo the runs span, in the server's order, with the counts above. */
@@ -39,13 +44,40 @@ export const WORKING_STATES: ReadonlySet<string> = new Set([
 export const bayNumber = (seq: number | null | undefined) =>
   seq === null || seq === undefined ? null : String(seq).padStart(2, "0");
 
+/**
+ * An attempt chain as one row (#293): `parent_run_id` names the attempt a run retried or resumed
+ * (#278). A run another run names is superseded: it is not a row of its own under Working or
+ * Stopped, and the newest attempt carries it. A parent that is not in the view is not drawn.
+ */
+function attemptChains(all: readonly RunView[]): { superseded: Set<string>; earlier: Map<string, RunView[]> } {
+  const byId = new Map(all.map((r) => [r.run_id, r]));
+  const superseded = new Set(
+    all.flatMap((r) => (r.parent_run_id && r.parent_run_id !== r.run_id && byId.has(r.parent_run_id) ? [r.parent_run_id] : []))
+  );
+  const earlier = new Map<string, RunView[]>();
+  for (const head of all) {
+    if (superseded.has(head.run_id)) continue;
+    const chain: RunView[] = [];
+    const seen = new Set([head.run_id]);
+    for (let p = byId.get(head.parent_run_id ?? ""); p && !seen.has(p.run_id); p = byId.get(p.parent_run_id ?? "")) {
+      chain.push(p);
+      seen.add(p.run_id);
+    }
+    if (chain.length) earlier.set(head.run_id, chain);
+  }
+  return { superseded, earlier };
+}
+
 export function floorModel(runs: RunsView | null, approvals: readonly ApprovalView[]): FloorModel {
   const all = runs?.runs ?? [];
+  const { superseded, earlier } = attemptChains(all);
   const stoppedAsks = all.filter((r) => r.needs_you?.reason === "stopped");
   const asked = new Set(stoppedAsks.map((r) => r.run_id));
   // A kind newer than this build has no card, so it is not counted either
   const cards = approvals.filter((a) => a.status === "pending" && KNOWN_KINDS.has(a.kind));
-  const working = all.filter((r) => r.pr === null && WORKING_STATES.has(r.state) && !asked.has(r.run_id));
+  // Its own row: not an ask in Needs you, and not an attempt a newer one carries
+  const own = (r: RunView) => r.pr === null && !asked.has(r.run_id) && !superseded.has(r.run_id);
+  const working = all.filter((r) => own(r) && WORKING_STATES.has(r.state));
   const inRepo = (repo: string) => (x: { repo: string | null }) => x.repo === repo;
   return {
     waiting: [...cards.map((a) => a.approval_id), ...stoppedAsks.map((r) => `stopped:${r.run_id}`)],
@@ -53,13 +85,25 @@ export function floorModel(runs: RunsView | null, approvals: readonly ApprovalVi
     stoppedAsks,
     working,
     shipped: all.filter((r) => r.pr !== null),
-    stopped: all.filter((r) => r.pr === null && !WORKING_STATES.has(r.state) && !asked.has(r.run_id)),
+    stopped: all.filter((r) => own(r) && !WORKING_STATES.has(r.state)),
+    earlier,
     queued: all.filter((r) => r.state === "queued").length,
     shippedTotal: runs?.shipped_total ?? 0,
     repos: (runs?.repos ?? []).map((r) => {
-      const bays = working.filter(inRepo(r.repo)).length;
-      const stopped = stoppedAsks.filter(inRepo(r.repo)).length;
-      return { ...r, needs_you: cards.filter(inRepo(r.repo)).length + stopped, working: bays, unfinished: bays + stopped };
+      const bays = working.filter(inRepo(r.repo));
+      // A bay that needs the owner (an approval, a sign-in, GitHub) counts as needs you, not as
+      // working, as the server's own summary does (#302); it is still drawn under Working
+      const asking = [...bays.filter((b) => b.needs_you !== null), ...stoppedAsks.filter(inRepo(r.repo))];
+      const asked = new Set(asking.map((b) => b.run_id));
+      const theirs = new Set(asking.flatMap((b) => b.needs_you?.approval_ids ?? []));
+      // A card is counted once: with its run when that run asks, else on its own (a proposal)
+      const loose = cards.filter(inRepo(r.repo)).filter((c) => !theirs.has(c.approval_id) && !(c.run_id !== null && asked.has(c.run_id)));
+      return {
+        ...r,
+        needs_you: asking.length + loose.length,
+        working: bays.filter((b) => b.needs_you === null).length,
+        unfinished: bays.length + stoppedAsks.filter(inRepo(r.repo)).length,
+      };
     }),
   };
 }

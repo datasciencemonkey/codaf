@@ -65,7 +65,7 @@ describe("Archive", () => {
     // The two attempts of run 20 are one row; a page of ten runs, then the older one
     await waitFor(() => expect(within(page).getAllByRole("listitem")).toHaveLength(9));
     const chain = within(page).getByRole("listitem", { name: "Run 20" });
-    expect(within(chain).getByText("2 attempts")).toBeTruthy();
+    expect(within(chain).getByText("Stopped · 2 attempts")).toBeTruthy();
     await act(async () => fireEvent.click(within(page).getByRole("button", { name: "Show older" })));
     await waitFor(() => expect(within(page).getAllByRole("listitem")).toHaveLength(10));
     expect(within(page).queryByRole("button", { name: "Show older" })).toBeNull();
@@ -131,11 +131,11 @@ describe("Archive", () => {
     await settled();
     const shipped = screen.getByRole("region", { name: /^Shipped/ });
     await act(async () => fireEvent.click(within(shipped).getByRole("button", { name: "Show all 12" })));
-    await waitFor(() => expect(shipped.querySelectorAll(".fp-run-ledger")).toHaveLength(12));
+    await waitFor(() => expect(shipped.querySelectorAll(".fp-run:not(.fp-run-bay)")).toHaveLength(12));
     window.location.hash = "#floor/run/run_01mcp";
     await act(async () => fireEvent.click(await screen.findByRole("button", { name: "Archive run 01" })));
 
-    await waitFor(() => expect(shipped.querySelectorAll(".fp-run-ledger")).toHaveLength(11));
+    await waitFor(() => expect(shipped.querySelectorAll(".fp-run:not(.fp-run-bay)")).toHaveLength(11));
     expect(shipped.querySelector('[data-run-id="run_01mcp"]')).toBeNull();
   });
 

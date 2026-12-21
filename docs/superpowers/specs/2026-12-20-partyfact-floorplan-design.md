@@ -88,9 +88,9 @@ PartyFact becomes one drawing: a plan view of a factory floor, with the owner as
 - XP, levels, streaks, badges, leaderboards, achievement toasts: progress not tied to real state.
 - Confetti, particle bursts, screen shake.
 - A mascot or avatar for the agent.
-- Isometric conveyor-belt art, gears, skeuomorphic machines: illustration that is not data.
+- Isometric conveyor-belt art, gears, skeuomorphic machines: illustration that is not data. (One exception, by the owner's decision, #293: a working run's status glyph is a small conveyor, drawn flat in the plan's hairlines. It is data: it is there only while the run is working or publishing, and its work piece stands at the run's station; §4.2 #29.)
 - Sound: the CSP sets `media-src 'none'`.
-- Ambient idle loops, breathing glows, shimmer skeletons.
+- Ambient idle loops, breathing glows, shimmer skeletons. (The conveyor's belt, #293, loops only while its run works: never idle.)
 - Countdown pressure, other than the real 24-hour sign-in expiry and real elapsed time.
 - Kanban drag-and-drop: the owner cannot move a run between states, so dragging would lie. (One exception, by the owner's decision: the owner may drag the agent panel, its pill anywhere in the window (#265) and, open, sideways by its header (#291). It moves a window, never a run or its state; §2.5.)
 - Rarity colours on output: an evidence pack is PASS, WARN or FAIL and nothing else.
@@ -684,7 +684,7 @@ All live in `frontend/src/floor/` unless noted. "State" means local component st
 ### 4.1 Rules
 
 1. **Every animation names the real state that triggers it.** No trigger, no animation.
-2. **Nothing loops.** Each animation plays once per state change and stops.
+2. **Nothing loops.** Each animation plays once per state change and stops. One exception, by the owner's decision (#293): the conveyor's belt runs for as long as its run is really working (#29), and stops with it.
 3. **One clock, one curve.** The beat is 70 ms; the curve is `cubic-bezier(0.16, 1, 0.3, 1)` (`--ease-out`). One overshoot curve, `--ease-snap`, is used for exactly two moments: approve and ship.
 4. **Input is never blocked.** Animations use `transform`, `opacity`, `clip-path` and SVG stroke properties. An element is interactive at its final position from frame one.
 5. **Interruptible.** A new state kills the running tween and goes to the new end state.
@@ -725,6 +725,7 @@ All live in `frontend/src/floor/` unless noted. "State" means local component st
 | 26 | Overlay presence | A popover or sheet opens or closes | The existing `useOverlayPresence` (`revealOverlay`, `dismissOverlay`) | Existing values | Instant |
 | 27 | Toast | An action resolves | The existing `revealNotice` | Existing values | Instant |
 | 28 | Press | Pointer down on any button | CSS `transform: scale(0.98)` | 70 ms | None |
+| 29 | Working belt (#293) | `RunView.state` is `running` or `publishing`, with an event in the last 60 s; the view was just read (not while PartyFact can't be reached); the tab is visible | The conveyor glyph moves, all CSS on the SVG with no script per frame: its belt links travel the loop, its five rollers turn, and its work piece is held at its stop, then rides towards the next and is replaced; the stop itself moves when `stage` changes | One link per 560 ms and one roller turn per 1,190 ms, linear; the piece's cycle 1,120 ms; all for as long as the run works. The stop's move 420 ms, ease-out, once | A still frame: the belt and the work piece at its stop |
 
 ### 4.3 The signature three.js moment: the Cell
 

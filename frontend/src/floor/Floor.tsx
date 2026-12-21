@@ -3,9 +3,11 @@ import type { RunsView, RunView } from "../api/types";
 import type { Session } from "../state/useSession";
 import { ArchiveLink } from "./ArchiveAction";
 import { floorHash, parseFloorHash } from "./floorRoute";
+import { SectionBelt } from "./Conveyor";
+import { anyBeltMoving } from "./conveyorModel";
 import { RepoBar } from "./RepoBar";
 import { RepoLane } from "./RepoLane";
-import { RunBay } from "./RunBay";
+import { RunBay, type HoldLift } from "./RunBay";
 import { RunBayLookup } from "./RunFeed";
 import { ShippedList, StoppedList, WorkingBays, type ListContext } from "./RunLists";
 import { bayLabel, lanesOf, orderRepos, type GitHubState, type RepoCounts } from "./runsModel";
@@ -49,6 +51,12 @@ export interface FloorProps {
    * says so with Try again.
    */
   runsFailed?: boolean;
+  /** The attempts each run retried or resumed (`floorModel.earlier`): one bay per chain (#293). */
+  earlier?: ReadonlyMap<string, readonly RunView[]>;
+  /** PartyFact can't be reached: the view is the last good read, so the conveyors hold (#293). */
+  unreachable?: boolean;
+  /** Lift a queued run's hold from its bay (#302): the Next line's own sign-in, connect or resume. */
+  onLift?: (kind: HoldLift) => void;
 }
 
 /** An empty list the Floor could not read: what happened and the next step, never "none". */
@@ -68,7 +76,7 @@ function Unread({ onRetry }: { onRetry?: () => void }) {
   );
 }
 
-export function Floor({ session, view, repos: counts, working, shipped, stopped, route, now, allowedHosts, github, runsFailed = false }: FloorProps) {
+export function Floor({ session, view, repos: counts, working, shipped, stopped, route, now, allowedHosts, github, runsFailed = false, earlier, unreachable = false, onLift }: FloorProps) {
   const { focusedRunId, repoFilter, group, navigate } = route;
   const actions = useBayActions(session);
   const history = useShippedHistory();
@@ -87,17 +95,27 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
   const laneScopes = repoFilter ? [repoFilter] : repos.map((r) => r.repo);
   const paged = group === "repo" ? laneScopes.flatMap((scope) => history.older(scope)) : history.older(repoFilter ?? "");
   const onScreen = [...groups.working, ...groups.shipped, ...paged, ...groups.stopped].some((r) => r.run_id === focusedRunId);
-  const orphan = useFocusedRun(focusedRunId, onScreen, view);
+  // An attempt a newer one carries (#293) is in the view but on no list: it opens alone from
+  // the view, with no read of its own, and closing it goes back to the bay that carries it
+  const carrier = useMemo(() => {
+    const heads = new Map<string, string>();
+    for (const [head, runs] of earlier ?? []) for (const r of runs) heads.set(r.run_id, head);
+    return heads;
+  }, [earlier]);
+  const carried = !onScreen && carrier.has(focusedRunId ?? "") ? view?.runs.find((r) => r.run_id === focusedRunId) : undefined;
+  const read = useFocusedRun(focusedRunId, onScreen || carried !== undefined, view);
+  const orphan = carried ? { run: carried, missing: false, failed: false } : read;
+  const focus = (runId: string | null) => navigate({ focusedRunId: runId ?? carrier.get(focusedRunId ?? "") ?? null });
 
   useEffect(() => {
     if (!focusedRunId) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("[role=dialog]")) return;
-      navigate({ focusedRunId: null });
+      navigate({ focusedRunId: carrier.get(focusedRunId) ?? null });
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [focusedRunId, navigate]);
+  }, [focusedRunId, navigate, carrier]);
 
   const ctx: ListContext = {
     now,
@@ -106,7 +124,10 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
     busyRunId: actions.busyRunId,
     showRepo: true,
     github,
-    onFocus: (runId) => navigate({ focusedRunId: runId }),
+    earlier,
+    unreachable,
+    onFocus: focus,
+    onLift,
     onCancel: actions.cancel,
     onRetry: actions.retry,
     // An archived run leaves the Floor, older Shipped pages included; its open bay closes, and
@@ -122,6 +143,7 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
     <ArchiveLink total={view?.archived_total} href={floorHash({ ...route, focusedRunId: null, overlay: null, archive: true })} />
   );
 
+  const asking = groups.working.filter((r) => r.needs_you !== null).length;
   const filtered = repoFilter ? repos.find((r) => r.repo === repoFilter) : null;
   const shippedTotal = repoFilter ? (filtered?.shipped ?? 0) : (view?.shipped_total ?? 0);
 
@@ -178,7 +200,15 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
         </>
       ) : (
         <>
-          <Section id="working" label="Working" count={runsFailed && groups.working.length === 0 ? null : groups.working.length}>
+          <Section
+            id="working"
+            label="Working"
+            // A bay that needs the owner (a sign-in, GitHub, an approval) is counted as that, not
+            // as working (#302): the count is what works, the note what waits on the owner
+            count={runsFailed && groups.working.length === 0 ? null : groups.working.length - asking}
+            note={asking > 0 ? `${asking} ${asking === 1 ? "needs" : "need"} you` : null}
+            adornment={<SectionBelt moving={!unreachable && anyBeltMoving(groups.working, now)} />}
+          >
             {groups.working.length > 0 ? (
               <WorkingBays runs={groups.working} ctx={ctx} />
             ) : runsFailed ? (
@@ -225,7 +255,10 @@ function OrphanBay({ run, ctx }: { run: RunView; ctx: ListContext }) {
     focused: true,
     showRepo: true,
     github: ctx.github,
+    earlier: ctx.earlier?.get(run.run_id),
+    unreachable: ctx.unreachable,
     onFocus: ctx.onFocus,
+    onLift: ctx.onLift,
     onCancel: ctx.onCancel,
     onRetry: ctx.onRetry,
     onArchive: ctx.onArchive,

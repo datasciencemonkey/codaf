@@ -32,6 +32,7 @@ export function fakeRunView(over: Partial<RunView> = {}): RunView {
     trace_url: null,
     pr: null,
     needs_you: null,
+    held_reason: null,
     outcome: { summary: null, reason: null },
     guardrails: {
       hook_denials_total: 0,
@@ -48,8 +49,6 @@ export function fakeRunView(over: Partial<RunView> = {}): RunView {
     chain_run_ids: [over.run_id ?? "run_08"],
     parent_run_id: null,
     waiting_for_sandbox: null,
-    // #304: the fake holds no queued run at the Gate; its Floor slice fills this in
-    held_reason: null,
     ...over,
   } satisfies RunView;
 }

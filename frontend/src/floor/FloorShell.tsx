@@ -308,6 +308,9 @@ export function FloorShell() {
                   working={model.working}
                   shipped={model.shipped}
                   stopped={model.stopped}
+                  earlier={model.earlier}
+                  unreachable={unreachable}
+                  onLift={act}
                   route={route}
                   now={now}
                   allowedHosts={allowedHosts}

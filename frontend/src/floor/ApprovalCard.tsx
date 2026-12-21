@@ -1,5 +1,4 @@
-import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { formatRelativeTime } from "./runText";
+import { useId, useRef, useState, type FormEvent, type HTMLAttributes, type ReactNode } from "react";
 import type { ApprovalView, RunView } from "../api/types";
 import { isShowableCommand, type Decision, type DecisionAction } from "../state/approvalDecisions";
 import {
@@ -13,9 +12,13 @@ import {
 } from "./approvalText";
 import { bayNumber } from "./floorModel";
 import { repoLabel } from "./runsModel";
+import { RowFrame, RowGlyph, RowNumber, RowTime } from "./Row";
+import { askRow, stoppedAskRow, type RowModel } from "./rowModel";
 import { guardrailsHashFor } from "./floorRoute";
 import { HoldButton } from "./HoldButton";
-import { StateMark } from "./StateMark";
+import { AgentText } from "./AgentText";
+
+export { AgentText };
 
 /**
  * The native approval card (Floorplan spec §2.8, invariant 8 / D6, #212): one component for every
@@ -30,23 +33,6 @@ import { StateMark } from "./StateMark";
 
 type OnDecide = (action: DecisionAction) => Promise<Decision>;
 
-/** Agent-written text as text nodes, with hidden characters made visible. */
-export function AgentText({ text, strict = false }: { text: string; strict?: boolean }) {
-  return (
-    <>
-      {revealHidden(text, { strict }).map((part, i) =>
-        part.hidden ? (
-          <span key={i} className="fp-hidden-char" title="A character that would not show">
-            {part.text}
-          </span>
-        ) : (
-          part.text
-        )
-      )}
-    </>
-  );
-}
-
 function AgentBlock({ children }: { children: ReactNode }) {
   return (
     <div className="fp-card-agent">
@@ -56,49 +42,58 @@ function AgentBlock({ children }: { children: ReactNode }) {
   );
 }
 
-function CardHead({
+/**
+ * A card is the Floor's one row with a frame round it (#293): the same number, glyph, repo and
+ * time columns as every other list, the ask as its title, and its body under that. The bay
+ * number opens the run.
+ */
+function CardFrame({
+  row,
   titleId,
-  title,
-  seq,
-  repo,
-  at,
   now,
   runId,
   onOpenRun,
+  children,
+  ...rest
 }: {
+  row: RowModel;
   titleId: string;
-  title: string;
-  seq: number | null;
-  repo: string | null;
-  at: string | null;
   now: number;
   runId: string | null;
   onOpenRun?: (runId: string) => void;
-}) {
-  const bay = bayNumber(seq);
-  const when = formatRelativeTime(at, now);
+  children: ReactNode;
+} & Omit<HTMLAttributes<HTMLElement>, "children">) {
+  const bay = bayNumber(row.seq);
   return (
-    <header className="fp-card-head">
-      {bay && runId && onOpenRun ? (
-        <button type="button" className="fp-card-bay" aria-label={`Open run ${bay}`} onClick={() => onOpenRun(runId)}>
-          {bay}
-        </button>
-      ) : (
-        <span className="fp-card-bay" aria-hidden={bay ? undefined : true}>
-          {bay ?? "—"}
-        </span>
-      )}
-      <StateMark mark="waiting" word="Waiting for you" showWord={false} />
-      <h3 className="fp-card-title" id={titleId}>
-        {title}
-      </h3>
-      {repo && <span className="fp-card-repo">{repoLabel(repo)}</span>}
-      {when && at && (
-        <time className="fp-card-when" dateTime={at}>
-          {when}
-        </time>
-      )}
-    </header>
+    <RowFrame
+      as="article"
+      className="fp-card"
+      density={row.density}
+      aria-labelledby={titleId}
+      tabIndex={-1}
+      {...rest}
+      number={
+        bay && runId && onOpenRun ? (
+          <button type="button" className="fp-card-bay" aria-label={`Open run ${bay}`} onClick={() => onOpenRun(runId)}>
+            {bay}
+          </button>
+        ) : (
+          <RowNumber seq={row.seq} />
+        )
+      }
+      glyph={<RowGlyph glyph={row.glyph} />}
+      what={
+        <>
+          {row.repo && <span className="fp-run-repo">{row.repo}</span>}
+          {row.repo && <span className="fp-run-sep">{" · "}</span>}
+          <h3 className="fp-card-title" id={titleId}>
+            {row.what}
+          </h3>
+        </>
+      }
+      when={<RowTime time={row.time} now={now} />}
+      body={children}
+    />
   );
 }
 
@@ -435,24 +430,16 @@ export function ApprovalCard({ approval, now, allowedHosts, onDecide, onOpenRun,
       break;
   }
   return (
-    <article
-      className="fp-card"
+    <CardFrame
+      row={askRow(approval)}
+      titleId={titleId}
+      now={now}
+      runId={approval.run_id}
+      onOpenRun={onOpenRun}
       id={anchor ? cardAnchorId(approval.approval_id) : undefined}
       data-kind={approval.kind}
       data-fresh={fresh || undefined}
-      aria-labelledby={titleId}
-      tabIndex={-1}
     >
-      <CardHead
-        titleId={titleId}
-        title={TITLES[approval.kind]}
-        seq={approval.seq}
-        repo={approval.repo}
-        at={approval.created_at}
-        now={now}
-        runId={approval.run_id}
-        onOpenRun={onOpenRun}
-      />
       <div className="fp-card-body">{body}</div>
       <CardError error={error} />
       {approval.kind === "question" && approval.actions.includes("answer") ? (
@@ -460,7 +447,7 @@ export function ApprovalCard({ approval, now, allowedHosts, onDecide, onOpenRun,
       ) : (
         <Decisions approval={approval} busy={busy} run={run} />
       )}
-    </article>
+    </CardFrame>
   );
 }
 
@@ -480,23 +467,15 @@ export function StoppedRunCard({
   const { busy, error, run } = useDecision(onDecide);
   const why = stopped.outcome.summary ?? stopped.outcome.reason;
   return (
-    <article
-      className="fp-card"
+    <CardFrame
+      row={stoppedAskRow(stopped)}
+      titleId={titleId}
+      now={now}
+      runId={stopped.run_id}
+      onOpenRun={onOpenRun}
       id={cardAnchorId(`stopped:${stopped.run_id}`)}
       data-kind="stopped"
-      aria-labelledby={titleId}
-      tabIndex={-1}
     >
-      <CardHead
-        titleId={titleId}
-        title="Run stopped"
-        seq={stopped.seq}
-        repo={stopped.repo}
-        at={stopped.ended_at ?? stopped.last_event_at}
-        now={now}
-        runId={stopped.run_id}
-        onOpenRun={onOpenRun}
-      />
       <div className="fp-card-body">
         <AgentBlock>
           <p className="fp-card-question">
@@ -524,6 +503,6 @@ export function StoppedRunCard({
           </span>
         </div>
       )}
-    </article>
+    </CardFrame>
   );
 }

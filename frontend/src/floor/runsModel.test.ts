@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FAKE_NOW, fakeRepoSummary, fakeRunView } from "../api/fake/runView.fake";
 import type { RunView } from "../api/types";
-import { announcement, lanesOf, ordinal, repoChips, repoLabel, trackOf } from "./runsModel";
+import { announcement, earlierCaption, lanesOf, ordinal, repoChips, repoLabel, trackOf } from "./runsModel";
 
 // Floorplan S1 (#209): the runs surface's pure model. Where a run is on its five stations and
 // what that says in words; the repo chips and lanes (D1); what a live region announces.
@@ -40,27 +40,24 @@ describe("trackOf", () => {
     );
   });
 
-  it("says a queued run is held for GitHub, and what the owner can do about it (#258)", () => {
-    const held = (attempt = 1) =>
-      fakeRunView({ state: "queued", stage: "queued", queue_position: 1, attempt, needs_you: { reason: "connect_github", approval_ids: [] } });
-    const caption = (run: RunView, github?: Parameters<typeof trackOf>[2]) => trackOf(run, FAKE_NOW, github).caption;
-    expect(trackOf(held(), FAKE_NOW, "disconnected").mark).toBe("queued");
-    expect(caption(held(), "disconnected")).toBe("Waiting for GitHub. Connect it to start.");
-    expect(caption(held(2), "pending")).toBe("Waiting for GitHub · 2nd try. Connect it to start.");
-    // The owner can't connect a GitHub this install has no client for (start answers 503)
-    expect(caption(held(), "not_set_up")).toBe("Waiting for GitHub. It isn't set up on this install.");
-    expect(caption(held())).toBe("Waiting for GitHub.");
-  });
-
-  it("asks a queued run's owner to sign in again when the sign-in would end before the run could (#278, #269)", () => {
-    const held = fakeRunView({ state: "queued", stage: "queued", queue_position: 1, needs_you: { reason: "sign_in", approval_ids: [] } });
-    expect(trackOf(held, FAKE_NOW).caption).toBe("Sign in again so this run can finish");
-  });
-
-  it("says which reusable Sandbox a queued run waits for, one run at a time (#290)", () => {
-    const waiting = fakeRunView({ state: "queued", stage: "queued", queue_position: 1, waiting_for_sandbox: "pf-box-1a2b3c4d5e" });
-    expect(trackOf(waiting, FAKE_NOW).caption).toBe("Waiting for Sandbox pf-box-1a2b3c4d5e");
-    expect(trackOf({ ...waiting, attempt: 2 }, FAKE_NOW).caption).toBe("Waiting for Sandbox pf-box-1a2b3c4d5e · 2nd try");
+  it("says why a queued run has not started in the backend's own words, keeping which try it is (#302)", () => {
+    const held = (over: Parameters<typeof fakeRunView>[0] = {}) =>
+      fakeRunView({
+        state: "queued",
+        stage: "queued",
+        queue_position: 1,
+        needs_you: { reason: "sign_in", approval_ids: [] },
+        held_reason: { check: "auth_runway", caption: "Sign in to Databricks so this run can start." },
+        ...over,
+      });
+    expect(trackOf(held(), FAKE_NOW)).toMatchObject({ mark: "queued", reached: 0, caption: "Sign in to Databricks so this run can start." });
+    expect(trackOf(held({ attempt: 2 }), FAKE_NOW).caption).toBe("2nd try · Sign in to Databricks so this run can start.");
+    // A busy reusable Sandbox (#290) is one more hold, in the same words: no caption of its own
+    const box = { check: "reusable_sandbox" as const, caption: "Waiting for Sandbox pf-box-1a2b3c4d5e: another run is using it, or it is still being set up." };
+    expect(trackOf(held({ needs_you: null, held_reason: box, waiting_for_sandbox: "pf-box-1a2b3c4d5e" }), FAKE_NOW).caption).toBe(box.caption);
+    // No hold: it is simply next in line. A hold is a queued run's: any other state says its own
+    expect(trackOf(held({ held_reason: null, needs_you: null }), FAKE_NOW).caption).toBe("Queued · 1st in line");
+    expect(trackOf(held({ state: "running", stage: "working", needs_you: null }), FAKE_NOW).caption).toBe("Working · 3 events");
   });
 
   it("goes quiet after a minute with no event, only while working", () => {
@@ -69,6 +66,21 @@ describe("trackOf", () => {
     expect(trackOf(fakeRunView({ last_event_at: ago(59_000) }), FAKE_NOW).quiet).toBe(false);
     const publishing = fakeRunView({ state: "publishing", stage: "publishing", last_event_at: ago(600_000) });
     expect(trackOf(publishing, FAKE_NOW).quiet).toBe(false);
+  });
+});
+
+describe("earlierCaption", () => {
+  it("says what happened to an attempt a newer one carried on from, never Shipped or Cancelled (#293)", () => {
+    const said = (over: Parameters<typeof fakeRunView>[0]) => earlierCaption(fakeRunView(over), FAKE_NOW);
+    // Tried again after a stop: where it stopped
+    expect(said({ state: "failed", stage: "working" })).toBe("Stopped at Working");
+    expect(said({ state: "needs_human", stage: "sandbox", needs_you: null })).toBe("Stopped at Sandbox");
+    // The worker ends an answered run as done, and one whose requests were decided as cancelled,
+    // and continues both as the next attempt: neither shipped nor was cancelled by the owner
+    expect(said({ state: "done", stage: "working" })).toBe("Resumed as the next try");
+    expect(said({ state: "cancelled", stage: "working" })).toBe("Resumed as the next try");
+    // A pull request closed without merging says so
+    expect(said({ state: "closed_unmerged", stage: "shipped", pr: { url: "https://github.com/a/b/pull/1", number: 1, state: "closed" } })).toBe("Closed without merging");
   });
 });
 

@@ -37,15 +37,15 @@ describe("Floor runs surface", () => {
 
     const shipped = region(/^Shipped/);
     expect(shipped.querySelector(".fp-section-head .fp-count")?.textContent).toBe("12");
-    expect(shipped.querySelectorAll(".fp-run-ledger")).toHaveLength(5);
+    expect(shipped.querySelectorAll(".fp-run:not(.fp-run-bay)")).toHaveLength(5);
     // The first page held ten; "Show all" pages in the rest from the contract's cursor
     await act(async () => fireEvent.click(within(shipped).getByRole("button", { name: "Show all 12" })));
-    await waitFor(() => expect(shipped.querySelectorAll(".fp-run-ledger")).toHaveLength(12));
+    await waitFor(() => expect(shipped.querySelectorAll(".fp-run:not(.fp-run-bay)")).toHaveLength(12));
     expect(api.fake.requests.filter((r) => r === "GET /api/floor").length).toBeGreaterThan(1);
     expect(within(shipped).getByRole("button", { name: "Show fewer" })).toBeTruthy();
 
     // A run that only arrived with that page opens once, in place, with one stream
-    const older = shipped.querySelectorAll<HTMLElement>(".fp-run-ledger")[11];
+    const older = shipped.querySelectorAll<HTMLElement>(".fp-run:not(.fp-run-bay)")[11];
     fireEvent.click(within(older).getByRole("button", { name: /·/ }));
     await act(async () => {});
     expect(document.querySelectorAll(`[data-run-id="${older.dataset.runId}"]`)).toHaveLength(1);
@@ -116,5 +116,24 @@ describe("Floor runs surface", () => {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again: run 03" })));
     await waitFor(() => expect(screen.getByText("Run 03 is queued to try again.")).toBeTruthy());
     expect(api.fake.requests).toContain("POST /api/runs/run_03mcp/retry");
+  });
+
+  it("draws a retried run's attempts as one bay: the first try is inside it, opens alone, and closes back to it (#293)", async () => {
+    renderFloor(createFakeApi("everySection"));
+    await settled();
+    // Run 19 failed and was tried again as run 20: one bay under Working, nothing of it under Stopped
+    const working = region(/^Working/);
+    expect(within(working).getByText("Working · 3 events · 2nd try")).toBeTruthy();
+    expect(document.querySelectorAll('[data-run-id="run_19conn1"]')).toHaveLength(0);
+    expect(document.querySelector(".fp-stopped .fp-count")?.textContent).toBe("1");
+
+    fireEvent.click(within(working).getByRole("button", { name: "acme/connector · error codes" }));
+    fireEvent.click(within(screen.getByRole("region", { name: "Run 20" })).getByRole("button", { name: /^Open run 19 Stopped at Working/ }));
+    expect(window.location.hash).toBe("#floor/run/run_19conn1");
+    // The earlier try is in the view already: it opens at once, with no read of its own
+    expect(screen.getByRole("region", { name: "Run 19" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close run 19" }));
+    expect(window.location.hash).toBe("#floor/run/run_19conn2");
+    expect(screen.getByRole("region", { name: "Run 20" })).toBeTruthy();
   });
 });

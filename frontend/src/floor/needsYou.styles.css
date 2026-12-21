@@ -14,24 +14,29 @@
   list-style: none;
 }
 
+/* A card's frame overhangs the column by its own padding, so what is inside it stands in the
+   same columns as every row (#293). The overhang is the list item's: it is the block the motion
+   pass measures, reveals and flies (`data-flip`), so its box and the frame's are one */
 .fp-cards-item {
   min-width: 0;
+  margin: 0 calc(-1 * var(--space-3) - 1px);
 }
 
 /* ---------------------------------------------------------------- the card */
 
-.fp-card {
-  /* Body, error and actions line up under the title, past the bay and the mark */
-  --fp-card-indent: calc(28px + 16px + 2 * var(--space-3));
-  position: relative;
-  display: grid;
-  gap: var(--space-3);
-  min-width: 0;
-  padding: var(--space-4);
+/* The Floor's one row (row.styles.css, #293) with a frame round it: the number, the glyph, the
+   title and the time stand in the same columns as every row under it; the body, error and
+   actions sit under the title */
+.fp-row.fp-card {
+  row-gap: var(--space-3);
+  padding: var(--space-4) var(--space-3);
   background: var(--surface);
   border: 1px solid var(--rule);
-  font-size: 13px;
-  line-height: 20px;
+}
+
+.fp-card > .fp-row-body {
+  display: grid;
+  gap: var(--space-3);
 }
 
 /* Crop marks: the plan's registration corners, in ink */
@@ -64,18 +69,7 @@
   outline-offset: 2px;
 }
 
-.fp-card-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  column-gap: var(--space-3);
-  row-gap: 2px;
-  min-width: 0;
-}
-
 .fp-card-bay {
-  flex: none;
-  width: 28px;
   font-family: var(--font-mono);
   font-size: 13px;
   line-height: 20px;
@@ -94,37 +88,19 @@ button.fp-card-bay {
   text-underline-offset: 3px;
 }
 
+/* The ask is the card's title: the row's "what", in ink and a heading */
 .fp-card-title {
-  flex: 1 1 auto;
   min-width: 0;
   margin: 0;
-  font-size: 15px;
-  line-height: 24px;
+  font: inherit;
   font-weight: 500;
   color: var(--ink);
-}
-
-.fp-card-repo {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ink-secondary);
-}
-
-.fp-card-when {
-  flex: none;
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-muted);
-  white-space: nowrap;
 }
 
 .fp-card-body {
   display: grid;
   gap: var(--space-2);
   min-width: 0;
-  padding-left: var(--fp-card-indent);
 }
 
 /* Agent-written text: behind one quotation rule, under one tag, never boxed */
@@ -246,7 +222,6 @@ button.fp-card-bay {
 
 .fp-card-error {
   margin: 0;
-  padding-left: var(--fp-card-indent);
   color: var(--err);
 }
 
@@ -259,7 +234,6 @@ button.fp-card-bay {
   justify-content: flex-end;
   gap: var(--space-3);
   min-width: 0;
-  padding-left: var(--fp-card-indent);
 }
 
 .fp-card-input {
@@ -397,7 +371,7 @@ button.fp-card-bay {
 
 /* ---------------------------------------------------------------- your turn */
 
-.fp-card .fp-card-head .fp-mark {
+.fp-card .fp-row-glyph .fp-mark {
   position: relative;
   color: var(--ink);
   transition: color var(--dur-2) var(--ease-out);
@@ -405,24 +379,15 @@ button.fp-card-bay {
 
 /* A card that just arrived: its mark is Lava for 2 s, then ink again. Its one ring ping is the
    motion pass's (motion.styles.css, FloorMotion) */
-.fp-card[data-fresh] .fp-card-head .fp-mark {
+.fp-card[data-fresh] .fp-row-glyph .fp-mark {
   color: var(--turn);
 }
 
 /* ---------------------------------------------------------------- receipts */
 
-.fp-receipt {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-  min-height: 44px;
-  padding: var(--space-2) var(--space-4);
-  border: 1px solid var(--rule);
-  font-size: 13px;
-  line-height: 20px;
+/* A decision made: the card collapsed to one line of the ledger. The decision is its state */
+.fp-row.fp-receipt {
   color: var(--ink-secondary);
-  white-space: nowrap;
 }
 
 .fp-receipt:focus-visible {
@@ -430,33 +395,9 @@ button.fp-card-bay {
   outline-offset: 2px;
 }
 
-.fp-receipt .fp-card-bay {
-  margin-right: var(--space-1);
-}
-
-.fp-receipt-glyph {
-  flex: none;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
-  color: var(--ok);
-}
-
-.fp-receipt[data-verb="denied"] .fp-receipt-glyph {
-  color: var(--ink-muted);
-}
-
 .fp-receipt-word {
-  flex: none;
   font-weight: 500;
   color: var(--ink);
-}
-
-.fp-receipt-time {
-  flex: none;
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-muted);
 }
 
 .fp-receipt-subject {
@@ -470,20 +411,30 @@ button.fp-card-bay {
 /* ---------------------------------------------------------------- phone */
 
 @media (max-width: 640px) {
-  .fp-card {
-    --fp-card-indent: 0px;
-    padding: var(--space-3);
+  /* The ask wraps under its repo rather than lose its end */
+  .fp-card .fp-row-what {
+    white-space: normal;
   }
 
-  /* The title takes the first line beside the bay and mark; repo and time go under it */
-  .fp-card-title {
-    flex-basis: calc(100% - 28px - 16px - 2 * var(--space-3));
+  /* On a phone the frame runs edge to edge, so the columns still line up with the rows */
+  .fp-cards-item {
+    margin: 0 calc(-1 * var(--space-4));
   }
 
-  /* Whichever of repo and time comes first under the title starts at the title's edge */
-  .fp-card-title + .fp-card-repo,
-  .fp-card-title + .fp-card-when {
-    margin-left: calc(28px + 16px + 2 * var(--space-3));
+  .fp-cards .fp-row.fp-card {
+    padding: var(--space-3) var(--space-4);
+    border-right: 0;
+    border-left: 0;
+  }
+
+  /* With no side borders the crop marks stand on the screen's edges, not a pixel past them
+     (the page scrolled sideways by that pixel) */
+  .fp-cards .fp-row.fp-card::before {
+    left: 0;
+  }
+
+  .fp-cards .fp-row.fp-card::after {
+    right: 0;
   }
 
   .fp-card-input {
@@ -507,11 +458,9 @@ button.fp-card-bay {
     ry: 26px;
   }
 
+  /* A 44 px target whose number still stands on the title's line */
   button.fp-card-bay {
     min-height: 44px;
-  }
-
-  .fp-receipt {
-    padding: var(--space-2) var(--space-3);
+    margin: -12px 0;
   }
 }

@@ -490,6 +490,14 @@
   background: var(--rule);
 }
 
+/* What the count leaves out, in words before it ("2 need you", #302) */
+.fp-section-note {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--ink);
+}
+
 /* The section head's hairline is the top edge; rows close with their own */
 .fp-rows {
   margin: 0;
@@ -497,75 +505,13 @@
   list-style: none;
 }
 
-.fp-row {
-  display: grid;
-  grid-template-columns: 28px 132px minmax(0, 168px) minmax(0, 1fr) 76px;
-  grid-template-areas: "bay mark repo what when";
-  align-items: center;
-  column-gap: var(--space-3);
-  min-height: 44px;
-  padding: var(--space-2) 0;
-  border-bottom: 1px solid var(--rule);
-  font-size: 13px;
-  line-height: 20px;
-}
-
+/* A row's anatomy (number, glyph, repo and what, state, links, time, actions) is one grid for
+   every list of runs: row.styles.css (#293) */
 .fp-bay {
-  grid-area: bay;
   font-family: var(--font-mono);
   font-size: 13px;
   font-variant-numeric: tabular-nums;
   color: var(--ink-muted);
-}
-
-.fp-row > .fp-mark {
-  grid-area: mark;
-}
-
-.fp-row-repo {
-  grid-area: repo;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 500;
-  color: var(--ink);
-}
-
-.fp-row-what {
-  grid-area: what;
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ink-secondary);
-}
-
-.fp-row-when {
-  grid-area: when;
-  justify-self: end;
-  font-family: var(--font-mono);
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-muted);
-  white-space: nowrap;
-}
-
-.fp-row-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* Shown only on a phone, where the state word leads the second line */
-.fp-phone-word {
-  display: none;
-  flex: none;
-  color: var(--ink-secondary);
 }
 
 .fp-empty {
@@ -923,28 +869,6 @@
     justify-self: start;
     min-height: 44px;
   }
-
-  .fp-row {
-    grid-template-columns: 24px auto minmax(0, 1fr) auto;
-    grid-template-areas:
-      "bay mark repo when"
-      ". what what what";
-    row-gap: 2px;
-  }
-
-  .fp-row .fp-mark-word {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-  }
-
-  .fp-phone-word {
-    display: inline;
-  }
-
-
 
   .fp-overlay-popover .fp-overlay-panel,
   .fp-overlay-sheet .fp-overlay-panel {

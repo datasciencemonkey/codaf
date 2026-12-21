@@ -6,7 +6,7 @@ import { FAKE_NOW, fakeRunView } from "../api/fake/runView.fake";
 import { RunBay } from "./RunBay";
 
 // Floorplan S1 (#209), spec §2.3: a run on the Floor is a numbered bay. At rest it shows its
-// number, its Cell, what it checks, its live station track, its links and one action; focused
+// number, its status glyph, what it checks, its live station track, its links and one action; focused
 // (`#floor/run/<id>`) it expands in place into the run's detail with its live activity.
 
 const HOSTS = ["github.com", "partner.cloud.databricks.com"];
@@ -29,7 +29,8 @@ describe("RunBay", () => {
     const { container, onFocus, onCancel } = bay();
     const row = container.querySelector("li")!;
     expect(row.querySelector(".fp-bay")?.textContent).toBe("Run 08");
-    expect(row.querySelector("svg.fp-cell")).toBeTruthy();
+    // Really working: its status glyph is the conveyor (#293)
+    expect(row.querySelector(".fp-row-glyph svg.fp-belt")).toBeTruthy();
     const open = screen.getByRole("button", { name: "acme/connector · check the User-Agent" });
     expect(open.getAttribute("aria-expanded")).toBe("false");
     expect(screen.getByRole("img", { name: "Station 3 of 5: Working" })).toBeTruthy();
@@ -76,5 +77,15 @@ describe("RunBay", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Close run 08" }));
     expect(onFocus).toHaveBeenCalledWith(null);
+  });
+
+  it("an open bay lists the attempts it retried, each opening its own run (#293)", () => {
+    const first = fakeRunView({ run_id: "run_06", seq: 6, state: "failed", stage: "working", can_cancel: false, ended_at: new Date(FAKE_NOW - 3_600_000).toISOString() });
+    const { onFocus } = bay({ focused: true, run: fakeRunView({ run_id: "run_08conn", attempt: 2, parent_run_id: "run_06" }), earlier: [first] });
+    const detail = screen.getByRole("region", { name: "Run 08" });
+    // Its name holds the words on screen, after what the button does
+    const attempt = within(detail).getByRole("button", { name: "Open run 06 Stopped at Working 1h ago" });
+    fireEvent.click(attempt);
+    expect(onFocus).toHaveBeenCalledWith("run_06");
   });
 });

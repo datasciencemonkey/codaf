@@ -30,8 +30,9 @@ workstation, Home/Launch, secure-code and v1-loop CUJs into it (Floorplan spec �
   the Agent sheet, a new question pings once while the tab is behind another (structured words,
   never the agent's text), and nothing pings once the owner is looking.
 - The runs surface (#209, S1) on runs seeded into the live Postgres across two repos: numbered
-  bays with station tracks (the queued one "Waiting for GitHub" until GitHub is connected,
-  #260), the Sandbox said in plain words while its URL is null, the repo
+  bays with station tracks (the queued one says why the Gate holds it and offers Connect
+  GitHub until GitHub is connected, #260, #302), the Sandbox said in plain words while its
+  URL is null, the repo
   chips filtering the runs, repo lanes, and a focused bay whose activity arrives over the real
   ``/api/runs/<id>/stream`` SSE; Escape closes it.
 - The agent panel (S2, #210), on ``_live_floor`` with the main agent's model mocked: a
@@ -157,15 +158,21 @@ document.addEventListener('securitypolicyviolation', (e) => window.__csp.push(e.
 """
 
 # Nothing inside the Floor column or the top bar spills out of it, and the page never scrolls
-# sideways. [] means contained.
+# sideways. [] means contained. One thing overhangs on purpose (#293): a Needs you card's frame,
+# by its own padding (13 px; 16 px to the screen's edge on a phone), so that what is inside it
+# stands in the same columns as every row. What is inside a card is held to its frame.
 _FLOOR_VIOLATIONS_JS = """() => {
     const out = [];
     for (const box of document.querySelectorAll('.fp-bar, .fp-floor, .fp-home-col')) {
-        const b = box.getBoundingClientRect();
+        const column = box.getBoundingClientRect();
         for (const el of box.querySelectorAll('*')) {
             const r = el.getBoundingClientRect();
             if (r.width === 0 && r.height === 0) continue;
-            if (r.left < b.left - 1 || r.right > b.right + 1) {
+            const card = el.matches('.fp-cards-item, .fp-cards .fp-card');
+            const frame = card ? null : el.closest('.fp-cards .fp-card');
+            const b = frame ? frame.getBoundingClientRect() : column;
+            const slack = card ? 17 : 1;
+            if (r.left < b.left - slack || r.right > b.right + slack) {
                 out.push(`${el.className?.baseVal ?? el.className ?? el.tagName} spills out of `
                     + `${box.className}: ${(el.textContent || '').trim().slice(0, 40)}`);
             }
@@ -284,7 +291,7 @@ def _check_runs_surface_209(open_page: Any, origin: str, shots: Path) -> list[st
             ctx, page = open_page(size, theme, "/#floor")
             page.wait_for_function(_NEXT_SETTLED_JS)
             assert page.locator(".fp-run-bay").count() == 3, name
-            assert page.locator(".fp-run-ledger").count() == 1, name
+            assert page.locator(".fp-run:not(.fp-run-bay)").count() == 1, name
             work = page.locator("[data-run-id=run-work]")
             view = page.evaluate("fetch('/api/floor').then((r) => r.json())")
             needs = next(r for r in view["runs"] if r["run_id"] == "run-work")["needs_you"]
@@ -321,7 +328,7 @@ def _check_runs_surface_209(open_page: Any, origin: str, shots: Path) -> list[st
     chips.get_by_role("button", name="partner/mcp: 0 unfinished").click()
     assert page.evaluate("location.hash") == "#floor?repo=partner%2Fmcp"
     page.get_by_text("Nothing is running.").wait_for()
-    assert page.locator(".fp-run-ledger").count() == 1
+    assert page.locator(".fp-run:not(.fp-run-bay)").count() == 1
     page.get_by_role("radio", name="Repo").check()
     page.locator("[data-lane]").first.wait_for()
     assert page.locator("[data-lane]").evaluate_all("ls => ls.map(l => l.dataset.lane)") == [
@@ -662,10 +669,13 @@ def test_floor_preview_shell_in_real_chrome(
                         # The live API answered: neither still loading nor unreachable
                         next_text = page.get_by_test_id("next-line").inner_text()
                         assert "Can't reach PartyFact" not in next_text, next_text
-                        # GitHub is not connected yet: the worker holds the queued run (#258),
-                        # and its bay says so, under Working (#260)
+                        # GitHub is not connected yet: the worker holds the queued run (#258).
+                        # Its bay, under Working (#260), says why in the backend's own words
+                        # and carries the button that lifts the hold (#302)
                         held = page.locator("[data-run-id=run-queue]")
-                        assert "Waiting for GitHub. Connect it to start." in held.inner_text()
+                        why = "Connect GitHub so this run can start"
+                        assert f"{why}: every run ends in a pull request." in held.inner_text()
+                        assert held.get_by_role("button", name="Connect GitHub").count() == 1
                         style = page.evaluate(
                             """() => {
                                 const bar = document.querySelector('.fp-bar')
@@ -1926,6 +1936,17 @@ def _check_floating_composer_265(browser: Any, origin: str, seen: _Seen, shots: 
         ctx.close()
 
 
+# The conveyor (#293): the belts drawn on rows, the belts switched on, and what really animates.
+# A row's working belt is seven animations (its tread, five rollers and the work piece); the
+# Working header's small one is its tread alone.
+_BELTS_JS = """() => ({
+  rows: document.querySelectorAll('.fp-row .fp-belt').length,
+  live: document.querySelectorAll('.fp-belt[data-live]').length,
+  running: document.getAnimations()
+    .filter((a) => (a.animationName || '').startsWith('fp-belt-')).length,
+})"""
+_NO_BELT_LIVE = "() => document.querySelector('.fp-belt[data-live]') === null"
+
 _ARCHIVED_ROW = "section[data-section=archive] li.fp-archive-row"
 _ARCHIVE_CHAIN = re.compile(r"^Archive run \d+ and its other attempt$")
 _ARCHIVED_SAID = re.compile(r"^Run \d+ and its other attempt are in the Archive\.$")
@@ -2013,7 +2034,7 @@ def _check_archive_266(
 
     def archive_from_bay(page: Any) -> None:
         shipped = page.locator("section[data-section=shipped]")
-        shipped.locator("li.fp-run-ledger .fp-run-open").first.click()
+        shipped.locator("li.fp-run:not(.fp-run-bay) .fp-run-open").first.click()
         bay = page.locator(".fp-run[data-focused]")
         bay.get_by_role("button", name=_ARCHIVE_CHAIN).click()
         page.get_by_text(_ARCHIVED_SAID).wait_for()
@@ -2021,7 +2042,7 @@ def _check_archive_266(
         page.wait_for_function("() => location.hash === '#floor'")
         page.wait_for_function("() => document.activeElement?.textContent === 'Archive · 2'")
         shipped.get_by_role("link", name="Archive · 2").wait_for()
-        shipped.locator("li.fp-run-ledger").first.wait_for(state="detached")
+        shipped.locator("li.fp-run:not(.fp-run-bay)").first.wait_for(state="detached")
 
     desk = VIEWS["1440x900"]
     ctx, page = _open_page(browser, origin, seen, desk, "light", "/#floor", _PAST_FIRST_RUN)
@@ -2482,6 +2503,15 @@ def test_floor_first_session_in_real_chrome(
         # 4. Watch: the run works in its Sandbox. No Omni session yet: no link, never a dead one
         _until(page, _station_is("watch", "done"))
         assert bay.locator("[data-link=omni]").count() == 0
+        # The run really works, so its glyph is the conveyor and its belt runs, with the Working
+        # header's small one (#293). Under reduced motion both are a still frame: nothing animates
+        bay.locator(".fp-row-glyph .fp-belt[data-live]").wait_for()
+        assert page.evaluate(_BELTS_JS) == {"rows": 1, "live": 2, "running": 8}
+        page.emulate_media(reduced_motion="reduce")
+        page.wait_for_function(_NO_BELT_LIVE)
+        assert page.evaluate(_BELTS_JS) == {"rows": 1, "live": 0, "running": 0}
+        page.emulate_media(reduced_motion="no-preference")
+        bay.locator(".fp-row-glyph .fp-belt[data-live]").wait_for()
         matrix("3-working", _station_is("watch", "done"))
         _omni_registers(pg_dsn)
         omni = f"https://{WS}/omnigent/c/{OMNI_SESSION}?o={OMNI_WORKSPACE_ID}"
@@ -2512,6 +2542,11 @@ def test_floor_first_session_in_real_chrome(
         assert STEP_IN_WHY in ask.inner_text()
         assert ask.locator("a, img").count() == 0
         assert page.evaluate("() => window.__xss === undefined")
+        # The run waits on the owner, so no run is working: no conveyor is drawn, on the row or
+        # the Working header, and no animation is left (#293). Its glyph is the waiting ring
+        bay.locator(".fp-row-glyph .fp-mark[data-mark=waiting]").wait_for()
+        assert page.evaluate(_BELTS_JS) == {"rows": 0, "live": 0, "running": 0}
+        assert page.locator(".fp-belt").count() == 0
         matrix("5-step-in", _station_is("step_in", "current"))
         hold = ask.get_by_role("button", name="Hold to allow")
         hold.scroll_into_view_if_needed()

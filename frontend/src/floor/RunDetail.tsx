@@ -7,7 +7,8 @@ import { AgentText } from "./ApprovalCard";
 import { guardrailsHashFor } from "./floorRoute";
 import { RunFeed } from "./RunFeed";
 import { OmniWatch, OutLink, PrState, RunLinks, safeUrl } from "./RunLinks";
-import { AGENT_LABEL, bayLabel, guardrailWords, type GitHubState } from "./runsModel";
+import { AGENT_LABEL, bayLabel, earlierCaption, guardrailWords } from "./runsModel";
+import { formatRelativeTime } from "./runText";
 import { StationTrack } from "./StationTrack";
 import { useRunEvents } from "./useRunEvents";
 import "./runs.styles.css";
@@ -151,23 +152,58 @@ function Guardrails({ run }: { run: RunView }) {
   );
 }
 
+/**
+ * The attempts this run retried or resumed (#293, `floorModel.earlier`): an attempt chain is one
+ * bay, so the earlier ones are lines inside it, newest first. Each opens its own run.
+ */
+function Earlier({ runs, now, onOpen }: { runs: readonly RunView[]; now: number; onOpen?: (runId: string) => void }) {
+  if (runs.length === 0) return null;
+  return (
+    <div className="fp-detail-block fp-detail-earlier">
+      <span className="fp-label">Earlier tries</span>
+      <ul className="fp-detail-attempts">
+        {runs.map((r) => {
+          const n = bayLabel(r.seq);
+          const caption = earlierCaption(r, now);
+          const when = formatRelativeTime(r.ended_at ?? r.last_event_at, now);
+          return (
+            <li key={r.run_id}>
+              <button type="button" className="fp-detail-attempt" disabled={!onOpen} onClick={() => onOpen?.(r.run_id)}>
+                <span className="fp-bay">
+                  <span className="fp-visually-hidden">Open run </span>
+                  {n}
+                </span>
+                <span>{caption}</span>
+                {when && <span className="fp-run-when">{when}</span>}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
 export function RunDetail({
   id,
   ref,
   run,
   now,
   allowedHosts,
-  github,
   action,
+  earlier = [],
+  onOpenRun,
 }: {
   id: string;
   ref?: Ref<HTMLDivElement>;
   run: RunView;
   now: number;
   allowedHosts: readonly string[];
-  github?: GitHubState | null;
   /** Cancel or Try again, when the run offers one. */
   action: ReactNode;
+  /** The attempts this one retried or resumed, newest first. */
+  earlier?: readonly RunView[];
+  onOpenRun?: (runId: string) => void;
 }) {
   const feed = useRunEvents(run.run_id);
   const kind = [trackInfo(run.track)?.label, AGENT_LABEL[run.agent]].filter(Boolean).join(" · ");
@@ -189,7 +225,7 @@ export function RunDetail({
           <LiveCell run={run} eventCount={run.event_count + fresh} />
         </div>
         <div className="fp-detail-main">
-          <StationTrack run={run} now={now} eventCount={run.event_count + fresh} labelled github={github} />
+          <StationTrack run={run} now={now} eventCount={run.event_count + fresh} labelled />
           {asked && (
             <p className="fp-detail-text">
               {"What it checks: "}
@@ -200,6 +236,7 @@ export function RunDetail({
         </div>
       </div>
       <Outcome run={run} allowedHosts={allowedHosts} />
+      <Earlier runs={earlier} now={now} onOpen={onOpenRun} />
       <Guardrails run={run} />
       <div className="fp-detail-foot">
         <RunLinks sandbox={run.sandbox} omniSession={run.omni_session} traceUrl={run.trace_url} allowedHosts={allowedHosts} detail />

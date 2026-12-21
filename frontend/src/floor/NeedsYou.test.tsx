@@ -54,7 +54,7 @@ describe("NeedsYou", () => {
 
     const receipt = await within(needsYou()).findByText("Answered");
     const row = receipt.closest("li")!;
-    expect(row.textContent).toMatch(/^06Answered \d\d:\d\d · read:catalog$/);
+    expect(row.textContent).toMatch(/^Run 06read:catalogAnswered\d\d:\d\d$/);
     expect(document.activeElement).toBe(row);
     expect(within(needsYou()).getAllByRole("status").map((s) => s.textContent)).toContain("Answered: read:catalog");
     // The run waits for the worker to resume it, so the server still lists the question
@@ -69,14 +69,14 @@ describe("NeedsYou", () => {
     renderFloor(api);
     await waitFor(() => expect(titles()).toHaveLength(7));
     const approved = within(needsYou()).getByText("Approved").closest("li")!;
-    expect(approved.textContent).toMatch(/^—Approved \d\d:\d\d · recipient token refresh \(agent-written text\)$/);
+    expect(approved.textContent).toMatch(/^—recipient token refresh \(agent-written text\)Approved\d\d:\d\d$/);
 
     // Allowed elsewhere: the next read turns its card into the receipt, and says so
     const write = api.fake.world.attention.find((i) => i.kind === "mcp_write_approval")!;
     expect((await api.attention.approveMcpWrite(write.approval_id!, write.args_sha256!, write.mcp_service!, api.fake.world.csrf)).ok).toBe(true);
     await act(async () => void window.dispatchEvent(new Event("focus")));
     await waitFor(() => expect(within(needsYou()).queryByRole("article", { name: "Allow this change?" })).toBeNull());
-    expect(within(needsYou()).getByText("Allowed").closest("li")!.textContent).toMatch(/^—Allowed \d\d:\d\d · genie_create_space \(agent-written text\)$/);
+    expect(within(needsYou()).getByText("Allowed").closest("li")!.textContent).toMatch(/^—genie_create_space \(agent-written text\)Allowed\d\d:\d\d$/);
     expect(within(needsYou()).getAllByRole("status").map((s) => s.textContent)).toContain("Allowed: genie_create_space");
   });
 

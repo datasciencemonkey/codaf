@@ -16,7 +16,7 @@ import type { FakeSandboxes } from "./sandboxes.fake";
 import type { FakeEarlier } from "./earlier.fake";
 
 /**
- * The Floorplan scenarios (spec §7.3; the GitHub-held two since #260, `archive` for #266), as today's route payloads. Every payload is typed
+ * The Floorplan scenarios (spec §7.3; the GitHub-held two since #260, `archive` for #266, `everySection` for #293), as today's route payloads. Every payload is typed
  * with `satisfies` against `../types`, so a shape change there breaks the build here first.
  */
 export const SCENARIOS = [
@@ -31,6 +31,7 @@ export const SCENARIOS = [
   "githubNotSetUp",
   "archive",
   "reuseSandbox",
+  "everySection",
 ] as const;
 
 export type ScenarioName = (typeof SCENARIOS)[number];
@@ -63,6 +64,8 @@ export interface FakeRun extends RunSummary {
   omni_session?: RunView["omni_session"];
   /** When the owner archived it with its attempt chain (#266); unset or null: on the Floor. */
   archived_at?: string | null;
+  /** A Gate hold the worker recorded for this queued run (`RunView.held_reason`, #302); unset: none. */
+  held_reason?: RunView["held_reason"];
   /** The attempt this one retried or resumed (`RunView.parent_run_id`, #278); unset: none. */
   parent_run_id?: string | null;
   /** The owner's reusable Sandbox it ran in (#290, `sandboxes.fake.ts`); unset: a new one. */
@@ -641,6 +644,41 @@ function githubHeld(now: number): World {
 }
 
 /**
+ * Every section at once (#293): `multiRepo`'s Needs you, Working and Shipped, plus a run that is
+ * publishing, one that has gone quiet (no event for three minutes), an attempt chain (a failed
+ * first try whose retry is working: one bay), a queued run the Gate holds, and a cancelled run
+ * under Stopped.
+ */
+function everySection(now: number): World {
+  const w = multiRepo(now);
+  // The Gate holds run 15: acme/mcp-server's other run may change the same files (#302)
+  for (const run of w.runs) {
+    if (run.state === "queued") {
+      run.held_reason = { check: "file_overlap", caption: "Waiting for another run on this repo to finish: both may change the same files." };
+    }
+  }
+  const publishing = seedRun(now, { n: 18, factory: SHARE, state: "publishing", title: "recipient token docs", ago: 5 * SEC });
+  const quiet = seedRun(now, { n: 17, factory: MCP, state: "running", title: "schema check on every tool", ago: 3 * MIN });
+  const chain = [2, 1].map((attempt) => ({
+    ...seedRun(now, {
+      n: 19,
+      factory: CONNECTOR,
+      state: attempt === 1 ? "failed" : "running",
+      title: "error codes",
+      ago: attempt === 1 ? 25 * MIN : 6 * SEC,
+      attempt,
+      summary: attempt === 1 ? "pytest failed: 1 test in test_errors.py" : undefined,
+    }),
+    run_id: `run_19conn${attempt}`,
+    // As live, each attempt is its own bay number, and the retry names the attempt it retried
+    seq: 18 + attempt,
+    parent_run_id: attempt === 2 ? "run_19conn1" : null,
+  }));
+  const cancelled = seedRun(now, { n: 12, factory: SHARE, state: "cancelled", title: "share audit log", ago: 40 * MIN });
+  return { ...w, runs: [...chain, publishing, quiet, cancelled, ...w.runs] };
+}
+
+/**
  * The Archive (#266): eleven archived runs (a page of ten, then one older), among them a
  * two-attempt chain, and one whose delete the backend refuses because its Sandbox is not
  * deleted yet. On the Floor: a cancelled run that can be archived, and a failed attempt whose
@@ -784,5 +822,7 @@ export function seedWorld(name: ScenarioName, now: number): World {
       return archive(now);
     case "reuseSandbox":
       return reuseSandbox(now);
+    case "everySection":
+      return everySection(now);
   }
 }
