@@ -442,7 +442,23 @@
 
 /* ---------------------------------------------------------------- a decision under a turn */
 
-/* The card is S4's ApprovalCard (needsYou.styles.css); once decided, one mono receipt line */
+/* The card is S4's ApprovalCard (needsYou.styles.css). In the 400 px dock it takes S4's own
+   phone layout: no indent past the bay and mark, the title on its own line, repo and time under
+   it. (0,3,0) here, as this sheet loads before needsYou.styles.css. */
+.fp-agent[data-size="dock"] .fp-turn-approvals .fp-card {
+  --fp-card-indent: 0px;
+  padding: var(--space-3);
+}
+
+.fp-agent[data-size="dock"] .fp-turn-approvals .fp-card-title {
+  flex-basis: calc(100% - 28px - 16px - 2 * var(--space-3));
+}
+
+.fp-agent[data-size="dock"] .fp-turn-approvals .fp-card-title + :is(.fp-card-repo, .fp-card-when) {
+  margin-left: calc(28px + 16px + 2 * var(--space-3));
+}
+
+/* Once decided, one mono receipt line */
 .fp-turn-receipt {
   margin: 0;
   font-family: var(--font-mono);

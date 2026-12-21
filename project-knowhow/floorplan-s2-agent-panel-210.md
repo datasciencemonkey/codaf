@@ -13,7 +13,16 @@ The owner's one long-running conversation with the main agent, in a panel on the
   `useConversationView`); `send`, `retry`, `loadOlder`, `reload`, `inFlight`, `busy`.
 - `frontend/src/floor/`: `AgentPanel.tsx` (sizes, stretch, keys, edge drag, rail, Floor cover),
   `agentPanelModel.ts` (pure: `panelReducer`, `initialSize`, `previewText`, `formatElapsed`),
-  `TurnList.tsx`, `AgentComposer.tsx`, `PanelApproval.tsx`, `agentPanel.styles.css`.
+  `TurnList.tsx`, `AgentComposer.tsx`, `agentPanel.styles.css`.
+- **Decisions under a turn are S4's `ApprovalCard`** (`floorplan-s4-212.md`), rendered through
+  `TurnList`'s `renderApproval` slot from the Floor's own `useApprovals` state (FloorShell passes
+  the whole `ApprovalsState`): a pending id is the card, wired to `approvals.decide` (then the
+  conversation re-reads, for the runs it started); a receipt in `approvals.receipts` is one mono
+  line ("Approved 14:02"); anything else renders nothing. Deciding in either place resolves both.
+  The panel's copy passes `anchor={false}`, so `cardAnchorId` stays unique and a bay's jump link
+  lands in Needs you. In the dock the card takes S4's phone layout through (0,3,0) overrides,
+  because `agentPanel.styles.css` loads before `needsYou.styles.css` (FloorShell imports
+  `AgentPanel` before `NeedsYou`).
 - `frontend/src/a2ui/A2UISurface.tsx`: `preferredWidth(envelope)`: "wide" for a `Table` or a
   Markdown pipe table of more than three columns, a `DiffPreview`, or a code line over
   `DOCK_CODE_COLUMNS` (40) in a `CodeBlock` or a fence; else "dock". A pure function, not a
