@@ -110,6 +110,15 @@ export function CellGlyph({ run, size = 40, described = false }: { run: CellRun;
         <circle r={BAND.inner} />
         <circle r={BAND.outer} />
       </g>
+      {described && (
+        // Registration ticks at the four quarters: the picture is a plan, drawn to a frame
+        <g className="fp-cell-tick" strokeWidth={px}>
+          {[0, 90, 180, 270].map((deg) => {
+            const [[x1, y1], [x2, y2]] = [at(BAND.outer + 1.5, deg), at(50, deg)];
+            return <line key={deg} x1={f(x1)} y1={f(y1)} x2={f(x2)} y2={f(y2)} />;
+          })}
+        </g>
+      )}
       {arc && (
         <path
           data-part="line"

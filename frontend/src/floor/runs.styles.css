@@ -253,6 +253,10 @@
   fill: var(--agent-codex);
 }
 
+.fp-cell-tick {
+  stroke: var(--ink-muted);
+}
+
 .fp-cell-guard {
   stroke: var(--stop);
 }
@@ -380,6 +384,7 @@
 .fp-row.fp-run {
   position: relative;
   cursor: pointer;
+  scroll-margin: calc(var(--bar-h) + var(--space-4)) 0 var(--space-4);
 }
 
 .fp-row.fp-run-bay {
@@ -485,15 +490,16 @@
   min-width: 0;
 }
 
-/* The one secondary action: a small outline button, never a second Lava */
+/* The one secondary action: quiet words until pointed at, never a second Lava. Links are
+   underlined; this is not, so the two never read alike */
 .fp-run-action {
   flex: none;
   min-height: 28px;
-  padding: 0 var(--space-3);
-  --fp-btn-border: var(--rule);
+  margin-right: calc(-1 * var(--space-2));
+  padding: 0 var(--space-2);
   --fp-btn-ink: var(--ink-secondary);
   --fp-btn-bg-hover: var(--surface-subtle);
-  --fp-btn-border-hover: var(--rule-strong);
+  --fp-btn-border-hover: var(--rule);
   --fp-btn-ink-hover: var(--ink);
 }
 
@@ -555,22 +561,40 @@
     ". detail detail detail";
 }
 
+/* Focused, the ledger line hands its PR and verdict to the detail and makes room for the status */
 .fp-row.fp-run-ledger[data-focused] {
+  grid-template-columns: 28px auto minmax(0, 1fr) auto;
   grid-template-areas:
-    "bay mark open out when"
-    ". detail detail detail detail";
+    "bay mark open when"
+    ". detail detail detail";
+}
+
+.fp-run-ledger[data-focused] .fp-run-out {
+  display: none;
 }
 
 .fp-run-bay[data-focused] .fp-run-glyph {
   display: none;
 }
 
-/* The focused header is the screen's Title (§5.1) */
+/* The focused header is the screen's Title (§5.1), and wraps rather than cut what it checks */
 .fp-run[data-focused] .fp-run-open {
+  flex-wrap: wrap;
   font-size: 22px;
   line-height: 28px;
   letter-spacing: -0.01em;
+  white-space: normal;
   --fp-btn-ink: var(--ink);
+}
+
+.fp-run[data-focused] :is(.fp-run-repo, .fp-run-what) {
+  max-width: none;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+
+.fp-run[data-focused] :is(.fp-run-open, .fp-run-when) {
+  align-self: start;
 }
 
 .fp-run[data-focused] .fp-bay {
@@ -750,7 +774,7 @@
   max-width: 100%;
   padding: 0 var(--space-3);
   gap: 6px;
-  border-radius: 14px;
+  border-radius: var(--radius);
   --fp-btn-border: var(--rule);
   --fp-btn-ink: var(--ink-secondary);
   --fp-btn-bg-hover: var(--surface-subtle);
@@ -1039,6 +1063,11 @@
 
   .fp-run[data-focused] .fp-bay {
     line-height: 24px;
+    padding-top: 10px;
+  }
+
+  .fp-run[data-focused] .fp-run-open {
+    padding-top: 10px;
   }
 
   .fp-run[data-focused] :is(.fp-run-out, > .fp-mark) {
