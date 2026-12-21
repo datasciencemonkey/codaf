@@ -5,7 +5,7 @@
 * ``GET /api/approvals`` → ``list[ApprovalView]``
 * ``GET /api/connections`` → ``ConnectionsView``
 * ``GET /api/agent`` → ``AgentView``
-* ``GET /api/conversation`` → ``ConversationView`` (the owner's latest conversation; ``?before=``)
+* ``GET /api/conversation`` → ``ConversationView`` (the owner's one conversation; ``?before=``)
 
 Thin compositions of the tables and services the legacy routes already read: the legacy routes
 and their JSON are unchanged, because the old UI still reads them. Untrusted run results are
@@ -79,6 +79,7 @@ from codaf.execution import approvals
 from codaf.execution.artifacts import safe_read_input_question
 from codaf.github.links import _trusted_repo_base, trusted_issue_url
 from codaf.github.vault import DEFAULT_GITHUB_HOST
+from codaf.memory.conversation import owner_conversation_id
 from codaf.memory.preferences import PreferenceStore
 from codaf.skills import store
 from codaf.skills.bundle import parse_frontmatter
@@ -993,8 +994,14 @@ def _parse_turn_cursor(before: str) -> tuple[datetime, str]:
 async def conversation(
     request: Request, before: str | None = Query(default=None, max_length=200)
 ) -> ConversationView:
-    """The owner's latest conversation (one conversation per owner comes later): each A2UI
-    surface is the owner's prompt and the agent's newest envelope for it."""
+    """The owner's one conversation (#206): each A2UI surface is the owner's prompt and the
+    agent's newest envelope for it.
+
+    Threads from before #206 are concatenated, not migrated: every chat surface the owner has
+    reads in time order, so the old threads are the older pages (``?before=``) of the same
+    timeline and no stored row changes. ``conversation_id`` is the owner's one conversation once
+    it exists, else (the legacy orchestrator, which still mints thread ids) the latest thread.
+    """
     cursor = _parse_turn_cursor(before) if before is not None else None
     owner = _owner(request)
     async with request_db_connection(request) as conn:
@@ -1002,9 +1009,10 @@ async def conversation(
         cur = await conn.execute(
             """
             SELECT conversation_id FROM codaf.conversations
-            WHERE launched_by = %s ORDER BY updated_at DESC, conversation_id DESC LIMIT 1
+            WHERE launched_by = %s
+            ORDER BY conversation_id = %s DESC, updated_at DESC, conversation_id DESC LIMIT 1
             """,
-            (owner,),
+            (owner, owner_conversation_id(owner)),
         )
         row = await cur.fetchone()
         if row is None:
@@ -1018,7 +1026,7 @@ async def conversation(
                 SELECT DISTINCT ON (surface_id) surface_id, prompt, envelope_json,
                        MIN(created_at) OVER (PARTITION BY surface_id) AS first_at
                 FROM codaf.a2ui_surfaces
-                WHERE conversation_id = %s AND launched_by = %s
+                WHERE launched_by = %s AND conversation_id IS NOT NULL
                 ORDER BY surface_id, envelope_seq DESC
             ) s
             WHERE %s::timestamptz IS NULL OR (s.first_at, s.surface_id) < (%s::timestamptz, %s)
@@ -1026,7 +1034,6 @@ async def conversation(
             LIMIT %s
             """,
             (
-                conversation_id,
                 owner,
                 cursor[0] if cursor else None,
                 cursor[0] if cursor else None,
