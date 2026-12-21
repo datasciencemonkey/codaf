@@ -4,6 +4,7 @@ import type { Session } from "../state/useSession";
 import { RepoBar } from "./RepoBar";
 import { RepoLane } from "./RepoLane";
 import { RunBay } from "./RunBay";
+import { RunBayLookup } from "./RunFeed";
 import { ShippedList, StoppedList, WorkingBays, type ListContext } from "./RunLists";
 import { lanesOf, orderRepos, type GitHubState, type RepoCounts } from "./runsModel";
 import { Section } from "./Section";
@@ -50,6 +51,10 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
   const said = useRunAnnouncer(view?.runs);
   const live = useRef<HTMLParagraphElement | null>(null);
   const repos = useMemo(() => orderRepos(counts), [counts]);
+  const bayOf = useMemo(() => {
+    const seqs = new Map((view?.runs ?? []).map((r) => [r.run_id, r.seq]));
+    return (runId: string) => seqs.get(runId) ?? null;
+  }, [view?.runs]);
 
   const inRepo = (list: RunView[]) => (repoFilter ? list.filter((r) => r.repo === repoFilter) : list);
   const groups = { working: inRepo(working), shipped: inRepo(shipped), stopped: inRepo(stopped) };
@@ -86,7 +91,7 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
   const shippedTotal = repoFilter ? (filtered?.shipped ?? 0) : (view?.shipped_total ?? 0);
 
   return (
-    <>
+    <RunBayLookup.Provider value={bayOf}>
       {/* A filter always keeps its bar, so a repo that has gone can still be cleared with All */}
       {(repos.length >= 2 || repoFilter) && (
         <RepoBar
@@ -150,7 +155,7 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
       </p>
       {/* Plays what each commit changed on the column, Needs you included (§4.2) */}
       <FloorMotion anchor={live} view={`${focusedRunId ?? ""}|${repoFilter ?? ""}|${group}`} />
-    </>
+    </RunBayLookup.Provider>
   );
 }
 

@@ -1,6 +1,7 @@
-import { useLayoutEffect, useRef } from "react";
+import { createContext, useContext, useLayoutEffect, useRef } from "react";
 import type { RunEventView } from "../api/types";
 import { AgentText } from "./ApprovalCard";
+import { eventWords } from "./runEvents";
 import { clockTime } from "./runsModel";
 import type { RunEvents } from "./useRunEvents";
 import "./runs.styles.css";
@@ -26,12 +27,16 @@ const GUARD_WORD: Record<NonNullable<RunEventView["guardrail"]>, string> = {
   judge_flagged: "Flagged, not blocked",
 };
 
+/** A run's bay number from its id, for lines that name another run (the Floor provides it). */
+export const RunBayLookup = createContext<(runId: string) => number | null>(() => null);
+
 /** Within this many px of the bottom counts as following the tail. */
 const FOLLOW_SLACK_PX = 24;
 
 export function RunFeed({ events, status }: RunEvents) {
   const listRef = useRef<HTMLDivElement | null>(null);
   const following = useRef(true);
+  const bayOf = useContext(RunBayLookup);
 
   // Keyed on the newest event, not the count: at the 500-line cap the count stops changing
   const newest = events.at(-1)?.key;
@@ -74,7 +79,7 @@ export function RunFeed({ events, status }: RunEvents) {
                 </time>
                 <span className="fp-feed-kind">{e.guardrail ? GUARD_WORD[e.guardrail] : e.kind}</span>
                 <span className="fp-feed-text">
-                  <AgentText text={e.text} />
+                  <AgentText text={eventWords(e, bayOf)} />
                 </span>
               </li>
             ))}
