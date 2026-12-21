@@ -7,6 +7,11 @@ on:
   # The release workflow (release.yml) runs this whole CI on the commit it releases.
   workflow_call:
   workflow_dispatch:
+    inputs:
+      run_live_evals:
+        description: "Run the live main-agent routing eval (#272; requires secrets)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -117,3 +122,23 @@ jobs:
       - run: npm ci
       - run: npm test -- --run
       - run: npm run build
+
+  live-evals:
+    # #272: opt-in, never on a PR or push. The real Agent Bricks agent (Unity Gateway model,
+    # Genie One MCP, ai_decide) on a throwaway pgserver, as the token's user; no token printed.
+    if: github.event_name == 'workflow_dispatch' && inputs.run_live_evals == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+      - run: uv sync --python 3.11 --dev --frozen
+      - name: Live main-agent routing eval
+        env:
+          CODAF_LIVE_EVAL: "1"
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+          # ai_decide's serverless PRO warehouse; unset, the eval discovers one
+          CODAF_JUDGE_WAREHOUSE_ID: ${{ vars.CODAF_JUDGE_WAREHOUSE_ID }}
+        run: uv run pytest tests/evals -v -rA -s -n 4
