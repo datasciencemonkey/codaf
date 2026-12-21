@@ -661,8 +661,9 @@ function everySection(now: number): World {
       summary: attempt === 1 ? "pytest failed: 1 test in test_errors.py" : undefined,
     }),
     run_id: `run_19conn${attempt}`,
-    // As live, each attempt is its own bay number
+    // As live, each attempt is its own bay number, and the retry names the attempt it retried
     seq: 18 + attempt,
+    parent_run_id: attempt === 2 ? "run_19conn1" : null,
   }));
   const cancelled = seedRun(now, { n: 12, factory: SHARE, state: "cancelled", title: "share audit log", ago: 40 * MIN });
   return { ...w, runs: [...chain, publishing, quiet, cancelled, ...w.runs] };
