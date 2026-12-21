@@ -1,0 +1,99 @@
+import type { PreferenceView, SkillAdditionView, SkillView, WorkerView } from "../api/types";
+import { revealHidden, type TextPart } from "./approvalText";
+
+/**
+ * The words of the Agent sheet (Floorplan spec §2.7, §6.8, #223). Pure.
+ */
+
+export const STATUS_WORD: Record<SkillView["status"], string> = {
+  in_use: "In use",
+  off: "Off",
+  failed: "Couldn't load",
+};
+
+export type SkillGroupKey = "builtin" | "unity_catalog" | "added";
+
+export const GROUP_LABEL: Record<SkillGroupKey, string> = {
+  builtin: "Built in",
+  unity_catalog: "From Unity Catalog",
+  added: "Added by you",
+};
+
+export const BUILTIN_PART_LABEL = {
+  builtin_databricks: "Databricks",
+  builtin_partner: "Partner AI Dev-Kit",
+} as const;
+
+export const groupOf = (s: SkillView): SkillGroupKey =>
+  s.source === "builtin_databricks" || s.source === "builtin_partner" ? "builtin" : s.source;
+
+/**
+ * The known gap, in plain words: workers load the built-in skills whether or not they are
+ * published (`skills/archive.py`: Databricks always, Partner by track), but the view counts a
+ * built-in skill "in use" only once it is published to the owner's catalog, where the agent in
+ * chat reads it through the Skills MCP.
+ */
+export const BUILTIN_NOTE =
+  "Runs get these whether or not they're on: every run has the Databricks skills, and a run gets the Partner AI Dev-Kit skills its track needs. On, the agent in chat can read them too.";
+
+export const SOURCE_KIND_LABEL: Record<SkillAdditionView["source_kind"], string> = {
+  upload: "Upload",
+  git: "GitHub URL",
+  uc: "Catalog name",
+};
+
+export const ORIGIN_LABEL: Record<PreferenceView["origin"], string> = {
+  learned: "Learned automatically",
+  suggested_in_chat: "Suggested in chat",
+  added_by_you: "Added by you",
+};
+
+export const PREFERENCE_STATUS: Record<PreferenceView["status"], string> = {
+  active: "In use",
+  suggested: "Not used yet",
+  replaced: "Replaced",
+};
+
+/** "612 B", "4.1 KiB". */
+export function size(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KiB`;
+}
+
+/** "4s ago", "3m ago", "2h ago", "5d ago". */
+export function ago(iso: string, now: number): string {
+  const s = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86_400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86_400)}d ago`;
+}
+
+/** The Work line: what the worker is doing, in one sentence. */
+export function workLine(worker: WorkerView): string {
+  if (worker.paused) return "New runs are paused. Runs already going keep going.";
+  if (worker.online === null) return "No worker has checked in yet.";
+  if (worker.online === false) return "Runs aren't being picked up right now.";
+  return "Runs are being picked up.";
+}
+
+/** How many skills are in each state, for the rack's legend. */
+export function tally(skills: readonly SkillView[]): Record<SkillView["status"], number> {
+  const out = { in_use: 0, off: 0, failed: 0 };
+  for (const s of skills) out[s.status] += 1;
+  return out;
+}
+
+/**
+ * A skill file as plain text with every character that would not show revealed. A CRLF line end
+ * is a line end; a lone CR is revealed like any other control.
+ */
+export function revealFile(text: string): TextPart[] {
+  const parts: TextPart[] = [];
+  text.split("\r\n").forEach((line, i) => {
+    if (i > 0) parts.push({ text: "\n", hidden: false });
+    parts.push(...revealHidden(line).filter((p) => p.text !== "" || p.hidden));
+  });
+  return parts;
+}
+
+export const hiddenCount = (parts: readonly TextPart[]) => parts.filter((p) => p.hidden).length;

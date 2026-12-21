@@ -1,0 +1,959 @@
+/*
+ * The Agent sheet (Floorplan spec §2.7, S5 #223). Every class is `fp-*` and lives here.
+ *
+ * Cascade: this sheet is imported by AgentSheet.tsx, which FloorShell imports before
+ * floor.css, so floor.css's `.fp-shell :where(button)` reset (0,1,0) lands later and wins a
+ * tie. Button skins here are scoped one level (`.fp-sheet-sections .x`, 0,2,0) and set the
+ * `--fp-btn-*` variables the reset reads. The workstation skins every <input> up to (0,1,1);
+ * inputs here are reset at (0,2,0).
+ */
+
+/* ---------------------------------------------------------------- shared */
+
+.fp-sheet-said {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ok);
+}
+
+.fp-sheet-said:empty {
+  margin-top: calc(-1 * var(--space-2));
+}
+
+.fp-sheet-said[data-tone="err"] {
+  color: var(--err);
+}
+
+.fp-sheet-said:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.fp-sheet-error {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--err);
+  overflow-wrap: anywhere;
+}
+
+.fp-skill-group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font: inherit;
+}
+
+.fp-skill-group-rule {
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--rule);
+}
+
+/* ---------------------------------------------------------------- the rack */
+
+.fp-skills {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.fp-rack-wrap {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+.fp-rack {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) 6px;
+}
+
+.fp-rack-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 2px;
+}
+
+/* One slot per skill: Rule when off, ink when in use, a low amber bar when it failed */
+.fp-rack-slot {
+  width: 3px;
+  height: 14px;
+  background: var(--rule);
+  transition: background-color var(--dur-2) var(--ease-out);
+  /* Many slots that change in one read fill as one left-to-right sweep */
+  transition-delay: calc(var(--i, 0) * 6ms);
+}
+
+.fp-rack-slot[data-status="in_use"] {
+  background: var(--ink);
+}
+
+.fp-rack-slot[data-status="failed"] {
+  height: 6px;
+  margin-top: 8px;
+  background: var(--stop);
+}
+
+.fp-rack-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+}
+
+.fp-rack-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fp-rack-key .fp-data {
+  color: var(--ink);
+}
+
+/* The skill marks: StateMark's square, outline and bar, 12 px */
+.fp-skill-mark {
+  flex: none;
+  fill: none;
+  stroke: none;
+}
+
+.fp-skill-mark[data-status="in_use"] {
+  fill: var(--ink);
+}
+
+.fp-skill-mark[data-status="off"] {
+  stroke: var(--ink-muted);
+  stroke-width: 1;
+}
+
+.fp-skill-mark[data-status="failed"] {
+  fill: var(--stop);
+}
+
+/* ---------------------------------------------------------------- built-in box */
+
+/* The one callout in the sheet, drawn like an approval card: Surface, Rule, ink crop marks */
+.fp-builtin {
+  position: relative;
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--rule);
+}
+
+.fp-builtin::before,
+.fp-builtin::after {
+  content: "";
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border: 0 solid var(--ink);
+  pointer-events: none;
+}
+
+.fp-builtin::before {
+  top: -1px;
+  left: -1px;
+  border-top-width: 1px;
+  border-left-width: 1px;
+}
+
+.fp-builtin::after {
+  right: -1px;
+  bottom: -1px;
+  border-right-width: 1px;
+  border-bottom-width: 1px;
+}
+
+.fp-builtin-lead {
+  margin: 0;
+  font-size: 15px;
+  line-height: 24px;
+  font-weight: 500;
+}
+
+.fp-builtin-what {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.fp-builtin-act {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+}
+
+.fp-builtin-why {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+}
+
+/* Ink fill, never Lava: Lava is the Next line's alone */
+.fp-sheet-sections .fp-builtin-btn,
+.fp-sheet-sections .fp-review-approve,
+.fp-sheet-sections .fp-add-check {
+  min-height: 32px;
+  padding: 0 var(--space-4);
+  white-space: nowrap;
+  --fp-btn-bg: var(--ink);
+  --fp-btn-border: var(--ink);
+  --fp-btn-ink: var(--canvas);
+  --fp-btn-bg-hover: var(--ink-secondary);
+  --fp-btn-border-hover: var(--ink-secondary);
+}
+
+.fp-sheet-sections .fp-review-discard,
+.fp-sheet-sections .fp-where-save,
+.fp-sheet-sections .fp-add-open,
+.fp-sheet-sections .fp-pref-use {
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  white-space: nowrap;
+  --fp-btn-border: var(--rule-strong);
+  --fp-btn-ink: var(--ink);
+  --fp-btn-bg-hover: var(--surface-subtle);
+  --fp-btn-border-hover: var(--ink-muted);
+}
+
+.fp-sheet-sections button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* ---------------------------------------------------------------- skill groups */
+
+.fp-skill-group {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.fp-skill-note {
+  max-width: 60ch;
+}
+
+.fp-skill-part {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.fp-skill-part-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin: var(--space-1) 0 0;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+}
+
+.fp-skill-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--rule);
+}
+
+/* Two lines: the mark, the name (mono) and the status word, then the description under the name */
+.fp-skill-row {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) auto;
+  grid-template-areas:
+    "mark name status"
+    ". desc desc";
+  align-items: center;
+  column-gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--rule);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.fp-skill-row:has(.fp-confirm) {
+  grid-template-columns: 12px minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "mark name status remove"
+    ". desc desc desc";
+}
+
+.fp-skill-row > .fp-skill-mark {
+  grid-area: mark;
+}
+
+.fp-skill-name {
+  grid-area: name;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  color: var(--ink);
+}
+
+.fp-skill-desc {
+  grid-area: desc;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-muted);
+}
+
+.fp-skill-status {
+  grid-area: status;
+  justify-self: end;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.fp-skill-row[data-status="in_use"] .fp-skill-status {
+  color: var(--ink);
+}
+
+.fp-skill-row[data-status="failed"] .fp-skill-status {
+  color: var(--warn);
+}
+
+.fp-skill-row > .fp-confirm {
+  grid-area: remove;
+}
+
+.fp-skill-reason {
+  grid-column: 2 / -1;
+  color: var(--warn);
+  overflow-wrap: anywhere;
+}
+
+.fp-sheet-sections .fp-skill-more {
+  justify-self: start;
+  min-height: 28px;
+}
+
+.fp-skill-empty {
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+}
+
+/* ---------------------------------------------------------------- remove, asked once */
+
+.fp-confirm {
+  display: inline-flex;
+}
+
+.fp-sheet-sections .fp-confirm-btn {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0 var(--space-1);
+  --fp-btn-ink: var(--ink-muted);
+  --fp-btn-bg-hover: var(--surface-subtle);
+  --fp-btn-ink-hover: var(--ink);
+}
+
+.fp-sheet-sections .fp-confirm[data-armed] .fp-confirm-btn {
+  padding: 0 var(--space-2);
+  --fp-btn-border: var(--err);
+  --fp-btn-ink: var(--err);
+  --fp-btn-border-hover: var(--err);
+  --fp-btn-ink-hover: var(--err);
+}
+
+/* ---------------------------------------------------------------- reviews */
+
+.fp-reviews {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.fp-review {
+  position: relative;
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.fp-review::before,
+.fp-review::after {
+  content: "";
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border: 0 solid var(--ink);
+  pointer-events: none;
+}
+
+.fp-review::before {
+  top: -1px;
+  left: -1px;
+  border-top-width: 1px;
+  border-left-width: 1px;
+}
+
+.fp-review::after {
+  right: -1px;
+  bottom: -1px;
+  border-right-width: 1px;
+  border-bottom-width: 1px;
+}
+
+.fp-review-head {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.fp-review-name {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 15px;
+  line-height: 24px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.fp-review-name:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.fp-review-desc {
+  margin: 0;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.fp-review-meta {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.fp-review-lead {
+  margin: 0;
+  color: var(--ink);
+}
+
+/* The parts list: one hairline row per file, opened to its text */
+.fp-review-files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--rule);
+}
+
+.fp-review-file {
+  min-width: 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.fp-review-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto 10px;
+  align-items: center;
+  column-gap: var(--space-2);
+  min-height: 36px;
+  list-style: none;
+}
+
+.fp-review-file[data-kind="image"] .fp-review-row {
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+}
+
+summary.fp-review-row {
+  cursor: pointer;
+}
+
+summary.fp-review-row::-webkit-details-marker {
+  display: none;
+}
+
+summary.fp-review-row:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.fp-review-file details[open] > summary .fp-chevron {
+  transform: rotate(90deg);
+}
+
+.fp-review-path {
+  min-width: 0;
+  font-family: var(--font-mono);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.fp-review-size {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+/* Read: a check drawn in the ring, once, when the file is first opened */
+.fp-read-mark {
+  fill: none;
+  stroke: var(--ink-muted);
+  stroke-width: 1.5;
+}
+
+.fp-read-mark[data-read] {
+  stroke: var(--ink);
+}
+
+.fp-read-mark path {
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 9;
+  animation: fp-read-check var(--dur-2) var(--ease-out) both;
+}
+
+@keyframes fp-read-check {
+  from {
+    stroke-dashoffset: 9;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* The file's bytes as plain text, behind the quotation rule untrusted text always sits behind */
+.fp-review-pre {
+  max-height: 320px;
+  margin: 0 0 var(--space-3);
+  padding: 2px var(--space-2) 2px var(--space-3);
+  overflow: auto;
+  border-left: 2px solid var(--rule-strong);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+  tab-size: 4;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.fp-review-pre:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.fp-review-state {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--ink-secondary);
+}
+
+.fp-review-state[data-tone="ok"] {
+  color: var(--ok);
+}
+
+.fp-review-state[data-tone="ok"] .fp-read-mark {
+  margin-top: 2px;
+  stroke: var(--ok);
+}
+
+.fp-review-state[data-tone="warn"] {
+  color: var(--warn);
+}
+
+.fp-review-state[data-tone="err"] {
+  color: var(--err);
+}
+
+.fp-review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+/* ---------------------------------------------------------------- add a skill */
+
+.fp-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.fp-add-form {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--rule);
+}
+
+.fp-add-form > .fp-label {
+  margin: 0;
+}
+
+/* The source picker: three radios drawn as one segmented hairline control */
+.fp-seg {
+  display: inline-flex;
+  justify-self: start;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+}
+
+.fp-seg-opt {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 var(--space-3);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-1) var(--ease-out),
+    color var(--dur-1) var(--ease-out);
+}
+
+.fp-seg-opt + .fp-seg-opt {
+  border-left: 1px solid var(--rule-strong);
+}
+
+.fp-seg-opt:has(input:checked) {
+  background: var(--ink);
+  color: var(--canvas);
+}
+
+.fp-seg-opt:has(input:focus-visible) {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.fp-sheet-sections .fp-seg-opt input {
+  position: absolute;
+  inset: 0;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.fp-add-field {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink);
+}
+
+.fp-sheet-sections .fp-add-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  height: 32px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.fp-sheet-sections .fp-add-input:focus-visible,
+.fp-sheet-sections .fp-add-file:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.fp-sheet-sections .fp-add-file {
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-size: 13px;
+  color: var(--ink-secondary);
+}
+
+.fp-add-file::file-selector-button {
+  min-height: 32px;
+  margin-right: var(--space-3);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.fp-add-file:hover::file-selector-button {
+  background: var(--surface-subtle);
+  border-color: var(--ink-muted);
+}
+
+.fp-add-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* ---------------------------------------------------------------- where skills are stored */
+
+.fp-where {
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+}
+
+.fp-where-head {
+  display: grid;
+  grid-template-columns: 10px auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 40px;
+  font-size: 13px;
+  line-height: 20px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.fp-where-head::-webkit-details-marker {
+  display: none;
+}
+
+.fp-where-head:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.fp-where[open] > .fp-where-head .fp-chevron {
+  transform: rotate(90deg);
+}
+
+.fp-where-value {
+  justify-self: end;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  color: var(--ink-secondary);
+}
+
+.fp-where-form {
+  display: grid;
+  gap: var(--space-2);
+  padding: 0 0 var(--space-4) 18px;
+}
+
+.fp-where-row {
+  display: flex;
+  gap: var(--space-2);
+}
+
+/* ---------------------------------------------------------------- what I've learned */
+
+.fp-learned {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--rule);
+}
+
+.fp-pref {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "text actions"
+    "meta actions"
+    "origin origin"
+    "error error";
+  column-gap: var(--space-3);
+  row-gap: 2px;
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--rule);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+/* What the agent is told: behind the quotation rule, verbatim */
+.fp-pref-text {
+  grid-area: text;
+  margin: 0;
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--rule-strong);
+  font-size: 15px;
+  line-height: 24px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.fp-pref-meta {
+  grid-area: meta;
+  margin: 0;
+  padding-left: calc(var(--space-3) + 2px);
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.fp-pref[data-status="active"] .fp-pref-status {
+  color: var(--ink);
+}
+
+.fp-pref[data-status="replaced"] .fp-pref-text {
+  color: var(--ink-muted);
+  text-decoration: line-through;
+  text-decoration-color: var(--rule-strong);
+}
+
+.fp-pref-origin {
+  grid-area: origin;
+  padding-left: calc(var(--space-3) + 2px);
+  color: var(--ink-secondary);
+}
+
+.fp-pref-origin > summary {
+  display: inline-flex;
+  min-height: 28px;
+  align-items: center;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--rule-strong);
+  text-underline-offset: 3px;
+}
+
+.fp-pref-origin > summary:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.fp-pref-origin > p {
+  margin: 0 0 var(--space-1);
+  overflow-wrap: anywhere;
+}
+
+.fp-pref-actions {
+  grid-area: actions;
+  display: flex;
+  align-items: center;
+  align-self: start;
+  gap: var(--space-1);
+}
+
+.fp-pref > .fp-sheet-error {
+  grid-area: error;
+  padding-left: calc(var(--space-3) + 2px);
+}
+
+/* Remove sits beside Use this as its outline twin; armed, it turns Err */
+.fp-sheet-sections .fp-pref-actions .fp-confirm-btn {
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  --fp-btn-border: var(--rule-strong);
+  --fp-btn-ink: var(--ink);
+  --fp-btn-border-hover: var(--ink-muted);
+}
+
+/* ---------------------------------------------------------------- phone */
+
+@media (max-width: 640px) {
+  .fp-sheet-sections .fp-confirm-btn,
+  .fp-sheet-sections .fp-skill-more {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .fp-sheet-sections .fp-builtin-btn,
+  .fp-sheet-sections .fp-review-approve,
+  .fp-sheet-sections .fp-review-discard,
+  .fp-sheet-sections .fp-add-check,
+  .fp-sheet-sections .fp-add-open,
+  .fp-sheet-sections .fp-where-save,
+  .fp-sheet-sections .fp-pref-use,
+  .fp-sheet-sections .fp-add-input,
+  .fp-seg-opt,
+  summary.fp-review-row,
+  .fp-where-head {
+    min-height: 44px;
+  }
+
+  .fp-sheet-sections .fp-add-input {
+    height: 44px;
+  }
+
+  .fp-add-file::file-selector-button {
+    min-height: 44px;
+  }
+
+  .fp-pref {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "text"
+      "meta"
+      "origin"
+      "actions"
+      "error";
+  }
+
+  .fp-pref-actions {
+    padding-left: calc(var(--space-3) + 2px);
+    margin-top: var(--space-1);
+  }
+
+  /* The 36 x 20 switch keeps its drawing; its target grows to 44 px */
+  .fp-sheet-sections .fp-switch-row {
+    min-height: 44px;
+  }
+
+  .fp-sheet-sections .fp-switch::after {
+    content: "";
+    position: absolute;
+    inset: -12px -4px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* floor.css zeroes durations; the sweep's per-slot delay goes too, so nothing steps */
+  .fp-rack-slot {
+    transition-delay: 0s;
+  }
+
+  .fp-read-mark path {
+    animation: none;
+  }
+}

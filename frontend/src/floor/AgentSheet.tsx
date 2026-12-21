@@ -1,26 +1,125 @@
-import type { AgentView } from "../api/types";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { SkillAdditionView } from "../api/types";
+import type { AgentAction, AgentOutcome } from "../state/agentActions";
+import type { AgentState } from "../state/useAgentView";
+import { AddSkill } from "./AddSkill";
+import { AgentText } from "./ApprovalCard";
+import { LearnedList } from "./LearnedList";
+import { SkillList, SkillRack } from "./SkillList";
+import { SkillReview } from "./SkillReview";
+import { SkillsLocation } from "./SkillsLocation";
+import { WorkSwitch } from "./WorkSwitch";
+import "./agent.styles.css";
+
+type Said = { text: string; tone: "ok" | "err" } | null;
+
+/** The words a write left: plain text, read out by the line's live region. */
+function SaidLine({ said, lineRef }: { said: Said; lineRef: React.Ref<HTMLParagraphElement> }) {
+  return (
+    <p className="fp-sheet-said" role="status" tabIndex={-1} ref={lineRef} data-tone={said?.tone}>
+      {said && <AgentText text={said.text} />}
+    </p>
+  );
+}
 
 /**
- * The Agent sheet, S0 (spec §2.7), from `AgentView`: what the agent has, and the one Work
- * switch. Skills grouped by source, turning built-ins on, add-a-skill and "What I've learned"
- * arrive in S5; until then the workstation's Skills view manages them.
+ * The Agent sheet (Floorplan spec §2.7, #223), from `AgentView`: every skill the agent has by
+ * source and whether it is in use, turning the built-in skills on, adding a skill through a
+ * plain-text review, where skills are stored, the one Work switch, and what the agent has
+ * learned. Writes go through `useAgentView` (`agentActions.ts`); the view is read again after
+ * each one, so the sheet always shows what the server holds.
  */
-const STATUS_WORD = { in_use: "In use", off: "Off", failed: "Couldn't load" } as const;
+export function AgentSheet({ agent, onSignIn }: { agent: AgentState; onSignIn?: () => void }) {
+  const { view, error, act, turnOnFailed } = agent;
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  const inFlight = useRef(new Set<string>());
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [skillsSaid, setSkillsSaid] = useState<Said>(null);
+  const [learnedSaid, setLearnedSaid] = useState<Said>(null);
+  const skillsLine = useRef<HTMLParagraphElement>(null);
+  const learnedLine = useRef<HTMLParagraphElement>(null);
+  const [locationOpen, setLocationOpen] = useState<boolean | null>(null);
+  const reviewHeads = useRef(new Map<string, HTMLHeadingElement>());
+  const knownReviews = useRef<ReadonlySet<string> | null>(null);
+  const locationInput = useRef<HTMLInputElement>(null);
 
-export function AgentSheet({ view, onTogglePause }: { view: AgentView | null; onTogglePause(): void }) {
-  if (!view) return <p className="fp-muted">Loading the agent…</p>;
-  const { builtin, worker } = view;
-  const builtinLine =
-    builtin.state === "on"
-      ? "Built-in skills are on."
-      : builtin.state === "turning_on"
-        ? "Turning on built-in skills…"
-        : "Built-in skills are off.";
-  const workLine = worker.paused
-    ? "New runs are paused. Runs already going keep going."
-    : worker.online === false
-      ? "Runs aren't being picked up right now."
-      : "Runs are being picked up.";
+  /**
+   * One write per control at a time. Its words land on the section's line (`say`), or beside
+   * the control when it failed (`errors[key]`), or on the line too (`errorsToLine`) for a row
+   * that has no room for them.
+   */
+  const perform = async (
+    key: string,
+    run: () => Promise<AgentOutcome>,
+    { say, line, errorsToLine = false }: { say?: (said: Said) => void; line?: React.RefObject<HTMLParagraphElement | null>; errorsToLine?: boolean } = {}
+  ): Promise<boolean> => {
+    if (inFlight.current.has(key)) return false;
+    inFlight.current.add(key);
+    setBusy(new Set(inFlight.current));
+    setErrors(({ [key]: _gone, ...rest }) => rest);
+    const focused = document.activeElement;
+    try {
+      const out = await run();
+      if (out.ok) say?.({ text: out.said, tone: "ok" });
+      else if (errorsToLine) say?.({ text: out.error, tone: "err" });
+      else setErrors((prev) => ({ ...prev, [key]: out.error }));
+      // A control that left with its write (a decided review, a removed row) hands focus on
+      if (line && focused instanceof HTMLElement) focusAfter.current = { from: focused, to: line };
+      return out.ok;
+    } finally {
+      inFlight.current.delete(key);
+      setBusy(new Set(inFlight.current));
+    }
+  };
+  const doAct = (key: string, action: AgentAction, opts?: Parameters<typeof perform>[2]) => perform(key, () => act(action), opts);
+
+  const focusAfter = useRef<{ from: HTMLElement; to: React.RefObject<HTMLParagraphElement | null> } | null>(null);
+  useLayoutEffect(() => {
+    const f = focusAfter.current;
+    if (!f) return;
+    focusAfter.current = null;
+    if (!f.from.isConnected) f.to.current?.focus();
+  });
+
+  // Built-in skills that came on while the sheet is open say so once
+  const builtin = view?.builtin.state ?? null;
+  const lastBuiltin = useRef(builtin);
+  useEffect(() => {
+    if (lastBuiltin.current === "turning_on" && builtin === "on") {
+      setSkillsSaid({ text: "Built-in skills are on. The agent in chat can read them now.", tone: "ok" });
+    }
+    lastBuiltin.current = builtin;
+  }, [builtin]);
+
+  // A skill that passed its check gets focus on its review, which is now listed
+  const pendingIds = view?.pending_skills.map((a) => a.addition_id).join(" ") ?? "";
+  useLayoutEffect(() => {
+    const known = knownReviews.current;
+    if (!known) return;
+    const fresh = pendingIds.split(" ").find((id) => id && !known.has(id));
+    if (fresh) {
+      knownReviews.current = null;
+      reviewHeads.current.get(fresh)?.focus();
+    }
+  }, [pendingIds]);
+
+  if (!view) {
+    return <p className="fp-muted">{error ? "Couldn't load the agent. Try again." : "Loading…"}</p>;
+  }
+
+  const loc = view.skills_location;
+  const reviewBlocked = !loc.can_write
+    ? (loc.blocked_reason ?? "Sign in with a code first.")
+    : !loc.catalog
+      ? "Choose where skills are stored first."
+      : null;
+  const whereOpen = locationOpen ?? (loc.can_write && loc.catalog === null);
+  const openLocation = () => {
+    setLocationOpen(true);
+    // After the disclosure has opened
+    window.setTimeout(() => locationInput.current?.focus(), 0);
+  };
+  const reviews = view.pending_skills;
 
   return (
     <div className="fp-sheet-sections">
@@ -30,47 +129,108 @@ export function AgentSheet({ view, onTogglePause }: { view: AgentView | null; on
           <span className="fp-count">{view.skills.length}</span>
         </h3>
         <p className="fp-muted">Skills the agent can use. New skills apply from the next run.</p>
-        <p className="fp-sheet-line">{builtinLine}</p>
-        {builtin.state === "off" && builtin.blocked_reason && <p className="fp-muted">{builtin.blocked_reason}</p>}
-        {view.skills.length > 0 && (
-          <ul className="fp-skill-list">
-            {view.skills.slice(0, 6).map((s) => (
-              <li key={s.skill_id} className="fp-skill">
-                <span className="fp-data">{s.name}</span>
-                <span className="fp-muted">
-                  {s.status === "in_use"
-                    ? s.description
-                    : `${STATUS_WORD[s.status]}${s.status_reason ? `: ${s.status_reason}` : ""}`}
-                </span>
-              </li>
-            ))}
-          </ul>
+        <SkillRack skills={view.skills} />
+        <SaidLine said={skillsSaid} lineRef={skillsLine} />
+
+        {reviews.length > 0 && (
+          <div className="fp-reviews" role="group" aria-labelledby="floor-agent-reviews">
+            <h4 className="fp-skill-group-head" id="floor-agent-reviews">
+              <span className="fp-label">Waiting for your review</span>
+              <span className="fp-skill-group-rule" aria-hidden="true" />
+              <span className="fp-count">{reviews.length}</span>
+            </h4>
+            {reviews.map((a: SkillAdditionView) => {
+              const key = `review:${a.addition_id}`;
+              return (
+                  <SkillReview
+                    key={`${a.addition_id}:${a.bundle_sha256}`}
+                    addition={a}
+                    blocked={reviewBlocked}
+                    busy={busy.has(key)}
+                    error={errors[key] ?? null}
+                    headingRef={(el) => {
+                      if (el) reviewHeads.current.set(a.addition_id, el);
+                      else reviewHeads.current.delete(a.addition_id);
+                    }}
+                    onApprove={(addition) => void doAct(key, { type: "approve_skill", addition }, { say: setSkillsSaid, line: skillsLine })}
+                    onDiscard={(addition) => void doAct(key, { type: "discard_skill", addition }, { say: setSkillsSaid, line: skillsLine })}
+                  />
+              );
+            })}
+          </div>
         )}
-        <a className="fp-link" href="#skills">
-          Manage skills in the workstation
-        </a>
+
+        <SkillList
+          view={view}
+          turnOnFailed={turnOnFailed}
+          turnOnError={errors["turn_on"] ?? null}
+          turningOn={busy.has("turn_on")}
+          removing={[...busy].find((k) => k.startsWith("skill:"))?.slice(6) ?? null}
+          onTurnOn={() => void doAct("turn_on", { type: "turn_on_builtin" })}
+          onRemove={(skill) =>
+            void doAct(`skill:${skill.skill_id}`, { type: "remove_skill", skill }, { say: setSkillsSaid, line: skillsLine, errorsToLine: true })
+          }
+          onChooseLocation={openLocation}
+          onSignIn={onSignIn}
+        />
+
+        <AddSkill
+          location={loc}
+          busy={busy.has("add")}
+          error={errors["add"] ?? null}
+          onCheck={async (input) => {
+            knownReviews.current = new Set(reviews.map((a) => a.addition_id));
+            const ok = await doAct("add", { type: "check_skill", input }, { say: setSkillsSaid });
+            if (!ok) knownReviews.current = null;
+            return ok;
+          }}
+        />
+
+        <SkillsLocation
+          location={loc}
+          open={whereOpen}
+          onOpen={setLocationOpen}
+          busy={busy.has("location")}
+          error={errors["location"] ?? null}
+          onSave={(catalog) => void doAct("location", { type: "save_location", catalog }, { say: setSkillsSaid })}
+          inputRef={locationInput}
+        />
       </section>
 
       <section className="fp-sheet-section" aria-labelledby="floor-agent-work">
         <h3 className="fp-sheet-head" id="floor-agent-work">
           <span className="fp-label">Work</span>
         </h3>
-        <div className="fp-switch-row">
-          <span id="floor-agent-pause">Pause new runs</span>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={worker.paused}
-            aria-labelledby="floor-agent-pause"
-            className="fp-switch"
-            onClick={onTogglePause}
-          >
-            <span className="fp-switch-knob" aria-hidden="true" />
-          </button>
-        </div>
-        <p className="fp-muted" role="status">
-          {workLine}
-        </p>
+        <WorkSwitch
+          worker={view.worker}
+          busy={busy.has("pause")}
+          onToggle={() => void doAct("pause", { type: "set_paused", paused: !view.worker.paused })}
+        />
+        {errors["pause"] && (
+          <p className="fp-sheet-error" role="alert">
+            {errors["pause"]}
+          </p>
+        )}
+      </section>
+
+      <section className="fp-sheet-section" aria-labelledby="floor-agent-learned">
+        <h3 className="fp-sheet-head" id="floor-agent-learned">
+          <span className="fp-label">What I've learned</span>
+          <span className="fp-count">{view.preferences.length}</span>
+        </h3>
+        <p className="fp-muted">What the agent is told, and where each one came from.</p>
+        <SaidLine said={learnedSaid} lineRef={learnedLine} />
+        <LearnedList
+          preferences={view.preferences}
+          busy={[...busy].find((k) => k.startsWith("pref:"))?.slice(5) ?? null}
+          errors={Object.fromEntries(Object.entries(errors).flatMap(([k, v]) => (k.startsWith("pref:") ? [[k.slice(5), v]] : [])))}
+          onUse={(preference) =>
+            void doAct(`pref:${preference.preference_id}`, { type: "use_preference", preference }, { say: setLearnedSaid, line: learnedLine })
+          }
+          onRemove={(preference) =>
+            void doAct(`pref:${preference.preference_id}`, { type: "remove_preference", preference }, { say: setLearnedSaid, line: learnedLine })
+          }
+        />
       </section>
     </div>
   );

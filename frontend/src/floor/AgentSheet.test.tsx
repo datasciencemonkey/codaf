@@ -1,0 +1,74 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { ApiProvider } from "../api/context";
+import { createFakeApi, type FakeApi } from "../api/fake";
+import { FloorShell } from "./FloorShell";
+
+// Floorplan S5 (#223): the Agent sheet on the fake backend, through the real client and
+// useAgentView. Each flow ends on what the server now holds.
+
+const MD = "---\nname: lint-rules\ndescription: Our lint rules\n---\n\nRun ruff before every PR.\n";
+
+async function openSheet(api: FakeApi) {
+  window.history.replaceState(null, "", "#floor/agent");
+  render(
+    <ApiProvider api={api}>
+      <FloorShell />
+    </ApiProvider>
+  );
+  const sheet = await screen.findByRole("dialog", { name: "Agent" });
+  await within(sheet).findByRole("group", { name: /Added by you/ });
+  return sheet;
+}
+
+const saidIn = (sheet: HTMLElement) => sheet.querySelector(".fp-sheet-said") as HTMLElement;
+
+describe("AgentSheet", () => {
+  afterEach(() => window.history.replaceState(null, "", window.location.pathname));
+
+  it("adds a skill: check it, review it, approve it; it is in use and focus lands on what happened", async () => {
+    const api = createFakeApi("runsInFlight");
+    const sheet = await openSheet(api);
+
+    fireEvent.click(within(sheet).getByRole("button", { name: "Add a skill" }));
+    const file = new File([MD], "SKILL.md", { type: "text/markdown" });
+    fireEvent.change(within(sheet).getByLabelText("A .zip that contains SKILL.md, or a SKILL.md file"), { target: { files: [file] } });
+    fireEvent.click(within(sheet).getByRole("button", { name: "Check skill" }));
+
+    const review = await within(sheet).findByRole("article", { name: "lint-rules" });
+    await waitFor(() => expect(document.activeElement).toBe(within(review).getByRole("heading", { name: "lint-rules" })));
+    expect(saidIn(sheet).textContent).toBe("Checked. Review every file, then approve.");
+    const approve = within(review).getByRole("button", { name: "Approve" }) as HTMLButtonElement;
+    await waitFor(() => expect(approve.disabled).toBe(false));
+    approve.focus();
+    fireEvent.click(approve);
+
+    const added = within(sheet).getByRole("group", { name: /Added by you/ });
+    await waitFor(() => expect(within(added).getByText("lint-rules").closest("li")?.textContent).toContain("In use"));
+    expect(within(sheet).queryByRole("article")).toBeNull();
+    expect(saidIn(sheet).textContent).toBe("Added lint-rules. It applies from the next run.");
+    await waitFor(() => expect(document.activeElement).toBe(saidIn(sheet)));
+    expect(api.fake.world.agent.additions.find((a) => a.skill_name === "lint-rules")?.status).toBe("published");
+  });
+
+  it("chooses where skills are stored from the built-in box, then turns the built-in skills on", async () => {
+    const api = createFakeApi("runsInFlight");
+    Object.assign(api.fake.world.agent, { location: null, builtinOnAt: null });
+    const sheet = await openSheet(api);
+    const turnOn = within(sheet).getByRole("button", { name: "Turn on built-in skills" }) as HTMLButtonElement;
+    expect(turnOn.disabled).toBe(true);
+
+    fireEvent.click(within(sheet).getByRole("button", { name: "Choose where" }));
+    const catalog = within(sheet).getByRole("textbox", { name: "Catalog" });
+    await waitFor(() => expect(document.activeElement).toBe(catalog));
+    fireEvent.change(catalog, { target: { value: "main" } });
+    fireEvent.click(within(sheet).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(saidIn(sheet).textContent).toBe("Saved."));
+    expect(sheet.querySelector(".fp-where-value")?.textContent).toBe("main.partyfact_you");
+
+    await waitFor(() => expect(turnOn.disabled).toBe(false));
+    fireEvent.click(turnOn);
+    expect(await within(sheet).findByText("Turning on built-in skills…")).toBeTruthy();
+    expect(api.fake.requests).toContain("POST /api/skills/publish-vendored");
+  });
+});
