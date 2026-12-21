@@ -1340,7 +1340,7 @@ def test_floor_agent_panel_in_real_chrome(
             panel = page.get_by_role("complementary", name="Agent")
             # Loaded: the empty conversation, or the one an earlier theme pass left behind
             page.wait_for_function("() => !!document.querySelector('.fp-agent-empty, .fp-turns')")
-            # Docked in the gutter: beside the 720 px Floor column, never over it
+            # Docked at the right edge (#291): beside the 720 px Floor column, never over it
             docked = page.evaluate(_PANEL_JS)
             floor_right = page.evaluate(
                 "document.querySelector('.fp-floor').getBoundingClientRect().right"
@@ -2034,6 +2034,9 @@ def _check_open_panel_291(browser: Any, origin: str, seen: _Seen, shots: Path) -
             ctx, page = _open_page(browser, origin, seen, size, theme, "/#floor", docked)
             page.wait_for_function(_NEXT_SETTLED_JS)
             panel = page.get_by_role("complementary", name="Agent")
+            # Scoped and exact: the conversation's own headings and buttons are agent-written
+            sizes = panel.get_by_role("group", name="Panel size")
+            head = panel.locator(".fp-agent-head")
             dock = page.evaluate(_OPEN_JS)
             assert (dock["size"], dock["right"], dock["bottom"], dock["width"]) == (
                 "dock", 24, 24, 400
@@ -2041,7 +2044,7 @@ def _check_open_panel_291(browser: Any, origin: str, seen: _Seen, shots: Path) -
             assert (dock["pressed"], dock["fits"]) == (["Dock"], True), dock
             page.wait_for_function(_LANDED)
             page.screenshot(path=str(shots / f"291-dock-{name}-{theme}.png"))
-            panel.get_by_role("button", name="Wide").click()
+            sizes.get_by_role("button", name="Wide", exact=True).click()
             page.wait_for_function(_SIZE_IS.format("wide"))
             page.wait_for_function(_REVEALED)
             wide = page.evaluate(_OPEN_JS)
@@ -2050,7 +2053,7 @@ def _check_open_panel_291(browser: Any, origin: str, seen: _Seen, shots: Path) -
             page.screenshot(path=str(shots / f"291-wide-{name}-{theme}.png"))
 
             # By the header, sideways only: it keeps the window's height, and is kept
-            title = panel.get_by_role("heading", name="Agent").bounding_box()
+            title = head.get_by_role("heading", name="Agent", exact=True).bounding_box()
             assert title is not None
             x, y = title["x"] + title["width"] / 2, title["y"] + title["height"] / 2
             page.mouse.move(x, y)
@@ -2063,7 +2066,7 @@ def _check_open_panel_291(browser: Any, origin: str, seen: _Seen, shots: Path) -
             assert moved["spot"] is not None, moved
             page.wait_for_function(_LANDED)
             page.screenshot(path=str(shots / f"291-wide-dragged-{name}-{theme}.png"))
-            panel.get_by_role("button", name="Dock").click()
+            sizes.get_by_role("button", name="Dock", exact=True).click()
             page.wait_for_function(_SIZE_IS.format("dock"))
             dragged = page.evaluate(_OPEN_JS)
             assert (dragged["right"], dragged["fits"]) == (moved["right"], True), dragged
@@ -2074,25 +2077,26 @@ def _check_open_panel_291(browser: Any, origin: str, seen: _Seen, shots: Path) -
             assert page.evaluate(_OPEN_JS)["right"] == moved["right"]
 
             # Full is the whole window, beside its rail, with nothing to move
-            panel.get_by_role("button", name="Full").click()
+            sizes.get_by_role("button", name="Full", exact=True).click()
             page.wait_for_function(_SIZE_IS.format("full"))
             full = page.evaluate(_OPEN_JS)
             assert (full["left"], full["right"], full["inline"]) == (88, 0, ""), full
-            assert panel.get_by_role("button", name="Move the agent panel").count() == 0
-            panel.get_by_role("button", name="Dock").click()
+            assert panel.get_by_role("button", name="Move the agent panel", exact=True).count() == 0
+            sizes.get_by_role("button", name="Dock", exact=True).click()
             page.wait_for_function(_SIZE_IS.format("dock"))
             assert page.evaluate(_OPEN_JS)["right"] == moved["right"]
 
             # A double-click on the header glides it back to the edge; so does Reset position
-            panel.get_by_role("heading", name="Agent").dblclick()
+            head.get_by_role("heading", name="Agent", exact=True).dblclick()
             page.wait_for_function(_PILL_AT_REST)
             home = page.evaluate(_OPEN_JS)
             assert (home["right"], home["inline"], home["spot"]) == (24, "", None), home
-            panel.get_by_role("button", name="Move the agent panel").press("Shift+ArrowLeft")
-            panel.get_by_role("button", name="Reset position").click()
+            grip = panel.get_by_role("button", name="Move the agent panel", exact=True)
+            grip.press("Shift+ArrowLeft")
+            panel.get_by_role("button", name="Reset position", exact=True).click()
             page.wait_for_function(_PILL_AT_REST)
             assert page.evaluate(_OPEN_JS)["right"] == 24
-            panel.get_by_role("button", name="Collapse to the composer").click()
+            panel.get_by_role("button", name="Collapse to the composer", exact=True).click()
             page.wait_for_function(_SIZE_IS.format("pill"))
             seen.csp.extend(page.evaluate("window.__csp"))
             ctx.close()
@@ -2110,8 +2114,8 @@ def _check_open_panel_291(browser: Any, origin: str, seen: _Seen, shots: Path) -
         ), sheet
         panel = page.get_by_role("complementary", name="Agent")
         assert panel.get_by_role("group", name="Panel size").count() == 0
-        assert panel.get_by_role("button", name="Move the agent panel").count() == 0
-        panel.get_by_role("button", name="Collapse to the composer").wait_for()
+        assert panel.get_by_role("button", name="Move the agent panel", exact=True).count() == 0
+        panel.get_by_role("button", name="Collapse to the composer", exact=True).wait_for()
         page.wait_for_function(_LANDED)
         page.screenshot(path=str(shots / f"291-sheet-390x844-{theme}.png"))
         seen.csp.extend(page.evaluate("window.__csp"))

@@ -103,6 +103,17 @@ window's bottom-right corner, and the owner may move it. Dock, Wide and Full are
   pill's frame includes the aside, so #265 never noticed. `onDoubleClick` hit-tests
   `document.elementFromPoint(clientX, clientY)` instead (jsdom has none; there the target is
   the real one).
+- **Always from the right edge (found in review).** The pill keeps the nearer side, but an
+  open panel kept from the left grew rightwards on every width change (the edge drag jittered,
+  Wide revealed from the wrong side). With `lockY`, `spotOf` always stores `x: "right"`.
+- **A segmented control clips the focus ring.** `.fp-agent-sizes { overflow: hidden }` cut off
+  `--focus-ring`'s 2 px-out outline (and on the pressed ink it was ink on ink). The ring is drawn
+  inside (`outline-offset: -3px`), in Canvas on the pressed size.
+- **Out of the Floor's way.** `uncover` (a run chip, the rail, a card's run link) closes a moved
+  dock that overlaps `.fp-floor` to the pill, as on a narrow screen; at the edge it stays docked.
+- **Focus that loses its button.** ⌘. to Full unmounts the header grip and Reset position, and
+  Chrome drops focus to `<body>` without a blur. A layout effect on `movable` moves it to the
+  pressed size when focus was last on one of them.
 - **Merge the inline style.** The edge drag's `--agent-drag-w` and the spot's `right` share
   the aside's `style`; replacing one with the other made a moved panel jump back to the edge
   mid-resize.

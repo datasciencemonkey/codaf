@@ -46,7 +46,10 @@ describe("where the open panel sits (#291)", () => {
     const open: Room = { ...room, box: { width: 400, height: 900 - 88 - 24 }, lockY: true };
     expect(moveBy(corner, -500, -300, open)).toEqual({ right: 524, bottom: 24 });
     expect(nudge({ right: 524, bottom: 24 }, "ArrowUp", true, open)).toEqual({ right: 524, bottom: 24 });
-    expect(spotOf({ right: 524, bottom: 24 }, open)).toEqual({ x: "left", dx: 1440 - 400 - 524, y: "bottom", dy: 24 });
+    // Kept from the right edge even past the middle: widening (Wide, the edge, a stretch) grows
+    // it leftwards, as the sheet and the reveal expect
+    expect(spotOf({ right: 524, bottom: 24 }, open)).toEqual({ x: "right", dx: 524, y: "bottom", dy: 24 });
+    expect(spotOf({ right: 1000, bottom: 24 }, open)).toEqual({ x: "right", dx: 1000, y: "bottom", dy: 24 });
     expect(offsetsOf({ x: "left", dx: 40, y: "top", dy: 300 }, open)).toEqual({ right: 1440 - 400 - 40, bottom: 24 });
     expect(spotOf({ right: 24, bottom: 200 }, open)).toBeNull();
   });

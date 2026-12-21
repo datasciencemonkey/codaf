@@ -6,7 +6,7 @@ import type { TurnView } from "../api/types";
  * The agent panel's sizes and automatic stretch (Floorplan spec §2.5), as pure state.
  *
  * - **Pill** (360 px, floating): the composer and a one-line preview. Typing or ⌘J opens it.
- * - **Dock** (400 px): the right gutter beside the 720 px Floor, so docking never reflows it.
+ * - **Dock** (400 px): at the window's right edge (#291), beside the 720 px Floor, which never reflows.
  * - **Wide** (`min(760px, 60vw)`): glass over the Floor, which dims and goes inert.
  * - **Full** (the viewport minus an 88 px rail of the active runs).
  *
@@ -30,7 +30,7 @@ export type PanelEvent =
   | { type: "resize"; size: AgentSize }
   /** Typing in the pill, or ⌘J */
   | { type: "open" }
-  /** ✕, or ⌘J while open: back to the pill */
+  /** Collapse to the composer, or ⌘J while open: back to the pill */
   | { type: "close" }
   /** Out of the Floor's way (a run chip, the rail, Review): back to the dock, still automatic */
   | { type: "uncover" }

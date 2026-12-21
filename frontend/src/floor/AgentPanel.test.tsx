@@ -235,9 +235,13 @@ describe("AgentPanel", () => {
     const size = (name: string) => fireEvent.click(within(panel()).getByRole("button", { name }));
     size("Wide");
     expect(at()).toEqual(["88px", ""]);
-    size("Full");
+    // Full takes the grip away: focus on it goes on to the pressed size, not the page
+    within(panel()).getByRole("button", { name: "Move the agent panel" }).focus();
+    fireEvent.keyDown(window, { key: ".", metaKey: true });
+    expect(panel().dataset.size).toBe("full");
     expect(at()).toEqual(["", ""]);
     expect(within(panel()).queryByRole("button", { name: "Move the agent panel" })).toBeNull();
+    expect(document.activeElement?.textContent).toBe("Full");
     size("Dock");
     expect(at()).toEqual(["88px", ""]);
 

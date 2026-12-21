@@ -9,7 +9,8 @@
  * Offsets are CSS `right` / `bottom` in px, the way the pill is placed (it grows upwards).
  *
  * The open panel (dock and wide, #291) moves the same way but only sideways (`lockY`): it keeps
- * the height between the top bar and the bottom margin, and its corner is the right edge.
+ * the height between the top bar and the bottom margin, its corner is the right edge, and it is
+ * always kept by its distance from that edge.
  */
 
 export interface Size {
@@ -84,6 +85,9 @@ export function offsetsOf(spot: Spot | null, room: Room): Offsets {
 export function spotOf(o: Offsets, room: Room): Spot | null {
   const at = clampOffsets(o, room);
   if (Math.abs(at.right - room.margin) < 1 && Math.abs(at.bottom - room.margin) < 1) return null;
+  // The open panel is always kept from the right edge: its width changes (Wide, the edge drag,
+  // a stretch), and the sheet and the stretch reveal grow it leftwards
+  if (room.lockY) return { x: "right", dx: Math.round(at.right), y: "bottom", dy: room.margin };
   const left = room.viewport.width - room.box.width - at.right;
   const top = room.viewport.height - room.box.height - at.bottom;
   return {

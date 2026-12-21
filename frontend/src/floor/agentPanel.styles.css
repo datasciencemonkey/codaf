@@ -176,6 +176,10 @@
 }
 
 .fp-agent-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   margin: 0;
   font-size: 15px;
   line-height: 24px;
@@ -212,6 +216,15 @@
 
 .fp-agent-size + .fp-agent-size {
   box-shadow: inset 1px 0 0 var(--rule-strong);
+}
+
+/* The box clips the usual 2 px-out ring: draw it inside, in Canvas on the pressed ink */
+.fp-agent-sizes .fp-agent-size:focus-visible {
+  outline-offset: -3px;
+}
+
+.fp-agent-sizes .fp-agent-size[aria-pressed="true"]:focus-visible {
+  outline-color: var(--canvas);
 }
 
 .fp-agent-size[aria-pressed="true"] {

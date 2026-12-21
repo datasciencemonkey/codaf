@@ -49,10 +49,10 @@ import "./agentPanel.styles.css";
  * The agent panel (Floorplan S2, #210; spec §2.5): the owner's one long-running conversation
  * with the main agent, the foreman of the Floor. No threads, no mode toggle, no factory picker.
  *
- * Four sizes (`agentPanelModel.ts`): the pill, the dock in the Floor's right gutter, Wide (glass
+ * Four sizes (`agentPanelModel.ts`): the pill, the dock at the window's right edge, Wide (glass
  * over the Floor, which dims and goes inert) and Full (beside a rail of the active runs). On a
  * phone every open size is one bottom sheet. A reply that needs room stretches the dock to Wide
- * (`preferredWidth`); the owner's own resize (the size buttons, the edge, ⌘.) turns that off
+ * (`preferredWidth`); the owner's own resize (the size control, the edge, ⌘.) turns that off
  * until the panel is closed. ⌘J closes and opens it. Focus never moves because of a stretch.
  *
  * Reads go through `useConversation` (the contract's `ConversationView` / `TurnView` only).
@@ -172,11 +172,11 @@ const OPEN_SIZES: readonly { size: Exclude<AgentSize, "pill">; word: string; tit
   { size: "full", word: "Full", title: "Full: the whole window" },
 ];
 
-/** An arrow down onto a bar: back to the composer (the pill). */
+/** A window's minimise bar: back to the composer (the pill). */
 function CollapseIcon() {
   return (
     <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
-      <path d="M8 2.5v7.5M4.75 6.75 8 10l3.25-3.25M3 13.25h10" fill="none" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M3 12.25h10" fill="none" stroke="currentColor" strokeWidth="2" />
     </svg>
   );
 }
@@ -336,8 +336,8 @@ export function AgentPanel({
 
   // Hand-off FLIP: from the centre composer's box to this one's, translation only (no text
   // scaling), 420 ms on the one curve; reduced motion skips it (`scope.play`). Opening from the
-  // pill and closing to it fly the same way: the pill rests in the window's corner, or where the
-  // owner put it, and the dock in the gutter (#265)
+  // pill and closing to it fly the same way: the pill rests in the window's corner, the dock at
+  // its right edge, or each where the owner put it (#265, #291)
   useLayoutEffect(() => {
     const from = handoffFrom.current;
     const foot = panelRef.current?.querySelector<HTMLElement>(".fp-agent-foot");
@@ -395,10 +395,29 @@ export function AgentPanel({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, phone, size, resize, openPanel, closeDown]);
 
-  // Before showing something on the Floor, get out of its way
+  // Before showing something on the Floor, get out of its way. A dock the owner moved over the
+  // Floor column covers it like a narrow screen's: close to the pill (#291)
   const uncover = useCallback(() => {
-    dispatch({ type: !roomy || phone ? "close" : "uncover" });
-  }, [roomy, phone]);
+    const panel = panelRef.current?.getBoundingClientRect();
+    const floor = panelRef.current?.parentElement?.querySelector(".fp-floor")?.getBoundingClientRect();
+    const overFloor = placed.moved && !!panel && !!floor && panel.left < floor.right && panel.right > floor.left;
+    dispatch({ type: !roomy || phone || overFloor ? "close" : "uncover" });
+  }, [roomy, phone, placed.moved]);
+
+  // Focus on the header's grip or Reset position when Full (or a phone) takes them away goes on to
+  // the pressed size, not the page (#291)
+  const headFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (movable || !headFocus.current) return;
+    headFocus.current = false;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const head = panelRef.current;
+    (head?.querySelector<HTMLElement>('.fp-agent-size[aria-pressed="true"]') ?? head?.querySelector<HTMLElement>(".fp-agent-head button"))?.focus();
+  }, [movable]);
+  const trackHeadFocus = {
+    onFocus: () => void (headFocus.current = true),
+    onBlur: () => void (headFocus.current = false),
+  };
 
   const focusRun = (runId: string) => {
     uncover();
@@ -570,6 +589,7 @@ export function AgentPanel({
                 aria-describedby={headHintId}
                 title="Drag the header to move it. Double-click it to put it back."
                 onKeyDown={placed.onGripKeyDown}
+                {...trackHeadFocus}
               >
                 <GripIcon />
               </button>
@@ -581,7 +601,7 @@ export function AgentPanel({
             )}
             <h2 className="fp-agent-title">Agent</h2>
             {placed.moved && (
-              <button type="button" className="fp-text-btn fp-agent-reset" onClick={placed.reset}>
+              <button type="button" className="fp-text-btn fp-agent-reset" onClick={placed.reset} {...trackHeadFocus}>
                 Reset position
               </button>
             )}
