@@ -1,0 +1,180 @@
+import type { ReactNode, Ref } from "react";
+import type { RunView } from "../api/types";
+import { trackInfo } from "../home/tracks";
+import { judgeScore, parseEvidence, type EvidencePackData } from "../runs/RunResults";
+import { CellGlyph } from "./CellGlyph";
+import { RunFeed } from "./RunFeed";
+import { OutLink, RunLinks, safeUrl } from "./RunLinks";
+import { AGENT_LABEL, bayLabel, guardrailWords } from "./runsModel";
+import { StationTrack } from "./StationTrack";
+import { useRunEvents } from "./useRunEvents";
+import "./runs.styles.css";
+
+/**
+ * A focused bay (Floorplan spec §2.3 Sketch C): what kind of run it is, the Cell (the static
+ * SVG picture until S8's live one), all five stations named, the live activity, what it
+ * produced (outcome, pull request, evidence pack), what the guardrails did, and its links.
+ * Everything a run or an agent wrote is a text node; evidence links survive only as this run's
+ * own downloads (`parseEvidence`).
+ */
+
+function fileSize(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
+}
+
+function Evidence({ run, pack }: { run: RunView; pack: EvidencePackData }) {
+  const { PASS, WARN, FAIL } = pack.pwaf.summary;
+  return (
+    <div className="fp-detail-block">
+      <span className="fp-label">Evidence</span>
+      {pack.status === "failed" ? (
+        <p className="fp-detail-text">{`The evidence pack could not be built${pack.reason ? `: ${pack.reason}` : "."}`}</p>
+      ) : (
+        <p className="fp-detail-facts">
+          {pack.pwaf.overall && (
+            <span className="fp-verdict" data-verdict={pack.pwaf.overall}>
+              {pack.pwaf.overall}
+            </span>
+          )}
+          <span>{`${PASS} pass · ${WARN} warn · ${FAIL} fail`}</span>
+          <span>{pack.user_agent.found ? "User-Agent found" : "User-Agent not found"}</span>
+          {pack.url_scan.found && <span>{`${pack.url_scan.hits_total} hard-coded workspace URLs`}</span>}
+          <span>{pack.build_report === "found" ? "Build report found" : "Build report missing"}</span>
+        </p>
+      )}
+      {(pack.files.length > 0 || pack.zip_url) && (
+        <ul className="fp-detail-files">
+          {pack.files.map((f) => (
+            <li key={f.url}>
+              <a className="fp-run-link" href={f.url} download>
+                {f.name}
+              </a>
+              <span className="fp-detail-size">{fileSize(f.size)}</span>
+            </li>
+          ))}
+          {pack.zip_url && (
+            <li>
+              <a className="fp-run-link" href={pack.zip_url} download aria-label={`Evidence pack for run ${bayLabel(run.seq)} (download)`}>
+                Download the pack (.zip)
+              </a>
+            </li>
+          )}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function Outcome({ run, allowedHosts }: { run: RunView; allowedHosts: readonly string[] }) {
+  const pr = run.pr ? safeUrl(run.pr.url, allowedHosts) : null;
+  const pack = parseEvidence(run.evidence, run.run_id);
+  const { summary, reason } = run.outcome;
+  if (!summary && !reason && !run.pr && !pack) return null;
+  const waiting = run.needs_you !== null && run.needs_you.reason !== "stopped";
+  return (
+    <div className="fp-detail-results">
+      {reason && (
+        <div className="fp-detail-block">
+          <span className="fp-label">{waiting ? "What it needs" : "Why it stopped"}</span>
+          <p className="fp-detail-text">{reason}</p>
+        </div>
+      )}
+      {summary && (
+        <div className="fp-detail-block">
+          <span className="fp-label">Summary</span>
+          <p className="fp-detail-text">
+            {summary} <span className="fp-agent-text">Agent-written</span>
+          </p>
+        </div>
+      )}
+      {run.pr && (
+        <div className="fp-detail-block">
+          <span className="fp-label">Pull request</span>
+          <p className="fp-detail-text">{pr ? <OutLink href={pr}>{`PR #${run.pr.number}`}</OutLink> : `PR #${run.pr.number}`}</p>
+        </div>
+      )}
+      {pack && <Evidence run={run} pack={pack} />}
+    </div>
+  );
+}
+
+function Guardrails({ run }: { run: RunView }) {
+  const g = run.guardrails;
+  const words = guardrailWords(g);
+  const more = g.hook_denials.length + g.judge_flags.length > 0;
+  return (
+    <div className="fp-detail-guard">
+      <p className="fp-detail-text">{`Guardrails: ${words.length ? words.join(" · ") : "nothing blocked or flagged"}`}</p>
+      {more && (
+        <>
+          <ul className="fp-detail-guard-list">
+            {g.hook_denials.map((d, i) => (
+              <li key={`h${i}`}>
+                <span className="fp-detail-guard-word">Command blocked</span>
+                <span>{[d.tool, d.layer, d.reason].filter(Boolean).join(" · ")}</span>
+                {d.command && <code className="fp-code">{`$ ${d.command}`}</code>}
+              </li>
+            ))}
+            {g.judge_flags.map((f, i) => (
+              <li key={`j${i}`}>
+                <span className="fp-detail-guard-word">{f.blocked ? "Content blocked" : "Flagged, not blocked"}</span>
+                <span>{[f.tool, f.probability !== null ? `score ${judgeScore(f.probability)}` : null].filter(Boolean).join(" · ")}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="fp-muted">Copied from the run folder: a convenience, not an audit record.</p>
+        </>
+      )}
+    </div>
+  );
+}
+
+export function RunDetail({
+  id,
+  ref,
+  run,
+  now,
+  allowedHosts,
+  action,
+}: {
+  id: string;
+  ref?: Ref<HTMLDivElement>;
+  run: RunView;
+  now: number;
+  allowedHosts: readonly string[];
+  /** Cancel or Try again, when the run offers one. */
+  action: ReactNode;
+}) {
+  const feed = useRunEvents(run.run_id);
+  const kind = [trackInfo(run.track)?.label, AGENT_LABEL[run.agent]].filter(Boolean).join(" · ");
+  const asked = run.title && run.title !== run.intent ? run.intent : null;
+  // The stream replays the run's whole history on open: only events newer than the last read of
+  // the run are new, so only those move the track (a replay never ticks)
+  const seenUntil = Date.parse(run.last_event_at ?? "") || 0;
+  const fresh = feed.events.filter((e) => Date.parse(e.at) > seenUntil).length;
+  return (
+    <div className="fp-detail" id={id} ref={ref} role="region" aria-label={`Run ${bayLabel(run.seq)}`} tabIndex={-1}>
+      <p className="fp-detail-meta">
+        <span className="fp-label">{kind}</span>
+        {" · "}
+        <span className="fp-detail-id">{run.run_id}</span>
+      </p>
+      <div className="fp-detail-grid">
+        <div className="fp-detail-cell">
+          <CellGlyph run={run} size={200} described />
+        </div>
+        <div className="fp-detail-main">
+          <StationTrack run={run} now={now} eventCount={run.event_count + fresh} labelled />
+          {asked && <p className="fp-detail-text">{`What it checks: ${asked}`}</p>}
+          <RunFeed {...feed} />
+        </div>
+      </div>
+      <Outcome run={run} allowedHosts={allowedHosts} />
+      <Guardrails run={run} />
+      <div className="fp-detail-foot">
+        <RunLinks sandbox={run.sandbox} omniSession={run.omni_session} traceUrl={run.trace_url} allowedHosts={allowedHosts} detail />
+        {action}
+      </div>
+    </div>
+  );
+}
