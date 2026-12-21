@@ -320,19 +320,23 @@ async def test_no_commits_records_no_changes_without_touching_github(
         await worker.stop()
 
 
-async def test_github_not_connected_is_the_reason_not_not_configured(
+async def test_a_run_waits_queued_until_github_is_connected(
     pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Path
 ) -> None:
+    # #258: every run ends in a pull request, so no Sandbox starts while GitHub is off
     await _seed(db_conn)
     rig = _Rig(tmp_path, vault_signed_in=False)
     rig.agent = _committing_agent(rig)
     worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
     try:
-        await _drive(worker)
+        assert (await worker.tick())["dispatched_runs"] == []
         run = await _run(db_conn)
-        assert run["state"] == "needs_human"
-        assert "GitHub is not connected" in run["summary"]
-        assert "not configured" not in run["summary"]
+        assert run["state"] == "queued" and run["base_sha"] == "HEAD"
+        assert rig.client.list_all() == [] and rig.launches == []
+        # Connecting releases it on the next tick
+        rig.publisher.vault.set_token_for_testing("gho_test_memory_only", scopes=("repo",))
+        await _drive(worker)
+        assert (await _run(db_conn))["state"] == "in_review"
     finally:
         await worker.stop()
 

@@ -592,6 +592,12 @@ class FactoryWorker:
             return []
         dispatched: list[str] = []
         await self._fail_queued_in_app_runs()
+        # #258: every run ends in a pull request, and the GitHub token lives only in memory (so
+        # every restart disconnects it). Hold queued runs before the Gate, the base pin and any
+        # Sandbox; the Floor says connect_github, and connecting wakes this loop.
+        connected = getattr(self._publisher, "github_connected", None)
+        if connected is not None and not connected():
+            return dispatched
 
         async with acquire_connection(self._conn) as db:
             cur = await db.execute(
