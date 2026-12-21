@@ -33,6 +33,7 @@ _MCP_HTTP_STATUS_RE = re.compile(r"MCP JSON-RPC [A-Za-z0-9_/.-]+ failed \((\d{3}
 # #206: the owner's one conversation grows forever; the legacy detail returns its newest turns
 # (GET /api/conversation pages through all of them).
 LEGACY_DETAIL_SURFACES = 200
+_STALE_GENIE_STATUSES = frozenset({"400", "404", "410"})
 
 
 def _safe_turn_error_message(exc: Exception, mode: str) -> str:
@@ -367,13 +368,19 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
 
                     try:
                         genie_res = await _ask_genie(genie_conv)
-                    except RuntimeError:
+                    except RuntimeError as exc:
                         # #206: the owner's one conversation keeps continuing one Genie
-                        # conversation, so a stale one (an MCP error, never an auth error) is
-                        # replaced once with a fresh Genie conversation.
-                        if main_agent is None or not genie_conv:
+                        # conversation, so a stale one (HTTP 400/404/410) is replaced once with
+                        # a fresh Genie conversation. Auth, rate-limit and server errors are
+                        # never asked twice (a second ask is a second warehouse query).
+                        status = _MCP_HTTP_STATUS_RE.search(str(exc))
+                        stale = status is not None and status.group(1) in _STALE_GENIE_STATUSES
+                        if main_agent is None or not genie_conv or not stale:
                             raise
-                        logger.warning("Genie conversation failed; retrying in a new one")
+                        logger.warning(
+                            "Genie conversation failed (HTTP %s); retrying in a new one",
+                            status.group(1) if status else "?",
+                        )
                         genie_res = await _ask_genie(None)
                     new_genie_conv = str(genie_res.get("conversation_id") or "").strip() or None
                     if new_genie_conv:

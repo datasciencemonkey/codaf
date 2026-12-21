@@ -5,7 +5,9 @@ of typed parts (``{"type": "reasoning", "summary": [...], ...signature}``, then
 ``{"type": "text", ...}``) instead of a string, both streaming (``delta.content``) and not
 (``message.content``). openai-agents 0.27 only understands string content, so a turn in which
 the model thought failed with a ``ValidationError``. ``GatewayChatCompletionsModel`` keeps only
-the ``text`` parts: reasoning is never shown, stored in the session, or replayed.
+the ``text`` parts (and drops other reasoning fields): reasoning is never shown, stored in the
+session, or replayed. Live on 9cefok, a turn that thought, called tools and was asked again
+without its reasoning parts was accepted (HTTP 200).
 
 It overrides ``OpenAIChatCompletionsModel._fetch_response`` (the one place the SDK gets the
 provider's stream). The SDK is pinned ``<0.28``; the main-agent test with a thinking reply breaks
@@ -14,6 +16,7 @@ loudly if that seam moves.
 
 from __future__ import annotations
 
+import inspect
 from typing import Any
 
 from agents import OpenAIChatCompletionsModel
@@ -32,6 +35,19 @@ def reply_text(content: Any) -> str:
     return ""
 
 
+# Other reasoning fields an OpenAI-compatible provider may send; the SDK would turn them into a
+# reasoning item stored in the session, so they are dropped too (defense in depth).
+_REASONING_FIELDS = ("reasoning_content", "reasoning", "thinking_blocks")
+
+
+def _text_only(message: Any) -> None:
+    if isinstance(message.content, list):
+        message.content = reply_text(message.content) or None
+    for name in _REASONING_FIELDS:
+        if getattr(message, name, None) is not None:
+            setattr(message, name, None)
+
+
 class _TextOnlyChunks:
     """The provider's chunk stream with every typed-parts ``delta.content`` reduced to text."""
 
@@ -48,15 +64,18 @@ class _TextOnlyChunks:
     async def __anext__(self) -> Any:
         chunk = await self._inner.__anext__()
         for choice in getattr(chunk, "choices", None) or []:
-            delta = getattr(choice, "delta", None)
-            if delta is not None and isinstance(delta.content, list):
-                delta.content = reply_text(delta.content) or None
+            if getattr(choice, "delta", None) is not None:
+                _text_only(choice.delta)
         return chunk
 
     async def aclose(self) -> None:
-        close = getattr(self._inner, "close", None)
-        if callable(close):
-            await close()
+        for name in ("aclose", "close"):  # as the SDK's own close helper
+            close = getattr(self._inner, name, None)
+            if callable(close):
+                result = close()
+                if inspect.isawaitable(result):
+                    await result
+                return
 
 
 class GatewayChatCompletionsModel(OpenAIChatCompletionsModel):
@@ -68,6 +87,5 @@ class GatewayChatCompletionsModel(OpenAIChatCompletionsModel):
             response, stream = result
             return response, _TextOnlyChunks(stream)
         for choice in getattr(result, "choices", None) or []:
-            if isinstance(choice.message.content, list):
-                choice.message.content = reply_text(choice.message.content) or None
+            _text_only(choice.message)
         return result

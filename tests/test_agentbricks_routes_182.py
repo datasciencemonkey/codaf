@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 import psycopg
+import pytest
 from tests.agentbricks_support import MODEL, FakeGateway, text, tool_call
 
 from codaf.a2ui.engine import A2UIEngine
@@ -138,28 +139,31 @@ async def test_chat_turn_streams_the_main_agents_cards_and_its_invocation_is_rea
 
 
 class _StaleGenie:
-    """Genie One whose conversation went stale: any call that continues one fails."""
+    """Genie One failing (with ``status``) every call that continues a conversation."""
 
-    def __init__(self) -> None:
+    def __init__(self, status: int) -> None:
+        self.status = status
         self.continued: list[str | None] = []
 
     async def ask_and_poll(self, **kwargs: Any) -> dict[str, Any]:
         self.continued.append(kwargs["conversation_id"])
         if kwargs["conversation_id"]:
-            raise RuntimeError("MCP JSON-RPC tools/call failed (404): no such conversation")
+            raise RuntimeError(f"MCP JSON-RPC tools/call failed ({self.status}): nope")
         n = len(self.continued)
         return {"status": "COMPLETED", "conversation_id": f"g{n}", "text": f"answer {n}"}
 
 
+@pytest.mark.parametrize("status", [404, 401])
 async def test_genie_mode_keeps_one_genie_conversation_and_replaces_a_stale_one(
-    db_conn: psycopg.AsyncConnection, pg_dsn: str, tmp_path: Any
+    db_conn: psycopg.AsyncConnection, pg_dsn: str, tmp_path: Any, status: int
 ) -> None:
     """#206: Genie-mode turns join the owner's one conversation and continue its Genie
-    conversation; if that one fails, the turn retries once in a fresh Genie conversation."""
+    conversation. A stale one (400/404/410) is replaced once with a fresh Genie conversation;
+    anything else (auth, rate limit, server error) is never asked twice."""
     app, agent, hdrs, _settings = await _main_agent_app(
         db_conn, pg_dsn, tmp_path, FakeGateway([text("unused")])
     )
-    genie = _StaleGenie()
+    genie = _StaleGenie(status)
     app.state.genie_client = genie
     try:
         async with httpx.AsyncClient(
@@ -167,7 +171,7 @@ async def test_genie_mode_keeps_one_genie_conversation_and_replaces_a_stale_one(
             base_url=BASE_URL,
             timeout=15.0,
         ) as client:
-            ids = []
+            ids, streams = [], []
             for prompt in ("Q4 ARR?", "And Q3?"):
                 accepted = await client.post(
                     "/api/a2ui/turn", json={"mode": "ask_genie", "prompt": prompt}, headers=hdrs
@@ -176,11 +180,16 @@ async def test_genie_mode_keeps_one_genie_conversation_and_replaces_a_stale_one(
                 async with client.stream(
                     "GET", accepted.json()["stream_url"], headers=hdrs
                 ) as sse:
-                    stream = "".join([chunk async for chunk in sse.aiter_text()])
-                assert "Turn Failed" not in stream and "event: end" in stream
+                    streams.append("".join([chunk async for chunk in sse.aiter_text()]))
     finally:
         await agent.aclose()
     assert ids == [owner_conversation_id("owner-42")] * 2
-    assert genie.continued == [None, "g1", None]
     cur = await db_conn.execute("SELECT genie_conversation_id FROM codaf.conversations")
-    assert await cur.fetchall() == [("g3",)]
+    if status == 404:
+        assert genie.continued == [None, "g1", None]
+        assert all("Turn Failed" not in s for s in streams)
+        assert await cur.fetchall() == [("g3",)]
+    else:
+        assert genie.continued == [None, "g1"]
+        assert "Turn Failed" in streams[1] and "HTTP 401" in streams[1]
+        assert await cur.fetchall() == [("g1",)]

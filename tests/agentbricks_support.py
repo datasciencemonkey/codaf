@@ -67,7 +67,14 @@ def _sse(step: dict[str, Any], call_no: int) -> bytes:
         chunks.append(_chunk({"role": "assistant", "content": ""}))
         if step.get("thinking"):
             summary = [{"type": "summary_text", "text": "", "signature": "SIG-thinking"}]
-            chunks.append(_chunk({"content": [{"type": "reasoning", "summary": summary}]}))
+            chunks.append(
+                _chunk(
+                    {
+                        "content": [{"type": "reasoning", "summary": summary}],
+                        "reasoning_content": "SIG-thinking as reasoning_content",
+                    }
+                )
+            )
         for i, word in enumerate(words):
             chunks.append(_chunk({"content": word if i == 0 else f" {word}"}))
         chunks.append(_chunk({}, "stop"))
@@ -100,6 +107,7 @@ class FakeGateway:
     summary: str | list[dict[str, Any]] = "The owner and the agent talked."
     summary_requests: list[dict[str, Any]] = field(default_factory=list)
     summary_status: int = 200
+    summary_finish: str = "stop"
 
     def __call__(self, request: httpx2.Request) -> httpx2.Response:
         body = json.loads(request.content.decode("utf-8"))
@@ -119,7 +127,7 @@ class FakeGateway:
                         {
                             "index": 0,
                             "message": {"role": "assistant", "content": self.summary},
-                            "finish_reason": "stop",
+                            "finish_reason": self.summary_finish,
                         }
                     ],
                     "usage": {"prompt_tokens": 300, "completion_tokens": 40, "total_tokens": 340},

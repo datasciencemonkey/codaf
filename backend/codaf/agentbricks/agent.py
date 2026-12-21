@@ -91,6 +91,7 @@ from codaf.llm.pricing import build_gateway_request_tags, record_llm_call
 from codaf.memory.conversation import (
     ConversationSummaryStore,
     ensure_owner_conversation,
+    sanitize_summary,
     summary_prompt_block,
 )
 from codaf.memory.preferences import PreferenceStore
@@ -108,10 +109,10 @@ _TERMINAL_POLL_SECONDS = 0.02
 # stored summary (the replay window still covers every unsummarized turn); aclose() likewise.
 _REFRESH_WAIT_SECONDS = 10.0
 _SUMMARY_CALL_TIMEOUT_SECONDS = 30.0
-# Per-operation (connect, read between stream chunks): with one session per owner the runtime
-# runs the owner's turns one at a time, so a stalled gateway stream must not hold the queue for
-# the client's 600 s default.
-_MODEL_TIMEOUT_SECONDS = 120.0
+# Per-operation timeouts. With one session per owner the runtime runs the owner's turns one at a
+# time, so a stalled gateway stream must not hold the queue for the client's 600 s default; the
+# read timeout (the longest gap between stream chunks) leaves room for a long silent think.
+_MODEL_TIMEOUT = openai.Timeout(300.0, connect=10.0)
 
 _TOOL_LINE = (
     "2. You ONLY invoke the 8 bounded tools registered for this turn: `list_factories`, "
@@ -217,6 +218,9 @@ class AgentBricksMainAgent:
         self._memory = memory or MemoryPolicy()
         self._refreshes: dict[str, asyncio.Task[None]] = {}  # owner → in-flight summary refresh
         self._closing = False
+        # owner → unsummarized turns at the last failed refresh: the next try waits for
+        # summarize_every more turns instead of paying for the same failing call every turn
+        self._refresh_backoff: dict[str, int] = {}
         self._openai: openai.AsyncOpenAI | None = None
         self._admitted: dict[str, _TurnState] = {}
         self._stack: contextlib.AsyncExitStack | None = None
@@ -261,6 +265,7 @@ class AgentBricksMainAgent:
             stack = contextlib.AsyncExitStack()
             await stack.enter_async_context(self.server.router.lifespan_context(self.server))
             self._stack = stack
+            self._closing = False
 
     async def aclose(self) -> None:
         # No new summary refresh from here on; one in flight gets a moment to land (an unfinished
@@ -546,12 +551,15 @@ class AgentBricksMainAgent:
         """
         policy, owner = self._memory, turn.owner_user
         store = ConversationSummaryStore(self._conn)
+        pending: int | None = None
         try:
             current = await store.load(owner=owner, conversation_id=conversation_id)
             pending = await store.count_unsummarized(
                 owner=owner, conversation_id=conversation_id, through_seq=current.through_seq
             )
-            if pending < policy.refresh_at:
+            backoff = self._refresh_backoff.get(owner)
+            due = policy.refresh_at if backoff is None else backoff + policy.summarize_every
+            if pending < max(policy.refresh_at, due):
                 return
             batch = await store.oldest_unsummarized(
                 owner=owner,
@@ -562,8 +570,9 @@ class AgentBricksMainAgent:
             if not batch:
                 return
             started = time.monotonic()
+            # No client retries: a failed refresh is retried by a later turn (after the backoff)
             client = self._gateway_client().with_options(
-                api_key=token, timeout=_SUMMARY_CALL_TIMEOUT_SECONDS
+                api_key=token, timeout=_SUMMARY_CALL_TIMEOUT_SECONDS, max_retries=0
             )
             response = await client.chat.completions.create(
                 model=policy.summary_model,
@@ -600,23 +609,31 @@ class AgentBricksMainAgent:
                 logger.warning("Summary usage not recorded (%s)", type(exc).__name__)
             choice = response.choices[0] if response.choices else None
             text = reply_text(choice.message.content) if choice is not None else ""
+            finish = getattr(choice, "finish_reason", None)
             secrets = tuple(t for t in {token, turn.obo_token or ""} if t)
-            saved = await store.save(
+            # A cut-off summary is never stored: its turns would be lost once out of the replay.
+            # Redact after sanitizing, so NFKC cannot rebuild a token the redaction missed.
+            saved = finish != "length" and await store.save(
                 owner=owner,
                 team_id=turn.team_id,
                 factory_id=turn.factory_id,
                 conversation_id=conversation_id,
-                summary=redact(text, secrets),
+                summary=redact(sanitize_summary(text), secrets),
                 through_seq=batch[-1].last_seq,
                 model=policy.summary_model,
             )
-            if not saved:  # an empty reply (all reasoning, or cut off) or a newer one landed
+            if saved:
+                self._refresh_backoff.pop(owner, None)
+            else:  # empty (all reasoning), cut off, or a newer summary already landed
+                self._refresh_backoff[owner] = pending
                 logger.warning(
                     "Conversation summary not stored (%d chars, finish_reason=%s)",
                     len(text),
-                    getattr(choice, "finish_reason", None),
+                    finish,
                 )
         except Exception as exc:
+            if pending is not None:
+                self._refresh_backoff[owner] = pending
             logger.warning("Conversation summary not refreshed (%s)", type(exc).__name__)
 
     async def _terminal_status(self, invocation_id: str) -> dict[str, Any]:
@@ -736,7 +753,7 @@ class AgentBricksMainAgent:
         return GatewayChatCompletionsModel(
             model=self._model,
             openai_client=self._gateway_client().with_options(
-                api_key=token, timeout=_MODEL_TIMEOUT_SECONDS
+                api_key=token, timeout=_MODEL_TIMEOUT
             ),
         )
 
