@@ -3,6 +3,7 @@ import type { RunView } from "../api/types";
 import { formatRelativeTime } from "./runText";
 import { CloseIcon } from "../components/Icons";
 import { AgentText } from "./ApprovalCard";
+import { ArchiveAction, DetailActions } from "./ArchiveAction";
 import { CellGlyph } from "./CellGlyph";
 import { RunDetail } from "./RunDetail";
 import { RunLinks } from "./RunLinks";
@@ -23,6 +24,8 @@ export interface BayHandlers {
   onFocus(runId: string | null): void;
   onCancel?(run: RunView): void;
   onRetry?(run: RunView): void;
+  /** Archive the run with its attempt chain (#266); offered only when `can_archive`. */
+  onArchive?(run: RunView): void;
   /** A write for this run is in flight. */
   busy?: boolean;
 }
@@ -147,7 +150,7 @@ export function BayAction({ run, onCancel, onRetry, busy }: Pick<BayProps, "run"
   return null;
 }
 
-export function RunBay({ run, now, allowedHosts, focused, showRepo, github, onFocus, onCancel, onRetry, busy }: BayProps) {
+export function RunBay({ run, now, allowedHosts, focused, showRepo, github, onFocus, onCancel, onRetry, onArchive, busy }: BayProps) {
   const detailId = useId();
   const { rowRef, detailRef } = useBayFocus(focused);
   return (
@@ -177,7 +180,12 @@ export function RunBay({ run, now, allowedHosts, focused, showRepo, github, onFo
           now={now}
           allowedHosts={allowedHosts}
           github={github}
-          action={<BayAction run={run} onCancel={onCancel} onRetry={onRetry} busy={busy} />}
+          action={
+            <DetailActions>
+              <BayAction run={run} onCancel={onCancel} onRetry={onRetry} busy={busy} />
+              <ArchiveAction run={run} onArchive={onArchive} busy={busy} />
+            </DetailActions>
+          }
         />
       ) : (
         <>

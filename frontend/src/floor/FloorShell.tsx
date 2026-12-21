@@ -14,6 +14,7 @@ import { useLiveSync, useSession } from "../state/useSession";
 import { AgentPanel } from "./AgentPanel";
 import { AgentSheet } from "./AgentSheet";
 import { openAgentComposer } from "./agentHandoff";
+import { ArchivePage } from "./ArchivePage";
 import { ConnectionsPopover } from "./ConnectionsPopover";
 import { connectionsSummary } from "./connectionsText";
 import { cardAnchorId } from "./approvalText";
@@ -169,6 +170,7 @@ export function FloorShell() {
       : { id: "floor-home", group: "Go to", label: "Home", run: () => navigate({ home: true }) },
     { id: "floor-connections", group: "Go to", label: "Connections", run: () => navigate({ overlay: "connections" }) },
     { id: "floor-agent", group: "Go to", label: "Agent settings", run: () => navigate({ overlay: "agent" }) },
+    { id: "floor-archive", group: "Go to", label: "Archive", run: () => navigate({ archive: true }) },
     {
       id: "floor-guardrails",
       group: "Go to",
@@ -236,7 +238,7 @@ export function FloorShell() {
           />
         ) : (
         <main className="fp-floor" aria-label="Runs">
-          <NextLine line={line} onAction={() => line.action && act(line.action.kind)} />
+          {!route.archive && <NextLine line={line} onAction={() => line.action && act(line.action.kind)} />}
 
           {session.notice && (
             <p className="fp-toast" data-tone={session.notice.tone} role="status">
@@ -247,7 +249,12 @@ export function FloorShell() {
             </p>
           )}
 
-          {ready && firstRun.active && (
+          {/* The Archive page (#266) stands in for the runs */}
+          {ready && route.archive && (
+            <ArchivePage session={session} now={now} allowedHosts={allowedHosts} onBack={() => navigate({ archive: undefined })} />
+          )}
+
+          {ready && !route.archive && firstRun.active && (
             <FirstRun
               state={firstRun}
               connections={connections}
@@ -261,7 +268,7 @@ export function FloorShell() {
             />
           )}
 
-          {ready && (
+          {ready && !route.archive && (
             <>
               <NeedsYou
                 approvals={approvals}

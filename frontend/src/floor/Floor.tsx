@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef } from "react";
 import type { RunsView, RunView } from "../api/types";
 import type { Session } from "../state/useSession";
+import { ArchiveLink } from "./ArchiveAction";
+import { floorHash } from "./floorRoute";
 import { RepoBar } from "./RepoBar";
 import { RepoLane } from "./RepoLane";
 import { RunBay } from "./RunBay";
@@ -85,7 +87,12 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
     onFocus: (runId) => navigate({ focusedRunId: runId }),
     onCancel: actions.cancel,
     onRetry: actions.retry,
+    // An archived run leaves the Floor: an open bay closes with it
+    onArchive: (run) => actions.archive(run, () => navigate({ focusedRunId: null })),
   };
+  const archiveLink = (
+    <ArchiveLink total={view?.archived_total} href={floorHash({ ...route, focusedRunId: null, overlay: null, archive: true })} />
+  );
 
   const filtered = repoFilter ? repos.find((r) => r.repo === repoFilter) : null;
   const shippedTotal = repoFilter ? (filtered?.shipped ?? 0) : (view?.shipped_total ?? 0);
@@ -123,9 +130,12 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
       )}
 
       {group === "repo" ? (
-        lanesOf(repoFilter ? repos.filter((r) => r.repo === repoFilter) : repos, groups).map((lane) => (
-          <RepoLane key={lane.repo.repo} lane={lane} ctx={ctx} history={history} />
-        ))
+        <>
+          {lanesOf(repoFilter ? repos.filter((r) => r.repo === repoFilter) : repos, groups).map((lane) => (
+            <RepoLane key={lane.repo.repo} lane={lane} ctx={ctx} history={history} />
+          ))}
+          {archiveLink}
+        </>
       ) : (
         <>
           <Section id="working" label="Working" count={groups.working.length}>
@@ -145,6 +155,7 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
                 ctx={ctx}
               />
             )}
+            {archiveLink}
           </Section>
           <StoppedList runs={groups.stopped} ctx={ctx} flip="stopped" />
         </>
@@ -171,6 +182,7 @@ function OrphanBay({ run, ctx }: { run: RunView; ctx: ListContext }) {
     onFocus: ctx.onFocus,
     onCancel: ctx.onCancel,
     onRetry: ctx.onRetry,
+    onArchive: ctx.onArchive,
     busy: ctx.busyRunId === run.run_id,
   };
   if (run.pr) return <ShippedRow {...props} />;

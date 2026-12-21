@@ -628,7 +628,7 @@ function githubHeld(now: number): World {
  * deleted yet. On the Floor: a cancelled run that can be archived, and a failed attempt whose
  * retry is still running, so its chain cannot be archived yet.
  */
-export const ARCHIVE_SANDBOX_STILL_UP = "run_03conn";
+export const ARCHIVE_SANDBOX_STILL_UP = "run_03mcp";
 function archive(now: number): World {
   const w = prShipped(now);
   const archived = new Date(now - 2 * HOUR).toISOString();
