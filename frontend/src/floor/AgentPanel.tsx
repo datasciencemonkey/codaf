@@ -215,8 +215,9 @@ export function AgentPanel({
 
   useEffect(() => void loadGsap(), []);
 
-  // The pill floats where the owner puts it (#265); on a phone it rests along the bottom
-  const floats = size === "pill" && !phone;
+  // The pill floats where the owner puts it (#265); on a phone it rests along the bottom. Not
+  // while held: nothing is drawn to measure, and appearing must measure it
+  const floats = size === "pill" && !phone && !held;
   const pill = useComposerSpot({ panelRef, enabled: floats, margin: roomy ? 24 : 16, scope });
   const gripHintId = useId();
 

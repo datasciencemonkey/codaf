@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
 import { cardAnchorId } from "./approvalText";
@@ -204,5 +204,25 @@ describe("AgentPanel", () => {
     expect(panel().dataset.size).toBe("dock");
     expect(at()).toEqual(["", ""]);
     expect(within(panel()).queryByRole("button", { name: "Move the agent composer" })).toBeNull();
+  });
+
+  it("clamps a remembered spot with the pill's own size once the first-run gate lets the panel appear", async () => {
+    // The gate holds the panel (nothing drawn) while the runs load; then the pill appears
+    const size = (px: number) =>
+      function (this: HTMLElement) {
+        return this.classList.contains("fp-agent") ? px : 0;
+      };
+    const w = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(size(360));
+    const h = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(size(100));
+    try {
+      window.localStorage.setItem("pf-agent-panel", "pill");
+      window.localStorage.setItem("pf-agent-pill-spot", JSON.stringify({ x: "left", dx: 40, y: "top", dy: 100 }));
+      await openFloor(createFakeApi("runsInFlight"));
+      // jsdom's window is 1024 x 768: 40 px from the left and 100 px from the top
+      expect([panel().style.right, panel().style.bottom]).toEqual([`${1024 - 360 - 40}px`, `${768 - 100 - 100}px`]);
+    } finally {
+      w.mockRestore();
+      h.mockRestore();
+    }
   });
 });

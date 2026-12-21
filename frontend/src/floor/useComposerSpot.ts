@@ -1,6 +1,5 @@
 import {
   useCallback,
-  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -101,25 +100,27 @@ export function useComposerSpot({
   const gripRef = useRef<HTMLButtonElement | null>(null);
   const glideFrom = useRef<{ rect: DOMRect; seconds: number } | null>(null);
 
-  useEffect(() => {
-    if (!enabled) return;
-    const onResize = () => setViewport(viewportNow());
-    onResize();
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, [enabled]);
-
-  // Its own box: the preview line and the field's height change it
+  // The window and its own box, before the first frame it floats in. The page's box changes
+  // when a scrollbar comes or goes (no resize event); the preview line and the field change its
   useLayoutEffect(() => {
     const el = panelRef.current;
     if (!enabled || !el) return;
-    const measure = () =>
+    const measure = () => {
+      setViewport((v) => {
+        const now = viewportNow();
+        return v.width === now.width && v.height === now.height ? v : now;
+      });
       setBox((b) => (b.width === el.offsetWidth && b.height === el.offsetHeight ? b : { width: el.offsetWidth, height: el.offsetHeight }));
+    };
     measure();
-    if (typeof ResizeObserver !== "function") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
+    window.addEventListener("resize", measure);
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
+    observer?.observe(el);
+    observer?.observe(document.documentElement);
+    return () => {
+      window.removeEventListener("resize", measure);
+      observer?.disconnect();
+    };
   }, [enabled, panelRef]);
 
   const room: Room = { viewport, box, margin, bar: BAR_PX };

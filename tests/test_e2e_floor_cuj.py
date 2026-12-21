@@ -1662,6 +1662,19 @@ _PILL_JS = """() => {
             gliding: p.style.transform !== '', spot: localStorage.getItem('pf-agent-pill-spot')};
 }"""
 _PILL_AT_REST = "() => document.querySelector('.fp-agent').style.transform === ''"
+# A real double-click on the pill's frame (the foot's padding, beside the field), then whether
+# it is gliding, once React has committed
+_DBLCLICK_FRAME_JS = """async () => {
+    const p = document.querySelector('.fp-agent');
+    const r = p.getBoundingClientRect();
+    const [x, y] = [r.left + 4, r.top + 60];
+    const at = document.elementFromPoint(x, y);
+    if (!at || at.closest('.fp-composer, button')) return 'not the frame';
+    at.dispatchEvent(new MouseEvent('dblclick', {bubbles: true, cancelable: true, detail: 2,
+                                                 clientX: x, clientY: y}));
+    await new Promise((resolve) => setTimeout(resolve));
+    return p.style.transform !== '';
+}"""
 # The end of a focused bay's phone sheet, scrolled all the way down, and the pill's top
 _SHEET_END_JS = """() => {
     const sheet = document.querySelector('.fp-run[data-focused]');
@@ -1740,9 +1753,9 @@ def _check_floating_composer_265(browser: Any, origin: str, seen: _Seen, shots: 
             page.wait_for_function(_PILL_AT_REST)
             keyed = page.evaluate(_PILL_JS)
             assert (keyed["right"], keyed["bottom"]) == (moved["right"] + 8, moved["bottom"] + 64)
-            # A double-click on the frame (beside the field) glides it back to the corner
-            page.locator(".fp-agent").dblclick(position={"x": 4, "y": 60})
-            assert page.evaluate(_PILL_JS)["gliding"] is True
+            # A double-click on the frame (beside the field) glides it back to the corner. Sent
+            # and read in one evaluate, so a slow round trip can't miss the 420 ms glide
+            assert page.evaluate(_DBLCLICK_FRAME_JS) is True
             page.wait_for_function(_PILL_AT_REST)
             home = page.evaluate(_PILL_JS)
             assert (home["right"], home["bottom"], home["inline"], home["spot"]) == (
@@ -1781,9 +1794,12 @@ def _check_floating_composer_265(browser: Any, origin: str, seen: _Seen, shots: 
         assert page.locator(".fp-agent-grip").count() == 0
         page.locator("section[data-section=shipped] .fp-run-open").first.click()
         page.locator(".fp-run[data-focused]").wait_for()
-        page.wait_for_timeout(400)  # the detail's fade-in has landed
         sheet = page.evaluate(_SHEET_END_JS)
         assert sheet["end"] <= sheet["pill"], sheet
+        page.wait_for_function(  # the detail's fade-in has landed
+            "() => document.querySelector('.fp-run[data-focused]')"
+            ".getAnimations({subtree: true}).length === 0"
+        )
         page.screenshot(path=str(shots / f"265-phone-focused-390x844-{theme}.png"))
         seen.csp.extend(page.evaluate("window.__csp"))
         ctx.close()

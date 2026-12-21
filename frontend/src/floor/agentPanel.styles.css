@@ -204,6 +204,10 @@
   gap: var(--space-1);
   min-width: 0;
   padding: var(--space-1) var(--space-2) 0;
+}
+
+/* A touch on the frame moves it rather than scrolling the page (not on a phone, where it rests) */
+.fp-agent[data-floats] .fp-agent-pill-head {
   touch-action: none;
 }
 
@@ -221,7 +225,9 @@
   color: var(--ink);
 }
 
-.fp-shell .fp-agent-grip:active:not(:disabled) {
+/* No press scale on the handle: it would shrink under the pointer as a drag starts. The
+   selector out-ranks floor.css's press rule, (0,6,1) */
+.fp-shell .fp-agent button.fp-agent-grip:active:not(:disabled):not(.btn-ghost):not(.codaf-nav-btn):not(.codaf-palette-item) {
   transform: none;
 }
 
