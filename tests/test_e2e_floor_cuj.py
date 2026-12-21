@@ -254,6 +254,10 @@ def _check_legacy_redirects_249(open_page: Any, origin: str, shots: Path) -> lis
             page.wait_for_function(_HOME_SETTLED_JS if landing == "#home" else _NEXT_SETTLED_JS)
             where = f"{legacy} at {name}"
             assert page.evaluate("location.hash") == landing, where
+            if landing == "#home":
+                # An install with runs has no walkthrough: Home's one Lava is Open the Floor
+                open_floor = page.get_by_test_id("home").get_by_role("link", name="Open the Floor")
+                assert open_floor.is_visible(), where
             if opens in (None, "dock"):
                 assert page.get_by_role("dialog").count() == 0, where
             else:

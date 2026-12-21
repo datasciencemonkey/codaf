@@ -36,7 +36,16 @@ Builds on S9 (`floorplan-s9-249.md`). Files: `frontend/src/floor/Home.tsx`, `Int
   one Lava reads "Start the walkthrough" and still links `#floor`, where the stage is. It keys on
   `stage`, not `holdsPanel`. `holdsPanel` is also true while the runs are unread, which would
   claim a walkthrough that an install with runs never shows. The label settles with Home's Next
-  line and counts instead.
+  line and counts instead. It shares the stage's own settling: until the conversation is read, a
+  first-run owner who already sent a message reads as not asked yet, so the link says Start the
+  walkthrough for that read (the Floor would show the stage for that moment too).
+- **Review findings worth keeping.** A notification's card branch navigated with
+  `{ overlay: null, focusedRunId: null }`, which keeps `home`. From Home that was a no-op, and
+  `reviewNeedsYou` found no Needs you. Any jump to something on the Floor must clear `home`
+  (`home: undefined`). Likewise `floorHash` refuses Home while `archive` is set, so the brand's
+  href must clear `archive`. `LEGACY_FLOOR_REDIRECTS[path]` on a plain object matched
+  `#constructor`; look it up with `Object.hasOwn`. A bare `#?repo=…`/`#?group=…` stays on the
+  Floor (#271's "a filter is about the runs").
 - **CUJs.** The first session starts at the bare URL on Home (step 0 shoots `301-bare-url-*`, then
   clicks Start the walkthrough into the stage). The shell matrix opens `/#floor`, the claim page's
   "Open PartyFact" (`href="/"`) lands on `#home`, and `_check_legacy_redirects_249` waits on
