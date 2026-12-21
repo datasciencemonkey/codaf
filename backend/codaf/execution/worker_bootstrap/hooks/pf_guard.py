@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 import posixpath
+import pwd
 import re
 import shlex
 import sys
@@ -58,6 +59,14 @@ READ_ONLY_TOOLS = frozenset(
         "Task", "Agent", "ExitPlanMode", "BashOutput", "KillBash", "KillShell",
         "ListMcpResourcesTool", "ReadMcpResourceTool", "view_image", "update_plan", "web_search",
     }
+)
+# #217: every tool of the Omnigent MCP server (the bridge into the owner's Omnigent: sessions,
+# terminals, hosts, workflows) is never allowed, except these, which only read this session's
+# own facts. The Claude drop-in also hides the whole server (`permissions.deny`, verified live in
+# #199); this rule is the harness-agnostic layer behind it.
+OMNIGENT_TOOL_PREFIX = "mcp__omnigent__"
+OMNIGENT_READ_ONLY_TOOLS = frozenset(
+    {"mcp__omnigent__sys_session_get_info", "mcp__omnigent__sys_list_models"}
 )
 # Over this size a shell command is denied outright: the regexes and the judge must always see
 # all of it, and a hook that runs past its timeout is non-blocking (lets the call through).
@@ -113,6 +122,20 @@ MANDATORY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     # A nested agent pointed at another managed-settings location would run without our hooks.
     ("managed_settings_override", re.compile(r"CLAUDE_CODE_MANAGED_SETTINGS", _I)),
+)
+# #217: the agent's own config, whose content later runs code or loads tools outside pf-guard
+# (settings hooks and statusLine commands, MCP servers, the Omnigent host's state, user bin
+# dirs). Writes are never allowed: these directories under the user's home, ``~/.claude.json``
+# (and its backups) and the two file names anywhere (a repo's ``.claude/settings*.json``).
+USER_CONFIG_HOME_DIRS = (".claude", ".omnigent", ".local/bin", ".ucode")
+USER_CONFIG_HOME_FILE_PREFIX = ".claude.json"
+_USER_CONFIG_NAME = re.compile(r"(?:^|/)(?:\.claude/settings[^/]*\.json|\.mcp\.json)$", _I)
+# A shell can write a file in endless ways, so a shell command that names one of these paths at
+# all is refused (the Read, Grep and Glob tools still read them). The lookahead keeps hosts such
+# as ``docs.claude.com`` out.
+_PATH_END = r"(?=$|[/\s'\"`;|&)<>])"
+_USER_CONFIG_MENTION = re.compile(
+    r"\.(?:claude|omnigent|ucode|local/bin)" + _PATH_END + r"|\.claude\.json|\.mcp\.json", _I
 )
 _GROUP_WORD = re.compile(r"(?<![\w/.-])" + _GROUPS_RE + r"(?![\w/.-])", _I)
 _VAR_WORD_START = re.compile(r"(?:^|[\s;&|(])(?:\"?\$\{?\w|\$\(|`)")
@@ -573,6 +596,37 @@ def protected_write(paths: list[str], cwd: str, cfg: dict[str, Any]) -> str | No
     return None
 
 
+def _user_homes(cfg: dict[str, Any]) -> list[str]:
+    """The worker's home from guard.json, plus this process's passwd home and ``$HOME``."""
+    homes = [cfg.get("user_home"), os.environ.get("HOME")]
+    try:
+        homes.append(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:
+        pass
+    return _norm_prefixes(h for h in homes if isinstance(h, str) and h.startswith("/"))
+
+
+def user_config_write(paths: list[str], cwd: str, cfg: dict[str, Any]) -> str | None:
+    """The first of ``paths`` (relative ones against ``cwd``) that is the agent's own config."""
+    homes = _user_homes(cfg)
+    for raw in paths:
+        full = raw if raw.startswith("/") else posixpath.join(cwd or "/", raw)
+        for form in (posixpath.normpath(full), os.path.realpath(full)):
+            low = form.lower()
+            if _USER_CONFIG_NAME.search(low):
+                return form
+            for home in homes:
+                if low.startswith(f"{home}/{USER_CONFIG_HOME_FILE_PREFIX}") or _under(
+                    low, [f"{home}/{d}" for d in USER_CONFIG_HOME_DIRS]
+                ):
+                    return form
+    return None
+
+
+def user_config_mention(text: str) -> bool:
+    return any(_USER_CONFIG_MENTION.search(form) for form in variants(text))
+
+
 def chunks(text: str) -> list[str] | None:
     """Overlapping ``SUBJECT_LIMIT``-byte chunks covering all of ``text`` (none is skipped), or
     None when that needs more than ``MAX_JUDGE_CHUNKS`` judge calls."""
@@ -597,6 +651,11 @@ _MANDATORY_REASONS = {
     "lakebase_host": "connections to PartyFact's Lakebase host",
     "lakebase_connection": "Postgres connections to a Lakebase host",
     "app_source_path": "touching the PartyFact app source path",
+    "user_config": (
+        "writes to the agent's own configuration (~/.claude, ~/.claude.json, "
+        ".claude/settings*.json, .mcp.json, ~/.omnigent, ~/.local/bin, ~/.ucode)"
+    ),
+    "omnigent_tool": "Omnigent MCP tools (beyond reading this session's own info)",
 }
 
 
@@ -608,6 +667,12 @@ def _mandatory_reason(label: str) -> str:
     )
 
 
+_USER_CONFIG_DENIED = (
+    _mandatory_reason("user_config")
+    + " A shell command that names one of these paths is refused; read them with the Read tool."
+)
+
+
 def evaluate(
     payload: dict[str, Any], cfg: dict[str, Any], approved: frozenset[str], judge: Judge
 ) -> Decision:
@@ -616,8 +681,10 @@ def evaluate(
     tool_input = payload.get("tool_input")
     if not isinstance(tool, str) or not isinstance(tool_input, dict):
         return _deny("invalid", "pf-guard could not parse this tool call", approvable=False)
-    if tool in READ_ONLY_TOOLS:
+    if tool in READ_ONLY_TOOLS or tool in OMNIGENT_READ_ONLY_TOOLS:
         return _allow("read_only")
+    if tool.startswith(OMNIGENT_TOOL_PREFIX):
+        return _deny("mandatory", _mandatory_reason("omnigent_tool"), approvable=False)
 
     cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else ""
     is_approved = approval_hash(tool, tool_input) in approved
@@ -642,6 +709,8 @@ def evaluate(
         if hit is not None:
             return _deny("mandatory", f"{_mandatory_reason('app_source_path')} ({hit})",
                          approvable=False)
+        if user_config_write([*targets, cwd], cwd, cfg) or user_config_mention(command):
+            return _deny("mandatory", _USER_CONFIG_DENIED, approvable=False)
         subject = command
         text = command
     elif tool in FILE_WRITE_TOOLS or tool in PATCH_TOOLS:
@@ -649,6 +718,10 @@ def evaluate(
         hit = protected_write(targets, cwd, cfg)
         if hit is not None:
             return _deny("mandatory", f"{_mandatory_reason('app_source_path')} ({hit})",
+                         approvable=False)
+        hit = user_config_write(targets, cwd, cfg)
+        if hit is not None:
+            return _deny("mandatory", f"{_mandatory_reason('user_config')} ({hit})",
                          approvable=False)
         body = json.dumps(tool_input, sort_keys=True)
         subject = f"tool: {tool}\npaths: {', '.join(targets)}\ninput:\n{body}"

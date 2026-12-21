@@ -117,6 +117,8 @@ def assess(tool: str, command: str, rules: dict[str, Any]) -> tuple[bool, str | 
         targets = guard._PATCH_PATHS.findall(command)
         if guard.protected_write(targets, "/", rules) is not None:
             return False, _never("app_source_path")
+        if guard.user_config_mention(command):  # #217: names cover the patch headers too
+            return False, _never("user_config")
         label = guard.mandatory_hit(command, rules)
         if label is not None:
             return False, _never(label)
