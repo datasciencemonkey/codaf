@@ -19,6 +19,7 @@ class FactoryConfig(BaseModel):
     default_branch: str = Field(default="main", min_length=1)
     skills: list[str] = Field(default_factory=list)
     mcp_services: list[str] = Field(default_factory=lambda: ["system.ai.genie_one_mcp"])
+    # Always "sandbox" since #205; "in_app" only parses (POST /api/factories refuses it).
     execution_target: Literal["sandbox", "in_app"] = "sandbox"
     harness: Literal["claude", "codex"] = "claude"
     engine: Literal["superpowers", "omc-autopilot", "omc-ultragoal", "omc-ralph"] = "superpowers"
