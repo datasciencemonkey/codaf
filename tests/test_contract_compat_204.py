@@ -35,6 +35,7 @@ def test_additive_changes_are_not_breaking() -> None:
             f'{RUN}.track.anyOf.0.enum: added "c"',
             f"{RUN}.sandbox_url: added (nullable)",
             f"{RUN}.queue_position: added (optional)",
+            "components.schemas.TurnRequest.properties.mode: added (optional)",
         )
     )
 
@@ -53,6 +54,10 @@ def test_every_breaking_change_is_reported() -> None:
             f"{RUN}.seq: no longer required",
             f'{RUN}.state.enum: removed "done"',
             f"{RUN}.owner: added as required and non-null",
+            f"{RUN}.ghost: now required",
+            "paths./api/runs/{run_id}.parameters.X-Team (header): added as required",
+            # A request body is sent by clients: a new required field breaks them, null or not
+            "components.schemas.TurnRequest.properties.surface: added as required",
             # Anything not known to be additive is breaking: here, a new constraint
             f"{RUN}.repo.maxLength: added",
         )

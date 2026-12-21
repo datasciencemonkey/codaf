@@ -5,8 +5,10 @@ when the change is additive only; anything breaking lands first in a ``contract-
 (AGENTS.md §5 rule 11). This compares both files at ``HEAD`` with their merge base on
 ``--base`` (default ``origin/$GITHUB_BASE_REF``, else ``origin/main``), as ``base...HEAD``.
 
-Additive: a new path, method, response, media type or schema; a new field that is optional or
-nullable; a new optional parameter; a new enum member. Prose (``title``, ``description``,
+Additive: a new path, method, response, media type or schema; a new optional field; a new
+required but nullable field on a schema only the server sends (a view, an event frame); a new
+optional parameter; a new enum member. A schema a client sends (a request body or parameter,
+or a component one refers to) gains only optional fields. Prose (``title``, ``description``,
 ``examples``, ``tags``, ``info``) is not contract. Anything else is breaking, including every
 difference this script does not recognise (fail closed): a removal, a type change, a field
 made required or no longer required, a new constraint.
@@ -29,7 +31,9 @@ FILES = ("shared/openapi.json", "shared/events.schema.json")
 PROSE = frozenset({"title", "description", "examples", "tags", "info"})
 # Maps keyed by name: a new entry is additive, a removed one breaking
 NAMED = frozenset({"paths", "$defs", "schemas", "responses", "content", "mapping"})
-_KEYWORDS, _NAMES, _PATHS = "keywords", "names", "paths"
+METHODS = frozenset({"get", "put", "post", "delete", "patch", "options", "head", "trace"})
+_REF = "#/components/schemas/"
+_KEYWORDS, _NAMES, _PATHS, _PATH_ITEM = "keywords", "names", "paths", "path item"
 _MISSING = object()
 
 
@@ -44,63 +48,20 @@ class Change(NamedTuple):
 
 def compare(old: Any, new: Any) -> list[Change]:
     """Every contract difference from ``old`` to ``new`` (OpenAPI or JSON Schema documents)."""
-    return list(_diff(old, new, (), _KEYWORDS))
+    return list(_Diff(_sent(old) | _sent(new)).diff(old, new, (), _KEYWORDS))
+
+
+def _json(value: Any) -> str:
+    # JSON equality, not Python's: 1 == True == 1.0 in Python, but not in the contract
+    return json.dumps(value, sort_keys=True)
 
 
 def _change(breaking: bool, at: tuple[str, ...], what: str) -> Change:
     return Change(breaking, ".".join(at), what)
 
 
-def _diff(old: Any, new: Any, at: tuple[str, ...], kind: str) -> Iterator[Change]:
-    if old == new:
-        return
-    if isinstance(old, dict) and isinstance(new, dict):
-        if kind == _KEYWORDS:
-            yield from _keywords(old, new, at)
-        else:  # a path item is a map of methods; every other map holds keyword objects
-            yield from _names(old, new, at, _NAMES if kind == _PATHS else _KEYWORDS)
-    elif isinstance(old, list) and isinstance(new, list) and len(old) == len(new):
-        for i, (o, n) in enumerate(zip(old, new, strict=True)):
-            yield from _diff(o, n, (*at, str(i)), kind)
-    elif isinstance(old, dict | list) or isinstance(new, dict | list):
-        yield _change(True, at, "changed")
-    else:
-        yield _change(True, at, f"{json.dumps(old)} -> {json.dumps(new)}")
-
-
-def _names(old: dict, new: dict, at: tuple[str, ...], child: str) -> Iterator[Change]:
-    for name in old:
-        if name not in new:
-            yield _change(True, (*at, name), "removed")
-    for name, value in new.items():
-        if name in old:
-            yield from _diff(old[name], value, (*at, name), child)
-        else:
-            yield _change(False, (*at, name), "added")
-
-
-def _keywords(old: dict, new: dict, at: tuple[str, ...]) -> Iterator[Change]:
-    for key in {**old, **new}:
-        o, n = old.get(key, _MISSING), new.get(key, _MISSING)
-        if key in PROSE or o == n:
-            continue
-        if key == "properties":
-            yield from _properties(old, new, at)
-        elif key == "required" and isinstance(old.get(key, []), list) and isinstance(
-            new.get(key, []), list
-        ):
-            yield from _required(old, new, at)
-        elif key == "enum" and isinstance(o, list) and isinstance(n, list):
-            yield from _enum(o, n, (*at, key))
-        elif key == "parameters":
-            yield from _parameters(old.get(key, []), new.get(key, []), (*at, key))
-        elif key in NAMED:
-            kind = _PATHS if key == "paths" else _NAMES
-            yield from _diff(old.get(key, {}), new.get(key, {}), (*at, key), kind)
-        elif o is _MISSING or n is _MISSING:
-            yield _change(True, (*at, key), "added" if o is _MISSING else "removed")
-        else:
-            yield from _diff(o, n, (*at, key), _KEYWORDS)
+def _lists(old: dict, new: dict, key: str) -> bool:
+    return isinstance(old.get(key, []), list) and isinstance(new.get(key, []), list)
 
 
 def _nullable(schema: dict) -> bool:
@@ -110,60 +71,155 @@ def _nullable(schema: dict) -> bool:
     return any(_nullable(s) for s in (*schema.get("anyOf", ()), *schema.get("oneOf", ())))
 
 
-def _properties(old: dict, new: dict, at: tuple[str, ...]) -> Iterator[Change]:
-    before, after = old.get("properties", {}), new.get("properties", {})
-    required = new.get("required", [])
-    at = (*at, "properties")
-    for name in before:
-        if name not in after:
-            yield _change(True, (*at, name), "removed")
-    for name, schema in after.items():
-        if name in before:
-            yield from _diff(before[name], schema, (*at, name), _KEYWORDS)
-        elif name not in required:
-            yield _change(False, (*at, name), "added (optional)")
-        elif _nullable(schema):
-            yield _change(False, (*at, name), "added (nullable)")
+def _sent(doc: Any) -> set[str]:
+    """The component schemas a client sends: reachable by ``$ref`` from a body or parameter."""
+    if not isinstance(doc, dict):
+        return set()
+    schemas = doc.get("components", {}).get("schemas", {})
+    todo: list[Any] = []
+    for item in doc.get("paths", {}).values():
+        todo.append(item.get("parameters"))
+        for method in METHODS & item.keys():
+            todo += [item[method].get("requestBody"), item[method].get("parameters")]
+    sent: set[str] = set()
+    while todo:
+        node = todo.pop()
+        if isinstance(node, list):
+            todo += node
+        elif isinstance(node, dict):
+            ref = node.get("$ref")
+            if isinstance(ref, str) and ref.startswith(_REF) and ref[len(_REF) :] not in sent:
+                sent.add(ref[len(_REF) :])
+                todo.append(schemas.get(ref[len(_REF) :]))
+            todo += node.values()
+    return sent
+
+
+class _Diff:
+    def __init__(self, sent: set[str]) -> None:
+        self.sent = sent
+
+    def sent_by_client(self, at: tuple[str, ...]) -> bool:
+        """``at`` is in a request body or parameter, or in a component schema one refers to."""
+        if at[:2] == ("components", "schemas"):
+            return len(at) > 2 and at[2] in self.sent
+        return at[:1] == ("paths",) and bool({"requestBody", "parameters"} & set(at[2:4]))
+
+    def diff(self, old: Any, new: Any, at: tuple[str, ...], kind: str) -> Iterator[Change]:
+        if _json(old) == _json(new):
+            return
+        if isinstance(old, dict) and isinstance(new, dict):
+            if kind == _PATHS:
+                yield from self.names(old, new, at, _PATH_ITEM)
+            elif kind == _PATH_ITEM:
+                yield from self.path_item(old, new, at)
+            elif kind == _NAMES:
+                yield from self.names(old, new, at, _KEYWORDS)
+            else:
+                yield from self.keywords(old, new, at)
+        elif isinstance(old, list) and isinstance(new, list) and len(old) == len(new):
+            for i, (o, n) in enumerate(zip(old, new, strict=True)):
+                yield from self.diff(o, n, (*at, str(i)), kind)
+        elif isinstance(old, dict | list) or isinstance(new, dict | list):
+            yield _change(True, at, "changed")
         else:
-            yield _change(True, (*at, name), "added as required and non-null")
+            yield _change(True, at, f"{_json(old)} -> {_json(new)}")
 
+    def names(self, old: dict, new: dict, at: tuple[str, ...], child: str) -> Iterator[Change]:
+        for name in old:
+            if name not in new:
+                yield _change(True, (*at, name), "removed")
+        for name, value in new.items():
+            if name in old:
+                yield from self.diff(old[name], value, (*at, name), child)
+            else:
+                yield _change(False, (*at, name), "added")
 
-def _required(old: dict, new: dict, at: tuple[str, ...]) -> Iterator[Change]:
-    """A field that exists on both sides and changed requiredness (new fields: ``_properties``)."""
-    before, after = old.get("required", []), new.get("required", [])
-    common = old.get("properties", {}).keys() & new.get("properties", {}).keys()
-    for name in after:
-        if name not in before and name in common:
-            yield _change(True, (*at, "properties", name), "now required")
-    for name in before:
-        if name not in after and name in common:
-            yield _change(True, (*at, "properties", name), "no longer required")
+    def path_item(self, old: dict, new: dict, at: tuple[str, ...]) -> Iterator[Change]:
+        """Its methods are names; anything else (shared ``parameters``) is a keyword."""
 
+        def split(item: dict, methods: bool) -> dict:
+            return {k: v for k, v in item.items() if (k in METHODS) is methods}
 
-def _enum(old: list, new: list, at: tuple[str, ...]) -> Iterator[Change]:
-    for value in old:
-        if value not in new:
-            yield _change(True, at, f"removed {json.dumps(value)}")
-    for value in new:
-        if value not in old:
-            yield _change(False, at, f"added {json.dumps(value)}")
+        yield from self.names(split(old, True), split(new, True), at, _KEYWORDS)
+        yield from self.keywords(split(old, False), split(new, False), at)
 
+    def keywords(self, old: dict, new: dict, at: tuple[str, ...]) -> Iterator[Change]:
+        for key in {**old, **new}:
+            o, n = old.get(key, _MISSING), new.get(key, _MISSING)
+            if key in PROSE or (o is not _MISSING and n is not _MISSING and _json(o) == _json(n)):
+                continue
+            if key == "properties":
+                yield from self.properties(old, new, at)
+            elif key == "required" and _lists(old, new, key):
+                yield from self.required(old, new, at)
+            elif key == "enum" and isinstance(o, list) and isinstance(n, list):
+                yield from self.enum(o, n, (*at, key))
+            elif key == "parameters" and _lists(old, new, key):
+                yield from self.parameters(old.get(key, []), new.get(key, []), (*at, key))
+            elif key in NAMED:
+                kind = _PATHS if key == "paths" else _NAMES
+                yield from self.diff(old.get(key, {}), new.get(key, {}), (*at, key), kind)
+            elif o is _MISSING or n is _MISSING:
+                yield _change(True, (*at, key), "added" if o is _MISSING else "removed")
+            else:
+                yield from self.diff(o, n, (*at, key), _KEYWORDS)
 
-def _parameters(old: list, new: list, at: tuple[str, ...]) -> Iterator[Change]:
-    def by_name(params: list) -> dict[str, dict]:
-        return {f"{p.get('name')} ({p.get('in')})": p for p in params}
+    def properties(self, old: dict, new: dict, at: tuple[str, ...]) -> Iterator[Change]:
+        before, after = old.get("properties", {}), new.get("properties", {})
+        required = new.get("required", [])
+        at = (*at, "properties")
+        for name in before:
+            if name not in after:
+                yield _change(True, (*at, name), "removed")
+        for name, schema in after.items():
+            if name in before:
+                yield from self.diff(before[name], schema, (*at, name), _KEYWORDS)
+            elif name not in required:
+                yield _change(False, (*at, name), "added (optional)")
+            elif not _nullable(schema):
+                yield _change(True, (*at, name), "added as required and non-null")
+            elif self.sent_by_client(at):  # a client that leaves it out gets a 422
+                yield _change(True, (*at, name), "added as required")
+            else:
+                yield _change(False, (*at, name), "added (nullable)")
 
-    before, after = by_name(old), by_name(new)
-    for name in before:
-        if name not in after:
-            yield _change(True, (*at, name), "removed")
-    for name, param in after.items():
-        if name in before:
-            yield from _diff(before[name], param, (*at, name), _KEYWORDS)
-        elif param.get("required"):
-            yield _change(True, (*at, name), "added as required")
-        else:
-            yield _change(False, (*at, name), "added (optional)")
+    def required(self, old: dict, new: dict, at: tuple[str, ...]) -> Iterator[Change]:
+        """Requiredness changes, except of a field added or removed (``properties`` has those)."""
+        before, after = old.get("required", []), new.get("required", [])
+        old_props, new_props = old.get("properties", {}), new.get("properties", {})
+        for name in after:
+            if name not in before and (name in old_props or name not in new_props):
+                yield _change(True, (*at, "properties", name), "now required")
+        for name in before:
+            if name not in after and (name in new_props or name not in old_props):
+                yield _change(True, (*at, "properties", name), "no longer required")
+
+    def enum(self, old: list, new: list, at: tuple[str, ...]) -> Iterator[Change]:
+        before, after = {_json(v) for v in old}, {_json(v) for v in new}
+        for value in old:
+            if _json(value) not in after:
+                yield _change(True, at, f"removed {_json(value)}")
+        for value in new:
+            if _json(value) not in before:
+                yield _change(False, at, f"added {_json(value)}")
+
+    def parameters(self, old: list, new: list, at: tuple[str, ...]) -> Iterator[Change]:
+        def by_key(params: list) -> dict[str, dict]:
+            return {p["$ref"] if "$ref" in p else f"{p.get('name')} ({p.get('in')})": p
+                    for p in params}
+
+        before, after = by_key(old), by_key(new)
+        for key in before:
+            if key not in after:
+                yield _change(True, (*at, key), "removed")
+        for key, param in after.items():
+            if key in before:
+                yield from self.diff(before[key], param, (*at, key), _KEYWORDS)
+            elif param.get("required") or "$ref" in param:
+                yield _change(True, (*at, key), "added as required")
+            else:
+                yield _change(False, (*at, key), "added (optional)")
 
 
 def _git(*args: str) -> str:
@@ -176,11 +232,10 @@ def _git(*args: str) -> str:
 
 
 def _at(rev: str, rel: str) -> Any:
-    """The JSON document at ``rev:rel``, or None when that commit has no such file."""
-    try:
-        return json.loads(_git("show", f"{rev}:{rel}"))
-    except subprocess.CalledProcessError:
+    """The JSON document at ``rev:rel``; None only when that commit has no such path."""
+    if not _git("ls-tree", "--full-tree", "--name-only", rev, "--", rel).strip():
         return None
+    return json.loads(_git("show", f"{rev}:{rel}"))
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -3,6 +3,15 @@
   "info": {"title": "Fixture", "version": "2"},
   "paths": {
     "/api/health": {"get": {"responses": {"200": {"description": "OK"}}}},
+    "/api/turn": {
+      "post": {
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TurnRequest"}}}
+        },
+        "responses": {"200": {"description": "OK"}}
+      }
+    },
     "/api/runs": {
       "get": {
         "tags": ["runs", "floorplan"],
@@ -46,6 +55,11 @@
   },
   "components": {
     "schemas": {
+      "TurnRequest": {
+        "type": "object",
+        "required": ["text"],
+        "properties": {"text": {"type": "string"}, "mode": {"type": "string"}}
+      },
       "Run": {
         "type": "object",
         "additionalProperties": false,

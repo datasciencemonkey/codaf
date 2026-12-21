@@ -37,6 +37,7 @@ def test_lane_of_branch(branch: str, lane: str | None) -> None:
         ("be", "backend/codaf/worker/loop.py", True),
         ("be", "frontend/src/App.tsx", False),
         ("be", "shared/openapi.json", False),
+        ("be", "scripts/check_contract_compat.py", False),  # #204: the gate is contract-owned
         ("contract", "shared/events.schema.json", True),
         ("contract", "scripts/export_openapi.py", True),
         ("contract", "backend/codaf/worker/loop.py", False),
