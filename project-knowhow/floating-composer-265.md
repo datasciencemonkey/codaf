@@ -38,8 +38,15 @@ window's bottom-right corner, and the owner may move it. Dock, Wide and Full are
   a word.
 - **Viewport:** `documentElement.clientWidth/clientHeight` (a fixed element's box, without the
   scrollbar). jsdom gives 0, so it falls back to `innerWidth/innerHeight` (1024 x 768). The
-  box is `offsetWidth/offsetHeight` (transforms don't change it) plus a `ResizeObserver`
-  (guarded: jsdom has none).
+  box is `offsetWidth/offsetHeight` (transforms don't change it). Both are read in a layout
+  effect when the pill starts floating, then on `resize` and from a `ResizeObserver` on the pill
+  and on `<html>` (a scrollbar coming or going changes `clientWidth` with no resize event;
+  guarded, jsdom has none).
+- **Not while held (found in review).** The first-run gate holds the panel (`held`, it renders
+  nothing) while the runs load and through the walkthrough. A hook enabled while held measured
+  no element, and nothing re-ran it when the pill appeared, so a stored spot was clamped with a
+  0 x 0 pill (off-screen by its own width). `floats` includes `!held`. The unit test stubs
+  `HTMLElement.prototype.offsetWidth/offsetHeight` for `.fp-agent` only.
 - **A resize re-renders a render later.** The resize listener's `setState` is a default-lane
   update, so `page.evaluate` right after `set_viewport_size` can read the old place. (The
   `matchMedia` flip at 1180 px is synchronous, through `useSyncExternalStore`.) The CUJ waits
@@ -57,6 +64,15 @@ window's bottom-right corner, and the owner may move it. Dock, Wide and Full are
   never reached it, and its end sat under the pill. `agentPanel.styles.css` pads it from
   `.fp-shell:has(> .fp-agent[data-size="pill"]) .fp-row.fp-run[data-focused]`, which leaves
   `runs.styles.css` alone.
+
+## A CUJ flake seen under load (not this change's code path)
+- At load average 35 to 50 on 8 cores, `_check_cell_227`'s `_quiet(page) == (0, 0)` failed
+  some runs ("frames at rest" or "after the pulse": about 91 frame requests in 1.5 s, draws 0).
+  The panel was docked, so none of the pill code ran. Instrumented, every frame request came
+  from GSAP's own ticker re-requesting itself. GSAP sleeps its ticker only on a GC frame, every
+  `autoSleep` (120) frames, once nothing is active. On a slow machine that can be more than
+  `_settle`'s 400 ms draw-quiet window after the last tween. At load average 25 the test passed
+  3 of 3. If it recurs, wait for the ticker to sleep before `_quiet`; don't widen `_quiet`.
 
 ## Verifying
 - `npm run dev:fake -- --port <free>`, `#floor?fake=runsInFlight` with
