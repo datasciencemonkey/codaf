@@ -3,13 +3,14 @@ import type {
   ApprovalView,
   ConnectionsView,
   ConversationView,
+  DeviceFlowView,
   EvidencePackView,
   RepoSummary,
   RunsView,
   RunView,
   TurnView,
 } from "../views";
-import type { FakeRun, World } from "./scenarios.fake";
+import { FAKE_CODES, type FakeRun, type World } from "./scenarios.fake";
 
 /**
  * The Floorplan views (#198) composed from the fake's world, the way `backend/codaf/api/
@@ -300,7 +301,38 @@ export function connectionsView(world: World): ConnectionsView {
   const sc = world.secureCode;
   const background =
     sc.state === "signed_in" ? "on" : sc.state === "sign_in_again" ? "expired" : sc.state === "unavailable" ? "unavailable" : "off";
-  const github = !world.github.configured ? "not_set_up" : world.github.login ? "connected" : "disconnected";
+  // Beyond today's backend (its flows are private to the sign-in services, so it sends null):
+  // a flow still in progress is reported, as the contract allows, so a reload can pick it up.
+  const live = (flowId: string | null, expiresAt: number | null | undefined) =>
+    flowId !== null && expiresAt != null && world.now < expiresAt;
+  const githubFlow: DeviceFlowView | null =
+    !world.github.login && live(world.github.flowId, world.github.expiresAt)
+      ? {
+          flow_id: world.github.flowId!,
+          user_code: FAKE_CODES.github,
+          verification_uri: "https://github.com/login/device",
+          expires_at: iso(world.github.expiresAt!),
+          step: "waiting",
+          error: null,
+        }
+      : null;
+  const databricksFlow: DeviceFlowView | null = live(sc.flowId, sc.expiresAt)
+    ? {
+        flow_id: sc.flowId!,
+        user_code: FAKE_CODES.databricks,
+        verification_uri: `https://${world.me.app_host}/oidc/v1/device`,
+        expires_at: iso(sc.expiresAt!),
+        step: "enter_confirmation",
+        error: null,
+      }
+    : null;
+  const github = !world.github.configured
+    ? "not_set_up"
+    : world.github.login
+      ? "connected"
+      : githubFlow
+        ? "pending"
+        : "disconnected";
   return {
     owner: { user_name: world.me.owner_user, display_name: null },
     workspace_host: world.me.app_host,
@@ -312,9 +344,9 @@ export function connectionsView(world: World): ConnectionsView {
         expires_at: sc.renewsUntil ? iso(sc.renewsUntil * 1000) : null,
         unavailable_reason: background === "unavailable" ? "Device code sign-in is off on this workspace." : null,
       },
-      flow: null,
+      flow: databricksFlow,
     },
-    github: { state: github, login: world.github.login, flow: null },
+    github: { state: github, login: world.github.login, flow: githubFlow },
     missing_tools: Object.values(world.setup.tools)
       .filter((t) => t.required && !t.installed)
       .map((t) => t.binary),

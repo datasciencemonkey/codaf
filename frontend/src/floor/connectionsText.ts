@@ -55,3 +55,55 @@ export function connectionsSummary(
   ];
   return { databricks, github, need, label: `Connections: Databricks background sign-in ${dbWord}, GitHub ${ghWord}` };
 }
+
+/** A device flow that is gone reads the same to the owner, whatever ended it (spec §6.5). */
+export const EXPIRED_NOTE = "That sign-in expired. Start again.";
+
+/** Why connecting GitHub couldn't start, from the start reply's HTTP status, in plain words. */
+export function githubStartProblem(status: number): string {
+  if (status === 503) return "GitHub isn't set up on this install. Ask whoever installed PartyFact.";
+  if (status === 429) return "GitHub is busy right now. Try again in a minute.";
+  if (status === 401 || status === 403) return "PartyFact didn't accept this request from the page. Reload it and try again.";
+  if (status === 0 || status >= 500) return "Couldn't reach GitHub. Try again.";
+  return "Couldn't start connecting to GitHub. Try again.";
+}
+
+/** A poll answer that ends the GitHub flow (the vault's detail or GitHub's error code), in plain words. */
+export function githubPollProblem(detail: string): string {
+  if (/access_denied/.test(detail)) return "You declined on GitHub. Start again to connect.";
+  if (/expired|unknown/i.test(detail)) return EXPIRED_NOTE;
+  return "GitHub didn't finish connecting. Start again.";
+}
+
+/** The secure-code service's copy for an empty confirmation code (the page checks first). */
+export const EMPTY_CODE = "Enter the confirmation code.";
+
+/** Backend codes for a secure-code flow that is gone. Other failures keep their own fixed copy. */
+const GONE: ReadonlySet<string> = new Set(["flow_expired", "unknown_flow", "invalid_device_code"]);
+
+/** A failed secure-code step (`api/secureCode.ts` failure), in plain words. */
+export function secureCodeProblem(error: { code: string; message: string; triesLeft: number | null }): string {
+  if (error.code === "not_enabled") {
+    return "Signing in with a code isn't turned on for this workspace. Ask your admin.";
+  }
+  if (GONE.has(error.code)) return EXPIRED_NOTE;
+  // The backend's own copy for an empty code also carries tries_left; it used none
+  const wrongCode = error.code === "invalid_confirmation_code" && error.message !== EMPTY_CODE;
+  if (wrongCode && error.triesLeft !== null && error.triesLeft > 0) {
+    const n = error.triesLeft;
+    return `That code didn't match. ${n} ${n === 1 ? "try" : "tries"} left.`;
+  }
+  return error.message;
+}
+
+/** The local wall-clock time of an ISO timestamp, "14:32". */
+export function formatClock(iso: string): string {
+  const at = new Date(iso);
+  return `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+}
+
+/** A code read out one character at a time, so a screen reader spells it. */
+export function spellCode(code: string): string {
+  return code.split("").join(" ");
+}
+

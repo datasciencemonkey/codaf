@@ -54,11 +54,14 @@ export interface World {
   csrf: string;
   me: { dev_mode: boolean; owner_user: string; app_host: string };
   authState: string;
-  github: { configured: boolean; login: string | null; pollsUntilAuth: number; flowId: string | null };
+  /** `flowId` + `expiresAt` (epoch ms): a GitHub device flow in progress; polls left until approved. */
+  github: { configured: boolean; login: string | null; pollsUntilAuth: number; flowId: string | null; expiresAt?: number | null };
   secureCode: {
     state: "signed_out" | "signed_in" | "sign_in_again" | "unavailable";
     renewsUntil: number | null;
     flowId: string | null;
+    expiresAt?: number | null;
+    triesLeft?: number;
   };
   worker: { paused: boolean; online: boolean | null; heartbeat_age_seconds: number | null };
   factories: FactorySummary[];
@@ -211,6 +214,11 @@ const PREFERENCES: PreferenceItem[] = [
     source_type: "auto_distilled",
   },
 ];
+
+/** The codes the fake device flows show, and the confirmation code its Databricks accepts. */
+export const FAKE_CODES = { github: "C461-CF3C", databricks: "QWRT-7XKD", confirmation: "AB12-CD34" } as const;
+/** How long a fresh code lasts: GitHub's 15 minutes and the secure-code default of 10. */
+export const FAKE_CODE_TTL = { github: 15 * MIN, databricks: 10 * MIN } as const;
 
 /** The world every scenario starts from: SSO only, nothing connected, nothing run. */
 function baseWorld(now: number): World {
@@ -499,7 +507,12 @@ export function seedWorld(name: ScenarioName, now: number): World {
         attention: [{ kind: "getting_started", id: "getting_started", summary: "Connect GitHub, then ask the agent to validate a repo." }],
       };
     case "connecting":
-      return { ...baseWorld(now), github: { configured: true, login: null, pollsUntilAuth: 2, flowId: null } };
+      // Both device flows mid-flight, as after a reload while the owner is on GitHub and Databricks
+      return {
+        ...baseWorld(now),
+        github: { configured: true, login: null, pollsUntilAuth: 2, flowId: "gh_flow_seed", expiresAt: now + FAKE_CODE_TTL.github },
+        secureCode: { state: "signed_out", renewsUntil: null, flowId: "sc_flow_seed", expiresAt: now + FAKE_CODE_TTL.databricks, triesLeft: 3 },
+      };
     case "runsInFlight":
       return runsInFlight(now);
     case "needsApproval":

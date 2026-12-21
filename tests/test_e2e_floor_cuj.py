@@ -6,7 +6,12 @@ and drives headless Chrome:
 - ``#floor`` renders the Floor shell from its lazy chunk on the live API: the top bar (mark,
   Connections control, Cmd-K, theme, Agent), a Next line the backend answered, no layout spill
   and no sideways scroll, at 1440x900 and 390x844, light and dark.
-- The Connections popover opens from the top bar through the hash and Escape closes it.
+- The Connections popover opens from the top bar through the hash and Escape closes it (S0).
+- Both device flows run in it on the live backend (S3, #211): GitHub through the real
+  ``GitHubTokenVault`` on a mock github.com, Databricks through the loopback secure-code IdP.
+  The two codes sit side by side, Copy puts the code on the clipboard, approving on GitHub
+  reveals "Connected as …", the confirmation code signs Databricks in, and the hairline joins
+  them. On a phone the cards stack and a flow can be cancelled.
 - ``#floor?fake=runsInFlight`` stays on the live API in a production build: the in-memory fake
   never ships.
 - ``#workspace`` still opens the old workstation, unchanged (D7).
@@ -22,10 +27,12 @@ import threading
 from pathlib import Path
 from typing import Any
 
+import httpx
 import psycopg
 import pytest
 
 from codaf.config import load_settings
+from codaf.github.vault import GitHubTokenVault
 from codaf.runtime import bootstrap_runtime
 from codaf.server import DualListenerServer
 from cuj_matrix import THEMES, views
@@ -71,6 +78,43 @@ _NEXT_SETTLED_JS = """() => {
 }"""
 
 
+# A mock github.com behind the real vault: the device flow stays pending until the test approves
+_GITHUB: dict[str, Any] = {"approved": False, "polls": 0}
+
+
+def _github(request: httpx.Request) -> httpx.Response:
+    path = request.url.path
+    if path == "/login/device/code":
+        return httpx.Response(
+            200,
+            json={
+                "device_code": "dc-cuj-211-server-only",
+                "user_code": "WDJB-MJHT",
+                "verification_uri": "https://github.com/login/device",
+                "expires_in": 900,
+                "interval": 1,
+            },
+        )
+    if path == "/login/oauth/access_token":
+        _GITHUB["polls"] += 1
+        if not _GITHUB["approved"]:
+            return httpx.Response(200, json={"error": "authorization_pending"})
+        return httpx.Response(
+            200, json={"access_token": "gho_cuj211_fake", "scope": "repo", "token_type": "bearer"}
+        )
+    if path == "/user":
+        return httpx.Response(200, json={"login": "cuj-dev", "name": "CUJ Dev"})
+    return httpx.Response(404, json={"message": "Not Found"})
+
+
+_CARDS_JS = """() => {
+    const box = (p) => document.querySelector(`.fp-dcc[data-provider="${p}"]`)
+        .getBoundingClientRect();
+    const d = box('databricks'), g = box('github');
+    return {dTop: d.top, dRight: d.right, dBottom: d.bottom, gTop: g.top, gLeft: g.left};
+}"""
+
+
 def test_floor_preview_shell_in_real_chrome(
     pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -79,6 +123,7 @@ def test_floor_preview_shell_in_real_chrome(
     import codaf.runtime as runtime
 
     monkeypatch.setattr(runtime, "COMPONENTS", runtime.build_component_registry())
+    _GITHUB.update(approved=False, polls=0)
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
@@ -89,7 +134,8 @@ def test_floor_preview_shell_in_real_chrome(
     started = threading.Event()
     holder: dict[str, Any] = {}
 
-    with serve_http(SecureCodeIdP()) as ws:
+    idp = SecureCodeIdP()
+    with serve_http(idp) as ws:
 
         async def _serve() -> None:
             async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as prep:
@@ -110,6 +156,9 @@ def test_floor_preview_shell_in_real_chrome(
             ) as rt:
                 srv = DualListenerServer(settings=settings, broker=rt.broker)
                 rt.attach_to(srv.main_app, srv.path_a_app)
+                srv.main_app.state.github_vault = GitHubTokenVault(
+                    client_id="Iv1.cuj-211", transport=httpx.MockTransport(_github)
+                )
                 srv.main_app.state.frontend_dist_dir = REPO / "frontend" / "dist"
                 holder.update(loop=asyncio.get_running_loop(), srv=srv)
                 task = asyncio.create_task(srv.serve())
@@ -189,9 +238,77 @@ def test_floor_preview_shell_in_real_chrome(
                 dialog.wait_for()
                 assert page.evaluate("location.hash") == "#floor/connections"
                 assert "owner-201" in dialog.inner_text()
+
+                # S3: both device flows, side by side
+                page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=origin)
+                db_card = dialog.locator('.fp-dcc[data-provider="databricks"]')
+                gh_card = dialog.locator('.fp-dcc[data-provider="github"]')
+                gh_card.get_by_role("button", name="Connect GitHub").click()
+                gh_card.get_by_text("WDJB-MJHT").wait_for()
+                gh_card.get_by_text("Waiting for you to approve on GitHub.").wait_for()
+                db_card.get_by_role("button", name="Sign in with a code").click()
+                db_code = db_card.locator(".fp-dcc-code")
+                db_code.wait_for()
+                cards = page.evaluate(_CARDS_JS)
+                assert abs(cards["dTop"] - cards["gTop"]) <= 1, cards
+                assert cards["gLeft"] > cards["dRight"], cards
+                assert gh_card.get_by_role("link", name="Open GitHub").get_attribute(
+                    "href"
+                ) == "https://github.com/login/device"
+                gh_card.get_by_role("button", name="Copy the code WDJB-MJHT").click()
+                gh_card.get_by_role("button", name="Copied").wait_for()
+                assert page.evaluate("navigator.clipboard.readText()") == "WDJB-MJHT"
+                page.wait_for_timeout(300)
+                page.screenshot(path=str(shots / "211-connections-flows-1440x900-light.png"))
+                # GitHub says "pending" at least once and the card keeps waiting through it
+                for _ in range(50):
+                    if _GITHUB["polls"] >= 1:
+                        break
+                    page.wait_for_timeout(100)
+                assert _GITHUB["polls"] >= 1
+                assert gh_card.get_by_text("Waiting for you to approve on GitHub.").is_visible()
+
+                _GITHUB["approved"] = True
+                connected = gh_card.locator(".fp-dcc-line", has_text="Connected as cuj-dev")
+                connected.wait_for(timeout=10_000)
+                # The card reveals from the poll reply; the top bar follows the Connections re-read
+                page.wait_for_function(
+                    "document.querySelector('.fp-conn').getAttribute('aria-label')"
+                    ".includes('GitHub connected')"
+                )
+                db_card.get_by_label("Enter the confirmation code").fill(
+                    idp.confirmation_code_for(db_code.inner_text())
+                )
+                db_card.get_by_role("button", name="Confirm").click()
+                db_card.get_by_text("Runs keep going until").wait_for()
+                dialog.locator('.fp-conns[data-joined="true"]').wait_for()
+                page.wait_for_timeout(500)
+                page.screenshot(path=str(shots / "211-connections-joined-1440x900-light.png"))
+                assert "gho_cuj211_fake" not in page.content()
+                assert "dc-cuj-211-server-only" not in page.content()
+
                 page.keyboard.press("Escape")
                 dialog.wait_for(state="detached")
                 assert page.evaluate("location.hash") == "#floor"
+                csp.extend(page.evaluate("window.__csp"))
+                ctx.close()
+
+                # On a phone the two cards stack; a flow can be cancelled
+                ctx, page = _open(VIEWS["390x844"], "dark", "/#floor/connections")
+                dialog = page.get_by_role("dialog", name="Connections")
+                db_card = dialog.locator('.fp-dcc[data-provider="databricks"]')
+                db_card.get_by_role("button", name="Sign in again").click()
+                db_card.locator(".fp-dcc-code").wait_for()
+                cards = page.evaluate(_CARDS_JS)
+                assert cards["gTop"] > cards["dBottom"], cards
+                page.screenshot(path=str(shots / "211-connections-stacked-390x844-dark.png"))
+                db_card.get_by_role("button", name="Cancel").click()
+                db_card.locator(".fp-dcc-steps").wait_for(state="detached")
+                assert "Connected as cuj-dev" in dialog.inner_text()
+                csp.extend(page.evaluate("window.__csp"))
+                ctx.close()
+                ctx, page = _open(VIEWS["1440x900"], "light", "/#floor")
+                page.wait_for_function(_NEXT_SETTLED_JS)
 
                 # The in-memory fake is development-only: production stays on the live API
                 page.goto(origin + "/#floor?fake=runsInFlight", wait_until="networkidle")

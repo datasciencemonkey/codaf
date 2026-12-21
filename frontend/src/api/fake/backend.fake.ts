@@ -1,6 +1,6 @@
 import type { Transport } from "../http";
 import type { A2UIEnvelope, AttentionItem } from "../types";
-import { seedWorld, type FakeRun, type ScenarioName, type World } from "./scenarios.fake";
+import { FAKE_CODE_TTL, FAKE_CODES, seedWorld, type FakeRun, type ScenarioName, type World } from "./scenarios.fake";
 import { agentView, approvalsView, connectionsView, conversationView, runsView, runView } from "./views.fake";
 
 /**
@@ -284,14 +284,26 @@ export function createFakeBackend(
       /^\/api\/github\/auth\/start$/,
       () => {
         world.github.flowId = nextId("gh_flow");
-        return ok({ flow_id: world.github.flowId, user_code: "C461-CF3C", verification_uri: "https://github.com/login/device", interval: 2 });
+        world.github.expiresAt = world.now + FAKE_CODE_TTL.github;
+        return ok({
+          flow_id: world.github.flowId,
+          user_code: FAKE_CODES.github,
+          verification_uri: "https://github.com/login/device",
+          expires_in: FAKE_CODE_TTL.github / 1000,
+          interval: 2,
+        });
       },
     ],
     [
       "POST",
       /^\/api\/github\/auth\/poll$/,
       (_m, body) => {
-        if (body.flow_id !== world.github.flowId) return { status: 404, body: { detail: "That sign-in expired. Start again." } };
+        // The vault's own answers (backend/codaf/github/vault.py)
+        if (body.flow_id !== world.github.flowId) return { status: 400, body: { detail: "Unknown or expired GitHub device flow_id" } };
+        if (world.now >= (world.github.expiresAt ?? Infinity)) {
+          world.github.flowId = null;
+          return { status: 400, body: { detail: "GitHub device flow error: expired_token" } };
+        }
         world.github.pollsUntilAuth -= 1;
         if (world.github.pollsUntilAuth > 0) return ok({ status: "pending" });
         world.github.login = "partner-dev";
@@ -304,16 +316,42 @@ export function createFakeBackend(
       "POST",
       /^\/api\/auth\/secure-code\/start$/,
       () => {
-        world.secureCode.flowId = nextId("sc_flow");
-        return ok({ flow_id: world.secureCode.flowId, user_code: "QWRT-7XKD", verification_uri: `https://${world.me.app_host}/oidc/v1/device`, tries_left: 3 });
+        world.secureCode = { ...world.secureCode, flowId: nextId("sc_flow"), expiresAt: world.now + FAKE_CODE_TTL.databricks, triesLeft: 3 };
+        return ok({
+          state: "code_shown",
+          flow_id: world.secureCode.flowId,
+          user_code: FAKE_CODES.databricks,
+          verification_uri: `https://${world.me.app_host}/oidc/v1/device`,
+          expires_in: FAKE_CODE_TTL.databricks / 1000,
+          tries_left: 3,
+        });
       },
     ],
     [
       "POST",
       /^\/api\/auth\/secure-code\/confirm$/,
       (_m, body) => {
-        if (body.flow_id !== world.secureCode.flowId) {
-          return { status: 400, body: { error: { code: "expired", message: "That sign-in expired. Start again.", restart: true } } };
+        // The secure-code service's own codes and copy (backend/codaf/auth/secure_code.py)
+        const fail = (code: string, message: string, extra: Record<string, unknown> = {}): Answer => ({
+          status: 400,
+          body: { error: { code, message, tries_left: null, restart: false, ...extra } },
+        });
+        const sc = world.secureCode;
+        if (!sc.flowId || body.flow_id !== sc.flowId) {
+          return fail("unknown_flow", "This sign-in is no longer active. Start again.", { restart: true });
+        }
+        if (world.now >= (sc.expiresAt ?? Infinity)) {
+          world.secureCode = { ...sc, flowId: null, expiresAt: null };
+          return fail("flow_expired", "The sign-in code expired. Start again.", { restart: true });
+        }
+        if (String(body.confirmation_code ?? "").trim() !== FAKE_CODES.confirmation) {
+          const left = (sc.triesLeft ?? 3) - 1;
+          if (left <= 0) {
+            world.secureCode = { ...sc, flowId: null, expiresAt: null, triesLeft: 0 };
+            return fail("too_many_tries", "That confirmation code didn't match 3 times. Start again.", { tries_left: 0, restart: true });
+          }
+          world.secureCode = { ...sc, triesLeft: left };
+          return fail("invalid_confirmation_code", "That confirmation code didn't match. Check it and try again.", { tries_left: left });
         }
         world.secureCode = { state: "signed_in", renewsUntil: Math.floor(world.now / 1000) + 24 * 3600, flowId: null };
         return ok({ state: "signed_in", renews_until: world.secureCode.renewsUntil, scopes: ["all-apis", "offline_access"] });

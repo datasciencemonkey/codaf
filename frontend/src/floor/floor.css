@@ -326,23 +326,18 @@
 }
 
 .fp-conn[data-databricks="on"] .fp-conn-dot[data-for="databricks"],
-.fp-conn[data-github="connected"] .fp-conn-dot[data-for="github"],
-.fp-conn-status[data-state="on"] .fp-conn-dot,
-.fp-conn-status[data-state="connected"] .fp-conn-dot {
+.fp-conn[data-github="connected"] .fp-conn-dot[data-for="github"] {
   border-color: var(--ok);
   background: var(--ok);
 }
 
-.fp-conn[data-databricks="expired"] .fp-conn-dot[data-for="databricks"],
-.fp-conn-status[data-state="expired"] .fp-conn-dot {
+.fp-conn[data-databricks="expired"] .fp-conn-dot[data-for="databricks"] {
   border-color: var(--turn);
 }
 
 .fp-conn[data-databricks="unknown"] .fp-conn-dot[data-for="databricks"],
 .fp-conn[data-github="unknown"] .fp-conn-dot[data-for="github"],
-.fp-conn[data-github="not_set_up"] .fp-conn-dot[data-for="github"],
-.fp-conn-status[data-state="unknown"] .fp-conn-dot,
-.fp-conn-status[data-state="not_set_up"] .fp-conn-dot {
+.fp-conn[data-github="not_set_up"] .fp-conn-dot[data-for="github"] {
   border-style: dashed;
 }
 
@@ -351,15 +346,33 @@
   color: var(--ink-secondary);
 }
 
+/* Dashed until both are on; then a solid Ok hairline draws across, one beat after the dot
+   fills (§4.2 #19). Reduced motion: the global rule below makes it instant. */
 .fp-conn-link {
+  position: relative;
   width: 20px;
   height: 0;
   border-top: 1px dashed var(--rule-strong);
 }
 
+.fp-conn-link::after {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: 0;
+  right: 0;
+  border-top: 1px solid var(--ok);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform var(--dur-2) var(--ease-out) var(--beat);
+}
+
 .fp-conn-link.is-joined {
-  border-top-style: solid;
-  border-top-color: var(--ok);
+  border-top-color: transparent;
+}
+
+.fp-conn-link.is-joined::after {
+  transform: scaleX(1);
 }
 
 .fp-conn-need {
@@ -769,61 +782,6 @@
   padding: var(--space-4) var(--space-5) var(--space-5);
 }
 
-/* Connections: the two sign-ins side by side, one hairline between them */
-.fp-conn-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-}
-
-.fp-conn-col {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  min-width: 0;
-  padding-right: var(--space-5);
-}
-
-.fp-conn-col + .fp-conn-col {
-  padding: 0 0 0 var(--space-5);
-  border-left: 1px solid var(--rule);
-}
-
-.fp-conn-col .fp-label {
-  margin: 0 0 var(--space-2);
-}
-
-.fp-conn-status {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-2);
-  margin: 0;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-/* The dot sits on the first line's centre (24 px line, 8 px dot) */
-.fp-conn-status .fp-conn-dot {
-  margin-top: 8px;
-}
-
-/* The background sign-in: its own line and its own mark, under the workspace session */
-.fp-conn-sub {
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--ink-secondary);
-}
-
-.fp-conn-sub .fp-conn-dot {
-  margin-top: 6px;
-}
-
-.fp-conn-foot {
-  grid-column: 1 / -1;
-  margin: var(--space-5) 0 0;
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--rule);
-}
-
 /* Agent sheet */
 .fp-sheet-sections {
   display: flex;
@@ -1047,20 +1005,6 @@
     transform: none;
     border: 0;
     border-radius: 0;
-  }
-
-  .fp-conn-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .fp-conn-col {
-    padding: 0 0 var(--space-4);
-  }
-
-  .fp-conn-col + .fp-conn-col {
-    padding: var(--space-4) 0 0;
-    border-left: 0;
-    border-top: 1px solid var(--rule);
   }
 }
 

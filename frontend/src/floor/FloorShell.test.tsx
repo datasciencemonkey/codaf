@@ -64,7 +64,7 @@ describe("FloorShell", () => {
     expect(window.location.hash).toBe("#floor/connections");
     const connections = screen.getByRole("dialog", { name: "Connections" });
     expect(within(connections).getByText("you@partner.com")).toBeTruthy();
-    expect(within(connections).getByText("Connected as partner-dev.")).toBeTruthy();
+    expect(within(connections).getByRole("region", { name: "GitHub" }).textContent).toContain("Connected as partner-dev");
     fireEvent.keyDown(document, { key: "Escape" });
     expect(window.location.hash).toBe("#floor");
     expect(screen.queryByRole("dialog")).toBeNull();

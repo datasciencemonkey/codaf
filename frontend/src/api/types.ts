@@ -76,6 +76,8 @@ export interface GitHubDeviceStart {
   user_code: string;
   verification_uri: string;
   interval?: number;
+  /** Seconds until the code expires (the backend passes GitHub's value through). */
+  expires_in?: number;
 }
 
 /** `POST /api/github/auth/poll`. */

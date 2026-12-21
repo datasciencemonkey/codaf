@@ -69,6 +69,24 @@ describe("the fake backend (Floorplan spec §7.3)", () => {
     expect(signedIn.ok && signedIn.value.state).toBe("signed_in");
   });
 
+  it("starts connecting with both device flows mid-flight; a wrong code uses a try; advancing expires them", async () => {
+    const api = createFakeApi("connecting", { now: NOW });
+    const view = await api.views.getConnections();
+    expect(view.github).toMatchObject({ state: "pending", flow: { user_code: "C461-CF3C", step: "waiting" } });
+    expect(view.databricks.flow).toMatchObject({ user_code: "QWRT-7XKD", step: "enter_confirmation" });
+    const sc = api.connections.secureCode;
+    const wrong = await sc.confirm(view.databricks.flow!.flow_id, "NOPE-0000");
+    expect(wrong.ok ? null : wrong.error).toMatchObject({ code: "invalid_confirmation_code", triesLeft: 2 });
+
+    api.fake.advance(16 * 60_000);
+    const poll = await api.connections.pollGitHubLogin(view.github.flow!.flow_id, "fake-csrf");
+    expect(poll.ok ? null : poll.error).toBe("GitHub device flow error: expired_token");
+    const late = await sc.confirm(view.databricks.flow!.flow_id, "AB12-CD34");
+    expect(late.ok ? null : late.error).toMatchObject({ code: "flow_expired", restart: true });
+    const after = await api.views.getConnections();
+    expect([after.github.state, after.github.flow, after.databricks.flow]).toEqual(["disconnected", null, null]);
+  });
+
   it("fails where the errors scenario says: a turn, a decided approval, a dropped stream", async () => {
     const api = createFakeApi("errors", { now: NOW });
     const turn = await api.conversation.sendTurn(

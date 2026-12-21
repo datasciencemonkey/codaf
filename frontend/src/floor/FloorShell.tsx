@@ -6,6 +6,7 @@ import { useThemeMode } from "../home/theme";
 import { prefersReducedMotion } from "../motion/gsapMotion";
 import { useAgentView } from "../state/useAgentView";
 import { useApprovals } from "../state/useApprovals";
+import { useConnectionFlows } from "../state/useConnectionFlows";
 import { useConnectionsView } from "../state/useConnectionsView";
 import { useRunsView } from "../state/useRunsView";
 import { useLiveSync, useSession } from "../state/useSession";
@@ -39,6 +40,7 @@ export function FloorShell() {
   const runs = useRunsView(session);
   const approvals = useApprovals(session);
   const connections = useConnectionsView(session);
+  const flows = useConnectionFlows(session, connections);
   const agent = useAgentView(session);
   const { reconnecting } = useLiveSync(session, [connections.slice, approvals.slice, runs.slice, agent.slice]);
   const route = useFloorRoute();
@@ -109,7 +111,12 @@ export function FloorShell() {
     if (kind === "retry") void session.refreshAll();
     else if (kind === "resume") togglePause();
     else if (kind === "review") reviewNeedsYou();
-    else navigate({ overlay: "connections" });
+    else {
+      // "Connect" and "Sign in" do the thing: the code is on screen as the popover opens
+      if (kind === "connect_github") flows.startGitHub();
+      else flows.startDatabricks();
+      navigate({ overlay: "connections" });
+    }
   };
 
   const paletteCommands: PaletteCommand[] = [
@@ -234,7 +241,7 @@ export function FloorShell() {
       </div>
 
       <Overlay open={route.overlay === "connections"} kind="popover" title="Connections" onClose={closeOverlay}>
-        <ConnectionsPopover view={connections.view} now={new Date(now)} />
+        <ConnectionsPopover connections={connections} flows={flows} now={new Date(now)} />
       </Overlay>
       <Overlay open={route.overlay === "agent"} kind="sheet" title="Agent" onClose={closeOverlay}>
         <AgentSheet view={agent.view} onTogglePause={togglePause} />
