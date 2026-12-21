@@ -61,6 +61,12 @@ APPROVED_COMMANDS_PATH = f"{PARTYFACT_ROOT}/approved.json"
 CLAUDE_MANAGED_SETTINGS_DROPIN = "/etc/claude-code/managed-settings.d/50-partyfact.json"
 CODEX_REQUIREMENTS_PATH = "/etc/codex/requirements.toml"
 CODEX_RULES_PATH = "/etc/codex/rules/partyfact.rules"  # Unverified on Codex 0.178 (§9.0 step 4)
+# #217: the root-owned claude launcher an Omnigent host runs. Its directory comes first on the
+# host's PATH, and the host pins it as OMNIGENT_CLAUDE_PATH (without the pin, Omnigent puts an
+# agent-writable per-terminal dir first on claude's PATH; live, #199).
+PARTYFACT_BIN_DIR = f"{PARTYFACT_ROOT}/bin"
+CLAUDE_LAUNCHER_PATH = f"{PARTYFACT_BIN_DIR}/claude"
+OMNI_HOST_PATH = f"{PARTYFACT_BIN_DIR}:/usr/local/bin:/usr/bin:/bin"  # every entry root-owned
 
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
 _USER_RE = re.compile(r"^[A-Za-z0-9@._+-]{1,255}$")

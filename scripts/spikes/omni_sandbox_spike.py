@@ -185,7 +185,8 @@ def spike_dropin(
     if not keep_managed_hooks_only:
         out.pop("allowManagedHooksOnly", None)
     permissions = dict(out.get("permissions") or {})
-    permissions["deny"] = [*permissions.get("deny", []), *OMNIGENT_MCP_DENY]
+    # Our drop-in carries the deny since #217; keep one copy.
+    permissions["deny"] = list(dict.fromkeys([*permissions.get("deny", []), *OMNIGENT_MCP_DENY]))
     out["permissions"] = permissions
     return out
 

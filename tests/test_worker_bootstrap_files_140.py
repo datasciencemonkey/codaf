@@ -63,6 +63,7 @@ def test_installs_exactly_partyfacts_fixed_files(installed: dict[str, files.Inst
         CODEX_REQUIREMENTS_PATH,
         CODEX_RULES_PATH,
         files.CODEX_MANAGED_CONFIG_PATH,
+        files.CLAUDE_LAUNCHER_PATH,
         files.INSTALLED_MANIFEST_PATH,
     }
 
@@ -71,7 +72,12 @@ def test_modes_are_0755_for_scripts_and_0644_otherwise(
     installed: dict[str, files.InstalledFile],
 ) -> None:
     for path, item in installed.items():
-        scripts = {f"{HOOKS_DIR}/pf-guard", f"{HOOKS_DIR}/pf-judge", f"{HOOKS_DIR}/pf-otel-headers"}
+        scripts = {
+            f"{HOOKS_DIR}/pf-guard",
+            f"{HOOKS_DIR}/pf-judge",
+            f"{HOOKS_DIR}/pf-otel-headers",
+            files.CLAUDE_LAUNCHER_PATH,
+        }
         expected = 0o755 if path in scripts else 0o644
         assert item.mode == expected, path
 
@@ -93,7 +99,9 @@ def test_claude_dropin_locks_managed_hooks_and_sets_otel(
     installed: dict[str, files.InstalledFile],
 ) -> None:
     dropin = json.loads(installed[CLAUDE_MANAGED_SETTINGS_DROPIN].content)
-    assert dropin["allowManagedHooksOnly"] is True
+    assert dropin["allowManagedHooksOnly"] is True  # kept under Omnigent too (#217)
+    # The Omnigent MCP server's tools never reach the agent (verified live, #199 gate 13).
+    assert dropin["permissions"]["deny"] == ["mcp__omnigent"]
     pre = dropin["hooks"]["PreToolUse"]
     post = dropin["hooks"]["PostToolUse"]
     assert [h["command"] for m in pre for h in m["hooks"]] == [f"{HOOKS_DIR}/pf-guard"]
@@ -132,6 +140,7 @@ def test_guard_config_carries_install_settings_not_run_plan_input(
     assert cfg["databricks_cli"][0] == "/usr/local/bin/databricks"
     assert all(c.startswith("/") for c in cfg["databricks_cli"])
     assert "databricks_cli_trust_any_owner" not in cfg
+    assert cfg["user_home"] == "/home/sandbox-agent"  # #217: the config pf-guard protects
 
 
 def test_approved_json_holds_this_attempts_owner_approved_hashes_only() -> None:

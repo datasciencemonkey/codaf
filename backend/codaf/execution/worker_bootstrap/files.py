@@ -22,12 +22,17 @@ from importlib import resources
 from codaf.execution import approvals
 from codaf.execution.worker_bootstrap.settings import WorkerGuardSettings, validate_warehouse_id
 from codaf.interfaces.worker import (
+    AGENT_BINARIES,
     APPROVED_COMMANDS_PATH,
+    BOOTSTRAP_SENTINEL_PATH,
+    CLAUDE_LAUNCHER_PATH,
     CLAUDE_MANAGED_SETTINGS_DROPIN,
     CODEX_REQUIREMENTS_PATH,
     CODEX_RULES_PATH,
     HOOKS_DIR,
     PARTYFACT_ROOT,
+    WORKER_USER,
+    AgentHarness,
     ApprovedCommand,
     WorkerAttempt,
 )
@@ -79,6 +84,24 @@ UNTRUSTED_ROOTS = (
 REPO_ROOTS = ("/home/sandbox-agent/.partyfact", "/workspace/codaf/repo")
 
 SELF_PROTECTED_CLI_GROUPS = ("apps", "secrets", "postgres", "database")
+
+# #217: the Omnigent host runs claude through this root-owned launcher (CLAUDE_LAUNCHER_PATH).
+# PartyFact's wrapper is no longer between the host and the agent, so the launcher repeats its
+# gate: the sentinel exists and every installed file still matches its sha256 (the manifest
+# lists the launcher too), else it exits 3 without starting claude.
+CLAUDE_RAW_BINARY = AGENT_BINARIES[AgentHarness.CLAUDE]
+CLAUDE_LAUNCHER_SCRIPT = f"""#!/bin/sh
+# PartyFact claude launcher (#217). Root-owned; generated, do not edit.
+manifest={INSTALLED_MANIFEST_PATH}
+if [ -f {BOOTSTRAP_SENTINEL_PATH} ] && [ -s "$manifest" ] \\
+  && /usr/bin/sha256sum --check --status --strict "$manifest" 2>/dev/null; then
+  exec {CLAUDE_RAW_BINARY} "$@"
+fi
+echo "PartyFact: the worker hardening is missing or changed; claude was not started" >&2
+exit 3
+""".encode("ascii")
+# The worker's home (spec §7.3): the config pf-guard keeps the agent from writing (#217).
+WORKER_HOME = f"/home/{WORKER_USER}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,7 +228,11 @@ def claude_dropin(attempt: WorkerAttempt, settings: WorkerGuardSettings) -> dict
         return [{"matcher": "*", "hooks": [entry]}]
 
     return {
+        # Kept under Omnigent too (owner decision 2026-12-21, #217): without it an agent-planted
+        # hook could rewrite a call pf-guard approved (live, #199). #218 tracks the chat it costs.
         "allowManagedHooksOnly": True,
+        # #217: the Omnigent MCP server's tools never reach the agent (live, #199 gate 13).
+        "permissions": {"deny": ["mcp__omnigent"]},
         "apiKeyHelper": TOKEN_HELPER,
         "env": {**_claude_gateway_env(attempt, settings), **_otel_env(attempt.workspace_host)},
         "otelHeadersHelper": PF_OTEL_HEADERS_PATH,
@@ -305,6 +332,7 @@ def guard_config(
         "lakebase_hosts": list(settings.lakebase_hosts),
         "untrusted_roots": list(UNTRUSTED_ROOTS),
         "repo_roots": list(REPO_ROOTS),
+        "user_home": WORKER_HOME,
         "injection_block_threshold": INJECTION_BLOCK_THRESHOLD,
         "injection_flag_threshold": INJECTION_FLAG_THRESHOLD,
     }
@@ -343,6 +371,7 @@ def render_fixed_files(
         InstalledFile(
             CODEX_MANAGED_CONFIG_PATH, codex_config(attempt, settings).encode("utf-8"), 0o644
         ),
+        InstalledFile(CLAUDE_LAUNCHER_PATH, CLAUDE_LAUNCHER_SCRIPT, 0o755),
     )
     manifest = "".join(
         f"{hashlib.sha256(f.content).hexdigest()}  {f.path}\n" for f in rendered

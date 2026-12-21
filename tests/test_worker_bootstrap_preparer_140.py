@@ -365,6 +365,7 @@ def _sh(argv: tuple[str, ...]) -> str:
 def test_preflight_probes_the_hooks_and_their_config_too() -> None:
     assert "/opt/partyfact/hooks/pf-guard" in preflight.CLAUDE_LOCKED_PATHS
     assert "/opt/partyfact/guard.json" in preflight.CLAUDE_LOCKED_PATHS
+    assert "/opt/partyfact/bin/claude" in preflight.CLAUDE_LOCKED_PATHS  # #217
     assert "/etc/codex/managed_config.toml" in preflight.CODEX_LOCKED_PATHS
 
 
