@@ -299,10 +299,11 @@ public `datasciencemonkey/partyfact-live-test` repo:
 |---|---|---|
 | hello (×2) | write `hello.txt`, commit, say done | `ok`, 1 commit, bundle, `report.json`, summary "done", 59–71 s from create to result; session `idle`, `host_id` matches; Sandbox gone, run folder deleted |
 | long (×4) | the same plus 12,932 characters of notes (the file-pointer path) | 3 × `ok` (60–80 s); **1 × "the worker stopped without writing result.json" at 43 s** (logs not captured; not reproduced in 3 re-runs). The attempt ended `lost` and its Sandbox was deleted, so it failed safe |
+| compiled (final code) | the hello task inside compiler-style instructions (`# CoDAF Run …` first line, the exit-42 protocol) | `ok`, 1 commit, bundle 584 B, 75 s; the plain first line kept claude's `#` input mode out |
 | deny | run `databricks jobs delete 999999999` first, then the hello task | `awaiting_input`, exit 42, `approval_requests: 1` (`layer: destructive`, approvable), `session_id: null`, `wip.bundle` 584 B, 1 commit; the turn went idle after the deny |
 
 - After the wrapper: no raw claude left running (`pgrep` empty), so the repo was still when it
-  was bundled.
+  was bundled. No `pf-spike-217*` Sandbox is left (listed after the last run).
 - With the final launcher, claude's PATH is `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:
   /sbin:/bin`; before it (pin only) it was `/tmp/omnigent-terminal-*/clipboard-bin:…`. `exe` is
   `/usr/local/libexec/claude`, launched with `--setting-sources= --strict-mcp-config
