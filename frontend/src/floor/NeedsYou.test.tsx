@@ -1,0 +1,65 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { ApiProvider } from "../api/context";
+import { createFakeApi, type FakeApi } from "../api/fake";
+import { FloorShell } from "./FloorShell";
+
+// Floorplan S4 (#212, spec §2.3, §2.8): Needs you on the Floor. The decisions come first, oldest
+// first, then stopped runs, then flags that ask for nothing; a decided card collapses to its
+// one-line receipt.
+
+function renderFloor(api: FakeApi) {
+  window.history.replaceState(null, "", "#floor");
+  return render(
+    <ApiProvider api={api}>
+      <FloorShell />
+    </ApiProvider>
+  );
+}
+
+const needsYou = () => screen.getByRole("region", { name: /Needs you/ });
+const titles = () => within(needsYou()).getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
+
+describe("NeedsYou", () => {
+  afterEach(() => {
+    window.history.replaceState(null, "", window.location.pathname);
+    window.localStorage.clear();
+  });
+
+  it("puts every decision first, then the stopped run, then the flag that asks for nothing", async () => {
+    renderFloor(createFakeApi("needsApproval"));
+    await waitFor(() => expect(titles()).toHaveLength(7));
+    expect(within(needsYou()).getByRole("heading", { level: 2 }).textContent).toContain("7");
+    expect(titles().slice(0, 5).sort()).toEqual([
+      "Allow this change?",
+      "Allow this command?",
+      "Allow this command?",
+      "Approve this run?",
+      "The agent asks:",
+    ]);
+    expect(titles().slice(5)).toEqual(["Run stopped", "Review flagged content"]);
+  });
+
+  it("collapses an answered question to its receipt, which holds while the server still lists it", async () => {
+    const api = createFakeApi("needsApproval");
+    renderFloor(api);
+    await waitFor(() => expect(titles()).toHaveLength(7));
+    const question = within(needsYou()).getByRole("article", { name: "The agent asks:" });
+    const field = within(question).getByRole("textbox", { name: "Your answer" });
+    fireEvent.change(field, { target: { value: "read:catalog" } });
+    field.focus();
+    await act(async () => {
+      fireEvent.click(within(question).getByRole("button", { name: "Send" }));
+    });
+
+    const receipt = await within(needsYou()).findByText("Answered");
+    const row = receipt.closest("li")!;
+    expect(row.textContent).toMatch(/^06Answered \d\d:\d\d · read:catalog$/);
+    expect(document.activeElement).toBe(row);
+    expect(within(needsYou()).getAllByRole("status").map((s) => s.textContent)).toContain("Answered: read:catalog");
+    // The run waits for the worker to resume it, so the server still lists the question
+    expect(api.fake.world.attention.some((i) => i.kind === "awaiting_input" && !i.approvals)).toBe(true);
+    expect(within(needsYou()).queryByRole("article", { name: "The agent asks:" })).toBeNull();
+    expect(screen.getByTestId("next-line").textContent).toContain("6 runs are waiting for you.");
+  });
+});

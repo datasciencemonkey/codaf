@@ -77,6 +77,8 @@ export interface World {
   failures: Record<string, { status: number; body: unknown }>;
   /** Streams that drop as soon as they open (the `errors` scenario). */
   dropStreams: boolean;
+  /** Runs whose question the owner answered: they wait for the worker's next step, as live. */
+  answered: string[];
   seq: number;
 }
 
@@ -242,6 +244,7 @@ function baseWorld(now: number): World {
     omnigent: OMNIGENT,
     failures: {},
     dropStreams: false,
+    answered: [],
     seq: 100,
   };
 }

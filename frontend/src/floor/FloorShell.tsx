@@ -13,8 +13,9 @@ import { useLiveSync, useSession } from "../state/useSession";
 import { AgentSheet } from "./AgentSheet";
 import { ConnectionsPopover } from "./ConnectionsPopover";
 import { connectionsSummary } from "./connectionsText";
-import { RunRow, WaitingRow } from "./FloorRows";
+import { RunRow } from "./FloorRows";
 import { floorModel } from "./floorModel";
+import { NeedsYou } from "./NeedsYou";
 import { NextLine } from "./NextLine";
 import { nextLine, type NextAction } from "./nextLine";
 import { Overlay } from "./Overlay";
@@ -99,12 +100,13 @@ export function FloorShell() {
   const { setPaused } = agent;
   const togglePause = useCallback(() => void guard(() => setPaused(!paused)), [guard, setPaused, paused]);
 
-  // "Review" brings Needs you to the top under the bar and puts focus on it (S4 opens the card)
+  // "Review" brings Needs you to the top under the bar and puts focus on its first card
   const reviewNeedsYou = () => {
     const head = document.getElementById("floor-section-needs");
     if (!head) return;
     head.scrollIntoView?.({ block: "start", behavior: prefersReducedMotion() ? "auto" : "smooth" });
-    head.focus({ preventScroll: true });
+    const first = head.closest("section")?.querySelector<HTMLElement>(".fp-card");
+    (first ?? head).focus({ preventScroll: true });
   };
 
   const act = (kind: NextAction) => {
@@ -173,15 +175,13 @@ export function FloorShell() {
 
           {ready && (
             <>
-              {model.waiting.length > 0 && (
-                <Section id="needs" label="Needs you" count={model.waiting.length}>
-                  <ul className="fp-rows">
-                    {model.waiting.map((w) => (
-                      <WaitingRow key={w.key} waiting={w} now={now} />
-                    ))}
-                  </ul>
-                </Section>
-              )}
+              <NeedsYou
+                approvals={approvals}
+                stoppedRuns={model.stoppedAsks}
+                now={now}
+                allowedHosts={allowedHosts}
+                onOpenRun={(runId) => navigate({ focusedRunId: runId })}
+              />
 
               <Section id="working" label="Working" count={working.length}>
                 {working.length === 0 ? (

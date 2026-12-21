@@ -151,7 +151,7 @@ Restrained: Navy and Oat neutrals carry everything; colour appears only as meani
 
 ### Primary
 - **Lava** (#ff3621): the fill of the single next action, with Navy text (`--on-accent`; white on Lava is 3.6:1). Hover lightens to #ff5f46 so the Navy text gains contrast. As text, use Lava Ink (#bd2b26 light, #ff7a66 dark).
-- **Your Turn** (`--turn`, aliases Lava): reserved for the moment a run turns to the owner (the S4/S7 ping) and an expired Databricks sign-in dot. Never a resting state.
+- **Your Turn** (`--turn`, aliases Lava): reserved for the moment a run turns to the owner and an expired Databricks sign-in dot. Never a resting state. In Needs you a card's waiting ring turns Lava and pings once (700 ms) for its first 2 s on screen, then returns to ink.
 
 ### Neutral
 - **Oat Canvas** (#f9f7f4 light / #0b2026 dark): the ground under the grid.
@@ -180,7 +180,8 @@ Restrained: Navy and Oat neutrals carry everything; colour appears only as meani
 - **Body** (400 or 500, 13/20): rows, buttons, links, sheet lines.
 - **Label** (DM Mono 500, 11/16, uppercase, +0.08em, Ink Secondary): section labels (NEXT, NEEDS YOU, WORKING, SHIPPED, sheet heads).
 - **Data** (DM Mono 400, 13/20, tabular): bay numbers, counts, ids, commands, emails, times.
-- **Tag** (DM Mono 500, 11/16, uppercase, +0.08em, outlined): the Dev mode tag and PASS/WARN/FAIL verdicts only. Agent-written text is said in words ("Agent-written", Body 13/20, Ink Muted) after the quote, never boxed.
+- **Tag** (DM Mono 500, 11/16, uppercase, +0.08em, outlined): the Dev mode tag and PASS/WARN/FAIL verdicts only.
+- **Agent-written tag** (DM Mono 500, 11/16, uppercase, +0.08em, Ink Muted, not outlined): "Agent-written text", once per approval card, under the quotation rule that holds every agent-written string (S4).
 
 ## Layout
 
@@ -188,7 +189,8 @@ Restrained: Navy and Oat neutrals carry everything; colour appears only as meani
 - **Stage:** grid of the 720 px Floor column (`--floor-w`) plus the 400 px agent-dock gutter (`--agent-w-dock`) with a 48 px gap, centred; padding 32 / 24 / 72. The gutter stays empty so docking never reflows the Floor. Below 1180 px the gutter is dropped and the dock will overlay.
 - **Rhythm:** 4 px scale (`--space-1..8`: 4, 8, 12, 16, 24, 32, 48, 72). Sections sit 32 px apart.
 - **Next line:** grid 56 px label / text / action, min 72 px tall, Rule Strong above and below.
-- **Run row:** grid 28 / 132 / ≤168 / 1fr / 76 (bay, mark and word, repo, what, when), min 44 px, closed by a Rule hairline. Waiting rows use the same grid: the ring alone in the mark column (the section names the state), the question in the what column, and the detail on a second line across what and when, shown whole (a command or a question the owner decides on never truncates). An empty cell reads as a dash.
+- **Run row:** grid 28 / 132 / ≤168 / 1fr / 76 (bay, mark and word, repo, what, when), min 44 px, closed by a Rule hairline. An empty cell reads as a dash.
+- **Approval card (Needs you):** head = bay (28) · waiting ring (16) · title (15/24 500) · repo and time pushed right; body, error and actions indented 68 px to the title's edge (0 on phones, where repo and time wrap under the title). Cards stack with a 12 px gap.
 - **Breakpoints:** 1179 px (no dock gutter; the dot grid recentres), 860 px (Connections loses its names), 640 px (phone: 16 px margins; a run row's state word moves to lead its second line, "Working · check the User-Agent"; the NEXT label sits beside its sentence with the action under it; overlays go full-screen; top-bar controls become 44 px).
 
 ## Elevation & Depth
@@ -218,7 +220,11 @@ Every Floor button is skinned through the **`--fp-btn-*` contract**: the base is
 - **Connections popover** (`.fp-conns`, S3): the control drawn large. Databricks and GitHub side by side (48 px gap), stacked on a phone; their dots are joined by a hairline that runs between the names (the titles carry the Surface colour) and draws solid Ok when both are on; stacked, it runs down the 16 px gutter from dot to dot. A re-sign-in while signed in keeps the dot on: runs keep going meanwhile.
 - **Device code card** (`.fp-dcc`, `DeviceCodeCard`): the dot hangs in a 16 px gutter; the title (Label) and a lead line (15/24, "Signed in as …", "Connected as …") with detail lines (13/20 Ink Secondary). The one thing a sign-in needs is an **ink fill** (Ink ground, Canvas text), never Lava; the rest are outline (Rule Strong) or text buttons. While a flow is live, three steps on a track: 16 px mono-numeral nodes joined by a dashed hairline that turns solid ink, node filled, once the owner has done that step (copied, opened); step 3 waiting is the Floor's double ring in ink. The code is Code type (Mono 500 28/32, +0.12em, `user-select: all`, 22/28 past nine characters); Copy holds a 76 px width so "Copied" never shifts it; "Open GitHub ↗" is an ink-filled link with the address under it in muted mono, breaking only after "/" or "."; a Rule-topped foot reads "Code expires at" with the time in mono, and Cancel. Errors are Err text (`role="alert"`). A connection made while the card is open draws its status in once (clip-path, 280 ms).
 - **Section** (`.fp-section`): Label, a flexible Rule, a mono count; 32 px head with scroll-margin under the bar.
-- **Rows** (`.fp-row`, `.fp-row-turn`): see Layout; empty state is one muted line closed by a hairline.
+- **Rows** (`.fp-row`): see Layout; empty state is one muted line closed by a hairline.
+- **Approval card** (`.fp-card`, `needsYou.styles.css`): the only boxed thing on the Floor. Surface fill, 1 px Rule border, 0 radius, and two 10 px ink crop marks (top-left, bottom-right) like a plan callout. Agent-written text sits behind a 2 px Rule Strong quotation rule (`.fp-card-agent`) with the one tag under it; a command is a `<pre>` (mono 13/20, wrapped, never truncated, no ligatures) with a separate `$` prompt, then a mono meta line (tool · lines · bytes · sha256 prefix). A command that can never be allowed says why in Warn text. Characters that would not show are dashed Warn chips reading `U+202E`.
+- **Card buttons:** Deny (`.fp-card-secondary`, outline Rule Strong) and the one allow control (`.fp-card-primary`): an ink fill with Canvas text, never Lava. 32 px, 44 px on phones.
+- **Hold to allow** (`.fp-hold`): a pill outline button in ink inside a pill ring 5 px out (Rule Strong track). Held, the ring's ink stroke draws clockwise over the hold time (600 ms, linear, `--hold-ms`) and retracts in 2 beats on release; armed ("Confirm allow") the button fills ink with the ring closed. Under reduced motion the ring is gone and the label reads "Allow".
+- **Receipt** (`.fp-receipt`): the card collapsed in place to one 44 px line in a Rule box with no fill: bay · drawn mark (Ok check, or a muted cross for Denied) · verb (500, Ink) · mono time · mono subject, ellipsised.
 - **Overlay** (`.fp-overlay`): popover centred 8 px under the bar, max 520 px (560 px for Connections, room for the code beside its step track); sheet pinned right with 8 px inset, max 480 px, over the scrim. Head 22/28 title with a close icon button over a Rule.
 - **Switch** (`.fp-switch`): 36 × 20, knob 14 px travelling 16 px; on = Ink track, Canvas knob.
 
@@ -237,6 +243,8 @@ On one clock (`--beat` 70 ms): `--dur-1` 140 ms for hover and colour, `--dur-2` 
 - **Do** skin new buttons through `--fp-btn-*` variables only.
 - **Do** give every phone control a 44 px target.
 - **Do** pair every state mark with its word (in Needs you the section is the word; it stays in the accessibility tree).
+- **Do** render agent-written text as text nodes behind the quotation rule, with its one "Agent-written text" tag; never as HTML, Markdown or a link.
+- **Do** give every hold a two-step path ("Allow", then "Confirm allow") for the keyboard, assistive tech and reduced motion.
 - **Do** read the Floor's data from the contract's views only (`state/use*View`, `useApprovals`), never a URL (`api/boundary.test.ts`).
 
 ### Don't:

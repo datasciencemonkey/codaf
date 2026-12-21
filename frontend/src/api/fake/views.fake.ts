@@ -80,9 +80,16 @@ function needsYouOf(world: World, run: FakeRun): RunView["needs_you"] {
   const asks = world.attention.filter((i) => i.run_id === run.run_id);
   const pending = asks.flatMap((i) => (i.approvals ?? []).filter((c) => c.status === "pending"));
   if (pending.length) return { reason: "approval", approval_ids: pending.map((c) => `command:${c.request_id}`) };
-  if (asks.some((i) => i.kind === "awaiting_input")) return { reason: "approval", approval_ids: [`question:${run.run_id}`] };
+  // As live: a run with blocked calls asks no question; once all are decided it waits to resume
+  if (asks.some((i) => i.kind === "awaiting_input" && !(i.approvals ?? []).length)) {
+    return { reason: "approval", approval_ids: [`question:${run.run_id}`] };
+  }
   if (run.state === "paused_auth") return { reason: "sign_in", approval_ids: [] };
-  if (run.state === "failed" || run.state === "needs_human") return { reason: "stopped", approval_ids: [] };
+  // Only the latest attempt of a ticket asks: a run tried again is history
+  const retried = world.runs.some(
+    (r) => r.factory_id === run.factory_id && r.issue_number === run.issue_number && r.attempt > run.attempt
+  );
+  if (!retried && (run.state === "failed" || run.state === "needs_human")) return { reason: "stopped", approval_ids: [] };
   return null;
 }
 
@@ -232,6 +239,8 @@ export function approvalsView(world: World): ApprovalView[] {
         ];
       case "awaiting_input": {
         const calls = (item.approvals ?? []).filter((c) => c.status === "pending");
+        // Every blocked call decided: the run waits to resume, there is no question to answer
+        if ((item.approvals ?? []).length > 0 && calls.length === 0) return [];
         if (calls.length === 0) {
           return [
             base({
@@ -270,7 +279,8 @@ export function approvalsView(world: World): ApprovalView[] {
             kind: "tool_write",
             tool_write: {
               tool_name: item.tool_name ?? "",
-              arguments_preview: JSON.stringify(item.args_json ?? {}),
+              // As live: indented JSON
+              arguments_preview: JSON.stringify(item.args_json ?? {}, null, 2),
               arguments_sha256: item.args_sha256 ?? "",
               mcp_service: item.mcp_service ?? null,
             },
