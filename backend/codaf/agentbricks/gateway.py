@@ -10,8 +10,10 @@ session, or replayed. Live on 9cefok, a turn that thought, called tools and was 
 without its reasoning parts was accepted (HTTP 200).
 
 It overrides ``OpenAIChatCompletionsModel._fetch_response`` (the one place the SDK gets the
-provider's stream). The SDK is pinned ``<0.28``; the main-agent test with a thinking reply breaks
-loudly if that seam moves.
+provider's stream). It also keeps the last ``finish_reason`` it saw (``finish_reason``): the SDK
+drops it, and a reply cut off at ``max_tokens`` (``"length"``) ends ``truncated`` (#257). The
+SDK is pinned ``<0.28``; the main-agent test with a thinking reply breaks loudly if that seam
+moves.
 """
 
 from __future__ import annotations
@@ -51,8 +53,9 @@ def _text_only(message: Any) -> None:
 class _TextOnlyChunks:
     """The provider's chunk stream with every typed-parts ``delta.content`` reduced to text."""
 
-    def __init__(self, inner: Any) -> None:
+    def __init__(self, inner: Any, model: GatewayChatCompletionsModel) -> None:
         self._inner = inner
+        self._model = model
 
     @property
     def response(self) -> Any:  # the SDK reads the request id from its headers
@@ -66,6 +69,8 @@ class _TextOnlyChunks:
         for choice in getattr(chunk, "choices", None) or []:
             if getattr(choice, "delta", None) is not None:
                 _text_only(choice.delta)
+            if getattr(choice, "finish_reason", None):
+                self._model.finish_reason = str(choice.finish_reason)
         return chunk
 
     async def aclose(self) -> None:
@@ -81,11 +86,15 @@ class _TextOnlyChunks:
 class GatewayChatCompletionsModel(OpenAIChatCompletionsModel):
     """``OpenAIChatCompletionsModel`` that drops typed reasoning parts (see module docstring)."""
 
+    finish_reason: str | None = None  # of the latest model call (one instance per turn)
+
     async def _fetch_response(self, *args: Any, **kwargs: Any) -> Any:
         result = await super()._fetch_response(*args, **kwargs)  # type: ignore[call-overload]
         if isinstance(result, tuple):
             response, stream = result
-            return response, _TextOnlyChunks(stream)
+            return response, _TextOnlyChunks(stream, self)
         for choice in getattr(result, "choices", None) or []:
             _text_only(choice.message)
+            if getattr(choice, "finish_reason", None):
+                self.finish_reason = str(choice.finish_reason)
         return result

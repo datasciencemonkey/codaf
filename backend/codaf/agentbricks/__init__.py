@@ -13,6 +13,7 @@ to ``agentbricks`` since #257).
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from codaf.interfaces.components import SLOT_MAIN_AGENT, ComponentContext, ComponentRegistry
@@ -36,6 +37,8 @@ def build_main_agent(ctx: ComponentContext) -> Any:
         # The same conninfo source as the codaf pool (app-SP OAuth refresher in production).
         engine=build_engine(pool.conninfo),
         model=ctx.orchestrator.model,
+        # #257: optional; a refused turn reruns on this model (unset: it ends refused)
+        refusal_fallback_model=os.environ.get("CODAF_REFUSAL_FALLBACK_MODEL"),
     )
 
 

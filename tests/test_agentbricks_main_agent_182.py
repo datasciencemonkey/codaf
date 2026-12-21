@@ -13,7 +13,14 @@ from typing import Any
 import psycopg
 import pytest
 import pytest_asyncio
-from tests.agentbricks_support import MODEL, FakeGateway, text, thought_then_text, tool_call
+from tests.agentbricks_support import (
+    MODEL,
+    FakeGateway,
+    refusal,
+    text,
+    thought_then_text,
+    tool_call,
+)
 
 from codaf.a2ui.engine import A2UIEngine
 from codaf.agentbricks.agent import AgentBricksMainAgent
@@ -518,6 +525,54 @@ async def test_gateway_rate_limit_ends_the_turn_with_a_retry_card_and_no_token_s
     final = json.dumps(_final(events))
     assert "Rate Limited" in final and "Retry Turn" in final
     assert OBO not in await _agentbricks_dump(seeded)
+
+
+async def test_a_reply_cut_off_at_max_tokens_keeps_its_text_under_a_truncation_alert(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    """#257 (the orchestrator's truncation alert): the partial answer stays, with a retry."""
+    gateway = FakeGateway([text("The first half of a long answer", finish="length")])
+    agent = _agent(seeded, ab_engine, gateway)
+    try:
+        events = await _run(agent, _turn())
+    finally:
+        await agent.aclose()
+    assert events[-1].payload["outcome"] == "truncated"
+    final = json.dumps(_final(events))
+    assert "Response Truncated" in final and "Retry Turn" in final
+    assert "The first half of a long answer" in final
+    cur = await seeded.execute("SELECT role FROM codaf.turns ORDER BY seq")
+    assert [r[0] for r in await cur.fetchall()] == ["user", "assistant"]
+
+
+async def test_a_refused_turn_ends_with_a_declined_alert_or_reruns_on_the_fallback_model(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    """#257 (the orchestrator's refusal fallback): with a fallback model, the turn reruns on it
+    in place of the refusal; without one, it ends ``refused`` under a Request Declined alert."""
+    gateway = FakeGateway([refusal()])
+    agent = _agent(seeded, ab_engine, gateway)
+    try:
+        events = await _run(agent, _turn())
+    finally:
+        await agent.aclose()
+    assert events[-1].payload["outcome"] == "refused"
+    assert "Request Declined" in json.dumps(_final(events))
+
+    gateway = FakeGateway([refusal(), text("Here is the answer.")])
+    agent = _agent(seeded, ab_engine, gateway, refusal_fallback_model="system.ai.fallback")
+    try:
+        events = await _run(agent, _turn("Second ask"))
+        await _run(agent, _turn("Third ask"))
+    finally:
+        await agent.aclose()
+    assert events[-1].payload["outcome"] == "ok"
+    assert [r["body"]["model"] for r in gateway.requests] == [
+        MODEL, "system.ai.fallback", MODEL
+    ]
+    # The rerun replaced the refused attempt: the next turn's history holds the ask once
+    assert gateway.messages_dump(2).count("Second ask") == 1
+    assert "I can't help with that." not in gateway.messages_dump(2)
 
 
 async def test_a_turn_without_a_token_never_reaches_the_model(

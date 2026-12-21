@@ -51,7 +51,7 @@ from agents import (
     RunConfig,
     Runner,
 )
-from agents.exceptions import MaxTurnsExceeded
+from agents.exceptions import MaxTurnsExceeded, ModelRefusalError
 from agents.items import ToolCallItem, ToolCallOutputItem
 from databricks_agentkit.runtime.app import DurableAgentServer
 from databricks_agentkit.runtime.auth import InvocationAuthPolicy
@@ -207,7 +207,14 @@ _OUTCOME_TITLES = {
     "iteration_cap": "Tool Iteration Limit Reached",
     "interrupted": "Turn Interrupted — Retry Available",
     "not_admitted": "Turn Not Admitted",
+    "refused": "Request Declined",
 }
+# #257 (the orchestrator's alerts): a declined turn and a reply cut off at max_tokens
+REFUSED_DETAIL = "Request declined by model safety classifier."
+TRUNCATED_DETAIL = "Output stopped due to max_tokens; retry or start a fresh conversation."
+# A refusal fallback rewinds the session to where the attempt started; this bounds the rewind
+_MAX_REWIND_ITEMS = 200
+_WARNING_OUTCOMES = frozenset({"rate_limited", "iteration_cap", "interrupted", "refused"})
 
 ModelFactory = Callable[[str], Model]
 
@@ -239,6 +246,16 @@ class _TurnState:
     drafted: dict[str, Any] = field(default_factory=lambda: {"batch": None})
 
 
+async def _rewind_session(session: Any, tail: list[Any]) -> None:
+    """Pop session items until its newest item is ``tail`` again (``[]``: until it is empty).
+
+    The runtime runs an owner's turns one at a time, so everything after ``tail`` is this
+    turn's. Bounded, and it never pops past ``tail``."""
+    for _ in range(_MAX_REWIND_ITEMS):
+        if await session.get_items(limit=1) == tail or await session.pop_item() is None:
+            return
+
+
 class AgentBricksMainAgent:
     """``MainAgent`` on an embedded ``DurableAgentServer`` (see module docstring)."""
 
@@ -257,8 +274,10 @@ class AgentBricksMainAgent:
         skills_transport: httpx.AsyncBaseTransport | None = None,
         memory: MemoryPolicy | None = None,
         repo_lookup: RepoLookup = lookup_public_repo,
+        refusal_fallback_model: str | None = None,
     ) -> None:
         self._conn = conn
+        self._refusal_fallback_model = (refusal_fallback_model or "").strip() or None
         self._repo_lookup = repo_lookup
         self._orch = orchestrator
         self._a2ui = a2ui_engine
@@ -536,14 +555,17 @@ class AgentBricksMainAgent:
         outcome = str(output.get("outcome") or "upstream_error")
         for card in state.emitted[cards_sent:]:
             yield _surface(card)
-        if outcome != "ok":
+        if outcome not in {"ok", "truncated"}:
             detail = str(output.get("detail") or "The main agent could not finish this turn.")
             yield _surface(self._alert(turn, outcome, detail), final=True)
             yield _done(outcome, detail)
             return
 
         final_text = str(output.get("text") or "").strip() or COMPLETED_FALLBACK_TEXT
-        env = await self._final_envelope(state, final_text)
+        if outcome == "truncated":
+            env = self._alert(turn, outcome, TRUNCATED_DETAIL, body_markdown=final_text)
+        else:
+            env = await self._final_envelope(state, final_text)
         # Re-read the last seq now: the runtime serializes a conversation's turns, so a turn that
         # queued behind another must append after it (codaf.turns is UNIQUE(conversation_id, seq)).
         async with acquire_connection(self._conn) as db:
@@ -567,7 +589,7 @@ class AgentBricksMainAgent:
         )
         self._schedule_refresh(state)
         yield _surface(env, final=True)
-        yield _done("ok", final_text, user_turn_id)
+        yield _done(outcome, final_text, user_turn_id)
 
     # --- Rolling conversation summary (#206) -----------------------------------------------------
 
@@ -720,13 +742,20 @@ class AgentBricksMainAgent:
             )
         return self._a2ui.create_structured_surface(title=title, mode=turn.mode, blocks=blocks)
 
-    def _alert(self, turn: MainAgentTurn, outcome: str, detail: str) -> dict[str, Any]:
-        tone = "warning" if outcome in {"rate_limited", "iteration_cap", "interrupted"} else "error"
+    def _alert(
+        self, turn: MainAgentTurn, outcome: str, detail: str, *, body_markdown: str = ""
+    ) -> dict[str, Any]:
+        if outcome == "truncated":
+            title, tone = "Response Truncated", "warning"
+        else:
+            title = _OUTCOME_TITLES.get(outcome, "Main Agent Error")
+            tone = "warning" if outcome in _WARNING_OUTCOMES else "error"
         return self._orch._build_alert_envelope(
             mode=turn.mode,
-            title=_OUTCOME_TITLES.get(outcome, "Main Agent Error"),
+            title=title,
             alert_message=detail,
             tone=tone,
+            body_markdown=safe_markdown(body_markdown) if body_markdown else "",
             retry_prompt=turn.prompt,
         )
 
@@ -804,11 +833,11 @@ class AgentBricksMainAgent:
             )
         return self._openai
 
-    def _model_for(self, token: str) -> Model:
+    def _model_for(self, token: str, model: str) -> Model:
         if self._model_factory is not None:
             return self._model_factory(token)
         return GatewayChatCompletionsModel(
-            model=self._model,
+            model=model,
             openai_client=self._gateway_client().with_options(
                 api_key=token, timeout=_MODEL_TIMEOUT
             ),
@@ -878,11 +907,40 @@ class AgentBricksMainAgent:
             # Not admitted by stream_turn (e.g. POSTed straight to the server): no owner context,
             # no token, so never call the model or a tool.
             return {"outcome": "not_admitted", "detail": "Start turns from the PartyFact chat."}
+        session = owner_session(self._engine, owner=state.turn.owner_user)
+        started = time.monotonic()
+        calls: list[tuple[str, Any]] = []  # (model, raw response) for every paid model call
+        tail = await session.get_items(limit=1)
+        outcome = await self._attempt(state, context, session, self._model, calls)
+        fallback = self._refusal_fallback_model
+        if outcome["outcome"] == "refused" and fallback and fallback != self._model:
+            # #257 (the orchestrator's refusal fallback): rerun the turn on the fallback model in
+            # place of the refused attempt, so the session holds the owner's ask once.
+            await _rewind_session(session, tail)
+            outcome = await self._attempt(state, context, session, fallback, calls)
+        # Every completed (paid) model call counts toward Gate #5, even when the turn failed.
+        try:
+            totals = await self._record_usage(state, calls, time.monotonic() - started)
+        except Exception as exc:
+            logger.warning("Main agent usage not recorded (%s)", type(exc).__name__)
+            totals = {}
+        return {**outcome, **totals}
+
+    async def _attempt(
+        self,
+        state: _TurnState,
+        context: InvocationContext,
+        session: Any,
+        model_name: str,
+        calls: list[tuple[str, Any]],
+    ) -> dict[str, Any]:
+        """One run of the turn on ``model_name``; its raw responses are appended to ``calls``."""
         turn = state.turn
+        model = self._model_for(state.token, model_name)
         agent = Agent(
             name="PartyFact",
             instructions=state.instructions,
-            model=self._model_for(state.token),
+            model=model,
             tools=self._tools_for(state),
             model_settings=ModelSettings(
                 max_tokens=16000,
@@ -894,9 +952,7 @@ class AgentBricksMainAgent:
                 },
             ),
         )
-        session = owner_session(self._engine, owner=turn.owner_user)
         names: dict[str, str] = {}
-        started = time.monotonic()
         result: Any = None
         try:
             result = Runner.run_streamed(
@@ -936,6 +992,9 @@ class AgentBricksMainAgent:
                 f"Reached max tool iterations ({self._max_turns}) before a final answer; "
                 "retry with a narrower prompt.",
             )
+        except ModelRefusalError:
+            # The refusal text is model output: never echoed into the stored result.
+            outcome = self._failure("refused", REFUSED_DETAIL)
         except openai.RateLimitError:
             outcome = self._failure(
                 "rate_limited", "Unity AI Gateway rate limit exceeded (HTTP 429)."
@@ -957,18 +1016,16 @@ class AgentBricksMainAgent:
             logger.exception("Agent Bricks invocation failed (mode=%s)", turn.mode)
             outcome = self._failure("upstream_error", f"Main agent error ({type(exc).__name__}).")
         else:
-            outcome = {"outcome": "ok", "text": str(result.final_output or "")}
+            # #257: the SDK drops finish_reason; the gateway model keeps the last one it saw
+            cut_off = getattr(model, "finish_reason", None) == "length"
+            outcome = {
+                "outcome": "truncated" if cut_off else "ok",
+                "text": str(result.final_output or ""),
+            }
         if result is not None and not result.is_complete:
             result.cancel()  # a failed turn never keeps calling the model in the background
-
-        # Every completed (paid) model call counts toward Gate #5, even when the turn failed.
-        responses = list(getattr(result, "raw_responses", None) or [])
-        try:
-            totals = await self._record_usage(state, responses, time.monotonic() - started)
-        except Exception as exc:
-            logger.warning("Main agent usage not recorded (%s)", type(exc).__name__)
-            totals = {}
-        return {**outcome, **totals}
+        calls.extend((model_name, r) for r in getattr(result, "raw_responses", None) or [])
+        return outcome
 
     async def _recover_invocation(self, value: Any, context: InvocationContext) -> dict[str, Any]:
         """A crashed turn's OBO token is gone: end it without re-running the model or tools."""
@@ -981,13 +1038,13 @@ class AgentBricksMainAgent:
         return {"outcome": outcome, "detail": detail}
 
     async def _record_usage(
-        self, state: _TurnState, responses: list[Any], elapsed_s: float
+        self, state: _TurnState, calls: list[tuple[str, Any]], elapsed_s: float
     ) -> dict[str, int]:
         """One ``codaf.llm_calls`` row per model call (Gate #5 daily spend, as the orchestrator)."""
         turn = state.turn
         total_in = total_out = 0
-        per_call_ms = int(elapsed_s * 1000 / max(1, len(responses)))
-        for idx, response in enumerate(responses, start=1):
+        per_call_ms = int(elapsed_s * 1000 / max(1, len(calls)))
+        for idx, (model, response) in enumerate(calls, start=1):
             usage = getattr(response, "usage", None)
             m_in = int(getattr(usage, "input_tokens", 0) or 0)
             m_out = int(getattr(usage, "output_tokens", 0) or 0)
@@ -1007,7 +1064,7 @@ class AgentBricksMainAgent:
                 run_id=None,
                 conversation_id=state.conversation_id,
                 mode=turn.mode,
-                model=self._model,
+                model=model,
                 iteration=idx,
                 request_id=getattr(response, "request_id", None),
                 latency_ms=per_call_ms,
