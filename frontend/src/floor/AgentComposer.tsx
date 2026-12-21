@@ -1,4 +1,4 @@
-import { forwardRef, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { forwardRef, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 
 /**
  * The agent panel's composer (Floorplan spec §2.5, §6.3): one field, "Message to the agent".
@@ -13,6 +13,11 @@ export interface AgentComposerProps {
   onSend(text: string): Promise<boolean>;
   /** The owner typed: the pill opens into the dock. */
   onType?(): void;
+  /**
+   * Words to put in the field for the owner to read and send (a follow-up a reply offers);
+   * a new `key` puts them in again. Never sent on its own.
+   */
+  prefill?: { text: string; key: number } | null;
 }
 
 /** The field grows with its text up to this many lines, then scrolls. */
@@ -20,11 +25,19 @@ const MAX_LINES = 6;
 const LINE_PX = 24;
 
 export const AgentComposer = forwardRef<HTMLTextAreaElement, AgentComposerProps>(function AgentComposer(
-  { busy, notReadyReason, onSend, onType },
+  { busy, notReadyReason, onSend, onType, prefill = null },
   ref
 ) {
   const [draft, setDraft] = useState("");
   const local = useRef<HTMLTextAreaElement | null>(null);
+
+  const prefillKey = prefill?.key;
+  const prefillText = prefill?.text;
+  useEffect(() => {
+    if (prefillKey === undefined || prefillText === undefined) return;
+    setDraft(prefillText);
+    local.current?.focus();
+  }, [prefillKey, prefillText]);
   const reasonId = useId();
   const canSend = !busy && notReadyReason === null && draft.trim() !== "";
 

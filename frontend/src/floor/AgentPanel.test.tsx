@@ -112,5 +112,24 @@ describe("AgentPanel", () => {
     await waitFor(() => expect(within(panel()).getByText(/^Approved \d\d:\d\d$/)).toBeTruthy());
     // The run it started is named on the turn
     await waitFor(() => expect(within(panel()).getByRole("button", { name: /^Run \d+$/ })).toBeTruthy());
+
+    // A run the agent proposes in this chat gets its card at once, not at the next poll
+    await say("validate acme/web: check the docs");
+    await advance(api, 2500);
+    const raised = await waitFor(() => within(panel()).getByRole("group", { name: "Approve this run?" }));
+    expect(within(raised).getByText("acme/web")).toBeTruthy();
+  });
+
+  it("does not stretch over the Floor while the owner is working on it", async () => {
+    const api = createFakeApi("runsInFlight");
+    renderFloor(api);
+    await waitFor(() => expect(within(panel()).getByText(/Two more runs are on the line/)).toBeTruthy());
+    await say("compare the runs as a table");
+    const onFloor = stage().querySelector("button, a") as HTMLElement;
+    onFloor.focus();
+    await advance(api, 3000);
+    await waitFor(() => expect(within(panel()).getByTestId("a2ui-table")).toBeTruthy());
+    expect(panel().dataset.size).toBe("dock");
+    expect(document.activeElement).toBe(onFloor);
   });
 });

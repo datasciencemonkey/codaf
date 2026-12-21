@@ -162,6 +162,9 @@ export function AgentPanel({ session, runs, approvals, agent, agentDock, onFocus
   const newestDone = newest !== null && newest.status !== "streaming";
   useEffect(() => {
     if (!newest || baseline.current === undefined || newest.turn_id === baseline.current) return;
+    // Never cover the Floor while the owner is working on it: inert would take their focus away
+    const floor = panelRef.current?.parentElement?.querySelector(":scope > .fp-stage");
+    if (newestWidth === "wide" && floor?.contains(document.activeElement)) return;
     dispatch({ type: "reply", turnId: newest.turn_id, width: newestWidth, done: newestDone });
   }, [newest, newestWidth, newestDone]);
 
@@ -236,9 +239,8 @@ export function AgentPanel({ session, runs, approvals, agent, agentDock, onFocus
 
   // Before showing something on the Floor, get out of its way
   const uncover = useCallback(() => {
-    if (!roomy || phone) dispatch({ type: "close" });
-    else if (COVERS.has(size)) resize("dock");
-  }, [roomy, phone, size, resize]);
+    dispatch({ type: !roomy || phone ? "close" : "uncover" });
+  }, [roomy, phone]);
 
   const focusRun = (runId: string) => {
     uncover();
@@ -261,18 +263,28 @@ export function AgentPanel({ session, runs, approvals, agent, agentDock, onFocus
     void reloadConversation();
   }, [refreshAll, reloadConversation]);
 
-  const send = conversation.send;
+  // A follow-up a reply offers goes into the composer for the owner to read and send: the
+  // agent writes the button and its prompt, so one click never speaks for the owner
+  const [prefill, setPrefill] = useState<{ text: string; key: number } | null>(null);
   const onAction = useCallback(
     async (envelope: A2UIEnvelope, action: string, payload: Record<string, unknown>) => {
-      // A follow-up the reply offers is the owner's next message in this conversation
-      if (action === "run_genie_followup" && typeof payload.prompt === "string") {
-        await send(payload.prompt);
+      if (action === "run_genie_followup") {
+        if (typeof payload.prompt !== "string" || !payload.prompt.trim()) return;
+        const text = payload.prompt;
+        dispatch({ type: "open" });
+        setPrefill((p) => ({ text, key: (p?.key ?? 0) + 1 }));
+        return;
+      }
+      if (action !== "save_preference_suggestion") {
+        // The factory actions and the ticket preview do nothing on the Floor (spec §6.4)
+        notify("That action isn't available here.", "err");
         return;
       }
       const reply = await api.conversation.sendSurfaceEvent(envelope, action, payload, csrfToken);
-      notify(reply.ok ? "Done." : reply.error, reply.ok ? "ok" : "err");
+      notify(reply.ok ? "Saved as a suggestion. Review it in Agent settings." : reply.error, reply.ok ? "ok" : "err");
+      if (reply.ok) void refreshAll();
     },
-    [api, csrfToken, notify, send]
+    [api, csrfToken, notify, refreshAll]
   );
 
   // Edge drag: the panel follows the pointer, then settles on the nearest size
@@ -284,20 +296,36 @@ export function AgentPanel({ session, runs, approvals, agent, agentDock, onFocus
     const target = e.currentTarget;
     target.setPointerCapture?.(e.pointerId);
     const vw = window.innerWidth;
+    const startX = e.clientX;
+    let moved = false;
     const clamp = (x: number) => Math.max(360, Math.min(vw - 88, right - x));
-    const move = (ev: PointerEvent) => setDragWidth(clamp(ev.clientX));
-    const up = (ev: PointerEvent) => {
+    const move = (ev: PointerEvent) => {
+      // A click on the edge is not a resize: only a real drag turns automatic stretching off
+      if (!moved && Math.abs(ev.clientX - startX) < 4) return;
+      moved = true;
+      setDragWidth(clamp(ev.clientX));
+    };
+    const stop = () => {
       target.removeEventListener("pointermove", move);
       target.removeEventListener("pointerup", up);
+      target.removeEventListener("pointercancel", stop);
+      target.removeEventListener("lostpointercapture", stop);
+      setDragWidth(null);
+    };
+    const up = (ev: PointerEvent) => {
+      stop();
+      if (!moved) return;
       const w = clamp(ev.clientX);
       const nearest = (["dock", "wide", "full"] as const).reduce((a, b) =>
         Math.abs(widthOf(b, vw) - w) < Math.abs(widthOf(a, vw) - w) ? b : a
       );
-      setDragWidth(null);
       resize(nearest);
     };
     target.addEventListener("pointermove", move);
     target.addEventListener("pointerup", up);
+    // A touch the system takes over, or a lost capture, ends the drag where it was
+    target.addEventListener("pointercancel", stop);
+    target.addEventListener("lostpointercapture", stop);
   };
 
   const notReady = agent && !agent.ready ? (agent.not_ready_reason ?? "The agent isn't ready yet.") : null;
@@ -440,6 +468,7 @@ export function AgentPanel({ session, runs, approvals, agent, agentDock, onFocus
             notReadyReason={notReady}
             onSend={conversation.send}
             onType={() => dispatch({ type: "open" })}
+            prefill={prefill}
           />
         </div>
         <p className="fp-visually-hidden" aria-live="polite" data-testid="agent-live">

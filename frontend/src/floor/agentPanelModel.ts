@@ -32,6 +32,8 @@ export type PanelEvent =
   | { type: "open" }
   /** ✕, or ⌘J while open: back to the pill */
   | { type: "close" }
+  /** Out of the Floor's way (a run chip, the rail, Review): back to the dock, still automatic */
+  | { type: "uncover" }
   /** The newest agent turn's width, as it streams */
   | { type: "reply"; turnId: string; width: PreferredWidth; done: boolean };
 
@@ -45,6 +47,8 @@ export function panelReducer(state: PanelState, event: PanelEvent): PanelState {
       return state.size === "pill" && state.auto ? state : CLOSED;
     case "open":
       return state.size === "pill" ? { ...state, size: "dock" } : state;
+    case "uncover":
+      return state.size === "wide" || state.size === "full" ? { ...state, size: "dock", widenedBy: null } : state;
     case "resize":
       return event.size === "pill" ? CLOSED : { size: event.size, auto: false, widenedBy: null };
     case "reply": {

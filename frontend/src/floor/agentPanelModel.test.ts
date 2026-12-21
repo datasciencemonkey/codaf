@@ -20,6 +20,8 @@ describe("the agent panel's size", () => {
   });
 
   it("turns automatic stretching off on a manual resize, until the panel is closed", () => {
+    // Stepping out of the Floor's way (a run chip, Review) is not the owner resizing it
+    expect(panelReducer({ size: "wide", auto: true, widenedBy: "t1" }, { type: "uncover" })).toEqual(docked);
     let s = panelReducer(docked, { type: "resize", size: "wide" });
     expect(s).toEqual({ size: "wide", auto: false, widenedBy: null });
     s = panelReducer(panelReducer(s, { type: "resize", size: "dock" }), { type: "reply", turnId: "t1", width: "wide", done: true });

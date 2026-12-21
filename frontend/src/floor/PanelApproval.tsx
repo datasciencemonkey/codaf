@@ -66,7 +66,8 @@ export function PanelApproval({ approvalId, approval, session, onDecided, onRevi
   }
 
   const intakeId = /^proposal:(\d+)$/.exec(approvalId)?.[1];
-  const proposal = approval.kind === "run_proposal" ? approval.proposal : null;
+  // Decided here only with the id its route takes; anything else goes to Needs you
+  const proposal = approval.kind === "run_proposal" && intakeId ? approval.proposal : null;
 
   const decide = async (approve: boolean) => {
     if (!intakeId || !proposal || busy) return;
@@ -98,6 +99,7 @@ export function PanelApproval({ approvalId, approval, session, onDecided, onRevi
   };
 
   const canApprove = approval.actions.includes("approve");
+  const canDeny = approval.actions.includes("deny");
   return (
     <section className="fp-approval" role="group" aria-labelledby={titleId} data-kind={approval.kind}>
       <h3 className="fp-approval-title" id={titleId}>
@@ -116,10 +118,10 @@ export function PanelApproval({ approvalId, approval, session, onDecided, onRevi
       ) : (
         approval.repo && <p className="fp-data fp-approval-where">{approval.repo}</p>
       )}
-      {approval.agent_text && (
-        <p className="fp-approval-why">
-          “{approval.agent_text}”<span className="fp-agent-text">Agent-written</span>
-        </p>
+      {approval.agent_text && <p className="fp-approval-why">“{approval.agent_text}”</p>}
+      {(approval.agent_text || proposal) && (
+        // What each run checks, and the why, came from the agent
+        <p className="fp-approval-why fp-agent-text">Agent-written</p>
       )}
       {proposal && proposal.unknown_issues.length > 0 && (
         <p className="fp-muted">Some proposed tickets no longer exist, so this can only be denied.</p>
@@ -132,9 +134,11 @@ export function PanelApproval({ approvalId, approval, session, onDecided, onRevi
       <div className="fp-approval-actions">
         {proposal ? (
           <>
-            <button type="button" className="fp-approval-deny" disabled={busy} onClick={() => void decide(false)}>
-              Deny
-            </button>
+            {canDeny && (
+              <button type="button" className="fp-approval-deny" disabled={busy} onClick={() => void decide(false)}>
+                Deny
+              </button>
+            )}
             {canApprove && (
               <button type="button" className="fp-approval-approve" disabled={busy} onClick={() => void decide(true)}>
                 Approve run

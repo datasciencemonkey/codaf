@@ -37,6 +37,12 @@ describe("AgentComposer", () => {
     expect((screen.getByRole("button", { name: "Sending…" }) as HTMLButtonElement).disabled).toBe(true);
     expect(box().value).toBe("next question");
 
+    // A follow-up a reply offers lands in the field for the owner to read and send, never on its own
+    rerender(<AgentComposer busy={false} notReadyReason={null} onSend={onSend} prefill={{ text: "show the failing test", key: 1 }} />);
+    expect(box().value).toBe("show the failing test");
+    expect(document.activeElement).toBe(box());
+    expect(onSend).not.toHaveBeenCalled();
+
     rerender(<AgentComposer busy={false} notReadyReason="The agent isn't set up on this install." onSend={onSend} />);
     expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
     expect(box().getAttribute("aria-describedby")).toBeTruthy();
