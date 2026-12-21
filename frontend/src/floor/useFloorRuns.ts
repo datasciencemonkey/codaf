@@ -91,7 +91,13 @@ export function useShippedHistory(): ShippedHistory {
           const shipped = view.runs.filter((r) => r.pr !== null);
           setPages((p) => ({ ...p, [scope]: { runs: [...(p[scope]?.runs ?? []), ...shipped], cursor: view.shipped_cursor, loading: false } }));
         })
-        .catch(() => setPages((p) => ({ ...p, [scope]: { runs: p[scope]?.runs ?? [], cursor, loading: false } })));
+        .catch(() =>
+          // A failed first page leaves no entry, so the next click starts again from the top
+          setPages((p) => {
+            const { [scope]: failed, ...rest } = p;
+            return current ? { ...rest, [scope]: { runs: failed?.runs ?? [], cursor, loading: false } } : rest;
+          })
+        );
     },
     [api]
   );

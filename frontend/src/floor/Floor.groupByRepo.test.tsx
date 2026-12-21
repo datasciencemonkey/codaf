@@ -70,7 +70,12 @@ describe("Floor grouped and filtered by repo", () => {
     expect(idle.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(idle);
     expect(lanes[1].querySelectorAll(".fp-run-ledger")).toHaveLength(2);
+    // The lane's first page of history fails: it can be asked for again
+    api.fake.world.failures["GET /api/floor"] = { status: 503, body: { detail: "Not answering." } };
     await act(async () => fireEvent.click(within(lanes[1]).getByRole("button", { name: "Show all 6" })));
+    expect(lanes[1].querySelectorAll(".fp-run-ledger")).toHaveLength(5);
+    delete api.fake.world.failures["GET /api/floor"];
+    await act(async () => fireEvent.click(within(lanes[1]).getByRole("button", { name: "Show older" })));
     await waitFor(() => expect(lanes[1].querySelectorAll(".fp-run-ledger")).toHaveLength(6));
   });
 });
