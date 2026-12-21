@@ -42,3 +42,6 @@ npm-debug.log*
 # Generated design documents: rebuild with docs/design/home-launch/build.py / build_design.py
 docs/design/home-launch/design.html
 docs/design/home-launch/reference.html
+
+# Architecture review reports (the partyfact-arch-review skill); kept local, not committed
+docs/architecture-reviews/*.md
