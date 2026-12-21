@@ -1,0 +1,514 @@
+import type { SkillsPage } from "../skills";
+import type {
+  AttentionItem,
+  ConversationDetail,
+  ConversationSummary,
+  FactorySummary,
+  OmnigentStatusData,
+  PreferenceItem,
+  RunSummary,
+  SetupStatusData,
+} from "../types";
+
+/**
+ * The seven Floorplan scenarios (spec §7.3), as today's route payloads. Every payload is typed
+ * with `satisfies` against `../types`, so a shape change there breaks the build here first.
+ */
+export const SCENARIOS = [
+  "firstRun",
+  "connecting",
+  "runsInFlight",
+  "needsApproval",
+  "prShipped",
+  "errors",
+  "multiRepo",
+] as const;
+
+export type ScenarioName = (typeof SCENARIOS)[number];
+
+export function isScenario(name: string | null | undefined): name is ScenarioName {
+  return (SCENARIOS as readonly string[]).includes(name ?? "");
+}
+
+/** A run's next move: at `at` ms after the scenario starts, the fake applies it. */
+export interface RunStep {
+  at: number;
+  state?: string;
+  pr_url?: string;
+  results?: unknown;
+  /** One `run_event` the run's stream emits (and the transcript keeps). */
+  event?: { type: string; text?: string; command?: string };
+}
+
+export interface FakeRun extends RunSummary {
+  /** `run_event` payloads so far, oldest first. */
+  events: string[];
+  script: RunStep[];
+}
+
+export interface World {
+  /** The fake's clock, epoch ms. */
+  now: number;
+  /** When the scenario started (scripts count from here). */
+  start: number;
+  csrf: string;
+  me: { dev_mode: boolean; owner_user: string; app_host: string };
+  authState: string;
+  github: { configured: boolean; login: string | null; pollsUntilAuth: number; flowId: string | null };
+  secureCode: {
+    state: "signed_out" | "signed_in" | "sign_in_again" | "unavailable";
+    renewsUntil: number | null;
+    flowId: string | null;
+  };
+  worker: { paused: boolean; online: boolean | null; heartbeat_age_seconds: number | null };
+  factories: FactorySummary[];
+  runs: FakeRun[];
+  attention: AttentionItem[];
+  conversations: ConversationSummary[];
+  details: Record<string, ConversationDetail>;
+  preferences: PreferenceItem[];
+  skills: SkillsPage;
+  setup: SetupStatusData;
+  omnigent: OmnigentStatusData;
+  /** Route keys ("GET /api/runs", "POST /api/a2ui/turn", …) that answer with a fixed error. */
+  failures: Record<string, { status: number; body: unknown }>;
+  /** Streams that drop as soon as they open (the `errors` scenario). */
+  dropStreams: boolean;
+  seq: number;
+}
+
+const SEC = 1000;
+const MIN = 60 * SEC;
+const HOUR = 60 * MIN;
+
+function factory(id: string, repo: string, harness: "claude" | "codex"): FactorySummary {
+  return {
+    factory_id: id,
+    name: repo.split("/")[1],
+    config_version: 1,
+    config: { intent: `Validate ${repo} for the partner programme`, repo, execution_target: "sandbox", harness },
+  } satisfies FactorySummary;
+}
+
+const CONNECTOR = factory("acme-connector", "acme/connector", "claude");
+const MCP = factory("acme-mcp", "acme/mcp-server", "codex");
+const SHARE = factory("acme-share", "acme/share", "claude");
+
+function evidence(overall: "PASS" | "WARN" | "FAIL", pass: number, warn: number, fail: number) {
+  return {
+    status: "built",
+    title: "Partner validation evidence",
+    programme: "connected_isv",
+    pwaf: { overall, summary: { PASS: pass, WARN: warn, FAIL: fail, SKIP: 1 } },
+    user_agent: { found: overall !== "FAIL", hits_total: overall === "FAIL" ? 0 : 3 },
+    url_scan: { found: false, hits_total: 0 },
+    build_report: "found",
+    files: [],
+    zip_url: null,
+  };
+}
+
+function shippedResults(summary: string, overall: "PASS" | "WARN" | "FAIL" = "PASS") {
+  return {
+    outcome: "pr_opened",
+    recorded: true,
+    result_status: "success",
+    summary,
+    hook_denials: [],
+    hook_denials_total: 0,
+    judge_flags: [],
+    judge_flags_total: 0,
+    judge_blocked_total: 0,
+    evidence: evidence(overall, overall === "FAIL" ? 9 : 18, overall === "WARN" ? 2 : 0, overall === "FAIL" ? 3 : 0),
+  };
+}
+
+const ev = (at: number, type: string, text: string, extra: Record<string, unknown> = {}) =>
+  JSON.stringify({ type, at: new Date(at).toISOString(), text, ...extra });
+
+interface RunSeed {
+  n: number;
+  factory: FactorySummary;
+  state: string;
+  title: string;
+  ago: number;
+  attempt?: number;
+  pr?: number;
+  results?: unknown;
+  summary?: string;
+  script?: RunStep[];
+}
+
+function seedRun(now: number, s: RunSeed): FakeRun {
+  const id = `run_${String(s.n).padStart(2, "0")}${s.factory.factory_id.slice(5, 9)}`;
+  const at = now - s.ago;
+  return {
+    run_id: id,
+    factory_id: s.factory.factory_id,
+    issue_number: s.n,
+    attempt: s.attempt ?? 1,
+    target: "sandbox",
+    state: s.state,
+    title: s.title,
+    summary: s.summary ?? null,
+    last_event_at: new Date(at).toISOString(),
+    pr_url: s.pr ? `https://github.com/${s.factory.config.repo}/pull/${s.pr}` : null,
+    results: s.results,
+    events: [
+      ev(at - 2 * MIN, "run_started", `Sandbox pf-run-${s.n} started`),
+      ev(at - MIN, "tool_call", "", { command: "git clone --depth 1 " + s.factory.config.repo }),
+      ev(at, "tool_output", "Cloned; reading the repository"),
+    ],
+    script: s.script ?? [],
+  } satisfies FakeRun;
+}
+
+const SKILLS_SIGNED_OUT: SkillsPage = {
+  signed_in: false,
+  read_only_reason: "Sign in with a code to change skills.",
+  settings: null,
+  default_catalog: "main",
+  vendored: { status: null, detail: null, running: false, progress: null },
+  published: null,
+  published_error: null,
+  additions: [],
+  limits: { max_upload_bytes: 1_048_576, max_files: 64 },
+};
+
+const SKILLS_SIGNED_IN: SkillsPage = {
+  ...SKILLS_SIGNED_OUT,
+  signed_in: true,
+  read_only_reason: null,
+  settings: { catalog: "main", schema: "partyfact_you" },
+  vendored: { status: "published", detail: "57 skills", running: false, progress: null },
+  published: [
+    { full_name: "main.partyfact_you.validate-pirr", bundle_name: "validate-pirr", description: "Checks a connector against the PIRR rubric", finalized: true },
+    { full_name: "main.partyfact_you.databricks-apps", bundle_name: "databricks-apps", description: "Builds apps on Databricks Apps", finalized: true },
+  ],
+};
+
+const SETUP: SetupStatusData = {
+  min_databricks_cli: "0.250.0",
+  databricks_auth_state: "INTERACTIVE_OBO_ONLY",
+  github_authenticated: false,
+  github_login: null,
+  tools: {
+    git: { binary: "git", required: true, min_version: "2.40", installed: true, path: "/usr/bin/git" },
+  },
+};
+
+const OMNIGENT: OmnigentStatusData = { enabled: false, running: false, paused_for_auth: false, server_url: null };
+
+const PREFERENCES: PreferenceItem[] = [
+  {
+    pref_id: "pref_1",
+    scope: "global",
+    factory_id: null,
+    pref_key: "tests",
+    value_text: "Always run pytest -q before a PR",
+    raw_signal: "always run the tests first",
+    status: "active",
+    source_type: "auto_distilled",
+  },
+];
+
+/** The world every scenario starts from: SSO only, nothing connected, nothing run. */
+function baseWorld(now: number): World {
+  return {
+    now,
+    start: now,
+    csrf: "fake-csrf",
+    me: { dev_mode: false, owner_user: "you@partner.com", app_host: "partner.cloud.databricks.com" },
+    authState: "INTERACTIVE_OBO_ONLY",
+    github: { configured: true, login: null, pollsUntilAuth: 2, flowId: null },
+    secureCode: { state: "signed_out", renewsUntil: null, flowId: null },
+    worker: { paused: false, online: true, heartbeat_age_seconds: 4 },
+    factories: [],
+    runs: [],
+    attention: [],
+    conversations: [],
+    details: {},
+    preferences: [],
+    skills: SKILLS_SIGNED_OUT,
+    setup: SETUP,
+    omnigent: OMNIGENT,
+    failures: {},
+    dropStreams: false,
+    seq: 100,
+  };
+}
+
+/** Both sign-ins done, as after a first session. */
+function connected(w: World): World {
+  return {
+    ...w,
+    authState: "RUNNING",
+    github: { ...w.github, login: "partner-dev" },
+    secureCode: { state: "signed_in", renewsUntil: Math.floor(w.now / 1000) + 20 * 3600, flowId: null },
+    skills: SKILLS_SIGNED_IN,
+    setup: { ...SETUP, databricks_auth_state: "RUNNING", github_authenticated: true, github_login: "partner-dev" },
+    preferences: PREFERENCES,
+  };
+}
+
+function withConversation(w: World): World {
+  const id = "conv_fake_1";
+  return {
+    ...w,
+    conversations: [
+      { conversation_id: id, factory_id: CONNECTOR.factory_id, mode: "plan_coding", title: "validate acme/connector", updated_at: new Date(w.now - 5 * MIN).toISOString() },
+    ],
+    details: { [id]: { conversation_id: id, mode: "plan_coding", turns: [] } },
+  };
+}
+
+const SHIPPED_TITLES = [
+  "check the User-Agent",
+  "OAuth instead of PATs",
+  "validate the share",
+  "pagination on list endpoints",
+  "retry on 429",
+  "Unity Catalog lineage",
+  "token refresh",
+  "error codes",
+  "SQL warehouse warm-up",
+  "Delta Sharing recipient",
+  "MCP tool schema",
+  "connector docs",
+];
+
+function shipped(now: number, from: number, count: number, factories: FactorySummary[]): FakeRun[] {
+  return Array.from({ length: count }, (_, i) => {
+    const f = factories[i % factories.length];
+    const overall = i === 1 ? "WARN" : i === 4 ? "FAIL" : "PASS";
+    return seedRun(now, {
+      n: from - i,
+      factory: f,
+      state: i % 3 === 0 ? "done" : "in_review",
+      title: SHIPPED_TITLES[i % SHIPPED_TITLES.length],
+      ago: (i + 1) * 5 * HOUR,
+      pr: 40 - i,
+      results: shippedResults(`Opened PR #${40 - i} with the evidence pack`, overall),
+    });
+  });
+}
+
+function runsInFlight(now: number): World {
+  const w = withConversation(connected(baseWorld(now)));
+  const runs = [
+    seedRun(now, {
+      n: 8,
+      factory: CONNECTOR,
+      state: "running",
+      title: "check the User-Agent",
+      ago: 4 * SEC,
+      script: [
+        { at: 3 * SEC, event: { type: "tool_call", text: "", command: "pytest -q" } },
+        { at: 6 * SEC, event: { type: "tool_output", text: "12 passed in 3.1s" } },
+        { at: 9 * SEC, event: { type: "tool_call", text: "", command: "git diff --stat" } },
+        { at: 14 * SEC, state: "publishing", event: { type: "publishing", text: "Checking the bundle before the pull request" } },
+        { at: 22 * SEC, state: "in_review", pr_url: "https://github.com/acme/connector/pull/42", results: shippedResults("Opened PR #42 with the evidence pack"), event: { type: "pr_opened", text: "Opened PR #42" } },
+      ],
+    }),
+    seedRun(now, {
+      n: 7,
+      factory: CONNECTOR,
+      state: "publishing",
+      title: "OAuth token refresh",
+      ago: 20 * SEC,
+      script: [
+        { at: 8 * SEC, state: "in_review", pr_url: "https://github.com/acme/connector/pull/41", results: shippedResults("Opened PR #41 with the evidence pack"), event: { type: "pr_opened", text: "Opened PR #41" } },
+      ],
+    }),
+    seedRun(now, {
+      n: 9,
+      factory: CONNECTOR,
+      state: "dispatched",
+      title: "retry on 429",
+      ago: 2 * SEC,
+      script: [{ at: 5 * SEC, state: "running", event: { type: "run_started", text: "Agent started in Sandbox pf-run-9" } }],
+    }),
+    seedRun(now, {
+      n: 10,
+      factory: CONNECTOR,
+      state: "queued",
+      title: "pagination on list endpoints",
+      ago: 1 * SEC,
+      script: [
+        { at: 10 * SEC, state: "dispatched", event: { type: "dispatched", text: "Sandbox pf-run-10 starting" } },
+        { at: 16 * SEC, state: "running", event: { type: "run_started", text: "Agent started" } },
+      ],
+    }),
+    ...shipped(now, 6, 2, [CONNECTOR]),
+  ];
+  return { ...w, factories: [CONNECTOR], runs };
+}
+
+function needsApproval(now: number): World {
+  const w = withConversation(connected(baseWorld(now)));
+  const blocked = seedRun(now, { n: 5, factory: CONNECTOR, state: "awaiting_input", title: "check the User-Agent", ago: 40 * SEC });
+  const question = seedRun(now, { n: 6, factory: MCP, state: "awaiting_input", title: "OAuth instead of PATs", ago: MIN });
+  const flagged = seedRun(now, {
+    n: 4,
+    factory: CONNECTOR,
+    state: "in_review",
+    title: "connector docs",
+    ago: 2 * HOUR,
+    pr: 39,
+    results: {
+      ...shippedResults("Opened PR #39 with the evidence pack", "WARN"),
+      judge_flags: [{ tool: "WebFetch", probability: 0.97, blocked: true }],
+      judge_flags_total: 1,
+      judge_blocked_total: 1,
+    },
+  });
+  const stopped = seedRun(now, {
+    n: 3,
+    factory: MCP,
+    state: "failed",
+    title: "MCP tool schema",
+    ago: 3 * HOUR,
+    summary: "pytest failed: 2 tests in test_oauth.py",
+  });
+  const attention: AttentionItem[] = [
+    {
+      kind: "proposed_run",
+      id: "proposal:3",
+      intake_id: 3,
+      factory_id: SHARE.factory_id,
+      summary: "The agent wants to start one run",
+      tickets: [
+        { issue_number: 11, title: "validate the share", body_hash: "sha256:11", paths: ["share/"], depends_on: [], est_usd: 0.9, approved: false, issue_url: "https://github.com/acme/share/issues/11" },
+      ],
+      created_at: new Date(now - 30 * SEC).toISOString(),
+    },
+    {
+      kind: "awaiting_input",
+      id: blocked.run_id,
+      run_id: blocked.run_id,
+      factory_id: CONNECTOR.factory_id,
+      question: "I need to force-push to fix the branch history.",
+      approvals: [
+        {
+          request_id: 1,
+          tool: "Bash",
+          command: "git push --force origin main",
+          command_sha256: "d20c97f7d0825f2f93cb4052cd7e62799a2f731d5cecc35b5e6e21910362d940",
+          reason: "the branch has a bad merge commit",
+          approvable: true,
+          status: "pending",
+        },
+        {
+          request_id: 2,
+          tool: "Bash",
+          command: "rm -rf ~/.claude/settings.json",
+          command_sha256: "259a8caa83b5e23cab79873007a58f5e4d93c3621cd95299994bb0791b1cf34f",
+          reason: "reset the agent settings",
+          approvable: false,
+          not_approvable_reason: "Never approvable: PartyFact self-protection (hooks and settings)",
+          status: "pending",
+        },
+      ],
+    },
+    {
+      kind: "awaiting_input",
+      id: question.run_id,
+      run_id: question.run_id,
+      factory_id: MCP.factory_id,
+      question: "Which OAuth scope should the test use?",
+    },
+    {
+      kind: "mcp_write_approval",
+      id: "mcp:9",
+      approval_id: "mcp_9",
+      tool_name: "genie_create_space",
+      args_json: { title: "Connector usage", tables: ["main.acme.events"] },
+      args_sha256: "sha256:mcp9",
+      mcp_service: "genie-one",
+    },
+    {
+      kind: "injection",
+      id: `injection:${flagged.run_id}`,
+      run_id: flagged.run_id,
+      factory_id: CONNECTOR.factory_id,
+      blocked_total: 1,
+      flagged_total: 0,
+      top: [{ tool: "WebFetch", probability: 0.97, blocked: true }],
+      recent: true,
+    },
+    {
+      kind: "failed",
+      id: `failed:${stopped.run_id}`,
+      run_id: stopped.run_id,
+      factory_id: MCP.factory_id,
+      attempt: 1,
+      summary: stopped.summary ?? undefined,
+    },
+  ];
+  return { ...w, factories: [CONNECTOR, MCP, SHARE], runs: [blocked, question, flagged, stopped], attention };
+}
+
+function prShipped(now: number): World {
+  const w = withConversation(connected(baseWorld(now)));
+  const shipping = seedRun(now, {
+    n: 13,
+    factory: CONNECTOR,
+    state: "publishing",
+    title: "SQL warehouse warm-up",
+    ago: 6 * SEC,
+    script: [
+      { at: 4 * SEC, state: "in_review", pr_url: "https://github.com/acme/connector/pull/43", results: shippedResults("Opened PR #43 with the evidence pack"), event: { type: "pr_opened", text: "Opened PR #43" } },
+    ],
+  });
+  return { ...w, factories: [CONNECTOR, MCP], runs: [shipping, ...shipped(now, 12, 12, [CONNECTOR, MCP])] };
+}
+
+function multiRepo(now: number): World {
+  const w = needsApproval(now);
+  const extra = [
+    seedRun(now, { n: 14, factory: SHARE, state: "running", title: "validate the share", ago: 8 * SEC }),
+    seedRun(now, { n: 15, factory: MCP, state: "queued", title: "retry on 429", ago: 3 * SEC }),
+    seedRun(now, { n: 16, factory: CONNECTOR, state: "running", title: "token refresh", ago: 12 * SEC }),
+    ...shipped(now, 2, 2, [SHARE, MCP]),
+  ];
+  return { ...w, runs: [...extra, ...w.runs] };
+}
+
+function errors(now: number): World {
+  const w = runsInFlight(now);
+  return {
+    ...w,
+    attention: needsApproval(now).attention.slice(0, 2),
+    failures: {
+      "GET /api/floor": { status: 503, body: { detail: "The run store is not answering." } },
+      "GET /api/runs": { status: 503, body: { detail: "The run store is not answering." } },
+      "POST /api/a2ui/turn": { status: 502, body: { detail: "Couldn't finish that reply. Try again." } },
+      "POST /api/proposals/3/approve": { status: 409, body: { detail: "Already decided." } },
+      "POST /api/skills/publish-vendored": { status: 403, body: { error: { message: "Sign in with a code first." } } },
+    },
+    dropStreams: true,
+  };
+}
+
+/** The world a scenario starts in, at `now`. */
+export function seedWorld(name: ScenarioName, now: number): World {
+  switch (name) {
+    case "firstRun":
+      return {
+        ...baseWorld(now),
+        attention: [{ kind: "getting_started", id: "getting_started", summary: "Connect GitHub, then ask the agent to validate a repo." }],
+      };
+    case "connecting":
+      return { ...baseWorld(now), github: { configured: true, login: null, pollsUntilAuth: 2, flowId: null } };
+    case "runsInFlight":
+      return runsInFlight(now);
+    case "needsApproval":
+      return needsApproval(now);
+    case "prShipped":
+      return prShipped(now);
+    case "errors":
+      return errors(now);
+    case "multiRepo":
+      return multiRepo(now);
+  }
+}

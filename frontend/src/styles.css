@@ -60,6 +60,42 @@
   --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   /* Self-hosted DM Mono (@fontsource/dm-mono 400/500, imported in main.tsx) */
   --font-mono: "DM Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Floorplan (spec §5.4, #201). Additive: no token above changes before the S9 flip. One
+     clock (a 70 ms beat), one overshoot curve for approve and ship only, a 4 px spacing scale,
+     the fixed 720 px Floor column and the agent panel widths. */
+  --beat: 70ms;
+  --dur-1: 140ms;
+  --dur-2: 280ms;
+  --dur-3: 420ms;
+  --dur-4: 700ms;
+  --ease-snap: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 72px;
+  --radius: 3px;
+  --radius-lg: 6px;
+  --bar-h: 56px;
+  --floor-w: 720px;
+  --agent-w-dock: 400px;
+  --agent-w-wide: min(760px, 60vw);
+  --agent-rail: 88px;
+  /* 0.94, not 0.88: at 0.88 --ok and --accent-ink fall under 4.5:1 over the Floor's ink */
+  --panel-glass: rgba(255, 255, 255, 0.94);
+  --glass-blur: 20px;
+  --grid-dot: rgba(11, 32, 38, 0.1);
+  /* The event display's encoding (--pf-claude, --pf-codex, --pf-deposit) */
+  --agent-claude: #00875c;
+  --agent-codex: #2272b4;
+  --stop: #a86b00;
+  /* "Your turn": the only use of Lava that is not a button */
+  --turn: var(--accent);
+  --focus-ring: 2px solid var(--ink);
 }
 
 :root[data-theme="dark"] {
@@ -102,6 +138,12 @@
   --scrim: rgba(4, 14, 17, 0.6);
   --topbar-glass: rgba(17, 41, 47, 0.86);
   --scroll-shadow: rgba(0, 0, 0, 0.55);
+  /* Floorplan colours (spec §5.4); the timing, spacing and layout tokens are theme-free */
+  --panel-glass: rgba(17, 41, 47, 0.94);
+  --grid-dot: rgba(249, 247, 244, 0.08);
+  --agent-claude: #00a972;
+  --agent-codex: #4ba3e3;
+  --stop: #ffab00;
 }
 
 * {

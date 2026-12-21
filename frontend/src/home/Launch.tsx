@@ -10,11 +10,11 @@ import {
 } from "./handoff";
 import { EventDisplay } from "./eventDisplay/EventDisplay";
 import { EMPTY_EVENT } from "./eventDisplay/model";
-import { fetchInstallStatus, installRows, type InstallStatus } from "./installStatus";
+import { fetchInstallStatus, installRows, type InstallStatus } from "../api/installStatus";
 import { clearArrival, fireVertex, peekArrival, PF_EASE, SIGNIN_FLASH_MS } from "./motion";
 import { MotionSlot } from "./MotionSlot";
 import { PageShell } from "./PageShell";
-import { createSecureCodeClient, type SecureCodeClient } from "./secureCodeClient";
+import { createSecureCodeClient, type SecureCodeClient } from "../api/secureCode";
 import { SignInStep, useSignIn, type SignInView } from "./SignInStep";
 import { TRACKS, trackInfo, type Track } from "./tracks";
 
@@ -74,7 +74,7 @@ const SIGNED_OUT_KINDS: ReadonlySet<SignInView["kind"]> = new Set([
 ]);
 
 export interface LaunchProps {
-  /** The secure-code endpoints. Tests pass the fake from secureCodeClient.fake.ts. */
+  /** The secure-code endpoints. Tests pass the fake from api/fake/secureCode.fake.ts. */
   client?: SecureCodeClient;
   /** `/api/setup/status`'s install fields (#163). Tests pass their own. */
   installStatus?: () => Promise<InstallStatus | null>;

@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { SkillAddition, SkillDecision, SkillsApi, SkillsOutcome } from "../api/skills";
+import { useSkills, type SkillsState } from "../state/useSkills";
 import { AlertIcon, CheckIcon, CloseIcon, RefreshIcon } from "../components/Icons";
 import "./skills.styles.css";
 
@@ -11,48 +13,9 @@ import "./skills.styles.css";
  * is untrusted: it renders as React text nodes only, never Markdown, HTML or links.
  */
 
-export interface SkillsApi {
-  get(path: string): Promise<Response>;
-  send(method: string, path: string, body?: unknown): Promise<Response>;
-}
+export type { SkillsApi } from "../api/skills";
 
-interface Addition {
-  addition_id: string;
-  source_kind: "upload" | "git" | "uc";
-  source_ref: string;
-  skill_name: string;
-  description: string;
-  bundle_sha256: string;
-  files: Array<{ path: string; size: number }>;
-  status: "pending" | "publishing" | "published" | "rejected" | "failed" | "removed" | "superseded";
-  failure_reason: string | null;
-  published_name: string | null;
-  created_at: string | null;
-}
-
-interface PublishedSkill {
-  full_name: string;
-  bundle_name: string | null;
-  description: string | null;
-  finalized: boolean;
-}
-
-interface SkillsPage {
-  signed_in: boolean;
-  read_only_reason: string | null;
-  settings: { catalog: string; schema: string } | null;
-  default_catalog: string | null;
-  vendored: {
-    status: "published" | "failed" | null;
-    detail: string | null;
-    running: boolean;
-    progress: { done: number; total: number } | null;
-  };
-  published: PublishedSkill[] | null;
-  published_error: string | null;
-  additions: Addition[];
-  limits: { max_upload_bytes: number; max_files: number };
-}
+type Addition = SkillAddition;
 
 type Source = "upload" | "git" | "uc";
 
@@ -71,14 +34,9 @@ function kib(bytes: number): string {
   return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KiB`;
 }
 
-async function errorText(resp: Response, fallback: string): Promise<string> {
-  try {
-    const body = await resp.json();
-    const msg = body?.error?.message ?? body?.detail;
-    return typeof msg === "string" && msg ? msg : fallback;
-  } catch {
-    return fallback;
-  }
+/** The backend's message for a failed write, or the screen's own fallback. */
+function failure(outcome: SkillsOutcome, fallback: string): string {
+  return outcome.ok ? "" : outcome.message ?? fallback;
 }
 
 function toBase64(buf: ArrayBuffer): string {
@@ -92,12 +50,12 @@ function toBase64(buf: ArrayBuffer): string {
 
 function AdditionCard({
   item,
-  api,
+  skills,
   canWrite,
   onDecided,
 }: {
   item: Addition;
-  api: SkillsApi;
+  skills: Pick<SkillsState, "readAddition" | "decide">;
   canWrite: boolean;
   onDecided: (message: string, ok: boolean) => void;
 }) {
@@ -106,45 +64,32 @@ function AdditionCard({
   const [busy, setBusy] = useState(false);
   const pending = item.status === "pending";
 
+  const { readAddition } = skills;
   useEffect(() => {
     if (!pending) return;
     let live = true;
-    void (async () => {
-      const resp = await api.get(`/api/skills/additions/${encodeURIComponent(item.addition_id)}`);
-      const body = await resp.json().catch(() => null);
-      if (live && resp.ok && body && typeof body.skill_md === "string") {
-        setSkillMd(body.skill_md);
-        const files = Array.isArray(body.text_files) ? body.text_files : [];
-        setTextFiles(
-          files.filter(
-            (f: unknown): f is { path: string; text: string } =>
-              typeof f === "object" && f !== null &&
-              typeof (f as { path?: unknown }).path === "string" &&
-              typeof (f as { text?: unknown }).text === "string",
-          ),
-        );
-      }
-    })();
+    void readAddition(item.addition_id).then(
+      (detail) => {
+        if (!live || !detail) return;
+        setSkillMd(detail.skill_md);
+        setTextFiles(detail.text_files);
+      },
+      () => undefined
+    );
     return () => {
       live = false;
     };
-  }, [api, item.addition_id, pending]);
+  }, [readAddition, item.addition_id, pending]);
 
-  const decide = async (action: "approve" | "reject" | "remove") => {
+  const decide = async (action: SkillDecision) => {
     setBusy(true);
     try {
-      const path = `/api/skills/additions/${encodeURIComponent(item.addition_id)}/${action}`;
-      const resp = await api.send(
-        "POST",
-        path,
-        action === "approve" ? { expected_sha256: item.bundle_sha256 } : undefined,
-      );
-      if (resp.ok) {
-        await resp.json().catch(() => null);
+      const outcome = await skills.decide(item, action);
+      if (outcome.ok) {
         const done = { approve: "Published", reject: "Rejected", remove: "Removed" }[action];
         onDecided(`${done} ${item.skill_name}`, true);
       } else {
-        onDecided(await errorText(resp, "That did not work; reload and try again"), false);
+        onDecided(failure(outcome, "That did not work; reload and try again"), false);
       }
     } finally {
       setBusy(false);
@@ -262,8 +207,8 @@ function AdditionCard({
 }
 
 export function SkillsView({ api }: { api: SkillsApi }) {
-  const [data, setData] = useState<SkillsPage | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const skills = useSkills(api);
+  const { page: data, loadError, load, canWrite } = skills;
   const [notice, setNotice] = useState<{ text: string; ok: boolean } | null>(null);
   const [catalog, setCatalog] = useState("");
   const [source, setSource] = useState<Source>("upload");
@@ -273,47 +218,21 @@ export function SkillsView({ api }: { api: SkillsApi }) {
   const [busy, setBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const resp = await api.get("/api/skills");
-      const body = await resp.json().catch(() => null);
-      if (!resp.ok || !body || typeof body.signed_in !== "boolean") {
-        setLoadError("Couldn't load skills");
-        return;
-      }
-      setData(body as SkillsPage);
-      setLoadError(null);
-      setCatalog((c) => c || body.settings?.catalog || body.default_catalog || "");
-    } catch {
-      setLoadError("Couldn't reach PartyFact");
-    }
-  }, [api]);
+  // The catalog field starts from the saved one, else the workspace default; set while
+  // rendering (not in an effect) so the field never shows empty first
+  const [seededFrom, setSeededFrom] = useState(data);
+  if (data !== seededFrom) {
+    setSeededFrom(data);
+    if (data) setCatalog((c) => c || data.settings?.catalog || data.default_catalog || "");
+  }
 
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const running = data?.vendored.running === true;
-  useEffect(() => {
-    if (!running) return;
-    const id = window.setInterval(() => void load(), 1500);
-    return () => window.clearInterval(id);
-  }, [running, load]);
-
-  const canWrite = data?.signed_in === true;
   const say = (text: string, ok: boolean) => setNotice({ text, ok });
 
   const saveCatalog = async () => {
     setBusy(true);
     try {
-      const resp = await api.send("PUT", "/api/skills/settings", { catalog: catalog.trim() });
-      if (resp.ok) {
-        await resp.json().catch(() => null);
-        say("Catalog saved", true);
-      } else {
-        say(await errorText(resp, "Couldn't save the catalog"), false);
-      }
-      await load();
+      const outcome = await skills.saveCatalog(catalog.trim());
+      say(outcome.ok ? "Catalog saved" : failure(outcome, "Couldn't save the catalog"), outcome.ok);
     } finally {
       setBusy(false);
     }
@@ -322,14 +241,11 @@ export function SkillsView({ api }: { api: SkillsApi }) {
   const publishBundled = async () => {
     setBusy(true);
     try {
-      const resp = await api.send("POST", "/api/skills/publish-vendored");
-      if (resp.ok) {
-        await resp.json().catch(() => null);
-        say("Publishing the bundled skills…", true);
-      } else {
-        say(await errorText(resp, "Couldn't start publishing"), false);
-      }
-      await load();
+      const outcome = await skills.publishBundled();
+      say(
+        outcome.ok ? "Publishing the bundled skills…" : failure(outcome, "Couldn't start publishing"),
+        outcome.ok
+      );
     } finally {
       setBusy(false);
     }
@@ -337,7 +253,7 @@ export function SkillsView({ api }: { api: SkillsApi }) {
 
   const addSkill = async (e: React.FormEvent) => {
     e.preventDefault();
-    let body: Record<string, string>;
+    let body: Parameters<SkillsState["addSkill"]>[0];
     if (source === "upload") {
       if (!file) return say("Choose a .zip or SKILL.md file", false);
       if (data && file.size > data.limits.max_upload_bytes) {
@@ -351,18 +267,16 @@ export function SkillsView({ api }: { api: SkillsApi }) {
     }
     setBusy(true);
     try {
-      const resp = await api.send("POST", "/api/skills/additions", body);
-      if (resp.ok) {
-        await resp.json().catch(() => null);
+      const outcome = await skills.addSkill(body);
+      if (outcome.ok) {
         say("Skill validated: review it below, then approve to publish", true);
         setUrl("");
         setUcName("");
         setFile(null);
         if (fileRef.current) fileRef.current.value = "";
       } else {
-        say(await errorText(resp, "That skill did not pass validation"), false);
+        say(failure(outcome, "That skill did not pass validation"), false);
       }
-      await load();
     } finally {
       setBusy(false);
     }
@@ -550,7 +464,7 @@ export function SkillsView({ api }: { api: SkillsApi }) {
             <AdditionCard
               key={a.addition_id}
               item={a}
-              api={api}
+              skills={skills}
               canWrite={canWrite}
               onDecided={(text, ok) => {
                 say(text, ok);
@@ -588,7 +502,7 @@ export function SkillsView({ api }: { api: SkillsApi }) {
         <div className="codaf-skills-list" aria-label="Added skills history">
           <h3>Added skills</h3>
           {decided.map((a) => (
-            <AdditionCard key={a.addition_id} item={a} api={api} canWrite={canWrite} onDecided={say} />
+            <AdditionCard key={a.addition_id} item={a} skills={skills} canWrite={canWrite} onDecided={say} />
           ))}
         </div>
       )}

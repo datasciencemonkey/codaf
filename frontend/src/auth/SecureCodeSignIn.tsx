@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { liveTransport } from "../api/http";
+import { SECURE_CODE_PATHS } from "../api/secureCode";
 import "./secureCodeSignIn.styles.css";
 
 /**
@@ -41,10 +43,12 @@ type Panel =
   | { kind: "error"; error: FlowError; retry: "start" | "sign_out" }
   | { kind: "account"; busy: boolean };
 
-const STATUS_PATH = "/api/auth/secure-code";
-const START_PATH = "/api/auth/secure-code/start";
-const CONFIRM_PATH = "/api/auth/secure-code/confirm";
-const SIGN_OUT_PATH = "/api/auth/secure-code/sign-out";
+const {
+  status: STATUS_PATH,
+  start: START_PATH,
+  confirm: CONFIRM_PATH,
+  signOut: SIGN_OUT_PATH,
+} = SECURE_CODE_PATHS;
 const STATUS_REFRESH_MS = 60_000;
 const FALLBACK_ERROR: FlowError = {
   code: "network",
@@ -162,7 +166,8 @@ export function SecureCodeSignIn({
   fetchImpl,
   now = () => new Date(),
 }: SecureCodeSignInProps) {
-  const doFetch = fetchImpl ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
+  const doFetch =
+    fetchImpl ?? ((input: RequestInfo | URL, init?: RequestInit) => liveTransport.fetch(String(input), init));
   const fetchRef = useRef(doFetch);
   fetchRef.current = doFetch;
   const [status, setStatus] = useState<SessionStatus | null>(null);

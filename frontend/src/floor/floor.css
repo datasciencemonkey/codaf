@@ -1,0 +1,1077 @@
+/*
+ * The Floor (Floorplan spec §5, #201). Every class here is `fp-*`; the old `codaf-*` rules in
+ * styles.css are not edited before S9. Tokens come from styles.css :root (§5.4).
+ *
+ * One drawing: a 720 px working column on a registration dot grid, rows split by hairlines,
+ * mono for labels, ids, counts and times, and Lava on exactly one thing, the next action.
+ */
+
+/* ---------------------------------------------------------------- shell, grid, type */
+
+.fp-shell {
+  position: relative;
+  min-height: 100vh;
+  background: var(--canvas);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 24px;
+  /* The global `h1, h2 { text-wrap: balance }` stays; nothing here leans on it */
+}
+
+/* The registration grid: 1 px dots at a 24 px pitch, fading out towards the edges (§5.3) */
+.fp-shell::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image: radial-gradient(circle, var(--grid-dot) 1px, transparent 1.25px);
+  background-size: 24px 24px;
+  background-position: 12px 12px;
+  /* Densest under the Floor column, which sits half the dock and its gap left of centre */
+  --fp-grid-x: calc(50% - (var(--agent-w-dock) + var(--space-7)) / 2);
+  -webkit-mask-image: radial-gradient(ellipse 70% 70% at var(--fp-grid-x) 35%, #000 30%, transparent 100%);
+  mask-image: radial-gradient(ellipse 70% 70% at var(--fp-grid-x) 35%, #000 30%, transparent 100%);
+}
+
+.fp-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-secondary);
+}
+
+.fp-count,
+.fp-data,
+.fp-code {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.fp-count {
+  color: var(--ink-secondary);
+}
+
+.fp-muted {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-muted);
+}
+
+.fp-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.fp-tag {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 18px;
+  padding: 0 var(--space-1);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+/* Agent-written text is said in words after the quote, not boxed (§2.8) */
+.fp-agent-text {
+  margin-left: var(--space-1);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.fp-link,
+.fp-row-link {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--rule-strong);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  transition: text-decoration-color var(--dur-1) var(--ease-out);
+}
+
+.fp-link {
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.fp-link:hover,
+.fp-row-link:hover {
+  text-decoration-color: currentColor;
+}
+
+/* ---------------------------------------------------------------- controls */
+
+/*
+ * Button reset, as on Home (`--pf-btn-*`, project-knowhow/home-shell-147.md): styles.css skins
+ * every <button> at up to (0,5,1). Here the skin runs through --fp-btn-bg / --fp-btn-border /
+ * --fp-btn-ink in every state, so a Floor control sets the variables and never out-ranks the
+ * workstation's selectors. The base is (0,1,0) via :where().
+ */
+.fp-shell :where(button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  letter-spacing: inherit;
+  background: var(--fp-btn-bg, transparent);
+  border: 1px solid var(--fp-btn-border, transparent);
+  border-radius: var(--radius);
+  color: var(--fp-btn-ink, inherit);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-1) var(--ease-out),
+    border-color var(--dur-1) var(--ease-out),
+    color var(--dur-1) var(--ease-out),
+    transform var(--beat) var(--ease-out);
+}
+
+.fp-shell button:hover:not(:disabled),
+.fp-shell button[aria-pressed="true"],
+.fp-shell button[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--fp-btn-bg-hover, var(--fp-btn-bg, transparent));
+  border-color: var(--fp-btn-border-hover, var(--fp-btn-border, transparent));
+  color: var(--fp-btn-ink-hover, var(--fp-btn-ink, inherit));
+}
+
+/* Press: one beat at 0.98 (§4.2 #28); never the workstation's inset shadow */
+.fp-shell button:active:not(:disabled):not(.btn-ghost):not(.codaf-nav-btn):not(.codaf-palette-item) {
+  box-shadow: none;
+  transform: scale(0.98);
+}
+
+.fp-shell :focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.fp-icon-btn {
+  width: 32px;
+  height: 32px;
+  --fp-btn-ink: var(--ink-secondary);
+  --fp-btn-bg-hover: var(--surface-subtle);
+  --fp-btn-ink-hover: var(--ink);
+}
+
+.fp-text-btn {
+  min-height: 32px;
+  --fp-btn-ink: var(--ink-secondary);
+  --fp-btn-ink-hover: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--rule-strong);
+  text-underline-offset: 3px;
+}
+
+/* The single next action: the one Lava fill on the screen, Navy text on it (§5.4) */
+.fp-next-action {
+  min-height: 36px;
+  padding: 0 var(--space-4);
+  --fp-btn-bg: var(--accent);
+  --fp-btn-border: var(--accent);
+  --fp-btn-ink: var(--on-accent);
+  --fp-btn-bg-hover: var(--accent-hover);
+  --fp-btn-border-hover: var(--accent-hover);
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------- top bar */
+
+.fp-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-4);
+  height: var(--bar-h);
+  padding: 0 var(--space-5);
+  background: var(--canvas);
+  border-bottom: 1px solid var(--rule);
+}
+
+@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  .fp-bar {
+    background: var(--topbar-glass);
+    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.2);
+    backdrop-filter: blur(var(--glass-blur)) saturate(1.2);
+  }
+}
+
+.fp-bar-start,
+.fp-bar-mid,
+.fp-bar-end {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.fp-bar-mid {
+  justify-content: center;
+}
+
+.fp-bar-end {
+  justify-content: flex-end;
+}
+
+.fp-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.fp-brand-mark {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  color: var(--ink);
+}
+
+.fp-brand-name {
+  font-size: 15px;
+  line-height: 24px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.fp-dev {
+  margin-left: var(--space-2);
+}
+
+.fp-kbd-btn {
+  height: 32px;
+  padding: 0 var(--space-2);
+  --fp-btn-bg-hover: var(--surface-subtle);
+}
+
+.fp-kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--ink-secondary);
+}
+
+.fp-agent-btn {
+  height: 32px;
+  padding: 0 var(--space-3);
+  --fp-btn-border: var(--rule);
+  --fp-btn-ink: var(--ink);
+  --fp-btn-bg-hover: var(--surface-subtle);
+  --fp-btn-border-hover: var(--rule-strong);
+}
+
+/* The Connections control: two dots joined by a hairline (§2.6). A dot fills when that
+   sign-in is on; the hairline turns solid when both are. */
+.fp-conn {
+  height: 32px;
+  padding: 0 var(--space-3);
+  gap: var(--space-2);
+  --fp-btn-border: var(--rule);
+  --fp-btn-ink: var(--ink);
+  --fp-btn-bg-hover: var(--surface-subtle);
+  --fp-btn-border-hover: var(--rule-strong);
+}
+
+.fp-conn-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--ink-muted);
+  background: transparent;
+  transition:
+    background-color var(--dur-2) var(--ease-out),
+    border-color var(--dur-2) var(--ease-out);
+}
+
+.fp-conn[data-databricks="on"] .fp-conn-dot[data-for="databricks"],
+.fp-conn[data-github="connected"] .fp-conn-dot[data-for="github"],
+.fp-conn-status[data-state="on"] .fp-conn-dot,
+.fp-conn-status[data-state="connected"] .fp-conn-dot {
+  border-color: var(--ok);
+  background: var(--ok);
+}
+
+.fp-conn[data-databricks="expired"] .fp-conn-dot[data-for="databricks"],
+.fp-conn-status[data-state="expired"] .fp-conn-dot {
+  border-color: var(--turn);
+}
+
+.fp-conn[data-databricks="unknown"] .fp-conn-dot[data-for="databricks"],
+.fp-conn[data-github="unknown"] .fp-conn-dot[data-for="github"],
+.fp-conn[data-github="not_set_up"] .fp-conn-dot[data-for="github"],
+.fp-conn-status[data-state="unknown"] .fp-conn-dot,
+.fp-conn-status[data-state="not_set_up"] .fp-conn-dot {
+  border-style: dashed;
+}
+
+.fp-conn-name {
+  font-weight: 400;
+  color: var(--ink-secondary);
+}
+
+.fp-conn-link {
+  width: 20px;
+  height: 0;
+  border-top: 1px dashed var(--rule-strong);
+}
+
+.fp-conn-link.is-joined {
+  border-top-style: solid;
+  border-top-color: var(--ok);
+}
+
+.fp-conn-need {
+  padding-left: var(--space-2);
+  border-left: 1px solid var(--rule);
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.fp-conn-caret {
+  color: var(--ink-muted);
+}
+
+/* ---------------------------------------------------------------- stage and column */
+
+/* The Floor column is fixed; the agent dock's 400 px gutter is kept free beside it so docking
+   never reflows the Floor (§2.5). Below 1180 px the dock overlays instead. */
+.fp-stage {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(0, var(--floor-w)) var(--agent-w-dock);
+  column-gap: var(--space-7);
+  justify-content: center;
+  padding: var(--space-6) var(--space-5) var(--space-8);
+}
+
+.fp-floor {
+  min-width: 0;
+}
+
+/* ---------------------------------------------------------------- the Next line */
+
+.fp-next {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--space-4);
+  min-height: 72px;
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--rule-strong);
+  border-bottom: 1px solid var(--rule-strong);
+}
+
+.fp-next-label {
+  color: var(--ink);
+}
+
+.fp-next-text {
+  margin: 0;
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  text-wrap: pretty;
+}
+
+.fp-toast {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: var(--space-3) 0 0;
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.fp-toast[data-tone="err"] {
+  border-color: var(--err-border);
+  color: var(--err);
+}
+
+.fp-toast[data-tone="warn"] {
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+
+/* ---------------------------------------------------------------- sections and rows */
+
+.fp-section {
+  margin-top: var(--space-6);
+}
+
+.fp-section-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: 32px;
+  margin: 0;
+  font: inherit;
+  scroll-margin-top: calc(var(--bar-h) + var(--space-4));
+}
+
+.fp-section-rule {
+  flex: 1;
+  height: 1px;
+  background: var(--rule);
+}
+
+/* The section head's hairline is the top edge; rows close with their own */
+.fp-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fp-row {
+  display: grid;
+  grid-template-columns: 28px 132px minmax(0, 168px) minmax(0, 1fr) 76px;
+  grid-template-areas: "bay mark repo what when";
+  align-items: center;
+  column-gap: var(--space-3);
+  min-height: 44px;
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--rule);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.fp-bay {
+  grid-area: bay;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+}
+
+.fp-row > .fp-mark {
+  grid-area: mark;
+}
+
+.fp-row-repo {
+  grid-area: repo;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.fp-row-what {
+  grid-area: what;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-secondary);
+}
+
+.fp-row-when {
+  grid-area: when;
+  justify-self: end;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+/* A waiting item shares the run rows' grid: its question in the "what" column, the detail
+   under it */
+.fp-row-turn {
+  grid-template-areas:
+    "bay mark repo what when"
+    ". . . detail detail";
+  row-gap: 2px;
+  padding: var(--space-3) 0;
+}
+
+.fp-row-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Shown only on a phone, where the state word leads the second line */
+.fp-phone-word {
+  display: none;
+  flex: none;
+  color: var(--ink-secondary);
+}
+
+.fp-row-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  line-height: 24px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.fp-row-detail {
+  grid-area: detail;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.fp-row-quote {
+  color: var(--ink-secondary);
+}
+
+.fp-row-quote.fp-code {
+  color: var(--ink);
+}
+
+.fp-empty {
+  margin: 0;
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--rule);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-muted);
+}
+
+.fp-out {
+  margin-left: 2px;
+  vertical-align: -1px;
+}
+
+.fp-verdict {
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+}
+
+.fp-verdict[data-verdict="PASS"] {
+  border-color: var(--ok-border);
+  color: var(--ok);
+}
+
+.fp-verdict[data-verdict="WARN"] {
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+
+.fp-verdict[data-verdict="FAIL"] {
+  border-color: var(--err-border);
+  color: var(--err);
+}
+
+.fp-stopped {
+  margin-top: var(--space-6);
+}
+
+.fp-stopped-head {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 32px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.fp-stopped-head::-webkit-details-marker {
+  display: none;
+}
+
+.fp-stopped[open] > .fp-rows {
+  margin-top: var(--space-1);
+  border-top: 1px solid var(--rule);
+}
+
+.fp-chevron {
+  color: var(--ink-muted);
+  transition: transform var(--dur-2) var(--ease-out);
+}
+
+.fp-stopped[open] .fp-chevron {
+  transform: rotate(90deg);
+}
+
+/* ---------------------------------------------------------------- state marks (§2.3) */
+
+.fp-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--ink);
+}
+
+.fp-mark-glyph {
+  flex: none;
+}
+
+.fp-mark-fill {
+  fill: currentColor;
+  stroke: none;
+}
+
+.fp-mark-word {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-secondary);
+}
+
+/* Runs in flight draw in their agent's colour, as on the detector: green Claude, blue Codex */
+.fp-row[data-agent="claude"] .fp-mark:is([data-mark="starting"], [data-mark="working"], [data-mark="publishing"]) {
+  color: var(--agent-claude);
+}
+
+.fp-row[data-agent="codex"] .fp-mark:is([data-mark="starting"], [data-mark="working"], [data-mark="publishing"]) {
+  color: var(--agent-codex);
+}
+
+.fp-mark[data-mark="queued"],
+.fp-mark[data-mark="cancelled"] {
+  color: var(--ink-muted);
+}
+
+/* At rest a run waiting for the owner is the ring shape in ink: Lava stays on the one next
+   action. --turn is for the moment a run turns to the owner (the S4/S7 "your turn" ping). */
+.fp-mark[data-mark="waiting"] {
+  color: var(--ink);
+}
+
+.fp-mark[data-mark="stopped"] {
+  color: var(--stop);
+}
+
+.fp-mark[data-mark="shipped"] {
+  color: var(--hit);
+}
+
+/* ---------------------------------------------------------------- overlays */
+
+.fp-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+}
+
+.fp-overlay-sheet {
+  background: var(--scrim);
+}
+
+.fp-overlay-panel {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  color: var(--ink);
+}
+
+/* The panel takes focus so Tab starts inside the dialog; it is not a control, so no ring */
+.fp-overlay-panel:focus,
+.fp-overlay-panel:focus-visible {
+  outline: none;
+}
+
+.fp-overlay-popover .fp-overlay-panel {
+  top: calc(var(--bar-h) + var(--space-2));
+  left: 50%;
+  width: min(520px, calc(100vw - 2 * var(--space-4)));
+  max-height: calc(100vh - var(--bar-h) - 2 * var(--space-4));
+  transform: translateX(-50%);
+}
+
+.fp-overlay-sheet .fp-overlay-panel {
+  top: var(--space-2);
+  right: var(--space-2);
+  bottom: var(--space-2);
+  width: min(480px, calc(100vw - 2 * var(--space-2)));
+}
+
+.fp-overlay-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-3) var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--rule);
+}
+
+.fp-overlay-title {
+  margin: 0;
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+.fp-overlay-body {
+  padding: var(--space-4) var(--space-5) var(--space-5);
+}
+
+/* Connections: the two sign-ins side by side, one hairline between them */
+.fp-conn-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.fp-conn-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding-right: var(--space-5);
+}
+
+.fp-conn-col + .fp-conn-col {
+  padding: 0 0 0 var(--space-5);
+  border-left: 1px solid var(--rule);
+}
+
+.fp-conn-col .fp-label {
+  margin: 0 0 var(--space-2);
+}
+
+.fp-conn-status {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The dot sits on the first line's centre (24 px line, 8 px dot) */
+.fp-conn-status .fp-conn-dot {
+  margin-top: 8px;
+}
+
+/* The background sign-in: its own line and its own mark, under the workspace session */
+.fp-conn-sub {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+}
+
+.fp-conn-sub .fp-conn-dot {
+  margin-top: 6px;
+}
+
+.fp-conn-foot {
+  grid-column: 1 / -1;
+  margin: var(--space-5) 0 0;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--rule);
+}
+
+/* Agent sheet */
+.fp-sheet-sections {
+  display: flex;
+  flex-direction: column;
+}
+
+.fp-sheet-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4) 0 var(--space-5);
+  border-bottom: 1px solid var(--rule);
+}
+
+.fp-sheet-section:first-child {
+  padding-top: 0;
+}
+
+.fp-sheet-section:last-child {
+  border-bottom: 0;
+}
+
+.fp-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0;
+  font: inherit;
+}
+
+.fp-sheet-line {
+  margin: var(--space-2) 0 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.fp-skill-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--rule);
+}
+
+.fp-skill {
+  display: grid;
+  grid-template-columns: minmax(0, 160px) minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.fp-skill > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fp-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.fp-switch {
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 20px;
+  border-radius: 10px;
+  --fp-btn-bg: var(--surface-subtle);
+  --fp-btn-border: var(--rule-strong);
+  --fp-btn-border-hover: var(--ink-muted);
+}
+
+.fp-switch-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--ink-muted);
+  transition:
+    transform var(--dur-2) var(--ease-out),
+    background-color var(--dur-2) var(--ease-out);
+}
+
+.fp-switch[aria-checked="true"] {
+  --fp-btn-bg: var(--ink);
+  --fp-btn-border: var(--ink);
+  --fp-btn-border-hover: var(--ink);
+}
+
+.fp-switch[aria-checked="true"] .fp-switch-knob {
+  transform: translateX(16px);
+  background: var(--canvas);
+}
+
+/* ---------------------------------------------------------------- breakpoints */
+
+@media (max-width: 1179px) {
+  .fp-stage {
+    grid-template-columns: minmax(0, var(--floor-w));
+  }
+
+  .fp-shell::before {
+    --fp-grid-x: 50%;
+  }
+}
+
+@media (max-width: 860px) {
+  .fp-conn-name,
+  .fp-conn-caret {
+    display: none;
+  }
+
+  .fp-conn-link {
+    width: 12px;
+  }
+}
+
+@media (max-width: 640px) {
+  .fp-bar {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: var(--space-2);
+    padding: 0 var(--space-4);
+  }
+
+  .fp-kbd-btn,
+  .fp-agent-word,
+  .fp-conn-need {
+    display: none;
+  }
+
+  .fp-agent-btn {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    --fp-btn-border: transparent;
+  }
+
+  .fp-conn {
+    height: 44px;
+    --fp-btn-border: transparent;
+  }
+
+  .fp-icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .fp-stage {
+    padding: var(--space-4) var(--space-4) var(--space-7);
+  }
+
+  .fp-next {
+    grid-template-columns: 44px minmax(0, 1fr);
+    grid-template-areas:
+      "label text"
+      ". action";
+    column-gap: var(--space-3);
+    row-gap: var(--space-3);
+    min-height: 0;
+  }
+
+  .fp-next-label {
+    grid-area: label;
+    align-self: start;
+    padding-top: 4px;
+  }
+
+  .fp-next-text {
+    grid-area: text;
+    font-size: 15px;
+    line-height: 24px;
+  }
+
+  .fp-next-action {
+    grid-area: action;
+    justify-self: start;
+    min-height: 44px;
+  }
+
+  .fp-row {
+    grid-template-columns: 24px auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "bay mark repo when"
+      ". what what what";
+    row-gap: 2px;
+  }
+
+  .fp-row .fp-mark-word {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+
+  .fp-phone-word {
+    display: inline;
+  }
+
+  .fp-row-turn {
+    grid-template-areas:
+      "bay mark repo when"
+      ". what what what"
+      ". detail detail detail";
+  }
+
+
+
+  .fp-overlay-popover .fp-overlay-panel,
+  .fp-overlay-sheet .fp-overlay-panel {
+    inset: 0;
+    width: 100%;
+    max-height: none;
+    transform: none;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .fp-conn-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .fp-conn-col {
+    padding: 0 0 var(--space-4);
+  }
+
+  .fp-conn-col + .fp-conn-col {
+    padding: var(--space-4) 0 0;
+    border-left: 0;
+    border-top: 1px solid var(--rule);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fp-shell *,
+  .fp-shell *::before,
+  .fp-shell *::after {
+    transition-duration: 0s !important;
+  }
+
+  .fp-shell button:active:not(:disabled):not(.btn-ghost):not(.codaf-nav-btn):not(.codaf-palette-item) {
+    transform: none;
+  }
+}

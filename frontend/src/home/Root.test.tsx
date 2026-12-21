@@ -7,7 +7,7 @@ import mainSrc from "../main.tsx?raw";
 import { saveLaunchDraft } from "./handoff";
 import { Launch } from "./Launch";
 import { Root } from "./Root";
-import { createFakeSecureCodeClient } from "./secureCodeClient.fake";
+import { createFakeSecureCodeClient } from "../api/fake/secureCode.fake";
 
 // Design spec §5 routing, end to end through the real workstation component: the bare URL opens
 // Home (O-1), #launch opens Launch, and every workstation hash opens the view it always did.
@@ -96,6 +96,18 @@ describe("Root route switch", () => {
 
     navigate("#home"); // the workstation's product name links back
     expect(pageOf(container)).toBe("home");
+  });
+
+  it("mounts the Floor preview on #floor beside the untouched workstation (Floorplan D7)", () => {
+    go("#floor");
+    const floor = <main data-testid="floor-stub" />;
+    const { container } = render(<Root workstation={workstation} launch={launch} floor={floor} />);
+    expect(screen.getByTestId("floor-stub")).toBeTruthy();
+    expect(container.querySelector(".codaf-shell")).toBeNull();
+
+    navigate("#workspace");
+    expect(screen.queryByTestId("floor-stub")).toBeNull();
+    expect(container.querySelector(".codaf-topbar-title")?.textContent).toBe("Chat");
   });
 
   it("keeps the theme the owner picked on Home when the workstation opens", () => {

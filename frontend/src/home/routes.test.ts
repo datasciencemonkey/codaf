@@ -34,6 +34,13 @@ describe("resolvePageRoute", () => {
     }
   });
 
+  it("opens the Floor preview on #floor and its paths and queries only (Floorplan §2.1)", () => {
+    for (const hash of ["#floor", "#/floor", "#floor/run/run_05", "#floor/agent", "#floor?fake=firstRun"]) {
+      expect(resolvePageRoute(hash), hash).toBe("floor");
+    }
+    expect(resolvePageRoute("#flooring")).toBe("workstation");
+  });
+
   it("keeps unknown hashes on the workstation's existing fallback", () => {
     // Before Home existed an unknown hash opened the Attention Queue; that stays true
     expect(resolvePageRoute("#bogus")).toBe("workstation");

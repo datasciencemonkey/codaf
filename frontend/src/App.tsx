@@ -1,18 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { A2UISurface, type A2UIEnvelope } from "./a2ui/A2UISurface";
 import { SecureCodeSignIn } from "./auth/SecureCodeSignIn";
-import { AttentionQueue, type AttentionItem, type BlockedCall } from "./components/AttentionQueue";
+import { AttentionQueue, type AttentionItem } from "./components/AttentionQueue";
 import { ChatStarterChips } from "./components/ChatStarterChips";
 import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
 import { LiveEventStrip } from "./components/LiveEventStrip";
 import { NoticeBanner } from "./components/NoticeBanner";
 import { PartyFactMark } from "./components/PartyFactMark";
-import {
-  RunsPanel,
-  parseSseTranscript,
-  readEndState,
-  type RunFocusRequest,
-} from "./components/RunsPanel";
+import { RunsPanel, type RunFocusRequest } from "./components/RunsPanel";
 import { StatusPill } from "./components/StatusPill";
 import { ThemeToggle } from "./components/ThemeToggle";
 import {
@@ -31,35 +26,34 @@ import {
   SparkIcon,
   TerminalIcon,
 } from "./components/Icons";
-import {
-  PreferencesPanel,
-  type NewPreferenceInput,
-  type PreferenceItem,
-} from "./components/PreferencesPanel";
-import {
-  SetupPanel,
-  type GitHubDeviceFlowState,
-  type OmnigentStatusData,
-  type SetupStatusData,
-} from "./components/SetupPanel";
+import { PreferencesPanel, type PreferenceItem } from "./components/PreferencesPanel";
+import { SetupPanel } from "./components/SetupPanel";
+import type { PromptMode } from "./api/types";
 import {
   notificationToggleNotice,
   useAttentionNotifications,
   useNotificationPreference,
 } from "./hooks/useAttentionNotifications";
-import { countUrgentAttention, useAttentionTitle } from "./hooks/useAttentionTitle";
-import { launchPrompt, peekChatHandoff, takeChatHandoff } from "./home/handoff";
-import { useLiveRefresh } from "./hooks/useLiveRefresh";
+import { useAttentionTitle } from "./hooks/useAttentionTitle";
 import { loadGsap } from "./motion/gsapMotion";
 import { useNavIndicator, useViewReveal } from "./motion/useMotion";
-import { SkillsView, type SkillsApi } from "./skills/SkillsView";
-import { TerminalView, type TerminalTab, type UgTerminalStatus } from "./terminal/TerminalView";
-import { derivePhase, statusPollMs } from "./terminal/readiness";
+import { SkillsView } from "./skills/SkillsView";
+import { useAgentConversation } from "./state/useAgentConversation";
+import { useAttention } from "./state/useAttention";
+import { useConnections } from "./state/useConnections";
+import { usePreferences } from "./state/usePreferences";
+import { useRuns } from "./state/useRuns";
+import { useLiveSync, useSession } from "./state/useSession";
+import { useSkillsApi } from "./state/useSkills";
+import { useTerminal } from "./state/useTerminal";
+import { workerPill } from "./state/workerTruth";
+import { TerminalView } from "./terminal/TerminalView";
+
+// Pure helpers moved to the state hooks (#201); re-exported for the tests that pin them
+export { isTurnOnScreen, upsertStreamedTurn } from "./state/useAgentConversation";
 
 type TabId = "attention" | "workspace" | "factories" | "skills" | "terminal" | "settings";
 type SettingsSection = "connections" | "preferences";
-type PromptMode = "ask_genie" | "plan_coding";
-type LoadState = "loading" | "ready" | "error";
 type ThemeMode = "light" | "dark";
 /** Fields an action can place the caret in after it switches views. */
 type FocusTarget = "composer" | "factory-form";
@@ -86,113 +80,6 @@ const MODE_LABELS: Record<PromptMode, string> = {
   ask_genie: "Ask Genie",
   plan_coding: "Plan Coding",
 };
-
-interface ConversationSummary {
-  conversation_id: string;
-  factory_id: string | null;
-  mode: string;
-  title: string;
-  updated_at: string | null;
-}
-
-/** Lowercase hex sha256 of the UTF-8 text, or null where Web Crypto is unavailable. */
-async function sha256Hex(text: string): Promise<string | null> {
-  if (!globalThis.crypto?.subtle) return null;
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function fetchWithTimeout(url: string, timeoutMs = 10_000): Promise<Response> {
-  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
-    return fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-  }
-  return fetch(url);
-}
-
-interface FactorySummary {
-  factory_id: string;
-  name: string;
-  config_version: number;
-  config: {
-    intent: string;
-    repo: string;
-    execution_target: string;
-    /** The agent the worker runs: the live event colours the factory's runs by it (#169). */
-    harness?: string;
-    engine?: string;
-    allowed_paths?: string[];
-  };
-}
-
-interface RunSummary {
-  run_id: string;
-  factory_id: string;
-  issue_number: number;
-  attempt: number;
-  target: string;
-  state: string;
-  pr_url?: string | null;
-  report_json?: Record<string, unknown> | null;
-  ssh_command?: string | null;
-  summary?: string | null;
-  title?: string | null;
-  last_event_at?: string | null;
-}
-
-interface WorkspaceTurn {
-  id: string;
-  mode: PromptMode;
-  prompt: string;
-  envelope: A2UIEnvelope;
-}
-
-/** Upsert a streamed A2UI envelope by surface_id so live SSE frames morph one turn in place. */
-export function upsertStreamedTurn(
-  prev: WorkspaceTurn[],
-  env: A2UIEnvelope,
-  mode: PromptMode,
-  prompt: string
-): WorkspaceTurn[] {
-  const idx = prev.findIndex((t) => t.id === env.surface_id);
-  if (idx >= 0) {
-    if (env.envelope_seq < prev[idx].envelope.envelope_seq) return prev;
-    const next = [...prev];
-    next[idx] = { ...next[idx], envelope: env };
-    return next;
-  }
-  return [...prev, { id: env.surface_id, mode, prompt, envelope: env }];
-}
-
-/** The thread on screen. `view` bumps on every switch (History, New Thread). */
-interface ShownThread {
-  conversationId: string | null;
-  view: number;
-}
-
-/** The single in-flight turn, bound to the thread it was sent from (#100). */
-interface LiveTurn {
-  /** One per submit, so a finished turn's handlers become no-ops. */
-  token: number;
-  /** Null until the 202 names a fresh thread's conversation. */
-  conversationId: string | null;
-  view: number;
-  mode: PromptMode;
-  prompt: string;
-  surfaceId: string | null;
-  /** Latest streamed card, so reopening the thread mid-flight still shows the turn. */
-  lastEnvelope: A2UIEnvelope | null;
-}
-
-/** A turn is on screen while its thread is: never switched away from, or reopened from History. */
-export function isTurnOnScreen(
-  turn: Pick<LiveTurn, "conversationId" | "view">,
-  shown: ShownThread
-): boolean {
-  return (
-    turn.view === shown.view ||
-    (turn.conversationId !== null && turn.conversationId === shown.conversationId)
-  );
-}
 
 /** A sent prompt keeps the line breaks typed or pasted into the composer. */
 function promptLines(text: string) {
@@ -253,121 +140,10 @@ function readInitialLiveEventCollapsed(): boolean {
   }
 }
 
-async function readErrorDetail(resp: Response): Promise<string> {
-  try {
-    const data = await resp.json();
-    if (typeof data?.detail === "string") return data.detail;
-  } catch {
-    // Ignore non-JSON bodies
-  }
-  return `Request failed (HTTP ${resp.status})`;
-}
-
-const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
-
-type NoticeTone = "ok" | "warn" | "err";
-
-interface Notice {
-  text: string;
-  tone: NoticeTone;
-}
-
-/** The worker as `/api/worker/status` reports it; `online` is null until a heartbeat exists. */
-interface WorkerTruth {
-  paused: boolean;
-  online: boolean | null;
-  heartbeatAgeSeconds: number | null;
-}
-
-/** Same buckets as the backend's stale_heartbeat summary, so every surface quotes one age. */
-function humanizeAge(seconds: number): string {
-  if (seconds < 2 * 3600) return `${Math.floor(seconds / 60)} min`;
-  if (seconds < 2 * 86400) return `${Math.floor(seconds / 3600)} h`;
-  return `${Math.floor(seconds / 86400)} days`;
-}
-
-function heartbeatAge(worker: WorkerTruth): string {
-  return worker.heartbeatAgeSeconds === null
-    ? "stale"
-    : `${humanizeAge(worker.heartbeatAgeSeconds)} old`;
-}
-
-/** Why a queued run will not start yet; null while the worker should pick it up. */
-function workerHold(worker: WorkerTruth): { state: string; until: string } | null {
-  if (worker.paused) {
-    return { state: "the worker is paused", until: "it starts when you resume the worker" };
-  }
-  if (worker.online === false) {
-    return {
-      state: `the factory worker is offline (heartbeat ${heartbeatAge(worker)})`,
-      until: "it starts when the worker is back",
-    };
-  }
-  return null;
-}
-
-/** Sidebar Worker pill: a pause outranks a stale heartbeat; unknown liveness stays ACTIVE. */
-function workerPill(worker: WorkerTruth): {
-  value: "PAUSED" | "OFFLINE" | "ACTIVE";
-  tone: "ok" | "warn";
-  title: string;
-} {
-  if (worker.paused) {
-    return {
-      value: "PAUSED",
-      tone: "warn",
-      title: "Worker paused — queued runs wait until you resume it",
-    };
-  }
-  if (worker.online === false) {
-    return {
-      value: "OFFLINE",
-      tone: "warn",
-      title: `Factory worker heartbeat is ${heartbeatAge(worker)} — queued runs will not start`,
-    };
-  }
-  return {
-    value: "ACTIVE",
-    tone: "ok",
-    title:
-      worker.online === true
-        ? "Factory worker heartbeat is fresh"
-        : "Factory worker has not reported a heartbeat yet",
-  };
-}
-
-function queuedRunNotice(queued: string, worker: WorkerTruth): Notice {
-  const hold = workerHold(worker);
-  return hold
-    ? { text: `${queued}, but ${hold.state}; ${hold.until}.`, tone: "warn" }
-    : { text: queued, tone: "ok" };
-}
-
-function approvedTicketNotice(
-  issueNumber: number,
-  launch: { run_id?: string | null; run_state?: string | null; already_active?: boolean },
-  worker: WorkerTruth
-): Notice {
-  if (!launch.run_id) return { text: `Approved #${issueNumber}`, tone: "ok" };
-  const run = `Approved #${issueNumber} — run ${launch.run_id}`;
-  const hold = workerHold(worker);
-  if (launch.already_active) {
-    const state = (launch.run_state ?? "active").replace(/_/g, " ");
-    const text = `${run} is already ${state} (no duplicate launched)`;
-    return hold ? { text: `${text}, but ${hold.state}.`, tone: "warn" } : { text, tone: "ok" };
-  }
-  return hold
-    ? queuedRunNotice(`${run} queued`, worker)
-    : { text: `${run} queued for the 6-check Gate`, tone: "ok" };
-}
-
-function syncedIssuesNotice(synced: number, needsApproval: number, repo: string): string {
-  return (
-    `Synced ${synced} open ${plural(synced, "issue", "issues")} from ${repo} — ` +
-    `${needsApproval} ${plural(needsApproval, "needs", "need")} approval`
-  );
-}
-
+/**
+ * The workstation (the old UI, frozen until the Floorplan flip in S9). Its data lives in the
+ * `state/` hooks the Floor shares (#201); this component owns only its own screen state.
+ */
 export function App({
   initialAttention,
   initialPreferences,
@@ -376,6 +152,59 @@ export function App({
   workspaceHost: initialWorkspaceHost = "localhost",
 }: AppProps) {
   const isLiveMode = initialAttention === undefined && initialPreferences === undefined;
+  const session = useSession({ live: isLiveMode, workspaceHost: initialWorkspaceHost });
+  const { devMode, workspaceHost, loadState, loadError, refreshing, mutatingHeaders } = session;
+  const runGuarded = session.guard;
+  const showNotice = session.notify;
+  const refreshLiveState = session.refreshAll;
+
+  const runsState = useRuns(session);
+  const { runs, factories, worker, selectedFactoryId } = runsState;
+  const paused = worker.paused;
+  const workerPillState = workerPill(worker);
+  const attention = useAttention(session, {
+    worker,
+    onWorkerPaused: runsState.setPaused,
+    initial: initialAttention,
+  });
+  const connections = useConnections(session, { initialAuthState, initialGithubLogin });
+  const { authState, githubLogin, githubConfigured } = connections;
+  const syncBlockedReason = connections.githubBlockedReason;
+  const prefs = usePreferences(session, initialPreferences);
+  const preferences = prefs.preferences;
+  const terminal = useTerminal(session);
+  const terminalOff = terminal.off;
+  const conversation = useAgentConversation(session, {
+    factoryId: selectedFactoryId || factories[0]?.factory_id || null,
+    acceptLaunchHandoff: isLiveMode,
+  });
+  const {
+    mode,
+    setMode,
+    prompt,
+    setPrompt,
+    turns,
+    conversations,
+    conversationId,
+    liveTurn,
+    liveTurnOnScreen,
+    activeSurfaceStreaming,
+    turnElapsedSec,
+    turnError,
+  } = conversation;
+  const submittingTurn = conversation.submitting;
+  const skillsApi = useSkillsApi(session);
+
+  const { enabled: notificationsEnabled, toggle: toggleNotifications } =
+    useNotificationPreference();
+  // Slice order is commit order: the worker status (runs) overrides the attention list's flag
+  const { reconnecting } = useLiveSync(
+    session,
+    [connections.slice, attention.slice, runsState.slice, prefs.slice, terminal.slice, conversation.slice],
+    // Opted-in pings need fresh attention while the owner is in another tab
+    { pollWhileHidden: notificationsEnabled }
+  );
+
   const initialRoute = useMemo(() => readHashRoute(), []);
   const [tab, setTabState] = useState<TabId>(initialRoute.tab);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>(
@@ -405,103 +234,14 @@ export function App({
     });
   }, []);
 
-  const [loadState, setLoadState] = useState<LoadState>(isLiveMode ? "loading" : "ready");
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
-
-  // A request handed over by the Launch page (design spec §7.4). Launch and App are never
-  // mounted together, so it waits outside React; peek here, take it once it is sent below.
-  const [launchTurn] = useState(() => (isLiveMode ? peekChatHandoff() : null));
-  const [mode, setMode] = useState<PromptMode>(launchTurn ? "plan_coding" : "ask_genie");
-  const [prompt, setPrompt] = useState("");
-  const [liveTurn, setLiveTurnState] = useState<LiveTurn | null>(null);
-  const submittingTurn = liveTurn !== null;
-  const [turnElapsedSec, setTurnElapsedSec] = useState(0);
-  const [selectedFactoryId, setSelectedFactoryId] = useState<string>("");
-  const [turnError, setTurnError] = useState<string | null>(null);
-  const [shown, setShownState] = useState<ShownThread>(() => {
-    // A launched request opens its own thread, not the one the owner had open last
-    if (launchTurn) return { conversationId: null, view: 0 };
-    let stored: string | null = null;
-    try {
-      stored = window.localStorage.getItem("codaf-active-conversation");
-    } catch {
-      // Storage unavailable
-    }
-    return { conversationId: stored, view: 0 };
-  });
-  const conversationId = shown.conversationId;
-  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
-  const [turns, setTurns] = useState<WorkspaceTurn[]>([]);
-  // Stream handlers outlive renders, so they read the shown thread and the live turn from refs
-  const shownRef = useRef(shown);
-  const liveTurnRef = useRef<LiveTurn | null>(null);
-  // The last finished turn: a thread reopened as it finished may load a copy saved just before it
-  const recentTurnRef = useRef<LiveTurn | null>(null);
-  const turnTokenRef = useRef(0);
-  // Last History click wins: an earlier, slower load never replaces a newer thread
-  const detailReqRef = useRef(0);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
-  const setShown = useCallback((next: ShownThread) => {
-    shownRef.current = next;
-    setShownState(next);
-  }, []);
-  const setLiveTurn = useCallback((next: LiveTurn | null) => {
-    liveTurnRef.current = next;
-    setLiveTurnState(next);
-  }, []);
-  const showThread = useCallback(
-    (convId: string | null, nextTurns: WorkspaceTurn[]) => {
-      setShown({ conversationId: convId, view: shownRef.current.view + 1 });
-      setTurns(nextTurns);
-    },
-    [setShown]
-  );
   useEffect(() => fitComposer(composerRef.current), [prompt, tab]);
-
-  const [paused, setPaused] = useState(false);
-  const [workerOnline, setWorkerOnline] = useState<boolean | null>(null);
-  const [workerHeartbeatAgeSeconds, setWorkerHeartbeatAgeSeconds] = useState<number | null>(null);
-  const workerTruth: WorkerTruth = {
-    paused,
-    online: workerOnline,
-    heartbeatAgeSeconds: workerHeartbeatAgeSeconds,
-  };
-  const workerPillState = workerPill(workerTruth);
-  const [devMode, setDevMode] = useState(true);
-  const [githubConfigured, setGithubConfigured] = useState(true);
-  const [githubDeviceFlow, setGithubDeviceFlow] = useState<GitHubDeviceFlowState | null>(null);
-  const [ownerUser, setOwnerUser] = useState("owner");
-  const [csrfToken, setCsrfToken] = useState<string>("");
-  const [authState, setAuthState] = useState<string>(
-    initialAuthState ?? (isLiveMode ? "LOADING" : "RUNNING")
-  );
-  const [githubLogin, setGithubLogin] = useState<string | null>(initialGithubLogin);
-  const [workspaceHost, setWorkspaceHost] = useState<string>(initialWorkspaceHost);
-  const [attention, setAttention] = useState<AttentionItem[]>(initialAttention ?? []);
-  const [preferences, setPreferences] = useState<PreferenceItem[]>(initialPreferences ?? []);
-  const [factories, setFactories] = useState<FactorySummary[]>([]);
-  const [runs, setRuns] = useState<RunSummary[]>([]);
-  const [runTranscript, setRunTranscript] = useState<{
-    runId: string;
-    lines: string[];
-    live: boolean;
-    endState?: string | null;
-  } | null>(null);
-  const [terminalTabs, setTerminalTabs] = useState<TerminalTab[]>([]);
-  const [terminalMaxSessions, setTerminalMaxSessions] = useState<number>(2);
-  const [ugStatus, setUgStatus] = useState<UgTerminalStatus | null>(null);
-  const [ugSettingUp, setUgSettingUp] = useState(false);
-  const [setupStatus, setSetupStatus] = useState<SetupStatusData | null>(null);
-  const [omnigentStatus, setOmnigentStatus] = useState<OmnigentStatusData | null>(null);
-  const [actionBanner, setActionBanner] = useState<Notice | null>(null);
 
   const [newFacId, setNewFacId] = useState("");
   const [newFacName, setNewFacName] = useState("");
   const [newFacRepo, setNewFacRepo] = useState("");
   const [newFacIntent, setNewFacIntent] = useState("");
   const [newFacTarget, setNewFacTarget] = useState<"sandbox" | "in_app">("sandbox");
-  const [syncingFactoryId, setSyncingFactoryId] = useState<string | null>(null);
   // Register a factory sits behind a disclosure once one exists, so runs stay above the fold
   const [factoryFormOpen, setFactoryFormOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -518,12 +258,6 @@ export function App({
     (focusRequest.target === "composer" ? composerRef : factoryIdInputRef).current?.focus();
   }, [focusRequest]);
 
-  const sseRef = useRef<EventSource | null>(null);
-  const activeTurnEsRef = useRef<EventSource | null>(null);
-  const ghPollTimerRef = useRef<number | null>(null);
-  const restoredConvRef = useRef(launchTurn !== null);
-  const launchSentRef = useRef(false);
-  const bannerTimerRef = useRef<number | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
   const navPillRef = useRef<HTMLSpanElement | null>(null);
   const workbenchRef = useRef<HTMLElement | null>(null);
@@ -533,15 +267,6 @@ export function App({
   useEffect(() => {
     void loadGsap();
   }, []);
-  useEffect(() => {
-    if (!submittingTurn) {
-      setTurnElapsedSec(0);
-      return;
-    }
-    setTurnElapsedSec(1);
-    const id = window.setInterval(() => setTurnElapsedSec((s) => s + 1), 1000);
-    return () => window.clearInterval(id);
-  }, [submittingTurn]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
@@ -556,18 +281,6 @@ export function App({
   }, [toggleSidebar]);
   useViewReveal(workbenchRef, tab, topbarTitleRef);
   useNavIndicator(navRef, navPillRef, tab);
-
-  const showNotice = useCallback((text: string, tone: NoticeTone = "ok") => {
-    setActionBanner({ text, tone });
-    if (typeof window !== "undefined") {
-      if (bannerTimerRef.current !== null) {
-        window.clearTimeout(bannerTimerRef.current);
-      }
-      bannerTimerRef.current = window.setTimeout(() => {
-        setActionBanner(null);
-      }, 6500);
-    }
-  }, []);
 
   const setTab = useCallback((next: TabId) => {
     setTabState(next);
@@ -587,18 +300,6 @@ export function App({
       }
     }
   }, []);
-
-  useEffect(() => {
-    try {
-      if (conversationId) {
-        window.localStorage.setItem("codaf-active-conversation", conversationId);
-      } else {
-        window.localStorage.removeItem("codaf-active-conversation");
-      }
-    } catch {
-      // Ignore storage failures
-    }
-  }, [conversationId]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -638,339 +339,14 @@ export function App({
     return () => {
       window.removeEventListener("hashchange", onHashChange);
       window.removeEventListener("keydown", onKeyDown);
-      sseRef.current?.close();
-      activeTurnEsRef.current?.close();
-      if (ghPollTimerRef.current !== null) {
-        window.clearTimeout(ghPollTimerRef.current);
-      }
     };
   }, []);
 
-  // Every mutating request carries the CSRF token; the server also checks owner, JWKS and Origin.
-  const mutatingHeaders = useCallback(
-    (): Record<string, string> => ({
-      "Content-Type": "application/json",
-      ...(csrfToken ? { "X-CoDAF-CSRF": csrfToken } : {}),
-    }),
-    [csrfToken]
-  );
-
-  // #187: the Skills view does its own reads and sends writes with the same CSRF headers.
-  const skillsApi = useMemo<SkillsApi>(
-    () => ({
-      get: (path) => fetchWithTimeout(path, 30_000),
-      send: async (method, path, body) => {
-        const raw = body === undefined ? "" : JSON.stringify(body);
-        const headers = mutatingHeaders();
-        return fetch(path, { method, headers, body: raw || undefined });
-      },
-    }),
-    [mutatingHeaders]
-  );
-
-  const runGuarded = useCallback(async (fn: () => Promise<void>) => {
-    try {
-      await fn();
-    } catch (err) {
-      showNotice(err instanceof Error ? err.message : "Action failed", "err");
-    }
-  }, [showNotice]);
-
-  const refreshTerminalSessions = useCallback(async () => {
-    try {
-      const [termR, ugR] = await Promise.all([
-        fetchWithTimeout("/api/terminal/sessions"),
-        fetchWithTimeout("/api/terminal/ug/status"),
-      ]);
-      if (termR.ok) {
-        const t = await termR.json();
-        setTerminalTabs(Array.isArray(t.sessions) ? t.sessions : []);
-        if (typeof t.max_sessions === "number" && t.max_sessions > 0) {
-          setTerminalMaxSessions(t.max_sessions);
-        }
-      }
-      if (ugR.ok) {
-        setUgStatus((await ugR.json()) as UgTerminalStatus);
-      }
-    } catch {
-      // Ignore transient terminal refresh errors
-    }
-  }, []);
-
-  // #120: follow background coding-agent provisioning without a manual refresh (3 s), and
-  // waiting for the owner's session gently (15 s). #126: re-read every 60 s while Ready, so a
-  // lapsed bearer never keeps reading Ready. Off / idle / error: no requests.
-  // `null` until the first status read: unknown, never a guess
-  const terminalPhase = ugStatus ? derivePhase(ugStatus, ugSettingUp) : null;
-  const terminalOff = terminalPhase === "disabled";
-  // Unknown (the first read failed): keep trying gently rather than going quiet forever
-  const ugPollMs =
-    terminalPhase === null && !ugSettingUp
-      ? 15000
-      : statusPollMs(terminalPhase ?? "provisioning");
-  useEffect(() => {
-    if (!isLiveMode || !ugPollMs) return;
-    let cancelled = false;
-    const timer = window.setInterval(() => {
-      void (async () => {
-        try {
-          const r = await fetchWithTimeout("/api/terminal/ug/status");
-          if (r.ok && !cancelled) setUgStatus((await r.json()) as UgTerminalStatus);
-        } catch {
-          // Transient; the next tick retries
-        }
-      })();
-    }, ugPollMs);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [isLiveMode, ugPollMs]);
-
-  const refreshConversations = useCallback(async () => {
-    try {
-      const r = await fetchWithTimeout("/api/a2ui/conversations");
-      if (r.ok) {
-        const data = await r.json();
-        setConversations(Array.isArray(data.conversations) ? data.conversations : []);
-      }
-    } catch {
-      // Ignore transient conversation list errors
-    }
-  }, []);
-
-  const loadConversationDetail = useCallback(
-    async (convId: string) => {
-      const req = ++detailReqRef.current;
-      try {
-        const r = await fetchWithTimeout(
-          `/api/a2ui/conversations/${encodeURIComponent(convId)}`
-        );
-        if (req !== detailReqRef.current) return;
-        if (!r.ok) {
-          // A remembered thread that no longer exists falls back to a fresh one
-          if (r.status === 404 && shownRef.current.conversationId === convId) {
-            showThread(null, []);
-          } else {
-            showNotice("Could not load conversation history", "err");
-          }
-          return;
-        }
-        const data = (await r.json()) as {
-          conversation_id: string;
-          mode?: string;
-          turns?: Array<{
-            surface_id: string;
-            mode?: string;
-            prompt?: string;
-            envelope: A2UIEnvelope;
-          }>;
-        };
-        if (req !== detailReqRef.current) return;
-        let restored: WorkspaceTurn[] = (data.turns ?? []).map((t) => ({
-          id: t.surface_id,
-          mode: t.mode === "plan_coding" ? "plan_coding" : "ask_genie",
-          prompt: t.prompt ?? "",
-          envelope: t.envelope,
-        }));
-        // A running turn is saved only when it ends, and one that just ended may be missing from
-        // this response too: keep its live card (same surface_id, so a saved copy is not doubled)
-        const live = liveTurnRef.current ?? recentTurnRef.current;
-        if (live?.lastEnvelope && live.conversationId === data.conversation_id) {
-          restored = upsertStreamedTurn(restored, live.lastEnvelope, live.mode, live.prompt);
-        }
-        showThread(data.conversation_id, restored);
-        // The composer continues in the mode of the thread's last turn
-        const lastMode = restored.length > 0 ? restored[restored.length - 1].mode : data.mode;
-        if (lastMode === "plan_coding" || lastMode === "ask_genie") {
-          setMode(lastMode);
-        }
-        setTurnError(null);
-      } catch {
-        if (req === detailReqRef.current) {
-          showNotice("Could not load conversation history", "err");
-        }
-      }
-    },
-    [showNotice, showThread]
-  );
-
-  // Bumped by every full refresh so a slower background poll never overwrites newer state
-  const liveStateGenRef = useRef(0);
-
-  // One reading of /api/worker/status for the pill and launch notices (#107)
-  const applyWorkerStatus = useCallback(
-    (ws: { paused?: unknown; online?: unknown; heartbeat_age_seconds?: unknown }) => {
-      if (typeof ws.paused === "boolean") setPaused(ws.paused);
-      setWorkerOnline(typeof ws.online === "boolean" ? ws.online : null);
-      setWorkerHeartbeatAgeSeconds(
-        typeof ws.heartbeat_age_seconds === "number" ? ws.heartbeat_age_seconds : null
-      );
-    },
-    []
-  );
-
-  const refreshLiveState = useCallback(async () => {
-    liveStateGenRef.current += 1;
-    setRefreshing(true);
-    try {
-      const settled = await Promise.allSettled([
-        fetchWithTimeout("/api/me"),
-        fetchWithTimeout("/api/auth/status"),
-        fetchWithTimeout("/api/github/auth/status"),
-        fetchWithTimeout("/api/attention"),
-        fetchWithTimeout("/api/factories"),
-        fetchWithTimeout("/api/runs"),
-        fetchWithTimeout("/api/preferences"),
-        fetchWithTimeout("/api/terminal/sessions"),
-        fetchWithTimeout("/api/setup/status"),
-        fetchWithTimeout("/api/omnigent/status"),
-        fetchWithTimeout("/api/worker/status"),
-        fetchWithTimeout("/api/a2ui/conversations"),
-        fetchWithTimeout("/api/terminal/ug/status"),
-      ]);
-
-      const okResp = (idx: number): Response | null => {
-        const item = settled[idx];
-        return item && item.status === "fulfilled" && item.value.ok ? item.value : null;
-      };
-
-      const meOutcome = settled[0];
-      if (meOutcome.status !== "fulfilled") {
-        throw meOutcome.reason instanceof Error
-          ? meOutcome.reason
-          : new Error("Unable to reach /api/me");
-      }
-      if (!meOutcome.value.ok) {
-        throw new Error(await readErrorDetail(meOutcome.value));
-      }
-
-      const me = await meOutcome.value.json();
-      setCsrfToken(String(me.csrf_token ?? ""));
-      setDevMode(Boolean(me.dev_mode));
-      if (me.owner_user) setOwnerUser(String(me.owner_user));
-      if (me.app_host) setWorkspaceHost(String(me.app_host));
-
-      const authR = okResp(1);
-      if (authR) {
-        const a = await authR.json();
-        if (a.auth_state) setAuthState(String(a.auth_state));
-      }
-      const ghR = okResp(2);
-      if (ghR) {
-        const g = await ghR.json();
-        setGithubLogin(g.authenticated ? String(g.login ?? "authenticated") : null);
-        if (typeof g.configured === "boolean") {
-          setGithubConfigured(g.configured);
-        }
-      }
-      const attR = okResp(3);
-      if (attR) {
-        const att = await attR.json();
-        setAttention(Array.isArray(att.items) ? att.items : []);
-        if (typeof att.worker_paused === "boolean") {
-          setPaused(att.worker_paused);
-        }
-      }
-      const workerR = okResp(10);
-      if (workerR) {
-        applyWorkerStatus(await workerR.json());
-      }
-      const facR = okResp(4);
-      if (facR) {
-        const f = await facR.json();
-        const list = Array.isArray(f.factories) ? (f.factories as FactorySummary[]) : [];
-        setFactories(list);
-        if (list.length > 0) {
-          setSelectedFactoryId((cur) => cur || list[0].factory_id);
-        }
-      }
-      const runR = okResp(5);
-      if (runR) {
-        const rr = await runR.json();
-        setRuns(Array.isArray(rr.runs) ? rr.runs : []);
-      }
-      const prefR = okResp(6);
-      if (prefR) {
-        const p = await prefR.json();
-        setPreferences(Array.isArray(p.preferences) ? p.preferences : []);
-      }
-      const termR = okResp(7);
-      if (termR) {
-        const t = await termR.json();
-        setTerminalTabs(Array.isArray(t.sessions) ? t.sessions : []);
-        if (typeof t.max_sessions === "number" && t.max_sessions > 0) {
-          setTerminalMaxSessions(t.max_sessions);
-        }
-      }
-      const setupR = okResp(8);
-      if (setupR) {
-        setSetupStatus((await setupR.json()) as SetupStatusData);
-      }
-      const omniR = okResp(9);
-      if (omniR) {
-        setOmnigentStatus((await omniR.json()) as OmnigentStatusData);
-      }
-      const convR = okResp(11);
-      if (convR) {
-        const cv = await convR.json();
-        setConversations(Array.isArray(cv.conversations) ? cv.conversations : []);
-      }
-      const ugR = okResp(12);
-      if (ugR) {
-        setUgStatus((await ugR.json()) as UgTerminalStatus);
-      }
-      setLoadError(null);
-      setLoadState("ready");
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : "Unable to reach PartyFact backend");
-      setLoadState("error");
-    } finally {
-      setRefreshing(false);
-    }
-  }, [applyWorkerStatus]);
-
-  useEffect(() => {
-    if (isLiveMode && typeof fetch === "function") {
-      void refreshLiveState();
-    }
-  }, [isLiveMode, refreshLiveState]);
-
-  // Pinned-tab poll (#96): only the cheap, fast-moving slices. It never touches loadState,
-  // loadError or any draft/chat/form state, and it rejects on a network or 5xx blip so
-  // useLiveRefresh shows "Reconnecting…" and backs off instead of an error page.
-  const refreshBackgroundState = useCallback(async (signal: AbortSignal) => {
-    const gen = liveStateGenRef.current;
-    const responses = await Promise.all([
-      fetchWithTimeout("/api/attention"),
-      fetchWithTimeout("/api/runs"),
-      fetchWithTimeout("/api/worker/status"),
-    ]);
-    const failed = responses.find((r) => r.status >= 500);
-    if (failed) throw new Error(`Background refresh failed (HTTP ${failed.status})`);
-    const [att, rr, ws] = await Promise.all(responses.map((r) => (r.ok ? r.json() : null)));
-    if (signal.aborted || gen !== liveStateGenRef.current) return;
-    if (att) {
-      setAttention(Array.isArray(att.items) ? att.items : []);
-      if (typeof att.worker_paused === "boolean") setPaused(att.worker_paused);
-    }
-    if (rr) setRuns(Array.isArray(rr.runs) ? rr.runs : []);
-    if (ws) applyWorkerStatus(ws);
-  }, [applyWorkerStatus]);
-
-  const { enabled: notificationsEnabled, toggle: toggleNotifications } =
-    useNotificationPreference();
-  const { reconnecting } = useLiveRefresh(refreshBackgroundState, {
-    intervalMs: 15_000,
-    enabled: isLiveMode && loadState === "ready",
-    // Opted-in pings need fresh attention while the owner is in another tab
-    pollWhileHidden: notificationsEnabled,
-  });
-  const urgentAttentionCount = useMemo(() => countUrgentAttention(attention), [attention]);
+  const urgentAttentionCount = attention.urgentCount;
   useAttentionTitle(urgentAttentionCount);
   const focusAttention = useCallback(() => setTab("attention"), [setTab]);
   useAttentionNotifications({
-    items: attention,
+    items: attention.items,
     enabled: notificationsEnabled,
     onFocusAttention: focusAttention,
     ready: loadState === "ready",
@@ -980,826 +356,35 @@ export function App({
     showNotice(notice.text, notice.tone);
   }, [toggleNotifications, showNotice]);
 
-  // Restore last active Lakebase conversation once after live state loads (B3)
-  useEffect(() => {
-    if (
-      isLiveMode &&
-      loadState === "ready" &&
-      !restoredConvRef.current &&
-      conversationId &&
-      turns.length === 0
-    ) {
-      restoredConvRef.current = true;
-      void loadConversationDetail(conversationId);
-    }
-  }, [isLiveMode, loadState, conversationId, turns.length, loadConversationDetail]);
-
-  // Send the Launch request through the one chat submit path, once the session is ready.
-  // handleSubmitPrompt is left out of the deps: it is rebuilt every render, and the ref guard
-  // makes this run once whatever the render that reaches "ready".
-  useEffect(() => {
-    if (!launchTurn || launchSentRef.current || loadState !== "ready" || !csrfToken) return;
-    launchSentRef.current = true;
-    takeChatHandoff();
-    const text = launchPrompt(launchTurn);
-    void runGuarded(async () => {
-      await handleSubmitPrompt(text, "plan_coding");
-      // Not accepted (no conversation was opened for it): keep the request in the composer
-      if (shownRef.current.conversationId === null) setPrompt((current) => current || text);
-    });
-  }, [launchTurn, loadState, csrfToken]);
-
-  const handleTogglePause = useCallback(async () => {
-    const nextPaused = !paused;
-    if (isLiveMode && csrfToken) {
-      const endpoint = nextPaused ? "/api/worker/pause" : "/api/worker/resume";
-      const resp = await fetch(endpoint, {
-        method: "POST",
-        headers: mutatingHeaders(),
-      });
-      if (resp.ok) {
-        const data = await resp.json();
-        setPaused(Boolean(data.paused));
-        showNotice(data.paused ? "Worker paused" : "Worker resumed");
-        return;
-      }
-      showNotice(await readErrorDetail(resp), "err");
-      return;
-    }
-    setPaused(nextPaused);
-  }, [paused, isLiveMode, csrfToken, mutatingHeaders, showNotice]);
+  const handleTogglePause = runsState.togglePause;
+  const handleSyncFactory = runsState.syncFactory;
+  const handleCreateTerminal = terminal.createSession;
+  const handleNewThread = conversation.newThread;
+  const loadConversationDetail = conversation.openThread;
 
   const handleCreateFactory = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newFacId.trim() || !newFacName.trim() || !newFacRepo.trim() || !newFacIntent.trim()) {
       return;
     }
-    if (isLiveMode && csrfToken) {
-      const rawBody = JSON.stringify({
-        factory_id: newFacId.trim(),
-        team_id: "default",
-        name: newFacName.trim(),
-        config: {
-          intent: newFacIntent.trim(),
-          repo: newFacRepo.trim(),
-          default_branch: "main",
-          skills: ["superpowers"],
-          execution_target: newFacTarget,
-        },
-      });
-      const resp = await fetch("/api/factories", {
-        method: "POST",
-        headers: mutatingHeaders(),
-        body: rawBody,
-      });
-      if (resp.ok) {
-        showNotice(`Created factory ${newFacId.trim()}`);
-        setFactoryFormOpen(false);
-        setNewFacId("");
-        setNewFacName("");
-        setNewFacRepo("");
-        setNewFacIntent("");
-        await refreshLiveState();
-      } else {
-        showNotice(await readErrorDetail(resp), "err");
-      }
-    }
+    const created = await runsState.createFactory({
+      factory_id: newFacId,
+      name: newFacName,
+      repo: newFacRepo,
+      intent: newFacIntent,
+      execution_target: newFacTarget,
+    });
+    if (!created) return;
+    setFactoryFormOpen(false);
+    setNewFacId("");
+    setNewFacName("");
+    setNewFacRepo("");
+    setNewFacIntent("");
+    await refreshLiveState();
   };
 
   // Inspect Stream (#101): the run card RunsPanel scrolls into view and focuses (bump seq to repeat)
   const [runFocus, setRunFocus] = useState<RunFocusRequest | null>(null);
-
-  const handleStreamRun = useCallback(
-    async (runId: string) => {
-      if (!isLiveMode) return;
-      sseRef.current?.close();
-      sseRef.current = null;
-      setRunTranscript({ runId, lines: [], live: true });
-      const settle = (endState: string | null) =>
-        setRunTranscript((prev) =>
-          prev && prev.runId === runId ? { ...prev, live: false, endState } : prev
-        );
-
-      if (typeof EventSource !== "undefined") {
-        const es = new EventSource(`/api/runs/${encodeURIComponent(runId)}/stream`);
-        sseRef.current = es;
-        es.addEventListener("run_event", (ev) => {
-          const data = String((ev as MessageEvent).data ?? "");
-          setRunTranscript((prev) =>
-            prev && prev.runId === runId ? { ...prev, lines: [...prev.lines, data] } : prev
-          );
-        });
-        // `event: end` carries the final run state; close before the browser auto-reconnects
-        es.addEventListener("end", (ev) => {
-          es.close();
-          if (sseRef.current === es) sseRef.current = null;
-          settle(readEndState(String((ev as MessageEvent).data ?? "")));
-        });
-        es.onerror = () => {
-          es.close();
-          if (sseRef.current === es) sseRef.current = null;
-          settle(null);
-        };
-        return;
-      }
-
-      try {
-        const resp = await fetch(`/api/runs/${encodeURIComponent(runId)}/stream`);
-        if (resp.ok) {
-          const { lines, endState } = parseSseTranscript(await resp.text());
-          setRunTranscript((prev) =>
-            prev && prev.runId === runId ? { runId, lines, live: false, endState } : prev
-          );
-        } else {
-          settle(null);
-          showNotice(await readErrorDetail(resp), "err");
-        }
-      } catch (err) {
-        settle(null);
-        throw err;
-      }
-    },
-    [isLiveMode, showNotice]
-  );
-
-  const handleHideTranscript = useCallback(() => {
-    sseRef.current?.close();
-    sseRef.current = null;
-    setRunTranscript(null);
-  }, []);
-
-  const handleCancelRun = async (runId: string) => {
-    if (!isLiveMode || !csrfToken) return;
-    const path = `/api/runs/${encodeURIComponent(runId)}/cancel`;
-    const resp = await fetch(path, {
-      method: "POST",
-      headers: mutatingHeaders(),
-    });
-    if (resp.ok) {
-      showNotice(`Cancelled run ${runId}`);
-      await refreshLiveState();
-    } else {
-      showNotice(await readErrorDetail(resp), "err");
-    }
-  };
-
-  const handleRetryRun = async (runId: string) => {
-    if (!isLiveMode || !csrfToken) return;
-    const path = `/api/runs/${encodeURIComponent(runId)}/retry`;
-    const resp = await fetch(path, {
-      method: "POST",
-      headers: mutatingHeaders(),
-    });
-    if (resp.ok) {
-      const data = await resp.json();
-      const notice = queuedRunNotice(
-        `Queued retry ${data.run_id} (attempt ${data.attempt})`,
-        workerTruth
-      );
-      showNotice(notice.text, notice.tone);
-      await refreshLiveState();
-    } else {
-      showNotice(await readErrorDetail(resp), "err");
-    }
-  };
-
-  const handleApproveTicket = async (item: AttentionItem) => {
-    if (isLiveMode && csrfToken && item.factory_id && item.issue_number !== undefined) {
-      const path = `/api/tickets/${encodeURIComponent(item.factory_id)}/${item.issue_number}/approve`;
-      const rawBody = JSON.stringify({
-        expected_body_hash: item.body_hash ?? "",
-        expected_paths: item.paths ?? null,
-        expected_depends_on: item.depends_on ?? null,
-      });
-      const resp = await fetch(path, {
-        method: "POST",
-        headers: mutatingHeaders(),
-        body: rawBody,
-      });
-      if (resp.ok) {
-        const data = (await resp.json()) as {
-          run_id?: string | null;
-          run_state?: string | null;
-          already_active?: boolean;
-        };
-        const notice = approvedTicketNotice(item.issue_number, data, workerTruth);
-        showNotice(notice.text, notice.tone);
-      } else if (resp.status === 409) {
-        showNotice("Ticket changed since review — refresh and re-inspect before approving", "err");
-      } else {
-        showNotice(await readErrorDetail(resp), "err");
-      }
-      // A 409 means GitHub moved under the reviewer: reload so the card shows the new hash/paths
-      await refreshLiveState();
-    }
-  };
-
-  // A callback (not a fresh closure per render) because the ⌘K palette's memoized commands call it
-  const handleSyncFactory = useCallback(async (factory: FactorySummary) => {
-    if (!isLiveMode || !csrfToken) return;
-    const path = `/api/github/factories/${encodeURIComponent(factory.factory_id)}/sync`;
-    setSyncingFactoryId(factory.factory_id);
-    try {
-      const resp = await fetch(path, {
-        method: "POST",
-        headers: mutatingHeaders(),
-      });
-      if (!resp.ok) {
-        showNotice(await readErrorDetail(resp), "err");
-        return;
-      }
-      const data = (await resp.json()) as {
-        repo?: string;
-        synced?: number;
-        needs_approval?: number;
-      };
-      showNotice(
-        syncedIssuesNotice(
-          Number(data.synced ?? 0),
-          Number(data.needs_approval ?? 0),
-          data.repo ?? factory.config.repo
-        )
-      );
-      await refreshLiveState();
-    } finally {
-      setSyncingFactoryId(null);
-    }
-  }, [isLiveMode, csrfToken, mutatingHeaders, showNotice, refreshLiveState]);
-
-  const handleReplyInput = async (item: AttentionItem, answer: string) => {
-    if (!answer.trim()) return;
-    const runId = item.run_id ?? item.id;
-    if (isLiveMode && csrfToken) {
-      const path = `/api/runs/${encodeURIComponent(runId)}/input`;
-      const rawBody = JSON.stringify({ answer });
-      const resp = await fetch(path, {
-        method: "POST",
-        headers: mutatingHeaders(),
-        body: rawBody,
-      });
-      if (resp.ok) {
-        showNotice(`Recorded answer for ${runId}`);
-        await refreshLiveState();
-      } else {
-        showNotice(await readErrorDetail(resp), "err");
-      }
-    }
-  };
-
-  const handleApproveMcp = async (item: AttentionItem) => {
-    const approvalId = item.approval_id ?? item.id;
-    // No service, no approval (#184): the backend never falls back to a default service
-    if (!isLiveMode || !csrfToken || !item.args_sha256 || !item.mcp_service) return;
-    const path = `/api/mcp-approvals/${encodeURIComponent(approvalId)}/approve`;
-    const rawBody = JSON.stringify({
-      expected_args_sha256: item.args_sha256,
-      expected_mcp_service: item.mcp_service,
-    });
-    const resp = await fetch(path, {
-      method: "POST",
-      headers: mutatingHeaders(),
-      body: rawBody,
-    });
-    if (resp.ok) {
-      showNotice(`Executed approved MCP tool ${item.tool_name ?? approvalId}`);
-      await refreshLiveState();
-    } else {
-      showNotice(await readErrorDetail(resp), "err");
-    }
-  };
-
-  const handleApproveProposal = async (item: AttentionItem) => {
-    if (!isLiveMode || !csrfToken || item.intake_id === undefined) return;
-    const tickets = item.tickets ?? [];
-    const path = `/api/proposals/${item.intake_id}/approve`;
-    // Every ticket at the hash, paths and dependencies the owner just read (all or none)
-    const rawBody = JSON.stringify({
-      tickets: tickets.map((t) => ({
-        issue_number: t.issue_number,
-        expected_body_hash: t.body_hash,
-        expected_paths: t.paths,
-        expected_depends_on: t.depends_on,
-      })),
-    });
-    const resp = await fetch(path, {
-      method: "POST",
-      headers: mutatingHeaders(),
-      body: rawBody,
-    });
-    if (resp.ok) {
-      const data = (await resp.json()) as { tickets?: { run_id?: string | null }[] };
-      const runs = (data.tickets ?? []).filter((t) => t.run_id).length;
-      const queued = `Approved proposal: ${runs} ${plural(runs, "run", "runs")} queued`;
-      const notice = workerHold(workerTruth)
-        ? queuedRunNotice(queued, workerTruth)
-        : { text: `${queued} for the 6-check Gate`, tone: "ok" as const };
-      showNotice(notice.text, notice.tone);
-    } else if (resp.status === 409) {
-      showNotice("Proposal or a ticket changed since review — refresh and re-inspect", "err");
-    } else {
-      showNotice(await readErrorDetail(resp), "err");
-    }
-    await refreshLiveState();
-  };
-
-  const handleDismissProposal = async (item: AttentionItem) => {
-    if (!isLiveMode || !csrfToken || item.intake_id === undefined) return;
-    const path = `/api/proposals/${item.intake_id}/dismiss`;
-    const resp = await fetch(path, {
-      method: "POST",
-      headers: mutatingHeaders(),
-    });
-    if (resp.ok) {
-      showNotice(`Dismissed the proposed run for ${item.factory_id}`);
-      await refreshLiveState();
-    } else {
-      showNotice(await readErrorDetail(resp), "err");
-    }
-  };
-
-  const handleRejectMcp = async (item: AttentionItem) => {
-    const approvalId = item.approval_id ?? item.id;
-    if (!isLiveMode || !csrfToken) return;
-    const path = `/api/mcp-approvals/${encodeURIComponent(approvalId)}/reject`;
-    const resp = await fetch(path, {
-      method: "POST",
-      headers: mutatingHeaders(),
-    });
-    if (resp.ok) {
-      showNotice(`Rejected MCP write ${approvalId}`);
-      await refreshLiveState();
-    } else {
-      showNotice(await readErrorDetail(resp), "err");
-    }
-  };
-
-  // #191: the hash is recomputed here over the exact text the card displayed, and the server
-  // checks it against its own hash of the stored text. A hash from anywhere else is never used.
-  const handleApproveCommand = async (item: AttentionItem, call: BlockedCall) => {
-    const runId = item.run_id ?? item.id;
-    if (!isLiveMode || !csrfToken) return;
-    const shown = await sha256Hex(call.command);
-    if (!shown || shown !== call.command_sha256) {
-      showNotice("This command changed since it was shown: refresh and re-inspect", "err");
-      return;
-    }
-    const path = `/api/runs/${encodeURIComponent(runId)}/approvals/${call.request_id}/approve`;
-    const rawBody = JSON.stringify({ expected_command_sha256: shown });
-    const resp = await fetch(path, {
-      method: "POST",
-      headers: mutatingHeaders(),
-      body: rawBody,
-    });
-    if (resp.ok) {
-      showNotice(`Approved for the next attempt of ${runId} only`);
-    } else {
-      showNotice(await readErrorDetail(resp), "err");
-    }
-    await refreshLiveState();
-  };
-
-  const handleRejectCommand = async (item: AttentionItem, call: BlockedCall, note: string) => {
-    const runId = item.run_id ?? item.id;
-    if (!isLiveMode || !csrfToken) return;
-    const path = `/api/runs/${encodeURIComponent(runId)}/approvals/${call.request_id}/reject`;
-    const rawBody = JSON.stringify({ note });
-    const resp = await fetch(path, {
-      method: "POST",
-      headers: mutatingHeaders(),
-      body: rawBody,
-    });
-    if (resp.ok) {
-      showNotice(`Rejected the blocked call on ${runId}`);
-    } else {
-      showNotice(await readErrorDetail(resp), "err");
-    }
-    await refreshLiveState();
-  };
-
-  const handleConfirmPreference = async (prefId: string) => {
-    if (isLiveMode && csrfToken) {
-      const path = `/api/preferences/${encodeURIComponent(prefId)}/activate`;
-      const resp = await fetch(path, {
-        method: "POST",
-        headers: mutatingHeaders(),
-      });
-      if (resp.ok) {
-        showNotice(`Activated preference ${prefId}`);
-        await refreshLiveState();
-      } else {
-        showNotice(await readErrorDetail(resp), "err");
-      }
-    }
-  };
-
-  const handlePromotePreference = async (prefId: string) => {
-    if (isLiveMode && csrfToken) {
-      const path = `/api/preferences/${encodeURIComponent(prefId)}/promote`;
-      const resp = await fetch(path, {
-        method: "POST",
-        headers: mutatingHeaders(),
-      });
-      if (resp.ok) {
-        showNotice(`Promoted preference ${prefId} to global`);
-        await refreshLiveState();
-      } else {
-        showNotice(await readErrorDetail(resp), "err");
-      }
-    }
-  };
-
-  const handleDeletePreference = async (prefId: string) => {
-    if (isLiveMode && csrfToken) {
-      const path = `/api/preferences/${encodeURIComponent(prefId)}`;
-      const resp = await fetch(path, {
-        method: "DELETE",
-        headers: mutatingHeaders(),
-      });
-      if (resp.ok) {
-        showNotice(`Removed preference ${prefId}`);
-        await refreshLiveState();
-      } else {
-        showNotice(await readErrorDetail(resp), "err");
-      }
-    }
-  };
-
-  const handleSuggestPreference = async (input: NewPreferenceInput) => {
-    if (isLiveMode && csrfToken) {
-      const path = "/api/preferences/suggest";
-      const rawBody = JSON.stringify({
-        team_id: "default",
-        factory_id: input.factory_id,
-        pref_key: input.pref_key,
-        value_text: input.value_text,
-        raw_signal: input.raw_signal,
-        source_type: "human_prefer",
-      });
-      const resp = await fetch(path, {
-        method: "POST",
-        headers: mutatingHeaders(),
-        body: rawBody,
-      });
-      if (resp.ok) {
-        showNotice(`Quarantined preference "${input.pref_key}" for review`);
-        await refreshLiveState();
-      } else {
-        showNotice(await readErrorDetail(resp), "err");
-      }
-    }
-  };
-
-  const handleCreateTerminal = useCallback(
-    async (sshCommand?: string): Promise<TerminalTab | void> => {
-      if (isLiveMode && csrfToken) {
-        const rawBody = JSON.stringify({ ssh_command: sshCommand ?? null });
-        const resp = await fetch("/api/terminal/sessions", {
-          method: "POST",
-          headers: mutatingHeaders(),
-          body: rawBody,
-        });
-        if (resp.ok) {
-          const created = (await resp.json()) as TerminalTab;
-          showNotice("Started PTY session");
-          setTerminalTabs((prev) =>
-            prev.some((t) => t.session_id === created.session_id) ? prev : [...prev, created]
-          );
-          void refreshTerminalSessions();
-          return created;
-        } else {
-          showNotice(await readErrorDetail(resp), "err");
-        }
-      }
-    },
-    [isLiveMode, csrfToken, mutatingHeaders, refreshTerminalSessions, showNotice]
-  );
-
-  const handleSetupUg = useCallback(async () => {
-    if (!isLiveMode || !csrfToken) return;
-    setUgSettingUp(true);
-    try {
-      const path = "/api/terminal/ug/setup";
-      const resp = await fetch(path, {
-        method: "POST",
-        headers: mutatingHeaders(),
-        body: "{}",
-      });
-      if (resp.ok) {
-        const next = (await resp.json()) as UgTerminalStatus;
-        setUgStatus(next);
-        if (next.phase === "ready") {
-          showNotice("Coding agents ready — type claude or codex in a terminal tab.");
-        }
-      } else {
-        // The bar shows the short, friendly error from the status endpoint (no stderr dump)
-        try {
-          const st = await fetchWithTimeout("/api/terminal/ug/status");
-          if (st.ok) setUgStatus((await st.json()) as UgTerminalStatus);
-        } catch {
-          // Keep the previous status
-        }
-      }
-    } finally {
-      setUgSettingUp(false);
-    }
-  }, [isLiveMode, csrfToken, mutatingHeaders, showNotice]);
-
-  const handleCloseTerminal = async (sessionId: string) => {
-    if (!isLiveMode || !csrfToken) return;
-    setTerminalTabs((prev) => prev.filter((t) => t.session_id !== sessionId));
-    const path = `/api/terminal/sessions/${encodeURIComponent(sessionId)}`;
-    const resp = await fetch(path, {
-      method: "DELETE",
-      headers: mutatingHeaders(),
-    });
-    if (resp.ok) {
-      showNotice(`Closed terminal ${sessionId}`);
-    } else if (resp.status !== 404) {
-      showNotice(await readErrorDetail(resp), "err");
-    }
-    await refreshTerminalSessions();
-  };
-
-  const handleCancelGitHubFlow = useCallback(() => {
-    if (ghPollTimerRef.current !== null) {
-      window.clearTimeout(ghPollTimerRef.current);
-      ghPollTimerRef.current = null;
-    }
-    setGithubDeviceFlow(null);
-  }, []);
-
-  const handleStartGitHubLogin = async () => {
-    if (!isLiveMode || !csrfToken) return;
-    handleCancelGitHubFlow();
-    const path = "/api/github/auth/start";
-    const resp = await fetch(path, {
-      method: "POST",
-      headers: mutatingHeaders(),
-    });
-    if (!resp.ok) {
-      showNotice(await readErrorDetail(resp), "err");
-      return;
-    }
-    const data = (await resp.json()) as {
-      flow_id: string;
-      user_code: string;
-      verification_uri: string;
-      interval?: number;
-    };
-    const baseInterval = Math.max(2, Number(data.interval ?? 5));
-    setGithubDeviceFlow({
-      flow_id: data.flow_id,
-      user_code: data.user_code,
-      verification_uri: data.verification_uri || "https://github.com/login/device",
-      interval: baseInterval,
-      polling: true,
-      error: null,
-    });
-
-    const pollOnce = async (delaySec: number) => {
-      try {
-        const pollBody = JSON.stringify({ flow_id: data.flow_id });
-        const pr = await fetch("/api/github/auth/poll", {
-          method: "POST",
-          headers: mutatingHeaders(),
-          body: pollBody,
-        });
-        if (!pr.ok) {
-          const detail = await readErrorDetail(pr);
-          setGithubDeviceFlow((prev) =>
-            prev && prev.flow_id === data.flow_id ? { ...prev, polling: false, error: detail } : prev
-          );
-          return;
-        }
-        const pData = (await pr.json()) as { status?: string; error?: string; login?: string };
-        if (pData.status === "authenticated") {
-          setGithubDeviceFlow(null);
-          showNotice(`Signed in to GitHub${pData.login ? ` as ${pData.login}` : ""}`);
-          await refreshLiveState();
-          return;
-        }
-        if (pData.status === "pending") {
-          const nextDelay = pData.error === "slow_down" ? delaySec + 5 : delaySec;
-          ghPollTimerRef.current = window.setTimeout(() => {
-            void pollOnce(nextDelay);
-          }, nextDelay * 1000);
-          return;
-        }
-        setGithubDeviceFlow((prev) =>
-          prev && prev.flow_id === data.flow_id
-            ? { ...prev, polling: false, error: pData.error ?? "GitHub authorization did not complete." }
-            : prev
-        );
-      } catch (err) {
-        setGithubDeviceFlow((prev) =>
-          prev && prev.flow_id === data.flow_id
-            ? {
-                ...prev,
-                polling: false,
-                error: err instanceof Error ? err.message : "Polling failed",
-              }
-            : prev
-        );
-      }
-    };
-
-    ghPollTimerRef.current = window.setTimeout(() => {
-      void pollOnce(baseInterval);
-    }, baseInterval * 1000);
-  };
-
-  const handleLogoutGitHub = async () => {
-    if (isLiveMode && csrfToken) {
-      const path = "/api/github/auth/logout";
-      const resp = await fetch(path, {
-        method: "POST",
-        headers: mutatingHeaders(),
-      });
-      if (resp.ok) {
-        showNotice("Cleared in-memory GitHub session");
-        await refreshLiveState();
-      } else {
-        showNotice(await readErrorDetail(resp), "err");
-      }
-    }
-  };
-
-  const handleNewThread = useCallback(() => {
-    // A running turn keeps streaming into its own conversation; only the screen changes
-    detailReqRef.current += 1;
-    showThread(null, []);
-    setTurnError(null);
-  }, [showThread]);
-
-  const handleSubmitPrompt = async (overridePrompt?: string, overrideMode?: PromptMode) => {
-    const cleanPrompt = (overridePrompt ?? prompt).trim();
-    const activeMode = overrideMode ?? mode;
-    if (!cleanPrompt) return;
-    setTurnError(null);
-
-    if (isLiveMode) {
-      if (!csrfToken) {
-        setTurnError("Session not ready yet. Retry loading PartyFact before submitting a turn.");
-        return;
-      }
-      // One turn at a time: its stream may still be finishing in a thread the user left
-      if (liveTurnRef.current) {
-        showNotice("Wait for the running turn to finish before sending another", "err");
-        return;
-      }
-      // A live turn supersedes the one-time reload restore. Otherwise the first turn of a
-      // fresh session (conversation_id arrives while turns are still empty) triggers the
-      // restore effect, whose late GET of the not-yet-persisted conversation wipes the turn.
-      // A restore already in flight still lands: it merges this turn's live card.
-      restoredConvRef.current = true;
-      const sentFrom = shownRef.current;
-      const token = ++turnTokenRef.current;
-      setLiveTurn({
-        token,
-        conversationId: sentFrom.conversationId,
-        view: sentFrom.view,
-        mode: activeMode,
-        prompt: cleanPrompt,
-        surfaceId: null,
-        lastEnvelope: null,
-      });
-      setPrompt("");
-      // Every handler below is bound to this turn and does nothing once it has finished
-      const current = () => (liveTurnRef.current?.token === token ? liveTurnRef.current : null);
-      const patchTurn = (patch: Partial<LiveTurn>) => {
-        const cur = current();
-        if (cur) setLiveTurn({ ...cur, ...patch });
-      };
-      const onScreen = () => {
-        const cur = current();
-        return cur !== null && isTurnOnScreen(cur, shownRef.current);
-      };
-      // The server names a fresh thread's conversation; it is adopted only if still on screen
-      const bindConversation = (convId: string) => {
-        const cur = current();
-        if (!cur || cur.conversationId) return;
-        const adopt = isTurnOnScreen(cur, shownRef.current);
-        setLiveTurn({ ...cur, conversationId: convId });
-        if (adopt) setShown({ ...shownRef.current, conversationId: convId });
-      };
-      const reportError = (message: string) => {
-        if (onScreen()) setTurnError(message);
-        else showNotice(message, "err");
-      };
-      try {
-        const rawBody = JSON.stringify({
-          mode: activeMode,
-          prompt: cleanPrompt,
-          factory_id: selectedFactoryId || factories[0]?.factory_id || null,
-          conversation_id: sentFrom.conversationId,
-        });
-        const resp = await fetch("/api/a2ui/turn", {
-          method: "POST",
-          headers: mutatingHeaders(),
-          body: rawBody,
-        });
-        if (!resp.ok) {
-          reportError(await readErrorDetail(resp));
-          return;
-        }
-        const data = (await resp.json()) as
-          | A2UIEnvelope
-          | { status: string; conversation_id?: string; surface_id: string; stream_url: string };
-
-        if ("conversation_id" in data && typeof data.conversation_id === "string" && data.conversation_id) {
-          bindConversation(data.conversation_id);
-        }
-        if ("surface_id" in data && typeof data.surface_id === "string" && data.surface_id) {
-          patchTurn({ surfaceId: data.surface_id });
-        }
-
-        // Frames for a thread the user left only refresh the live copy, never the screen
-        let listed = false;
-        const appendEnvelope = (env: A2UIEnvelope) => {
-          if (env.conversation_id) bindConversation(env.conversation_id);
-          const visible = onScreen();
-          patchTurn({ lastEnvelope: env });
-          if (visible) {
-            setTurns((prev) => upsertStreamedTurn(prev, env, activeMode, cleanPrompt));
-          }
-          // The conversation row exists by the first frame: list a new thread so the user can
-          // switch away and back while it runs
-          if (!listed) {
-            listed = true;
-            void refreshConversations();
-          }
-        };
-
-        if (resp.status === 202 && "stream_url" in data && data.stream_url) {
-          await new Promise<void>((resolve, reject) => {
-            if (typeof EventSource === "undefined") {
-              resolve();
-              return;
-            }
-            activeTurnEsRef.current?.close();
-            const es = new EventSource(data.stream_url);
-            activeTurnEsRef.current = es;
-            es.addEventListener("a2ui", (ev: MessageEvent) => {
-              try {
-                appendEnvelope(JSON.parse(String(ev.data)) as A2UIEnvelope);
-              } catch {
-                // ignore malformed frame
-              }
-            });
-            es.addEventListener("end", () => {
-              es.close();
-              if (activeTurnEsRef.current === es) activeTurnEsRef.current = null;
-              resolve();
-            });
-            es.onerror = () => {
-              es.close();
-              if (activeTurnEsRef.current === es) activeTurnEsRef.current = null;
-              reject(new Error("A2UI live stream disconnected"));
-            };
-          });
-        } else {
-          appendEnvelope(data as A2UIEnvelope);
-        }
-        // Wherever the user is now, History picks up the finished turn
-        void refreshConversations();
-      } catch (err) {
-        reportError(err instanceof Error ? err.message : "Network error submitting turn");
-      } finally {
-        const finished = current();
-        if (finished) {
-          recentTurnRef.current = finished;
-          setLiveTurn(null);
-        }
-      }
-      return;
-    }
-
-    // Standalone unit-test mode without HTTP server
-    const nextSeq = turns.length + 1;
-    const env: A2UIEnvelope = {
-      envelope_seq: nextSeq,
-      surface_id: `surf_local_${nextSeq}`,
-      message: {
-        version: "1.0",
-        updateComponents: {
-          surfaceId: `surf_local_${nextSeq}`,
-          components: [
-            {
-              id: "root",
-              component: "Card",
-              props: { title: activeMode === "ask_genie" ? "Genie One" : "CoDAF Planner" },
-              children: [{ id: "t1", component: "Text", props: { text: cleanPrompt } }],
-            },
-          ],
-        },
-      },
-    };
-    setTurns((prev) => [
-      ...prev,
-      { id: `${env.surface_id}-${nextSeq}`, mode: activeMode, prompt: cleanPrompt, envelope: env },
-    ]);
-    setPrompt("");
-  };
 
   const handleA2UIAction = async (
     envelope: A2UIEnvelope,
@@ -1817,7 +402,7 @@ export function App({
       const targetMode: PromptMode =
         payload.mode === "plan_coding" || payload.mode === "ask_genie" ? payload.mode : mode;
       setMode(targetMode);
-      await handleSubmitPrompt(payload.prompt, targetMode);
+      await conversation.submit(payload.prompt, targetMode);
       return;
     }
     if (action === "draft_ticket_preview" && Object.keys(payload).length > 0) {
@@ -1827,7 +412,7 @@ export function App({
         .join(", ");
       if (summary) {
         setMode("plan_coding");
-        await handleSubmitPrompt(`Proceed with these scoping choices: ${summary}`, "plan_coding");
+        await conversation.submit(`Proceed with these scoping choices: ${summary}`, "plan_coding");
         return;
       }
     }
@@ -1847,35 +432,8 @@ export function App({
       }
       return;
     }
-    if (!isLiveMode || !csrfToken) return;
-    const path = "/api/a2ui/event";
-    const rawBody = JSON.stringify({
-      surface_id: envelope.surface_id,
-      expected_seq: envelope.envelope_seq,
-      action,
-      payload,
-    });
-    const resp = await fetch(path, {
-      method: "POST",
-      headers: mutatingHeaders(),
-      body: rawBody,
-    });
-    if (resp.ok) {
-      showNotice(`Executed workspace action: ${action}`);
-      if (action === "save_preference_suggestion") {
-        await refreshLiveState();
-      }
-    } else {
-      showNotice(await readErrorDetail(resp), "err");
-    }
+    await conversation.sendSurfaceEvent(envelope, action, payload);
   };
-
-  // Factory cards and the ⌘K palette give the same reason when GitHub sync is unavailable
-  const syncBlockedReason = !githubConfigured
-    ? "GitHub sign-in is not configured yet — see Settings to set it up"
-    : !githubLogin
-      ? "Connect GitHub in Settings to sync issues"
-      : null;
 
   const paletteCommands = useMemo<PaletteCommand[]>(() => {
     // A fresh thread in the chosen mode, with the caret in the composer
@@ -1968,7 +526,7 @@ export function App({
         group: "Factory",
         label: `${f.name} (${f.config.repo})`,
         run: () => {
-          setSelectedFactoryId(f.factory_id);
+          runsState.selectFactory(f.factory_id);
           setTab("factories");
         },
       });
@@ -1981,7 +539,7 @@ export function App({
         ? "Connect GitHub"
         : undefined;
     for (const f of factories) {
-      const syncing = syncingFactoryId === f.factory_id;
+      const syncing = runsState.syncingFactoryId === f.factory_id;
       cmds.push({
         id: `sync-${f.factory_id}`,
         group: "Action",
@@ -2020,11 +578,13 @@ export function App({
     theme,
     liveEventCollapsed,
     sidebarCollapsed,
-    syncingFactoryId,
+    runsState.syncingFactoryId,
+    runsState.selectFactory,
     syncBlockedReason,
     githubConfigured,
     githubLogin,
     setTab,
+    setMode,
     openSettings,
     showNotice,
     handleTogglePause,
@@ -2048,11 +608,6 @@ export function App({
         : "warn";
   const authPillLabel =
     authState === "INTERACTIVE_OBO_ONLY" ? "Databricks: SSO" : `Auth: ${authState}`;
-  // The pending turn and its spinner belong to the thread it was sent from
-  const liveTurnOnScreen = liveTurn !== null && isTurnOnScreen(liveTurn, shown);
-  const activeSurfaceStreaming = Boolean(
-    liveTurn?.surfaceId && turns.some((t) => t.id === liveTurn.surfaceId)
-  );
   // First run (zero factories) keeps the form open; it waits for the first load to decide
   const factoryFormShown =
     factoryFormOpen || (factories.length === 0 && loadState !== "loading");
@@ -2163,9 +718,9 @@ export function App({
                 <TerminalIcon size={15} />
                 <span className="codaf-rail-label">Browser Terminal</span>
               </span>
-              {terminalTabs.length > 0 && (
+              {terminal.tabs.length > 0 && (
                 <span className="codaf-nav-count codaf-rail-label" aria-hidden="true">
-                  {terminalTabs.length}
+                  {terminal.tabs.length}
                 </span>
               )}
             </button>
@@ -2343,37 +898,37 @@ export function App({
             </div>
           )}
 
-          {actionBanner && (
+          {session.notice && (
             <NoticeBanner
-              tone={actionBanner.tone}
-              text={actionBanner.text}
-              onDismiss={() => setActionBanner(null)}
+              tone={session.notice.tone}
+              text={session.notice.text}
+              onDismiss={session.dismissNotice}
             />
           )}
 
           {tab === "attention" && (
             <AttentionQueue
-              items={attention}
+              items={attention.items}
               workspaceHost={workspaceHost}
               loading={loadState === "loading"}
-              onApproveTicket={(item) => void runGuarded(() => handleApproveTicket(item))}
-              onReplyInput={(item, answer) => void runGuarded(() => handleReplyInput(item, answer))}
-              onApproveMcp={(item) => void runGuarded(() => handleApproveMcp(item))}
-              onRejectMcp={(item) => void runGuarded(() => handleRejectMcp(item))}
-              onApproveProposal={(item) => void runGuarded(() => handleApproveProposal(item))}
-              onDismissProposal={(item) => void runGuarded(() => handleDismissProposal(item))}
+              onApproveTicket={(item) => void runGuarded(() => attention.approveTicket(item))}
+              onReplyInput={(item, answer) => void runGuarded(() => attention.answer(item, answer))}
+              onApproveMcp={(item) => void runGuarded(() => attention.approveMcpWrite(item))}
+              onRejectMcp={(item) => void runGuarded(() => attention.rejectMcpWrite(item))}
+              onApproveProposal={(item) => void runGuarded(() => attention.approveProposal(item))}
+              onDismissProposal={(item) => void runGuarded(() => attention.dismissProposal(item))}
               onApproveCommand={(item, call) =>
-                void runGuarded(() => handleApproveCommand(item, call))
+                void runGuarded(() => attention.approveCommand(item, call))
               }
               onRejectCommand={(item, call, note) =>
-                void runGuarded(() => handleRejectCommand(item, call, note))
+                void runGuarded(() => attention.rejectCommand(item, call, note))
               }
-              onRetryRun={(runId) => void runGuarded(() => handleRetryRun(runId))}
+              onRetryRun={(runId) => void runGuarded(() => runsState.retry(runId))}
               onOpenSetup={() => openSettings("connections")}
               onInspectRun={(runId) => {
                 setTab("factories");
                 setRunFocus((prev) => ({ runId, seq: (prev?.seq ?? 0) + 1 }));
-                void runGuarded(() => handleStreamRun(runId));
+                void runGuarded(() => runsState.streamRun(runId));
               }}
             />
           )}
@@ -2436,7 +991,7 @@ export function App({
                       mode={mode}
                       onSelectPrompt={(starter) => {
                         if (!submittingTurn) {
-                          void runGuarded(() => handleSubmitPrompt(starter, mode));
+                          void runGuarded(() => conversation.submit(starter, mode));
                           return;
                         }
                         // Another thread's turn is still running: one turn at a time, so stage
@@ -2494,7 +1049,7 @@ export function App({
                   className="codaf-input-row codaf-chat-composer"
                   onSubmit={(e) => {
                     e.preventDefault();
-                    void handleSubmitPrompt();
+                    void conversation.submit();
                   }}
                 >
                   {factories.length > 0 && (
@@ -2502,7 +1057,7 @@ export function App({
                       aria-label="Target Factory"
                       className="codaf-select-inline"
                       value={selectedFactoryId || factories[0].factory_id}
-                      onChange={(e) => setSelectedFactoryId(e.target.value)}
+                      onChange={(e) => runsState.selectFactory(e.target.value)}
                     >
                       {factories.map((f) => (
                         <option key={f.factory_id} value={f.factory_id}>
@@ -2670,12 +1225,12 @@ export function App({
                 runs={runs}
                 factories={factories}
                 workspaceHost={workspaceHost}
-                transcript={runTranscript}
+                transcript={runsState.transcript}
                 focusRequest={runFocus}
-                onViewTranscript={(runId) => void runGuarded(() => handleStreamRun(runId))}
-                onHideTranscript={handleHideTranscript}
-                onCancelRun={(runId) => void runGuarded(() => handleCancelRun(runId))}
-                onRetryRun={(runId) => void runGuarded(() => handleRetryRun(runId))}
+                onViewTranscript={(runId) => void runGuarded(() => runsState.streamRun(runId))}
+                onHideTranscript={runsState.hideTranscript}
+                onCancelRun={(runId) => void runGuarded(() => runsState.cancel(runId))}
+                onRetryRun={(runId) => void runGuarded(() => runsState.retry(runId))}
                 onOpenSsh={(sshCommand) => {
                   setTab("terminal");
                   if (terminalOff) return; // the terminal view explains why (#128)
@@ -2710,7 +1265,7 @@ export function App({
                       <div className="codaf-input-row">
                         <button
                           type="button"
-                          disabled={syncBlockedReason !== null || syncingFactoryId === f.factory_id}
+                          disabled={syncBlockedReason !== null || runsState.syncingFactoryId === f.factory_id}
                           title={
                             syncBlockedReason ??
                             `Pull open issues from ${f.config.repo} into the Attention Queue`
@@ -2719,7 +1274,7 @@ export function App({
                         >
                           <RefreshIcon size={14} />
                           <span>
-                            {syncingFactoryId === f.factory_id
+                            {runsState.syncingFactoryId === f.factory_id
                               ? "Syncing…"
                               : "Sync GitHub Issues"}
                           </span>
@@ -2748,12 +1303,12 @@ export function App({
 
           {tab === "terminal" && (
             <TerminalView
-              initialTabs={terminalTabs}
-              maxSessions={terminalMaxSessions}
+              initialTabs={terminal.tabs}
+              maxSessions={terminal.maxSessions}
               liveWebSocket={isLiveMode}
-              ugStatus={ugStatus}
-              ugSettingUp={ugSettingUp}
-              onSetupUg={() => void runGuarded(handleSetupUg)}
+              ugStatus={terminal.ugStatus}
+              ugSettingUp={terminal.ugSettingUp}
+              onSetupUg={() => void runGuarded(terminal.setupUg)}
               onCreateSession={async (cmd) => {
                 try {
                   return await handleCreateTerminal(cmd);
@@ -2762,7 +1317,7 @@ export function App({
                   return undefined;
                 }
               }}
-              onCloseSession={(sid) => void runGuarded(() => handleCloseTerminal(sid))}
+              onCloseSession={(sid) => void runGuarded(() => terminal.closeSession(sid))}
             />
           )}
 
@@ -2800,30 +1355,30 @@ export function App({
 
               {settingsSection === "connections" ? (
                 <SetupPanel
-                  setup={setupStatus}
-                  omnigent={omnigentStatus}
+                  setup={connections.setupStatus}
+                  omnigent={connections.omnigentStatus}
                   devMode={devMode}
                   githubConfigured={githubConfigured}
-                  githubDeviceFlow={githubDeviceFlow}
+                  githubDeviceFlow={connections.githubFlow}
                   factoryCount={factories.length}
-                  onStartGitHubLogin={() => void runGuarded(() => handleStartGitHubLogin())}
-                  onCancelGitHubFlow={handleCancelGitHubFlow}
-                  onLogoutGitHub={() => void runGuarded(() => handleLogoutGitHub())}
+                  onStartGitHubLogin={() => void runGuarded(() => connections.startGitHubLogin())}
+                  onCancelGitHubFlow={connections.cancelGitHubLogin}
+                  onLogoutGitHub={() => void runGuarded(() => connections.logoutGitHub())}
                 />
               ) : (
                 <PreferencesPanel
                   preferences={preferences}
                   factoryIds={factories.map((f) => f.factory_id)}
-                  onConfirm={(id) => void runGuarded(() => handleConfirmPreference(id))}
-                  onPromoteGlobal={(id) => void runGuarded(() => handlePromotePreference(id))}
+                  onConfirm={(id) => void runGuarded(() => prefs.activate(id))}
+                  onPromoteGlobal={(id) => void runGuarded(() => prefs.promote(id))}
                   onDelete={
                     isLiveMode
-                      ? (id) => void runGuarded(() => handleDeletePreference(id))
+                      ? (id) => void runGuarded(() => prefs.remove(id))
                       : undefined
                   }
                   onSuggest={
                     isLiveMode
-                      ? (inp) => void runGuarded(() => handleSuggestPreference(inp))
+                      ? (inp) => void runGuarded(() => prefs.suggest(inp))
                       : undefined
                   }
                 />

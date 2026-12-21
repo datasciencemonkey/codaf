@@ -2,14 +2,14 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { formatRenewsUntil } from "../auth/SecureCodeSignIn";
 import { peekChatHandoff, saveLaunchDraft, takeChatHandoff } from "./handoff";
-import { installRows, type InstallStatus } from "./installStatus";
+import { installRows, type InstallStatus } from "../api/installStatus";
 import { Launch } from "./Launch";
 import {
   createFakeSecureCodeClient,
   FAKE_FLOW,
   fakeFailure,
   type FakeSecureCodeClient,
-} from "./secureCodeClient.fake";
+} from "../api/fake/secureCode.fake";
 
 // Design spec §7: the Launch page on the fake secure-code client. Every §7.2 state is one row of
 // the table below, reached the way the owner reaches it.

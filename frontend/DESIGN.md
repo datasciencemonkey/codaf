@@ -1,0 +1,246 @@
+---
+name: PartyFact Floor
+description: The owner's factory floor, drawn as a plan rather than a dashboard (Floorplan S0 shell).
+colors:
+  oat-canvas: "#f9f7f4"
+  oat-rail: "#eeede9"
+  surface: "#ffffff"
+  surface-subtle: "#f9f7f4"
+  navy-ink: "#0b2026"
+  ink-secondary: "#303f47"
+  ink-muted: "#536870"
+  rule: "rgba(107, 128, 136, 0.34)"
+  rule-strong: "#bcc6ca"
+  lava: "#ff3621"
+  lava-hover: "#ff5f46"
+  lava-ink: "#bd2b26"
+  on-lava: "#0b2026"
+  ok: "#007a53"
+  ok-border: "rgba(0, 122, 83, 0.32)"
+  warn: "#8a5800"
+  warn-border: "#a86b00"
+  err: "#b42318"
+  err-border: "rgba(180, 35, 24, 0.3)"
+  hit: "#0b2026"
+  agent-claude: "#00875c"
+  agent-codex: "#2272b4"
+  stop: "#a86b00"
+  grid-dot: "rgba(11, 32, 38, 0.1)"
+  topbar-glass: "rgba(249, 247, 244, 0.88)"
+  panel-glass: "rgba(255, 255, 255, 0.94)"
+  scrim: "rgba(11, 32, 38, 0.4)"
+typography:
+  next:
+    fontFamily: "DM Sans, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif"
+    fontSize: "22px"
+    fontWeight: 500
+    lineHeight: "28px"
+    letterSpacing: "-0.01em"
+  title:
+    fontFamily: "DM Sans, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif"
+    fontSize: "15px"
+    fontWeight: 500
+    lineHeight: "24px"
+  body:
+    fontFamily: "DM Sans, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif"
+    fontSize: "13px"
+    fontWeight: 400
+    lineHeight: "20px"
+  label:
+    fontFamily: "DM Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+    fontSize: "11px"
+    fontWeight: 500
+    lineHeight: "16px"
+    letterSpacing: "0.08em"
+  data:
+    fontFamily: "DM Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+    fontSize: "13px"
+    fontWeight: 400
+    lineHeight: "20px"
+    fontFeature: "tnum"
+  tag:
+    fontFamily: "DM Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+    fontSize: "11px"
+    fontWeight: 500
+    lineHeight: "16px"
+    letterSpacing: "0.08em"
+rounded:
+  none: "0px"
+  radius: "3px"
+  radius-lg: "6px"
+spacing:
+  space-1: "4px"
+  space-2: "8px"
+  space-3: "12px"
+  space-4: "16px"
+  space-5: "24px"
+  space-6: "32px"
+  space-7: "48px"
+  space-8: "72px"
+  bar-h: "56px"
+  floor-w: "720px"
+  agent-w-dock: "400px"
+components:
+  next-action:
+    backgroundColor: "{colors.lava}"
+    textColor: "{colors.on-lava}"
+    typography: "{typography.body}"
+    rounded: "{rounded.radius}"
+    padding: "0 16px"
+    height: "36px"
+  next-action-hover:
+    backgroundColor: "{colors.lava-hover}"
+  outline-button:
+    backgroundColor: "transparent"
+    textColor: "{colors.navy-ink}"
+    typography: "{typography.body}"
+    rounded: "{rounded.radius}"
+    padding: "0 12px"
+    height: "32px"
+  outline-button-hover:
+    backgroundColor: "{colors.surface-subtle}"
+  icon-button:
+    backgroundColor: "transparent"
+    textColor: "{colors.ink-secondary}"
+    rounded: "{rounded.radius}"
+    size: "32px"
+  row:
+    backgroundColor: "transparent"
+    typography: "{typography.body}"
+    rounded: "{rounded.none}"
+    padding: "8px 0"
+    height: "44px"
+  tag:
+    textColor: "{colors.ink-muted}"
+    typography: "{typography.tag}"
+    rounded: "{rounded.radius}"
+    padding: "0 4px"
+    height: "18px"
+  overlay-panel:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.navy-ink}"
+    rounded: "{rounded.radius-lg}"
+  top-bar:
+    backgroundColor: "{colors.topbar-glass}"
+    padding: "0 24px"
+    height: "56px"
+---
+
+# Design System: PartyFact Floor
+
+Scope: the Floor (`#floor`, `frontend/src/floor/`, every class `fp-*`). Tokens live in `frontend/src/styles.css` `:root` and `:root[data-theme="dark"]`; the Floorplan block is additive and the older `codaf-*` workstation is untouched until the S9 flip. Spec: `docs/superpowers/specs/2026-12-20-partyfact-floorplan-design.md` §5. Light and dark are both first class; every value above is the light value, dark values are in `.impeccable/design.json`.
+
+## Overview
+
+**Creative North Star: "The Floorplan"**
+
+An operate-mode surface for the engineer who owns the install: what needs me, what is running, what shipped. It is drawn like an architectural plan, not a dashboard: one fixed working column laid on a registration dot grid, rows split by hairlines, mono for anything you would read off a drawing (labels, bay numbers, ids, counts, times), and exactly one Lava element on the screen, the next action.
+
+It refuses the category default: no card grids, no KPI tiles, no sidebar, no status-pill soup. Hierarchy comes from a single Next line, section labels with mono counts, and the order of the rows.
+
+**Key Characteristics:**
+- Oat paper (light) or Navy (dark) ground with a faded 24 px dot grid.
+- Hairlines, not containers; rows have no radius and no fill.
+- One Lava fill per screen.
+- State is a drawn shape plus a word, never colour alone.
+- Calm motion on one 70 ms clock.
+
+## Colors
+
+Restrained: Navy and Oat neutrals carry everything; colour appears only as meaning.
+
+### Primary
+- **Lava** (#ff3621): the fill of the single next action, with Navy text (`--on-accent`; white on Lava is 3.6:1). Hover lightens to #ff5f46 so the Navy text gains contrast. As text, use Lava Ink (#bd2b26 light, #ff7a66 dark).
+- **Your Turn** (`--turn`, aliases Lava): reserved for the moment a run turns to the owner (the S4/S7 ping) and an expired Databricks sign-in dot. Never a resting state.
+
+### Neutral
+- **Oat Canvas** (#f9f7f4 light / #0b2026 dark): the ground under the grid.
+- **Navy Ink** (#0b2026 light / #f9f7f4 dark): primary text, the waiting ring, the shipped square (`--hit`), the switch when on.
+- **Ink Secondary** (#303f47 / #c2ccd0) and **Ink Muted** (#536870 / #9fb1b8): row detail, then bay numbers, times, empty states. All pairs clear 4.5:1 (held by `styles.test.ts`).
+- **Rule** (rgba(107,128,136,0.34)) and **Rule Strong** (#bcc6ca / #3a535d): hairlines; Rule Strong only frames the Next line and underlines links.
+- **Grid Dot** (rgba(11,32,38,0.1) / rgba(249,247,244,0.08)).
+
+### Semantic
+- **Agent Claude** (#00875c / #00a972) and **Agent Codex** (#2272b4 / #4ba3e3): the state mark of a run in flight (starting, working, publishing) takes its agent's colour.
+- **Stop** (#a86b00 / #ffab00): stopped runs.
+- **Ok / Warn / Err**: connection dots, the joined hairline, PASS / WARN / FAIL verdict outlines, toast tones. Outline and text only, no tinted fills on the Floor.
+
+### Named Rules
+**The One Lava Rule.** Exactly one Lava fill on any Floor screen: the Next line's action. A resting "waiting for you" mark is drawn in ink, not Lava; if a second Lava element appears, one of them is wrong.
+
+**The Shape-First Rule.** Every state is a shape plus a word; colour is the third signal, never the only one.
+
+## Typography
+
+**Words:** DM Sans 400/500 only. **Labels and data:** self-hosted DM Mono (`@fontsource/dm-mono` 400/500).
+
+### Hierarchy
+- **Next** (500, 22/28, -0.01em; 15/24 under 640 px): the Next line sentence and overlay titles. It is the screen's one oversized element (spec §1) until the first-run Display (56/60) arrives in S6.
+- **Title** (500, 15/24): the brand name, a waiting row's question. Shell base text is 15/24.
+- **Body** (400 or 500, 13/20): rows, buttons, links, sheet lines.
+- **Label** (DM Mono 500, 11/16, uppercase, +0.08em, Ink Secondary): section labels (NEXT, NEEDS YOU, WORKING, SHIPPED, sheet heads).
+- **Data** (DM Mono 400, 13/20, tabular): bay numbers, counts, ids, commands, emails, times.
+- **Tag** (DM Mono 500, 11/16, uppercase, +0.08em, outlined): the Dev mode tag and PASS/WARN/FAIL verdicts only. Agent-written text is said in words ("Agent-written", Body 13/20, Ink Muted) after the quote, never boxed.
+
+## Layout
+
+- **Top bar:** sticky, 56 px (`--bar-h`), three-column grid (brand / Connections centred / ⌘K, theme, Agent), 24 px side padding.
+- **Stage:** grid of the 720 px Floor column (`--floor-w`) plus the 400 px agent-dock gutter (`--agent-w-dock`) with a 48 px gap, centred; padding 32 / 24 / 72. The gutter stays empty so docking never reflows the Floor. Below 1180 px the gutter is dropped and the dock will overlay.
+- **Rhythm:** 4 px scale (`--space-1..8`: 4, 8, 12, 16, 24, 32, 48, 72). Sections sit 32 px apart.
+- **Next line:** grid 56 px label / text / action, min 72 px tall, Rule Strong above and below.
+- **Run row:** grid 28 / 132 / ≤168 / 1fr / 76 (bay, mark and word, repo, what, when), min 44 px, closed by a Rule hairline. Waiting rows use the same grid: the ring alone in the mark column (the section names the state), the question in the what column, and the detail on a second line across what and when, shown whole (a command or a question the owner decides on never truncates). An empty cell reads as a dash.
+- **Breakpoints:** 1179 px (no dock gutter; the dot grid recentres), 860 px (Connections loses its names), 640 px (phone: 16 px margins; a run row's state word moves to lead its second line, "Working · check the User-Agent"; the NEXT label sits beside its sentence with the action under it; overlays go full-screen; top-bar controls become 44 px).
+
+## Elevation & Depth
+
+Flat. Depth is hairlines and one glass layer.
+
+- **Glass:** the top bar only (`--topbar-glass` 0.88 alpha, 20 px blur, saturate 1.2), with a solid Canvas fallback when `backdrop-filter` is unsupported. The agent panel will use `--panel-glass` at 0.94 (0.88 drops `--ok` and Lava Ink under 4.5:1).
+- **Shadow Vocabulary:** `--shadow-lg` (`0 2px 6px rgba(11,32,38,0.08), 0 24px 56px -12px rgba(11,32,38,0.3)`) on overlay panels only. Rows, sections and the Next line have none.
+- **Scrim:** `--scrim` behind sheets only; popovers have no scrim.
+
+## Shapes
+
+- **3 px** (`--radius`) on controls, tags, kbd, verdicts, toasts. **0** on rows, sections, the Next line. **6 px** (`--radius-lg`) on popovers and sheets (0 when full-screen on phones). Circles only for dots and the switch.
+- **Hairlines:** 1 px `--rule` replaces cards everywhere; dashed hairlines mean "not set up / unknown".
+- **State marks:** authored SVG, 16 px grid, 1.5 px stroke, `currentColor` (`StateMark.tsx`): queued (ring), starting (ring + quarter wedge), working (ring + dot), publishing (ring + three-quarter wedge), waiting (double ring), shipped (filled square), stopped (filled bar), cancelled (outlined square).
+- **Registration grid:** `.fp-shell::before`, 1 px dots at 24 px pitch, masked by a radial ellipse densest under the Floor column (half the dock and its gap left of centre on wide screens) so it fades toward the edges; fixed, non-interactive.
+
+## Components
+
+Every Floor button is skinned through the **`--fp-btn-*` contract**: the base is `.fp-shell :where(button)` (specificity 0,1,0) reading `--fp-btn-bg`, `--fp-btn-border`, `--fp-btn-ink` and their `-hover` variants. A Floor control sets these variables; it never writes `background`/`border`/`color` with a selector, so it never fights the workstation's button rules. Press is `scale(0.98)` for one beat, never an inset shadow. Focus is `--focus-ring` (2 px solid ink, 2 px offset) on `:focus-visible`; dialog panels take focus without a ring.
+
+- **Next action** (`.fp-next-action`): the Lava button, 36 px (44 px on phones), 16 px padding.
+- **Outline buttons** (`.fp-agent-btn`, `.fp-conn`): 32 px, Rule border, Surface Subtle hover with Rule Strong border; borderless 44 px on phones.
+- **Icon button** (`.fp-icon-btn`): 32 px square (44 px on phones), Ink Secondary to Ink on hover.
+- **Text button / link** (`.fp-text-btn`, `.fp-link`): underlined in Rule Strong, 3 px offset, underline darkens to currentColor on hover.
+- **Connections control**: two 8 px dots joined by a 20 px hairline; the Databricks dot is the background ("secure code") sign-in. A dot fills Ok when on, borders Lava when expired, and dashes when not set up or unknown, which includes whenever PartyFact can't be reached: it never claims a state it cannot know. The hairline turns solid Ok when both are on. A need word appears after a Rule divider only when something is needed. In the popover the workspace session ("Signed in as …", always on) and the background sign-in each get their own line and mark.
+- **Section** (`.fp-section`): Label, a flexible Rule, a mono count; 32 px head with scroll-margin under the bar.
+- **Rows** (`.fp-row`, `.fp-row-turn`): see Layout; empty state is one muted line closed by a hairline.
+- **Overlay** (`.fp-overlay`): popover centred 8 px under the bar, max 520 px; sheet pinned right with 8 px inset, max 480 px, over the scrim. Head 22/28 title with a close icon button over a Rule.
+- **Switch** (`.fp-switch`): 36 × 20, knob 14 px travelling 16 px; on = Ink track, Canvas knob.
+
+### Motion
+
+On one clock (`--beat` 70 ms): `--dur-1` 140 ms for hover and colour, `--dur-2` 280 ms for dots, chevrons and the switch; `--dur-3` 420 ms and `--dur-4` 700 ms are reserved for S1–S6 choreography. `--ease-out` (`cubic-bezier(0.16, 1, 0.3, 1)`) everywhere; `--ease-snap` (`cubic-bezier(0.34, 1.4, 0.64, 1)`) only for approve and ship. Under `prefers-reduced-motion: reduce`, all Floor transitions drop to 0 s and press scaling is off.
+
+## Do's and Don'ts
+
+### Do:
+- **Do** keep exactly one Lava fill on screen: the Next line's action, with `--on-accent` Navy text.
+- **Do** draw a resting waiting run as the ink double ring; use `--turn` only for the turn-to-owner moment.
+- **Do** separate content with 1 px `--rule` hairlines on 0-radius rows.
+- **Do** put labels, bay numbers, ids, counts and times in DM Mono (labels 11/16, 500, uppercase, +0.08em; data tabular).
+- **Do** keep the Floor column at 720 px and leave the 400 px dock gutter empty at 1180 px and up.
+- **Do** skin new buttons through `--fp-btn-*` variables only.
+- **Do** give every phone control a 44 px target.
+- **Do** pair every state mark with its word (in Needs you the section is the word; it stays in the accessibility tree).
+- **Do** read the Floor's data from the contract's views only (`state/use*View`, `useApprovals`), never a URL (`api/boundary.test.ts`).
+
+### Don't:
+- **Don't** add cards, KPI tiles, sidebars or tinted status pills to the Floor.
+- **Don't** put glass anywhere but the top bar and, from its slice, the agent panel at 0.94.
+- **Don't** use `--ease-snap` for anything but approve and ship.
+- **Don't** use icon-font glyphs for state; use the authored 1.5 px SVG marks.
+- **Don't** use a radius other than 0, 3 px or 6 px.
+- **Don't** set Lava as text on Oat (3.4:1); use Lava Ink.

@@ -18,7 +18,8 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     // Vitest blanks stylesheets by default; the style guards read the real source via ?raw
-    // (styles.css, *.styles.css, the Home/Launch home.css and the self-hosted @font-face files)
-    css: { include: [/styles\.css/, /home\.css/, /@fontsource\/dm-(sans|mono)\//] },
+    // (styles.css, *.styles.css, the Home/Launch home.css, the Floor's floor.css and the
+    // self-hosted @font-face files)
+    css: { include: [/styles\.css/, /home\.css/, /floor\.css/, /@fontsource\/dm-(sans|mono)\//] },
   },
 });

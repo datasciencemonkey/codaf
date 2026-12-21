@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createSecureCodeClient } from "./secureCodeClient";
+import { createSecureCodeClient } from "./secureCode";
 
 // The real client against the #138 endpoints. Launch's states run on the fake (Launch.test.tsx);
 // these pin the wire contract the fake stands in for.

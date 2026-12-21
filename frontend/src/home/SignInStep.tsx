@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { formatRenewsUntil } from "../auth/SecureCodeSignIn";
 import { MotionSlot, type MotionSlotInputs } from "./MotionSlot";
-import type { CodeFlow, SecureCodeClient, SecureCodeFailure, SecureCodeStatus } from "./secureCodeClient";
+import type { CodeFlow, SecureCodeClient, SecureCodeFailure, SecureCodeStatus } from "../api/secureCode";
 
 /**
  * Launch step 1, "Sign in" (design spec §7.2): the secure-code sign-in drawn with pf-* styles.

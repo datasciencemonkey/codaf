@@ -1,3 +1,5 @@
+import { liveTransport } from "./http";
+
 /**
  * Typed client for the secure-code sign-in endpoints (#138, project-knowhow/v1-secure-code-138.md):
  * `GET /api/auth/secure-code`, `POST …/start`, `POST …/confirm`, `POST …/sign-out`, behind the
@@ -46,6 +48,14 @@ export interface SecureCodeClient {
 }
 
 const BASE = "/api/auth/secure-code";
+
+/** The four routes, also used by the workstation's header control (`auth/SecureCodeSignIn`). */
+export const SECURE_CODE_PATHS = {
+  status: BASE,
+  start: `${BASE}/start`,
+  confirm: `${BASE}/confirm`,
+  signOut: `${BASE}/sign-out`,
+} as const;
 
 export const NETWORK_FAILURE: SecureCodeFailure = {
   code: "network",
@@ -141,7 +151,7 @@ async function readMe(fetchImpl: typeof fetch): Promise<Me> {
 }
 
 export function createSecureCodeClient(
-  fetchImpl: typeof fetch = (i, o) => fetch(i, o)
+  fetchImpl: typeof fetch = (i, o) => liveTransport.fetch(String(i), o)
 ): SecureCodeClient {
   let me: Promise<Me> | null = null;
 
@@ -180,21 +190,21 @@ export function createSecureCodeClient(
   return {
     async status() {
       try {
-        const resp = await fetchImpl(BASE);
+        const resp = await fetchImpl(SECURE_CODE_PATHS.status);
         const body: unknown = await resp.json().catch(() => null);
         return resp.ok ? asStatus(body) : null;
       } catch {
         return null;
       }
     },
-    start: () => post(`${BASE}/start`, {}, asFlow),
+    start: () => post(SECURE_CODE_PATHS.start, {}, asFlow),
     confirm: (flowId, confirmationCode) =>
       post(
-        `${BASE}/confirm`,
+        SECURE_CODE_PATHS.confirm,
         { flow_id: flowId, confirmation_code: confirmationCode.trim() },
         asStatus
       ),
-    signOut: () => post(`${BASE}/sign-out`, {}, asStatus),
+    signOut: () => post(SECURE_CODE_PATHS.signOut, {}, asStatus),
     async identity() {
       return loadMe().then(
         (m) => m.owner,

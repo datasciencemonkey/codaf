@@ -1,0 +1,87 @@
+import { describe, expect, it } from "vitest";
+import { createFakeApi, SCENARIOS } from "./index";
+
+const NOW = Date.parse("2026-12-21T14:00:00Z");
+
+describe("the fake backend (Floorplan spec §7.3)", () => {
+  it("serves a complete session for every scenario through the real client", async () => {
+    for (const name of SCENARIOS) {
+      const api = createFakeApi(name, { now: NOW });
+      const me = await api.session.me();
+      expect(me.ok && me.data?.csrfToken, name).toBe("fake-csrf");
+      const reads = await Promise.all([
+        api.connections.authStatus(),
+        api.connections.githubStatus(),
+        api.connections.secureCode.status(),
+        api.attention.list(),
+        api.runs.listFactories(),
+        api.runs.workerStatus(),
+        api.conversation.list(),
+        api.preferences.list(),
+      ]);
+      expect(reads.every((r) => r !== null && ("status" in r ? r.status === 200 : true)), name).toBe(true);
+      const runs = await api.runs.list();
+      expect(runs.status, name).toBe(name === "errors" ? 503 : 200);
+    }
+  });
+
+  it("moves runsInFlight along when advanced: states change, the stream emits, a PR lands", async () => {
+    const api = createFakeApi("runsInFlight", { now: NOW });
+    const working = (await api.runs.list()).data!.find((r) => r.state === "running")!;
+    const stream = api.runs.openStream(working.run_id)!;
+    const lines: string[] = [];
+    let ended: string | null = null;
+    stream.addEventListener("run_event", (e) => lines.push(String((e as MessageEvent).data)));
+    stream.addEventListener("end", (e) => (ended = String((e as MessageEvent).data)));
+    await Promise.resolve();
+    const backlog = lines.length;
+    expect(backlog).toBeGreaterThan(0);
+
+    api.fake.advance(10_000);
+    expect(lines.length).toBeGreaterThan(backlog);
+    api.fake.advance(15_000);
+    const after = (await api.runs.list()).data!.find((r) => r.run_id === working.run_id)!;
+    expect(after.state).toBe("in_review");
+    expect(after.pr_url).toMatch(/\/pull\/42$/);
+    expect(ended).toContain('"state":"in_review"');
+  });
+
+  it("checks the CSRF token on writes, like the real middleware", async () => {
+    const api = createFakeApi("needsApproval", { now: NOW });
+    expect((await api.runs.setWorkerPaused(true, "wrong")).status).toBe(403);
+    const reply = await api.runs.setWorkerPaused(true, "fake-csrf");
+    expect(reply.ok && reply.data).toEqual({ paused: true });
+  });
+
+  it("completes the connecting scenario's GitHub and Databricks device flows", async () => {
+    const api = createFakeApi("connecting", { now: NOW });
+    const gh = await api.connections.startGitHubLogin("fake-csrf");
+    const flowId = gh.ok ? gh.data!.flow_id : "";
+    const first = await api.connections.pollGitHubLogin(flowId, "fake-csrf");
+    expect(first.ok && first.data?.status).toBe("pending");
+    const second = await api.connections.pollGitHubLogin(flowId, "fake-csrf");
+    expect(second.ok && second.data).toEqual({ status: "authenticated", login: "partner-dev" });
+
+    const sc = api.connections.secureCode;
+    const flow = await sc.start();
+    expect(flow.ok).toBe(true);
+    const signedIn = await sc.confirm(flow.ok ? flow.value.flowId : "", "AB12-CD34");
+    expect(signedIn.ok && signedIn.value.state).toBe("signed_in");
+  });
+
+  it("fails where the errors scenario says: a turn, a decided approval, a dropped stream", async () => {
+    const api = createFakeApi("errors", { now: NOW });
+    const turn = await api.conversation.sendTurn(
+      { mode: "plan_coding", prompt: "validate acme/connector", factory_id: null, conversation_id: null },
+      "fake-csrf"
+    );
+    expect(turn.ok ? null : turn.error).toBe("Couldn't finish that reply. Try again.");
+    const approve = await api.attention.approveProposal(3, [], "fake-csrf");
+    expect(approve.status).toBe(409);
+    const stream = api.runs.openStream("run_08conn")!;
+    let dropped = false;
+    stream.onerror = () => (dropped = true);
+    await Promise.resolve();
+    expect(dropped).toBe(true);
+  });
+});

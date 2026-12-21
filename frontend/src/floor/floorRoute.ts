@@ -1,0 +1,114 @@
+import { HOME_SECTIONS } from "../home/routes";
+
+/**
+ * The Floor's own route (Floorplan spec §2.1): one screen, with a focused run or an overlay in
+ * the path and the filter, grouping and (development only) fake scenario in the query.
+ *
+ *   #floor                     the Floor
+ *   #floor/run/<run_id>        that run focused
+ *   #floor/connections         the Connections popover
+ *   #floor/agent               the Agent sheet
+ *   ?repo=<owner/repo>&group=status|repo&fake=<scenario>
+ */
+export type FloorOverlay = "connections" | "agent";
+export type FloorGroup = "status" | "repo";
+
+export interface FloorRoute {
+  focusedRunId: string | null;
+  overlay: FloorOverlay | null;
+  repoFilter: string | null;
+  group: FloorGroup;
+  /** A fake scenario name; honoured only in development builds (spec §7.1). */
+  fake: string | null;
+}
+
+export interface ParsedFloorHash {
+  route: FloorRoute;
+  /** The hash that names this route; differs from the input after a redirect. */
+  canonical: string;
+  /** The legacy hash was the old Chat: the agent panel opens docked. */
+  agentDock: boolean;
+  /** The query named a grouping (otherwise the owner's stored choice applies). */
+  groupSet: boolean;
+}
+
+/**
+ * Where each old workstation, Home and Launch hash lands on the Floor (§2.1, "after S9").
+ * Until the S9 flip it applies only under `#floor/…`; S9 applies the same map to bare hashes.
+ */
+export const LEGACY_FLOOR_REDIRECTS: Readonly<Record<string, { path: string; agentDock?: true }>> = {
+  "": { path: "" },
+  home: { path: "" },
+  launch: { path: "" },
+  ...Object.fromEntries(HOME_SECTIONS.map((id) => [id, { path: "" }])),
+  workspace: { path: "", agentDock: true },
+  attention: { path: "" },
+  factories: { path: "" },
+  settings: { path: "connections" },
+  setup: { path: "connections" },
+  "settings/connections": { path: "connections" },
+  skills: { path: "agent" },
+  preferences: { path: "agent" },
+  "settings/preferences": { path: "agent" },
+  // The terminal is hidden, not deleted (D2): no route reaches it
+  terminal: { path: "" },
+};
+
+const OVERLAYS: ReadonlySet<string> = new Set<FloorOverlay>(["connections", "agent"]);
+
+/** The hash for a route. Defaults (no filter, status grouping, no fake) are left out. */
+export function floorHash(route: FloorRoute): string {
+  const path = route.focusedRunId
+    ? `/run/${encodeURIComponent(route.focusedRunId)}`
+    : route.overlay
+      ? `/${route.overlay}`
+      : "";
+  const query = new URLSearchParams();
+  if (route.repoFilter) query.set("repo", route.repoFilter);
+  if (route.group === "repo") query.set("group", "repo");
+  if (route.fake) query.set("fake", route.fake);
+  const qs = query.toString();
+  return `#floor${path}${qs ? `?${qs}` : ""}`;
+}
+
+/** A percent-decoded path segment, or null when it is malformed (it must never throw). */
+function decodeSegment(segment: string): string | null {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+}
+
+export function parseFloorHash(hash: string): ParsedFloorHash {
+  const raw = hash.replace(/^#\/?/, "").replace(/^floor\/?/, "");
+  const [pathPart, queryPart = ""] = raw.split("?", 2);
+  const path = pathPart.replace(/\/+$/, "");
+  const query = new URLSearchParams(queryPart);
+  const group: FloorGroup = query.get("group") === "repo" ? "repo" : "status";
+
+  let focusedRunId: string | null = null;
+  let overlay: FloorOverlay | null = null;
+  let agentDock = false;
+  const runMatch = path.match(/^run\/([^/]+)$/);
+  if (runMatch) {
+    // A malformed id (a bad %-escape) opens the plain Floor instead of throwing
+    focusedRunId = decodeSegment(runMatch[1]);
+  } else if (OVERLAYS.has(path)) {
+    overlay = path as FloorOverlay;
+  } else {
+    // A legacy name maps through the table; anything else is unknown and opens the Floor
+    const legacy = LEGACY_FLOOR_REDIRECTS[path];
+    if (legacy?.path) overlay = legacy.path as FloorOverlay;
+    agentDock = legacy?.agentDock === true;
+  }
+
+  const route: FloorRoute = {
+    focusedRunId,
+    overlay,
+    repoFilter: query.get("repo") || null,
+    group,
+    fake: query.get("fake") || null,
+  };
+  return { route, canonical: floorHash(route), agentDock, groupSet: query.has("group") };
+}
