@@ -137,6 +137,71 @@
   gap: var(--space-2);
 }
 
+/* ---------------------------------------------------------------- run links (§2.3) */
+
+.fp-run-links {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-5);
+  row-gap: var(--space-1);
+  min-width: 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+/* A link that is not real yet (or any more) is plain words, never a dead link */
+.fp-run-link-text {
+  color: var(--ink-muted);
+}
+
+.fp-run-link-slot {
+  display: inline-flex;
+}
+
+/* The underline is a 1 px background so it can draw in when the URL arrives (§4.2 #6) */
+.fp-run-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--ink);
+  text-decoration: none;
+  background-image: linear-gradient(var(--rule-strong), var(--rule-strong));
+  background-repeat: no-repeat;
+  background-position: 0 100%;
+  background-size: 100% 1px;
+  transition: background-image var(--dur-1) var(--ease-out);
+}
+
+.fp-run-link:hover {
+  background-image: linear-gradient(currentColor, currentColor);
+}
+
+.fp-run-link .fp-out {
+  margin-left: 0;
+  transition: transform var(--dur-1) var(--ease-out);
+}
+
+.fp-run-link-slot[data-arrived] .fp-run-link {
+  animation: fp-underline var(--dur-2) var(--ease-out) 1;
+}
+
+.fp-run-link-slot[data-arrived] .fp-out {
+  animation: fp-arrow var(--dur-2) var(--ease-out) 1;
+}
+
+@keyframes fp-underline {
+  from {
+    background-size: 0% 1px;
+  }
+}
+
+@keyframes fp-arrow {
+  from {
+    transform: translateX(-4px);
+  }
+}
+
 /* ---------------------------------------------------------------- the Cell glyph (§4.3) */
 
 .fp-cell {
@@ -203,7 +268,9 @@
 /* ---------------------------------------------------------------- reduced motion */
 
 @media (prefers-reduced-motion: reduce) {
-  .fp-track-tick {
+  .fp-track-tick,
+  .fp-run-link-slot[data-arrived] .fp-run-link,
+  .fp-run-link-slot[data-arrived] .fp-out {
     animation: none;
   }
 }
