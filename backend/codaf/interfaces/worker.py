@@ -70,7 +70,9 @@ OMNI_HOST_PATH = f"{PARTYFACT_BIN_DIR}:/usr/local/bin:/usr/bin:/bin"  # every en
 # #239: headless claude loads no user settings (`--setting-sources=`), and so no skills from
 # ~/.claude/skills either. The preparer exposes that dir as this plugin (`skills` is a symlink to
 # it), which claude loads with `--plugin-dir`; its skills are named `partyfact-skills:<name>`.
-SKILLS_PLUGIN_HOME_RELATIVE = ".partyfact/skills-plugin"
+# Not under ~/.partyfact: that is a pf-judge repo root (`files.REPO_ROOTS`, matched as a
+# substring of shell commands), where reads are judged as repo content and fail closed.
+SKILLS_PLUGIN_HOME_RELATIVE = ".pf-skills-plugin"
 SKILLS_PLUGIN_NAME = "partyfact-skills"
 CLAUDE_SKILLS_PLUGIN_DIR = f"/home/{WORKER_USER}/{SKILLS_PLUGIN_HOME_RELATIVE}"
 

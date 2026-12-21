@@ -18,9 +18,11 @@
 7. Upload the worker's skills archive (``codaf.skills.archive``: the Databricks agent skills,
    plus the track's partner skills when the attempt has a track, #181) and unpack it **as**
    ``sandbox-agent`` into ``~/.claude/skills`` (Claude Code) and ``~/.agents/skills`` (Codex),
-   then check every file's sha256 in both places.
+   then check every file's sha256 in both places. ``~/.pf-skills-plugin`` exposes the first as a
+   plugin, because claude runs with ``--setting-sources=`` and loads no user skills (#239).
 8. Write the harness's user launch file (``~/.claude/settings.json`` or ``~/.pfx/config.toml``)
-   as ``sandbox-agent``.
+   as ``sandbox-agent``. Claude launches no longer read theirs (``--setting-sources=``, #239);
+   the managed drop-in carries the same gateway env and ``apiKeyHelper``.
 
 Exactly two commands ever run as root, both with fixed argv: the install step and the start
 step. The skills step runs after the privilege drop and the preflight, so it cannot run as
@@ -106,6 +108,7 @@ _SKILLS_PLUGIN_MANIFEST = json.dumps(
      "description": "PartyFact worker skills (~/.claude/skills)"},
     separators=(",", ":"),
 )
+assert "'" not in _SKILLS_PLUGIN_MANIFEST  # it sits inside single quotes in SKILLS_SH
 SKILLS_SH = (
     'set -eu; umask 022; sum=$1; tar_path=$2; shift 2; '
     'printf "%s  %s\\n" "$sum" "$tar_path" | sha256sum -c --status; '

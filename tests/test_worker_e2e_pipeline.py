@@ -80,6 +80,8 @@ def test_compiled_bundle_carries_skills_paths_ask_protocol_and_http_mcp_config(
     instr_text = (bundle_dir / "instructions.md").read_text(encoding="utf-8")
     assert "superpowers" in instr_text
     assert "input_request.json" in instr_text
+    # #239: claude no longer loads the repo's CLAUDE.md / AGENTS.md as memory
+    assert "`CLAUDE.md` or `AGENTS.md`" in instr_text
     assert "src/**" in instr_text
     mcp_cfg = json.loads((bundle_dir / "mcp.json").read_text(encoding="utf-8"))
     assert mcp_cfg["mcpServers"]["system.ai.genie_one_mcp"]["type"] == "http"

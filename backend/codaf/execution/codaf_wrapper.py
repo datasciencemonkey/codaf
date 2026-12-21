@@ -8,11 +8,12 @@ and invoked as:
 
 PartyFact (#140, spec §7.3): the agents are the **raw binaries** (never the image shims or
 ``ug``), launched with the verified recipes. Their config comes from files ``prepare_worker``
-wrote: ``~/.claude/settings.json`` (gateway env + ``apiKeyHelper``) and ``$HOME/.pfx/config.toml``
-for Codex, so the agent keeps the real ``$HOME``. A raw launch refuses to start unless the
-root-owned hardening files exist and every installed file still matches its sha256
-(``prepare_worker`` ran), so an unhardened Sandbox never runs an agent even if a caller skips
-``prepare_worker``. The gate applies to every launch, whatever the argv; only local tests opt
+wrote: for Claude the managed drop-in (gateway env + ``apiKeyHelper``; every claude launch passes
+``--setting-sources=``, so no user, project or local settings load, #239) and the skills plugin;
+for Codex ``$HOME/.pfx/config.toml``. The agent keeps the real ``$HOME``. A raw launch refuses
+to start unless the root-owned hardening files exist and every installed file still matches its
+sha256 (``prepare_worker`` ran), so an unhardened Sandbox never runs an agent even if a caller
+skips ``prepare_worker``. The gate applies to every launch, whatever the argv; only local tests opt
 out with ``CODAF_WRAPPER_ALLOW_UNHARDENED=1``, which the Sandbox launcher never sets.
 
 ``--omni`` (#217) runs the agent as an Omnigent session instead of ``claude -p``: the same gate,
@@ -50,7 +51,7 @@ CLAUDE_BINARY = "/usr/local/libexec/claude"
 CODEX_BINARY = "/usr/local/libexec/codex-package/bin/codex"
 CODEX_DEFAULT_MODEL = "system.ai.gpt-5-6-sol"
 CODEX_HOME_DIRNAME = ".pfx"  # $HOME/.pfx, never under /tmp
-CLAUDE_SKILLS_PLUGIN_DIR = "/home/sandbox-agent/.partyfact/skills-plugin"  # #239
+CLAUDE_SKILLS_PLUGIN_DIR = "/home/sandbox-agent/.pf-skills-plugin"  # #239
 INSTALLED_MANIFEST = "/opt/partyfact/installed.sha256"
 HARDENING_FILES = (
     "/opt/partyfact/bootstrap.done",

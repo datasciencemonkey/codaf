@@ -29,19 +29,32 @@ On 9cefok (Claude 2.1.348), measured with the stream-json `system/init` event:
   (`probe=user-leaked`). A user rewrite hook still did not run, because `allowManagedHooksOnly`
   holds. Settings are re-read mid-session (#199 v4d), and an env such as `BASH_ENV` would run code
   on every later Bash call without pf-guard seeing it.
-- **The fix: a plugin.** `SKILLS_SH` recreates `~/.partyfact/skills-plugin/` on every prepare:
+- **The fix: a plugin.** `SKILLS_SH` recreates `~/.pf-skills-plugin/` on every prepare:
   `.claude-plugin/plugin.json` (`{"name": "partyfact-skills", ...}`) plus `skills` as a symlink
-  to `~/.claude/skills`. Headless claude gets `--plugin-dir /home/sandbox-agent/.partyfact/skills-plugin`.
+  to `~/.claude/skills`. Headless claude gets `--plugin-dir /home/sandbox-agent/.pf-skills-plugin`.
+  - **Not under `~/.partyfact`.** That dir is a pf-judge repo root (`files.REPO_ROOTS`), and
+    pf-judge's `names_repo` is a substring match on shell commands. A skill file read there
+    would be judged as repo content and fail closed when `ai_decide` is down; under
+    `~/.claude/skills` it never was. A path that contains `/home/sandbox-agent/.partyfact` as a
+    prefix (`.partyfact-skills`) would match too, hence `.pf-skills-plugin`.
   - A symlinked `skills` dir loads (57 skills).
   - The names become `partyfact-skills:<name>`. A prompt that names the plain skill
     ("load the databricks-core skill") still resolved: the Skill tool was called with
     `partyfact-skills:databricks-core`.
-  - The plugin dir is agent-writable, like `~/.claude/skills` itself. Plugin hooks stay off
-    (`allowManagedHooksOnly`), plugin MCP servers stay off (`--strict-mcp-config`), and claude
-    reads the manifest once at start in a Sandbox that is never reused.
+  - **Accepted: the plugin dir is agent-writable**, like `~/.claude/skills` itself, and pf-guard
+    does not list it (`.claude-plugin` is not a `.claude` name to its regexes).
+    - Claude reads the manifest once, at its only start in a Sandbox that is never reused.
+    - Plugin hooks stay off (`allowManagedHooksOnly`, the spike's relaunch gate).
+    - That `--strict-mcp-config` also drops a *plugin's* MCP servers is documented, but
+      **not verified live** here: the hostile repo planted no plugin MCP server.
+    - Guarding it would mean adding it to pf-guard's `USER_CONFIG_HOME_DIRS` for writes only, so
+      that skill scripts can still be run by path.
 - **Repo instructions.** With any `--setting-sources` that leaves out `project`, claude loads
   neither the repo's `CLAUDE.md` nor its `AGENTS.md` (the built-in `cc-plugin-agents-md`
-  included). The agent can still read them as files. Codex still loads `AGENTS.md` (below).
+  included). Codex still loads `AGENTS.md` (below). The compiled instructions now say: "If the
+  repo has a `CLAUDE.md` or `AGENTS.md`, read it before you start and follow its conventions;
+  this contract wins on any conflict." The agent then reads them through the Read tool, where
+  pf-judge sees them as repo content, instead of as system-level memory.
 - **User MCP servers.** One control run (old argv) also listed `web_search`,
   `serverless_<ws>_catalog-…` and `system-ai-google_calendar` as `source: user`; a later one did
   not. `--strict-mcp-config` drops them all, as it already did for omni.
