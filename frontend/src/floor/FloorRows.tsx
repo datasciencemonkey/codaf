@@ -1,15 +1,26 @@
-import { isAllowedOpenUrl } from "../a2ui/A2UISurface";
 import { formatRelativeTime } from "../components/RunsPanel";
-import type { FloorRun, WaitingItem } from "./floorModel";
+import type { RunView } from "../api/types";
+import { bayNumber, type WaitingItem } from "./floorModel";
 import { StateMark, stateMarkOf } from "./StateMark";
 
 /**
- * The S0 rows of the Floor: one hairline row per run or waiting item, in plain text nodes.
- * The run surface (S1: `RunBay`, station track, links) and the approval cards (S4) replace them.
+ * The S0 rows of the Floor: one hairline row per run or waiting item on one shared grid
+ * (bay, mark and word, repo, what, when), in plain text nodes. The run surface (S1: `RunBay`,
+ * station track, links) and the approval cards (S4) replace them.
  */
 
-function OutLink({ href, children, workspaceHost }: { href: string; children: string; workspaceHost: string }) {
-  if (!isAllowedOpenUrl(href, workspaceHost)) return <span className="fp-row-link">{children}</span>;
+const EMPTY = "—";
+
+/** A link only to a host the contract allows (`ConnectionsView.allowed_link_hosts`). */
+function OutLink({ href, children, allowedHosts }: { href: string; children: string; allowedHosts: readonly string[] }) {
+  let allowed = false;
+  try {
+    const url = new URL(href);
+    allowed = url.protocol === "https:" && allowedHosts.includes(url.hostname);
+  } catch {
+    allowed = false;
+  }
+  if (!allowed) return <span className="fp-row-link">{children}</span>;
   return (
     <a className="fp-row-link" href={href} target="_blank" rel="noopener noreferrer">
       {children}
@@ -27,39 +38,36 @@ function When({ at, now }: { at: string | null | undefined; now: number }) {
       {text}
     </time>
   ) : (
-    <span className="fp-row-when" />
+    <span className="fp-row-when">{EMPTY}</span>
   );
 }
 
-export function RunRow({
-  floorRun,
-  now,
-  workspaceHost,
-}: {
-  floorRun: FloorRun;
-  now: number;
-  workspaceHost: string;
-}) {
-  const { run, bay, repo, agent, verdict } = floorRun;
+export function RunRow({ run, now, allowedHosts }: { run: RunView; now: number; allowedHosts: readonly string[] }) {
   const { mark, word } = stateMarkOf(run.state);
-  const pr = run.pr_url?.match(/\/pull\/(\d+)/)?.[1];
+  const verdict = run.evidence?.pwaf.overall ?? null;
   return (
-    <li className="fp-row" data-run-id={run.run_id} data-state={run.state} data-agent={agent ?? undefined}>
-      <span className="fp-bay">{bay}</span>
+    <li className="fp-row" data-run-id={run.run_id} data-state={run.state} data-agent={run.agent}>
+      <span className="fp-bay">{bayNumber(run.seq)}</span>
       <StateMark mark={mark} word={word} />
-      <span className="fp-row-repo">{repo ?? "—"}</span>
-      {run.pr_url && pr ? (
-        <span className="fp-row-what">
-          <OutLink href={run.pr_url} workspaceHost={workspaceHost}>{`PR #${pr}`}</OutLink>
-          {verdict && (
-            <span className="fp-verdict" data-verdict={verdict}>
-              {verdict}
-            </span>
-          )}
+      <span className="fp-row-repo">{run.repo}</span>
+      <span className="fp-row-what">
+        {/* On a phone the word leads the second line, beside what the run is (§2.3) */}
+        <span className="fp-phone-word" aria-hidden="true">
+          {`${word} · `}
         </span>
-      ) : (
-        <span className="fp-row-what">{run.title ?? run.summary ?? ""}</span>
-      )}
+        {run.pr ? (
+          <>
+            <OutLink href={run.pr.url} allowedHosts={allowedHosts}>{`PR #${run.pr.number}`}</OutLink>
+            {verdict && (
+              <span className="fp-verdict" data-verdict={verdict}>
+                {verdict}
+              </span>
+            )}
+          </>
+        ) : (
+          <span className="fp-row-text">{run.title ?? run.intent}</span>
+        )}
+      </span>
       <When at={run.last_event_at} now={now} />
     </li>
   );
@@ -67,22 +75,18 @@ export function RunRow({
 
 export function WaitingRow({ waiting, now }: { waiting: WaitingItem; now: number }) {
   return (
-    <li className="fp-row fp-row-turn" data-kind={waiting.item.kind}>
-      <span className="fp-bay">{waiting.bay ?? ""}</span>
-      <span className="fp-row-lead">
-        <StateMark mark="waiting" word="Waiting for you" showWord={false} />
+    <li className="fp-row fp-row-turn" data-key={waiting.key}>
+      <span className="fp-bay">{waiting.bay ?? EMPTY}</span>
+      <StateMark mark="waiting" word="Waiting for you" />
+      <span className="fp-row-repo">{waiting.repo ?? EMPTY}</span>
+      <span className="fp-row-what">
         <span className="fp-row-title">{waiting.title}</span>
       </span>
-      <span className="fp-row-repo">{waiting.repo ?? ""}</span>
       <When at={waiting.at} now={now} />
       {waiting.detail && (
         <span className="fp-row-detail">
-          <span className={waiting.detail.startsWith("$ ") ? "fp-row-quote fp-code" : "fp-row-quote"}>
-            {waiting.detail}
-          </span>
-          {waiting.source && (
-            <span className="fp-tag">{waiting.source === "agent" ? "Agent-written text" : "Issue text"}</span>
-          )}
+          <span className={waiting.code ? "fp-row-quote fp-code" : "fp-row-quote"}>{waiting.detail}</span>
+          {waiting.agentText && <span className="fp-agent-text">Agent-written</span>}
         </span>
       )}
     </li>

@@ -3,11 +3,11 @@ import { CommandPalette, type PaletteCommand } from "../components/CommandPalett
 import { CloseIcon } from "../components/Icons";
 import { useAttentionTitle } from "../hooks/useAttentionTitle";
 import { useThemeMode } from "../home/theme";
-import { useAttention } from "../state/useAttention";
-import { useConnections } from "../state/useConnections";
-import { useRuns } from "../state/useRuns";
+import { useAgentView } from "../state/useAgentView";
+import { useApprovals } from "../state/useApprovals";
+import { useConnectionsView } from "../state/useConnectionsView";
+import { useRunsView } from "../state/useRunsView";
 import { useLiveSync, useSession } from "../state/useSession";
-import { useSkillsApi } from "../state/useSkills";
 import { AgentSheet } from "./AgentSheet";
 import { ConnectionsPopover } from "./ConnectionsPopover";
 import { connectionsSummary } from "./connectionsText";
@@ -24,24 +24,26 @@ import "./floor.css";
 /** Shipped is the history (spec §2.3): the newest few, then "Show all". */
 const SHIPPED_PREVIEW = 5;
 
+const secondsSince = (iso: string | null | undefined, now: number) =>
+  iso ? Math.max(0, Math.floor((now - Date.parse(iso)) / 1000)) : null;
+
 /**
  * The Floor (Floorplan spec §2, #201): the top bar, the Next line and the run sections on one
  * fixed 720 px column over a dot grid, with the agent dock's gutter kept free on wide screens.
- * It reads the API only through the `state/` hooks, on whatever `ApiProvider` it is under.
+ * It reads only the contract's views (`state/use*View`, `useApprovals`), on whatever
+ * `ApiProvider` it is under; the session supplies the owner's CSRF token for writes.
  */
 export function FloorShell() {
   const session = useSession({ live: true });
-  const runs = useRuns(session);
-  const attention = useAttention(session, { worker: runs.worker, onWorkerPaused: runs.setPaused });
-  const connections = useConnections(session, { withSecureCode: true });
-  // Slice order is commit order: the worker status (runs) overrides the attention list's flag
-  const { reconnecting } = useLiveSync(session, [connections.slice, attention.slice, runs.slice]);
-  const skillsApi = useSkillsApi(session);
+  const runs = useRunsView(session);
+  const approvals = useApprovals(session);
+  const connections = useConnectionsView(session);
+  const agent = useAgentView(session);
+  const { reconnecting } = useLiveSync(session, [connections.slice, approvals.slice, runs.slice, agent.slice]);
   const route = useFloorRoute();
   const { theme, toggleTheme } = useThemeMode();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [showAllShipped, setShowAllShipped] = useState(false);
-  useAttentionTitle(attention.urgentCount);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -54,37 +56,41 @@ export function FloorShell() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const model = useMemo(
-    () => floorModel(runs.runs, runs.factories, attention.items),
-    [runs.runs, runs.factories, attention.items]
-  );
+  const model = useMemo(() => floorModel(runs.view, approvals.pending), [runs.view, approvals.pending]);
+  useAttentionTitle(model.waiting.length);
   // A repo filter narrows the runs, never what needs the owner (§2.3, D1)
-  const inRepo = <T extends { repo: string | null }>(list: T[]) =>
+  const inRepo = <T extends { repo: string }>(list: T[]) =>
     route.repoFilter ? list.filter((r) => r.repo === route.repoFilter) : list;
   const working = inRepo(model.working);
   const shipped = inRepo(model.shipped);
   const stopped = inRepo(model.stopped);
 
-  const summary = connectionsSummary(connections);
+  const now = Date.now();
   const ready = session.loadState !== "loading";
+  const unreachable = session.loadState === "error" || runs.error !== null || reconnecting;
+  const summary = connectionsSummary(connections.view, { unreachable });
+  const worker = agent.view?.worker ?? null;
   const line = nextLine({
     loading: !ready,
-    unreachable: session.loadState === "error" || runs.readFailed || reconnecting,
-    secureCode: connections.secureCode?.state ?? null,
-    githubConfigured: connections.githubConfigured,
-    githubConnected: connections.githubLogin !== null,
-    waiting: attention.urgentCount,
-    paused: runs.worker.paused,
+    unreachable,
+    background: connections.view?.databricks.background.state ?? null,
+    github: connections.view?.github.state ?? null,
+    waiting: model.waiting.length,
+    paused: worker?.paused ?? false,
     queued: model.queued,
-    workerOnline: runs.worker.online,
-    heartbeatAgeSeconds: runs.worker.heartbeatAgeSeconds,
+    workerOnline: worker?.online ?? null,
+    lastSeenSeconds: secondsSince(worker?.last_seen_at, now),
     working: model.working.length,
-    shipped: model.shipped.length,
+    shipped: model.shippedTotal,
   });
+  const allowedHosts = connections.view?.allowed_link_hosts ?? [];
 
   const { navigate } = route;
   const closeOverlay = useCallback(() => navigate({ overlay: null }), [navigate]);
-  const togglePause = useCallback(() => void session.guard(runs.togglePause), [session, runs.togglePause]);
+  const paused = worker?.paused ?? false;
+  const { guard } = session;
+  const { setPaused } = agent;
+  const togglePause = useCallback(() => void guard(() => setPaused(!paused)), [guard, setPaused, paused]);
 
   const act = (kind: NextAction) => {
     if (kind === "retry") void session.refreshAll();
@@ -111,13 +117,12 @@ export function FloorShell() {
     {
       id: "floor-pause",
       group: "Action",
-      label: runs.worker.paused ? "Resume new runs" : "Pause new runs",
+      label: paused ? "Resume new runs" : "Pause new runs",
       run: togglePause,
     },
     { id: "floor-workstation", group: "Go to", label: "Open the workstation", run: () => (window.location.hash = "#attention") },
   ];
 
-  const now = Date.now();
   const visibleShipped = showAllShipped ? shipped : shipped.slice(0, SHIPPED_PREVIEW);
 
   return (
@@ -125,7 +130,7 @@ export function FloorShell() {
     <div className="fp-shell" data-testid="floor-shell">
       <TopBar
         connections={summary}
-        devMode={ready && session.devMode}
+        devMode={connections.view?.dev_mode ?? false}
         theme={theme}
         onToggleTheme={toggleTheme}
         onOpenConnections={() => navigate({ overlay: "connections" })}
@@ -152,7 +157,7 @@ export function FloorShell() {
                 <Section id="needs" label="Needs you" count={model.waiting.length}>
                   <ul className="fp-rows">
                     {model.waiting.map((w) => (
-                      <WaitingRow key={w.item.id} waiting={w} now={now} />
+                      <WaitingRow key={w.key} waiting={w} now={now} />
                     ))}
                   </ul>
                 </Section>
@@ -164,20 +169,20 @@ export function FloorShell() {
                 ) : (
                   <ul className="fp-rows">
                     {working.map((r) => (
-                      <RunRow key={r.run.run_id} floorRun={r} now={now} workspaceHost={session.workspaceHost} />
+                      <RunRow key={r.run_id} run={r} now={now} allowedHosts={allowedHosts} />
                     ))}
                   </ul>
                 )}
               </Section>
 
-              <Section id="shipped" label="Shipped" count={shipped.length}>
+              <Section id="shipped" label="Shipped" count={route.repoFilter ? shipped.length : model.shippedTotal}>
                 {shipped.length === 0 ? (
                   <p className="fp-empty">Pull requests land here.</p>
                 ) : (
                   <>
                     <ul className="fp-rows">
                       {visibleShipped.map((r) => (
-                        <RunRow key={r.run.run_id} floorRun={r} now={now} workspaceHost={session.workspaceHost} />
+                        <RunRow key={r.run_id} run={r} now={now} allowedHosts={allowedHosts} />
                       ))}
                     </ul>
                     {shipped.length > SHIPPED_PREVIEW && (
@@ -205,7 +210,7 @@ export function FloorShell() {
                   </summary>
                   <ul className="fp-rows">
                     {stopped.map((r) => (
-                      <RunRow key={r.run.run_id} floorRun={r} now={now} workspaceHost={session.workspaceHost} />
+                      <RunRow key={r.run_id} run={r} now={now} allowedHosts={allowedHosts} />
                     ))}
                   </ul>
                 </details>
@@ -216,10 +221,10 @@ export function FloorShell() {
       </div>
 
       <Overlay open={route.overlay === "connections"} kind="popover" title="Connections" onClose={closeOverlay}>
-        <ConnectionsPopover connections={connections} owner={session.ownerUser} now={new Date(now)} />
+        <ConnectionsPopover view={connections.view} now={new Date(now)} />
       </Overlay>
       <Overlay open={route.overlay === "agent"} kind="sheet" title="Agent" onClose={closeOverlay}>
-        <AgentSheet skillsApi={skillsApi} worker={runs.worker} onTogglePause={togglePause} />
+        <AgentSheet view={agent.view} onTogglePause={togglePause} />
       </Overlay>
     </div>
     {/* Outside the shell: the palette keeps the workstation's own button styles */}

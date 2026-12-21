@@ -5,8 +5,9 @@ import { createFakeApi, type FakeApi } from "../api/fake";
 import { FloorRoot } from "./FloorRoot";
 import { FloorShell } from "./FloorShell";
 
-// Floorplan S0 (#201): the shell renders on the in-memory fakes, reads the API only through the
-// state hooks, keeps Lava on the one next action, and routes its overlays through the hash.
+// Floorplan S0 (#201): the shell renders on the in-memory fakes, reads only the contract's views
+// through the state hooks, keeps Lava on the one next action, and routes its overlays through
+// the hash.
 
 function renderFloor(api: FakeApi, hash = "#floor") {
   window.history.replaceState(null, "", hash);
@@ -28,18 +29,23 @@ describe("FloorShell", () => {
 
   it("draws the top bar, the Next line and the sections, with one Lava action", async () => {
     const { container } = renderFloor(createFakeApi("needsApproval"));
-    await waitFor(() => expect(nextLine().textContent).toContain("6 runs are waiting for you."));
+    // Six pending approvals plus one stopped run
+    await waitFor(() => expect(nextLine().textContent).toContain("7 runs are waiting for you."));
 
     const bar = container.querySelector("header.fp-bar") as HTMLElement;
     expect(within(bar).getByText("PartyFact")).toBeTruthy();
-    expect(within(bar).getByRole("button", { name: /^Connections: Databricks signed in, GitHub connected$/ })).toBeTruthy();
+    expect(
+      within(bar).getByRole("button", { name: "Connections: Databricks background sign-in on, GitHub connected" })
+    ).toBeTruthy();
     expect(within(bar).getByRole("button", { name: "Command palette" })).toBeTruthy();
     expect(within(bar).getByRole("button", { name: /Agent/ })).toBeTruthy();
 
     const needs = screen.getByRole("region", { name: /Needs you/ });
-    expect(within(needs).getByText("Allow this command?")).toBeTruthy();
+    // The approvable command and the one that can never be allowed
+    expect(within(needs).getAllByText("Allow this command?")).toHaveLength(2);
     expect(within(needs).getByText("$ git push --force origin main")).toBeTruthy();
-    expect(within(needs).getAllByText("Agent-written text").length).toBeGreaterThan(0);
+    expect(within(needs).getByText("Run stopped")).toBeTruthy();
+    expect(within(needs).getAllByText("Agent-written").length).toBeGreaterThan(0);
     expect(screen.getByRole("region", { name: /Working/ }).querySelectorAll(".fp-row")).toHaveLength(2);
     expect(within(screen.getByRole("region", { name: /Shipped/ })).getByText("PR #39")).toBeTruthy();
     // Lava is a fill on exactly one control: the next action
@@ -65,21 +71,24 @@ describe("FloorShell", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Agent/ }));
     const sheet = screen.getByRole("dialog", { name: "Agent" });
-    await waitFor(() => expect(within(sheet).getByText("Built-in skills are on.")).toBeTruthy());
+    await waitFor(() => expect(within(sheet).getByText("Built-in skills are on (57).")).toBeTruthy());
     fireEvent.click(within(sheet).getByRole("switch", { name: "Pause new runs" }));
-    await waitFor(() => expect(api.fake.world.worker.paused).toBe(true));
-    expect(within(sheet).getByRole("switch").getAttribute("aria-checked")).toBe("true");
+    await waitFor(() => expect(within(sheet).getByRole("switch").getAttribute("aria-checked")).toBe("true"));
+    expect(api.fake.world.worker.paused).toBe(true);
   });
 
-  it("says it can't reach PartyFact when the runs fail to load, and Try again re-reads them", async () => {
+  it("says it can't reach PartyFact when the runs fail to load, and claims no sign-in state", async () => {
     const api = createFakeApi("errors");
     renderFloor(api);
     await waitFor(() => expect(nextLine().textContent).toContain("Can't reach PartyFact."));
-    const before = api.fake.requests.filter((r) => r === "GET /api/runs").length;
+    expect(screen.getByRole("button", { name: /^Connections:/ }).getAttribute("aria-label")).toBe(
+      "Connections: Databricks background sign-in unknown, GitHub unknown"
+    );
+    const before = api.fake.requests.filter((r) => r === "GET /api/floor").length;
     await act(async () => {
       fireEvent.click(within(nextLine()).getByRole("button", { name: "Try again" }));
     });
-    expect(api.fake.requests.filter((r) => r === "GET /api/runs").length).toBe(before + 1);
+    expect(api.fake.requests.filter((r) => r === "GET /api/floor").length).toBe(before + 1);
   });
 
   it("runs on a fake scenario named in the hash (development builds only)", async () => {

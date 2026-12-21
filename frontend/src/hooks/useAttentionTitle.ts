@@ -6,8 +6,7 @@ export const APP_TITLE = "PartyFact";
 /** Informational cards that wait on nobody, so they never raise the `(N)` unread alarm. */
 const NON_URGENT_KINDS: ReadonlySet<string> = new Set(["getting_started"]);
 
-/** An item that really waits on the owner (the badge, the tab title and the Floor's Needs you). */
-export function isUrgentAttention(item: { kind: string; recent?: boolean }): boolean {
+function isUrgent(item: { kind: string; recent?: boolean }): boolean {
   if (NON_URGENT_KINDS.has(item.kind)) return false;
   // The injection judge already acted on these, so a card is news only for the 24 h after its
   // results were recorded (`recent`, judged by the database clock). It stays listed for 7 days.
@@ -22,7 +21,7 @@ export function isUrgentAttention(item: { kind: string; recent?: boolean }): boo
 export function countUrgentAttention(
   items: ReadonlyArray<{ kind: string; recent?: boolean }>
 ): number {
-  return items.reduce((n, item) => (isUrgentAttention(item) ? n + 1 : n), 0);
+  return items.reduce((n, item) => (isUrgent(item) ? n + 1 : n), 0);
 }
 
 /** `(N) PartyFact` while N items wait for the owner, the bare title otherwise. */

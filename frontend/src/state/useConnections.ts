@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { SecureCodeStatus } from "../api/secureCode";
 import type { GitHubDeviceFlowState, OmnigentStatusData, SetupStatusData } from "../api/types";
 import type { LiveSlice, Session } from "./useSession";
 
@@ -18,8 +17,6 @@ export interface ConnectionsState {
   githubBlockedReason: string | null;
   setupStatus: SetupStatusData | null;
   omnigentStatus: OmnigentStatusData | null;
-  /** The background sign-in; null until read, and always null unless `withSecureCode`. */
-  secureCode: SecureCodeStatus | null;
   startGitHubLogin(): Promise<void>;
   cancelGitHubLogin(): void;
   logoutGitHub(): Promise<void>;
@@ -31,15 +28,9 @@ export function useConnections(
   {
     initialAuthState,
     initialGithubLogin = null,
-    withSecureCode = false,
   }: {
     initialAuthState?: string;
     initialGithubLogin?: string | null;
-    /**
-     * Also read the background sign-in on every refresh. The Floor's Connections control
-     * shows it; the workstation leaves it to its own header control (`SecureCodeSignIn`).
-     */
-    withSecureCode?: boolean;
   } = {}
 ): ConnectionsState {
   const { api, live, csrfToken, notify, refreshAll } = session;
@@ -51,7 +42,6 @@ export function useConnections(
   const [githubFlow, setGithubFlow] = useState<GitHubDeviceFlowState | null>(null);
   const [setupStatus, setSetupStatus] = useState<SetupStatusData | null>(null);
   const [omnigentStatus, setOmnigentStatus] = useState<OmnigentStatusData | null>(null);
-  const [secureCode, setSecureCode] = useState<SecureCodeStatus | null>(null);
   const pollTimer = useRef<number | null>(null);
 
   useEffect(
@@ -65,12 +55,11 @@ export function useConnections(
     () => ({
       async load() {
         const c = api.connections;
-        const [auth, gh, setup, omni, sc] = await Promise.allSettled([
+        const [auth, gh, setup, omni] = await Promise.allSettled([
           c.authStatus(),
           c.githubStatus(),
           c.setupStatus(),
           c.omnigentStatus(),
-          withSecureCode ? c.secureCode.status() : Promise.resolve(null),
         ]);
         const data = <T,>(r: PromiseSettledResult<{ data: T | null }>) =>
           r.status === "fulfilled" ? r.value.data : null;
@@ -86,11 +75,10 @@ export function useConnections(
           if (s) setSetupStatus(s);
           const o = data(omni);
           if (o) setOmnigentStatus(o);
-          if (withSecureCode && sc.status === "fulfilled" && sc.value) setSecureCode(sc.value);
         };
       },
     }),
-    [api, withSecureCode]
+    [api]
   );
 
   const cancelGitHubLogin = useCallback(() => {
@@ -178,7 +166,6 @@ export function useConnections(
     githubBlockedReason,
     setupStatus,
     omnigentStatus,
-    secureCode,
     startGitHubLogin,
     cancelGitHubLogin,
     logoutGitHub,
