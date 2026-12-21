@@ -22,6 +22,8 @@ describe("trackOf", () => {
       [{ state: "cancelled", stage: "sandbox" }, 1, "cancelled", "Cancelled"],
       [{ state: "closed_unmerged", stage: "publishing" }, 3, "cancelled", "Closed without merging"],
       [{ state: "running", stage: "working", event_count: 1, attempt: 2 }, 2, "working", "Working · 1 event · 2nd try"],
+      // Still running in its Sandbox, but it cannot finish until the owner signs in again
+      [{ state: "running", stage: "working", needs_you: { reason: "sign_in", approval_ids: [] } }, 2, "working", "Working · sign in to finish"],
     ];
     for (const [over, reached, mark, caption] of cases) {
       const track = trackOf(fakeRunView(over), FAKE_NOW);

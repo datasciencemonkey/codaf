@@ -18,6 +18,10 @@ and drives headless Chrome:
 - Needs you (S4, #212): on seeded approvals, approve a run, hold to allow a command, answer a
   question and deny a command; each card collapses to its receipt and the database holds the
   decision, bound to what the card showed. It boots its own server through ``_live_floor``.
+- The runs surface (#209, S1) on runs seeded into the live Postgres across two repos: numbered
+  bays with station tracks, the Sandbox said in plain words while its URL is null, the repo
+  chips filtering the runs, repo lanes, and a focused bay whose activity arrives over the real
+  ``/api/runs/<id>/stream`` SSE; Escape closes it.
 
 Later slices (S1 to S6) extend this file; S9 folds it into the rewritten CUJs.
 """
@@ -78,6 +82,106 @@ _FLOOR_VIOLATIONS_JS = """() => {
     }
     return out;
 }"""
+
+# Two repos (so the repo bar shows), one run at each kind of station, plus one shipped. No
+# worker runs in this harness, so the seeded states hold. Bay numbers follow start order:
+# run-ship 01, run-work 02, run-pub 03, run-queue 04. The secure-code sign-in is off, so the
+# running run keeps going but honestly cannot finish without it; the publishing one can.
+_SEED_209 = """
+INSERT INTO codaf.factories (factory_id, team_id, launched_by, owner, name, config) VALUES
+  ('f-conn', 't1', 'owner-201', 'owner-201', 'conn',
+   '{"intent": "validate partner/conn", "repo": "partner/conn", "harness": "claude",
+     "track": "connected_isv"}'),
+  ('f-mcp', 't1', 'owner-201', 'owner-201', 'mcp',
+   '{"intent": "validate partner/mcp", "repo": "partner/mcp", "harness": "codex",
+     "track": "mcpm"}');
+INSERT INTO codaf.tickets (factory_id, issue_number, team_id, launched_by, title, body_hash) VALUES
+  ('f-mcp', 3, 't1', 'owner-201', 'OAuth instead of PATs', 'h'),
+  ('f-conn', 7, 't1', 'owner-201', 'check the User-Agent', 'h'),
+  ('f-conn', 8, 't1', 'owner-201', 'pagination on list endpoints', 'h'),
+  ('f-conn', 9, 't1', 'owner-201', 'retry on 429', 'h');
+INSERT INTO codaf.runs
+  (run_id, team_id, launched_by, factory_id, issue_number, attempt, target, harness, state,
+   pr_url, pr_number, started_at, last_event_at) VALUES
+  ('run-ship', 't1', 'owner-201', 'f-mcp', 3, 1, 'sandbox', 'codex', 'in_review',
+   'https://github.com/partner/mcp/pull/12', 12, NOW() - interval '3 hours',
+   NOW() - interval '2 hours'),
+  ('run-work', 't1', 'owner-201', 'f-conn', 7, 1, 'sandbox', 'claude', 'running', NULL, NULL,
+   NOW() - interval '6 minutes', NOW() - interval '20 seconds'),
+  ('run-pub', 't1', 'owner-201', 'f-conn', 9, 1, 'sandbox', 'claude', 'publishing', NULL, NULL,
+   NOW() - interval '4 minutes', NOW() - interval '10 seconds'),
+  ('run-queue', 't1', 'owner-201', 'f-conn', 8, 1, 'sandbox', 'claude', 'queued', NULL, NULL,
+   NOW(), NOW());
+INSERT INTO codaf.sandbox_attempts
+  (sandbox_id, sandbox_name, run_id, attempt_id, team_id, launched_by, factory_id, state,
+   launched_at, result_at, deleted_at) VALUES
+  ('sb-ship', 'pf-run-ship', 'run-ship', 'a1', 't1', 'owner-201', 'f-mcp', 'launched',
+   NOW() - interval '3 hours', NOW() - interval '2 hours', NOW() - interval '2 hours'),
+  ('sb-work', 'pf-run-work', 'run-work', 'a1', 't1', 'owner-201', 'f-conn', 'launched',
+   NOW() - interval '6 minutes', NULL, NULL),
+  ('sb-pub', 'pf-run-pub', 'run-pub', 'a1', 't1', 'owner-201', 'f-conn', 'launched',
+   NOW() - interval '4 minutes', NOW() - interval '10 seconds', NULL);
+INSERT INTO codaf.events (team_id, launched_by, factory_id, run_id, source, type, data) VALUES
+  ('t1', 'owner-201', 'f-conn', 'run-work', 'sandbox', 'tool_call', '{"command": "pytest -q"}'),
+  ('t1', 'owner-201', 'f-conn', 'run-work', 'sandbox', 'tool_output',
+   '{"text": "12 passed in 3.1s"}');
+"""
+
+
+def _check_runs_surface_209(open_page: Any, origin: str, shots: Path) -> list[str]:
+    """The #209 runs surface on the live API; returns the CSP violations it saw."""
+    csp: list[str] = []
+    for theme in THEMES:
+        for name, size in views(VIEWS).items():
+            ctx, page = open_page(size, theme, "/#floor")
+            page.wait_for_function(_NEXT_SETTLED_JS)
+            assert page.locator(".fp-run-bay").count() == 3, name
+            assert page.locator(".fp-run-ledger").count() == 1, name
+            work = page.locator("[data-run-id=run-work]")
+            assert "Working · sign in to finish" in work.inner_text()
+            assert "Publishing" in page.locator("[data-run-id=run-pub]").inner_text()
+            # No Sandbox URL from the backend yet: plain words, never a dead link
+            assert "Sandbox running" in work.inner_text()
+            assert work.locator(".fp-run-links a").count() == 0
+            assert page.evaluate(_FLOOR_VIOLATIONS_JS) == [], name
+            page.screenshot(path=str(shots / f"209-runs-{name}-{theme}.png"), full_page=True)
+
+            # Focus a bay: it expands in place and its activity streams over the real SSE
+            work.get_by_role("button", name="partner/conn · check the User-Agent").click()
+            assert page.evaluate("location.hash") == "#floor/run/run-work"
+            detail = page.get_by_role("region", name="Run 02")
+            detail.get_by_role("log", name="Activity").wait_for()
+            page.wait_for_function("() => document.querySelectorAll('.fp-feed-row').length === 2")
+            assert "$ pytest -q" in detail.inner_text()
+            assert detail.get_by_role("status").inner_text().strip().lower() == "live"
+            page.screenshot(path=str(shots / f"209-focused-{name}-{theme}.png"))
+            page.keyboard.press("Escape")
+            detail.wait_for(state="detached")
+            assert page.evaluate("location.hash") == "#floor"
+            csp.extend(page.evaluate("window.__csp"))
+            ctx.close()
+
+    ctx, page = open_page(VIEWS["1440x900"], "light", "/#floor")
+    page.wait_for_function(_NEXT_SETTLED_JS)
+    chips = page.get_by_role("group", name="Show runs for")
+    chips.get_by_role("button", name="partner/mcp: 0 unfinished").click()
+    assert page.evaluate("location.hash") == "#floor?repo=partner%2Fmcp"
+    page.get_by_text("Nothing is running.").wait_for()
+    assert page.locator(".fp-run-ledger").count() == 1
+    page.get_by_role("radio", name="Repo").check()
+    page.locator("[data-lane]").first.wait_for()
+    assert page.locator("[data-lane]").evaluate_all("ls => ls.map(l => l.dataset.lane)") == [
+        "partner/mcp"
+    ]
+    chips.get_by_role("button", name="All repos: 3 unfinished").click()
+    assert page.locator("[data-lane]").evaluate_all("ls => ls.map(l => l.dataset.lane)") == [
+        "partner/conn",
+        "partner/mcp",
+    ]
+    csp.extend(page.evaluate("window.__csp"))
+    ctx.close()
+    return csp
+
 
 _NEXT_SETTLED_JS = """() => {
     const line = document.querySelector('[data-testid=next-line]');
@@ -170,6 +274,8 @@ def test_floor_preview_shell_in_real_chrome(
                 holder.update(loop=asyncio.get_running_loop(), srv=srv)
                 task = asyncio.create_task(srv.serve())
                 await asyncio.wait_for(srv.ready.wait(), timeout=5.0)
+                async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as db:
+                    await db.execute(_SEED_209)
                 started.set()
                 await task
 
@@ -320,7 +426,7 @@ def test_floor_preview_shell_in_real_chrome(
                 # The in-memory fake is development-only: production stays on the live API
                 page.goto(origin + "/#floor?fake=runsInFlight", wait_until="networkidle")
                 page.wait_for_function(_NEXT_SETTLED_JS)
-                assert page.locator(".fp-row").count() == 0
+                assert page.locator("[data-run-id=run_08conn]").count() == 0
                 assert "acme/connector" not in page.inner_text("body")
 
                 # The old workstation is untouched beside the preview (D7)
@@ -330,6 +436,8 @@ def test_floor_preview_shell_in_real_chrome(
                 assert page.locator(".fp-shell").count() == 0
                 csp.extend(page.evaluate("window.__csp"))
                 ctx.close()
+
+                csp.extend(_check_runs_surface_209(_open, origin, shots))
                 browser.close()
         finally:
             srv = holder.get("srv")

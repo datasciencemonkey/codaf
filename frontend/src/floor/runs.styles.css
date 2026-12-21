@@ -495,7 +495,6 @@
 .fp-run-action {
   flex: none;
   min-height: 28px;
-  margin-right: calc(-1 * var(--space-2));
   padding: 0 var(--space-2);
   --fp-btn-ink: var(--ink-secondary);
   --fp-btn-bg-hover: var(--surface-subtle);
@@ -743,6 +742,10 @@
   border-top: 1px solid var(--rule);
 }
 
+.fp-detail-foot > .fp-run-action {
+  margin-left: auto;
+}
+
 @keyframes fp-fade {
   from {
     opacity: 0;
@@ -883,10 +886,16 @@
   border-radius: 0 var(--radius) var(--radius) 0;
 }
 
+/* The radio fills its label exactly; the workstation's global input width and padding stay out */
 .fp-group-opt input {
   position: absolute;
   inset: 0;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
   margin: 0;
+  padding: 0;
+  border: 0;
   opacity: 0;
   cursor: pointer;
 }
@@ -921,6 +930,7 @@
 .fp-lane-toggle {
   min-height: 32px;
   min-width: 0;
+  overflow: hidden;
   gap: var(--space-2);
   justify-content: flex-start;
   font-size: 15px;
@@ -928,7 +938,12 @@
   --fp-btn-ink: var(--ink);
 }
 
+.fp-lane-toggle .fp-chevron {
+  flex: none;
+}
+
 .fp-lane-name {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

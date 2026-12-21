@@ -94,6 +94,9 @@ export function trackOf(run: TrackInput, now: number): TrackModel {
   let caption: string;
   if (WAITING.has(run.state)) {
     caption = run.needs_you?.reason === "sign_in" ? "Waiting for you · sign in" : "Waiting for you";
+  } else if (run.needs_you?.reason === "sign_in" && (run.state === "dispatched" || run.state === "running")) {
+    // A live Sandbox run while the sign-in is gone: it keeps going but cannot finish
+    caption = `${run.state === "running" ? "Working" : "Starting"} · sign in to finish`;
   } else {
     switch (run.state) {
       case "queued":
