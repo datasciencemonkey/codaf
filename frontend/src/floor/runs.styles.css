@@ -137,6 +137,69 @@
   gap: var(--space-2);
 }
 
+/* ---------------------------------------------------------------- the Cell glyph (§4.3) */
+
+.fp-cell {
+  display: block;
+  flex: none;
+  overflow: visible;
+}
+
+.fp-cell-rings {
+  stroke: var(--rule-strong);
+}
+
+/* The outer band, where results land, is lighter than the guardrail rings */
+.fp-cell-rings circle:nth-last-child(-n + 2) {
+  stroke: var(--rule);
+}
+
+.fp-cell-core {
+  fill: var(--canvas);
+  stroke: var(--rule-strong);
+}
+
+.fp-cell-core[data-started] {
+  stroke: var(--ink-secondary);
+}
+
+.fp-cell-line {
+  stroke: var(--ink-secondary);
+}
+
+.fp-cell-head {
+  fill: var(--ink-secondary);
+  stroke: none;
+}
+
+.fp-cell-line[data-agent="claude"] {
+  stroke: var(--agent-claude);
+}
+
+.fp-cell-line[data-agent="codex"] {
+  stroke: var(--agent-codex);
+}
+
+.fp-cell-head[data-agent="claude"] {
+  fill: var(--agent-claude);
+}
+
+.fp-cell-head[data-agent="codex"] {
+  fill: var(--agent-codex);
+}
+
+.fp-cell-guard {
+  stroke: var(--stop);
+}
+
+.fp-cell-landed {
+  fill: var(--hit);
+}
+
+.fp-cell-stopped {
+  fill: var(--stop);
+}
+
 /* ---------------------------------------------------------------- reduced motion */
 
 @media (prefers-reduced-motion: reduce) {

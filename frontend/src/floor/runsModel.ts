@@ -130,6 +130,21 @@ export function trackOf(run: TrackInput, now: number): TrackModel {
   return { reached, mark, caption, label: `Station ${reached + 1} of 5: ${STATIONS[reached]}`, quiet };
 }
 
+/**
+ * What the guardrails did, in the product's words (§6.6): "1 command blocked", "2 pieces of
+ * content blocked", "1 piece of content flagged, not blocked". Empty when nothing fired.
+ */
+export function guardrailWords(g: RunView["guardrails"]): string[] {
+  const pieces = (n: number) => (n === 1 ? "1 piece" : `${n} pieces`);
+  return [
+    ...(g.hook_denials_total > 0 ? [`${plural(g.hook_denials_total, "command")} blocked`] : []),
+    ...(g.judge_blocked_total > 0 ? [`${pieces(g.judge_blocked_total)} of content blocked`] : []),
+    ...(g.judge_flagged_total > 0 ? [`${pieces(g.judge_flagged_total)} of content flagged, not blocked`] : []),
+  ];
+}
+
+export const AGENT_LABEL: Record<RunView["agent"], string> = { claude: "Claude Code", codex: "Codex" };
+
 /* ---------------------------------------------------------------- repos (D1) */
 
 export interface RepoChips {
