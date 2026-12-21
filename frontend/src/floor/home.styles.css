@@ -1,0 +1,509 @@
+/*
+ * Home (#271): the cover sheet of the Floorplan drawing set. Every class is `fp-home-*` or
+ * `fp-grid-*`; tokens come from styles.css :root. Imported after floor.css.
+ *
+ * The plan above (the interactive grid, the display line, the two actions), and a full-bleed
+ * title strip at the foot in Oat Medium (Navy 800 in dark), the brand's large neutral fields.
+ * The page's column is the Floor's: 720 px at the Floor's x, so Home and the Floor share an edge
+ * and the grid's lines run through it.
+ */
+
+/* ---------------------------------------------------------------- the page */
+
+/* Home stands in for the Floor's stage (the agent panel dims and covers it the same way) */
+.fp-stage.fp-home {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100vh - var(--bar-h));
+  min-height: calc(100svh - var(--bar-h));
+  padding: 0;
+  --fp-grid-line: color-mix(in srgb, var(--ink) 9%, transparent);
+  --fp-grid-lit: color-mix(in srgb, var(--ink) 7%, transparent);
+  --fp-strip: var(--rail);
+}
+
+:root[data-theme="dark"] .fp-stage.fp-home {
+  --fp-grid-line: color-mix(in srgb, var(--ink) 8%, transparent);
+  --fp-grid-lit: color-mix(in srgb, var(--ink) 9%, transparent);
+  --fp-strip: var(--surface-subtle);
+}
+
+/* Home draws its own grid; the Floor's registration dots step aside */
+.fp-shell:has(> .fp-home)::before {
+  display: none;
+}
+
+.fp-home-main {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
+
+/* The Floor column, at the Floor's x: centred with the dock's gutter kept beside it */
+.fp-home-col {
+  width: 100%;
+  max-width: var(--floor-w);
+  margin-left: max(0px, calc((100% - var(--floor-w) - var(--space-7) - var(--agent-w-dock)) / 2));
+}
+
+/* ---------------------------------------------------------------- the grid (InteractiveGrid) */
+
+.fp-grid {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  /* Densest around the column, fading to the edges, as the Floor's dots do */
+  --fp-grid-x: calc(50% - (var(--agent-w-dock) + var(--space-7)) / 2);
+  -webkit-mask-image: radial-gradient(ellipse 72% 78% at var(--fp-grid-x) 42%, #000 38%, transparent 100%);
+  mask-image: radial-gradient(ellipse 72% 78% at var(--fp-grid-x) 42%, #000 38%, transparent 100%);
+}
+
+.fp-grid-line {
+  fill: none;
+  stroke: var(--fp-grid-line);
+  stroke-width: 1;
+}
+
+/*
+ * Magic UI's look on the Floor's clock: a cell lights at once and fades out slowly behind the
+ * pointer. The fade is an animation, not a transition, so it always runs and always ends (a
+ * transition from a value that never painted does not start, and its cell would never leave):
+ * the cell is dropped on its `animationend`. Linear: an ease-out fade leaves no trail.
+ */
+.fp-grid-cell {
+  fill: var(--fp-grid-lit);
+  fill-opacity: 0;
+  animation: fp-grid-fade var(--dur-4) linear;
+}
+
+.fp-grid-cell[data-lit] {
+  fill-opacity: 1;
+  animation: none;
+}
+
+@keyframes fp-grid-fade {
+  from {
+    fill-opacity: 1;
+  }
+
+  to {
+    fill-opacity: 0;
+  }
+}
+
+/* The lit cell's two ink crop corners, as on an approval card; they glide cell to cell */
+.fp-grid-mark {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2;
+  transition: transform var(--dur-1) var(--ease-out);
+}
+
+/* The sheet's registration at rest, for every pointer and none: the same corners, on the lines */
+.fp-grid-frame {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fp-grid-cell,
+  .fp-grid-mark {
+    display: none;
+  }
+
+  /* A link, so floor.css's button rule misses it: no press scale and no arrow travel */
+  .fp-home-open:active,
+  .fp-home-open:hover svg {
+    transform: none;
+  }
+}
+
+/* A wide sheet: the plan runs out to its edges instead of stopping short in Oat */
+@media (min-width: 1920px) {
+  .fp-grid {
+    -webkit-mask-image: radial-gradient(ellipse 92% 96% at var(--fp-grid-x) 42%, #000 58%, transparent 100%);
+    mask-image: radial-gradient(ellipse 92% 96% at var(--fp-grid-x) 42%, #000 58%, transparent 100%);
+  }
+}
+
+/* ---------------------------------------------------------------- the plan: display and actions */
+
+.fp-home-hero {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  padding: var(--space-8) var(--space-5);
+}
+
+/* The one oversized element (Bold): DM Sans 500 on the brand's 8 px type scale, 120 % leading */
+.fp-home-title {
+  margin: 0;
+  font-size: 80px;
+  line-height: 96px;
+  font-weight: 500;
+  letter-spacing: -0.035em;
+  color: var(--ink);
+}
+
+.fp-home-title > span {
+  display: block;
+}
+
+.fp-home-title > span + span {
+  color: var(--ink-muted);
+}
+
+.fp-home-lede {
+  max-width: 34em;
+  margin: var(--space-5) 0 0;
+  font-size: 20px;
+  line-height: 32px;
+  color: var(--ink-secondary);
+  text-wrap: pretty;
+}
+
+.fp-home-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-top: var(--space-6);
+}
+
+/* The one Lava fill on Home: a link (it goes to the Floor), Navy text on Lava (§5.4) */
+.fp-home-open {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: 48px;
+  padding: 0 var(--space-5);
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 15px;
+  line-height: 24px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background-color var(--dur-1) var(--ease-out),
+    transform var(--beat) var(--ease-out);
+}
+
+.fp-home-open:hover {
+  background: var(--accent-hover);
+}
+
+.fp-home-open:active {
+  transform: scale(0.98);
+}
+
+/* The arrow moves 4 px toward the Floor, as a run link's does when it turns real */
+.fp-home-open svg {
+  flex: none;
+  transition: transform var(--dur-2) var(--ease-out);
+}
+
+.fp-home-open:hover svg {
+  transform: translateX(4px);
+}
+
+/* Solid, so the plan's lines never run through it */
+.fp-home-ask {
+  height: 48px;
+  padding: 0 var(--space-3) 0 var(--space-5);
+  gap: var(--space-4);
+  font-size: 15px;
+  line-height: 24px;
+  --fp-btn-bg: var(--canvas);
+  --fp-btn-border: var(--rule-strong);
+  --fp-btn-ink: var(--ink);
+  --fp-btn-bg-hover: var(--surface);
+  --fp-btn-border-hover: var(--ink-muted);
+}
+
+/* ---------------------------------------------------------------- the title strip */
+
+.fp-home-strip {
+  position: relative;
+  padding: 0 var(--space-5) var(--space-7);
+  background: var(--fp-strip);
+  border-top: 1px solid var(--rule-strong);
+}
+
+.fp-home-next {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--space-4);
+  min-height: 96px;
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.fp-home-next-label {
+  color: var(--ink);
+}
+
+/* An action's outcome, under the Next line as on the Floor */
+.fp-home-toast {
+  margin: var(--space-3) 0;
+}
+
+.fp-home-next-text {
+  margin: 0;
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  text-wrap: pretty;
+}
+
+/* Three counts of three cells each, then Connections: the hairlines fall on the grid's pitch */
+.fp-home-counts {
+  display: grid;
+  grid-template-columns: repeat(3, 144px) minmax(0, 1fr);
+  margin: 0;
+}
+
+.fp-home-count {
+  min-width: 0;
+  min-height: 96px;
+  padding: var(--space-4) var(--space-4) var(--space-4) 0;
+}
+
+.fp-home-count + .fp-home-count {
+  padding-left: var(--space-4);
+  border-left: 1px solid var(--rule);
+}
+
+.fp-home-count-label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.fp-home-mark {
+  flex: none;
+  color: var(--ink);
+}
+
+.fp-home-figure {
+  margin: var(--space-2) 0 0;
+  font-family: var(--font-mono);
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.fp-home-counts:not([data-state="ready"]) .fp-home-figure {
+  color: var(--ink-muted);
+}
+
+.fp-home-conns-value {
+  margin: var(--space-2) 0 0;
+}
+
+/* The connection state, as words; it opens the Connections popover */
+.fp-home-conns-btn {
+  position: relative;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  width: 100%;
+  padding: 2px var(--space-6) 2px var(--space-2);
+  margin-left: calc(-1 * var(--space-2));
+  --fp-btn-bg-hover: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+
+.fp-home-conns-caret {
+  position: absolute;
+  top: 50%;
+  right: var(--space-2);
+  margin-top: -5px;
+  color: var(--ink-secondary);
+}
+
+.fp-home-conn {
+  display: grid;
+  grid-template-columns: 8px 88px minmax(0, 1fr);
+  align-items: center;
+  column-gap: var(--space-3);
+  font-weight: 400;
+  text-align: left;
+}
+
+.fp-home-conn-name {
+  color: var(--ink-secondary);
+}
+
+.fp-home-conn-word {
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The top bar's dots: Ok filled when on, a Lava ring when the sign-in ended, dashed unknown */
+.fp-home-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--ink-muted);
+}
+
+.fp-home-dot:is([data-state="on"], [data-state="connected"]) {
+  border-color: var(--ok);
+  background: var(--ok);
+}
+
+.fp-home-dot[data-state="expired"] {
+  border-color: var(--turn);
+}
+
+.fp-home-dot:is([data-state="unknown"], [data-state="not_set_up"]) {
+  border-style: dashed;
+}
+
+/* ---------------------------------------------------------------- breakpoints */
+
+@media (max-width: 1179px) {
+  .fp-home-col {
+    margin-inline: auto;
+  }
+
+  .fp-grid {
+    --fp-grid-x: 50%;
+  }
+
+  .fp-home-title {
+    font-size: 56px;
+    line-height: 64px;
+    letter-spacing: -0.03em;
+  }
+
+  /* No gutter here: the resting pill lies over the strip, which runs on under it */
+  .fp-shell:has(> .fp-agent[data-size="pill"]) .fp-home-strip {
+    padding-bottom: 136px;
+  }
+}
+
+@media (max-width: 640px) {
+  .fp-home-hero {
+    justify-content: flex-start;
+    padding: var(--space-6) var(--space-4) var(--space-7);
+  }
+
+  .fp-home-title {
+    font-size: 36px;
+    line-height: 40px;
+  }
+
+  .fp-home-lede {
+    margin-top: var(--space-4);
+    font-size: 16px;
+    line-height: 24px;
+  }
+
+  .fp-home-actions {
+    flex-direction: column;
+    align-items: stretch;
+    margin-top: var(--space-5);
+  }
+
+  .fp-home-open {
+    justify-content: space-between;
+  }
+
+  .fp-home-ask {
+    justify-content: flex-start;
+  }
+
+  .fp-home-ask .fp-kbd {
+    display: none;
+  }
+
+  .fp-home-strip {
+    padding: 0 var(--space-4) var(--space-5);
+  }
+
+  /* The Floor's room for the resting pill: on Home the strip's own (above) takes its place */
+  .fp-shell:has(> .fp-agent[data-size="pill"]) > .fp-stage.fp-home {
+    padding-bottom: 0;
+  }
+
+  .fp-home-next {
+    grid-template-columns: 44px minmax(0, 1fr);
+    grid-template-areas:
+      "label text"
+      ". action";
+    column-gap: var(--space-3);
+    row-gap: var(--space-2);
+    min-height: 0;
+    padding: var(--space-4) 0;
+  }
+
+  .fp-home-next-label {
+    grid-area: label;
+    align-self: start;
+    padding-top: 4px;
+  }
+
+  .fp-home-next-text {
+    grid-area: text;
+    font-size: 15px;
+    line-height: 24px;
+  }
+
+  .fp-home-next-action {
+    grid-area: action;
+    justify-self: start;
+    min-height: 44px;
+  }
+
+  .fp-home-counts {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .fp-home-count {
+    min-height: 0;
+    padding-right: var(--space-3);
+  }
+
+  .fp-home-count + .fp-home-count {
+    padding-left: var(--space-3);
+  }
+
+  .fp-home-conns {
+    grid-column: 1 / -1;
+  }
+
+  .fp-home-count + .fp-home-conns {
+    padding-left: 0;
+    border-left: 0;
+    border-top: 1px solid var(--rule);
+  }
+
+  /* No room to hang the hover tint outside the column here */
+  .fp-home-conns-btn {
+    min-height: 44px;
+    margin-left: 0;
+    padding-left: 0;
+  }
+}
+
+/* A short window keeps the strip in view: the plan gives up its margins first */
+@media (min-width: 641px) and (max-height: 820px) {
+  .fp-home-hero {
+    padding-block: var(--space-6);
+  }
+}

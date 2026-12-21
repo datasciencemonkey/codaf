@@ -42,3 +42,29 @@ export function useAgentReceiver(receive: AgentReceiver): void {
 export function handOffToAgent(handoff: AgentHandoff): Promise<boolean> {
   return receiver ? receiver(handoff) : Promise.resolve(false);
 }
+
+let opener: (() => (() => void) | null) | null = null;
+
+/**
+ * The agent panel: let Home's "Tell the agent what to validate" (#271) open it to the dock with
+ * the composer focused, as ⌘J does. Pass null while the panel draws nothing (the first-run stage
+ * owns the composer then).
+ */
+export function useAgentOpener(open: (() => void) | null): void {
+  const latest = useRef(open);
+  latest.current = open;
+  useEffect(() => {
+    const mine = () => latest.current;
+    opener = mine;
+    return () => {
+      if (opener === mine) opener = null;
+    };
+  }, []);
+}
+
+/** Open the agent panel's composer; false when no panel can show one right now. */
+export function openAgentComposer(): boolean {
+  const open = opener?.() ?? null;
+  open?.();
+  return open !== null;
+}

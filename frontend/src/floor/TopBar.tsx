@@ -6,9 +6,14 @@ import type { ConnectionsSummary } from "./connectionsText";
 /**
  * The Floor's top bar (spec §2.10): the mark and name, the one Connections control, ⌘K, the
  * theme and the Agent sheet. No refresh button: data refreshes itself, and a failure shows in
- * the Next line with "Try again".
+ * the Next line with "Try again". The mark and name link Home (#271) and are every page's h1:
+ * the same element on both, so a keyboard user who follows the link keeps their focus on it.
  */
 export interface TopBarProps {
+  /** Home is the page under the bar. */
+  home: boolean;
+  /** Home's hash, keeping a development fake. */
+  homeHref: string;
   connections: ConnectionsSummary;
   devMode: boolean;
   theme: ThemeMode;
@@ -53,6 +58,8 @@ export function ConnectionsControl({ connections, onOpen }: { connections: Conne
 }
 
 export function TopBar({
+  home,
+  homeHref,
   connections,
   devMode,
   theme,
@@ -62,13 +69,16 @@ export function TopBar({
   onOpenAgent,
 }: TopBarProps) {
   const themeLabel = `Switch to ${theme === "light" ? "dark" : "light"} theme`;
+  const brand = (
+    <a className="fp-brand-link" href={homeHref} aria-current={home ? "page" : undefined}>
+      <PartyFactMark className="fp-brand-mark" />
+      <span className="fp-brand-name">PartyFact</span>
+    </a>
+  );
   return (
     <header className="fp-bar">
       <div className="fp-bar-start">
-        <h1 className="fp-brand">
-          <PartyFactMark className="fp-brand-mark" />
-          <span className="fp-brand-name">PartyFact</span>
-        </h1>
+        <h1 className="fp-brand">{brand}</h1>
         {devMode && <span className="fp-tag fp-dev">Dev mode</span>}
       </div>
       <div className="fp-bar-mid">

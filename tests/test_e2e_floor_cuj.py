@@ -75,6 +75,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import threading
@@ -154,7 +155,7 @@ document.addEventListener('securitypolicyviolation', (e) => window.__csp.push(e.
 # sideways. [] means contained.
 _FLOOR_VIOLATIONS_JS = """() => {
     const out = [];
-    for (const box of document.querySelectorAll('.fp-bar, .fp-floor')) {
+    for (const box of document.querySelectorAll('.fp-bar, .fp-floor, .fp-home-col')) {
         const b = box.getBoundingClientRect();
         for (const el of box.querySelectorAll('*')) {
             const r = el.getBoundingClientRect();
@@ -221,7 +222,6 @@ INSERT INTO codaf.events (team_id, launched_by, factory_id, run_id, source, type
 # hash -> (the Floor's hash, what it opens: an overlay's dialog name, "dock" for the agent panel).
 # The old Chat's hash comes last: the docked panel is remembered for the next load.
 _LEGACY_LANDINGS: dict[str, tuple[str, str | None]] = {
-    "#home": ("#floor", None),
     "#launch": ("#floor", None),
     "#tracks": ("#floor", None),  # one of Home's section anchors
     "#attention": ("#floor", None),
@@ -486,6 +486,31 @@ _NEXT_SETTLED_JS = """() => {
     const line = document.querySelector('[data-testid=next-line]');
     return line && !line.textContent.includes('Checking');
 }"""
+
+# Home (#271): its Next line has read, and so have its counts
+_HOME_SETTLED_JS = """() => {
+    const line = document.querySelector('[data-testid=home-next]');
+    const counts = document.querySelector('.fp-home-counts');
+    return line && !line.textContent.includes('Checking') && counts?.dataset.state === 'ready';
+}"""
+
+_HOME_COUNTS_JS = """() => Object.fromEntries([...document.querySelectorAll('.fp-home-count')]
+    .map((c) => [c.querySelector('dt'), c.querySelector('dd')].map((e) => e.textContent.trim())))"""
+
+# The grid's lines run through the column's edge and end on the title strip's top, on a line
+_GRID_ALIGNED_JS = """() => {
+    const at = (s) => document.querySelector(s).getBoundingClientRect();
+    const p = document.querySelector('.fp-grid pattern');
+    const mod = (v) => ((Math.round(v) % 48) + 48) % 48;
+    const got = [mod(at('.fp-home-title').left - at('.fp-home').left), Number(p.getAttribute('x')),
+        mod(at('.fp-home-strip').top - at('.fp-home').top), Number(p.getAttribute('y'))];
+    const ok = Math.abs(got[0] - got[1]) <= 1 && Math.abs(got[2] - got[3]) <= 1;
+    return ok;
+}"""
+
+# The display line never runs past the column, at any size
+_TITLE_FITS_JS = """() => [...document.querySelectorAll('.fp-home-title, .fp-home-title > span')]
+    .every((s) => s.scrollWidth <= s.clientWidth + 1)"""
 
 
 # A mock github.com behind the real vault: the device flow stays pending until the test approves
@@ -2132,10 +2157,82 @@ def test_floor_first_session_in_real_chrome(
         page.wait_for_function(_NEXT_SETTLED_JS)
         assert page.locator("section.fp-first").count() == 0
         seen.csp.extend(page.evaluate("window.__csp"))
+
+        # Home (#271): the brand opens it. It says what the Floor says, from the same reads,
+        # keeps Lava on Open the Floor, and the grid lights under the pointer
+        floor_next = page.locator(".fp-next-text").inner_text()
+        page.get_by_role("banner").get_by_role("link", name="PartyFact").click()
+        home = page.get_by_test_id("home")
+        home.wait_for()
+        page.wait_for_function(_HOME_SETTLED_JS)
+        assert page.evaluate("location.hash") == "#home"
+        assert page.locator(".fp-home-next-text").inner_text() == floor_next
+        assert page.evaluate(_HOME_COUNTS_JS) == {
+            "Needs you": "0",
+            "Working": "0",
+            "Shipped": "1",
+            "Connections": "DatabricksSigned inGitHubConnected",
+        }
+        assert page.locator(".fp-home-open, .fp-next-action").count() == 1
+        aligned = _GRID_ALIGNED_JS.replace("return ok", "return got")
+        assert page.evaluate(_GRID_ALIGNED_JS), page.evaluate(aligned)
+        title = home.get_by_role("heading", level=2).bounding_box()
+        assert title is not None
+        for step in range(13):  # a sweep across 13 cells of the column leaves at most 8 behind it
+            page.mouse.move(title["x"] + 24 + step * 48, title["y"] - 24)
+        assert page.locator(".fp-grid-cell[data-lit]").count() == 1
+        assert 1 < page.locator(".fp-grid-cell").count() <= 8
+        page.mouse.move(title["x"] + 120, title["y"] - 72)
+        page.wait_for_timeout(300)
+        page.screenshot(path=str(shots / "271-home-hover-1440x900-light.png"))
+        # The second action opens the agent's composer, docked beside Home
+        if page.locator(".fp-agent").get_attribute("data-size") != "pill":
+            page.get_by_role("button", name="Close the agent panel").click()
+        assert page.locator(".fp-agent").get_attribute("data-size") == "pill"
+        home.get_by_role("button", name="Tell the agent what to validate").click()
+        assert page.locator(".fp-agent").get_attribute("data-size") == "dock"
+        focused = page.evaluate("document.activeElement.getAttribute('aria-label')")
+        assert focused == "Message to the agent"
+        page.get_by_role("button", name="Close the agent panel").click()
+        # ⌘K goes to the Floor and back; Open the Floor is a plain link to it
+        for command, landing in (("Open the Floor", "#floor"), ("Home", "#home")):
+            page.keyboard.press("Control+k")
+            page.get_by_role("option", name=re.compile(f"{command}$")).click()
+            page.wait_for_function(f"() => location.hash === '{landing}'")
+        assert home.get_by_role("link", name="Open the Floor").get_attribute("href") == "#floor"
+        # Reduced motion: the grid is drawn, and nothing lights
+        page.emulate_media(reduced_motion="reduce")
+        page.mouse.move(title["x"] + 200, title["y"] - 24)
+        page.mouse.move(title["x"] + 300, title["y"] - 24)
+        assert page.locator(".fp-grid-cell").count() == 0
+        assert page.locator(".fp-grid pattern").count() == 1
+        seen.csp.extend(page.evaluate("window.__csp"))
         ctx.close()
 
         # 7. Past the walkthrough, the composer floats (#265), on this install's shipped run
         _check_floating_composer_265(browser, origin, seen, shots)
+
+        # Home on any screen, fresh from its URL; at rest nothing runs, a lit cell included
+        for theme in THEMES:
+            for name, size in views(VIEWS).items():
+                init = f"{_MOTION_PROBE};{_PAST_FIRST_RUN}"
+                ctx, pg = _open_page(browser, origin, seen, size, theme, "/#home", init)
+                pg.wait_for_function(_HOME_SETTLED_JS)
+                violations = pg.evaluate(_FLOOR_VIOLATIONS_JS)
+                assert violations == [], f"Layout overflow on Home at {name}: {violations[:5]}"
+                assert pg.evaluate(_TITLE_FITS_JS), name
+                pg.screenshot(path=str(shots / f"271-home-{name}-{theme}.png"))
+                if size[0] >= 1180:
+                    box = pg.get_by_test_id("home").get_by_role("heading", level=2).bounding_box()
+                    assert box is not None
+                    pg.mouse.move(box["x"] + 200, box["y"] - 24)
+                    pg.mouse.move(box["x"] + 260, box["y"] - 24)
+                    pg.locator(".fp-grid-cell[data-lit]").wait_for()
+                    _at_rest(pg)
+                    assert pg.locator(".fp-grid-cell").count() == 1  # the faded cells are gone
+                    pg.screenshot(path=str(shots / f"271-home-hover-{name}-{theme}.png"))
+                seen.csp.extend(pg.evaluate("window.__csp"))
+                ctx.close()
         browser.close()
 
     rows = _first_session_rows(pg_dsn)

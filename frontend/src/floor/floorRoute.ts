@@ -7,7 +7,11 @@
  *   #floor/connections         the Connections popover
  *   #floor/agent               the Agent sheet
  *   #floor/guardrails[/<id>]   the Guardrails sheet, optionally beside one run's counts (S6)
+ *   #home[/<overlay>]          Home (#271), with the same overlays over it; a run is focused
+ *                              only on the Floor
  *   ?repo=<owner/repo>&group=status|repo&fake=<scenario>
+ *
+ * The bare URL opens the Floor (S9, #249); Home is reached from the brand and ⌘K.
  */
 export type FloorOverlay = "connections" | "agent" | "guardrails";
 export type FloorGroup = "status" | "repo";
@@ -21,6 +25,8 @@ export interface FloorRoute {
   fake: string | null;
   /** The run whose guardrail counts opened the Guardrails sheet; absent otherwise. */
   guardrailsRunId?: string;
+  /** Home (#271) instead of the Floor; absent on the Floor. */
+  home?: true;
 }
 
 export interface ParsedFloorHash {
@@ -42,7 +48,6 @@ const HOME_SECTIONS = ["run", "layers", "back", "tracks", "before"] as const;
  */
 export const LEGACY_FLOOR_REDIRECTS: Readonly<Record<string, { path: string; agentDock?: true }>> = {
   "": { path: "" },
-  home: { path: "" },
   launch: { path: "" },
   ...Object.fromEntries(HOME_SECTIONS.map((id) => [id, { path: "" }])),
   workspace: { path: "", agentDock: true },
@@ -62,6 +67,7 @@ const OVERLAYS: ReadonlySet<string> = new Set<FloorOverlay>(["connections", "age
 
 /** The hash for a route. Defaults (no filter, status grouping, no fake) are left out. */
 export function floorHash(route: FloorRoute): string {
+  const home = route.home === true && !route.focusedRunId;
   const path = route.focusedRunId
     ? `/run/${encodeURIComponent(route.focusedRunId)}`
     : route.overlay === "guardrails" && route.guardrailsRunId
@@ -74,7 +80,7 @@ export function floorHash(route: FloorRoute): string {
   if (route.group === "repo") query.set("group", "repo");
   if (route.fake) query.set("fake", route.fake);
   const qs = query.toString();
-  return `#floor${path}${qs ? `?${qs}` : ""}`;
+  return `${home ? "#home" : "#floor"}${path}${qs ? `?${qs}` : ""}`;
 }
 
 /** A percent-decoded path segment, or null when it is malformed (it must never throw). */
@@ -87,7 +93,9 @@ function decodeSegment(segment: string): string | null {
 }
 
 export function parseFloorHash(hash: string): ParsedFloorHash {
-  const raw = hash.replace(/^#\/?/, "").replace(/^floor\/?/, "");
+  const bare = hash.replace(/^#\/?/, "");
+  const home = /^home(?=$|[/?])/.test(bare);
+  const raw = home ? bare.replace(/^home\/?/, "") : bare.replace(/^floor\/?/, "");
   const [pathPart, queryPart = ""] = raw.split("?", 2);
   const path = pathPart.replace(/\/+$/, "");
   const query = new URLSearchParams(queryPart);
@@ -121,6 +129,8 @@ export function parseFloorHash(hash: string): ParsedFloorHash {
     group,
     fake: query.get("fake") || null,
     ...(guardrailsRunId ? { guardrailsRunId } : {}),
+    // A run is only ever focused on the Floor: #home/run/<id> opens it there
+    ...(home && !focusedRunId ? { home: true as const } : {}),
   };
   return { route, canonical: floorHash(route), agentDock, groupSet: query.has("group") };
 }

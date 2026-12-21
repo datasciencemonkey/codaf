@@ -120,13 +120,15 @@ One route. Everything else is a popover, a sheet or a panel over it.
 
 | Old hash | New destination |
 |---|---|
-| bare URL, `#home`, Home section anchors, `#launch` | `#floor` |
+| bare URL, Home section anchors, `#launch` | `#floor` |
 | `#workspace` | `#floor`, agent panel docked |
 | `#attention`, `#factories` | `#floor` |
 | `#settings` | `#floor/connections` |
 | `#skills`, `#settings/preferences` | `#floor/agent` |
 | `#terminal` | `#floor` (the terminal is unrouted; its code is kept) |
 | any unknown hash | `#floor` |
+
+**Home (#271, after S9).** `#home` opens a Home page again, now in front of the Floor rather than a long scroll: the brand in the top bar links it and ⌘K has "Home". It shows the Floor's own Next line, counts and sign-ins on an interactive grid, with "Open the Floor" as its one Lava action and "Tell the agent what to validate" opening the composer. `#home/<overlay>` opens Connections, Agent or Guardrails over it; a run is only ever focused on the Floor. The bare URL still opens the Floor (the owner may flip that). See `frontend/DESIGN.md` (Home) and `project-knowhow/home-271.md`.
 
 ### 2.2 Home and Launch: merge, then drop the routes
 
@@ -539,7 +541,7 @@ On a phone the same content stacks: stations as a five-dot row, the two cards on
 ### 2.10 Top bar, command palette, notifications
 
 - **Top bar (56 px):** the mark and name, the Connections control, ⌘K, the theme toggle, "Agent ⚙". No refresh button (data refreshes itself; a failure shows in the Next line with "Try again"). The desktop-notifications toggle moves into the Agent sheet's Work section.
-- **Command palette:** Go to run…, Show runs for <repo>, Group by status / repo, Ask the agent, Connections, Agent settings, Guardrails, Switch theme, Pause / resume new runs.
+- **Command palette:** Go to run…, Show runs for <repo>, Group by status / repo, Ask the agent, Connections, Agent settings, Guardrails, Switch theme, Pause / resume new runs, and Home (Open the Floor while on Home, #271).
 - **Toasts:** one at a time, under the Next line, for the result of an action ("Run cancelled."). Errors read "Couldn't … Try again." and never show a raw status code.
 - **Browser tab title and desktop notifications:** keep `useAttentionTitle` and `useAttentionNotifications`, fed by approvals.
 
