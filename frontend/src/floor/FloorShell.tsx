@@ -164,7 +164,7 @@ export function FloorShell() {
 
   // Home (#271): the brand links it; its second action opens the agent's composer, which is on
   // the Floor's first-run stage while the tutorial holds the panel
-  const homeHref = floorHash({ ...route, home: true, focusedRunId: null, overlay: null });
+  const homeHref = floorHash({ ...route, home: true, focusedRunId: null, overlay: null, archive: undefined });
   const askAgent = () => {
     if (openAgentComposer()) return;
     navigate({ home: undefined });
