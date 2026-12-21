@@ -6,15 +6,20 @@ three routes move it as one unit, so no attempt is left on the Floor without the
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+from pathlib import Path
 from typing import Any
 
 import httpx
 import psycopg
 import pytest
 
+import codaf.worker.loop as loop_mod
 from codaf.auth.middleware import issue_csrf_token
+from codaf.evidence.tree import EvidenceTreeError
+from codaf.execution.sandbox import SandboxTarget
 from test_floorplan_views_198 import (
     BASE_URL,
     OWNER,
@@ -30,6 +35,7 @@ from test_floorplan_views_198 import (
     _run,
     _ticket,
 )
+from test_worker_publish_145 import _committing_agent, _Rig, _seed, _worker
 
 
 async def _delete(app: Any, path: str) -> httpx.Response:
@@ -268,3 +274,41 @@ async def test_delete_refuses_while_the_chain_is_shown_or_a_writer_may_remain(
         409, "The worker is still finishing this run. Try again in a minute.")
     cur = await db_conn.execute("SELECT count(*) FROM codaf.runs")
     assert await cur.fetchone() == (3,)
+
+
+async def test_the_worker_reports_a_run_busy_until_it_stops_writing_to_it(
+    pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = asyncio.Event()
+
+    async def stalled(*_a: object) -> dict[str, Any]:
+        await release.wait()
+        raise EvidenceTreeError("evidence build timed out")
+
+    monkeypatch.setattr(loop_mod, "_build_evidence_pack", stalled)
+    await _seed(db_conn, track="mcpm")
+    rig = _Rig(tmp_path)
+    rig.agent = _committing_agent(rig)
+    worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
+    while_dispatching: list[frozenset[str]] = []
+    create = SandboxTarget.create
+
+    async def spy(self: SandboxTarget, **kwargs: Any) -> Any:
+        while_dispatching.append(worker.busy_run_ids())
+        return await create(self, **kwargs)
+
+    monkeypatch.setattr(SandboxTarget, "create", spy)
+    try:
+        assert worker.busy_run_ids() == frozenset()
+        await worker.tick()
+        assert while_dispatching == [{"run_p1"}]  # before its Sandbox is even recorded
+        assert worker.busy_run_ids() == {"run_p1"}  # executing
+        await asyncio.wait({a.task for a in worker._active.values()}, timeout=10)
+        await worker.tick()  # in review: its evidence pack is still building
+        assert worker.busy_run_ids() == {"run_p1"}
+        release.set()
+        await asyncio.gather(*worker._evidence_tasks)
+        assert worker.busy_run_ids() == frozenset()
+    finally:
+        release.set()
+        await worker.stop()

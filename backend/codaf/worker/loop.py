@@ -70,6 +70,8 @@ DEFAULT_RUN_RETENTION_DAYS = 14
 PR_CHECK_INTERVAL_SECONDS = 300.0
 PR_CHECK_BATCH = 20
 PR_CHECK_TIMEOUT_SECONDS = 10.0  # one slow GitHub answer ends the pass, not the worker tick
+# An evidence pack's background task is named after its run (busy_run_ids reads it back)
+EVIDENCE_TASK_PREFIX = "codaf-evidence-"
 _REPO_SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 TargetResolver = Callable[[str, dict[str, Any]], ExecutionTarget | None]
@@ -218,6 +220,8 @@ class FactoryWorker:
         self._evidence_tasks: set[asyncio.Task[None]] = set()
         # #267: start_leader's recovery of the runs a previous worker left has not succeeded yet
         self._interrupted_pending = False
+        # The queued run dispatch_queued_runs is moving to a Sandbox, until it is in _active
+        self._dispatching: str | None = None
 
     def wake(self) -> None:
         """Immediately wake the worker loop after intake, approval, or input events."""
@@ -235,6 +239,17 @@ class FactoryWorker:
             await active.target.cancel(active.handle)
         await self._record_attempt(active.target, active=active)
         return True
+
+    def busy_run_ids(self) -> frozenset[str]:
+        """Runs this worker may still write to (#266): being dispatched, executing, or building
+        an evidence pack. Deleting a run waits until it is none of these."""
+        building = {
+            t.get_name().removeprefix(EVIDENCE_TASK_PREFIX)
+            for t in self._evidence_tasks
+            if not t.done()
+        }
+        dispatching = {self._dispatching} if self._dispatching else set()
+        return frozenset({*self._active, *building, *dispatching})
 
     @property
     def fencing_epoch(self) -> int:
@@ -644,6 +659,7 @@ class FactoryWorker:
 
     async def dispatch_queued_runs(self) -> list[str]:
         """Evaluate the 6-check Gate on queued runs and launch approved executions."""
+        self._dispatching = None
         if not await self._require_live_lease() or self._target_resolver is None:
             return []
         dispatched: list[str] = []
@@ -671,6 +687,7 @@ class FactoryWorker:
         for (
             run_id, _team_id, owner, factory_id, issue_num, _target_name, base_sha, run_intent
         ) in queued_rows:
+            self._dispatching = None
             if not await self._require_live_lease():
                 break
             async with acquire_connection(self._conn) as db:
@@ -845,6 +862,7 @@ class FactoryWorker:
                 )
                 if await cas_cur.fetchone() is None:
                     continue
+                self._dispatching = run_id
 
                 pref_ctx = await PreferenceStore(db).format_prompt_context(
                     owner=str(owner), factory_id=factory_id
@@ -997,6 +1015,7 @@ class FactoryWorker:
             )
             dispatched.append(run_id)
 
+        self._dispatching = None
         return dispatched
 
     async def reconcile_active_runs(self) -> list[dict[str, Any]]:
@@ -1570,7 +1589,7 @@ class FactoryWorker:
                         origin_bare=origin_bare,
                         pr_url=outcome.pr_url,
                     ),
-                    name=f"codaf-evidence-{active.run_id}",
+                    name=f"{EVIDENCE_TASK_PREFIX}{active.run_id}",
                 )
                 self._evidence_tasks.add(task)
                 task.add_done_callback(self._evidence_tasks.discard)
