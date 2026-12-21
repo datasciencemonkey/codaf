@@ -1014,6 +1014,25 @@
         }
       }
     },
+    "/api/conversation/new": {
+      "post": {
+        "tags": [
+          "floorplan"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/conversation/memory/reset": {
       "post": {
         "tags": [
@@ -1416,6 +1435,82 @@
           "floorplan"
         ],
         "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/conversation/earlier": {
+      "get": {
+        "tags": [
+          "floorplan"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EarlierConversationsView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/conversation/earlier/{conversation_id}": {
+      "get": {
+        "tags": [
+          "floorplan"
+        ],
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Conversation Id"
+            }
+          },
           {
             "name": "before",
             "in": "query",
@@ -4200,6 +4295,77 @@
           "request"
         ],
         "title": "DraftTicketsRequest"
+      },
+      "EarlierConversationView": {
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "title": "Conversation Id",
+            "description": "Read its turns at /api/conversation/earlier/{conversation_id}"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title",
+            "description": "The owner's first message in it, cut to 120 characters; render as text"
+          },
+          "started_at": {
+            "type": "string",
+            "title": "Started At",
+            "description": "Its first turn"
+          },
+          "ended_at": {
+            "type": "string",
+            "title": "Ended At",
+            "description": "When New conversation replaced it"
+          },
+          "turn_count": {
+            "type": "integer",
+            "title": "Turn Count",
+            "description": "The owner's messages in it, each with the agent's reply"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "conversation_id",
+          "title",
+          "started_at",
+          "ended_at",
+          "turn_count"
+        ],
+        "title": "EarlierConversationView",
+        "description": "One conversation New conversation replaced (#303). Read-only: no route writes to it."
+      },
+      "EarlierConversationsView": {
+        "properties": {
+          "conversations": {
+            "items": {
+              "$ref": "#/components/schemas/EarlierConversationView"
+            },
+            "type": "array",
+            "title": "Conversations",
+            "description": "Newest first, at most 50"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "description": "Every earlier conversation that has turns"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "conversations",
+          "total"
+        ],
+        "title": "EarlierConversationsView"
       },
       "EvidenceFileLink": {
         "properties": {

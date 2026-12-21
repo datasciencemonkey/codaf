@@ -28,7 +28,12 @@ from codaf.agentbricks.asgi import asgi_request
 from codaf.agentbricks.memory import DEFAULT_SUMMARY_MODEL, MemoryPolicy
 from codaf.agentbricks.prompt import GENIE_PREAMBLE
 from codaf.agentbricks.routing import RouteDecision
-from codaf.agentbricks.store import AGENTBRICKS_SCHEMA, build_engine, owner_session_id
+from codaf.agentbricks.store import (
+    AGENTBRICKS_SCHEMA,
+    build_engine,
+    conversation_session_id,
+    owner_session_id,
+)
 from codaf.db.repos import FactoryConfig, FactoryRepo
 from codaf.interfaces.main_agent import (
     MAIN_AGENT_TOOLS,
@@ -37,7 +42,13 @@ from codaf.interfaces.main_agent import (
     MainAgentTurn,
 )
 from codaf.llm.ticket_drafter import TicketDrafter
-from codaf.memory.conversation import SUMMARY_BEGIN, SUMMARY_END, owner_conversation_id
+from codaf.memory.conversation import (
+    SUMMARY_BEGIN,
+    SUMMARY_END,
+    ConversationSummaryStore,
+    owner_conversation_id,
+    start_new_conversation,
+)
 from codaf.memory.preferences import PreferenceStore
 
 WS = "https://ws.cloud.databricks.com"
@@ -176,6 +187,43 @@ async def test_every_turn_continues_the_owners_one_conversation(
     assert await cur.fetchall() == [(conv_id,)]
     cur = await seeded.execute("SELECT session_id FROM agentbricks.agent_sessions")
     assert await cur.fetchall() == [(owner_session_id(OWNER),)]
+
+
+async def test_a_new_conversation_starts_the_agent_fresh_and_keeps_learned_preferences(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    """#303: after New conversation the model sees neither the earlier turns nor their summary,
+    in a session of its own; the owner's preferences carry over."""
+    store = PreferenceStore(seeded)
+    pref = await store.suggest_quarantined(
+        principal="owner_browser", team_id="default", owner=OWNER, factory_id="codaf-live",
+        pref_key="tone", value_text="Answer in terse bullet points", raw_signal="be terse",
+        source_type="human_prefer",
+    )
+    await store.activate(pref_id=pref["pref_id"], owner=OWNER, principal="owner_browser")
+    gateway = FakeGateway([text("Noted.")])
+    agent = _agent(seeded, ab_engine, gateway)
+    earlier = owner_conversation_id(OWNER)
+    try:
+        await agent.run_turn(_turn("Remember the codeword PELICAN"))
+        await ConversationSummaryStore(seeded).save(
+            owner=OWNER, team_id="default", factory_id=None, conversation_id=earlier,
+            summary="Codeword PELICAN.", through_seq=2, model="m",
+        )
+        fresh = await start_new_conversation(seeded, owner=OWNER, team_id="default")
+        done = (await _run(agent, _turn("What was the codeword?")))[-1]
+    finally:
+        await agent.aclose()
+    assert fresh not in {None, earlier} and done.payload["conversation_id"] == fresh
+    messages = gateway.requests[-1]["body"]["messages"]
+    assert [m["role"] for m in messages] == ["system", "user"]  # no replay, no summary
+    assert "PELICAN" not in json.dumps(messages)
+    assert "Answer in terse bullet points" in messages[0]["content"]
+    cur = await seeded.execute("SELECT session_id FROM agentbricks.agent_sessions")
+    assert {r[0] for r in await cur.fetchall()} == {
+        owner_session_id(OWNER), conversation_session_id(OWNER, str(fresh))}
+    cur = await seeded.execute("SELECT conversation_id, count(*) FROM codaf.turns GROUP BY 1")
+    assert dict(await cur.fetchall()) == {earlier: 2, fresh: 2}
 
 
 async def test_the_model_sees_only_the_latest_turns_however_long_the_conversation(

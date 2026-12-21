@@ -801,6 +801,27 @@ MIGRATION_V186_SQL: tuple[str, ...] = (
     WHERE config ? 'mcp_services'
     """,
 )
+MIGRATION_V187_SQL: tuple[str, ...] = (
+    # #303: New conversation, an optional fresh start (codaf.memory.conversation). A row the
+    # owner started with it has started_at; the owner's #206 conversation and the threads before
+    # it have none (the timeline before the first fresh start). ended_at is set when a newer one
+    # replaced it: read-only from then on. At most one started, unended row per owner: the
+    # current pointer (none: the #206 conversation is still current).
+    "ALTER TABLE codaf.conversations ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ",
+    "ALTER TABLE codaf.conversations ADD COLUMN IF NOT EXISTS ended_at TIMESTAMPTZ",
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS conversations_one_current_per_owner
+    ON codaf.conversations (launched_by)
+    WHERE started_at IS NOT NULL AND ended_at IS NULL
+    """,
+    # The conversation reads (current and earlier) page one conversation's turns
+    """
+    CREATE INDEX IF NOT EXISTS idx_codaf_a2ui_surfaces_conversation_turns
+    ON codaf.a2ui_surfaces (launched_by, conversation_id, surface_id, envelope_seq)
+    INCLUDE (created_at)
+    WHERE conversation_id IS NOT NULL
+    """,
+)
 
 # --- PartyFact build-plan issue 9 (partner skills, UC publish; #181/#187): versions 191–199 ----
 MIGRATION_V191_SQL: tuple[str, ...] = (
@@ -945,6 +966,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (184, "floor_turn_links_and_pr_state", MIGRATION_V184_SQL),
     (185, "factory_repo_owner_name", MIGRATION_V185_SQL),
     (186, "factory_config_drop_mcp_services", MIGRATION_V186_SQL),
+    (187, "conversations_per_owner", MIGRATION_V187_SQL),
     (191, "skills_settings_and_additions", MIGRATION_V191_SQL),
     (192, "builtin_skills_pack", MIGRATION_V192_SQL),
 )

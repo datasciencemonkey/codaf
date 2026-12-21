@@ -16,6 +16,16 @@ Runs stay the durable history; the conversation is the operator talking to the a
   It never reaches the Gate, an approval, a tool argument or the preference store. The owner
   can empty it (``POST /api/conversation/memory/reset``, #220): ``reset`` marks every turn so
   far as covered, so nothing said before the reset is summarized again.
+* **New conversation** (#303, optional). ``start_new_conversation`` ends the current
+  conversation and starts a fresh one with a new id, so a new Agent Bricks session
+  (``agentbricks.store.conversation_session_id``), no summary and no Genie conversation: all
+  three are keyed per conversation. Learned preferences are the owner's and carry over. There is
+  still one current conversation (the pointer: the one started, unended row, migration 187;
+  without one it is the #206 conversation above); earlier ones are read-only (no route writes
+  them, and a turn always goes to the current one), and their turns' run links, approvals and
+  receipts still resolve, because those are keyed by turn, not by conversation. The timeline
+  before the first fresh start (the #206 conversation and the threads before it) reads back as
+  one earlier conversation under the #206 id.
 """
 
 from __future__ import annotations
@@ -24,7 +34,9 @@ import hashlib
 import json
 import re
 import unicodedata
+import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from codaf.db.pool import DbTarget, acquire_connection
@@ -108,6 +120,225 @@ def _blocks_text(blocks: Any) -> str:
     ).strip()
 
 
+# --- The current conversation and New conversation (#303) ------------------------------------
+
+# How many earlier conversations ``earlier_conversations`` lists (newest first)
+EARLIER_LIMIT = 50
+_TITLE_CHARS = 120
+# The surfaces of the timeline before the first New conversation: every chat surface of the owner
+# whose conversation was not started with New conversation (``a`` is codaf.a2ui_surfaces)
+_BEFORE_FIRST_FRESH_START = """
+    NOT EXISTS (
+        SELECT 1 FROM codaf.conversations s
+        WHERE s.conversation_id = a.conversation_id AND s.launched_by = a.launched_by
+          AND s.started_at IS NOT NULL
+    )
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationScope:
+    """Which of the owner's chat surfaces (``codaf.a2ui_surfaces``) one conversation holds."""
+
+    conversation_id: str
+    # The #206 conversation: the whole timeline before the first New conversation
+    before_first_fresh_start: bool
+    # ...while it is still current, so no conversation was started yet and nothing is excluded
+    # (the read stays index 184's, as before #303)
+    nothing_started: bool = False
+
+    def where(self) -> tuple[str, tuple[str, ...]]:
+        """A SQL condition on ``codaf.a2ui_surfaces a`` (a constant string) and its parameters."""
+        if self.nothing_started:
+            return "TRUE", ()
+        if self.before_first_fresh_start:
+            return _BEFORE_FIRST_FRESH_START, ()
+        return "a.conversation_id = %s", (self.conversation_id,)
+
+
+def conversation_scope(
+    owner: str, conversation_id: str, *, current: bool = False
+) -> ConversationScope:
+    """``current``: ``conversation_id`` is the owner's current one. If that is the #206
+    conversation, no conversation was started (one transaction ends the current one and starts
+    the next, so started rows and the pointer come together)."""
+    before = conversation_id == owner_conversation_id(owner)
+    return ConversationScope(conversation_id, before, nothing_started=before and current)
+
+
+async def current_conversation_id(conn: DbTarget, *, owner: str) -> str:
+    """The owner's current conversation: the newest one New conversation started, else the
+    owner's one conversation from #206 (the derived id, so no row is needed)."""
+    async with acquire_connection(conn) as db:
+        cur = await db.execute(
+            """
+            SELECT conversation_id FROM codaf.conversations
+            WHERE launched_by = %s AND started_at IS NOT NULL AND ended_at IS NULL
+            """,
+            (owner,),
+        )
+        row = await cur.fetchone()
+    return str(row[0]) if row else owner_conversation_id(owner)
+
+
+async def _has_turns(db: Any, *, owner: str, scope: ConversationScope) -> bool:
+    where, params = scope.where()
+    cur = await db.execute(
+        "SELECT EXISTS (SELECT 1 FROM codaf.a2ui_surfaces a "  # noqa: S608 (constant fragment)
+        f"WHERE a.launched_by = %s AND a.conversation_id IS NOT NULL AND {where})",
+        (owner, *params),
+    )
+    row = await cur.fetchone()
+    return bool(row and row[0])
+
+
+async def start_new_conversation(conn: DbTarget, *, owner: str, team_id: str) -> str | None:
+    """New conversation: end the current one (read-only from then on) and make a fresh one
+    current. Returns the new id, or ``None`` when the current one has no turns yet (it is
+    already fresh, so nothing changes and no empty conversation is filed). The caller makes sure
+    no turn is in flight (``api/a2ui.py``), so a reply never lands after its conversation ended.
+    """
+    async with acquire_connection(conn) as db, db.transaction():
+        current = await current_conversation_id(db, owner=owner)
+        scope = conversation_scope(owner, current, current=True)
+        if not await _has_turns(db, owner=owner, scope=scope):
+            return None
+        # One NOW() for the transaction: the old one ends exactly when the new one starts
+        await db.execute(
+            """
+            UPDATE codaf.conversations SET ended_at = NOW(), updated_at = NOW()
+            WHERE launched_by = %s AND started_at IS NOT NULL AND ended_at IS NULL
+            """,
+            (owner,),
+        )
+        fresh = f"conv_{uuid.uuid4().hex}"
+        await db.execute(
+            """
+            INSERT INTO codaf.conversations
+              (conversation_id, team_id, launched_by, mode, title, started_at)
+            VALUES (%s, %s, %s, 'plan_coding', '', NOW())
+            """,
+            (fresh, team_id, owner),
+        )
+    return fresh
+
+
+@dataclass(frozen=True, slots=True)
+class EarlierConversation:
+    conversation_id: str
+    started_at: datetime  # its first turn
+    ended_at: datetime  # when New conversation replaced it
+    turn_count: int
+    title: str | None  # the owner's first message in it, cut short
+
+
+async def earlier_conversations(
+    conn: DbTarget, *, owner: str, limit: int = EARLIER_LIMIT
+) -> tuple[list[EarlierConversation], int]:
+    """The owner's earlier conversations that have turns, newest first (at most ``limit``), and
+    how many there are. The timeline before the first New conversation is the oldest."""
+    async with acquire_connection(conn) as db:
+        cur = await db.execute(
+            """
+            SELECT MIN(started_at) FROM codaf.conversations
+            WHERE launched_by = %s AND started_at IS NOT NULL
+            """,
+            (owner,),
+        )
+        first_fresh_start = (await cur.fetchone() or (None,))[0]
+        if first_fresh_start is None:  # nothing was started, so nothing is earlier
+            return [], 0
+        # The first prompt by a LIMIT 1 per conversation, never an array of every prompt
+        cur = await db.execute(
+            """
+            SELECT c.conversation_id, agg.first_at, c.ended_at, agg.turns, f.prompt,
+                   COUNT(*) OVER ()
+            FROM codaf.conversations c
+            CROSS JOIN LATERAL (
+                SELECT a.prompt FROM codaf.a2ui_surfaces a
+                WHERE a.launched_by = c.launched_by AND a.conversation_id = c.conversation_id
+                ORDER BY a.created_at, a.surface_id, a.envelope_seq
+                LIMIT 1
+            ) f
+            CROSS JOIN LATERAL (
+                SELECT MIN(a.created_at) AS first_at, COUNT(DISTINCT a.surface_id) AS turns
+                FROM codaf.a2ui_surfaces a
+                WHERE a.launched_by = c.launched_by AND a.conversation_id = c.conversation_id
+            ) agg
+            WHERE c.launched_by = %s AND c.started_at IS NOT NULL AND c.ended_at IS NOT NULL
+            ORDER BY c.ended_at DESC, c.conversation_id DESC
+            LIMIT %s
+            """,
+            (owner, limit),
+        )
+        started = await cur.fetchall()
+        before = (
+            "FROM codaf.a2ui_surfaces a "  # noqa: S608 (constant fragment)
+            "WHERE a.launched_by = %s AND a.conversation_id IS NOT NULL AND "
+            f"{_BEFORE_FIRST_FRESH_START}"
+        )
+        cur = await db.execute(
+            f"SELECT MIN(a.created_at), COUNT(DISTINCT a.surface_id) {before}", (owner,)
+        )
+        began, turns = await cur.fetchone() or (None, 0)
+        prompt = None
+        if turns:
+            cur = await db.execute(
+                f"SELECT a.prompt {before} "
+                "ORDER BY a.created_at, a.surface_id, a.envelope_seq LIMIT 1",
+                (owner,),
+            )
+            prompt = (await cur.fetchone() or (None,))[0]
+    total = int(started[0][5]) if started else 0
+    found = [
+        EarlierConversation(str(cid), first_at, ended, int(n), _title(text))
+        for cid, first_at, ended, n, text, _total in started
+    ]
+    if turns:  # the timeline before the first fresh start: the oldest, ended by it
+        total += 1
+        if len(found) < limit:
+            found.append(
+                EarlierConversation(
+                    owner_conversation_id(owner), began, first_fresh_start, int(turns),
+                    _title(prompt),
+                )
+            )
+    return found, total
+
+
+def _title(prompt: Any) -> str | None:
+    text = " ".join(str(prompt or "").split())
+    return text[:_TITLE_CHARS] or None
+
+
+async def earlier_conversation_scope(
+    conn: DbTarget, *, owner: str, conversation_id: str
+) -> ConversationScope | None:
+    """The scope of one of the owner's earlier conversations, or ``None`` (not the owner's, not
+    ended yet, or a thread inside the timeline before the first New conversation)."""
+    scope = conversation_scope(owner, conversation_id)
+    async with acquire_connection(conn) as db:
+        if scope.before_first_fresh_start:  # earlier once any newer one was started
+            cur = await db.execute(
+                """
+                SELECT 1 FROM codaf.conversations
+                WHERE launched_by = %s AND started_at IS NOT NULL LIMIT 1
+                """,
+                (owner,),
+            )
+        else:
+            cur = await db.execute(
+                """
+                SELECT 1 FROM codaf.conversations
+                WHERE conversation_id = %s AND launched_by = %s
+                  AND started_at IS NOT NULL AND ended_at IS NOT NULL
+                """,
+                (conversation_id, owner),
+            )
+        found = await cur.fetchone()
+    return scope if found is not None else None
+
+
 async def ensure_owner_conversation(
     conn: DbTarget,
     *,
@@ -117,9 +348,9 @@ async def ensure_owner_conversation(
     mode: str,
     title: str,
 ) -> str:
-    """Upsert the owner's one conversation row (never reading its turns) and return its id."""
-    conversation_id = owner_conversation_id(owner)
+    """Upsert the owner's current conversation row (never reading its turns); return its id."""
     async with acquire_connection(conn) as db:
+        conversation_id = await current_conversation_id(db, owner=owner)
         await db.execute(
             """
             INSERT INTO codaf.conversations

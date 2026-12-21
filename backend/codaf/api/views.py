@@ -512,6 +512,27 @@ class ConversationView(View):
     in_flight_turn_id: str | None
 
 
+class EarlierConversationView(View):
+    """One conversation New conversation replaced (#303). Read-only: no route writes to it."""
+
+    conversation_id: str = Field(
+        description="Read its turns at /api/conversation/earlier/{conversation_id}"
+    )
+    title: str | None = Field(
+        description="The owner's first message in it, cut to 120 characters; render as text"
+    )
+    started_at: str = Field(description="Its first turn")
+    ended_at: str = Field(description="When New conversation replaced it")
+    turn_count: int = Field(description="The owner's messages in it, each with the agent's reply")
+
+
+class EarlierConversationsView(View):
+    conversations: list[EarlierConversationView] = Field(
+        description="Newest first, at most 50"
+    )
+    total: int = Field(description="Every earlier conversation that has turns")
+
+
 # --- Agent -----------------------------------------------------------------------------------
 
 

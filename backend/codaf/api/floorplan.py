@@ -7,7 +7,9 @@
 * ``GET /api/approvals/{approval_id}`` → ``ApprovalView`` (pending, or the owner's decision)
 * ``GET /api/connections`` → ``ConnectionsView``
 * ``GET /api/agent`` → ``AgentView``
-* ``GET /api/conversation`` → ``ConversationView`` (the owner's one conversation; ``?before=``)
+* ``GET /api/conversation`` → ``ConversationView`` (the owner's current conversation; ``?before=``)
+* ``GET /api/conversation/earlier`` → ``EarlierConversationsView`` (read-only, #303)
+* ``GET /api/conversation/earlier/{conversation_id}`` → ``ConversationView`` (its turns)
 
 Thin compositions of the tables and services the legacy routes already read: the legacy routes
 and their JSON are unchanged, because the old UI still reads them. Untrusted run results are
@@ -59,6 +61,8 @@ from codaf.api.views import (
     DatabricksBackground,
     DatabricksConnection,
     DeviceFlowView,
+    EarlierConversationsView,
+    EarlierConversationView,
     EvidencePackView,
     GitHubConnection,
     Guardrails,
@@ -98,7 +102,16 @@ from codaf.execution.artifacts import safe_read_input_question
 from codaf.gate.holds import GateHold, auth_runway_hold, sandbox_hold
 from codaf.github.links import _trusted_repo_base, trusted_issue_url
 from codaf.github.vault import DEFAULT_GITHUB_HOST
-from codaf.memory.conversation import TurnLinks, owner_conversation_id, turn_links
+from codaf.memory.conversation import (
+    ConversationScope,
+    TurnLinks,
+    conversation_scope,
+    current_conversation_id,
+    earlier_conversation_scope,
+    earlier_conversations,
+    owner_conversation_id,
+    turn_links,
+)
 from codaf.memory.preferences import PreferenceStore
 from codaf.skills import store
 from codaf.skills.builtin import builtin_names, builtin_skills
@@ -1452,65 +1465,140 @@ def _parse_turn_cursor(before: str) -> tuple[datetime, str]:
 async def conversation(
     request: Request, before: str | None = Query(default=None, max_length=200)
 ) -> ConversationView:
-    """The owner's one conversation (#206): each A2UI surface is the owner's prompt and the
-    agent's newest envelope for it.
+    """The owner's current conversation (#206; #303: the one New conversation last started).
 
-    Threads from before #206 are concatenated, not migrated: every chat surface the owner has
-    reads in time order, so the old threads are the older pages (``?before=``) of the same
-    timeline and no stored row changes. ``conversation_id`` is the owner's one conversation once
-    it exists, else the latest thread from before #206.
+    Before the first New conversation it is the #206 timeline: threads from before #206 are
+    concatenated, not migrated, so every chat surface the owner has reads in time order, the old
+    threads are the older pages (``?before=``) and no stored row changes. ``conversation_id`` is
+    then the owner's one conversation once it exists, else the latest thread from before #206.
     """
+    cursor = _parse_turn_cursor(before) if before is not None else None
+    return await current_conversation_view(request, cursor=cursor)
+
+
+async def current_conversation_view(
+    request: Request, *, cursor: tuple[datetime, str] | None = None
+) -> ConversationView:
+    """``GET /api/conversation``'s view (also New conversation's reply, ``api/conversation.py``)."""
+    owner = _owner(request)
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        current = await current_conversation_id(conn, owner=owner)
+        scope = conversation_scope(owner, current, current=True)
+        conversation_id = scope.conversation_id
+        if scope.before_first_fresh_start:
+            cur = await conn.execute(
+                """
+                SELECT conversation_id FROM codaf.conversations
+                WHERE launched_by = %s
+                ORDER BY conversation_id = %s DESC, updated_at DESC, conversation_id DESC LIMIT 1
+                """,
+                (owner, owner_conversation_id(owner)),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                return ConversationView(
+                    conversation_id=None, turns=[], older_cursor=None, in_flight_turn_id=None
+                )
+            conversation_id = str(row[0])
+        return await _conversation_page(
+            request, conn, owner=owner, scope=scope, conversation_id=conversation_id,
+            cursor=cursor,
+        )
+
+
+@router.get("/api/conversation/earlier", response_model=EarlierConversationsView)
+async def earlier_conversation_list(request: Request) -> EarlierConversationsView:
+    """The owner's earlier conversations (#303), newest first: read-only, never resumed."""
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        found, total = await earlier_conversations(conn, owner=_owner(request))
+    return EarlierConversationsView(
+        conversations=[
+            EarlierConversationView(
+                conversation_id=c.conversation_id,
+                title=c.title,
+                started_at=c.started_at.isoformat(),
+                ended_at=c.ended_at.isoformat(),
+                turn_count=c.turn_count,
+            )
+            for c in found
+        ],
+        total=total,
+    )
+
+
+@router.get("/api/conversation/earlier/{conversation_id}", response_model=ConversationView)
+async def earlier_conversation(
+    request: Request,
+    conversation_id: str,
+    before: str | None = Query(default=None, max_length=200),
+) -> ConversationView:
+    """One earlier conversation's turns (#303), like ``GET /api/conversation`` (``?before=``).
+    Its run links, approvals and receipts resolve as they did: they are keyed by turn."""
     cursor = _parse_turn_cursor(before) if before is not None else None
     owner = _owner(request)
     async with request_db_connection(request) as conn:
         assert conn is not None
-        cur = await conn.execute(
-            """
-            SELECT conversation_id FROM codaf.conversations
-            WHERE launched_by = %s
-            ORDER BY conversation_id = %s DESC, updated_at DESC, conversation_id DESC LIMIT 1
-            """,
-            (owner, owner_conversation_id(owner)),
+        scope = (
+            await earlier_conversation_scope(conn, owner=owner, conversation_id=conversation_id)
+            if len(conversation_id) <= 128
+            else None
         )
-        row = await cur.fetchone()
-        if row is None:
-            return ConversationView(
-                conversation_id=None, turns=[], older_cursor=None, in_flight_turn_id=None
-            )
-        conversation_id = str(row[0])
-        # #220: page the turns on (first time, newest seq) alone, an index-only scan of
-        # idx_codaf_a2ui_surfaces_owner_turns, then read just the page's newest envelopes
-        cur = await conn.execute(
-            """
-            WITH turns AS (
-                SELECT surface_id, MIN(created_at) AS first_at, MAX(envelope_seq) AS last_seq
-                FROM codaf.a2ui_surfaces
-                WHERE launched_by = %s AND conversation_id IS NOT NULL
-                GROUP BY surface_id
-            ), page AS (
-                SELECT * FROM turns t
-                WHERE %s::timestamptz IS NULL
-                   OR (t.first_at, t.surface_id) < (%s::timestamptz, %s)
-                ORDER BY t.first_at DESC, t.surface_id DESC
-                LIMIT %s
-            )
-            SELECT p.surface_id, a.prompt, a.envelope_json, p.first_at, a.turn_error
-            FROM page p
-            JOIN codaf.a2ui_surfaces a
-              ON a.surface_id = p.surface_id AND a.envelope_seq = p.last_seq
-            ORDER BY p.first_at DESC, p.surface_id DESC
-            """,
-            (
-                owner,
-                cursor[0] if cursor else None,
-                cursor[0] if cursor else None,
-                cursor[1] if cursor else "",
-                CONVERSATION_PAGE + 1,
-            ),
+        if scope is None:
+            raise HTTPException(status_code=404, detail="No earlier conversation with that id")
+        return await _conversation_page(
+            request, conn, owner=owner, scope=scope, conversation_id=conversation_id,
+            cursor=cursor,
         )
-        rows = await cur.fetchall()
-        page = list(reversed(rows[:CONVERSATION_PAGE]))
-        links = await turn_links(conn, owner=owner, turn_ids=[str(r[0]) for r in page])
+
+
+async def _conversation_page(
+    request: Request,
+    conn: Any,
+    *,
+    owner: str,
+    scope: ConversationScope,
+    conversation_id: str,
+    cursor: tuple[datetime, str] | None,
+) -> ConversationView:
+    """One page of a conversation: each A2UI surface is the owner's prompt and the agent's
+    newest envelope for it."""
+    where, params = scope.where()
+    # #220: page the turns on (first time, newest seq) alone, an index-only scan of the
+    # surfaces' turn index (184; 187 per conversation), then read just the page's newest envelopes
+    cur = await conn.execute(
+        f"""
+        WITH turns AS (
+            SELECT a.surface_id, MIN(a.created_at) AS first_at, MAX(a.envelope_seq) AS last_seq
+            FROM codaf.a2ui_surfaces a
+            WHERE a.launched_by = %s AND a.conversation_id IS NOT NULL AND {where}
+            GROUP BY a.surface_id
+        ), page AS (
+            SELECT * FROM turns t
+            WHERE %s::timestamptz IS NULL
+               OR (t.first_at, t.surface_id) < (%s::timestamptz, %s)
+            ORDER BY t.first_at DESC, t.surface_id DESC
+            LIMIT %s
+        )
+        SELECT p.surface_id, e.prompt, e.envelope_json, p.first_at, e.turn_error
+        FROM page p
+        JOIN codaf.a2ui_surfaces e
+          ON e.surface_id = p.surface_id AND e.envelope_seq = p.last_seq
+        ORDER BY p.first_at DESC, p.surface_id DESC
+        """,  # noqa: S608 (where is a constant fragment; values are parameters)
+        (
+            owner,
+            *params,
+            cursor[0] if cursor else None,
+            cursor[0] if cursor else None,
+            cursor[1] if cursor else "",
+            CONVERSATION_PAGE + 1,
+        ),
+    )
+    rows = await cur.fetchall()
+    page = list(reversed(rows[:CONVERSATION_PAGE]))
+    links = await turn_links(conn, owner=owner, turn_ids=[str(r[0]) for r in page])
     engine = getattr(request.app.state, "a2ui_engine", None)
     turns: list[TurnView] = []
     in_flight: str | None = None

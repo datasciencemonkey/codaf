@@ -1,7 +1,9 @@
 # One conversation per owner, bounded replay, rolling Lakebase summary (#206)
 
 Owner decision: no chat threads. The owner keeps talking to one long-running Agent Bricks
-conversation; runs are the durable history. With `CODAF_MAIN_AGENT=agentbricks` the model sees the
+conversation; runs are the durable history. Since #303 the owner may start a fresh one (New
+conversation); there is still one current conversation, and the session and summary below are
+keyed per conversation (`new-conversation-303.md`). With `CODAF_MAIN_AGENT=agentbricks` the model sees the
 latest turns verbatim plus a model-written summary of everything older.
 
 ## Where things are
