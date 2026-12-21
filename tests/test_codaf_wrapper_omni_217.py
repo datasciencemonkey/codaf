@@ -1,8 +1,9 @@
 """TDD (#217, PR1b): ``codaf_wrapper.py --omni`` runs the agent as an Omnigent session.
 
-The real wrapper runs against a stub ``omnigent`` binary (it records how it was started, then
-waits to be killed) and an in-process fake of the workspace Omnigent API behind the wrapper's
-``_urlopen``. The fake's "agent" does its work in a real git repo when the task message arrives.
+The real wrapper runs against a stub ``omnigent`` binary (it records how it was started, plays
+the app by handing over the session the app opened (#253), then waits to be killed) and an
+in-process fake of the workspace Omnigent API behind the wrapper's ``_urlopen``. The fake's
+"agent" does its work in a real git repo when the task message arrives.
 """
 
 from __future__ import annotations
@@ -12,7 +13,6 @@ import json
 import os
 import subprocess
 import sys
-import urllib.error
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -53,16 +53,16 @@ class _Response:
 
 
 class FakeOmnigent:
-    """The workspace Omnigent API as the wrapper sees it. ``agent(text)`` is the session's
-    claude: it runs when the task message arrives. Then each session read takes the next entry
-    of ``after_message`` (snapshot fields, or an exception to raise; the last one repeats)."""
+    """The workspace Omnigent API as the wrapper sees it: only the app's session (the wrapper
+    never creates one, #253). ``agent(text)`` is the session's claude: it runs when the task
+    message arrives. Then each session read takes the next entry of ``after_message`` (snapshot
+    fields, or an exception to raise; the last one repeats)."""
 
     def __init__(self, host_record: Path, agent: Callable[[str], None], *,
-                 after_message: list[Any] | None = None, host_comes_online: bool = True) -> None:
+                 after_message: list[Any] | None = None) -> None:
         self.host_record = host_record
         self.agent = agent
         self.after_message = after_message or [{"status": "running"}, {"status": "idle"}]
-        self.host_comes_online = host_comes_online
         self.calls: list[tuple[str, str, dict[str, str], Any]] = []
         self.script: list[Any] = []
 
@@ -75,19 +75,6 @@ class FakeOmnigent:
         headers = {k.lower(): v for k, v in request.header_items()}
         method = request.get_method()
         self.calls.append((method, path, headers, body))
-        if (method, path) == ("GET", f"/v1/hosts/{HOST_ID}"):
-            if not (self.host_comes_online and self.host_record.exists()):
-                # an unregistered host is a 404 (omnigent/server/routes/hosts.py)
-                raise urllib.error.HTTPError(request.full_url, 404, "Not Found", None, None)
-            return _Response(200, {"id": HOST_ID, "status": "online"})
-        if (method, path) == ("GET", "/v1/agents"):
-            return _Response(200, {"data": [
-                {"id": "ag-other", "name": "codex", "harness": "codex-native"},
-                {"id": "ag-mine", "name": "my-claude", "harness": "claude-native"},
-                {"id": "ag-claude", "name": "claude-native-ui", "harness": "claude-native"},
-            ]})
-        if (method, path) == ("POST", "/v1/sessions"):
-            return _Response(201, {"id": SESSION})
         if (method, path) == ("GET", f"/v1/sessions/{SESSION}"):
             snapshot: Any = {"status": "idle"}
             if self.script:
@@ -95,7 +82,7 @@ class FakeOmnigent:
             if isinstance(snapshot, Exception):
                 raise snapshot
             return _Response(200, {
-                "id": SESSION, "runner_online": True,
+                "id": SESSION, "host_id": HOST_ID, "runner_online": True,
                 "items": [{"type": "resource", "data": {"resource_id": "terminal_claude_main"}}],
                 **snapshot,
             })
@@ -123,17 +110,26 @@ def repo(tmp_path: Path) -> tuple[Path, str]:
     return work, base
 
 
-def _stub_omnigent(tmp_path: Path) -> tuple[Path, Path]:
-    """A fake ``omnigent``: records argv, env and pid, then waits to be killed."""
+APP_HANDOFF = {"host_id": HOST_ID, "session_id": SESSION}
+
+
+def _stub_omnigent(tmp_path: Path, handoff: dict[str, str] | None) -> tuple[Path, Path]:
+    """A fake ``omnigent``: records argv, env and pid; then, as the app does once the host is
+    online, drops ``handoff`` into its cwd (the bundle dir); then waits to be killed."""
     record = tmp_path / "host-record.json"
     stub = tmp_path / "bin" / "omnigent"
     stub.parent.mkdir()
+    name = codaf_wrapper.OMNI_SESSION_HANDOFF_FILE
     stub.write_text(
         f"#!{sys.executable}\n"
         "import json, os, sys, time\n"
         f"open({str(record)!r} + '.tmp', 'w').write(json.dumps("
         "{'argv': sys.argv[1:], 'env': dict(os.environ), 'pid': os.getpid()}))\n"
         f"os.replace({str(record)!r} + '.tmp', {str(record)!r})\n"
+        f"handoff = {json.dumps(handoff)!r}\n"
+        "if handoff != 'null':\n"
+        f"    open({name!r} + '.tmp', 'w').write(handoff)\n"
+        f"    os.replace({name!r} + '.tmp', {name!r})\n"
         "time.sleep(300)\n",
         encoding="utf-8",
     )
@@ -173,11 +169,12 @@ def _claude(repo: Path, home: Path, *, approval: dict[str, object] | None = None
 def _run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str],
     fake: Callable[[Path], FakeOmnigent], *, wall_clock: int = 600, hardened: bool = True,
-    instructions: str = "Do the ticket.",
+    instructions: str = "Do the ticket.", handoff: dict[str, str] | None = APP_HANDOFF,
+    stale_handoff: dict[str, str] | None = None,
 ) -> tuple[int, Path, FakeOmnigent, Path]:
     work, base = repo
     home = tmp_path / "home"
-    stub, record = _stub_omnigent(tmp_path)
+    stub, record = _stub_omnigent(tmp_path, handoff)
     api = fake(record)
     monkeypatch.setattr(codaf_wrapper, "_real_home", lambda: str(home))
     monkeypatch.setattr(codaf_wrapper, "OMNIGENT_BINARY", str(stub))
@@ -196,6 +193,8 @@ def _run(
     bundle = tmp_path / "bundle"
     bundle.mkdir()
     (bundle / "instructions.md").write_text(instructions)
+    if stale_handoff is not None:  # in the bundle dir before the wrapper starts
+        (bundle / codaf_wrapper.OMNI_SESSION_HANDOFF_FILE).write_text(json.dumps(stale_handoff))
     manifest = {
         "base_sha": base,
         "branch": "codaf/7-run_o",
@@ -203,7 +202,7 @@ def _run(
         "instructions_file": "instructions.md",
         "wall_clock_limit_seconds": wall_clock,
         "omni": {"workspace_host": WS, "workspace_id": WSID, "host_id": HOST_ID,
-                 "host_name": "sbx-run-o-1a2b", "title": "PartyFact run run_o"},
+                 "host_name": "sbx-run-o-1a2b"},
     }
     (bundle / "manifest.json").write_text(json.dumps(manifest))
     rc = codaf_wrapper.run_manifest(bundle / "manifest.json", work_dir=work, omni=True)
@@ -219,7 +218,7 @@ def _host_gone(record: Path) -> bool:
     return False
 
 
-def test_an_omni_run_hosts_a_session_that_does_the_task_and_ends_with_result_json(
+def test_an_omni_run_hosts_the_apps_session_that_does_the_task_and_ends_with_result_json(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str]
 ) -> None:
     work, base = repo
@@ -242,25 +241,15 @@ def test_an_omni_run_hosts_a_session_that_does_the_task_and_ends_with_result_jso
     assert _host_gone(record)
 
     # Every call routes to the host's replica on the Sandbox's own token.
+    # Every call (FakeOmnigent serves only the app's session) routes to the host's replica on
+    # the Sandbox's own token.
     for _m, _p, headers, _b in api.calls:
         assert headers["x-databricks-org-id"] == WSID
         assert headers["x-databricks-omnigent-slice-key"] == HOST_ID
         assert headers["authorization"] == "Bearer sandbox-tok"
-    [create] = [b for m, p, _, b in api.calls if (m, p) == ("POST", "/v1/sessions")]
-    assert create == {
-        "agent_id": "ag-claude", "host_id": HOST_ID, "workspace": str(work),
-        "title": "PartyFact run run_o", "initial_items": [],
-        # #259: the worker skills, which --setting-sources= hides, as in headless runs
-        "terminal_launch_args": ["--setting-sources=", "--strict-mcp-config",
-                                 "--plugin-dir", "/home/sandbox-agent/.pf-skills-plugin",
-                                 "--permission-mode", "bypassPermissions",
-                                 "--disallowedTools=AskUserQuestion"],
-    }
     assert len(api.calls_of("message")) == 1  # the task, after the runner was ready
     assert len(api.calls_of("stop_session")) == 1
-    assert json.loads((run / "omni.json").read_text()) == {
-        "host_id": HOST_ID, "session_id": SESSION,
-    }
+    assert not (run / "omni.json").exists()  # no session id travels back to the app
 
     # Then the usual end: the bundle, the summary from claude's transcript, result.json last.
     result = json.loads((run / "result.json").read_text())
@@ -299,19 +288,29 @@ def test_the_session_is_stopped_at_the_wall_clock_limit(
     assert _host_gone(record)
 
 
-def test_a_host_that_never_comes_online_fails_the_attempt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str]
+@pytest.mark.parametrize(
+    ("handoff", "reason"),
+    [
+        # The app never hands a session over; one left from before the host started is not it
+        (None, "omni_session_missing"),
+        # Only a session on this attempt's own host
+        ({"host_id": "0" * 32, "session_id": SESSION}, "omni_session_invalid"),
+    ],
+)
+def test_the_wrapper_waits_only_on_the_session_the_app_handed_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str],
+    handoff: dict[str, str] | None, reason: str,
 ) -> None:
-    monkeypatch.setattr(codaf_wrapper, "OMNI_HOST_ONLINE_TIMEOUT_SECONDS", 0.3)
-    rc, run, api, record = _run(
-        tmp_path, monkeypatch, repo,
-        lambda rec: FakeOmnigent(rec, lambda _t: None, host_comes_online=False),
+    if handoff is None:  # a handoff that arrives is refused at once, whatever the timeout
+        monkeypatch.setattr(codaf_wrapper, "OMNI_SESSION_HANDOFF_TIMEOUT_SECONDS", 0.3)
+    rc, run, api, _record = _run(
+        tmp_path, monkeypatch, repo, lambda rec: FakeOmnigent(rec, lambda _t: None),
+        handoff=handoff, stale_handoff=APP_HANDOFF,
     )
     assert rc != 0
     result = json.loads((run / "result.json").read_text())
-    assert (result["status"], result["failure_reason"]) == ("failed", "omni_host_offline")
-    assert not any(p == "/v1/sessions" for _m, p, _h, _b in api.calls)
-    assert _host_gone(record)
+    assert (result["status"], result["failure_reason"]) == ("failed", reason)
+    assert api.calls == []  # no task, no stop: there is no session of ours to talk to
 
 
 def test_a_denied_call_lets_the_turn_go_idle_and_the_run_await_the_owner(

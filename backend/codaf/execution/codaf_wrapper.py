@@ -17,9 +17,11 @@ skips ``prepare_worker``. The gate applies to every launch, whatever the argv; o
 out with ``CODAF_WRAPPER_ALLOW_UNHARDENED=1``, which the Sandbox launcher never sets.
 
 ``--omni`` (#217) runs the agent as an Omnigent session instead of ``claude -p``: the same gate,
-then ``omnigent host`` on the Sandbox's own credential, a claude-native session with the task
-posted as its first message, a wait for the turn to go idle, and the same bundle, awaiting-input
-and ``result.json`` code (``result.json`` stays the completion signal).
+then ``omnigent host`` on the Sandbox's own credential. The app opens the session on that host
+with the owner's credential and hands its id over (#253): the wrapper never creates or looks up a
+session. It posts the task as that session's first message, waits for the turn to go idle, and
+runs the same bundle, awaiting-input and ``result.json`` code (``result.json`` stays the
+completion signal).
 """
 
 from __future__ import annotations
@@ -449,18 +451,11 @@ OMNIGENT_BINARY = "/usr/local/bin/omnigent"
 OMNI_CLAUDE_LAUNCHER = "/opt/partyfact/bin/claude"  # root-owned; checks the hardening first
 OMNI_HOST_PATH = "/opt/partyfact/bin:/usr/local/bin:/usr/bin:/bin"  # every entry root-owned
 DATABRICKS_CLI = "/usr/local/bin/databricks"
-OMNI_FILE = "omni.json"
 OMNI_HOST_LOG = "omni-host.log"
-CLAUDE_NATIVE_HARNESS = "claude-native"
-# The headless isolation and worker skills (#239, #259: `--plugin-dir` is repeatable, so the
-# one Omnigent appends loads too). Claude runs in Omnigent's tmux, so a question dialog would
-# park the turn: no AskUserQuestion (one token, so the list option cannot swallow what Omnigent
-# appends).
-OMNI_LAUNCH_ARGS = (
-    *CLAUDE_ISOLATION_ARGS, "--plugin-dir", CLAUDE_SKILLS_PLUGIN_DIR,
-    "--permission-mode", "bypassPermissions", "--disallowedTools=AskUserQuestion",
-)
-CLAUDE_NATIVE_AGENT_NAME = "claude-native-ui"  # the seeded agent (#199)
+# The app's handoff of the session it opened (codaf.execution.omni.SESSION_HANDOFF_FILE), in the
+# bundle dir. Read once, before the task is posted, so no agent turn has run yet.
+OMNI_SESSION_HANDOFF_FILE = "omni-session.json"
+OMNI_SESSION_HANDOFF_MAX_BYTES = 4096
 # Omnigent caps a pasted message (8,000 characters without the host's long_session_messages
 # capability); a longer task is handed over as the instructions file the app uploaded.
 OMNI_INLINE_TASK_MAX_CHARS = 7000
@@ -469,7 +464,10 @@ OMNI_TASK_FOOTER = (
     "write the file and end your turn instead.)"
 )
 OMNI_POLL_SECONDS = 3.0
-OMNI_HOST_ONLINE_TIMEOUT_SECONDS = 120.0
+# The host is online 5-10 s after it starts (#199); the app then opens the session and uploads
+# the handoff. The app keeps no clock of its own, so this also ends an attempt whose host never
+# comes up (or whose app went away).
+OMNI_SESSION_HANDOFF_TIMEOUT_SECONDS = 300.0
 OMNI_RUNNER_READY_TIMEOUT_SECONDS = 180.0
 OMNI_TURN_START_TIMEOUT_SECONDS = 180.0
 OMNI_BLOCKED_TIMEOUT_SECONDS = 300.0  # parked on a terminal prompt this long ends the turn
@@ -483,7 +481,6 @@ _WORKSPACE_ID_RE = re.compile(r"^[0-9]{1,20}$")
 _WORKSPACE_HOST_RE = re.compile(r"^https://[A-Za-z0-9.-]{1,253}$")
 _HOST_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
 _OMNI_SESSION_ID_RE = re.compile(r"^[0-9]{1,32}$")
-_AGENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _BUSY = frozenset({"launching", "running", "waiting"})
 _urlopen = urllib.request.urlopen  # tests swap in a fake Omnigent
 
@@ -501,7 +498,6 @@ def omni_settings(raw: Any) -> dict[str, str]:
     """The manifest's ``omni`` block (app-written), validated; nothing reaches a shell."""
     cfg = raw if isinstance(raw, dict) else {}
     values = {k: cfg.get(k) for k in ("workspace_host", "workspace_id", "host_id", "host_name")}
-    title = cfg.get("title")
     checks = (
         (values["workspace_host"], _WORKSPACE_HOST_RE),
         (values["workspace_id"], _WORKSPACE_ID_RE),
@@ -510,9 +506,7 @@ def omni_settings(raw: Any) -> dict[str, str]:
     )
     if not all(isinstance(v, str) and pattern.fullmatch(v) for v, pattern in checks):
         raise OmniError("omni_config_invalid")
-    out = {k: str(v) for k, v in values.items()}
-    out["title"] = title[:200] if isinstance(title, str) and title.isprintable() else "PartyFact"
-    return out
+    return {k: str(v) for k, v in values.items()}
 
 
 def omnigent_api_base(cfg: dict[str, str]) -> str:
@@ -647,7 +641,7 @@ class _Waiter:
         self.reason = reason
         self.errors = 0
 
-    def poll(self, api: OmniApi, path: str, *, missing_ok: bool = False) -> dict[str, Any] | None:
+    def check(self) -> None:
         if self.host.poll() is not None:
             raise OmniError("omni_host_exited")
         now = time.monotonic()
@@ -655,11 +649,12 @@ class _Waiter:
             raise OmniError("timed_out")
         if now >= self.until:
             raise OmniError(self.reason)
+
+    def poll(self, api: OmniApi, path: str) -> dict[str, Any] | None:
+        self.check()
         try:
             out = api.get(path)
-        except OmniError as exc:
-            if missing_ok and exc.status == 404:
-                return None  # a host that has not registered yet
+        except OmniError:
             self.errors += 1
             if self.errors >= OMNI_MAX_POLL_ERRORS:
                 raise
@@ -683,28 +678,28 @@ def _has_claude_terminal(snapshot: dict[str, Any]) -> bool:
     return False
 
 
-def _claude_native_agent(api: OmniApi) -> str:
-    """The seeded claude-native agent by name, else the first claude-native one."""
-    listed = api.get("/v1/agents?limit=100").get("data")
-    found = [
-        a for a in (listed if isinstance(listed, list) else [])
-        if isinstance(a, dict) and a.get("harness") == CLAUDE_NATIVE_HARNESS
-        and isinstance(a.get("id"), str) and _AGENT_ID_RE.fullmatch(a["id"])
-    ]
-    found.sort(key=lambda a: a.get("name") != CLAUDE_NATIVE_AGENT_NAME)
-    if not found:
-        raise OmniError("omni_agent_missing")
-    return str(found[0]["id"])
-
-
-def _write_json(path: Path, obj: dict[str, Any]) -> None:
-    """Best effort: the link is a convenience, never a reason to lose the run."""
-    tmp = path.with_name(path.name + ".tmp")
+def session_handoff(path: Path, host_id: str) -> str | None:
+    """The session id the app handed over, None while there is none. A handoff for another host
+    or with a malformed id is refused (``omni_session_invalid``): the wrapper waits on the app's
+    session only. A file mid-write (not JSON yet) reads as "not yet"."""
     try:
-        tmp.write_text(json.dumps(obj), encoding="utf-8")
-        tmp.replace(path)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
     except OSError:
-        pass
+        raise OmniError("omni_session_invalid") from None
+    with os.fdopen(fd, "rb") as fh:
+        raw = fh.read(OMNI_SESSION_HANDOFF_MAX_BYTES + 1)
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    session_id = data.get("session_id") if isinstance(data, dict) else None
+    if (len(raw) > OMNI_SESSION_HANDOFF_MAX_BYTES or not isinstance(data, dict)
+            or data.get("host_id") != host_id or not isinstance(session_id, str)
+            or not _OMNI_SESSION_ID_RE.fullmatch(session_id)):
+        raise OmniError("omni_session_invalid")
+    return session_id
 
 
 def omni_task_message(instructions: str, instructions_path: Path) -> str:
@@ -761,15 +756,19 @@ def run_omni_session(
     cfg: dict[str, str], instructions: str, repo_dir: Path, run_folder: Path, work_dir: Path,
     wall_clock: int, instructions_path: Path | None = None,
 ) -> tuple[int, bool, str | None]:
-    """Host, session, task, idle; then stop both. ``(exit_code, timed_out, failure_reason)``.
+    """Host, the app's session, task, idle; then stop both. ``(exit_code, timed_out,
+    failure_reason)``.
 
-    The session's turn going from busy back to idle is "the agent is done" (#199); a turn that
-    is still busy at the wall clock is stopped (exit 124). The host is stopped either way, and a
-    STOPPED Sandbox is never resumed: the next attempt is a new Sandbox, host and session.
+    The app opens the session on this host once it is online and hands its id over (#253). The
+    turn going from busy back to idle is "the agent is done" (#199); a turn that is still busy
+    at the wall clock is stopped (exit 124). The host is stopped either way, and a STOPPED
+    Sandbox is never resumed: the next attempt is a new Sandbox, host and session.
     """
     deadline = time.monotonic() + wall_clock
     api = OmniApi(cfg)
+    handoff = work_dir / OMNI_SESSION_HANDOFF_FILE
     try:
+        handoff.unlink(missing_ok=True)  # only the app's upload, after the host is up, counts
         host = start_omni_host(cfg, repo_dir, run_folder, work_dir / OMNI_HOST_LOG)
     except OSError:
         return 1, False, "omni_host_exited"
@@ -777,30 +776,19 @@ def run_omni_session(
     status = ""
     outcome: tuple[int, bool, str | None] = (1, False, "omni_turn_failed")
     try:
-        wait = _Waiter(host, deadline, OMNI_HOST_ONLINE_TIMEOUT_SECONDS, "omni_host_offline")
-        host_path = f"/v1/hosts/{cfg['host_id']}"
-        while (wait.poll(api, host_path, missing_ok=True) or {}).get("status") != "online":
+        wait = _Waiter(host, deadline, OMNI_SESSION_HANDOFF_TIMEOUT_SECONDS, "omni_session_missing")
+        while (sid := session_handoff(handoff, cfg["host_id"])) is None:
+            wait.check()
             wait.sleep()
-        body = {
-            "agent_id": _claude_native_agent(api),
-            "host_id": cfg["host_id"],
-            "workspace": str(repo_dir),
-            "title": cfg["title"],
-            "initial_items": [],
-            "terminal_launch_args": list(OMNI_LAUNCH_ARGS),
-        }
-        created = api.call("POST", "/v1/sessions", body)
-        sid = created.get("id") if isinstance(created, dict) else None
-        if not isinstance(sid, str) or not _OMNI_SESSION_ID_RE.fullmatch(sid):
-            raise OmniError("omni_session_failed")
         session_id = sid
-        # The owner's link, as early as possible: the app reads it while it polls.
-        _write_json(run_folder / OMNI_FILE, {"host_id": cfg["host_id"], "session_id": sid})
         path = f"/v1/sessions/{sid}"
         wait = _Waiter(host, deadline, OMNI_RUNNER_READY_TIMEOUT_SECONDS, "omni_runner_offline")
         while True:
             snap = wait.poll(api, path)
-            if snap and snap.get("runner_online") is True and _has_claude_terminal(snap):
+            if snap and snap.get("host_id") not in (None, cfg["host_id"]):
+                raise OmniError("omni_session_invalid")  # not on this attempt's host
+            if (snap and snap.get("host_id") == cfg["host_id"]
+                    and snap.get("runner_online") is True and _has_claude_terminal(snap)):
                 break
             wait.sleep()
         wait.sleep()  # claude's input is ready shortly after its terminal appears (#199)

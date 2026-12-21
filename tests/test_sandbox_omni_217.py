@@ -1,8 +1,8 @@
 """TDD (#217, PR1b): ``SandboxTarget`` launches Omnigent-session workers (``CODAF_WORKER_MODE``).
 
 Over ``InMemorySandboxClient`` and the #139 rigs: the omni branch runs ``ug upgrade`` before the
-hardening, hands the wrapper ``--omni`` and its host, and reads the session id the wrapper writes
-to the run folder, bound to that host. Headless stays the fallback.
+hardening and hands the wrapper ``--omni`` and its host. Headless stays the fallback. Since #253
+the app opens the session itself (``tests/test_omni_sessions_253.py``).
 """
 
 from __future__ import annotations
@@ -37,14 +37,13 @@ SESSION = "2191518998662205"
 
 class _OmniAgent:
     """The Sandbox side: ``ug upgrade`` finishes, the launcher 'runs' the wrapper, which writes
-    ``omni_file(host_id)`` and then result.json. ``timeline`` orders the steps."""
+    result.json. ``timeline`` orders the steps."""
 
-    def __init__(self, client: InMemorySandboxClient, folder: _RunFolder, timeline: list[str],
-                 omni_file: Any = None) -> None:
+    def __init__(self, client: InMemorySandboxClient, folder: _RunFolder,
+                 timeline: list[str]) -> None:
         self.client = client
         self.folder = folder
         self.timeline = timeline
-        self.omni_file = omni_file
         self.launch: ExecCall | None = None
 
     def __call__(self, call: ExecCall) -> ExecResult | None:
@@ -57,9 +56,6 @@ class _OmniAgent:
         if tag == "pf-launch":
             self.timeline.append("launch")
             self.launch = call
-            if self.omni_file is not None:
-                host_id = json.loads(self.manifest(call))["omni"]["host_id"]
-                self.folder.files[f"{FOLDER}/omni.json"] = self.omni_file(host_id)
             self.folder.files[f"{FOLDER}/result.json"] = b'{"status": "ok", "exit_code": 0}'
             self.folder.files[f"{FOLDER}/result.bundle"] = b"BUNDLE"
             return ExecResult(0, "4242\n", "")
@@ -82,33 +78,31 @@ class _TimedPrepare(_Prepare):
         return await super().__call__(client, attempt)
 
 
-class _Verifier:
-    """The owner-side check that a session belongs to this attempt's host."""
+class _Sessions:
+    """The app's Omnigent client (#253): the host is online and the session opens."""
 
-    def __init__(self, answer: bool | None = True) -> None:
-        self.answer = answer
-        self.calls: list[tuple[str, str]] = []
+    async def host_online(self, host_id: str) -> bool:
+        return True
 
-    async def __call__(self, host_id: str, session_id: str) -> bool | None:
-        self.calls.append((host_id, session_id))
-        return self.answer
+    async def open_session(self, *, host_id: str, workspace: str, title: str) -> str:
+        return SESSION
 
 
 async def _attempt(
     tmp_path: Path, *, mode: str = "omni", workspace_id: str | None = WSID,
-    harness: str = "claude", omni_file: Any = None, verifier: Any = None,
+    harness: str = "claude",
 ) -> tuple[SandboxTarget, _OmniAgent, list[str]]:
     provider = BrokerCredentialProvider(FakeCredentialBroker(token="tok-217"))
     client = InMemorySandboxClient(credential_provider=provider)
     folder = _RunFolder()
     timeline: list[str] = []
-    agent = _OmniAgent(client, folder, timeline, omni_file)
+    agent = _OmniAgent(client, folder, timeline)
     client.add_exec_handler(agent)
     dispatcher = SandboxDispatcher(
         client=client, credentials=provider, prepare_worker=_TimedPrepare(timeline),
         run_folder_reader=folder, workspace_host=HOST, owner_workspace_user=OWNER,
         poll_interval_seconds=0, sleep=_no_sleep, worker_mode=mode, workspace_id=workspace_id,
-        omni_verifier=verifier or _Verifier(),
+        omni_sessions=_Sessions(),
     )
     target = dispatcher("sandbox", {"config": {**FACTORY["config"], "harness": harness}})
     assert isinstance(target, SandboxTarget)
@@ -118,14 +112,10 @@ async def _attempt(
     return target, agent, timeline
 
 
-def _session_file(session: str = SESSION, host: str | None = None) -> Any:
-    return lambda host_id: json.dumps({"host_id": host or host_id, "session_id": session}).encode()
-
-
 async def test_omni_upgrades_ug_before_the_hardening_and_hands_the_wrapper_its_host(
     tmp_path: Path,
 ) -> None:
-    target, agent, timeline = await _attempt(tmp_path, omni_file=_session_file())
+    target, agent, timeline = await _attempt(tmp_path)
     assert timeline == ["ug upgrade", "prepare_worker", "launch"]
     assert agent.launch is not None
     assert agent.launch.argv[-3:] == ("", "", "omni")  # no wip.bundle, then the mode
@@ -134,28 +124,9 @@ async def test_omni_upgrades_ug_before_the_hardening_and_hands_the_wrapper_its_h
     assert record is not None and record.omni_host_id is not None
     assert manifest["omni"] == {
         "workspace_host": HOST, "workspace_id": WSID, "host_id": record.omni_host_id,
-        "host_name": record.sandbox_id, "title": f"PartyFact run {RUN}",
+        "host_name": record.sandbox_id,
     }
     assert len(record.omni_host_id) == 32 and int(record.omni_host_id, 16) >= 0
-
-
-@pytest.mark.parametrize(
-    ("omni_file", "verified", "expected"),
-    [
-        (_session_file(), True, SESSION),
-        (_session_file(host="0" * 32), True, None),  # the file names another host
-        (_session_file(session="../c/1"), True, None),
-        (_session_file(session=f"{SESSION}\n"), True, None),  # passes `$`, fails the DB CHECK
-        # The agent knows the host id and can rewrite the file: the owner's Omnigent API has the
-        # last word on whose session it is
-        (_session_file(), False, None),
-    ],
-)
-async def test_the_session_id_comes_from_the_run_folder_only_for_this_attempts_host(
-    tmp_path: Path, omni_file: Any, verified: bool, expected: str | None
-) -> None:
-    target, _, _ = await _attempt(tmp_path, omni_file=omni_file, verifier=_Verifier(verified))
-    assert target.attempt is not None and target.attempt.omni_session_id == expected
 
 
 @pytest.mark.parametrize(
@@ -240,7 +211,7 @@ async def test_the_worker_records_the_attempts_omni_ids_while_it_runs(
         client=rig.client, credentials=rig.provider, prepare_worker=rig.prepare,
         run_folder_reader=rig.folder, workspace_host=HOST, owner_workspace_user=OWNER,
         poll_interval_seconds=0, sleep=_yield, worker_mode="omni", workspace_id=WSID,
-        omni_verifier=_Verifier(),
+        omni_sessions=_Sessions(),
     )
 
     def sandbox(call: ExecCall) -> ExecResult | None:
@@ -248,10 +219,6 @@ async def test_the_worker_records_the_attempts_omni_ids_while_it_runs(
         if tag == "pf-ug-poll":
             return ExecResult(0, "0\n", "")
         if tag == "pf-launch":
-            manifest = json.loads(rig.client._live(call.sandbox_id).files[call.argv[12]][0])
-            host_id = manifest["omni"]["host_id"]
-            rig.folder.files[f"{call.argv[10]}/omni.json"] = json.dumps(
-                {"host_id": host_id, "session_id": SESSION}).encode()
             return ExecResult(0, "99\n", "")
         return None  # kill -0: the wrapper is still running
 
@@ -347,7 +314,7 @@ async def test_an_unfinished_or_broken_ug_upgrade_fails_the_attempt_before_harde
     dispatcher = SandboxDispatcher(
         client=client, credentials=provider, prepare_worker=prepare, run_folder_reader=_RunFolder(),
         workspace_host=HOST, owner_workspace_user=OWNER, poll_interval_seconds=0,
-        sleep=_no_sleep, worker_mode="omni", workspace_id=WSID, omni_verifier=_Verifier(),
+        sleep=_no_sleep, worker_mode="omni", workspace_id=WSID, omni_sessions=_Sessions(),
     )
     target = dispatcher("sandbox", FACTORY)
     assert isinstance(target, SandboxTarget)
@@ -357,29 +324,6 @@ async def test_an_unfinished_or_broken_ug_upgrade_fails_the_attempt_before_harde
                            run_folder=tmp_path / "r")
     assert target.attempt is not None and target.attempt.failure_reason == reason
     assert prepare.calls == [] and client.list_all() == []
-
-
-async def test_the_owner_side_check_asks_omnigent_whose_session_it_is() -> None:
-    import httpx
-
-    from codaf.execution.omni import OmniSessionVerifier
-
-    seen: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        owner = "a" * 32 if request.url.path.endswith(f"/{SESSION}") else "b" * 32
-        return httpx.Response(200, json={"id": SESSION, "host_id": owner})
-
-    provider = BrokerCredentialProvider(FakeCredentialBroker(token="tok-217"))
-    verify = OmniSessionVerifier(HOST, WSID, provider, transport=httpx.MockTransport(handler))
-    assert await verify("a" * 32, SESSION) is True
-    assert await verify("c" * 32, SESSION) is False
-    request = seen[0]
-    assert str(request.url) == f"{HOST}/api/2.0/omnigent/v1/sessions/{SESSION}"
-    assert request.headers["authorization"] == "Bearer tok-217"
-    assert request.headers["x-databricks-org-id"] == WSID
-    assert request.headers["x-databricks-omnigent-slice-key"] == "a" * 32
 
 
 async def test_a_result_that_lands_just_after_the_worker_exits_still_counts(

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from codaf.execution import codaf_wrapper
+from codaf.execution import codaf_wrapper, omni
 from codaf.execution.worker_bootstrap import files
 from codaf.interfaces.worker import (
     AGENT_BINARIES,
@@ -35,6 +35,7 @@ def test_wrapper_constants_match_the_interfaces() -> None:
     )
     assert codaf_wrapper.CODEX_HOME_DIRNAME == files.CODEX_HOME_RELATIVE
     assert codaf_wrapper.CLAUDE_SKILLS_PLUGIN_DIR == CLAUDE_SKILLS_PLUGIN_DIR
+    assert codaf_wrapper.OMNI_SESSION_HANDOFF_FILE == omni.SESSION_HANDOFF_FILE  # #253
 
 
 def test_claude_argv_uses_the_raw_binary_and_stream_json() -> None:
