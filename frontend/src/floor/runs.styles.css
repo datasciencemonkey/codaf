@@ -1173,7 +1173,10 @@
     padding-top: 10px;
   }
 
-  .fp-run[data-focused] :is(.fp-run-out, > .fp-mark) {
+  /* Not `:is(…, > .fp-mark)`: a relative selector there is dropped, and the shipped run's mark
+     fell into a stray grid cell at the sheet's bottom right (#260) */
+  .fp-run[data-focused] .fp-run-out,
+  .fp-run[data-focused] > .fp-mark {
     display: none;
   }
 

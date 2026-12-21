@@ -119,6 +119,12 @@ Builds on `floorplan-s9-249.md` (the flip), `github-gate-258.md` (`connect_githu
   `assistant` line that is still JSON (a tool call with no text) is not prose.
 
 ## Pitfalls
+- **A relative selector inside `:is()` is dropped without a word.** `.fp-run[data-focused]
+  :is(.fp-run-out, > .fp-mark)` matched only `.fp-run-out` (`:is()` takes a forgiving list, and
+  `> .fp-mark` is valid only in `:has()`). On a phone the focused shipped run's mark had no grid
+  area, landed in an implicit column, drew a stray square at the sheet's bottom right and
+  narrowed the detail by its width. Write the two selectors out; `styles.test.ts` now rejects
+  `>`, `+` or `~` at the start of an `:is()`/`:where()`/`:not()` argument.
 - **An optional parameter on a click handler gets the event.** `reviewNeedsYou(card?)` passed
   straight as `onClick` received the MouseEvent as `card` (TypeError in `cardAnchorId`); TS
   accepts `(card?: string) => void` where `() => void` is expected. Wrap it: `() => f()`.

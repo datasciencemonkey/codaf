@@ -263,4 +263,15 @@ describe("the palette (#161)", () => {
     expect(defined.size).toBeGreaterThan(10);
     expect([...missing]).toEqual([]);
   });
+
+  it("puts no relative selector inside :is(), :where() or :not(), where the browser drops it unseen", () => {
+    // `.x :is(.a, > .b)` matched only `.a`: a focused shipped run's mark landed in a stray grid cell (#260)
+    const all = { "./styles.css": css, "./floor/floor.css": floorCss, ...componentCss };
+    const found = Object.entries(all).flatMap(([file, text]) =>
+      [...text.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/:(?:is|where|not)\(([^)]*)\)/g)]
+        .filter((m) => m[1].split(",").some((part) => /^\s*[>+~]/.test(part)))
+        .map((m) => `${file}: ${m[0]}`)
+    );
+    expect(found).toEqual([]);
+  });
 });
