@@ -20,6 +20,8 @@ IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 # #182: `orchestrator` = llm/orchestrator.py (default, Marketplace); `agentbricks` = the embedded
 # Agent Bricks DurableAgentServer main agent (codaf.agentbricks).
 MAIN_AGENT_CHOICES: tuple[str, ...] = ("orchestrator", "agentbricks")
+# #217: how a Sandbox run's agent runs: `claude -p` (headless) or an Omnigent session (omni).
+WORKER_MODE_CHOICES: tuple[str, ...] = ("headless", "omni")
 
 
 class ConfigurationError(ValueError):
@@ -92,6 +94,8 @@ class Settings:
     enable_omnigent_host: bool = False
     # #182: the chat main agent behind POST /api/a2ui/turn (MAIN_AGENT_CHOICES).
     main_agent: str = "orchestrator"
+    # #217: CODAF_WORKER_MODE (WORKER_MODE_CHOICES). The dev target runs omni.
+    worker_mode: str = "headless"
 
 
 
@@ -217,6 +221,13 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
             f"CODAF_MAIN_AGENT must be one of {', '.join(MAIN_AGENT_CHOICES)} (got {main_agent!r})"
         )
 
+    worker_mode = (source.get("CODAF_WORKER_MODE") or "headless").strip().lower()
+    if worker_mode not in WORKER_MODE_CHOICES:
+        raise ConfigurationError(
+            f"CODAF_WORKER_MODE must be one of {', '.join(WORKER_MODE_CHOICES)} "
+            f"(got {worker_mode!r})"
+        )
+
     if in_databricks_apps and not dev_mode and not jwks_url and not allow_unverified_proxy:
         raise ConfigurationError(
             "CODAF_JWKS_URL must be configured in Databricks Apps production so "
@@ -248,4 +259,5 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
         enable_terminal=enable_terminal,
         enable_omnigent_host=enable_omnigent_host,
         main_agent=main_agent,
+        worker_mode=worker_mode,
     )

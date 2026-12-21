@@ -14,12 +14,18 @@ root-owned hardening files exist and every installed file still matches its sha2
 (``prepare_worker`` ran), so an unhardened Sandbox never runs an agent even if a caller skips
 ``prepare_worker``. The gate applies to every launch, whatever the argv; only local tests opt
 out with ``CODAF_WRAPPER_ALLOW_UNHARDENED=1``, which the Sandbox launcher never sets.
+
+``--omni`` (#217) runs the agent as an Omnigent session instead of ``claude -p``: the same gate,
+then ``omnigent host`` on the Sandbox's own credential, a claude-native session with the task
+posted as its first message, a wait for the turn to go idle, and the same bundle, awaiting-input
+and ``result.json`` code (``result.json`` stays the completion signal).
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import pwd
@@ -29,6 +35,9 @@ import signal
 import stat
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -194,6 +203,17 @@ def _message_text(record: dict[str, Any]) -> str | None:
     """The final-message text of one agent event, if it is one (Claude or Codex JSON)."""
     if record.get("type") == "result" and isinstance(record.get("result"), str):
         return record["result"]  # Claude stream-json: the run's final answer
+    message = record.get("message")
+    if record.get("type") == "assistant" and isinstance(message, dict):
+        # A Claude session transcript (an --omni run's events.jsonl): its last assistant text
+        texts = [
+            block["text"]
+            for block in message.get("content") or []
+            if isinstance(block, dict) and block.get("type") == "text"
+            and isinstance(block.get("text"), str)
+        ]
+        if texts:
+            return "\n".join(texts)
     item = record.get("item")
     if (
         record.get("type") == "item.completed"
@@ -412,13 +432,561 @@ def _commit_wip(repo_dir: Path) -> None:
     )
 
 
+# --- Omnigent session (#217) ------------------------------------------------------------------
+# Repeated from codaf.interfaces.worker and codaf.execution.omni: this file is uploaded alone.
+OMNIGENT_BINARY = "/usr/local/bin/omnigent"
+OMNI_CLAUDE_LAUNCHER = "/opt/partyfact/bin/claude"  # root-owned; checks the hardening first
+OMNI_HOST_PATH = "/opt/partyfact/bin:/usr/local/bin:/usr/bin:/bin"  # every entry root-owned
+DATABRICKS_CLI = "/usr/local/bin/databricks"
+OMNI_FILE = "omni.json"
+OMNI_HOST_LOG = "omni-host.log"
+CLAUDE_NATIVE_HARNESS = "claude-native"
+# `--setting-sources=` loads no user, project or local settings: under `--setting-sources user` a
+# user hook can rewrite a call pf-guard approved (live, #199). The managed drop-in carries the
+# gateway env and apiKeyHelper; `--strict-mcp-config` ignores a repo's .mcp.json. Claude runs
+# interactively in Omnigent's tmux, so a question dialog would park the turn: no AskUserQuestion
+# (one token, so the list option cannot swallow what Omnigent appends).
+OMNI_LAUNCH_ARGS = (
+    "--setting-sources=", "--strict-mcp-config", "--permission-mode", "bypassPermissions",
+    "--disallowedTools=AskUserQuestion",
+)
+CLAUDE_NATIVE_AGENT_NAME = "claude-native-ui"  # the seeded agent (#199)
+# Omnigent caps a pasted message (8,000 characters without the host's long_session_messages
+# capability); a longer task is handed over as the instructions file the app uploaded.
+OMNI_INLINE_TASK_MAX_CHARS = 7000
+OMNI_TASK_FOOTER = (
+    "\n\n(This run is an Omnigent session: where these instructions say to exit with code 42, "
+    "write the file and end your turn instead.)"
+)
+OMNI_POLL_SECONDS = 3.0
+OMNI_HOST_ONLINE_TIMEOUT_SECONDS = 120.0
+OMNI_RUNNER_READY_TIMEOUT_SECONDS = 180.0
+OMNI_TURN_START_TIMEOUT_SECONDS = 180.0
+OMNI_BLOCKED_TIMEOUT_SECONDS = 300.0  # parked on a terminal prompt this long ends the turn
+OMNI_STOP_WAIT_SECONDS = 10.0
+OMNI_HTTP_TIMEOUT_SECONDS = 30.0
+OMNI_MAX_POLL_ERRORS = 10  # consecutive API errors a long wait tolerates
+_TOKEN_TTL_SECONDS = 300.0  # the Sandbox token is valid 1 h and rotates every 30 min (#199)
+EVENTS_COPY_MAX_BYTES = 2 * 1024 * 1024  # the app's events.jsonl cap
+_HOST_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+_WORKSPACE_ID_RE = re.compile(r"^[0-9]{1,20}$")
+_WORKSPACE_HOST_RE = re.compile(r"^https://[A-Za-z0-9.-]{1,253}$")
+_HOST_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
+_OMNI_SESSION_ID_RE = re.compile(r"^[0-9]{1,32}$")
+_AGENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_BUSY = frozenset({"launching", "running", "waiting"})
+_urlopen = urllib.request.urlopen  # tests swap in a fake Omnigent
+
+
+class OmniError(RuntimeError):
+    """An Omnigent step failed; ``reason`` is the stable ``failure_reason``. Never a token."""
+
+    def __init__(self, reason: str, detail: str = "", *, status: int | None = None) -> None:
+        self.reason = reason
+        self.status = status
+        super().__init__(f"{reason}: {detail}" if detail else reason)
+
+
+def omni_settings(raw: Any) -> dict[str, str]:
+    """The manifest's ``omni`` block (app-written), validated; nothing reaches a shell."""
+    cfg = raw if isinstance(raw, dict) else {}
+    values = {k: cfg.get(k) for k in ("workspace_host", "workspace_id", "host_id", "host_name")}
+    title = cfg.get("title")
+    checks = (
+        (values["workspace_host"], _WORKSPACE_HOST_RE),
+        (values["workspace_id"], _WORKSPACE_ID_RE),
+        (values["host_id"], _HOST_ID_RE),
+        (values["host_name"], _HOST_NAME_RE),
+    )
+    if not all(isinstance(v, str) and pattern.fullmatch(v) for v, pattern in checks):
+        raise OmniError("omni_config_invalid")
+    out = {k: str(v) for k, v in values.items()}
+    out["title"] = title[:200] if isinstance(title, str) and title.isprintable() else "PartyFact"
+    return out
+
+
+def omnigent_api_base(cfg: dict[str, str]) -> str:
+    """What the host connects to: ``https://<ws>/api/2.0/omnigent?o=<workspace id>`` (#199)."""
+    return f"{cfg['workspace_host']}/api/2.0/omnigent?o={cfg['workspace_id']}"
+
+
+_token_cache: dict[str, Any] = {}
+
+
+def _sandbox_token() -> str:
+    """The Sandbox's own DEFAULT-profile token, as the host uses it. Never printed or written."""
+    now = time.monotonic()
+    if _token_cache and now - float(_token_cache["at"]) < _TOKEN_TTL_SECONDS:
+        return str(_token_cache["token"])
+    argv = [DATABRICKS_CLI, "auth", "describe", "--profile", "DEFAULT", "--sensitive",
+            "--output", "json"]
+    try:
+        out = subprocess.run(argv, capture_output=True, timeout=30, check=True).stdout  # noqa: S603
+        token = json.loads(out)["details"]["configuration"]["token"]["value"]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        raise OmniError("omni_token_unavailable") from None
+    if not isinstance(token, str) or not token:
+        raise OmniError("omni_token_unavailable")
+    _token_cache.update(at=now, token=token)
+    return token
+
+
+class OmniApi:
+    """The workspace Omnigent REST API on the Sandbox's own credential. Every call carries the
+    org id and the host's slice key: the server is host-sharded (400 ``wrong_replica``, #199)."""
+
+    def __init__(self, cfg: dict[str, str]) -> None:
+        self.cfg = cfg
+        self.root = f"{cfg['workspace_host']}/api/2.0/omnigent"
+
+    def call(self, method: str, path: str, body: Any = None) -> Any:
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        request = urllib.request.Request(self.root + path, data=data, method=method)  # noqa: S310
+        request.add_header("Authorization", f"Bearer {_sandbox_token()}")
+        request.add_header("X-Databricks-Org-Id", self.cfg["workspace_id"])
+        request.add_header("X-Databricks-Omnigent-Slice-Key", self.cfg["host_id"])
+        request.add_header("Content-Type", "application/json")
+        try:
+            with _urlopen(request, timeout=OMNI_HTTP_TIMEOUT_SECONDS) as response:
+                raw = response.read(4 * 1024 * 1024)
+            return json.loads(raw) if raw else None
+        except urllib.error.HTTPError as exc:
+            raise OmniError("omni_api_error", f"{method} {path}: HTTP {exc.code}",
+                            status=exc.code) from None
+        # URLError, timeouts and resets (OSError), a broken read (http.client.HTTPException),
+        # bad or hostile JSON (ValueError, RecursionError): one failed call, never a crash
+        except (OSError, ValueError, RecursionError, http.client.HTTPException) as exc:
+            raise OmniError("omni_api_error", f"{method} {path}: {type(exc).__name__}") from None
+
+    def get(self, path: str) -> dict[str, Any]:
+        out = self.call("GET", path)
+        return out if isinstance(out, dict) else {}
+
+
+def message_event(text: str) -> dict[str, Any]:
+    """The task as the session's first user message. On claude-native, ``initial_items`` only
+    seed the session and never start a turn (live, #199)."""
+    return {"type": "message", "data": {"role": "user", "content": [
+        {"type": "input_text", "text": text}]}}
+
+
+def omni_host_env(cfg: dict[str, str], repo_dir: Path, run_folder: Path) -> dict[str, str]:
+    """The host's env: the Sandbox's own (its DEFAULT profile), the hardened git settings for the
+    agent's git calls, a root-owned PATH and the pinned claude launcher."""
+    env = {k: v for k, v in os.environ.items() if k != ALLOW_UNHARDENED_ENV}
+    env.update({k: v for k, v in _git_env(repo_dir).items() if k not in {"PATH", "HOME"}})
+    env.update(
+        HOME=_real_home(),
+        PATH=OMNI_HOST_PATH,
+        OMNIGENT_CLAUDE_PATH=OMNI_CLAUDE_LAUNCHER,
+        OMNIGENT_HOST_ID=cfg["host_id"],
+        OMNIGENT_HOST_NAME=cfg["host_name"],
+        CODAF_RUN_FOLDER=str(run_folder),
+        PF_REPO_DIR=str(repo_dir),
+    )
+    return env
+
+
+def start_omni_host(
+    cfg: dict[str, str], repo_dir: Path, run_folder: Path, log_path: Path
+) -> subprocess.Popen[bytes]:
+    argv = [OMNIGENT_BINARY, "host", "--server", omnigent_api_base(cfg), "--non-interactive",
+            "--no-open"]
+    with log_path.open("ab") as log:
+        return subprocess.Popen(  # noqa: S603
+            argv,
+            # Not the repo: the host's start-up `claude -p` probe must not leave a transcript in
+            # the repo's project dir, where the run's transcript is looked up.
+            cwd=str(log_path.parent),
+            env=omni_host_env(cfg, repo_dir, run_folder),
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+
+
+def stop_omni_host(proc: subprocess.Popen[bytes]) -> None:
+    """Stop the host's process group and reap it (the session's claude runs in a session of
+    its own; ``stop_session_claude`` handles it)."""
+    for sig, wait in ((signal.SIGTERM, 15.0), (signal.SIGKILL, None)):
+        try:
+            os.killpg(proc.pid, sig)
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=wait)
+            break
+        except subprocess.TimeoutExpired:
+            continue
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)  # stragglers of a host that exited first
+    except OSError:
+        pass
+
+
+class _Waiter:
+    """One bounded wait: the step's own timeout, never past the attempt's wall clock, and a
+    host that exits ends it."""
+
+    def __init__(self, host: subprocess.Popen[bytes], deadline: float, timeout: float,
+                 reason: str) -> None:
+        self.host = host
+        self.deadline = deadline
+        self.until = min(time.monotonic() + timeout, deadline)
+        self.reason = reason
+        self.errors = 0
+
+    def poll(self, api: OmniApi, path: str, *, missing_ok: bool = False) -> dict[str, Any] | None:
+        if self.host.poll() is not None:
+            raise OmniError("omni_host_exited")
+        now = time.monotonic()
+        if now >= self.deadline:
+            raise OmniError("timed_out")
+        if now >= self.until:
+            raise OmniError(self.reason)
+        try:
+            out = api.get(path)
+        except OmniError as exc:
+            if missing_ok and exc.status == 404:
+                return None  # a host that has not registered yet
+            self.errors += 1
+            if self.errors >= OMNI_MAX_POLL_ERRORS:
+                raise
+            out = None
+        else:
+            self.errors = 0
+        return out
+
+    @staticmethod
+    def sleep() -> None:
+        time.sleep(OMNI_POLL_SECONDS)
+
+
+def _has_claude_terminal(snapshot: dict[str, Any]) -> bool:
+    # The snapshot nests it under `data`; `/items` lifts it to the top level (#199).
+    for item in snapshot.get("items") or []:
+        if isinstance(item, dict):
+            data = item.get("data") if isinstance(item.get("data"), dict) else {}
+            if "terminal_claude_main" in (item.get("resource_id"), data.get("resource_id")):
+                return True
+    return False
+
+
+def _claude_native_agent(api: OmniApi) -> str:
+    """The seeded claude-native agent by name, else the first claude-native one."""
+    listed = api.get("/v1/agents?limit=100").get("data")
+    found = [
+        a for a in (listed if isinstance(listed, list) else [])
+        if isinstance(a, dict) and a.get("harness") == CLAUDE_NATIVE_HARNESS
+        and isinstance(a.get("id"), str) and _AGENT_ID_RE.fullmatch(a["id"])
+    ]
+    found.sort(key=lambda a: a.get("name") != CLAUDE_NATIVE_AGENT_NAME)
+    if not found:
+        raise OmniError("omni_agent_missing")
+    return str(found[0]["id"])
+
+
+def _write_json(path: Path, obj: dict[str, Any]) -> None:
+    """Best effort: the link is a convenience, never a reason to lose the run."""
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps(obj), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
+def omni_task_message(instructions: str, instructions_path: Path) -> str:
+    """The task as the first message: inline, or a pointer to the instructions file."""
+    if len(instructions) <= OMNI_INLINE_TASK_MAX_CHARS:
+        # A plain first line: '#', '/' and '!' mean something at the start of claude's
+        # interactive input, and compiled instructions start with "# CoDAF Run".
+        return "Here is your task for this PartyFact run.\n\n" + instructions + OMNI_TASK_FOOTER
+    return (
+        f"Your task is in {instructions_path}. Read all of that file first, then do what it "
+        "says." + OMNI_TASK_FOOTER
+    )
+
+
+def session_claude_pids(repo_dir: Path, proc_root: str = "/proc") -> list[int]:
+    """This user's raw claude processes working in this run's repo, and nothing else: Omnigent
+    starts runners in their own sessions and tmux keeps panes alive, so stopping the host does not
+    reach them. Matching both the binary and the cwd never touches another claude."""
+    me, repo = os.getuid(), os.path.realpath(repo_dir)
+    pids = []
+    for entry in os.listdir(proc_root):
+        if not entry.isdigit():
+            continue
+        try:
+            if os.stat(f"{proc_root}/{entry}").st_uid != me:
+                continue
+            if os.readlink(f"{proc_root}/{entry}/exe") != CLAUDE_BINARY:
+                continue
+            if os.readlink(f"{proc_root}/{entry}/cwd") != repo:
+                continue
+        except OSError:
+            continue
+        pids.append(int(entry))
+    return pids
+
+
+def stop_session_claude(repo_dir: Path) -> None:
+    """The tail must not bundle a repo the session's claude may still be writing."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        pids = session_claude_pids(repo_dir)
+        if not pids:
+            return
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+        end = time.monotonic() + OMNI_STOP_WAIT_SECONDS
+        while time.monotonic() < end and session_claude_pids(repo_dir):
+            time.sleep(0.2)
+
+
+def run_omni_session(
+    cfg: dict[str, str], instructions: str, repo_dir: Path, run_folder: Path, work_dir: Path,
+    wall_clock: int, instructions_path: Path | None = None,
+) -> tuple[int, bool, str | None]:
+    """Host, session, task, idle; then stop both. ``(exit_code, timed_out, failure_reason)``.
+
+    The session's turn going from busy back to idle is "the agent is done" (#199); a turn that
+    is still busy at the wall clock is stopped (exit 124). The host is stopped either way, and a
+    STOPPED Sandbox is never resumed: the next attempt is a new Sandbox, host and session.
+    """
+    deadline = time.monotonic() + wall_clock
+    api = OmniApi(cfg)
+    try:
+        host = start_omni_host(cfg, repo_dir, run_folder, work_dir / OMNI_HOST_LOG)
+    except OSError:
+        return 1, False, "omni_host_exited"
+    session_id: str | None = None
+    status = ""
+    outcome: tuple[int, bool, str | None] = (1, False, "omni_turn_failed")
+    try:
+        wait = _Waiter(host, deadline, OMNI_HOST_ONLINE_TIMEOUT_SECONDS, "omni_host_offline")
+        host_path = f"/v1/hosts/{cfg['host_id']}"
+        while (wait.poll(api, host_path, missing_ok=True) or {}).get("status") != "online":
+            wait.sleep()
+        body = {
+            "agent_id": _claude_native_agent(api),
+            "host_id": cfg["host_id"],
+            "workspace": str(repo_dir),
+            "title": cfg["title"],
+            "initial_items": [],
+            "terminal_launch_args": list(OMNI_LAUNCH_ARGS),
+        }
+        created = api.call("POST", "/v1/sessions", body)
+        sid = created.get("id") if isinstance(created, dict) else None
+        if not isinstance(sid, str) or not _OMNI_SESSION_ID_RE.fullmatch(sid):
+            raise OmniError("omni_session_failed")
+        session_id = sid
+        # The owner's link, as early as possible: the app reads it while it polls.
+        _write_json(run_folder / OMNI_FILE, {"host_id": cfg["host_id"], "session_id": sid})
+        path = f"/v1/sessions/{sid}"
+        wait = _Waiter(host, deadline, OMNI_RUNNER_READY_TIMEOUT_SECONDS, "omni_runner_offline")
+        while True:
+            snap = wait.poll(api, path)
+            if snap and snap.get("runner_online") is True and _has_claude_terminal(snap):
+                break
+            wait.sleep()
+        wait.sleep()  # claude's input is ready shortly after its terminal appears (#199)
+        task = omni_task_message(instructions, instructions_path or work_dir / "instructions.md")
+        api.call("POST", f"{path}/events", message_event(task))
+        wait = _Waiter(host, deadline, OMNI_TURN_START_TIMEOUT_SECONDS, "omni_turn_not_started")
+        busy = False
+        blocked_since: float | None = None
+        snap: dict[str, Any] = {}
+        while True:
+            polled = wait.poll(api, path)
+            if polled is None:  # a failed read: the waiter counts it; try again
+                wait.sleep()
+                continue
+            snap = polled
+            status = str(snap.get("status") or "")
+            if status in _BUSY and not busy:
+                busy = True
+                wait.until = deadline  # started: only the wall clock bounds the turn now
+            if busy and status not in _BUSY:
+                break  # idle, failed, or any other end of the turn
+            # Parked on a terminal prompt ("running" with blocked_on): no one will answer it
+            if busy and snap.get("blocked_on"):
+                blocked_since = blocked_since or time.monotonic()
+                if time.monotonic() - blocked_since >= OMNI_BLOCKED_TIMEOUT_SECONDS:
+                    raise OmniError("omni_turn_blocked")
+            else:
+                blocked_since = None
+            wait.sleep()
+        if status == "idle" and snap.get("runner_online") is False:
+            outcome = (1, False, "omni_runner_lost")  # an idle from a runner that went away
+        elif status == "idle":
+            outcome = (0, False, None)
+    except OmniError as exc:
+        outcome = (124, True, None) if exc.reason == "timed_out" else (1, False, exc.reason)
+    except Exception:  # noqa: BLE001 - whatever breaks, the tail still writes result.json
+        outcome = (1, False, "omni_wrapper_error")
+    finally:
+        if session_id is not None:
+            try:  # owner-only; kills claude's pane, keeps the conversation (the owner's link)
+                api.call("POST", f"/v1/sessions/{session_id}/events",
+                         {"type": "stop_session", "data": {}})
+            except OmniError:
+                pass
+        stop_omni_host(host)
+        stop_session_claude(repo_dir)
+    return outcome
+
+
+def transcript_ends_in_api_error(events_path: Path) -> bool:
+    """The session's last assistant record is Claude's own API-error message (a synthetic one:
+    the gateway refused, rate-limited or failed). ``claude -p`` would have exited 1; the
+    interactive claude prints it and goes idle. Agent-written, but it can only fail a run."""
+    try:
+        with events_path.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - _SUMMARY_TAIL_BYTES))
+            tail = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return False
+    for line in reversed(tail.splitlines()):
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(record, dict) and record.get("type") == "assistant":
+            message = record.get("message") if isinstance(record.get("message"), dict) else {}
+            return record.get("isApiErrorMessage") is True or message.get("model") == "<synthetic>"
+    return False
+
+
+def copy_claude_transcript(repo_dir: Path, home: str, events_path: Path) -> bool:
+    """The session's claude transcript (its newest in the repo's project dir) as events.jsonl,
+    its last ``EVENTS_COPY_MAX_BYTES`` from a line start. Agent-written: untrusted, as ever."""
+    project = Path(home) / ".claude" / "projects" / claude_project_dir(repo_dir)
+    newest: tuple[float, Path] | None = None
+    for path in project.glob("*.jsonl"):
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode) and (newest is None or st.st_mtime > newest[0]):
+            newest = (st.st_mtime, path)
+    if newest is None:
+        return False
+    try:
+        fd = os.open(newest[1], os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return False
+    with os.fdopen(fd, "rb") as fh:
+        size = os.fstat(fh.fileno()).st_size
+        start = max(0, size - EVENTS_COPY_MAX_BYTES)
+        fh.seek(start)
+        data = fh.read(EVENTS_COPY_MAX_BYTES)
+    if start:
+        data = data[data.find(b"\n") + 1 :] if b"\n" in data else b""
+    events_path.write_bytes(data)
+    return True
+
+
+# --- report.json (#214: the readers kept; the wrapper writes it again) ------------------------
+REPORT_MAX_BYTES = 15_000  # the app reads at most 16 KiB
+
+
+def _git_changes(repo_dir: Path, base_sha: str, branch: str) -> tuple[int, list[str]]:
+    git_bin = shutil.which("git") or "/usr/bin/git"
+    env = _git_env(repo_dir)
+    count = subprocess.run(  # noqa: S603
+        [git_bin, "rev-list", "--count", f"{base_sha}..{branch}"], cwd=repo_dir, env=env,
+        capture_output=True, text=True, check=False,
+    )
+    names = subprocess.run(  # noqa: S603
+        [git_bin, "diff", "--name-only", f"{base_sha}..{branch}"], cwd=repo_dir, env=env,
+        capture_output=True, text=True, check=False,
+    )
+    commits = int(count.stdout.strip() or 0) if count.returncode == 0 else 0
+    files = [n for n in names.stdout.splitlines() if n.strip()] if names.returncode == 0 else []
+    return commits, files[:100]
+
+
+def write_report(
+    run_folder: Path, payload: dict[str, Any], repo_dir: Path, base_sha: str, branch: str
+) -> None:
+    """A bounded, untrusted ``report.json`` for the retry context and ``get_run``, before
+    ``result.json``."""
+    commits, files = _git_changes(repo_dir, base_sha, branch)
+    report: dict[str, Any] = {
+        "status": payload.get("status"),
+        "exit_code": payload.get("exit_code"),
+        "timed_out": bool(payload.get("timed_out")),
+        "worker_mode": payload.get("worker_mode"),
+        "commit_count": commits,
+        "changed_files": files,
+        "summary": str(payload.get("summary") or "")[:1000],
+    }
+    encoded = json.dumps(report, indent=2, ensure_ascii=True)
+    if len(encoded) > REPORT_MAX_BYTES:
+        report["changed_files"] = files[:25]
+        report["summary"] = report["summary"][:400]
+        encoded = json.dumps(report, indent=2, ensure_ascii=True)
+    tmp = run_folder / "report.json.tmp"
+    tmp.write_text(encoded, encoding="utf-8")
+    tmp.replace(run_folder / "report.json")
+
+
 def _write_result(run_folder: Path, payload: dict[str, Any]) -> None:
     tmp = run_folder / "result.json.tmp"
     tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     tmp.replace(run_folder / "result.json")
 
 
-def run_manifest(manifest_path: Path, *, work_dir: Path | None = None) -> int:
+def _launch_headless(
+    manifest: dict[str, Any], instructions: str, repo_dir: Path, run_folder: Path,
+    events_path: Path, wall_clock: int,
+) -> tuple[int, bool]:
+    """``claude -p`` / ``codex exec`` as a child process, its output into events.jsonl."""
+    argv = build_harness_argv(manifest, instructions)
+    raw_launch = argv[0] in {CLAUDE_BINARY, CODEX_BINARY} or os.path.basename(argv[0]) in {
+        "claude",
+        "codex",
+    }
+    if raw_launch:
+        env = agent_env(repo_dir, str(manifest.get("harness") or "claude"), run_folder)
+    else:
+        env = _git_env(repo_dir)
+        env["CODAF_RUN_FOLDER"] = str(run_folder)
+    proc = subprocess.Popen(  # noqa: S603
+        argv,
+        cwd=str(repo_dir),
+        env=env,
+        # Streaming exec keeps stdin open as a FIFO; codex exec would wait on it forever.
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    assert proc.stdout is not None
+    with events_path.open("wb") as ev_fh:
+        try:
+            while True:
+                chunk = proc.stdout.read(65536)
+                if not chunk:
+                    break
+                ev_fh.write(chunk)
+                ev_fh.flush()
+            return proc.wait(timeout=wall_clock), False
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            proc.wait()
+            return 124, True
+
+
+def run_manifest(manifest_path: Path, *, work_dir: Path | None = None, omni: bool = False) -> int:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     bundle_dir = manifest_path.parent
     instr_file = bundle_dir / str(manifest.get("instructions_file") or "instructions.md")
@@ -443,22 +1011,19 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None) -> int:
     base_sha = str(manifest["base_sha"])
     branch = str(manifest["branch"])
     wall_clock = int(manifest.get("wall_clock_limit_seconds") or 14400)
+    harness = str(manifest.get("harness") or "claude")
     resume = manifest.get("resume")
-    if isinstance(resume, dict) and not restore_session(
-        resume, repo_dir, str(manifest.get("harness") or "claude"), _real_home()
+    if not omni and isinstance(resume, dict) and not restore_session(
+        resume, repo_dir, harness, _real_home()
     ):
         # #191: no session to resume, so restart with the full instructions (they carry the
         # prior attempt's summary and the owner's decisions) on top of wip.bundle.
         fallback = manifest.get("fallback_argv")
         if isinstance(fallback, list) and fallback:
             manifest["harness_argv"] = fallback
-    argv = build_harness_argv(manifest, instructions)
-    raw_launch = argv[0] in {CLAUDE_BINARY, CODEX_BINARY} or os.path.basename(argv[0]) in {
-        "claude",
-        "codex",
-    }
-    # Every launch is gated: a harness_argv could wrap an agent in sh -c, env or python. Only
-    # local tests opt out, through an env var the Sandbox launcher never sets.
+    # Every launch is gated: a harness_argv could wrap an agent in sh -c, env or python, and an
+    # Omnigent host would run claude. Only local tests opt out, through an env var the Sandbox
+    # launcher never sets.
     if os.environ.get(ALLOW_UNHARDENED_ENV) != "1" and not hardening_present():
         _write_result(
             run_folder,
@@ -471,48 +1036,42 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None) -> int:
         )
         return HARDENING_MISSING_EXIT_CODE
 
-    if raw_launch:
-        env = agent_env(repo_dir, str(manifest.get("harness") or "claude"), run_folder)
-    else:
-        env = _git_env(repo_dir)
-        env["CODAF_RUN_FOLDER"] = str(run_folder)
-    proc = subprocess.Popen(  # noqa: S603
-        argv,
-        cwd=str(repo_dir),
-        env=env,
-        # Streaming exec keeps stdin open as a FIFO; codex exec would wait on it forever.
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-    )
-
-    timed_out = False
-    assert proc.stdout is not None
-    with events_path.open("wb") as ev_fh:
+    failure_reason: str | None = None
+    if omni:
         try:
-            while True:
-                chunk = proc.stdout.read(65536)
-                if not chunk:
-                    break
-                ev_fh.write(chunk)
-                ev_fh.flush()
-            exit_code = proc.wait(timeout=wall_clock)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                proc.kill()
-            proc.wait()
-            exit_code = 124
+            cfg = omni_settings(manifest.get("omni"))
+        except OmniError as exc:
+            exit_code, timed_out, failure_reason = 1, False, exc.reason
+        else:
+            exit_code, timed_out, failure_reason = run_omni_session(
+                cfg, instructions, repo_dir, run_folder, bundle_dir, wall_clock, instr_file
+            )
+        try:
+            copy_claude_transcript(repo_dir, _real_home(), events_path)
+        except OSError:
+            pass
+        if exit_code == 0 and transcript_ends_in_api_error(events_path):
+            exit_code, failure_reason = 1, "omni_turn_error"
+        if exit_code == 0 and (run_folder / "input_request.json").exists():
+            exit_code = ASK_HUMAN_EXIT_CODE  # the agent asked; a session never exits 42
+    else:
+        exit_code, timed_out = _launch_headless(
+            manifest, instructions, repo_dir, run_folder, events_path, wall_clock
+        )
 
-    payload: dict[str, Any] = {"exit_code": exit_code, "timed_out": timed_out}
-    harness = str(manifest.get("harness") or "claude")
+    payload: dict[str, Any] = {
+        "exit_code": exit_code,
+        "timed_out": timed_out,
+        "worker_mode": "omni" if omni else "headless",
+    }
+    if failure_reason:
+        payload["failure_reason"] = failure_reason
     # §9.5 step 2: pending approvable denials end the attempt as awaiting_input (exit 42).
     pending = 0 if timed_out else pending_approval_requests(run_folder)
     if exit_code == ASK_HUMAN_EXIT_CODE or pending:
-        session_id = session_id_from_events(events_path, harness)
+        # An Omnigent attempt has no session to resume: the next one is a new Sandbox, host and
+        # session, restarted from wip.bundle with the owner's decisions (#217).
+        session_id = None if omni else session_id_from_events(events_path, harness)
         req_file = run_folder / "input_request.json"
         req_data: dict[str, Any] = {}
         if pending:
@@ -527,7 +1086,8 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None) -> int:
                 req_data = json.loads(req_file.read_text(encoding="utf-8"))
             except Exception:  # noqa: S110
                 req_data = {}
-            session_id = session_id or req_data.get("session_id")
+            if not omni:
+                session_id = session_id or req_data.get("session_id")
         if isinstance(session_id, str) and _SESSION_ID_RE.match(session_id):
             snapshot_session(run_folder, harness, session_id, _real_home())
         _commit_wip(repo_dir)
@@ -554,6 +1114,10 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None) -> int:
     summary = extract_summary(events_path)
     if summary:
         payload["summary"] = summary
+    try:
+        write_report(run_folder, payload, repo_dir, base_sha, branch)
+    except Exception:  # noqa: BLE001, S110 - convenience; result.json must still be written
+        pass
     _write_result(run_folder, payload)
     return exit_code
 
@@ -562,8 +1126,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="CoDAF Sandbox foreground wrapper")
     parser.add_argument("--manifest", required=True, type=Path)
     parser.add_argument("--work-dir", default=None, type=Path)
+    parser.add_argument("--omni", action="store_true", help="run the agent as an Omnigent session")
     args = parser.parse_args(argv)
-    return run_manifest(args.manifest, work_dir=args.work_dir)
+    return run_manifest(args.manifest, work_dir=args.work_dir, omni=args.omni)
 
 
 if __name__ == "__main__":

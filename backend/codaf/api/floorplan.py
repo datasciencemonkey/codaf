@@ -58,6 +58,7 @@ from codaf.api.views import (
     GitHubConnection,
     Guardrails,
     NeedsYou,
+    OmniSessionLink,
     OwnerView,
     PreferenceView,
     ProposedRun,
@@ -79,7 +80,7 @@ from codaf.auth.secure_code import SecureCodeError, sign_in_for
 from codaf.bootstrap.verifier import inspect_installed_tools
 from codaf.db.pool import request_db_connection
 from codaf.db.repos import MAIN_AGENT_INTAKE_SOURCE, MAX_PENDING_PROPOSALS
-from codaf.execution import approvals
+from codaf.execution import approvals, omni
 from codaf.execution.artifacts import safe_read_input_question
 from codaf.github.links import _trusted_repo_base, trusted_issue_url
 from codaf.github.vault import DEFAULT_GITHUB_HOST
@@ -159,7 +160,7 @@ _BASE_SQL = f"""
                  AND newer.attempt > r.attempt
            ),
            a.sandbox_name, a.state, a.created_at, a.launched_at, a.result_at, a.ended_at,
-           a.deleted_at,
+           a.deleted_at, a.omni_host_id, a.omni_session_id,
            EXISTS (SELECT 1 FROM codaf.run_approval_requests q WHERE q.run_id = r.run_id),
            EXISTS (
                SELECT 1 FROM codaf.run_approval_requests q
@@ -175,7 +176,8 @@ _BASE_SQL = f"""
     LEFT JOIN codaf.tickets t
       ON t.factory_id = r.factory_id AND t.issue_number = r.issue_number
     LEFT JOIN LATERAL (
-        SELECT sandbox_name, state, created_at, launched_at, result_at, ended_at, deleted_at
+        SELECT sandbox_name, state, created_at, launched_at, result_at, ended_at, deleted_at,
+               omni_host_id, omni_session_id
         FROM codaf.sandbox_attempts sa WHERE sa.run_id = r.run_id
         ORDER BY sa.created_at DESC LIMIT 1
     ) a ON TRUE
@@ -184,8 +186,8 @@ _BASE_KEYS = (
     "run_id", "state", "target", "harness", "attempt", "pr_url", "pr_number", "summary",
     "run_folder", "started_at", "ended_at", "last_event_at", "repo", "intent", "track", "title",
     "seq", "latest", "sandbox_name", "sandbox_state", "sandbox_created_at", "launched_at",
-    "result_at", "sandbox_ended_at", "deleted_at", "has_requests", "has_pending_requests",
-    "answered",
+    "result_at", "sandbox_ended_at", "deleted_at", "omni_host_id", "omni_session_id",
+    "has_requests", "has_pending_requests", "answered",
 )
 _DETAIL_SQL = """
     SELECT r.run_id, ev.newest_at, COALESCE(ev.n, 0), rr.data, ep.data
@@ -277,6 +279,29 @@ def _sandbox(row: dict[str, Any]) -> SandboxLink | None:
     )
 
 
+def _omni_session(
+    row: dict[str, Any], workspace: tuple[str, str | None]
+) -> OmniSessionLink | None:
+    """The newest attempt's Omnigent session (#217): ids from the database, the link from the
+    fixed template (``omni.session_web_url``). The session outlives its Sandbox, so an ended
+    attempt keeps its link."""
+    if row["omni_host_id"] is None:
+        return None  # a headless attempt
+    ended_at = row["sandbox_ended_at"] or row["deleted_at"]
+    ended = ended_at is not None or row["sandbox_state"] in _ATTEMPT_ENDED | {"result_ready"}
+    session_id = row["omni_session_id"]
+    state = "ended" if ended else ("live" if session_id else "starting")
+    url = omni.session_web_url(workspace[0], workspace[1], session_id)
+    return OmniSessionLink(state=state, url=url, ended_at=_iso(ended_at))
+
+
+def _workspace(request: Request) -> tuple[str, str | None]:
+    """The run Sandboxes' workspace (the secure-code sign-in's) and its ``?o=`` id."""
+    service = sign_in_for(request.app.state.broker)
+    settings = getattr(request.app.state, "settings", None)
+    return (service.workspace_host if service else "", getattr(settings, "workspace_id", None))
+
+
 def _pr(row: dict[str, Any]) -> PullRequestLink | None:
     url = row["pr_url"]
     if not isinstance(url, str) or not url.startswith("https://"):
@@ -299,6 +324,7 @@ def _run_view(
     queue_position: int | None,
     approval_ids: list[str],
     github_host: str,
+    workspace: tuple[str, str | None] = ("", None),
 ) -> RunView:
     newest_at, event_count, results_data, evidence_data = detail or (None, 0, None, None)
     results = _run_results(
@@ -334,7 +360,7 @@ def _run_view(
         last_event_at=_iso(last_event),
         event_count=int(event_count),
         sandbox=_sandbox(row),
-        omni_session=None,
+        omni_session=_omni_session(row, workspace),
         trace_url=None,
         pr=_pr(row),
         needs_you=(
@@ -389,6 +415,7 @@ async def _run_views(
     approval_ids = await _run_approval_ids(conn, awaiting) if awaiting else {}
     signed_out = await _secure_code_signed_out(request)
     host = _github_host(request)
+    workspace = _workspace(request)
     return [
         _run_view(
             r,
@@ -397,6 +424,7 @@ async def _run_views(
             queue_position=queue.get(str(r["run_id"])),
             approval_ids=approval_ids.get(str(r["run_id"]), []),
             github_host=host,
+            workspace=workspace,
         )
         for r in rows
     ]

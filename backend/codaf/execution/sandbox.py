@@ -20,7 +20,14 @@ One attempt, end to end (``SandboxTarget``):
    ``PreparedWorker.agent_binary``. Every value travels as a positional argument; nothing is
    interpolated into shell text.
 4. **poll** the run folder ``/Workspace/Users/<u>/.partyfact/runs/<id>/`` for ``result.json``
-   (written last) while checking that the Sandbox and the launcher are alive.
+   (written last) while checking that the Sandbox and the launcher are alive. The poll's exec is
+   also the Sandbox's keepalive.
+
+**Omnigent-session workers** (``CODAF_WORKER_MODE=omni``, #217; Claude only, and only with a
+known workspace id, else headless): ``ug upgrade`` runs before step 2 (ucode writes root files
+through the image's ``sudo``, which the hardening removes), the wrapper runs with ``--omni`` and
+an ``omni`` manifest block (a new host id per attempt), and the poll also reads the session id
+the wrapper writes to ``omni.json``, bound to that host id.
 5. **download** (``download_artifacts``): every file is hostile: type and size checked remotely,
    capped while reading, written locally with ``O_CREAT|O_EXCL|O_NOFOLLOW`` into a fresh
    directory. The worker then runs ``BundleChecker`` through the publisher.
@@ -46,7 +53,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 from urllib.parse import urlsplit
 
-from codaf.execution import approvals
+from codaf.execution import approvals, omni
 from codaf.execution.artifacts import (
     MAX_EVENTS_TOTAL_BYTES,
     MAX_INPUT_REQUEST_BYTES,
@@ -143,6 +150,8 @@ _SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 _REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _URL_PATH_RE = re.compile(r"^/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?(\.git)?$")
 _PID_RE = re.compile(r"^[1-9][0-9]{0,9}$")
+# Never let a token-shaped string from a Sandbox log reach the app log.
+_TOKEN_SHAPES = re.compile(r"eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]+|dapi[0-9a-f]{16,}|Bearer\s+\S+")
 _WIP_BRANCH_RE = re.compile(r"^codaf/[0-9]{1,9}-[A-Za-z0-9_-]{1,100}$")
 SESSION_SNAPSHOT_MAX_BYTES = 10 * 1024 * 1024  # the Workspace export cap
 SESSION_META_MAX_BYTES = 4096
@@ -159,8 +168,10 @@ LAUNCH_SCRIPT = b"""#!/bin/sh
 # PartyFact run launcher (#139). Every value is a positional argument; nothing is interpolated.
 # $1 clone URL  $2 base sha  $3 branch  $4 run folder  $5 work dir  $6 manifest  $7 wrapper
 # $8 wip.bundle of the previous attempt (#191, optional)  $9 its branch
+# $10 the worker mode (#217, optional): "omni" runs the agent as an Omnigent session
 set -u
 url=$1 base=$2 branch=$3 run_folder=$4 work=$5 manifest=$6 wrapper=$7 wip=${8:-} wipref=${9:-}
+mode=${10:-headless}
 fail() {
   printf '{"status":"failed","exit_code":%s,"reason":"%s"}\\n' "$2" "$1" \\
     >"$run_folder/result.json.tmp" && mv -f "$run_folder/result.json.tmp" "$run_folder/result.json"
@@ -178,10 +189,30 @@ else
 fi
 git -C "$work" -c core.hooksPath=/dev/null checkout --quiet -b "$branch" "$start" \\
   || fail checkout_failed 4
+if [ "$mode" = omni ]; then
+  CODAF_RUN_FOLDER=$run_folder exec python3 "$wrapper" --omni --manifest "$manifest" \\
+    --work-dir "$work"
+fi
 CODAF_RUN_FOLDER=$run_folder exec python3 "$wrapper" --manifest "$manifest" --work-dir "$work"
 """
 
 _WRAPPER_PATH = Path(__file__).resolve().with_name("codaf_wrapper.py")
+
+# #217: `ug upgrade` before the hardening, detached (exec stops at ~45 s) and polled. A run of
+# it that is still going could write root files under our hardening (the wrapper's installed-file
+# check would then fail closed), so a timeout fails the attempt; a finished failure does not.
+UG_LOG = "/tmp/pf-ug-upgrade.log"  # noqa: S108 - paths inside the Sandbox
+UG_RC = "/tmp/pf-ug-upgrade.rc"  # noqa: S108
+UG_UPGRADE_SH = (
+    'rm -f "$2"; (nohup ug upgrade >"$1" 2>&1 </dev/null; echo $? >"$2") '
+    ">/dev/null 2>&1 </dev/null &"
+)
+UG_POLL_SH = 'cat "$1" 2>/dev/null || echo PENDING'
+# After it exits, nothing of ug may be left running: a child keeps sudo's groups past the
+# hardening's group removal (only later execs lose them). [u]g keeps pgrep off its own shell.
+UG_LEFT_SH = "pgrep -a -u \"$(id -u)\" -f '(^|/)[u]g( |$)|(^|/)[u]code( |$)'"
+UG_UPGRADE_TIMEOUT_SECONDS = 240.0
+UG_POLL_SECONDS = 3.0
 
 
 class AttemptState(StrEnum):
@@ -249,6 +280,9 @@ class SandboxAttemptRecord:
     result_at: datetime | None = None
     ended_at: datetime | None = None
     deleted_at: datetime | None = None
+    # #217: an Omnigent-session attempt's host (set at launch) and session (from omni.json).
+    omni_host_id: str | None = None
+    omni_session_id: str | None = None
 
 
 def public_clone_url(repo: str) -> str:
@@ -377,6 +411,9 @@ class SandboxTarget:
         poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         monotonic: Callable[[], float] = time.monotonic,
+        worker_mode: str = "headless",
+        workspace_id: str | None = None,
+        omni_verifier: Callable[[str, str], Awaitable[bool | None]] | None = None,
     ) -> None:
         self._client = client
         self._credentials = credentials
@@ -399,6 +436,22 @@ class SandboxTarget:
         self._finished = False
         self._resume: approvals.ResumePlan | None = None
         self.attempt: SandboxAttemptRecord | None = None
+        # Omnigent sessions run claude-native only, and the session link needs the `?o=` id.
+        self._workspace_id = workspace_id
+        self._omni_verifier = omni_verifier
+        self._omni_rejected: set[str] = set()
+        self.omni = (
+            worker_mode == "omni"
+            and self._harness is AgentHarness.CLAUDE
+            and isinstance(workspace_id, str)
+            and omni.WORKSPACE_ID_RE.fullmatch(workspace_id) is not None
+            and omni_verifier is not None
+        )
+        if worker_mode == "omni" and not self.omni:
+            logger.warning(
+                "CODAF_WORKER_MODE=omni needs the claude harness, a workspace id and a session "
+                "check; this run runs headless"
+            )
 
     def set_resume(self, plan: approvals.ResumePlan) -> None:
         """This attempt follows the owner's decisions on ``plan.parent_run_id`` (§9.5)."""
@@ -524,6 +577,18 @@ class SandboxTarget:
             # Only the owner's approvals on the previous attempt, and only for this one.
             approved_commands=self._resume.approved_commands if self._resume else (),
         )
+        if self.omni:
+            try:
+                await self._bounded(handle, "ug upgrade", self._ug_upgrade(handle.sandbox_id))
+            except SandboxRunError as exc:
+                if exc.failure_reason != "timed_out":
+                    self._mark(AttemptState.FAILED, exc.failure_reason)
+                    await self._cleanup_quietly(handle)
+                raise
+            except Exception as exc:  # an exec error: the Sandbox never got to the hardening
+                self._mark(AttemptState.FAILED, "ug_upgrade_failed")
+                await self._cleanup_quietly(handle)
+                raise SandboxRunError("ug_upgrade_failed", f"ug upgrade failed: {exc}") from exc
         try:
             prepared = await self._bounded(
                 handle, "prepare_worker", self._prepare(self._client, attempt)
@@ -563,6 +628,31 @@ class SandboxTarget:
             command_id=self._pid,
         )
 
+    async def _ug_upgrade(self, sandbox_id: str) -> None:
+        """``ug upgrade`` as ``sandbox-agent``, before the hardening removes ``sudo`` (#199)."""
+        start = ("sh", "-c", UG_UPGRADE_SH, "pf-ug", UG_LOG, UG_RC)
+        res = await self._client.exec(sandbox_id, start, timeout_seconds=30)
+        if res.exit_code != 0:
+            raise SandboxRunError(
+                "ug_upgrade_failed", f"ug upgrade did not start (exit {res.exit_code})"
+            )
+        until = self._monotonic() + UG_UPGRADE_TIMEOUT_SECONDS
+        poll = ("sh", "-c", UG_POLL_SH, "pf-ug-poll", UG_RC)
+        while True:
+            out = (await self._client.exec(sandbox_id, poll, timeout_seconds=30)).stdout.strip()
+            if out and out != "PENDING":
+                if out != "0":
+                    logger.warning("ug upgrade exited %s; the run goes on", out[:16])
+                left = await self._client.exec(
+                    sandbox_id, ("sh", "-c", UG_LEFT_SH, "pf-ug-left"), timeout_seconds=30
+                )
+                if left.stdout.strip():
+                    raise SandboxRunError("ug_upgrade_lingering", "ug upgrade left a process")
+                return
+            if self._monotonic() >= until:
+                raise SandboxRunError("ug_upgrade_timeout", "ug upgrade did not finish")
+            await self._sleep(UG_POLL_SECONDS)
+
     async def _launch(
         self, handle: TargetHandle, prepared: PreparedWorker, run_bundle_dir: Path
     ) -> None:
@@ -580,6 +670,19 @@ class SandboxTarget:
         manifest["harness_argv"] = agent_argv(prepared, prompt)
         branch = str(manifest["branch"])
         resume_uploads, wip_args = await self._resume_inputs(work, prepared, manifest, prompt)
+        mode_args: list[str] = []
+        if self.omni:
+            assert self.attempt is not None
+            host_id = omni.new_host_id()
+            manifest["omni"] = {
+                "workspace_host": self._host,
+                "workspace_id": self._workspace_id,
+                "host_id": host_id,
+                "host_name": sid,
+                "title": f"PartyFact run {handle.run_id}",
+            }
+            self.attempt.omni_host_id = host_id
+            mode_args = [*(wip_args or ["", ""]), "omni"]
         uploads: list[tuple[str, bytes, int]] = [
             *resume_uploads,
             (f"{work}/bundle/manifest.json", json.dumps(manifest).encode(), 0o644),
@@ -609,7 +712,7 @@ class SandboxTarget:
                 f"{work}/repo",
                 f"{work}/bundle/manifest.json",
                 f"{work}/codaf_wrapper.py",
-                *wip_args,
+                *(mode_args or wip_args),
             ],
             timeout_seconds=30,
         )
@@ -694,7 +797,10 @@ class SandboxTarget:
         assert handle.sandbox_id is not None
         result_path = f"{run_folder}/result.json"
         errors = 0
+        dead_reads = 0
         while True:
+            if self.omni:
+                await self._read_omni_session(run_folder)
             try:
                 alive = await self._worker_alive(handle.sandbox_id)
                 present = await self._reader.read_file(result_path, max_bytes=RESULT_JSON_MAX_BYTES)
@@ -702,11 +808,18 @@ class SandboxTarget:
                     if present:
                         self._mark(AttemptState.RESULT_READY)
                         return
-                    self._mark(AttemptState.LOST, "exited_without_result")
-                    raise SandboxRunError(
-                        "exited_without_result",
-                        "the worker stopped without writing result.json",
-                    )
+                    # The Workspace API can show the wrapper's last write a poll late (#217
+                    # live: one omni attempt was marked lost 43 s in), so read once more.
+                    dead_reads += 1
+                    if dead_reads >= 2:
+                        await self._log_launch_tail(handle)
+                        self._mark(AttemptState.LOST, "exited_without_result")
+                        raise SandboxRunError(
+                            "exited_without_result",
+                            "the worker stopped without writing result.json",
+                        )
+                else:
+                    dead_reads = 0
                 errors = 0
             except CredentialUnavailableError:
                 # Signed out mid-run: the agent keeps going on the Sandbox's own credential.
@@ -728,6 +841,42 @@ class SandboxTarget:
                     "timed_out", "the worker did not finish before the wall-clock limit"
                 )
             await self._sleep(self._poll_interval)
+
+    async def _log_launch_tail(self, handle: TargetHandle) -> None:
+        """Keep the end of a lost attempt's ``launch.log`` (the wrapper's own output) in the app
+        log: the Sandbox, and the log with it, is deleted next. Best effort, 4 KiB."""
+        assert handle.sandbox_id is not None
+        log = f"{WORK_ROOT}/{handle.run_id}/launch.log"
+        try:
+            res = await self._client.exec(
+                handle.sandbox_id, ("tail", "-c", "4096", log), timeout_seconds=15
+            )
+        except Exception as exc:  # noqa: BLE001 - diagnostics only
+            logger.warning("Lost attempt %s: launch.log unreadable (%s)", handle.run_id,
+                           type(exc).__name__)
+            return
+        tail = _TOKEN_SHAPES.sub("[redacted]", res.stdout or "")
+        logger.warning("Lost attempt %s: launch.log tail:\n%s", handle.run_id, tail)
+
+    async def _read_omni_session(self, run_folder: str) -> None:
+        """Record the session id the wrapper wrote to ``omni.json`` (once, for this host)."""
+        record = self.attempt
+        if record is None or record.omni_host_id is None or record.omni_session_id is not None:
+            return
+        try:
+            raw = await self._reader.read_file(
+                f"{run_folder}/{omni.OMNI_FILE}", max_bytes=omni.OMNI_FILE_MAX_BYTES
+            )
+        except (CredentialUnavailableError, SandboxClientError):
+            return  # the link is a convenience: the next poll tries again
+        candidate = omni.session_id_from_omni_file(raw, record.omni_host_id)
+        if candidate is None or candidate in self._omni_rejected or self._omni_verifier is None:
+            return
+        verdict = await self._omni_verifier(record.omni_host_id, candidate)
+        if verdict:
+            record.omni_session_id = candidate
+        elif verdict is False:
+            self._omni_rejected.add(candidate)
 
     async def poll(self, handle: TargetHandle) -> TargetStatus:
         # The start task does the remote polling; the worker only asks whether it is still busy.
@@ -822,9 +971,18 @@ class SandboxDispatcher:
         owner_workspace_user: str,
         poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        worker_mode: str = "headless",
+        workspace_id: str | None = None,
+        omni_verifier: Callable[[str, str], Awaitable[bool | None]] | None = None,
     ) -> None:
         self.client = client
         self.credentials = credentials
+        self.worker_mode = worker_mode
+        self.workspace_id = workspace_id
+        # #217: the owner's side of an Omnigent session id (default: the Omnigent REST API)
+        if omni_verifier is None and worker_mode == "omni" and workspace_id:
+            omni_verifier = omni.OmniSessionVerifier(workspace_host, workspace_id, credentials)
+        self.omni_verifier = omni_verifier
         self.prepare_worker = prepare_worker
         self.run_folder_reader = run_folder_reader
         self.workspace_host = workspace_host
@@ -856,6 +1014,9 @@ class SandboxDispatcher:
             wall_clock_limit_seconds=int(minutes) * 60,
             poll_interval_seconds=self._poll_interval,
             sleep=self._sleep,
+            worker_mode=self.worker_mode,
+            workspace_id=self.workspace_id,
+            omni_verifier=self.omni_verifier,
         )
 
     async def reap(self, recorded_sandbox_ids: Iterable[str]) -> ReapResult:
@@ -899,6 +1060,8 @@ def build_sandbox_dispatcher(
     owner_workspace_user: str,
     client: SandboxClient | None = None,
     prepare_worker: PrepareWorker | None = None,
+    worker_mode: str = "headless",
+    workspace_id: str | None = None,
 ) -> SandboxDispatcher:
     """A dispatcher over the secure-code broker; builds an ``SdkSandboxClient`` if none given."""
     credentials = BrokerCredentialProvider(broker)
@@ -912,6 +1075,8 @@ def build_sandbox_dispatcher(
         ),
         workspace_host=workspace_host,
         owner_workspace_user=owner_workspace_user,
+        worker_mode=worker_mode,
+        workspace_id=workspace_id,
     )
 
 
@@ -952,13 +1117,16 @@ def build_sandbox_client(ctx: ComponentContext) -> SdkSandboxClient:
 
 
 def build_target_resolver(ctx: ComponentContext) -> SandboxDispatcher:
-    """``target_resolver`` slot: the dispatcher over ``ctx.sandbox_client`` + ``prepare_worker``."""
+    """``target_resolver`` slot: the dispatcher over ``ctx.sandbox_client`` + ``prepare_worker``,
+    in the install's ``CODAF_WORKER_MODE`` (#217)."""
     return build_sandbox_dispatcher(
         workspace_host=ctx.workspace_host,
         broker=_require_broker(ctx),
         owner_workspace_user=ctx.owner_workspace_user,
         client=ctx.sandbox_client,
         prepare_worker=ctx.prepare_worker,
+        worker_mode=str(getattr(ctx.settings, "worker_mode", "headless")),
+        workspace_id=getattr(ctx.settings, "workspace_id", None),
     )
 
 
