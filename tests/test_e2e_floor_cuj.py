@@ -1904,11 +1904,103 @@ def _check_floating_composer_265(browser: Any, origin: str, seen: _Seen, shots: 
         ctx.close()
 
 
+_ARCHIVED_ROW = "section[data-section=archive] li.fp-archive-row"
+_ARCHIVE_CHAIN = re.compile(r"^Archive run \d+ and its other attempt$")
+_ARCHIVED_SAID = re.compile(r"^Run \d+ and its other attempt are in the Archive\.$")
+_NOTHING_ARCHIVED = "Nothing is archived. Finished runs you archive wait here."
+
+
+def _check_archive_266(
+    browser: Any, origin: str, seen: _Seen, shots: Path, pg_dsn: str, github_calls: list[Any]
+) -> None:
+    """Put the loop away (#266): the shipped run's open bay archives its whole attempt chain
+    (the paused attempt and the one that shipped); "Archive · 2" under Shipped opens the Archive
+    page; Restore brings the chain back; archived again, Delete takes a hold and removes the
+    chain's rows for good, and never calls GitHub: the pull request stays."""
+
+    def archive_from_bay(page: Any) -> None:
+        shipped = page.locator("section[data-section=shipped]")
+        shipped.locator("li.fp-run-ledger .fp-run-open").first.click()
+        bay = page.locator(".fp-run[data-focused]")
+        bay.get_by_role("button", name=_ARCHIVE_CHAIN).click()
+        page.get_by_text(_ARCHIVED_SAID).wait_for()
+        assert page.evaluate("location.hash") == "#floor"
+        shipped.get_by_role("link", name="Archive · 2").wait_for()
+        shipped.locator("li.fp-run-ledger").first.wait_for(state="detached")
+
+    desk = VIEWS["1440x900"]
+    ctx, page = _open_page(browser, origin, seen, desk, "light", "/#floor", _PAST_FIRST_RUN)
+    page.wait_for_function(_NEXT_SETTLED_JS)
+    assert page.get_by_role("link", name=re.compile("^Archive ·")).count() == 0
+    archive_from_bay(page)
+    page.get_by_role("link", name="Archive · 2").click()
+    row = page.locator(_ARCHIVED_ROW)
+    row.wait_for()
+    assert page.evaluate("location.hash") == "#floor/archive"
+    assert row.count() == 1 and "2 attempts" in row.inner_text()
+    pr = row.get_by_role("link", name="PR #7 (opens in a new tab)")
+    assert pr.get_attribute("href") == FIRST_PR
+    ctx.close()
+
+    # The Archive page on any screen, read live
+    for theme in THEMES:
+        for name, size in views(VIEWS).items():
+            ctx, pg = _open_page(
+                browser, origin, seen, size, theme, "/#floor/archive", _PAST_FIRST_RUN
+            )
+            pg.locator(_ARCHIVED_ROW).wait_for()
+            violations = pg.evaluate(_FLOOR_VIOLATIONS_JS)
+            assert violations == [], f"Archive page overflow {name}: {violations[:5]}"
+            pg.screenshot(path=str(shots / f"266-archive-{name}-{theme}.png"))
+            seen.csp.extend(pg.evaluate("window.__csp"))
+            ctx.close()
+
+    ctx, page = _open_page(
+        browser, origin, seen, desk, "light", "/#floor/archive", _PAST_FIRST_RUN
+    )
+    row = page.locator(_ARCHIVED_ROW)
+    row.get_by_role("button", name=re.compile(r"^Restore run \d+$")).click()
+    page.get_by_text(re.compile(r"^Run \d+ is back on the Floor\.$")).wait_for()
+    page.get_by_text(_NOTHING_ARCHIVED).wait_for()
+    page.get_by_role("button", name="Back to the Floor").click()
+    shipped = page.locator("section[data-section=shipped]")
+    shipped.get_by_role("link", name="PR #7", exact=False).wait_for()
+
+    # Archived again, then deleted for good behind the hold
+    archive_from_bay(page)
+    page.get_by_role("link", name="Archive · 2").click()
+    row.get_by_role("button", name=re.compile(r"^Delete run \d+$")).click()
+    row.get_by_text(
+        "Deletes this run and its history from PartyFact. The pull request on GitHub and the Omni"
+        " transcript stay."
+    ).wait_for()
+    page.screenshot(path=str(shots / "266-delete-confirm-1440x900-light.png"))
+    called = len(github_calls)
+    hold = row.get_by_role("button", name="Hold to delete")
+    box = hold.bounding_box()
+    assert box is not None
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    page.wait_for_timeout(800)
+    page.mouse.up()
+    page.get_by_text(re.compile(r"^Run \d+ and its history are deleted\.$")).wait_for()
+    page.get_by_text(_NOTHING_ARCHIVED).wait_for()
+    seen.csp.extend(page.evaluate("window.__csp"))
+    ctx.close()
+
+    assert github_calls[called:] == []  # the pull request on GitHub stays as it is
+    with psycopg.connect(pg_dsn, autocommit=True) as db:
+        assert db.execute("SELECT count(*) FROM codaf.runs").fetchone() == (0,)
+        deleted = db.execute("SELECT attempt FROM codaf.run_deletions ORDER BY attempt").fetchall()
+    assert [d[0] for d in deleted] == [1, 2]
+
+
 def test_floor_first_session_in_real_chrome(
     pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """connect -> ask -> approve -> watch (the Omni link once the session is real) -> step in ->
-    collect, the tutorial following the one run. Each step is shot at 2 viewports x 2 themes."""
+    collect, the tutorial following the one run, then archive, restore and delete it (#266).
+    Each step is shot at 2 viewports x 2 themes."""
     from playwright.sync_api import sync_playwright
 
     import codaf.api.floorplan as floorplan
@@ -2233,9 +2325,11 @@ def test_floor_first_session_in_real_chrome(
                     pg.screenshot(path=str(shots / f"271-home-hover-{name}-{theme}.png"))
                 seen.csp.extend(pg.evaluate("window.__csp"))
                 ctx.close()
+        rows = _first_session_rows(pg_dsn)
+        # 8. Put the loop away: archive, restore, archive and delete it (#266)
+        _check_archive_266(browser, origin, seen, shots, pg_dsn, rig["github"].calls)
         browser.close()
 
-    rows = _first_session_rows(pg_dsn)
     origin_base = rig["origin"].base
     assert rows["intake"] == ["approved"]
     assert rows["calls"] == [(STEP_IN, "approved")]
