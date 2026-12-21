@@ -27,7 +27,7 @@ from codaf.db.migrations import VERSIONED_MIGRATIONS
 from codaf.github.public_repo import PublicRepo
 from codaf.github.vault import GitHubTokenVault
 from codaf.interfaces.main_agent import MAIN_AGENT_TOOLS
-from codaf.llm.orchestrator import AnthropicOrchestrator
+from codaf.llm.ticket_drafter import TicketDrafter
 from codaf.memory.conversation import (
     ConversationSummaryStore,
     ensure_owner_conversation,
@@ -142,13 +142,13 @@ async def _agent_app(
     await db.execute(f"DROP SCHEMA IF EXISTS {AGENTBRICKS_SCHEMA} CASCADE")
     app = _app(db)
     engine = A2UIEngine(workspace_host="localhost:8000", db=db)
-    orch = AnthropicOrchestrator(conn=db, workspace_host=WS, a2ui_engine=engine)
     agent = AgentBricksMainAgent(
-        conn=db, orchestrator=orch, a2ui_engine=engine, workspace_host=WS,
+        conn=db, ticket_drafter=TicketDrafter(conn=db, workspace_host=WS), a2ui_engine=engine,
+        workspace_host=WS,
         engine=build_engine(pg_dsn), model=MODEL, transport=gateway.transport,
         repo_lookup=lookup,
     )
-    app.state.a2ui_engine, app.state.orchestrator, app.state.main_agent = engine, orch, agent
+    app.state.a2ui_engine, app.state.main_agent = engine, agent
     headers = {
         "X-Forwarded-User": OWNER,
         "X-Forwarded-Access-Token": "obo-220",

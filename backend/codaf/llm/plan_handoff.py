@@ -1,10 +1,11 @@
-"""Server-built Plan Coding hand-off section (#106).
+"""Server-built plan hand-off section (#106).
 
-CoDAF never writes drafted tickets to GitHub. After a successful `plan_coding` `draft_tickets`
-call, the final planner card ends with a `Next step` section built here, never by the LLM:
-per ticket a prefilled GitHub `issues/new` link (from the factory's validated repo only) and the
-canonical Markdown body to copy, then one `sync_factory_issues` button. Every id carries the
-server-reserved `handoff-` prefix.
+CoDAF never writes drafted tickets to GitHub. After a ``draft_tickets`` call validated, the
+final planner card ends with a ``Next step`` section built here, never by the model: per ticket a
+prefilled GitHub ``issues/new`` link (from the factory's validated repo only) and the canonical
+Markdown body to copy. To run a ticket, the owner asks for it in chat and approves the proposal
+in Needs you; there is no sync button since #257 (the Floor has no issue sync). Every id carries
+the server-reserved ``handoff-`` prefix.
 """
 
 from __future__ import annotations
@@ -16,8 +17,6 @@ from codaf.github.links import MAX_PREFILLED_URL_CHARS, trusted_new_issue_url
 
 HANDOFF_ID_PREFIX = "handoff-"
 FILE_ON_GITHUB_LABEL = "File on GitHub ↗"
-SYNC_ISSUES_LABEL = "Sync issues into Attention Queue"
-SYNC_ISSUES_ACTION = "sync_factory_issues"
 
 
 def _file_link(
@@ -61,7 +60,6 @@ def _subtitle(draft: dict[str, Any]) -> str | None:
 
 def build_plan_handoff_blocks(
     *,
-    factory_id: str,
     repo: str | None,
     drafts: list[dict[str, Any]],
     github_host: str,
@@ -134,31 +132,14 @@ def build_plan_handoff_blocks(
         if linked
         else "Copy each body below into a new issue on the factory's repository"
     )
+    # No angle-bracket placeholder: A2UI Markdown refuses anything that looks like raw HTML
+    ask = f"validate {repo}:" if linked else "validate owner/name:"
     intro = (
         "### Next step: file these tickets on GitHub\n"
         "CoDAF drafted these tickets without writing to GitHub. "
-        f"{how_to_file}, then **{SYNC_ISSUES_LABEL}** so you can approve and launch them."
+        f"{how_to_file}. To run one now, ask in chat (`{ask}` and the ticket's ask) and "
+        "approve the proposal in Needs you."
     )
-    sync_row = {
-        "id": f"{HANDOFF_ID_PREFIX}sync-row",
-        "component": "Row",
-        "props": {},
-        "children": [
-            {
-                "id": f"{HANDOFF_ID_PREFIX}sync",
-                "component": "Button",
-                "props": {
-                    "label": SYNC_ISSUES_LABEL,
-                    "variant": "primary",
-                    "onClick": {
-                        "@call": "invoke_codaf_action",
-                        "action": SYNC_ISSUES_ACTION,
-                        "payload": {"factory_id": factory_id},
-                    },
-                },
-            }
-        ],
-    }
     return [
         {
             "id": f"{HANDOFF_ID_PREFIX}section",
@@ -171,7 +152,6 @@ def build_plan_handoff_blocks(
                     "props": {"text": intro},
                 },
                 *tickets,
-                sync_row,
             ],
         }
     ]

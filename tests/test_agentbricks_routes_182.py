@@ -17,7 +17,7 @@ from codaf.api.path_a_app import create_path_a_app
 from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
-from codaf.llm.orchestrator import AnthropicOrchestrator
+from codaf.llm.ticket_drafter import TicketDrafter
 from codaf.memory.conversation import owner_conversation_id
 from codaf.protocols import FakeCredentialBroker
 
@@ -41,10 +41,9 @@ async def _main_agent_app(
         settings=settings, broker=FakeCredentialBroker()
     )
     engine = A2UIEngine(workspace_host="localhost:8000", db=db_conn)
-    orch = AnthropicOrchestrator(conn=db_conn, workspace_host=WS, a2ui_engine=engine)
     agent = AgentBricksMainAgent(
         conn=db_conn,
-        orchestrator=orch,
+        ticket_drafter=TicketDrafter(conn=db_conn, workspace_host=WS),
         a2ui_engine=engine,
         workspace_host=WS,
         engine=build_engine(pg_dsn),
@@ -53,7 +52,6 @@ async def _main_agent_app(
     )
     app.state.db_conn = db_conn
     app.state.a2ui_engine = engine
-    app.state.orchestrator = orch
     app.state.main_agent = agent
     csrf = issue_csrf_token(settings.csrf_secret, "owner-42")
     hdrs = {
@@ -85,7 +83,7 @@ async def test_chat_turn_streams_the_main_agents_cards_and_its_invocation_is_rea
             body = accepted.json()
             async with client.stream("GET", body["stream_url"], headers=hdrs) as sse:
                 stream = "".join([chunk async for chunk in sse.aiter_text()])
-            assert "Inspecting factories" in stream  # the orchestrator's progress label
+            assert "Inspecting factories" in stream  # the tool's progress label
             assert "No factories yet." in stream and "event: end" in stream
             assert gateway.requests[0]["headers"]["authorization"] == f"Bearer {OBO}"
 

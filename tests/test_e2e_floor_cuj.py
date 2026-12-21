@@ -30,7 +30,7 @@ workstation, Home/Launch, secure-code and v1-loop CUJs into it (Floorplan spec Â
   bays with station tracks, the Sandbox said in plain words while its URL is null, the repo
   chips filtering the runs, repo lanes, and a focused bay whose activity arrives over the real
   ``/api/runs/<id>/stream`` SSE; Escape closes it.
-- The agent panel (S2, #210), on ``_live_floor`` with the orchestrator's model call mocked: a
+- The agent panel (S2, #210), on ``_live_floor`` with the main agent's model mocked: a
   message sent from the docked panel streams back a five-column table through the real turn
   route and SSE stream, the panel stretches to Wide over the dimmed, inert Floor without taking
   focus, the next (narrow) reply brings it back to the dock, and on a phone the pill opens into
@@ -80,7 +80,6 @@ import pytest
 
 from codaf.config import load_settings
 from codaf.github.vault import GitHubTokenVault
-from codaf.llm.orchestrator import DEFAULT_ORCHESTRATOR_MODEL
 from codaf.protocols import FakeCredentialBroker
 from codaf.runtime import bootstrap_runtime
 from codaf.server import DualListenerServer
@@ -745,6 +744,29 @@ def test_floor_preview_shell_in_real_chrome(
 # --- The shared live server and page helpers (the S4 CUJ uses them; S9 folds the rest in) ----
 
 
+def _main_agent_slot(gateway: Any, repo_lookup: Any = None) -> Callable[[Any], Any]:
+    """The ``main_agent`` slot: the real Agent Bricks agent whose model is ``gateway``."""
+
+    def _build(ctx: Any) -> Any:
+        from codaf.agentbricks.agent import AgentBricksMainAgent
+        from codaf.agentbricks.store import build_engine
+
+        extra = {"repo_lookup": repo_lookup} if repo_lookup is not None else {}
+        return AgentBricksMainAgent(
+            conn=ctx.pool,
+            ticket_drafter=ctx.ticket_drafter,
+            a2ui_engine=ctx.a2ui_engine,
+            workspace_host=ctx.workspace_host,
+            broker=ctx.broker,
+            genie=ctx.genie,
+            engine=build_engine(ctx.pool.conninfo),
+            transport=gateway.transport,
+            **extra,
+        )
+
+    return _build
+
+
 @contextmanager
 def _live_floor(
     pg_dsn: str,
@@ -760,10 +782,11 @@ def _live_floor(
     """The built SPA on a live ``DualListenerServer`` (real CSP, real Postgres): its origin.
 
     ``app_state`` is set on the main app's state after the runtime attaches (test seams);
-    ``boot`` goes to ``bootstrap_runtime`` (the S2 CUJ mocks the orchestrator's model call);
+    ``boot`` goes to ``bootstrap_runtime``;
     ``idp`` lets a test sign in for real (S6: the secure-code IdP's confirmation codes);
-    ``components`` fill runtime slots (the first session's fake Sandbox, publisher and main
-    agent) and ``worker`` runs the real worker loop in the server's event loop.
+    ``components`` fill runtime slots (the main agent on a fake gateway, ``_main_agent_slot``;
+    the first session's fake Sandbox and publisher) and ``worker`` runs the real worker loop in
+    the server's event loop.
     """
     import codaf.runtime as runtime
 
@@ -792,9 +815,6 @@ def _live_floor(
                     "CODAF_PORT": str(port),
                     "CODAF_PATH_A_SOCKET": str(tmp_path / "sock" / "a.sock"),
                     "CODAF_ENABLE_TERMINAL": "false",
-                    # #257: this CUJ mocks the orchestrator's model call; agentbricks is the
-                    # default now, and the orchestrator's retirement moves the CUJ to it.
-                    "CODAF_MAIN_AGENT": "orchestrator",
                 }
             )
             async with bootstrap_runtime(
@@ -1146,24 +1166,19 @@ _WIDE_REPLY = (
 )
 
 
-def _model_reply(request: httpx2.Request) -> httpx2.Response:
-    """The orchestrator's one model call per turn: a wide table first, then a short answer."""
-    body = json.loads(request.content.decode("utf-8"))
-    asked = json.dumps(body["messages"][-1])
-    text = _WIDE_REPLY if "compare" in asked else "Glad that helps. Tell me the next repo to check."
-    return httpx2.Response(
-        200,
-        json={
-            "id": "msg_cuj_210",
-            "type": "message",
-            "role": "assistant",
-            "model": DEFAULT_ORCHESTRATOR_MODEL,
-            "content": [{"type": "text", "text": text}],
-            "stop_reason": "end_turn",
-            "stop_sequence": None,
-            "usage": {"input_tokens": 50, "output_tokens": 40},
-        },
-    )
+def _panel_gateway() -> Any:
+    """The main agent's model, one reply per turn: a wide table for a compare, else short."""
+    from tests.agentbricks_support import FakeGateway, text
+
+    class _Gateway(FakeGateway):
+        def __call__(self, request: httpx2.Request) -> httpx2.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            asked = json.dumps(body["messages"][-1])
+            short = "Glad that helps. Tell me the next repo to check."
+            self.steps = [text(_WIDE_REPLY if "compare" in asked else short)]
+            return super().__call__(request)
+
+    return _Gateway([])
 
 
 _PANEL_JS = """() => {
@@ -1185,13 +1200,18 @@ def test_floor_agent_panel_in_real_chrome(
 
     shots = _shots(tmp_path)
     seen = _Seen()
-    boot = {
-        "broker_override": FakeCredentialBroker(state="RUNNING", remaining_ttl_seconds=22000),
-        "orchestrator_transport": httpx2.MockTransport(_model_reply),
-    }
+    broker = FakeCredentialBroker(state="RUNNING", remaining_ttl_seconds=22000)
+    with psycopg.connect(pg_dsn, autocommit=True) as db:
+        db.execute("DROP SCHEMA IF EXISTS agentbricks CASCADE")
 
     with (
-        _live_floor(pg_dsn, tmp_path, monkeypatch, **boot) as origin,
+        _live_floor(
+            pg_dsn,
+            tmp_path,
+            monkeypatch,
+            components={"main_agent": _main_agent_slot(_panel_gateway())},
+            broker_override=broker,
+        ) as origin,
         sync_playwright() as p,
     ):
         browser = p.chromium.launch(
@@ -1575,23 +1595,10 @@ def _first_session_rig(tmp_path: Path, pg_dsn: str) -> dict[str, Any]:
         clients.append(client)
         return client
 
-    def _main_agent(ctx: Any) -> Any:
-        from codaf.agentbricks.agent import AgentBricksMainAgent
-        from codaf.agentbricks.store import build_engine
+    async def found(slug: str) -> Any:
         from codaf.github.public_repo import PublicRepo
 
-        async def found(slug: str) -> PublicRepo:
-            return PublicRepo("found", slug, "main")
-
-        return AgentBricksMainAgent(
-            conn=ctx.pool,
-            orchestrator=ctx.orchestrator,
-            a2ui_engine=ctx.a2ui_engine,
-            workspace_host=ctx.workspace_host,
-            engine=build_engine(ctx.pool.conninfo),
-            transport=gateway.transport,
-            repo_lookup=found,
-        )
+        return PublicRepo("found", slug, "main")
 
     components = {
         "sandbox_client": _sandbox_client,
@@ -1613,7 +1620,7 @@ def _first_session_rig(tmp_path: Path, pg_dsn: str) -> dict[str, Any]:
             ),
             transport=httpx.MockTransport(github),
         ),
-        "main_agent": _main_agent,
+        "main_agent": _main_agent_slot(gateway, repo_lookup=found),
     }
     with psycopg.connect(pg_dsn, autocommit=True) as db:
         db.execute("DROP SCHEMA IF EXISTS agentbricks CASCADE")

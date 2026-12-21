@@ -41,7 +41,7 @@ def test_tool_allowlist_is_exactly_spec_5_1() -> None:
     )
 
 
-def test_model_default_matches_runtime_orchestrator_default() -> None:
+def test_model_default_matches_the_runtime_model_default() -> None:
     assert DEFAULT_MAIN_AGENT_MODEL == "system.ai.claude-opus-5-5"
 
 

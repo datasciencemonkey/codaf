@@ -34,7 +34,7 @@ from codaf.interfaces.main_agent import (
     MainAgentEventKind,
     MainAgentTurn,
 )
-from codaf.llm.orchestrator import AnthropicOrchestrator
+from codaf.llm.ticket_drafter import TicketDrafter
 from codaf.memory.conversation import SUMMARY_BEGIN, SUMMARY_END, owner_conversation_id
 from codaf.memory.preferences import PreferenceStore
 
@@ -65,10 +65,10 @@ async def seeded(db_conn: psycopg.AsyncConnection) -> psycopg.AsyncConnection:
 
 def _agent(conn: Any, ab_engine: Any, gateway: FakeGateway, *, genie: Any = None, **kw: Any):
     a2ui = A2UIEngine(workspace_host="127.0.0.1:8000", db=conn)
-    orch = AnthropicOrchestrator(conn=conn, workspace_host=WS, a2ui_engine=a2ui, genie=genie)
     return AgentBricksMainAgent(
         conn=conn,
-        orchestrator=orch,
+        ticket_drafter=TicketDrafter(conn=conn, workspace_host=WS),
+        genie=genie,
         a2ui_engine=a2ui,
         workspace_host=WS,
         engine=ab_engine,
@@ -134,6 +134,8 @@ async def test_a_turn_runs_as_a_durable_invocation_through_the_gateway(
         assert req["url"] == f"{WS}/ai-gateway/mlflow/v1/chat/completions"
         assert req["headers"]["authorization"] == f"Bearer {OBO}"
         assert req["body"]["model"] == MODEL
+        tags = json.loads(req["headers"]["databricks-ai-gateway-request-tags"])
+        assert (tags["factory_id"], tags["mode"]) == ("codaf-live", "ask_genie")
     assert gateway.tool_names() == set(agent.tool_names)
     assert agent.tool_names <= MAIN_AGENT_TOOLS and "validate_pwaf" not in agent.tool_names
     assert "datasciencemonkey/codaf" in gateway.messages_dump(1)
@@ -530,7 +532,7 @@ async def test_gateway_rate_limit_ends_the_turn_with_a_retry_card_and_no_token_s
 async def test_a_reply_cut_off_at_max_tokens_keeps_its_text_under_a_truncation_alert(
     seeded: psycopg.AsyncConnection, ab_engine: Any
 ) -> None:
-    """#257 (the orchestrator's truncation alert): the partial answer stays, with a retry."""
+    """#257 (ported from the retired orchestrator): the partial answer stays, with a retry."""
     gateway = FakeGateway([text("The first half of a long answer", finish="length")])
     agent = _agent(seeded, ab_engine, gateway)
     try:
@@ -548,7 +550,7 @@ async def test_a_reply_cut_off_at_max_tokens_keeps_its_text_under_a_truncation_a
 async def test_a_refused_turn_ends_with_a_declined_alert_or_reruns_on_the_fallback_model(
     seeded: psycopg.AsyncConnection, ab_engine: Any
 ) -> None:
-    """#257 (the orchestrator's refusal fallback): with a fallback model, the turn reruns on it
+    """#257 (ported from the retired orchestrator): with a fallback model, the turn reruns on it
     in place of the refusal; without one, it ends ``refused`` under a Request Declined alert."""
     gateway = FakeGateway([refusal()])
     agent = _agent(seeded, ab_engine, gateway)

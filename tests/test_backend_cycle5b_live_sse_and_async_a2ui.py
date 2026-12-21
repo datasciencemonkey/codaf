@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
 
 import httpx
 import psycopg
@@ -17,6 +17,7 @@ from codaf.config import load_settings
 from codaf.db.migrations import run_migrations
 from codaf.db.repos import RunEventRepo
 from codaf.execution.artifacts import safe_iter_event_lines
+from codaf.interfaces.main_agent import MainAgentEvent, MainAgentEventKind, MainAgentTurn
 from codaf.protocols import FakeCredentialBroker
 
 BASE_URL = "http://localhost:8000"
@@ -175,32 +176,17 @@ async def test_a2ui_turn_returns_202_and_streams_live_envelopes_with_bounded_sur
     recovered = await engine.get_surface_async(sids[0])
     assert recovered is not None and recovered.current_seq == 1
 
-    # Verify POST /api/a2ui/turn with async orchestrator returns 202 {surface_id, stream_url}
-    class _FakeSlowOrchestrator:
-        async def run_turn(
-            self,
-            *,
-            owner_user: str,
-            mode: str,
-            prompt: str,
-            factory_id: str | None = None,
-            obo_token: str | None = None,
-            conversation_id: str | None = None,
-        ) -> Any:
+    # Verify POST /api/a2ui/turn with a (slow) main agent returns 202 {surface_id, stream_url}
+    class _FakeSlowMainAgent:
+        async def stream_turn(self, turn: MainAgentTurn) -> AsyncIterator[MainAgentEvent]:
             await asyncio.sleep(0.12)
             env = engine.create_turn_surface(
-                mode=mode, prompt=prompt, answer_text=f"Live answer for: {prompt}"
+                mode=turn.mode, prompt=turn.prompt, answer_text=f"Live answer for: {turn.prompt}"
             )
-            env["conversation_id"] = conversation_id or "conv_async_1"
-
-            class _Res:
-                pass
-
-            res = _Res()
-            res.envelope = env
-            res.conversation_id = env["conversation_id"]
-            res.text = f"Live answer for: {prompt}"
-            return res
+            yield MainAgentEvent(
+                MainAgentEventKind.SURFACE, {"envelope": env, "final": True, "ephemeral": False}
+            )
+            yield MainAgentEvent(MainAgentEventKind.DONE, {"outcome": "ok"})
 
     settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
@@ -209,7 +195,7 @@ async def test_a2ui_turn_returns_202_and_streams_live_envelopes_with_bounded_sur
     )
     app.state.db_conn = db_conn
     app.state.a2ui_engine = engine
-    app.state.orchestrator = _FakeSlowOrchestrator()
+    app.state.main_agent = _FakeSlowMainAgent()
     app.state.sse_heartbeat_interval = 0.05
 
     csrf = issue_csrf_token(settings.csrf_secret, "owner-42")

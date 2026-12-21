@@ -1,4 +1,4 @@
-"""Production runtime bootstrapper wiring Lakebase Postgres, worker, orchestrator & Path A."""
+"""Production runtime bootstrapper wiring Lakebase Postgres, worker, main agent & Path A."""
 
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ from codaf.interfaces.components import (
 from codaf.interfaces.main_agent import MainAgent
 from codaf.interfaces.sandbox import SandboxClient
 from codaf.interfaces.worker import PrepareWorker
-from codaf.llm.orchestrator import AnthropicOrchestrator
+from codaf.llm.ticket_drafter import TicketDrafter
 from codaf.omnigent.supervisor import OmnigentHostSupervisor
 from codaf.protocols import CredentialBroker
 from codaf.terminal.bearer_sidecar import OboTokenCache, TerminalBearerSidecar
@@ -173,7 +173,7 @@ class BootstrappedRuntime:
     github_vault: GitHubTokenVault
     genie: GenieOneClient
     a2ui_engine: A2UIEngine
-    orchestrator: AnthropicOrchestrator
+    ticket_drafter: TicketDrafter
     worker: FactoryWorker
     omnigent_supervisor: OmnigentHostSupervisor | None
     obo_token_cache: OboTokenCache | None = None
@@ -192,7 +192,7 @@ class BootstrappedRuntime:
             app.state.db_pool = self.pool
             app.state.broker = self.broker
             app.state.a2ui_engine = self.a2ui_engine
-            app.state.orchestrator = self.orchestrator
+            app.state.ticket_drafter = self.ticket_drafter
             app.state.genie_client = self.genie
         main_app.state.github_vault = self.github_vault
         main_app.state.worker = self.worker
@@ -315,7 +315,7 @@ async def bootstrap_runtime(
     github_client_id: str | None = None,
     enable_omnigent_host: bool = False,
     broker_override: CredentialBroker | None = None,
-    orchestrator_transport: httpx2.AsyncBaseTransport | None = None,
+    anthropic_transport: httpx2.AsyncBaseTransport | None = None,
     creator_lookup: CreatorLookup | None = None,
     secrets_backend: SecretsBackend | None = None,
 ) -> AsyncIterator[BootstrappedRuntime]:
@@ -442,15 +442,12 @@ async def bootstrap_runtime(
         orchestrator_model = (
             os.environ.get("CODAF_ORCHESTRATOR_MODEL") or "system.ai.claude-opus-5-5"
         ).strip()
-        orchestrator = AnthropicOrchestrator(
+        ticket_drafter = TicketDrafter(
             conn=pool,
             workspace_host=ws_host,
-            a2ui_engine=a2ui_engine,
             broker=broker,
-            genie=genie,
             model=orchestrator_model,
-            transport=orchestrator_transport,
-            github_host=github_vault.host,
+            transport=anthropic_transport,
         )
         sandbox_client = components.build(SLOT_SANDBOX_CLIENT, component_ctx)
         component_ctx = replace(component_ctx, sandbox_client=sandbox_client)
@@ -466,7 +463,9 @@ async def bootstrap_runtime(
         )
         main_agent = components.build(
             SLOT_MAIN_AGENT,
-            replace(component_ctx, a2ui_engine=a2ui_engine, genie=genie, orchestrator=orchestrator),
+            replace(
+                component_ctx, a2ui_engine=a2ui_engine, genie=genie, ticket_drafter=ticket_drafter
+            ),
         )
         omni_enabled = bool(enable_omnigent_host or settings.enable_omnigent_host)
         omni_server_url = (
@@ -553,7 +552,7 @@ async def bootstrap_runtime(
                 github_vault=github_vault,
                 genie=genie,
                 a2ui_engine=a2ui_engine,
-                orchestrator=orchestrator,
+                ticket_drafter=ticket_drafter,
                 worker=worker,
                 omnigent_supervisor=omni_sup,
                 obo_token_cache=obo_token_cache,
@@ -579,4 +578,4 @@ async def bootstrap_runtime(
             if sandbox_client is not None:
                 with contextlib.suppress(Exception):
                     await sandbox_client.aclose()
-            await orchestrator.aclose()
+            await ticket_drafter.aclose()

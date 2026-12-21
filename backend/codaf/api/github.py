@@ -130,10 +130,10 @@ async def draft_tickets_preview(payload: DraftTicketsRequest, request: Request) 
     """Preview-only drafting: NEVER writes to GitHub or falls back to MockLLM in prod."""
     owner = str(request.scope["state"]["owner_user"])
     obo = request.headers.get("x-forwarded-access-token")
-    orchestrator = getattr(request.app.state, "orchestrator", None)
-    if orchestrator is not None:
+    drafter = getattr(request.app.state, "ticket_drafter", None)
+    if drafter is not None:
         try:
-            drafts = await orchestrator.draft_structured_tickets(
+            drafts = await drafter.draft(
                 owner_user=owner,
                 factory_id=payload.factory_id,
                 user_request=payload.request,
@@ -147,7 +147,7 @@ async def draft_tickets_preview(payload: DraftTicketsRequest, request: Request) 
     if llm is None:
         raise HTTPException(
             status_code=503,
-            detail="Ticket drafting LLM/orchestrator is not configured",
+            detail="Ticket drafting is not configured",
         )
     async with request_db_connection(request) as conn:
         assert conn is not None

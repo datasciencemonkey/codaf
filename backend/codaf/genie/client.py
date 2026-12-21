@@ -162,6 +162,23 @@ def _extract_tabular_query_result(qr: Any) -> tuple[list[str], list[list[str]]] 
     return None
 
 
+def _answer_parts(resp: dict[str, Any]) -> list[str]:
+    parts: list[str] = []
+    for key in ("final_answer", "answer", "text", "summary", "content", "message", "error"):
+        val = resp.get(key)
+        if isinstance(val, str) and val.strip() and val.strip() not in parts:
+            parts.append(val.strip())
+    return parts
+
+
+def genie_answer_text(res: dict[str, Any]) -> str:
+    """Genie One's written answer in an ``ask_and_poll`` payload, as plain text (Path A, #257)."""
+    resp = res.get("response")
+    if isinstance(resp, dict):
+        return "\n\n".join(_answer_parts(resp))
+    return str(res.get("result") or "").strip()
+
+
 def build_genie_a2ui_blocks(res: dict[str, Any]) -> list[dict[str, Any]]:
     """Convert a Genie One MCP ask_and_poll payload into rich custom-catalog A2UI blocks."""
     resp = res.get("response")
@@ -169,10 +186,7 @@ def build_genie_a2ui_blocks(res: dict[str, Any]) -> list[dict[str, Any]]:
     sql_queries: list[str] = []
 
     if isinstance(resp, dict):
-        for key in ("final_answer", "answer", "text", "summary", "content", "message", "error"):
-            val = resp.get(key)
-            if isinstance(val, str) and val.strip() and val.strip() not in narrative_parts:
-                narrative_parts.append(val.strip())
+        narrative_parts.extend(_answer_parts(resp))
         top_sql = resp.get("sql") or resp.get("query")
         if isinstance(top_sql, str) and top_sql.strip():
             sql_queries.append(top_sql.strip())

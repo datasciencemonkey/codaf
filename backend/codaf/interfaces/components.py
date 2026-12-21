@@ -14,11 +14,9 @@ editing ``runtime.py``:
 * ``publisher``: the worker's run publisher (an object with an async ``publish_run``), or None
   for "no publisher" (today's default). Provider ``codaf.publisher.run_publisher`` (#145):
   BundleChecker, then the PR in-process through the GitHub token vault.
-* ``main_agent``: a ``MainAgent`` (``codaf.interfaces.main_agent``), or None for "the chat turn
-  route keeps ``llm/orchestrator.py``" (only with ``CODAF_MAIN_AGENT=orchestrator``). Provider
-  ``codaf.agentbricks`` (#182): the embedded Agent Bricks ``DurableAgentServer`` agent, the
-  default since #257.
-  Built last; gets ``a2ui_engine``, ``genie`` and the ``orchestrator`` it reaches parity with.
+* ``main_agent``: a ``MainAgent`` (``codaf.interfaces.main_agent``). Provider
+  ``codaf.agentbricks`` (#182): the embedded Agent Bricks ``DurableAgentServer`` agent, the only
+  main agent since #257. Built last; gets ``a2ui_engine``, ``genie`` and the ``ticket_drafter``.
 
 Slots are built in ``COMPONENT_SLOTS`` order. Each factory receives a ``ComponentContext``
 holding the boot inputs plus every slot built before it (``broker`` → ``sandbox_client`` →
@@ -91,8 +89,8 @@ class ComponentContext:
     ``settings`` is ``codaf.config.Settings``, ``pool`` the shared ``AsyncConnectionPool``,
     ``cred_store`` the ``EncryptedCredentialStore`` (typed ``Any`` here to keep this module
     free of runtime imports). ``github_vault`` is the in-memory ``GitHubTokenVault`` (#145).
-    ``a2ui_engine``, ``genie`` and ``orchestrator`` (#182) are the chat-turn services the
-    ``main_agent`` factory builds on.
+    ``a2ui_engine``, ``genie`` and ``ticket_drafter`` (``codaf.llm.ticket_drafter``, #257) are
+    the chat-turn services the ``main_agent`` factory builds on.
     """
 
     settings: Any
@@ -106,7 +104,7 @@ class ComponentContext:
     github_vault: Any = None
     a2ui_engine: Any = None
     genie: Any = None
-    orchestrator: Any = None
+    ticket_drafter: Any = None
 
 
 ComponentFactory = Callable[[ComponentContext], Any]

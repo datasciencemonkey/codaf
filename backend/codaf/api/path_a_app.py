@@ -18,6 +18,7 @@ from codaf.config import Settings
 from codaf.db.pool import request_db_connection
 from codaf.db.repos import FactoryRepo, IntakeRepo
 from codaf.execution.artifacts import ArtifactSecurityError, safe_iter_event_lines
+from codaf.genie.client import genie_answer_text
 from codaf.github.service import TicketService
 from codaf.memory.preferences import PreferenceStore
 from codaf.protocols import CredentialBroker, FakeCredentialBroker
@@ -175,11 +176,11 @@ def create_path_a_app(
     @app.post("/path-a/tickets/draft")
     async def draft_tickets(payload: _DraftRequest, request: Request) -> dict[str, Any]:
         await _require_broker_for_write(request)
-        orch = getattr(request.app.state, "orchestrator", None)
+        drafter = getattr(request.app.state, "ticket_drafter", None)
         drafts: list[dict[str, Any]] = []
-        if orch is not None:
+        if drafter is not None:
             try:
-                drafts = await orch.draft_structured_tickets(
+                drafts = await drafter.draft(
                     owner_user=_owner(request),
                     factory_id=payload.factory_id,
                     user_request=payload.prompt,
@@ -208,7 +209,7 @@ def create_path_a_app(
                 elif conn is not None and llm is None:
                     raise HTTPException(
                         status_code=503,
-                        detail="Ticket drafting LLM/orchestrator is not configured",
+                        detail="Ticket drafting is not configured",
                     )
         return {
             "principal": request.scope["state"]["principal"],
@@ -438,22 +439,30 @@ def create_path_a_app(
                 detail="Too many concurrent Path A /ask requests; retry shortly",
             )
         async with ask_semaphore:
-            orch = getattr(request.app.state, "orchestrator", None)
-            if orch is not None:
-                res = await orch.run_turn(
-                    owner_user=_owner(request),
-                    mode="ask_genie",
-                    prompt=payload.query,
-                    factory_id=payload.factory_id,
-                    principal="loopback_cli",
-                )
+            # #257: Genie One answers directly. The main agent never serves Path A, and with
+            # no OBO token on the socket Genie uses the owner's secure-code session.
+            genie = getattr(request.app.state, "genie_client", None)
+            if genie is not None:
+                try:
+                    res = await genie.ask_and_poll(
+                        question=payload.query,
+                        team_id="default",
+                        owner_user=_owner(request),
+                        factory_id=payload.factory_id,
+                        max_polls=35,
+                        poll_interval_seconds=0.5,
+                    )
+                    outcome = "ok" if res.get("status") == "completed" else "genie_error"
+                    answer = genie_answer_text(res)
+                except Exception as exc:  # the error type only: MCP errors can echo a request
+                    outcome, answer = "genie_error", f"Genie One failed ({type(exc).__name__})."
                 return {
                     "principal": request.scope["state"]["principal"],
                     "factory_id": payload.factory_id,
                     "query": payload.query,
-                    "status": "answered" if res.outcome == "ok" else res.outcome,
-                    "outcome": res.outcome,
-                    "answer": res.text,
+                    "status": "answered" if outcome == "ok" else outcome,
+                    "outcome": outcome,
+                    "answer": answer,
                 }
         return {
             "principal": request.scope["state"]["principal"],
