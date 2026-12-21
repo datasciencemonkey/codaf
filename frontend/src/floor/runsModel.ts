@@ -152,6 +152,17 @@ export function trackOf(run: TrackInput, now: number, github?: GitHubState | nul
 }
 
 /**
+ * What an attempt a newer one carried on from says in its bay's "Earlier tries" (#293). The
+ * worker ends an answered run as `done` and one whose requests were all decided as `cancelled`,
+ * then continues each as the next attempt (`resume_answered_runs`, `_resume_one`): neither
+ * shipped, and the owner cancelled neither, so the state's own word would be untrue here.
+ */
+export function earlierCaption(run: TrackInput & Pick<RunView, "pr">, now: number): string {
+  const resumed = run.pr === null && (run.state === "done" || run.state === "cancelled" || run.state === "awaiting_input" || run.state === "paused_auth");
+  return resumed ? "Resumed as the next try" : trackOf({ ...run, attempt: 1 }, now).caption;
+}
+
+/**
  * What the guardrails did, in the product's words (§6.6): "1 command blocked", "2 pieces of
  * content blocked", "1 piece of content flagged, not blocked". Empty when nothing fired.
  */

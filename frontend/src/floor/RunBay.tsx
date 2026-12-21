@@ -6,7 +6,8 @@ import { ArchiveAction, DetailActions } from "./ArchiveAction";
 import { RowFrame, RowGlyph, RowNumber, RowTime, RowWhat } from "./Row";
 import { runRow, type RowModel } from "./rowModel";
 import { RunDetail } from "./RunDetail";
-import { OutputLinks, RunLinks } from "./RunLinks";
+import { parseEvidence } from "../runs/evidence";
+import { OutputLinks, RunLinks, Verdict } from "./RunLinks";
 import { bayLabel, runMark, shortDuration, type GitHubState } from "./runsModel";
 import { StationTrack } from "./StationTrack";
 import "./runs.styles.css";
@@ -43,11 +44,8 @@ export interface BayProps extends BayHandlers {
   github?: GitHubState | null;
   /** The attempts this run retried or resumed, newest first: drawn inside its open bay (#293). */
   earlier?: readonly RunView[];
-}
-
-/** The bay number of a run (`RowNumber`, which also draws the dash of a row with no run). */
-export function BayNumber({ seq }: { seq: number }) {
-  return <RowNumber seq={seq} />;
+  /** PartyFact can't be reached: the conveyor holds, since the Floor cannot know (#293). */
+  unreachable?: boolean;
 }
 
 /** The repo and what the run checks: the button that opens and closes the bay. */
@@ -142,10 +140,10 @@ export type FloorSection = "working" | "shipped" | "stopped";
 
 const FLIP_KIND: Record<FloorSection, string> = { working: "bay", shipped: "shipped", stopped: "stopped" };
 
-export function RunRow({ section, run, now, allowedHosts, focused, showRepo, github, earlier, onFocus, onCancel, onRetry, onArchive, busy }: BayProps & { section: FloorSection }) {
+export function RunRow({ section, run, now, allowedHosts, focused, showRepo, github, earlier, unreachable, onFocus, onCancel, onRetry, onArchive, busy }: BayProps & { section: FloorSection }) {
   const detailId = useId();
   const { rowRef, detailRef } = useBayFocus(focused);
-  const row = runRow(run, section, { now, showRepo, github });
+  const row = runRow(run, section, { now, showRepo, github, unreachable });
   const action = <BayAction run={run} onCancel={onCancel} onRetry={onRetry} busy={busy} />;
   const offersAction = row.actions.some((a) => (a === "cancel" && onCancel) || (a === "retry" && onRetry));
   return (
@@ -178,6 +176,8 @@ export function RunRow({ section, run, now, allowedHosts, focused, showRepo, git
           <RunLinks sandbox={run.sandbox} omniSession={run.omni_session} traceUrl={run.trace_url} allowedHosts={allowedHosts} />
         ) : row.links.includes("output") ? (
           <OutputLinks run={run} allowedHosts={allowedHosts} />
+        ) : row.links.includes("verdict") && parseEvidence(run.evidence, run.run_id)?.status === "built" ? (
+          <Verdict run={run} />
         ) : null
       }
       actions={!focused && offersAction ? action : null}

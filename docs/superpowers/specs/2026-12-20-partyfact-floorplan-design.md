@@ -725,7 +725,7 @@ All live in `frontend/src/floor/` unless noted. "State" means local component st
 | 26 | Overlay presence | A popover or sheet opens or closes | The existing `useOverlayPresence` (`revealOverlay`, `dismissOverlay`) | Existing values | Instant |
 | 27 | Toast | An action resolves | The existing `revealNotice` | Existing values | Instant |
 | 28 | Press | Pointer down on any button | CSS `transform: scale(0.98)` | 70 ms | None |
-| 29 | Working belt (#293) | `RunView.state` is `running` or `publishing`, with an event in the last 60 s; the tab is visible | The conveyor glyph's belt links travel its loop (one CSS `stroke-dashoffset` animation, no script per frame); the work piece rides to the next stop when `stage` changes | One link per 560 ms, linear, for as long as the run works; the ride 420 ms, ease-out, once | A still frame: the belt and the work piece at its stop |
+| 29 | Working belt (#293) | `RunView.state` is `running` or `publishing`, with an event in the last 60 s; the view was just read (not while PartyFact can't be reached); the tab is visible | The conveyor glyph's belt links travel its loop (one CSS `stroke-dashoffset` animation, no script per frame); the work piece rides to the next stop when `stage` changes | One link per 560 ms, linear, for as long as the run works; the ride 420 ms, ease-out, once | A still frame: the belt and the work piece at its stop |
 
 ### 4.3 The signature three.js moment: the Cell
 

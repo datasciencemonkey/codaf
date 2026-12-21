@@ -564,13 +564,10 @@
 /* ---------------------------------------------------------------- a decision under a turn */
 
 /* The card is S4's ApprovalCard (needsYou.styles.css) on the Floor's one row (row.styles.css,
-   #293), inside the panel's own margins. In the 400 px dock it takes the row's phone layout:
-   the ask under the head at the card's whole width, and a title that wraps. (0,4,0) here, as
-   this sheet loads before the others. */
-.fp-agent .fp-turn-approvals .fp-row.fp-card {
-  margin: 0;
-}
-
+   #293), inside the panel's own margins (the overhang is Needs you's list item's, not the
+   card's). In the 400 px dock it takes the row's phone layout: the ask under the head at the
+   card's whole width, and a title that wraps. These out-rank the row's and the card's own rules
+   on specificity, whatever the sheet order. */
 .fp-agent[data-size="dock"] .fp-turn-approvals .fp-row.fp-card {
   --row-under: 1 / -1;
   padding: var(--space-3);

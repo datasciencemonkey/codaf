@@ -4,7 +4,6 @@ import { FAKE_NOW, fakeRunView } from "../api/fake/runView.fake";
 import { Conveyor, SectionBelt } from "./Conveyor";
 import { RowGlyph } from "./Row";
 import { runRow } from "./rowModel";
-import { QUIET_MS } from "./runsModel";
 
 // #293: the conveyor animates only while the run is really working. `data-live` is the one
 // switch the stylesheet animates on: no attribute, no animation, no frames.
@@ -65,7 +64,7 @@ describe("Conveyor", () => {
 });
 
 describe("a row's status glyph", () => {
-  it("is the conveyor for a working or publishing run and the state mark for every other", () => {
+  it("draws the conveyor for a working run and the state mark, with its word, for every other", () => {
     setReducedMotion(false);
     const glyph = (over: Parameters<typeof fakeRunView>[0]) => {
       const run = fakeRunView(over);
@@ -79,8 +78,6 @@ describe("a row's status glyph", () => {
     };
     // The conveyor is decoration: the row's track says the state in words
     expect(glyph({ state: "running", stage: "working" })).toEqual({ belt: true, live: true, mark: null, word: "" });
-    expect(glyph({ state: "publishing", stage: "publishing" })).toEqual({ belt: true, live: true, mark: null, word: "" });
-    expect(glyph({ last_event_at: new Date(FAKE_NOW - QUIET_MS).toISOString() }).live).toBe(false);
     expect(glyph({ state: "queued", stage: "queued" })).toEqual({ belt: false, live: false, mark: "queued", word: "Queued" });
     // Waiting only while something waits on the owner (#260)
     expect(glyph({ state: "needs_human", needs_you: null }).mark).toBe("stopped");

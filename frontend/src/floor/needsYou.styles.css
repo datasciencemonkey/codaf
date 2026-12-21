@@ -14,18 +14,21 @@
   list-style: none;
 }
 
+/* A card's frame overhangs the column by its own padding, so what is inside it stands in the
+   same columns as every row (#293). The overhang is the list item's: it is the block the motion
+   pass measures, reveals and flies (`data-flip`), so its box and the frame's are one */
 .fp-cards-item {
   min-width: 0;
+  margin: 0 calc(-1 * var(--space-3) - 1px);
 }
 
 /* ---------------------------------------------------------------- the card */
 
-/* The Floor's one row (row.styles.css, #293) with a frame round it. The frame overhangs the
-   column by its own padding, so the number, the glyph, the title and the time stand in the same
-   columns as every row under it; the body, error and actions sit under the title */
+/* The Floor's one row (row.styles.css, #293) with a frame round it: the number, the glyph, the
+   title and the time stand in the same columns as every row under it; the body, error and
+   actions sit under the title */
 .fp-row.fp-card {
   row-gap: var(--space-3);
-  margin: 0 calc(-1 * var(--space-3) - 1px);
   padding: var(--space-4) var(--space-3);
   background: var(--surface);
   border: 1px solid var(--rule);
@@ -414,8 +417,11 @@ button.fp-card-bay {
   }
 
   /* On a phone the frame runs edge to edge, so the columns still line up with the rows */
-  .fp-cards .fp-row.fp-card {
+  .fp-cards-item {
     margin: 0 calc(-1 * var(--space-4));
+  }
+
+  .fp-cards .fp-row.fp-card {
     padding: var(--space-3) var(--space-4);
     border-right: 0;
     border-left: 0;

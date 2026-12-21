@@ -117,4 +117,23 @@ describe("Floor runs surface", () => {
     await waitFor(() => expect(screen.getByText("Run 03 is queued to try again.")).toBeTruthy());
     expect(api.fake.requests).toContain("POST /api/runs/run_03mcp/retry");
   });
+
+  it("draws a retried run's attempts as one bay: the first try is inside it, opens alone, and closes back to it (#293)", async () => {
+    renderFloor(createFakeApi("everySection"));
+    await settled();
+    // Run 19 failed and was tried again as run 20: one bay under Working, nothing of it under Stopped
+    const working = region(/^Working/);
+    expect(within(working).getByText("Working · 3 events · 2nd try")).toBeTruthy();
+    expect(document.querySelectorAll('[data-run-id="run_19conn1"]')).toHaveLength(0);
+    expect(document.querySelector(".fp-stopped .fp-count")?.textContent).toBe("1");
+
+    fireEvent.click(within(working).getByRole("button", { name: "acme/connector · error codes" }));
+    fireEvent.click(within(screen.getByRole("region", { name: "Run 20" })).getByRole("button", { name: /^Open run 19 Stopped at Working/ }));
+    expect(window.location.hash).toBe("#floor/run/run_19conn1");
+    // The earlier try is in the view already: it opens at once, with no read of its own
+    expect(screen.getByRole("region", { name: "Run 19" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close run 19" }));
+    expect(window.location.hash).toBe("#floor/run/run_19conn2");
+    expect(screen.getByRole("region", { name: "Run 20" })).toBeTruthy();
+  });
 });

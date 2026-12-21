@@ -51,7 +51,9 @@ export const bayNumber = (seq: number | null | undefined) =>
  */
 function attemptChains(all: readonly RunView[]): { superseded: Set<string>; earlier: Map<string, RunView[]> } {
   const byId = new Map(all.map((r) => [r.run_id, r]));
-  const superseded = new Set(all.flatMap((r) => (r.parent_run_id && byId.has(r.parent_run_id) ? [r.parent_run_id] : [])));
+  const superseded = new Set(
+    all.flatMap((r) => (r.parent_run_id && r.parent_run_id !== r.run_id && byId.has(r.parent_run_id) ? [r.parent_run_id] : []))
+  );
   const earlier = new Map<string, RunView[]>();
   for (const head of all) {
     if (superseded.has(head.run_id)) continue;

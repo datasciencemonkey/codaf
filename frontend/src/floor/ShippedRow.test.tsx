@@ -4,7 +4,7 @@ import { ApiProvider } from "../api/context";
 import { createFakeApi } from "../api/fake";
 import { FAKE_NOW, fakeRunView } from "../api/fake/runView.fake";
 import type { EvidencePackView, RunView } from "../api/types";
-import { ShippedRow } from "./ShippedRow";
+import { ShippedRow, StoppedRow } from "./ShippedRow";
 
 // Floorplan S1 (#209), spec §2.3: Shipped is the history, one line per run: its pull request,
 // its evidence pack and the pack's verdict. Expanded, it shows the finished Cell, the outcome,
@@ -83,6 +83,17 @@ describe("ShippedRow", () => {
     const merged = row(shippedRun({ pr: { ...pull, state: "merged" } }));
     expect(merged.container.querySelector(".fp-row-links .fp-pr-state")?.textContent).toBe("Merged");
     merged.container.remove();
+    // A stopped run that built a pack keeps its verdict on its row
+    const stopped = render(
+      <ApiProvider api={createFakeApi("prShipped", { now: FAKE_NOW })}>
+        <ul>
+          <StoppedRow run={shippedRun({ state: "failed", stage: "working", pr: null })} now={FAKE_NOW} allowedHosts={HOSTS} focused={false} showRepo onFocus={vi.fn()} />
+        </ul>
+      </ApiProvider>
+    );
+    expect(stopped.container.querySelector(".fp-row-links .fp-verdict")?.textContent).toBe("WARN");
+    expect(stopped.container.querySelector(".fp-row-links a")).toBeNull();
+    stopped.container.remove();
     const closed = row(shippedRun({ pr: { ...pull, state: "closed" } }), { focused: true });
     expect(within(screen.getByRole("region", { name: "Run 04" })).getByText("Closed without merging")).toBeTruthy();
     closed.container.remove();

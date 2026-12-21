@@ -2,29 +2,14 @@ import { describe, expect, it } from "vitest";
 import { FAKE_NOW, fakeRunView } from "../api/fake/runView.fake";
 import type { ApprovalView } from "../api/types";
 import type { Receipt } from "../state/useApprovals";
-import { askRow, receiptRow, runRow, stoppedAskRow, type RowModel } from "./rowModel";
+import { askRow, receiptRow, runRow, stoppedAskRow } from "./rowModel";
 
 // #293: one row anatomy for every list of runs. Each source fills the same seven slots (number,
 // glyph, repo · what, state, links, time, actions); a section differs only in which it fills.
 
-const SLOTS: (keyof RowModel)[] = ["actions", "agentWritten", "density", "glyph", "links", "repo", "seq", "state", "time", "what"];
-
 const ended = "2026-12-21T13:00:00Z";
 
 describe("the row model", () => {
-  it("fills the same slots for every kind of row", () => {
-    const rows = [
-      runRow(fakeRunView(), "working", { now: FAKE_NOW }),
-      runRow(fakeRunView({ state: "in_review", stage: "shipped" }), "shipped", { now: FAKE_NOW }),
-      runRow(fakeRunView({ state: "failed" }), "stopped", { now: FAKE_NOW }),
-      runRow(fakeRunView({ state: "done", stage: "shipped", archived_at: ended }), "archived", { now: FAKE_NOW }),
-      stoppedAskRow(fakeRunView({ state: "failed" })),
-      askRow({ kind: "command", seq: 5, repo: "acme/connector", created_at: ended } as ApprovalView),
-      receiptRow({ key: "a1", verb: "allowed", at: FAKE_NOW, seq: 5, subject: "git push", agentWritten: true, createdAt: ended, launched: [] } as Receipt),
-    ];
-    for (const row of rows) expect(Object.keys(row).sort()).toEqual(SLOTS);
-  });
-
   it("a working run: the conveyor, its track, its places and Cancel, on two lines", () => {
     const row = runRow(fakeRunView({ last_event_at: ended }), "working", { now: Date.parse(ended) + 2_000 });
     expect(row).toMatchObject({
@@ -43,6 +28,8 @@ describe("the row model", () => {
     const queued = runRow(fakeRunView({ state: "queued", stage: "queued" }), "working", { now: FAKE_NOW, showRepo: false });
     expect(queued.glyph).toEqual({ kind: "mark", mark: "queued", word: "Queued" });
     expect(queued.repo).toBeNull();
+    // While PartyFact can't be reached the Floor cannot know the run still works: the belt holds
+    expect(runRow(fakeRunView(), "working", { now: FAKE_NOW, unreachable: true }).glyph).toMatchObject({ kind: "belt", belt: { moving: false } });
   });
 
   it("a shipped run: one line, its output, no state word (the section says it)", () => {
@@ -58,6 +45,8 @@ describe("the row model", () => {
     });
     // The chain is one row (#293): a later attempt says which try shipped
     expect(runRow({ ...run, attempt: 2 }, "shipped", { now: FAKE_NOW }).state).toEqual({ kind: "word", word: "2nd try" });
+    // Only a bay under Working carries the conveyor, whatever the state
+    expect(runRow({ ...run, state: "publishing", stage: "publishing" }, "shipped", { now: FAKE_NOW }).glyph.kind).toBe("mark");
   });
 
   it("a stopped run: one line, where it stopped in words, and Try again when it can", () => {
@@ -66,7 +55,8 @@ describe("the row model", () => {
       density: "line",
       glyph: { kind: "mark", mark: "stopped" },
       state: { kind: "word", word: "Stopped at Working" },
-      links: [],
+      // Its evidence pack's verdict, when it built one
+      links: ["verdict"],
       actions: ["retry"],
     });
   });

@@ -167,7 +167,7 @@ _FLOOR_VIOLATIONS_JS = """() => {
         for (const el of box.querySelectorAll('*')) {
             const r = el.getBoundingClientRect();
             if (r.width === 0 && r.height === 0) continue;
-            const card = el.matches('.fp-cards .fp-card');
+            const card = el.matches('.fp-cards-item, .fp-cards .fp-card');
             const frame = card ? null : el.closest('.fp-cards .fp-card');
             const b = frame ? frame.getBoundingClientRect() : column;
             const slack = card ? 17 : 1;

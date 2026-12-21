@@ -7,7 +7,7 @@ import { AgentText } from "./ApprovalCard";
 import { guardrailsHashFor } from "./floorRoute";
 import { RunFeed } from "./RunFeed";
 import { OmniWatch, OutLink, PrState, RunLinks, safeUrl } from "./RunLinks";
-import { AGENT_LABEL, bayLabel, guardrailWords, trackOf, type GitHubState } from "./runsModel";
+import { AGENT_LABEL, bayLabel, earlierCaption, guardrailWords, type GitHubState } from "./runsModel";
 import { formatRelativeTime } from "./runText";
 import { StationTrack } from "./StationTrack";
 import { useRunEvents } from "./useRunEvents";
@@ -164,18 +164,15 @@ function Earlier({ runs, now, onOpen }: { runs: readonly RunView[]; now: number;
       <ul className="fp-detail-attempts">
         {runs.map((r) => {
           const n = bayLabel(r.seq);
-          const { caption } = trackOf(r, now);
+          const caption = earlierCaption(r, now);
           const when = formatRelativeTime(r.ended_at ?? r.last_event_at, now);
           return (
             <li key={r.run_id}>
-              <button
-                type="button"
-                className="fp-detail-attempt"
-                aria-label={`Open run ${n}: ${[caption, when].filter(Boolean).join(", ")}`}
-                disabled={!onOpen}
-                onClick={() => onOpen?.(r.run_id)}
-              >
-                <span className="fp-bay">{n}</span>
+              <button type="button" className="fp-detail-attempt" disabled={!onOpen} onClick={() => onOpen?.(r.run_id)}>
+                <span className="fp-bay">
+                  <span className="fp-visually-hidden">Open run </span>
+                  {n}
+                </span>
                 <span>{caption}</span>
                 {when && <span className="fp-run-when">{when}</span>}
               </button>

@@ -25,8 +25,14 @@ the Archive (`floorplan-archive-266.md`) and `parent_run_id` (`backend-followups
   with no second line had 24 px too much under its head.
 - **A card is the row with a frame.** The frame overhangs the column by its own padding (13 px;
   16 px to the screen's edge on a phone), so what is inside stands in the row's columns. The
-  CUJ's `_FLOOR_VIOLATIONS_JS` allows exactly that overhang for `.fp-cards .fp-card`; the card's
-  contents are still held to the column.
+  CUJ's `_FLOOR_VIOLATIONS_JS` allows exactly that overhang for the card and its list item, and
+  holds what is inside a card to its frame (the hold ring stands 5 px outside its button).
+- **The overhang is the list item's margin, not the card's** (found in review). The motion pass
+  measures, clips and flies the `[data-flip]` block, the `li.fp-cards-item`. With the margin on
+  the `article` inside it, a new card's reveal (`clip-path` on the `li`) cut off its side
+  borders and crop marks until the tween ended, and the ghost corners started 13 px inside them.
+- **On a phone the crop marks stand at 0, not -1 px**: with no side borders the `::after` at
+  `right: -1px` made the page scroll sideways by a pixel (the CUJ caught it).
 - **The agent panel reuses the card** (`.fp-turn-approvals`): `margin: 0` there, and in the dock
   the row's phone layout. Those rules are in `agentPanel.styles.css` at (0,4,0), since that sheet
   loads first.
@@ -44,7 +50,15 @@ the Archive (`floorplan-archive-266.md`) and `parent_run_id` (`backend-followups
 - `floorModel` folds on `parent_run_id`: a run another run in the view names is superseded and is
   not a row under Working or Stopped (Shipped is left alone: a run with a PR is its own output).
   `earlier` maps each drawn run to the attempts it retried, newest first; the open bay lists them
-  ("Earlier tries") and each opens its own run through the focused-orphan slot.
+  ("Earlier tries") and each opens its own run in the focused-orphan slot, drawn from the view
+  (no read of its own). Closing it, by its button or Escape, goes back to the bay that carries it.
+- **An earlier attempt's state word can be untrue** (found in review). The worker ends an
+  answered run as `done` (no PR) and one whose requests were all decided as `cancelled`, then
+  continues each as the next attempt; `trackOf` would say "Shipped" and "Cancelled".
+  `runsModel.earlierCaption` says "Resumed as the next try" for those, and where it stopped for a
+  failed or needs_human one.
+- Not folded: a chain whose newest attempt shipped past the first Shipped page (it is not in
+  `view.runs`, so its earlier attempts still read as rows under Stopped).
 - A parent that is not in the view is not drawn, and a relaunch of the same ticket has no parent
   (`backend-followups-278.md`), so it stays a row of its own.
 - The repo counts follow, since they are counted from the same lists.
@@ -57,6 +71,9 @@ the Archive (`floorplan-archive-266.md`) and `parent_run_id` (`backend-followups
 - **One switch, `data-live`**: the model says moving, the tab is visible, motion is allowed
   (`useSyncExternalStore` over `visibilitychange` and the reduced-motion query). CSS animates only
   under it, so a still belt has no animation object at all, not a paused one.
+- **The belts hold while PartyFact can't be reached** (`unreachable`, the shell's own flag): the
+  view on screen is the last good read, and the Floor's clock only moves on a render, so a belt
+  could otherwise run for a minute or more on a run nobody can vouch for.
 - **One animation**: `stroke-dashoffset` on the tread path, one link (6 units) per 560 ms, linear.
   `pathLength` is set to a multiple of the link (84 for the row, 42 for the header's belt), so the
   dashes close on themselves with no seam where the path starts.

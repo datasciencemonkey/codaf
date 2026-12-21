@@ -194,6 +194,17 @@ function DownArrow() {
   );
 }
 
+/** The evidence pack's verdict (PASS, WARN or FAIL), when the run built one. */
+export function Verdict({ run }: { run: RunView }) {
+  const pack = parseEvidence(run.evidence, run.run_id);
+  const verdict = pack?.status === "built" ? pack.pwaf.overall : null;
+  return verdict ? (
+    <span className="fp-verdict" data-verdict={verdict}>
+      {verdict}
+    </span>
+  ) : null;
+}
+
 /**
  * What a finished run produced, on its row: its pull request (and, once GitHub says so, merged
  * or closed), its evidence pack (a download, only when it is this run's own evidence route) and
@@ -202,7 +213,6 @@ function DownArrow() {
 export function OutputLinks({ run, allowedHosts }: { run: RunView; allowedHosts: readonly string[] }) {
   const pr = run.pr ? safeUrl(run.pr.url, allowedHosts) : null;
   const pack = parseEvidence(run.evidence, run.run_id);
-  const verdict = pack?.status === "built" ? pack.pwaf.overall : null;
   return (
     <>
       {run.pr && (pr ? <OutLink href={pr}>{`PR #${run.pr.number}`}</OutLink> : <span>{`PR #${run.pr.number}`}</span>)}
@@ -213,11 +223,7 @@ export function OutputLinks({ run, allowedHosts }: { run: RunView; allowedHosts:
           <DownArrow />
         </a>
       )}
-      {verdict && (
-        <span className="fp-verdict" data-verdict={verdict}>
-          {verdict}
-        </span>
-      )}
+      <Verdict run={run} />
     </>
   );
 }

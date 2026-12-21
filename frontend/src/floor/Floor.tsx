@@ -53,6 +53,8 @@ export interface FloorProps {
   runsFailed?: boolean;
   /** The attempts each run retried or resumed (`floorModel.earlier`): one bay per chain (#293). */
   earlier?: ReadonlyMap<string, readonly RunView[]>;
+  /** PartyFact can't be reached: the view is the last good read, so the conveyors hold (#293). */
+  unreachable?: boolean;
 }
 
 /** An empty list the Floor could not read: what happened and the next step, never "none". */
@@ -72,7 +74,7 @@ function Unread({ onRetry }: { onRetry?: () => void }) {
   );
 }
 
-export function Floor({ session, view, repos: counts, working, shipped, stopped, route, now, allowedHosts, github, runsFailed = false, earlier }: FloorProps) {
+export function Floor({ session, view, repos: counts, working, shipped, stopped, route, now, allowedHosts, github, runsFailed = false, earlier, unreachable = false }: FloorProps) {
   const { focusedRunId, repoFilter, group, navigate } = route;
   const actions = useBayActions(session);
   const history = useShippedHistory();
@@ -91,17 +93,27 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
   const laneScopes = repoFilter ? [repoFilter] : repos.map((r) => r.repo);
   const paged = group === "repo" ? laneScopes.flatMap((scope) => history.older(scope)) : history.older(repoFilter ?? "");
   const onScreen = [...groups.working, ...groups.shipped, ...paged, ...groups.stopped].some((r) => r.run_id === focusedRunId);
-  const orphan = useFocusedRun(focusedRunId, onScreen, view);
+  // An attempt a newer one carries (#293) is in the view but on no list: it opens alone from
+  // the view, with no read of its own, and closing it goes back to the bay that carries it
+  const carrier = useMemo(() => {
+    const heads = new Map<string, string>();
+    for (const [head, runs] of earlier ?? []) for (const r of runs) heads.set(r.run_id, head);
+    return heads;
+  }, [earlier]);
+  const carried = !onScreen && carrier.has(focusedRunId ?? "") ? view?.runs.find((r) => r.run_id === focusedRunId) : undefined;
+  const read = useFocusedRun(focusedRunId, onScreen || carried !== undefined, view);
+  const orphan = carried ? { run: carried, missing: false, failed: false } : read;
+  const focus = (runId: string | null) => navigate({ focusedRunId: runId ?? carrier.get(focusedRunId ?? "") ?? null });
 
   useEffect(() => {
     if (!focusedRunId) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("[role=dialog]")) return;
-      navigate({ focusedRunId: null });
+      navigate({ focusedRunId: carrier.get(focusedRunId) ?? null });
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [focusedRunId, navigate]);
+  }, [focusedRunId, navigate, carrier]);
 
   const ctx: ListContext = {
     now,
@@ -111,7 +123,8 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
     showRepo: true,
     github,
     earlier,
-    onFocus: (runId) => navigate({ focusedRunId: runId }),
+    unreachable,
+    onFocus: focus,
     onCancel: actions.cancel,
     onRetry: actions.retry,
     // An archived run leaves the Floor, older Shipped pages included; its open bay closes, and
@@ -187,7 +200,7 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
             id="working"
             label="Working"
             count={runsFailed && groups.working.length === 0 ? null : groups.working.length}
-            adornment={<SectionBelt moving={anyBeltMoving(groups.working, now)} />}
+            adornment={<SectionBelt moving={!unreachable && anyBeltMoving(groups.working, now)} />}
           >
             {groups.working.length > 0 ? (
               <WorkingBays runs={groups.working} ctx={ctx} />
@@ -236,6 +249,7 @@ function OrphanBay({ run, ctx }: { run: RunView; ctx: ListContext }) {
     showRepo: true,
     github: ctx.github,
     earlier: ctx.earlier?.get(run.run_id),
+    unreachable: ctx.unreachable,
     onFocus: ctx.onFocus,
     onCancel: ctx.onCancel,
     onRetry: ctx.onRetry,

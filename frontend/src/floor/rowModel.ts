@@ -13,6 +13,8 @@ import type { MarkKind } from "./StateMark";
  *
  * Each source fills the same slots; a section differs only in which ones it fills and in its
  * density (`open`: state, links and actions take a second line; `line`: the whole row is one).
+ * On screen the time closes the head line, so every row's time is in one column, and the
+ * actions close the second line (in `line` density they stand just before the time).
  * Pure: `Row.tsx` draws exactly what this returns.
  */
 
@@ -24,8 +26,11 @@ export type RowGlyph =
   /** A decision the owner made: a check, or a cross for Denied. */
   | { kind: "decision"; denied: boolean };
 
-/** `places`: Sandbox, Omni session and trace. `output`: the pull request, evidence and verdict. */
-export type RowLinks = "places" | "output";
+/**
+ * `places`: Sandbox, Omni session and trace. `output`: the pull request, evidence and verdict.
+ * `verdict`: the evidence pack's verdict alone (a stopped run has no pull request to show).
+ */
+export type RowLinks = "places" | "output" | "verdict";
 
 export type RowAction = "cancel" | "retry" | "restore" | "delete";
 
@@ -64,16 +69,21 @@ export function runRow(
     now,
     showRepo = true,
     github,
+    unreachable = false,
     attempts = run.chain_run_ids?.length ?? 1,
   }: {
     now: number;
     showRepo?: boolean;
     github?: GitHubState | null;
+    /** PartyFact can't be reached: the view is the last good read, so no belt moves on it. */
+    unreachable?: boolean;
     /** How many attempts the row stands for, when the list knows better than the run's own chain. */
     attempts?: number;
   }
 ): RowModel {
-  const belt = section === "working" ? beltOf(run, now) : null;
+  const working = section === "working" ? beltOf(run, now) : null;
+  // The Floor cannot know a run still works on a view it could not re-read
+  const belt = working && unreachable ? { ...working, moving: false } : working;
   const track = trackOf(run, now, github);
   // An archived run waits for nothing: the Floor's "Waiting for you" is a stop there
   const mark = section === "archived" && run.state === "needs_human" ? ({ mark: "stopped", word: "Stopped" } as const) : runMark(run);
@@ -110,7 +120,7 @@ export function runRow(
         ...base,
         density: "line",
         state: { kind: "word", word: track.caption },
-        links: [],
+        links: ["verdict"],
         time: { at: run.ended_at ?? run.last_event_at, label: null, as: "relative" },
         actions,
       };

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FAKE_NOW, fakeRepoSummary, fakeRunView } from "../api/fake/runView.fake";
 import type { RunView } from "../api/types";
-import { announcement, lanesOf, ordinal, repoChips, repoLabel, trackOf } from "./runsModel";
+import { announcement, earlierCaption, lanesOf, ordinal, repoChips, repoLabel, trackOf } from "./runsModel";
 
 // Floorplan S1 (#209): the runs surface's pure model. Where a run is on its five stations and
 // what that says in words; the repo chips and lanes (D1); what a live region announces.
@@ -69,6 +69,21 @@ describe("trackOf", () => {
     expect(trackOf(fakeRunView({ last_event_at: ago(59_000) }), FAKE_NOW).quiet).toBe(false);
     const publishing = fakeRunView({ state: "publishing", stage: "publishing", last_event_at: ago(600_000) });
     expect(trackOf(publishing, FAKE_NOW).quiet).toBe(false);
+  });
+});
+
+describe("earlierCaption", () => {
+  it("says what happened to an attempt a newer one carried on from, never Shipped or Cancelled (#293)", () => {
+    const said = (over: Parameters<typeof fakeRunView>[0]) => earlierCaption(fakeRunView(over), FAKE_NOW);
+    // Tried again after a stop: where it stopped
+    expect(said({ state: "failed", stage: "working" })).toBe("Stopped at Working");
+    expect(said({ state: "needs_human", stage: "sandbox", needs_you: null })).toBe("Stopped at Sandbox");
+    // The worker ends an answered run as done, and one whose requests were decided as cancelled,
+    // and continues both as the next attempt: neither shipped nor was cancelled by the owner
+    expect(said({ state: "done", stage: "working" })).toBe("Resumed as the next try");
+    expect(said({ state: "cancelled", stage: "working" })).toBe("Resumed as the next try");
+    // A pull request closed without merging says so
+    expect(said({ state: "closed_unmerged", stage: "shipped", pr: { url: "https://github.com/a/b/pull/1", number: 1, state: "closed" } })).toBe("Closed without merging");
   });
 });
 

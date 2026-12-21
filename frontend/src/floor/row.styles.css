@@ -251,7 +251,12 @@
     grid-template-columns: var(--row-num) auto minmax(0, 1fr) auto;
   }
 
-  /* Focused, the conveyor is the desktop row's size: larger, and the title keeps its room */
+  /* Focused, the head centres on its 44 px close button, and the conveyor is the desktop
+     row's size: larger, and the title keeps its room */
+  .fp-row[data-focused] :is(.fp-row-num, .fp-row-glyph, .fp-row-what) {
+    padding-top: 10px;
+  }
+
   .fp-row[data-focused] .fp-belt {
     width: 40px;
     height: 20px;
