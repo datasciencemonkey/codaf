@@ -1,0 +1,186 @@
+import { useEffect, useId, useRef, type MouseEvent, type ReactNode } from "react";
+import type { RunView } from "../api/types";
+import { formatRelativeTime } from "../components/RunsPanel";
+import { CloseIcon } from "../components/Icons";
+import { AgentText } from "./ApprovalCard";
+import { CellGlyph } from "./CellGlyph";
+import { RunDetail } from "./RunDetail";
+import { RunLinks } from "./RunLinks";
+import { bayLabel, shortDuration } from "./runsModel";
+import { StationTrack } from "./StationTrack";
+import { stateMarkOf } from "./StateMark";
+import "./runs.styles.css";
+
+/**
+ * A run on the Floor: a numbered bay (Floorplan spec §2.3). At rest: the bay number, its Cell,
+ * the repo and what it checks, when it last did something, its live station track, its Sandbox
+ * and Omni session, and one action (Cancel while working, Try again once stopped). Focused
+ * (`#floor/run/<id>`, click or Enter) it expands in place into `RunDetail`; on a phone that is
+ * a full-screen sheet. Every agent-writable string is a text node.
+ */
+
+export interface BayHandlers {
+  /** Focus this run (its id) or close it (null). */
+  onFocus(runId: string | null): void;
+  onCancel?(run: RunView): void;
+  onRetry?(run: RunView): void;
+  /** A write for this run is in flight. */
+  busy?: boolean;
+}
+
+export interface BayProps extends BayHandlers {
+  run: RunView;
+  now: number;
+  allowedHosts: readonly string[];
+  focused: boolean;
+  /** Left out inside a repo lane, so what the run checks gets the room. */
+  showRepo: boolean;
+}
+
+/** The bay number, mono; "Run" is there for a screen reader. */
+export function BayNumber({ seq }: { seq: number }) {
+  return (
+    <span className="fp-bay">
+      <span className="fp-visually-hidden">Run </span>
+      {bayLabel(seq)}
+    </span>
+  );
+}
+
+/** The repo and what the run checks: the button that opens and closes the bay. */
+export function BayOpen({ run, showRepo, focused, detailId, onFocus }: Pick<BayProps, "run" | "showRepo" | "focused" | "onFocus"> & { detailId: string }) {
+  return (
+    <button
+      type="button"
+      className="fp-run-open"
+      aria-expanded={focused}
+      aria-controls={focused ? detailId : undefined}
+      onClick={() => onFocus(focused ? null : run.run_id)}
+    >
+      {showRepo && <span className="fp-run-repo">{run.repo}</span>}
+      {showRepo && <span className="fp-run-sep">{" · "}</span>}
+      <span className="fp-run-what">
+        <AgentText text={run.title ?? run.intent} />
+      </span>
+    </button>
+  );
+}
+
+/** When it last did something; focused, how long it has been at it, and the close button. */
+export function BayWhen({ run, now, focused, at, onFocus }: Pick<BayProps, "run" | "now" | "focused" | "onFocus"> & { at: string | null }) {
+  if (focused) {
+    const { word } = stateMarkOf(run.state);
+    const ended = run.ended_at ? formatRelativeTime(run.ended_at, now) : null;
+    const since = Date.parse(run.started_at ?? run.created_at);
+    const how = ended ?? (Number.isNaN(since) ? null : shortDuration(now - since));
+    return (
+      <span className="fp-run-when fp-run-when-focused">
+        <span className="fp-run-status">{how ? `${word} · ${how}` : word}</span>
+        <button type="button" className="fp-icon-btn" aria-label={`Close run ${bayLabel(run.seq)}`} onClick={() => onFocus(null)}>
+          <CloseIcon size={14} />
+        </button>
+      </span>
+    );
+  }
+  const text = formatRelativeTime(at, now);
+  return text && at ? (
+    <time className="fp-run-when" dateTime={at}>
+      {text}
+    </time>
+  ) : (
+    <span className="fp-run-when">—</span>
+  );
+}
+
+/** A pointer anywhere on the row opens it; controls, links and the open detail keep their own clicks. */
+export function rowClick(runId: string, focused: boolean, onFocus: (id: string | null) => void) {
+  return (e: MouseEvent<HTMLElement>) => {
+    const target = e.target as Element;
+    if (target.closest("a, button, input, select, textarea, summary, .fp-detail")) return;
+    onFocus(focused ? null : runId);
+  };
+}
+
+/**
+ * Focus follows the bay: opening it moves focus into the detail and scrolls it into view;
+ * closing it puts focus back on its open button, but only if focus was inside the bay (so
+ * opening another bay never has this one steal focus back).
+ */
+export function useBayFocus(focused: boolean) {
+  const rowRef = useRef<HTMLLIElement | null>(null);
+  const detailRef = useRef<HTMLDivElement | null>(null);
+  const was = useRef(false);
+  useEffect(() => {
+    const row = rowRef.current;
+    if (focused) {
+      row?.scrollIntoView?.({ block: "nearest" });
+      detailRef.current?.focus({ preventScroll: true });
+    } else if (was.current && row && (row.contains(document.activeElement) || document.activeElement === document.body)) {
+      row.querySelector<HTMLButtonElement>(".fp-run-open")?.focus();
+    }
+    was.current = focused;
+  }, [focused]);
+  return { rowRef, detailRef };
+}
+
+export function BayAction({ run, onCancel, onRetry, busy }: Pick<BayProps, "run" | "onCancel" | "onRetry" | "busy">): ReactNode {
+  const n = bayLabel(run.seq);
+  if (run.can_cancel && onCancel) {
+    return (
+      <button type="button" className="fp-run-action" aria-label={`Cancel run ${n}`} disabled={busy} onClick={() => onCancel(run)}>
+        Cancel
+      </button>
+    );
+  }
+  if (run.can_retry && onRetry) {
+    return (
+      <button type="button" className="fp-run-action" aria-label={`Try again: run ${n}`} disabled={busy} onClick={() => onRetry(run)}>
+        Try again
+      </button>
+    );
+  }
+  return null;
+}
+
+export function RunBay({ run, now, allowedHosts, focused, showRepo, onFocus, onCancel, onRetry, busy }: BayProps) {
+  const detailId = useId();
+  const { rowRef, detailRef } = useBayFocus(focused);
+  return (
+    <li
+      ref={rowRef}
+      className="fp-row fp-run fp-run-bay"
+      data-run-id={run.run_id}
+      data-state={run.state}
+      data-agent={run.agent}
+      data-focused={focused || undefined}
+      onClick={rowClick(run.run_id, focused, onFocus)}
+    >
+      <BayNumber seq={run.seq} />
+      <span className="fp-run-glyph">
+        <CellGlyph run={run} />
+      </span>
+      <BayOpen run={run} showRepo={showRepo} focused={focused} detailId={detailId} onFocus={onFocus} />
+      <BayWhen run={run} now={now} focused={focused} at={run.last_event_at} onFocus={onFocus} />
+      {focused ? (
+        <RunDetail
+          id={detailId}
+          ref={detailRef}
+          run={run}
+          now={now}
+          allowedHosts={allowedHosts}
+          action={<BayAction run={run} onCancel={onCancel} onRetry={onRetry} busy={busy} />}
+        />
+      ) : (
+        <>
+          <span className="fp-run-track">
+            <StationTrack run={run} now={now} />
+          </span>
+          <span className="fp-run-foot">
+            <RunLinks sandbox={run.sandbox} omniSession={run.omni_session} traceUrl={run.trace_url} allowedHosts={allowedHosts} />
+            <BayAction run={run} onCancel={onCancel} onRetry={onRetry} busy={busy} />
+          </span>
+        </>
+      )}
+    </li>
+  );
+}

@@ -1,0 +1,163 @@
+import { useEffect, useMemo } from "react";
+import type { RunsView, RunView } from "../api/types";
+import type { Session } from "../state/useSession";
+import { RepoBar } from "./RepoBar";
+import { RepoLane } from "./RepoLane";
+import { RunBay } from "./RunBay";
+import { ShippedList, StoppedList, WorkingBays, type ListContext } from "./RunLists";
+import { lanesOf, orderRepos } from "./runsModel";
+import { Section } from "./Section";
+import { ShippedRow, StoppedRow } from "./ShippedRow";
+import type { FloorRouteState } from "./useFloorRoute";
+import { useBayActions, useFocusedRun, useRunAnnouncer, useShippedHistory } from "./useFloorRuns";
+import "./runs.styles.css";
+
+/** Shipped is the history: the newest few, then "Show all" (spec §2.3). */
+const SHIPPED_PREVIEW = 5;
+
+/**
+ * The runs surface (Floorplan spec §2.3, #209), under the Next line and Needs you. Grouped by
+ * status (the default): Working bays, the Shipped ledger, the folded Stopped list. Grouped by
+ * repo: one lane per repo with its own counts. Across two or more repos the repo bar filters
+ * the runs; Needs you sits above it and is never filtered (D1). A focused run
+ * (`#floor/run/<id>`) expands in place, or on its own above the lists when it is not one of
+ * them; Escape closes it.
+ *
+ * The three lists come from `floorModel` (one definition of the sections for the whole Floor);
+ * the repo filter applies here.
+ */
+export interface FloorProps {
+  session: Session;
+  view: RunsView | null;
+  working: RunView[];
+  shipped: RunView[];
+  stopped: RunView[];
+  route: FloorRouteState;
+  now: number;
+  allowedHosts: readonly string[];
+}
+
+export function Floor({ session, view, working, shipped, stopped, route, now, allowedHosts }: FloorProps) {
+  const { focusedRunId, repoFilter, group, navigate } = route;
+  const actions = useBayActions(session);
+  const history = useShippedHistory();
+  const said = useRunAnnouncer(view?.runs);
+  const repos = useMemo(() => orderRepos(view?.repos ?? []), [view?.repos]);
+
+  const inRepo = (list: RunView[]) => (repoFilter ? list.filter((r) => r.repo === repoFilter) : list);
+  const groups = { working: inRepo(working), shipped: inRepo(shipped), stopped: inRepo(stopped) };
+  // On screen means drawn by a list, including the older Shipped pages each list has loaded
+  // (status: the filter's scope; repo: every lane's own), so a run is never drawn twice
+  const laneScopes = repoFilter ? [repoFilter] : repos.map((r) => r.repo);
+  const paged = group === "repo" ? laneScopes.flatMap((scope) => history.older(scope)) : history.older(repoFilter ?? "");
+  const onScreen = [...groups.working, ...groups.shipped, ...paged, ...groups.stopped].some((r) => r.run_id === focusedRunId);
+  const orphan = useFocusedRun(focusedRunId, onScreen, view);
+
+  useEffect(() => {
+    if (!focusedRunId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("[role=dialog]")) return;
+      navigate({ focusedRunId: null });
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [focusedRunId, navigate]);
+
+  const ctx: ListContext = {
+    now,
+    allowedHosts,
+    focusedRunId,
+    busyRunId: actions.busyRunId,
+    showRepo: true,
+    onFocus: (runId) => navigate({ focusedRunId: runId }),
+    onCancel: actions.cancel,
+    onRetry: actions.retry,
+  };
+
+  const filtered = repoFilter ? repos.find((r) => r.repo === repoFilter) : null;
+  const shippedTotal = repoFilter ? (filtered?.shipped ?? 0) : (view?.shipped_total ?? 0);
+
+  return (
+    <>
+      {/* A filter always keeps its bar, so a repo that has gone can still be cleared with All */}
+      {(repos.length >= 2 || repoFilter) && (
+        <RepoBar
+          repos={repos}
+          selected={repoFilter}
+          group={group}
+          onSelect={(repo) => navigate({ repoFilter: repo })}
+          onGroup={(g) => navigate({ group: g })}
+        />
+      )}
+
+      {focusedRunId && !onScreen && (
+        <section className="fp-section fp-focus-alone" aria-label="Focused run">
+          {orphan.run ? (
+            <ul className="fp-rows">
+              <OrphanBay run={orphan.run} ctx={ctx} />
+            </ul>
+          ) : (
+            (orphan.missing || orphan.failed) && (
+              <p className="fp-empty">
+                {orphan.missing ? "That run isn't here any more." : "Couldn't load that run."}{" "}
+                <button type="button" className="fp-text-btn" onClick={() => navigate({ focusedRunId: null })}>
+                  Close
+                </button>
+              </p>
+            )
+          )}
+        </section>
+      )}
+
+      {group === "repo" ? (
+        lanesOf(repoFilter ? repos.filter((r) => r.repo === repoFilter) : repos, groups).map((lane) => (
+          <RepoLane key={lane.repo.repo} lane={lane} ctx={ctx} history={history} />
+        ))
+      ) : (
+        <>
+          <Section id="working" label="Working" count={groups.working.length}>
+            {groups.working.length === 0 ? <p className="fp-empty">Nothing is running.</p> : <WorkingBays runs={groups.working} ctx={ctx} />}
+          </Section>
+          <Section id="shipped" label="Shipped" count={shippedTotal}>
+            {groups.shipped.length === 0 ? (
+              <p className="fp-empty">Pull requests land here.</p>
+            ) : (
+              <ShippedList
+                scope={repoFilter ?? ""}
+                runs={groups.shipped}
+                total={Math.max(shippedTotal, groups.shipped.length)}
+                firstCursor={repoFilter ? null : (view?.shipped_cursor ?? null)}
+                preview={SHIPPED_PREVIEW}
+                history={history}
+                ctx={ctx}
+              />
+            )}
+          </Section>
+          <StoppedList runs={groups.stopped} ctx={ctx} />
+        </>
+      )}
+
+      <p className="fp-visually-hidden" aria-live="polite">
+        {said}
+      </p>
+    </>
+  );
+}
+
+/** A focused run that is not on one of the lists: drawn the way its section would draw it. */
+function OrphanBay({ run, ctx }: { run: RunView; ctx: ListContext }) {
+  const props = {
+    run,
+    now: ctx.now,
+    allowedHosts: ctx.allowedHosts,
+    focused: true,
+    showRepo: true,
+    onFocus: ctx.onFocus,
+    onCancel: ctx.onCancel,
+    onRetry: ctx.onRetry,
+    busy: ctx.busyRunId === run.run_id,
+  };
+  if (run.pr) return <ShippedRow {...props} />;
+  if (run.can_cancel) return <RunBay {...props} />;
+  return <StoppedRow {...props} />;
+}

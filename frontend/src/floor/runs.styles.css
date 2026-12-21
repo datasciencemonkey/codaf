@@ -1,0 +1,1185 @@
+/*
+ * The runs surface (Floorplan S1, #209; spec §2.3): the bays, their station tracks and Cell
+ * glyphs, the links, the Shipped ledger, the repo bar and lanes, and the focused bay. Classes
+ * are `fp-*` on the Floor's tokens (styles.css :root); the shell's own rules stay in floor.css.
+ *
+ * Every animation here is a one-shot driven by a real state change, on one curve and the
+ * --dur-* clock, and every one has a reduced-motion equivalent at the end of the file.
+ */
+
+/* ---------------------------------------------------------------- the station track */
+
+.fp-track {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  color: var(--ink-secondary);
+}
+
+.fp-track[data-agent="claude"]:is([data-mark="starting"], [data-mark="working"], [data-mark="publishing"]) {
+  color: var(--agent-claude);
+}
+
+.fp-track[data-agent="codex"]:is([data-mark="starting"], [data-mark="working"], [data-mark="publishing"]) {
+  color: var(--agent-codex);
+}
+
+/* Waiting at rest is drawn in ink (the One Lava Rule); stopped is the amber stop; shipped is
+   the solid landed mark */
+.fp-track[data-mark="waiting"] {
+  color: var(--ink);
+}
+
+.fp-track[data-mark="stopped"] {
+  color: var(--stop);
+}
+
+.fp-track[data-mark="shipped"] {
+  color: var(--hit);
+}
+
+.fp-track:is([data-mark="queued"], [data-mark="cancelled"]) {
+  color: var(--ink-muted);
+}
+
+.fp-track-svg {
+  flex: none;
+  overflow: visible;
+}
+
+/* What is still to come: a dashed hairline under every segment */
+.fp-track-rest {
+  stroke: var(--rule-strong);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+
+.fp-track-seg[data-ended] .fp-track-rest {
+  opacity: 0.45;
+}
+
+/* What is done: a solid line that draws in when the run reaches the next station (§4.2 #3) */
+.fp-track-fill {
+  transition: stroke-dashoffset var(--dur-2) var(--ease-out);
+}
+
+.fp-track-node {
+  stroke: none;
+  fill: currentColor;
+  transition: fill var(--dur-1) var(--ease-out) var(--dur-2);
+}
+
+.fp-track-node:is([data-station="todo"], [data-station="ended"]) {
+  fill: var(--canvas);
+  stroke: var(--rule-strong);
+  stroke-width: 1;
+}
+
+.fp-track-node[data-station="ended"] {
+  opacity: 0.45;
+}
+
+.fp-track-mark {
+  transition: transform var(--dur-2) var(--ease-out);
+}
+
+/* One real event: a dot travels the active segment once and is gone (§4.2 #4) */
+.fp-track-tick {
+  fill: currentColor;
+  stroke: none;
+  opacity: 0;
+  animation: fp-tick var(--dur-3) linear 1;
+}
+
+@keyframes fp-tick {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(var(--tick-run));
+  }
+}
+
+.fp-track-caption {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+}
+
+.fp-track[data-quiet] .fp-track-caption {
+  color: var(--ink-muted);
+}
+
+.fp-track-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  fill: var(--ink-muted);
+  stroke: none;
+}
+
+.fp-track-label[data-reached] {
+  fill: var(--ink-secondary);
+}
+
+.fp-track-labelled {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+/* ---------------------------------------------------------------- run links (§2.3) */
+
+.fp-run-links {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-5);
+  row-gap: var(--space-1);
+  min-width: 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+/* A link that is not real yet (or any more) is plain words, never a dead link */
+.fp-run-link-text {
+  color: var(--ink-muted);
+}
+
+.fp-run-link-slot {
+  display: inline-flex;
+}
+
+/* The underline is a 1 px background so it can draw in when the URL arrives (§4.2 #6) */
+.fp-run-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--ink);
+  text-decoration: none;
+  background-image: linear-gradient(var(--rule-strong), var(--rule-strong));
+  background-repeat: no-repeat;
+  background-position: 0 100%;
+  background-size: 100% 1px;
+  transition: background-image var(--dur-1) var(--ease-out);
+}
+
+.fp-run-link:hover {
+  background-image: linear-gradient(currentColor, currentColor);
+}
+
+.fp-run-link .fp-out {
+  margin-left: 0;
+  transition: transform var(--dur-1) var(--ease-out);
+}
+
+.fp-run-link-slot[data-arrived] .fp-run-link {
+  animation: fp-underline var(--dur-2) var(--ease-out) 1;
+}
+
+.fp-run-link-slot[data-arrived] .fp-out {
+  animation: fp-arrow var(--dur-2) var(--ease-out) 1;
+}
+
+@keyframes fp-underline {
+  from {
+    background-size: 0% 1px;
+  }
+}
+
+@keyframes fp-arrow {
+  from {
+    transform: translateX(-4px);
+  }
+}
+
+/* ---------------------------------------------------------------- the Cell glyph (§4.3) */
+
+.fp-cell {
+  display: block;
+  flex: none;
+  overflow: visible;
+}
+
+.fp-cell-rings {
+  stroke: var(--rule-strong);
+}
+
+/* The outer band, where results land, is lighter than the guardrail rings */
+.fp-cell-rings circle:nth-last-child(-n + 2) {
+  stroke: var(--rule);
+}
+
+.fp-cell-core {
+  fill: var(--canvas);
+  stroke: var(--rule-strong);
+}
+
+.fp-cell-core[data-started] {
+  stroke: var(--ink-secondary);
+}
+
+.fp-cell-line {
+  stroke: var(--ink-secondary);
+}
+
+.fp-cell-head {
+  fill: var(--ink-secondary);
+  stroke: none;
+}
+
+.fp-cell-line[data-agent="claude"] {
+  stroke: var(--agent-claude);
+}
+
+.fp-cell-line[data-agent="codex"] {
+  stroke: var(--agent-codex);
+}
+
+.fp-cell-head[data-agent="claude"] {
+  fill: var(--agent-claude);
+}
+
+.fp-cell-head[data-agent="codex"] {
+  fill: var(--agent-codex);
+}
+
+.fp-cell-tick {
+  stroke: var(--ink-muted);
+}
+
+.fp-cell-guard {
+  stroke: var(--stop);
+}
+
+.fp-cell-landed {
+  fill: var(--hit);
+}
+
+.fp-cell-stopped {
+  fill: var(--stop);
+}
+
+/* ---------------------------------------------------------------- activity (§2.3 Sketch C) */
+
+.fp-feed {
+  min-width: 0;
+}
+
+.fp-feed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: 24px;
+}
+
+.fp-feed-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+/* A dot plus the word: filled while live, an outline while connecting */
+.fp-feed-status::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.fp-feed-status[data-status="live"] {
+  color: var(--ok);
+}
+
+.fp-feed-status[data-status="reconnecting"] {
+  color: var(--warn);
+}
+
+.fp-feed-status[data-status="failed"] {
+  color: var(--warn);
+}
+
+.fp-feed-status:is([data-status="connecting"], [data-status="reconnecting"], [data-status="failed"])::before {
+  background: transparent;
+}
+
+.fp-feed-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fp-feed-list {
+  margin: var(--space-2) 0 0;
+  padding: var(--space-1) 0;
+  max-height: 216px;
+  overflow-y: auto;
+  border-top: 1px solid var(--rule);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.fp-feed-row {
+  display: grid;
+  grid-template-columns: 64px 108px minmax(0, 1fr);
+  column-gap: var(--space-3);
+  padding: 0 0 0 var(--space-2);
+  border-left: 2px solid transparent;
+}
+
+.fp-feed-row[data-guardrail] {
+  border-left-color: var(--stop);
+}
+
+.fp-feed-time,
+.fp-feed-kind {
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.fp-feed-kind {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fp-feed-row[data-guardrail] .fp-feed-kind {
+  color: var(--warn);
+}
+
+.fp-feed-text {
+  min-width: 0;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.fp-feed-empty {
+  margin: var(--space-2) 0 0;
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--rule);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-muted);
+}
+
+/* ---------------------------------------------------------------- bays (§2.3) */
+
+/*
+ * A working bay: the number and the Cell on the left, three lines beside them (what it checks,
+ * its station track, its links and one action). Selectors carry `.fp-row` plus a modifier so
+ * they out-rank the shell's S0 row grid in floor.css whatever the sheet order.
+ */
+.fp-row.fp-run {
+  position: relative;
+  cursor: pointer;
+  scroll-margin: calc(var(--bar-h) + var(--space-4)) 0 var(--space-4);
+}
+
+.fp-row.fp-run-bay {
+  grid-template-columns: 28px 40px minmax(0, 1fr) auto;
+  grid-template-areas:
+    "bay glyph open when"
+    "bay glyph track track"
+    ". . foot foot";
+  align-items: center;
+  row-gap: var(--space-1);
+  padding: var(--space-3) 0;
+}
+
+.fp-run .fp-bay {
+  align-self: start;
+  line-height: 24px;
+}
+
+.fp-run-glyph {
+  grid-area: glyph;
+  align-self: start;
+  display: flex;
+  padding-top: 2px;
+}
+
+/* What it checks: the button that opens the bay, laid out as the row's title */
+.fp-run-open {
+  grid-area: open;
+  min-width: 0;
+  justify-content: flex-start;
+  gap: 0;
+  font-size: 15px;
+  line-height: 24px;
+  font-weight: 400;
+  text-align: left;
+  white-space: nowrap;
+  --fp-btn-ink: var(--ink-secondary);
+  --fp-btn-ink-hover: var(--ink);
+}
+
+.fp-shell .fp-run-open {
+  display: flex;
+}
+
+.fp-run-repo {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.fp-run-sep {
+  flex: none;
+  white-space: pre;
+  color: var(--ink-muted);
+}
+
+.fp-run-what {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fp-run-when {
+  grid-area: when;
+  justify-self: end;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.fp-run-when-focused {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-family: var(--font-sans);
+  color: var(--ink-secondary);
+}
+
+.fp-run-status {
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.fp-run-track {
+  grid-area: track;
+  display: flex;
+  min-width: 0;
+}
+
+.fp-run-foot {
+  grid-area: foot;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+/* The one secondary action: quiet words until pointed at, never a second Lava. Links are
+   underlined; this is not, so the two never read alike */
+.fp-run-action {
+  flex: none;
+  min-height: 28px;
+  padding: 0 var(--space-2);
+  --fp-btn-ink: var(--ink-secondary);
+  --fp-btn-bg-hover: var(--surface-subtle);
+  --fp-btn-border-hover: var(--rule);
+  --fp-btn-ink-hover: var(--ink);
+}
+
+.fp-run-action:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+/* A stop: an amber 2 px edge just outside the column, beside the amber mark (§4.2 #13) */
+.fp-run[data-state="failed"]::before {
+  content: "";
+  position: absolute;
+  top: var(--space-2);
+  bottom: var(--space-2);
+  left: calc(-1 * var(--space-3));
+  width: 2px;
+  background: var(--stop);
+  animation: fp-fade var(--dur-2) var(--ease-out) 1;
+}
+
+/* ---------------------------------------------------------------- the ledger (Shipped, Stopped) */
+
+.fp-row.fp-run-ledger {
+  grid-template-columns: 28px auto minmax(0, 1fr) auto 64px;
+  grid-template-areas: "bay mark open out when";
+}
+
+.fp-run-ledger .fp-run-open {
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.fp-run-ledger .fp-bay {
+  line-height: 20px;
+}
+
+.fp-run-out {
+  grid-area: out;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------- the focused bay (Sketch C) */
+
+.fp-row.fp-run[data-focused] {
+  cursor: auto;
+  border-bottom-color: var(--rule-strong);
+  box-shadow: 0 -1px 0 var(--rule-strong);
+}
+
+.fp-row.fp-run-bay[data-focused] {
+  grid-template-areas:
+    "bay open open when"
+    ". detail detail detail";
+}
+
+/* Focused, the ledger line hands its PR and verdict to the detail and makes room for the status */
+.fp-row.fp-run-ledger[data-focused] {
+  grid-template-columns: 28px auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "bay mark open when"
+    ". detail detail detail";
+}
+
+.fp-run-ledger[data-focused] .fp-run-out {
+  display: none;
+}
+
+.fp-run-bay[data-focused] .fp-run-glyph {
+  display: none;
+}
+
+/* The focused header is the screen's Title (§5.1), and wraps rather than cut what it checks */
+.fp-run[data-focused] .fp-run-open {
+  flex-wrap: wrap;
+  font-size: 22px;
+  line-height: 28px;
+  letter-spacing: -0.01em;
+  white-space: normal;
+  --fp-btn-ink: var(--ink);
+}
+
+.fp-run[data-focused] :is(.fp-run-repo, .fp-run-what) {
+  max-width: none;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+
+.fp-run[data-focused] :is(.fp-run-open, .fp-run-when) {
+  align-self: start;
+}
+
+.fp-run[data-focused] .fp-bay {
+  line-height: 28px;
+}
+
+.fp-detail {
+  grid-area: detail;
+  min-width: 0;
+  margin-top: var(--space-2);
+  padding-bottom: var(--space-2);
+  animation: fp-fade var(--dur-1) var(--ease-out) 1;
+}
+
+/* Focus lands on the region when the bay opens; it is not a control, so no ring */
+.fp-detail:focus,
+.fp-detail:focus-visible {
+  outline: none;
+}
+
+.fp-detail-meta {
+  margin: 0 0 var(--space-4);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-muted);
+}
+
+.fp-detail-id {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.fp-detail-grid {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  column-gap: var(--space-5);
+  align-items: start;
+}
+
+.fp-detail-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.fp-detail-results {
+  display: grid;
+  gap: var(--space-3);
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--rule);
+}
+
+.fp-detail-block {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  column-gap: var(--space-4);
+  align-items: baseline;
+}
+
+.fp-detail-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* Agent-written text: behind one quotation rule, under one tag, as on the Needs you cards */
+.fp-detail-quote {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: 2px 0 2px var(--space-3);
+  border-left: 2px solid var(--rule-strong);
+}
+
+.fp-detail-tag {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+.fp-detail-cmd {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.fp-detail-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+}
+
+.fp-detail-files {
+  grid-column: 2;
+  display: grid;
+  gap: 2px;
+  margin: var(--space-1) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.fp-detail-files li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.fp-detail-size {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.fp-detail-guard {
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--rule);
+}
+
+.fp-detail-guard-list {
+  display: grid;
+  gap: var(--space-1);
+  margin: var(--space-2) 0 var(--space-1);
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+}
+
+.fp-detail-guard-list li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--space-3);
+  min-width: 0;
+  padding-left: var(--space-2);
+  border-left: 2px solid var(--stop);
+  overflow-wrap: anywhere;
+}
+
+.fp-detail-guard-word {
+  font-weight: 500;
+  color: var(--warn);
+}
+
+.fp-detail-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--rule);
+}
+
+.fp-detail-foot > .fp-run-action {
+  margin-left: auto;
+}
+
+@keyframes fp-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ---------------------------------------------------------------- the repo bar (D1) */
+
+.fp-repobar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-5);
+  margin-top: var(--space-6);
+}
+
+.fp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* A chip: an outlined filter with the repo in words and its unfinished count in mono */
+.fp-chip {
+  min-height: 28px;
+  max-width: 100%;
+  padding: 0 var(--space-3);
+  gap: 6px;
+  border-radius: var(--radius);
+  --fp-btn-border: var(--rule);
+  --fp-btn-ink: var(--ink-secondary);
+  --fp-btn-bg-hover: var(--surface-subtle);
+  --fp-btn-border-hover: var(--rule-strong);
+  --fp-btn-ink-hover: var(--ink);
+}
+
+/* Selected is ink on the paper, never Lava */
+.fp-chip[aria-pressed="true"],
+.fp-chip[aria-pressed="true"]:hover:not(:disabled) {
+  --fp-btn-bg: var(--ink);
+  --fp-btn-border: var(--ink);
+  --fp-btn-ink: var(--canvas);
+  --fp-btn-bg-hover: var(--ink);
+  --fp-btn-border-hover: var(--ink);
+  --fp-btn-ink-hover: var(--canvas);
+}
+
+.fp-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fp-chip-count {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
+.fp-chip-dot {
+  flex: none;
+}
+
+.fp-chip-more {
+  position: relative;
+}
+
+.fp-chip-menu {
+  position: absolute;
+  top: calc(100% + var(--space-1));
+  left: 0;
+  z-index: 5;
+  display: grid;
+  gap: var(--space-1);
+  min-width: 200px;
+  margin: 0;
+  padding: var(--space-2);
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+}
+
+.fp-chip-menu .fp-chip {
+  width: 100%;
+  justify-content: space-between;
+}
+
+/* The Group control: two native radios drawn as one segmented hairline control */
+.fp-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+
+.fp-group legend {
+  float: left;
+  padding: 0;
+}
+
+.fp-group-opt {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--rule);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition:
+    color var(--dur-1) var(--ease-out),
+    background-color var(--dur-1) var(--ease-out);
+}
+
+.fp-group-opt + .fp-group-opt {
+  margin-left: calc(-1 * var(--space-3) - 1px);
+}
+
+.fp-group-opt:first-of-type {
+  border-radius: var(--radius) 0 0 var(--radius);
+}
+
+.fp-group-opt:last-of-type {
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+
+/* The radio fills its label exactly; the workstation's global input width and padding stay out */
+.fp-group-opt input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.fp-group-opt:has(input:checked) {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--canvas);
+}
+
+.fp-group-opt:has(input:focus-visible) {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* ---------------------------------------------------------------- repo lanes (Sketch B) */
+
+.fp-lane {
+  margin-top: var(--space-6);
+}
+
+.fp-lane-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 32px;
+  margin: 0;
+  font: inherit;
+  scroll-margin-top: calc(var(--bar-h) + var(--space-4));
+}
+
+.fp-lane-toggle {
+  min-height: 32px;
+  min-width: 0;
+  overflow: hidden;
+  gap: var(--space-2);
+  justify-content: flex-start;
+  font-size: 15px;
+  line-height: 24px;
+  --fp-btn-ink: var(--ink);
+}
+
+.fp-lane-toggle .fp-chevron {
+  flex: none;
+}
+
+.fp-lane-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fp-lane-toggle[aria-expanded="true"] .fp-chevron {
+  transform: rotate(90deg);
+}
+
+.fp-lane-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius);
+  color: var(--ink-secondary);
+}
+
+.fp-lane-link:hover {
+  color: var(--ink);
+  background: var(--surface-subtle);
+}
+
+.fp-lane-counts {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-secondary);
+}
+
+.fp-lane-body {
+  animation: fp-fade var(--dur-1) var(--ease-out) 1;
+}
+
+.fp-lane-body > .fp-rows:first-child {
+  border-top: 1px solid var(--rule);
+}
+
+.fp-lane .fp-stopped {
+  margin-top: var(--space-3);
+}
+
+/* "Show all 12" under a list */
+.fp-list-more {
+  margin-top: var(--space-2);
+}
+
+.fp-focus-alone {
+  margin-top: var(--space-6);
+}
+
+.fp-focus-alone > .fp-rows {
+  border-top: 1px solid var(--rule-strong);
+}
+
+/* ---------------------------------------------------------------- phone (§2.3 Sketch D) */
+
+@media (max-width: 640px) {
+  .fp-row.fp-run-bay {
+    grid-template-columns: 24px minmax(0, 1fr) auto;
+    grid-template-areas:
+      "bay open when"
+      ". track track"
+      ". foot foot";
+  }
+
+  .fp-run-glyph {
+    display: none;
+  }
+
+  .fp-run-open {
+    font-size: 13px;
+    line-height: 20px;
+  }
+
+  .fp-run .fp-bay {
+    line-height: 20px;
+  }
+
+  .fp-row.fp-run-ledger {
+    grid-template-columns: 24px auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "bay mark open when"
+      ". out out out";
+  }
+
+  /* A stopped row keeps its word on a phone: shape plus word, never colour alone */
+  .fp-row.fp-run-ledger .fp-mark-word {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: hidden;
+    clip: auto;
+  }
+
+  .fp-run-out:empty {
+    display: none;
+  }
+
+  .fp-run-foot {
+    flex-wrap: wrap;
+  }
+
+  /* The focused bay is a full-screen sheet under the top bar */
+  .fp-row.fp-run[data-focused] {
+    position: fixed;
+    top: var(--bar-h);
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 10;
+    grid-template-columns: 24px minmax(0, 1fr) auto;
+    grid-template-areas:
+      "bay open when"
+      "detail detail detail";
+    align-content: start;
+    overflow-y: auto;
+    padding: var(--space-3) var(--space-4) var(--space-7);
+    background: var(--canvas);
+    border: 0;
+    box-shadow: none;
+  }
+
+  .fp-run[data-focused] .fp-run-open {
+    font-size: 17px;
+    line-height: 24px;
+  }
+
+  .fp-run[data-focused] .fp-bay {
+    line-height: 24px;
+    padding-top: 10px;
+  }
+
+  .fp-run[data-focused] .fp-run-open {
+    padding-top: 10px;
+  }
+
+  .fp-run[data-focused] :is(.fp-run-out, > .fp-mark) {
+    display: none;
+  }
+
+  .fp-detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--space-4);
+  }
+
+  .fp-detail-cell {
+    justify-self: center;
+  }
+
+  .fp-detail-block {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--space-1);
+  }
+
+  .fp-detail-files {
+    grid-column: 1;
+  }
+
+  .fp-feed-row {
+    grid-template-columns: 60px minmax(0, 1fr);
+  }
+
+  .fp-feed-kind {
+    display: none;
+  }
+
+  /* A guardrail line keeps its word on a phone (never colour alone): word, then text, under the time */
+  .fp-feed-row[data-guardrail] .fp-feed-kind {
+    display: block;
+    grid-column: 2;
+  }
+
+  .fp-feed-row[data-guardrail] .fp-feed-text {
+    grid-column: 2;
+  }
+
+  .fp-chip,
+  .fp-group-opt {
+    min-height: 36px;
+  }
+
+  .fp-lane-counts {
+    font-size: 11px;
+  }
+}
+
+/* ---------------------------------------------------------------- reduced motion */
+
+@media (prefers-reduced-motion: reduce) {
+  .fp-track-tick,
+  .fp-run-link-slot[data-arrived] .fp-run-link,
+  .fp-run-link-slot[data-arrived] .fp-out,
+  .fp-run[data-state="failed"]::before,
+  .fp-detail,
+  .fp-lane-body {
+    animation: none;
+  }
+}

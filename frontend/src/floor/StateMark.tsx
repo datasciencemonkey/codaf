@@ -39,7 +39,8 @@ function wedge(turns: number): string {
   return `M8 8 L8 2.75 A5.25 5.25 0 ${turns > 0.5 ? 1 : 0} 1 ${x.toFixed(2)} ${y.toFixed(2)} Z`;
 }
 
-function Shape({ mark }: { mark: MarkKind }) {
+/** The mark itself, on the 16 px grid (the station track draws the current station with it). */
+export function MarkShape({ mark }: { mark: MarkKind }) {
   switch (mark) {
     case "queued":
       return <circle cx="8" cy="8" r="5.25" />;
@@ -94,7 +95,7 @@ export function StateMark({ mark, word, showWord = true }: { mark: MarkKind; wor
         aria-hidden="true"
         focusable="false"
       >
-        <Shape mark={mark} />
+        <MarkShape mark={mark} />
       </svg>
       <span className={showWord ? "fp-mark-word" : "fp-visually-hidden"}>{word}</span>
     </span>

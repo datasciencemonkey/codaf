@@ -1,0 +1,125 @@
+import { useRef, type ReactNode } from "react";
+import type { RunView } from "../api/types";
+import { allowedHref } from "./approvalText";
+import { clockTime } from "./runsModel";
+import "./runs.styles.css";
+
+/**
+ * A run's Sandbox, Omni session and trace (Floorplan spec §2.3, §6.6, §8.1). Each is a link
+ * only for a real https URL on a host the contract allows (`ConnectionsView.allowed_link_hosts`);
+ * otherwise it is plain words for its honest state: "Sandbox starting…", "Sandbox running"
+ * (no link format yet), "Sandbox deleted 14:02". A null Omni session is left out of a bay and
+ * said plainly in the focused one. A link that becomes real draws its underline in once (§4.2 #6).
+ */
+
+/** The URL when it is https on an allowed host, else null: the Needs you cards' own check. */
+export const safeUrl = allowedHref;
+
+export function OutArrow() {
+  return (
+    <svg className="fp-out" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true" focusable="false">
+      <path d="M3 7 7 3M3.5 3H7v3.5" fill="none" stroke="currentColor" strokeWidth="1.25" />
+    </svg>
+  );
+}
+
+/** An outbound link that opens in a new tab; draws in when it was not real at first render. */
+export function OutLink({ href, children, className = "fp-run-link" }: { href: string; children: ReactNode; className?: string }) {
+  const label = typeof children === "string" ? `${children} (opens in a new tab)` : undefined;
+  return (
+    <a className={className} href={href} target="_blank" rel="noopener noreferrer" aria-label={label}>
+      {children}
+      <OutArrow />
+    </a>
+  );
+}
+
+function Plain({ children, kind }: { children: ReactNode; kind: string }) {
+  return (
+    <span className="fp-run-link-text" data-link={kind}>
+      {children}
+    </span>
+  );
+}
+
+/** True once `url` turns real after the first render: the reveal plays for that change only. */
+function useArrived(url: string | null): boolean {
+  const first = useRef(url);
+  return url !== null && first.current === null;
+}
+
+function SandboxLink({ sandbox, allowedHosts, detail }: { sandbox: RunView["sandbox"]; allowedHosts: readonly string[]; detail: boolean }) {
+  const url = sandbox?.state === "running" ? safeUrl(sandbox.url, allowedHosts) : null;
+  const arrived = useArrived(url);
+  if (!sandbox) return <Plain kind="sandbox">Sandbox not started yet</Plain>;
+  const name = detail ? `Sandbox ${sandbox.name}` : "Sandbox";
+  switch (sandbox.state) {
+    case "starting":
+      return <Plain kind="sandbox">{detail ? `${name} · starting…` : "Sandbox starting…"}</Plain>;
+    case "running":
+      if (url) {
+        return (
+          <span className="fp-run-link-slot" data-link="sandbox" data-arrived={arrived || undefined}>
+            <OutLink href={url}>{name}</OutLink>
+          </span>
+        );
+      }
+      return <Plain kind="sandbox">{detail ? `${name} · running` : "Sandbox running"}</Plain>;
+    case "ended":
+      return <Plain kind="sandbox">{detail ? `${name} · ended` : "Sandbox ended"}</Plain>;
+    default: {
+      const at = clockTime(sandbox.deleted_at);
+      return <Plain kind="sandbox">{at ? `Sandbox deleted ${at}` : "Sandbox deleted"}</Plain>;
+    }
+  }
+}
+
+function OmniLink({ session, allowedHosts, detail }: { session: RunView["omni_session"]; allowedHosts: readonly string[]; detail: boolean }) {
+  const url = session?.state === "live" ? safeUrl(session.url, allowedHosts) : null;
+  const arrived = useArrived(url);
+  if (!session) return detail ? <Plain kind="omni">No Omni session</Plain> : null;
+  switch (session.state) {
+    case "starting":
+      return <Plain kind="omni">Omni session starting…</Plain>;
+    case "live":
+      return url ? (
+        <span className="fp-run-link-slot" data-link="omni" data-arrived={arrived || undefined}>
+          <OutLink href={url}>Omni session</OutLink>
+        </span>
+      ) : (
+        <Plain kind="omni">Omni session live</Plain>
+      );
+    default: {
+      const at = clockTime(session.ended_at);
+      return <Plain kind="omni">{at ? `Session ended ${at}` : "Session ended"}</Plain>;
+    }
+  }
+}
+
+export function RunLinks({
+  sandbox,
+  omniSession,
+  traceUrl,
+  allowedHosts,
+  detail = false,
+}: {
+  sandbox: RunView["sandbox"];
+  omniSession: RunView["omni_session"];
+  traceUrl: string | null;
+  allowedHosts: readonly string[];
+  /** The focused bay: the Sandbox's name, a word for a missing session, and the trace. */
+  detail?: boolean;
+}) {
+  const trace = detail ? safeUrl(traceUrl, allowedHosts) : null;
+  return (
+    <span className="fp-run-links">
+      <SandboxLink sandbox={sandbox} allowedHosts={allowedHosts} detail={detail} />
+      <OmniLink session={omniSession} allowedHosts={allowedHosts} detail={detail} />
+      {trace && (
+        <span className="fp-run-link-slot" data-link="trace">
+          <OutLink href={trace}>Trace</OutLink>
+        </span>
+      )}
+    </span>
+  );
+}
