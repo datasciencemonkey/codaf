@@ -166,8 +166,8 @@ export function HoldButton({
         onClick={onClick}
       >
         <svg className="fp-hold-ring" aria-hidden="true" focusable="false">
-          <rect className="fp-hold-track" x="1" y="1" rx="999" pathLength={1} />
-          <rect className="fp-hold-fill" x="1" y="1" rx="999" pathLength={1} />
+          <rect className="fp-hold-track" x="1" y="1" rx="20" pathLength={1} />
+          <rect className="fp-hold-fill" x="1" y="1" rx="20" pathLength={1} />
         </svg>
         <span className="fp-hold-label">{text}</span>
       </button>

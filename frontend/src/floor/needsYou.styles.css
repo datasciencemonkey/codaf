@@ -283,13 +283,14 @@ button.fp-card-bay {
   gap: var(--space-3);
 }
 
-.fp-card-secondary,
-.fp-card-primary {
+/* Scoped one level so they out-rank floor.css's (0,1,0) button reset, whatever the sheet order */
+.fp-card .fp-card-secondary,
+.fp-card .fp-card-primary {
   min-height: 32px;
   white-space: nowrap;
 }
 
-.fp-card-secondary {
+.fp-card .fp-card-secondary {
   padding: 0 var(--space-3);
   --fp-btn-border: var(--rule-strong);
   --fp-btn-ink: var(--ink);
@@ -298,7 +299,7 @@ button.fp-card-bay {
 }
 
 /* The allow control is ink: Lava is the Next line's alone */
-.fp-card-primary {
+.fp-card .fp-card-primary {
   padding: 0 var(--space-4);
   --fp-btn-bg: var(--ink);
   --fp-btn-border: var(--ink);
@@ -307,9 +308,9 @@ button.fp-card-bay {
   --fp-btn-border-hover: var(--ink-secondary);
 }
 
-.fp-card-secondary:disabled,
-.fp-card-primary:disabled,
-.fp-hold:disabled {
+.fp-card .fp-card-secondary:disabled,
+.fp-card .fp-card-primary:disabled,
+.fp-hold-wrap > .fp-hold:disabled {
   opacity: 0.5;
   cursor: default;
 }
@@ -321,7 +322,7 @@ button.fp-card-bay {
   display: inline-flex;
 }
 
-.fp-hold {
+.fp-hold-wrap > .fp-hold {
   position: relative;
   min-height: 32px;
   padding: 0 var(--space-4);
@@ -350,9 +351,12 @@ button.fp-card-bay {
   pointer-events: none;
 }
 
+/* A pill: both radii are half the ring's height (rx alone would clamp to an ellipse) */
 .fp-hold-ring rect {
   width: calc(100% - 2px);
   height: calc(100% - 2px);
+  rx: 20px;
+  ry: 20px;
 }
 
 .fp-hold-label {
@@ -523,7 +527,9 @@ button.fp-card-bay {
     flex-basis: calc(100% - 28px - 16px - 2 * var(--space-3));
   }
 
-  .fp-card-repo {
+  /* Whichever of repo and time comes first under the title starts at the title's edge */
+  .fp-card-title + .fp-card-repo,
+  .fp-card-title + .fp-card-when {
     margin-left: calc(28px + 16px + 2 * var(--space-3));
   }
 
@@ -537,10 +543,15 @@ button.fp-card-bay {
     justify-content: flex-end;
   }
 
-  .fp-card-secondary,
-  .fp-card-primary,
-  .fp-hold {
+  .fp-card .fp-card-secondary,
+  .fp-card .fp-card-primary,
+  .fp-hold-wrap > .fp-hold {
     min-height: 44px;
+  }
+
+  .fp-hold-ring rect {
+    rx: 26px;
+    ry: 26px;
   }
 
   button.fp-card-bay {

@@ -279,7 +279,8 @@ export function approvalsView(world: World): ApprovalView[] {
             kind: "tool_write",
             tool_write: {
               tool_name: item.tool_name ?? "",
-              arguments_preview: JSON.stringify(item.args_json ?? {}),
+              // As live: indented JSON
+              arguments_preview: JSON.stringify(item.args_json ?? {}, null, 2),
               arguments_sha256: item.args_sha256 ?? "",
               mcp_service: item.mcp_service ?? null,
             },
