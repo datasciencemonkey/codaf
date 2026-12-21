@@ -496,8 +496,19 @@ class PreferenceView(View):
     text: str
     origin: Literal["learned", "suggested_in_chat", "added_by_you"]
     origin_text: str | None
-    scope_repo: str | None = Field(description="null: all repos")
+    scope_repo: str | None = Field(
+        description="The repo of a one_repo preference; null: all repos, or a repo no longer known"
+    )
     status: Literal["suggested", "active", "replaced"]
+    pref_key: str | None = Field(
+        description=(
+            "What the agent is told it as (`- [scope] pref_key: value`); using a preference"
+            " replaces any in use with the same key (#233)"
+        )
+    )
+    scope: Literal["all_repos", "one_repo"] | None = Field(
+        description="one_repo with a null scope_repo: its repo is no longer known (#233)"
+    )
 
 
 class AgentView(View):

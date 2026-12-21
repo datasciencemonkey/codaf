@@ -4258,7 +4258,7 @@
               }
             ],
             "title": "Scope Repo",
-            "description": "null: all repos"
+            "description": "The repo of a one_repo preference; null: all repos, or a repo no longer known"
           },
           "status": {
             "type": "string",
@@ -4268,6 +4268,34 @@
               "replaced"
             ],
             "title": "Status"
+          },
+          "pref_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pref Key",
+            "description": "What the agent is told it as (`- [scope] pref_key: value`); using a preference replaces any in use with the same key (#233)"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "all_repos",
+                  "one_repo"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope",
+            "description": "one_repo with a null scope_repo: its repo is no longer known (#233)"
           }
         },
         "additionalProperties": false,
@@ -4278,7 +4306,9 @@
           "origin",
           "origin_text",
           "scope_repo",
-          "status"
+          "status",
+          "pref_key",
+          "scope"
         ],
         "title": "PreferenceView"
       },

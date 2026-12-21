@@ -782,9 +782,11 @@ async def test_agent_signed_out_lists_builtin_skills_off_and_the_worker(
         VALUES ('p1', 't1', %s, 'global', NULL, 'tests', 'Always run pytest -q before a PR',
                 'run pytest first', 'active', 'owner_turn_distilled', %s),
                ('p2', 't1', %s, 'factory', 'f1', 'merge', 'Use squash merges',
-                'squash please', 'quarantined', 'llm_suggested', %s)
+                'squash please', 'quarantined', 'llm_suggested', %s),
+               ('p3', 't1', %s, 'factory', 'f-gone', 'lint', 'Run ruff first',
+                'ruff please', 'quarantined', 'llm_suggested', %s)
         """,
-        (OWNER, OWNER, OWNER, OWNER),
+        (OWNER, OWNER, OWNER, OWNER, OWNER, OWNER),
     )
     await _factory(db_conn)
     app = _app(db_conn)
@@ -807,6 +809,11 @@ async def test_agent_signed_out_lists_builtin_skills_off_and_the_worker(
         "learned", "active", None)
     assert (prefs["p2"]["origin"], prefs["p2"]["status"], prefs["p2"]["scope_repo"]) == (
         "suggested_in_chat", "suggested", "acme/conn")
+    # #233: the key the agent is told, and one repo even when that repo is no longer known
+    assert [(prefs[p]["pref_key"], prefs[p]["scope"], prefs[p]["scope_repo"])
+            for p in ("p1", "p2", "p3")] == [
+        ("tests", "all_repos", None), ("merge", "one_repo", "acme/conn"),
+        ("lint", "one_repo", None)]
 
 
 async def test_agent_signed_in_lists_uc_added_and_pending_skills(

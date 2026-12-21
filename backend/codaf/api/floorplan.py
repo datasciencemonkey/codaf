@@ -1137,6 +1137,8 @@ async def agent(request: Request) -> AgentView:
                 origin_text=p["raw_signal"],
                 scope_repo=repos.get(str(p["factory_id"])) if p["scope"] == "factory" else None,
                 status=_PREF_STATUS.get(str(p["status"]), "replaced"),
+                pref_key=str(p["pref_key"]),
+                scope="one_repo" if p["scope"] == "factory" else "all_repos",
             )
             for p in prefs
         ],
