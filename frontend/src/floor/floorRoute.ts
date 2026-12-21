@@ -12,7 +12,8 @@
  *   #floor/archive             the Archive page, in place of the runs (#266)
  *   ?repo=<owner/repo>&group=status|repo&fake=<scenario>
  *
- * The bare URL opens the Floor (S9, #249); Home is reached from the brand and ⌘K.
+ * The bare URL opens Home (#301; the Floor from S9, #249, until then), and so does every bare
+ * hash that went to the default. Home is also the brand's link and ⌘K's "Home".
  */
 export type FloorOverlay = "connections" | "agent" | "guardrails";
 export type FloorGroup = "status" | "repo";
@@ -42,17 +43,18 @@ export interface ParsedFloorHash {
   groupSet: boolean;
 }
 
-/** The retired Home page's in-page anchors (#run, #layers, …): each one opens the Floor. */
+/** The retired Home page's in-page anchors (#run, #layers, …): each one opens Home (#301). */
 const HOME_SECTIONS = ["run", "layers", "back", "tracks", "before"] as const;
 
 /**
- * Where each old workstation, Home and Launch hash lands on the Floor (§2.1, "after S9"), bare
- * (`#settings`) or under the Floor (`#floor/settings`): every URL opens the Floor since S9.
+ * Where each old workstation, Home and Launch hash lands (§2.1, "after S9"), bare (`#settings`)
+ * or under the Floor (`#floor/settings`). `home` marks the ones that went to the default: bare,
+ * they open Home since #301 (a bare unknown hash too); under `#floor` they stay on the Floor.
  */
-export const LEGACY_FLOOR_REDIRECTS: Readonly<Record<string, { path: string; agentDock?: true }>> = {
-  "": { path: "" },
-  launch: { path: "" },
-  ...Object.fromEntries(HOME_SECTIONS.map((id) => [id, { path: "" }])),
+export const LEGACY_FLOOR_REDIRECTS: Readonly<Record<string, { path: string; agentDock?: true; home?: true }>> = {
+  "": { path: "", home: true },
+  launch: { path: "", home: true },
+  ...Object.fromEntries(HOME_SECTIONS.map((id) => [id, { path: "", home: true as const }])),
   workspace: { path: "", agentDock: true },
   attention: { path: "" },
   factories: { path: "" },
@@ -100,8 +102,9 @@ function decodeSegment(segment: string): string | null {
 
 export function parseFloorHash(hash: string): ParsedFloorHash {
   const bare = hash.replace(/^#\/?/, "");
-  const home = /^home(?=$|[/?])/.test(bare);
-  const raw = home ? bare.replace(/^home\/?/, "") : bare.replace(/^floor\/?/, "");
+  let home = /^home(?=$|[/?])/.test(bare);
+  const floor = /^floor(?=$|[/?])/.test(bare);
+  const raw = home ? bare.replace(/^home\/?/, "") : floor ? bare.replace(/^floor\/?/, "") : bare;
   const [pathPart, queryPart = ""] = raw.split("?", 2);
   const path = pathPart.replace(/\/+$/, "");
   const query = new URLSearchParams(queryPart);
@@ -125,10 +128,12 @@ export function parseFloorHash(hash: string): ParsedFloorHash {
   } else if (path === "archive") {
     archive = true;
   } else {
-    // A legacy name maps through the table; anything else is unknown and opens the Floor
+    // A legacy name maps through the table. One that went to the default, or a name nobody
+    // knows, opens Home unless the hash asked for the Floor
     const legacy = LEGACY_FLOOR_REDIRECTS[path];
     if (legacy?.path) overlay = legacy.path as FloorOverlay;
     agentDock = legacy?.agentDock === true;
+    if (!floor && (!legacy || legacy.home)) home = true;
   }
 
   const route: FloorRoute = {
