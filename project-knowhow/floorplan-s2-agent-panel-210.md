@@ -17,7 +17,10 @@ The owner's one long-running conversation with the main agent, in a panel on the
 - `frontend/src/a2ui/A2UISurface.tsx`: `preferredWidth(envelope)`: "wide" for a `Table` or a
   Markdown pipe table of more than three columns, a `DiffPreview`, or a code line over
   `DOCK_CODE_COLUMNS` (40) in a `CodeBlock` or a fence; else "dock". A pure function, not a
-  callback: the panel derives it from the newest agent turn.
+  callback: the panel derives it from the newest agent turn. **It resolves `{"@path": …}` props
+  against `updateDataModel` first**: the orchestrator's prompt tells the agent to prefer bound
+  tables, so measuring raw props missed every real wide table (found in review). It checks
+  lines and rows in loops: `Math.max(...huge)` throws `RangeError` and would crash the Floor.
 - `frontend/src/api/fake/conversation.fake.ts`: the fake's conversation (see below).
 - `tests/test_e2e_floor_cuj.py::test_floor_agent_panel_in_real_chrome`: its own server (the
   `_floor_server` context manager), so the S0 test body is untouched by the parallel slices.
@@ -45,8 +48,23 @@ The owner's one long-running conversation with the main agent, in a panel on the
 - Local turns (the optimistic owner turn, the streaming reply) override the server's copy until
   that copy is finished **and** the local stream has ended. A dropped stream therefore keeps its
   "Lost the connection to this reply." error while the server still says "streaming" (otherwise
-  the panel showed a dead "streaming" turn and stayed busy). A reply in flight is followed at
-  most once per id automatically.
+  the panel showed a dead "streaming" turn and stayed busy).
+- **Drops are checked, not assumed.** `streamTurn` lets the browser's own EventSource reconnect
+  (readyState CONNECTING, `Last-Event-ID` resumes) twice before calling it a drop. Then the hook
+  reads the conversation: still in flight means open the stream again (at most three opens per
+  reply), finished means take the server's copy, and only otherwise the error with Try again.
+  Offering a re-send while the server still ran the turn could duplicate a run proposal.
+- Only the newest of overlapping reloads commits (a read counter), and `mergeNewer` never moves
+  a finished turn back to "streaming"; either alone stops a stale read wedging the composer.
+- The 202's `conversation_id` is used for the next turn at once (a quick second message after a
+  sync reply minted a second legacy thread). A different newest conversation (the old
+  workstation's legacy orchestrator, until #206) resets the panel instead of interleaving.
+- A streamed `turn` frame is untrusted like any reply: only `status` (enum), `activity`,
+  `error`, `started_at`, string-array `approval_ids`/`run_ids` and an `envelopeOf`-valid
+  `surface` are applied. A frame never sets `role`, `text` or `turn_id`, and a non-array
+  `approval_ids` cannot crash the list.
+- A reply that names approvals or runs calls `session.refreshAll()` when it ends, so its card
+  and bay show at once rather than at the next 15 s poll.
 - Mounted cap: `TurnList` mounts the newest 120 turns; "Show earlier messages" (or scrolling to
   the top) mounts older loaded turns 50 at a time, then asks for the next page and mounts it
   when it lands. The owner's next message trims back to the newest 120. Scroll stays pinned to
@@ -66,6 +84,13 @@ The owner's one long-running conversation with the main agent, in a panel on the
   720 + 48 + 400 stage grid sits in, so the panel lands exactly in the gutter at every width.
 - Wide, Full and the phone sheet set `inert` and `data-agent-cover` on the sibling `.fp-stage`
   from a layout effect (FloorShell stays at one import and one mount). The top bar stays live.
+- **`inert` takes focus away.** Chrome moves focus to `<body>` when the focused element becomes
+  inert, so a wide reply does not stretch the panel while focus is on the Floor (spec: focus
+  never moves because of a stretch). Stepping out of the Floor's way (a run chip, the rail,
+  Review) is the `uncover` event: back to the dock with automatic stretching still on.
+- A follow-up button in a reply (`run_genie_followup`) fills the composer for the owner to read
+  and send; it is agent-written, so one click must never speak for the owner. The factory
+  actions and the ticket preview do nothing on the Floor and say so.
 - The stretch reveal: the panel is laid out at the new width at once, then GSAP tweens
   `clip-path: inset(0 0 0 <growth>px)` to 0 (420 ms, `expo.out` ≈ `--ease-out`); narrowing and
   reduced motion are instant. The panel calls `loadGsap()` on mount (the Floor did not before).
