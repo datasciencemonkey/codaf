@@ -41,40 +41,39 @@
 }
 
 .fp-cell-pulse {
-  stroke: color-mix(in srgb, var(--cell-agent) 55%, var(--ink));
+  stroke: color-mix(in srgb, var(--cell-agent) 65%, var(--ink));
   stroke-linecap: butt;
-  stroke-dasharray: 14 200;
-  stroke-dashoffset: 14;
-  /* No fill: before and after its run the dash sits before the line's start, so nothing shows */
+  opacity: 0;
   animation: fp-cell-glint var(--dur-3) linear 1;
 }
 
 .fp-cell-ping {
   stroke: var(--cell-agent);
-  transform-box: fill-box;
-  transform-origin: center;
   opacity: 0;
-  /* It starts as the glint arrives; hidden (opacity 0) before and after */
+  /* It starts as the glint arrives */
   animation: fp-cell-ping var(--dur-3) var(--ease-out) var(--dur-3) 1;
 }
 
+/* Hidden (opacity 0) before and after: no fill mode, so nothing stays drawn once it has played */
 @keyframes fp-cell-glint {
   from {
-    stroke-dashoffset: 14;
+    opacity: 1;
+    stroke-dashoffset: var(--cell-glint-from);
   }
   to {
-    stroke-dashoffset: -86;
+    opacity: 1;
+    stroke-dashoffset: var(--cell-glint-to);
   }
 }
 
 @keyframes fp-cell-ping {
   from {
     opacity: 1;
-    transform: scale(1);
+    r: 1px;
   }
   to {
     opacity: 0;
-    transform: scale(3.25);
+    r: 6.5px;
   }
 }
 

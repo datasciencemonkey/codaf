@@ -96,14 +96,19 @@ const HALF = VIEW / 2;
 const PLAN_FOV = 1.5;
 /** At rest the lens is wider, so the barrel reads in depth (the front plane keeps its size). */
 const REST_FOV = 26;
-const REST_PITCH = 11;
-const REST_YAW = -9;
+const REST_PITCH = 10;
+const REST_YAW = -6;
 const POINTER_TILT = 5;
 /** Critically damped: ω = 8 settles within 2 % in about 0.7 s. */
 const OMEGA = 8;
-/** The barrel's depth behind the front plane, and how deep in it the line starts. */
-const WALL = 18;
-const LIFT = 13;
+/**
+ * The barrel is a funnel: every ring's wall runs back from the front plane to a floor that is
+ * deepest at the core (the Sandbox, a well) and level with the front plane at the band. The run's
+ * line lies on that floor, so it climbs out of the Sandbox through each ring's back rim.
+ */
+const DEPTH = 22;
+/** How far behind the front plane the funnel's floor lies at radius r. */
+const floorAt = (r: number) => -DEPTH * Math.max(0, 1 - r / BAND.inner);
 /** Line samples from the core to the band: the drawn line ends within half a pixel of its head. */
 const STEPS = 128;
 const CIRCLE_STEPS = 160;
@@ -260,7 +265,7 @@ function wallGeometry(): BufferGeometry {
     for (let i = 0; i < CIRCLE_STEPS; i++) {
       const a = polar(radius, (360 * i) / CIRCLE_STEPS);
       const b = polar(radius, (360 * (i + 1)) / CIRCLE_STEPS);
-      quad(out, world(a, 0), world(b, 0), world(b, -WALL), world(a, -WALL));
+      quad(out, world(a, 0), world(b, 0), world(b, floorAt(radius)), world(a, floorAt(radius)));
     }
   }
   return soup(out);
@@ -346,9 +351,9 @@ export function createCellScene(options: CellSceneOptions): CellSceneHandle {
   const back: number[] = [];
   for (const r of RINGS) {
     circle(r, 0, front);
-    circle(r, -WALL, back);
+    circle(r, floorAt(r), back);
   }
-  circle(CORE, -WALL, back);
+  circle(CORE, floorAt(CORE), back);
   const band: number[] = [];
   circle(BAND.inner, 0, band);
   circle(BAND.outer, 0, band);
@@ -380,7 +385,8 @@ export function createCellScene(options: CellSceneOptions): CellSceneHandle {
   const lineSolid = new LineMaterial({ linewidth: 1.5, depthTest: false });
   // The S1 dash (3 px on, 2.5 off) in view units at the 200 px box
   const lineDashed = new LineMaterial({ linewidth: 1.5, depthTest: false, dashed: true, dashSize: 1.5, gapSize: 1.25 });
-  const glintMaterial = new LineMaterial({ linewidth: 3, depthTest: false, dashed: true, dashSize: GLINT, gapSize: 1e5, transparent: true });
+  const glintMaterial = new LineMaterial({ linewidth: 2.5, depthTest: false, dashed: true, dashSize: GLINT, gapSize: 1e5 });
+  const packetMaterial = new MeshBasicMaterial(flat);
   const headMaterial = new MeshBasicMaterial(flat);
   // The one transparent part, so it is drawn after everything else: the ring the head sends out
   const pingMaterial = new LineMaterial({ linewidth: 1.5, depthTest: false, transparent: true });
@@ -393,7 +399,9 @@ export function createCellScene(options: CellSceneOptions): CellSceneHandle {
   circle(1, 0, pingPositions, 48);
   const ping = new LineSegments2(segments(pingPositions), pingMaterial);
   const head = new Mesh(discGeometry(1), headMaterial);
-  for (const [object, order] of [[head, 40], [ping, 41]] as const) {
+  const packet = new Mesh(discGeometry(1), packetMaterial);
+  packet.visible = false;
+  for (const [object, order] of [[packet, 12], [head, 40], [ping, 41]] as const) {
     object.renderOrder = order;
     object.frustumCulled = false;
     scene.add(object);
@@ -412,9 +420,11 @@ export function createCellScene(options: CellSceneOptions): CellSceneHandle {
   }
   let run: RunParts | null = null;
 
-  const zAt = (s: number, planLength: number) => -LIFT * (1 - clamp(s / planLength, 0, 1));
   /** The line's point `s` along it, in world space. */
-  const pointOnLine = (s: number, planLength: number) => world(linePoint(model.heading, model.rho, s), zAt(s, planLength));
+  const pointOnLine = (s: number) => {
+    const p = linePoint(model.heading, model.rho, s);
+    return world(p, floorAt(Math.hypot(p[0], p[1])));
+  };
 
   function buildRun(): RunParts {
     const { heading, rho } = model;
@@ -423,7 +433,7 @@ export function createCellScene(options: CellSceneOptions): CellSceneHandle {
     const lengths: number[] = [0];
     let previous: number[] | null = null;
     for (let i = 0; i <= STEPS; i++) {
-      const p = pointOnLine((planLength * i) / STEPS, planLength);
+      const p = pointOnLine((planLength * i) / STEPS);
       positions.push(...p);
       if (previous) lengths.push(lengths[i - 1] + Math.hypot(p[0] - previous[0], p[1] - previous[1], p[2] - previous[2]));
       previous = p;
@@ -440,7 +450,7 @@ export function createCellScene(options: CellSceneOptions): CellSceneHandle {
     const layout = layoutCell(model);
     const guards = layout.guards.map((g) => {
       const out: number[] = [];
-      const z = zAt(lineLength(rho, RINGS[g.ring - 1]), planLength);
+      const z = floorAt(RINGS[g.ring - 1]);
       arc(g.radius, g.angle, g.span, z, out);
       const object = new LineSegments2(segments(out), g.weight > 1 ? guardBar : guardOutline);
       object.renderOrder = 30;
@@ -514,47 +524,63 @@ export function createCellScene(options: CellSceneOptions): CellSceneHandle {
     head.visible = shown;
     const count = Math.ceil((s / run.planLength) * STEPS);
     run.line.geometry.instanceCount = Math.max(1, Math.min(STEPS, count));
-    const p = pointOnLine(s, run.planLength);
+    const p = pointOnLine(s);
     head.position.set(...p);
     ping.position.set(...p);
     // The head is a 2 px disc whatever the box size
     head.scale.setScalar((2 * VIEW) / Math.max(1, Math.min(width, height)));
-    // The glint runs from the core's edge to the head, measured along the line in world space
-    const sampled = (target: number) => {
+    // The glint: a packet running from the core's edge to the head, with a short trail. The trail
+    // is one dash of the line's own geometry, placed by world length along the line
+    const worldLength = (target: number) => {
       const i = clamp(Math.floor((target / run!.planLength) * STEPS), 0, STEPS - 1);
       const t = (target / run!.planLength) * STEPS - i;
       return run!.lengths[i] + (run!.lengths[i + 1] - run!.lengths[i]) * clamp(t, 0, 1);
     };
-    const from = sampled(lineLength(model.rho, CORE));
-    const to = sampled(s);
-    run.glint.visible = glint.active && to > from;
-    const at = from + (to - from) * glint.value;
-    glintMaterial.dashOffset = Math.min(GLINT, at - from) - at;
+    const start = lineLength(model.rho, CORE);
+    const travelling = glint.active && s > start;
+    const sAt = start + (s - start) * glint.value;
+    const at = worldLength(sAt);
+    glintMaterial.dashSize = Math.max(0.01, Math.min(GLINT, at - worldLength(start)));
+    glintMaterial.dashOffset = glintMaterial.dashSize - at;
+    run.glint.visible = travelling;
+    packet.visible = travelling;
+    packet.position.set(...pointOnLine(sAt));
+    packet.scale.setScalar((2.5 * VIEW) / Math.max(1, Math.min(width, height)));
     ping.visible = pingT.active && shown;
     ping.scale.setScalar(1 + (PING_RADIUS - 1) * pingT.value);
   }
 
+  /** Relative luminance of the ground below one half: the dark theme. */
+  const darkGround = () => {
+    const c = new Color().setStyle(palette.ground);
+    return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b < 0.5;
+  };
+
   /** The colours that move with a pulse, set every frame it plays. */
   function applyPulseColours(): void {
-    // The Sandbox flashes as an event leaves it
-    coreRim.color.copy(mix(palette.started, palette.ink, flash.value));
+    // The Sandbox flashes in the agent's colour as an event leaves it
+    const agent = model.agent === "claude" ? palette.claude : palette.codex;
+    coreRim.color.copy(mix(palette.started, agent, flash.value));
+    coreMaterial.color.copy(mix(palette.ground, agent, 0.16 * flash.value));
     pingMaterial.opacity = 1 - pingT.value;
   }
 
   function applyColours(): void {
     const agent = model.agent === "claude" ? palette.claude : palette.codex;
-    wallMaterial.color.copy(mix(palette.ground, palette.ring, 0.16));
+    wallMaterial.color.copy(mix(palette.ground, palette.ring, 0.09));
     rimFront.color.set(palette.ring);
-    rimBack.color.copy(mix(palette.ground, palette.ring, 0.6));
+    rimBack.color.copy(mix(palette.ground, palette.ring, 0.55));
     bandLines.color.set(palette.band);
     ticks.color.set(palette.tick);
-    coreMaterial.color.set(palette.ground);
     coreRimDashed.color.set(palette.ring);
     lineSolid.color.set(agent);
     lineDashed.color.set(agent);
     headMaterial.color.set(agent);
     // The glint: the agent's colour pushed towards the ink, so it reads on either ground
-    glintMaterial.color.copy(mix(agent, palette.ink, 0.45));
+    // The glint: the agent's colour pushed towards the ink, so it reads against the line itself
+    // (darker on Oat, lighter on Navy)
+    glintMaterial.color.copy(mix(agent, palette.ink, darkGround() ? 0.45 : 0.35));
+    packetMaterial.color.copy(glintMaterial.color);
     pingMaterial.color.set(agent);
     guardBar.color.set(palette.stop);
     guardOutline.color.set(palette.stop);
@@ -720,7 +746,7 @@ export function createCellScene(options: CellSceneOptions): CellSceneHandle {
       if (frameId) cancelAnimationFrame(frameId);
       destroyRun();
       for (const [object] of statics) (object as Mesh).geometry.dispose();
-      for (const object of [head, ping, warmMesh, ...warmLines]) object.geometry.dispose();
+      for (const object of [head, packet, ping, warmMesh, ...warmLines]) object.geometry.dispose();
       for (const m of [
         wallMaterial,
         coreMaterial,
@@ -733,6 +759,7 @@ export function createCellScene(options: CellSceneOptions): CellSceneHandle {
         lineSolid,
         lineDashed,
         glintMaterial,
+        packetMaterial,
         headMaterial,
         pingMaterial,
         guardBar,

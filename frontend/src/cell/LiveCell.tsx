@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { flushSync } from "react-dom";
 import { CellGlyph } from "../floor/CellGlyph";
 import { REDUCED_MOTION_QUERY } from "../motion/gsapMotion";
-import { VIEW, layoutCell } from "./cellGeometry";
+import { CORE, VIEW, layoutCell, lineLength } from "./cellGeometry";
 import type { CellPalette, CellSceneHandle } from "./cellScene";
 import { runToCellModel, type CellRun } from "./runToCellModel";
 import "../floor/cell.styles.css";
@@ -11,6 +11,8 @@ import "../floor/cell.styles.css";
 const SIZE = 200;
 /** On a phone the Cell is the SVG picture (spec §4.3); the Floor's phone breakpoint. */
 const PHONE_QUERY = "(max-width: 640px)";
+/** The glint's length along the line, in view units (the WebGL scene's too). */
+const GLINT = 7;
 /** At most one pulse per this long; a burst inside it ends in one more pulse (spec §4.3). */
 const PULSE_GAP_MS = 500;
 /** A lost WebGL context is rebuilt after this pause… */
@@ -292,6 +294,10 @@ export function LiveCell({ run, eventCount }: { run: CellRun; eventCount: number
   };
 
   const path = renderer === "svg" && pulse > 0 && !reducedMotion ? layoutCell(model).path : null;
+  // The glint runs from the core's edge to the head: one dash, slid along in user units
+  const start = lineLength(model.rho, CORE);
+  const dash = path ? Math.max(0.5, Math.min(GLINT, path.length - start)) : 0;
+  const px = VIEW / SIZE;
   return (
     <div
       ref={boxRef}
@@ -302,10 +308,20 @@ export function LiveCell({ run, eventCount }: { run: CellRun; eventCount: number
     >
       <CellGlyph run={live} size={SIZE} described />
       {path && (
-        // The SVG's own pulse (a phone, or no WebGL): a glint runs the line once, then the head pings
+        // The SVG's own pulse (a phone, or no WebGL): a glint runs the line once, then the head
+        // pings. Keyed per pulse, so each real event plays it once.
         <svg className="fp-cell-pulse-layer" viewBox={`-50 -50 ${VIEW} ${VIEW}`} aria-hidden="true" focusable="false" data-agent={model.agent}>
-          <path key={`g${pulse}`} className="fp-cell-pulse" d={path.d} pathLength={100} strokeWidth={(3 * VIEW) / SIZE} />
-          <circle key={`p${pulse}`} className="fp-cell-ping" cx={path.end[0].toFixed(2)} cy={path.end[1].toFixed(2)} r={(2 * VIEW) / SIZE} strokeWidth={(1.5 * VIEW) / SIZE} />
+          <path
+            key={`g${pulse}`}
+            className="fp-cell-pulse"
+            d={path.d}
+            strokeWidth={2.5 * px}
+            strokeDasharray={`${dash.toFixed(2)} ${VIEW * 4}`}
+            style={{ ["--cell-glint-from" as string]: `${(dash - start).toFixed(2)}px`, ["--cell-glint-to" as string]: `${(dash - path.length).toFixed(2)}px` }}
+          />
+          {/* The Sandbox covers the glint's start, as the Cell's own core covers its line */}
+          <circle className="fp-cell-core" data-started r={CORE} strokeWidth={px} />
+          <circle key={`p${pulse}`} className="fp-cell-ping" cx={path.end[0].toFixed(2)} cy={path.end[1].toFixed(2)} r={2 * px} strokeWidth={1.5 * px} />
         </svg>
       )}
     </div>
