@@ -202,8 +202,11 @@ export function useComposerSpot({
     el.addEventListener("lostpointercapture", stop);
   };
 
+  // The press's pointer capture retargets the double-click to the panel itself, so ask what is
+  // under the pointer (jsdom has no `elementFromPoint`: its target is the real one)
   const onDoubleClick = (e: ReactMouseEvent<HTMLElement>) => {
-    if (!enabled || !(e.target instanceof Element) || !isFrame(e.target) || spot === null) return;
+    const at = typeof document.elementFromPoint === "function" ? (document.elementFromPoint(e.clientX, e.clientY) ?? e.target) : e.target;
+    if (!enabled || !(at instanceof Element) || !e.currentTarget.contains(at) || !isFrame(at) || spot === null) return;
     place(null, DUR[3]);
   };
 

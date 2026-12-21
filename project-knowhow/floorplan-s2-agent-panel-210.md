@@ -89,11 +89,9 @@ The owner's one long-running conversation with the main agent, in a panel on the
 - Opening size: the old Chat hash (`agentDock`) docks it; else the owner's last open/closed
   choice (`localStorage["pf-agent-panel"]`, "dock" or "pill"); else Dock at 1180 px and up, the
   pill below. Wide and Full are never restored.
-- The dock is `position: fixed` with `right: max(24px, (100% - 1168px) / 2)`: a fixed element's
-  `%` resolves against the viewport less its scrollbar, the same width the centred
-  720 + 48 + 400 stage grid sits in, so the panel lands exactly in the gutter at every width.
-  The pill does not: it rests in the window's own corner (`--fp-pill-inset`) and floats (#265,
-  `floating-composer-265.md`).
+- The dock was `position: fixed` with `right: max(24px, (100% - 1168px) / 2)`, the stage
+  gutter's right edge. Since #291 Dock and Wide sit at the window's right edge (24 px), the pill
+  in its corner (#265), and both float (`floating-composer-265.md`).
 - Wide, Full and the phone sheet set `inert` and `data-agent-cover` on the sibling `.fp-stage`
   from a layout effect (FloorShell stays at one import and one mount). The top bar stays live.
 - **`inert` takes focus away.** Chrome moves focus to `<body>` when the focused element becomes

@@ -92,7 +92,7 @@ PartyFact becomes one drawing: a plan view of a factory floor, with the owner as
 - Sound: the CSP sets `media-src 'none'`.
 - Ambient idle loops, breathing glows, shimmer skeletons.
 - Countdown pressure, other than the real 24-hour sign-in expiry and real elapsed time.
-- Kanban drag-and-drop: the owner cannot move a run between states, so dragging would lie. (One exception, by the owner's decision, #265: the owner may drag the agent composer's pill anywhere in the window. It moves a window, never a run or its state; §2.5.)
+- Kanban drag-and-drop: the owner cannot move a run between states, so dragging would lie. (One exception, by the owner's decision: the owner may drag the agent panel, its pill anywhere in the window (#265) and, open, sideways by its header (#291). It moves a window, never a run or its state; §2.5.)
 - Rarity colours on output: an evidence pack is PASS, WARN or FAIL and nothing else.
 
 ---
@@ -323,7 +323,7 @@ One conversation per owner with the one main agent, Agent Bricks (D3). There are
 | Size | Width | Behaviour |
 |---|---|---|
 | Pill | 360 px, floating bottom right | The composer plus a one-line preview of the last reply. Typing or ⌘J opens the dock. It rests in the window's own bottom-right corner, and the owner may move it (#265): drag its frame (never the field) or use its grip's arrow keys; it stays inside the window, is remembered per browser, and a double-click on its frame or "Reset position" puts it back. On a phone it stays along the bottom. |
-| Dock | 400 px | Sits in the right gutter. The Floor column is fixed at 720 px, so docking never reflows it. Below 1180 px the dock overlays the Floor. |
+| Dock | 400 px | Sits at the window's right edge (#291; it was the Floor's right gutter). The Floor column is fixed at 720 px, so docking never reflows it. Below 1180 px the dock overlays the Floor. At Dock and Wide the owner may drag the panel sideways by its header; a double-click on the header or "Reset position" puts it back. |
 | Wide | `min(760px, 60vw)` | Overlays the Floor with glass. The Floor dims and becomes inert. |
 | Full | The viewport minus an 88 px rail | The rail shows one state mark per active bay, so the owner never loses sight of the line. |
 
@@ -338,7 +338,7 @@ One conversation per owner with the one main agent, Agent Bricks (D3). There are
 
 **History.** The conversation loads the newest turns and fetches older ones when the owner scrolls up. Past work is found in Shipped, not here.
 
-**Sketch E. Agent panel sizes.**
+**Sketch E. Agent panel sizes.** (Since #291 the header's ⤢ / ⤡ / ✕ are one Dock / Wide / Full control, with the current size pressed, and a Collapse to the composer button.)
 
 ```
  PILL                         DOCK (400)             WIDE (760, glass over Floor)

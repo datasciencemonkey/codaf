@@ -56,7 +56,11 @@ workstation, Home/Launch, secure-code and v1-loop CUJs into it (Floorplan spec Â
   frame (never from the field) it stays in the window as that resizes and is remembered; the
   grip's arrow keys move it; a double-click on the frame or Reset position glides it back
   (instantly under reduced motion). On a phone it stays along the bottom, and the end of the
-  shipped run's focused sheet stays clear of it.
+  shipped run's focused sheet stays clear of it. Then the open panel (#291): Dock and Wide at
+  the window's right edge at any width, the sizes one named control (the current one pressed)
+  plus Collapse to the composer; dragged by its header at Dock and Wide it moves sideways only,
+  is remembered, and a double-click on the header or Reset position puts it back; Full stays
+  the whole window; on a phone it is the bottom sheet with no sizes and no drag.
 - The live Cell (S8, #227) in the focused bay: the three.js chunk loads only on focus, the
   scene takes over from S1's SVG Cell (still the named picture), issues no GL draw call and
   requests no frame at rest, moves only when a real run event arrives over the SSE stream, and
@@ -1998,6 +2002,115 @@ def _check_archive_266(
     assert [d[0] for d in deleted] == [1, 2]
 
 
+# The open panel: where it sits, its pressed size, whether its header fits, its kept spot
+_OPEN_JS = """() => {
+    const p = document.querySelector('.fp-agent');
+    const r = p.getBoundingClientRect();
+    const de = document.documentElement;
+    const head = p.querySelector('.fp-agent-head');
+    return {size: p.dataset.size, width: Math.round(r.width), top: Math.round(r.top),
+            left: Math.round(r.left), right: Math.round(de.clientWidth - r.right),
+            bottom: Math.round(de.clientHeight - r.bottom), inline: p.style.right,
+            pressed: [...p.querySelectorAll('.fp-agent-size[aria-pressed=true]')]
+                .map((b) => b.textContent),
+            fits: head ? head.scrollWidth <= head.clientWidth : null,
+            spot: localStorage.getItem('pf-agent-panel-spot')};
+}"""
+_REVEALED = "() => document.querySelector('.fp-agent').style.clipPath === ''"
+
+
+def _check_open_panel_291(browser: Any, origin: str, seen: _Seen, shots: Path) -> None:
+    """The open agent panel (#291). Dock and Wide sit at the window's right edge (24 px) at any
+    width; the sizes are one named control with the current one pressed, and Collapse to the
+    composer goes back to the pill. At Dock and Wide the owner drags it by its header, sideways
+    only; it is remembered, Full is the whole window, and a double-click on the header or Reset
+    position puts it back at the edge. On a phone it is the bottom sheet: no sizes, no drag."""
+    docked = f"{_PAST_FIRST_RUN}; window.localStorage.setItem('pf-agent-panel', 'dock')"
+    desktops = {"1440x900": (1440, 900), "1720x1000": (1720, 1000)}
+    for theme in THEMES:
+        for name, size in (desktops if FULL_MATRIX else {"1440x900": desktops["1440x900"]}).items():
+            ctx, page = _open_page(browser, origin, seen, size, theme, "/#floor", docked)
+            page.wait_for_function(_NEXT_SETTLED_JS)
+            panel = page.get_by_role("complementary", name="Agent")
+            dock = page.evaluate(_OPEN_JS)
+            assert (dock["size"], dock["right"], dock["bottom"], dock["width"]) == (
+                "dock", 24, 24, 400
+            ), (name, dock)
+            assert (dock["pressed"], dock["fits"]) == (["Dock"], True), dock
+            page.screenshot(path=str(shots / f"291-dock-{name}-{theme}.png"))
+            panel.get_by_role("button", name="Wide").click()
+            page.wait_for_function(_SIZE_IS.format("wide"))
+            page.wait_for_function(_REVEALED)
+            wide = page.evaluate(_OPEN_JS)
+            assert (wide["right"], wide["width"], wide["pressed"]) == (24, 760, ["Wide"]), wide
+            page.screenshot(path=str(shots / f"291-wide-{name}-{theme}.png"))
+
+            # By the header, sideways only: it keeps the window's height, and is kept
+            title = panel.get_by_role("heading", name="Agent").bounding_box()
+            assert title is not None
+            x, y = title["x"] + title["width"] / 2, title["y"] + title["height"] / 2
+            page.mouse.move(x, y)
+            page.mouse.down()
+            page.mouse.move(x - 300, y + 200, steps=10)
+            page.mouse.up()
+            moved = page.evaluate(_OPEN_JS)
+            assert abs(moved["right"] - 324) <= 1, moved
+            assert (moved["top"], moved["bottom"]) == (wide["top"], 24), moved
+            assert moved["spot"] is not None, moved
+            page.screenshot(path=str(shots / f"291-wide-dragged-{name}-{theme}.png"))
+            panel.get_by_role("button", name="Dock").click()
+            page.wait_for_function(_SIZE_IS.format("dock"))
+            dragged = page.evaluate(_OPEN_JS)
+            assert (dragged["right"], dragged["fits"]) == (moved["right"], True), dragged
+            page.screenshot(path=str(shots / f"291-dock-dragged-{name}-{theme}.png"))
+            page.reload(wait_until="networkidle")
+            page.wait_for_function(_NEXT_SETTLED_JS)
+            assert page.evaluate(_OPEN_JS)["right"] == moved["right"]
+
+            # Full is the whole window, beside its rail, with nothing to move
+            panel.get_by_role("button", name="Full").click()
+            page.wait_for_function(_SIZE_IS.format("full"))
+            full = page.evaluate(_OPEN_JS)
+            assert (full["left"], full["right"], full["inline"]) == (88, 0, ""), full
+            assert panel.get_by_role("button", name="Move the agent panel").count() == 0
+            panel.get_by_role("button", name="Dock").click()
+            page.wait_for_function(_SIZE_IS.format("dock"))
+            assert page.evaluate(_OPEN_JS)["right"] == moved["right"]
+
+            # A double-click on the header glides it back to the edge; so does Reset position
+            panel.get_by_role("heading", name="Agent").dblclick()
+            page.wait_for_function(_PILL_AT_REST)
+            home = page.evaluate(_OPEN_JS)
+            assert (home["right"], home["inline"], home["spot"]) == (24, "", None), home
+            panel.get_by_role("button", name="Move the agent panel").press("Shift+ArrowLeft")
+            panel.get_by_role("button", name="Reset position").click()
+            page.wait_for_function(_PILL_AT_REST)
+            assert page.evaluate(_OPEN_JS)["right"] == 24
+            panel.get_by_role("button", name="Collapse to the composer").click()
+            page.wait_for_function(_SIZE_IS.format("pill"))
+            seen.csp.extend(page.evaluate("window.__csp"))
+            ctx.close()
+
+        # Phone: the bottom sheet; no sizes to pick and nothing to drag, a stored spot ignored
+        kept = json.dumps({"x": "left", "dx": 40, "y": "bottom", "dy": 24})
+        spot = f"window.localStorage.setItem('pf-agent-panel-spot', '{kept}')"
+        ctx, page = _open_page(
+            browser, origin, seen, VIEWS["390x844"], theme, "/#floor", f"{docked}; {spot}"
+        )
+        page.wait_for_function(_NEXT_SETTLED_JS)
+        sheet = page.evaluate(_OPEN_JS)
+        assert (sheet["left"], sheet["width"], sheet["top"], sheet["inline"]) == (
+            0, 390, 64, ""
+        ), sheet
+        panel = page.get_by_role("complementary", name="Agent")
+        assert panel.get_by_role("group", name="Panel size").count() == 0
+        assert panel.get_by_role("button", name="Move the agent panel").count() == 0
+        panel.get_by_role("button", name="Collapse to the composer").wait_for()
+        page.screenshot(path=str(shots / f"291-sheet-390x844-{theme}.png"))
+        seen.csp.extend(page.evaluate("window.__csp"))
+        ctx.close()
+
+
 def test_floor_first_session_in_real_chrome(
     pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2306,6 +2419,8 @@ def test_floor_first_session_in_real_chrome(
 
         # 7. Past the walkthrough, the composer floats (#265), on this install's shipped run
         _check_floating_composer_265(browser, origin, seen, shots)
+        # 8. The open panel at the right edge, its named sizes, and moving it (#291)
+        _check_open_panel_291(browser, origin, seen, shots)
 
         # Home on any screen, fresh from its URL; at rest nothing runs, a lit cell included
         for theme in THEMES:
