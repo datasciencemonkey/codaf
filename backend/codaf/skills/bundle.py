@@ -186,7 +186,7 @@ def first_hidden(text: str) -> tuple[int, int] | None:
 
 
 def _clean_untrusted(value: str, field: str) -> str:
-    # The parsed value, not the raw text: a YAML escape ("︁") hides only here
+    # The parsed value, not the raw text: a YAML escape ("\ufe01") hides only here
     if (found := first_hidden(value)) is not None:
         raise SkillBundleError(f"SKILL.md {field} contains a hidden character (U+{found[1]:04X})")
     return value.strip()

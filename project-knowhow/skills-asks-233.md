@@ -20,12 +20,12 @@ view fields).
 - **Parity, measured.** Copy `agentSheetText.ts` and `approvalText.ts` to a temp dir, add
   `.ts` to the relative import and drop the type-only imports. Then run
   `node --experimental-strip-types` (Node 24) to record which of the 1,112,064 code points
-  `revealFile("a" + ch + "b")` and `revealFile("❤" + ch + "b")` chip, and compare with
+  `revealFile("a" + ch + "b")` and `revealFile("\u2764" + ch + "b")` chip, and compare with
   `first_hidden`. Result: **0 chipped but accepted**. 15,142 are refused but not chipped: the
   Arabic number signs (`Cf`, which render), the Mongolian selectors, and characters unassigned in
   Python 3.11's Unicode 14.0 but assigned in Node's ICU. One consequence: emoji newer than
   Unicode 14 are refused on 3.11, as before.
-- **Two paths that skipped the raw-text check.** (1) A YAML escape (`description: "︁"`) is
+- **Two paths that skipped the raw-text check.** (1) A YAML escape (`description: "\ufe01"`) is
   ASCII in the file and hidden only in the parsed value, so `_clean_untrusted` runs
   `first_hidden` on the description too. That also covers vendored descriptions, which all pass.
   (2) An image branch that returned after the magic bytes: `GIF89a…` can be valid UTF-8, and

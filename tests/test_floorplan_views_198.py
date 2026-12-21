@@ -967,7 +967,7 @@ async def test_the_browsers_recipe_reproduces_bundle_sha256_from_the_view(
     """#233: what the Agent sheet does (``frontend/src/state/agentActions.ts``): sha256 over every
     ``path NUL sha256(UTF-8 of the shown text)`` in path order, and for an image it cannot show,
     the file's own ``sha256`` from the view."""
-    notes = "Café ❤️\r\nline two\n"
+    notes = "Caf\u00e9 \u2764\ufe0f\r\nline two\n"
     added = await store.create_addition(
         db_conn, owner=OWNER, team_id="t1", source_kind="upload", source_ref="pf-hello.zip",
         bundle=bundle_from_files(
