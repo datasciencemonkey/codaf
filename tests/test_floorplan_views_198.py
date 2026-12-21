@@ -18,12 +18,14 @@ import pytest
 from codaf.app import create_main_app
 from codaf.auth.secure_code import SecureCodeSignIn
 from codaf.config import load_settings
+from codaf.github.vault import GitHubTokenVault
 from codaf.memory.conversation import owner_conversation_id
 from codaf.protocols import FakeCredentialBroker
 from codaf.skills import store
 from codaf.skills.bundle import bundle_from_files
 from codaf.skills.publish import vendored_bundles
 from codaf.skills.service import SkillsAccess
+from secure_code_idp import SecureCodeIdP
 from skills_support import FakeUc
 from test_skill_bundle_187 import GOOD_MD
 from test_skills_api_187 import _Provider
@@ -497,6 +499,50 @@ async def test_connections_ready_when_both_are_connected(
     }
     assert view["github"]["state"] == "connected" and view["github"]["login"] == "octo"
     assert view["ready_for_runs"] is True
+
+
+async def test_connections_carry_both_sign_ins_in_progress_but_never_their_device_codes(
+    db_conn: psycopg.AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #220: a reload mid-sign-in picks the flow back up from the view
+    monkeypatch.setattr("codaf.api.floorplan.inspect_installed_tools", lambda: {})
+    now = [1_800_000_000.0]
+    idp = SecureCodeIdP("https://ws.example")
+    broker = FakeCredentialBroker(state="UNAUTHENTICATED")
+    sign_in = SecureCodeSignIn(workspace_host=idp.base, broker=broker,
+                               transport=httpx.MockTransport(idp), clock=lambda: now[0])
+
+    def github(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={
+            "device_code": "gh-SERVER-ONLY", "user_code": "C461-CF3C", "expires_in": 900,
+            "verification_uri": "https://github.com/login/device",
+        })
+
+    vault = GitHubTokenVault(client_id="Iv1.test", transport=httpx.MockTransport(github),
+                             clock=lambda: now[0])
+    app = _app(db_conn, broker)
+    app.state.github_vault = vault
+    db_flow = await sign_in.start()
+    gh_flow = await vault.start_device_flow()
+
+    resp = await _get(app, "/api/connections")
+
+    view = resp.json()
+    assert view["databricks"]["flow"] == {
+        "flow_id": db_flow["flow_id"], "user_code": db_flow["user_code"],
+        "verification_uri": "https://ws.example/device/verification",
+        "expires_at": "2027-01-15T08:10:00+00:00", "step": "enter_confirmation", "error": None,
+    }
+    assert view["github"] == {"state": "pending", "login": None, "flow": {
+        "flow_id": gh_flow["flow_id"], "user_code": "C461-CF3C",
+        "verification_uri": "https://github.com/login/device",
+        "expires_at": "2027-01-15T08:15:00+00:00", "step": "waiting", "error": None,
+    }}
+    assert "SERVER-ONLY" not in resp.text
+    now[0] += 900  # both codes have expired
+    view = await _json(app, "/api/connections")
+    assert (view["databricks"]["flow"], view["github"]["flow"]) == (None, None)
+    assert view["github"]["state"] == "disconnected"
 
 
 # --- GET /api/agent --------------------------------------------------------------------------

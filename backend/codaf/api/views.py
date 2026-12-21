@@ -317,6 +317,9 @@ class OwnerView(View):
 
 
 class DeviceFlowView(View):
+    """A sign-in in progress, so a reloaded page picks it back up: the opaque id the page polls
+    or confirms with, and what the owner reads. Never the device code or a token."""
+
     flow_id: str
     user_code: str
     verification_uri: str

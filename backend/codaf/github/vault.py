@@ -27,6 +27,8 @@ MAX_PENDING_DEVICE_FLOWS = 8
 class _PendingDeviceFlow:
     device_code: str
     expires_at: float
+    user_code: str
+    verification_uri: str
 
 
 class GitHubAuthError(PermissionError):
@@ -126,6 +128,23 @@ class GitHubTokenVault:
         self._identity = None
         self._pending_flows.clear()
 
+    def pending_flow(self) -> dict[str, Any] | None:
+        """The newest sign-in still waiting for the owner, so a reloaded page can pick it up
+        (#220): the opaque flow id, the user code, the verification URL and the expiry (epoch
+        seconds). Never the device code; none once a token is held."""
+        if self._token is not None:
+            return None
+        self._prune_flows()
+        if not self._pending_flows:
+            return None
+        flow_id, flow = next(reversed(self._pending_flows.items()))
+        return {
+            "flow_id": flow_id,
+            "user_code": flow.user_code,
+            "verification_uri": flow.verification_uri,
+            "expires_at": flow.expires_at,
+        }
+
     def _prune_flows(self) -> None:
         now = self._clock()
         self._pending_flows = {
@@ -199,14 +218,17 @@ class GitHubTokenVault:
             oldest = next(iter(self._pending_flows))
             self._pending_flows.pop(oldest, None)
         flow_id = secrets.token_urlsafe(24)
-        self._pending_flows[flow_id] = _PendingDeviceFlow(
+        flow = _PendingDeviceFlow(
             device_code=device_code,
             expires_at=self._clock() + max(1, expires_in),
+            user_code=str(data["user_code"]),
+            verification_uri=str(data["verification_uri"]),
         )
+        self._pending_flows[flow_id] = flow
         return {
             "flow_id": flow_id,
-            "user_code": str(data["user_code"]),
-            "verification_uri": str(data["verification_uri"]),
+            "user_code": flow.user_code,
+            "verification_uri": flow.verification_uri,
             "expires_in": expires_in,
             "interval": int(data.get("interval", 5)),
         }

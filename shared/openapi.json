@@ -3468,7 +3468,8 @@
           "step",
           "error"
         ],
-        "title": "DeviceFlowView"
+        "title": "DeviceFlowView",
+        "description": "A sign-in in progress, so a reloaded page picks it back up: the opaque id the page polls\nor confirms with, and what the owner reads. Never the device code or a token."
       },
       "DevicePollRequest": {
         "properties": {

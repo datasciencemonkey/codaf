@@ -11,7 +11,8 @@ Thin compositions of the tables and services the legacy routes already read: the
 and their JSON are unchanged, because the old UI still reads them. Untrusted run results are
 re-validated through the same helpers as ``/api/runs`` and ``/api/attention``. Values that do
 not exist yet are null, never invented: the Sandbox URL, the Omni session and the trace link
-(until the Omni work lands), and in-flight device flows (only their start calls return them).
+(until the Omni work lands). A device flow in progress carries only its opaque id, user code,
+verification URL and expiry (#220), never the device code or a token.
 Guarded like every route by ``TrustBoundaryMiddleware``; owner-scoped like their siblings
 (conversations, skills and preferences filter on the owner, as their legacy routes do).
 """
@@ -50,6 +51,7 @@ from codaf.api.views import (
     ConversationView,
     DatabricksBackground,
     DatabricksConnection,
+    DeviceFlowView,
     EvidencePackView,
     GitHubConnection,
     Guardrails,
@@ -759,6 +761,20 @@ def _hostname(url: str) -> str:
     return url.removeprefix("https://").removeprefix("http://").split("/", 1)[0]
 
 
+def _device_flow(flow: dict[str, Any] | None, step: str) -> DeviceFlowView | None:
+    """A sign-in in progress (#220): only what the owner reads and the page resumes with."""
+    if flow is None:
+        return None
+    return DeviceFlowView(
+        flow_id=str(flow["flow_id"]),
+        user_code=str(flow["user_code"]),
+        verification_uri=str(flow["verification_uri"]),
+        expires_at=datetime.fromtimestamp(float(flow["expires_at"]), UTC).isoformat(),
+        step=step,
+        error=None,
+    )
+
+
 async def _background(service: Any) -> DatabricksBackground:
     if service is None:
         return DatabricksBackground(
@@ -785,10 +801,13 @@ async def connections(request: Request) -> ConnectionsView:
     background = await _background(service)
     vault = getattr(request.app.state, "github_vault", None)
     gh = vault.status() if vault is not None else {}
+    github_flow: DeviceFlowView | None = None
     if gh.get("authenticated"):
         github_state = "connected"
     elif gh.get("configured"):
-        github_state = "disconnected"
+        # GitHub's flows only wait for the owner to approve: the page polls them
+        github_flow = _device_flow(vault.pending_flow(), "waiting")
+        github_state = "pending" if github_flow else "disconnected"
     else:
         github_state = "not_set_up"
     missing = sorted(
@@ -804,8 +823,12 @@ async def connections(request: Request) -> ConnectionsView:
         # GitHub, the workspace, and the host the A2UI openUrl validator allows (app_host)
         allowed_link_hosts=list(dict.fromkeys([github_host, workspace_host, settings.app_host])),
         dev_mode=bool(settings.dev_mode),
-        databricks=DatabricksConnection(background=background, flow=None),
-        github=GitHubConnection(state=github_state, login=gh.get("login"), flow=None),
+        # A sign-in again while signed in keeps the background state: runs keep going
+        databricks=DatabricksConnection(
+            background=background,
+            flow=_device_flow(service.pending_flow() if service else None, "enter_confirmation"),
+        ),
+        github=GitHubConnection(state=github_state, login=gh.get("login"), flow=github_flow),
         missing_tools=missing,
         ready_for_runs=(
             background.state == "on" and github_state == "connected" and not missing

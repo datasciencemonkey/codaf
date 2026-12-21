@@ -94,6 +94,8 @@ class _PendingFlow:
     token_endpoint: str
     expires_at: float
     tries_left: int
+    user_code: str
+    verification_uri: str
 
 
 def _origin(url: str) -> tuple[str, str]:
@@ -291,6 +293,8 @@ class SecureCodeSignIn:
                 token_endpoint=token_ep,
                 expires_at=self._clock() + expires_in,
                 tries_left=MAX_CONFIRM_TRIES,
+                user_code=user_code,
+                verification_uri=verification_uri,
             )
             self._flow = flow
             return {
@@ -301,6 +305,20 @@ class SecureCodeSignIn:
                 "expires_in": expires_in,
                 "tries_left": flow.tries_left,
             }
+
+    def pending_flow(self) -> dict[str, Any] | None:
+        """The sign-in waiting for its confirmation code, so a reloaded page can pick it up
+        (#220): the opaque flow id, the user code, the verification URL and the expiry (epoch
+        seconds). Never the device code."""
+        flow = self._flow
+        if flow is None or flow.expires_at <= self._clock():
+            return None
+        return {
+            "flow_id": flow.flow_id,
+            "user_code": flow.user_code,
+            "verification_uri": flow.verification_uri,
+            "expires_at": flow.expires_at,
+        }
 
     def _pending(self, flow_id: str) -> _PendingFlow:
         flow = self._flow
