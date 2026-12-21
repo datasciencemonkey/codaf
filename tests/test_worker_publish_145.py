@@ -355,12 +355,14 @@ async def test_an_unreachable_origin_keeps_the_run_queued_and_says_why(
         assert run["state"] == "queued" and run["base_sha"] == "HEAD"
         assert run["summary"].startswith(f"Waiting to pin the base commit of {REPO}")
         assert rig.client.list_all() == [] and rig.launches == []
+        assert worker.holds()["run_p1"].check == "base_commit"  # #302: RunView.held_reason
         # The origin comes back: the next tick pins, dispatches and clears the note.
         rig.publisher._origins._url_for = lambda r: str(rig.origin.bare)
         await _drive(worker)
         run = await _run(db_conn)
         assert run["state"] == "in_review" and run["base_sha"] == rig.origin.base
         assert run["summary"] == "Opened PR #7"
+        assert worker.holds() == {}
     finally:
         await worker.stop()
 

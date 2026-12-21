@@ -5585,6 +5585,40 @@
         "title": "RunEventView",
         "description": "One line of a run's activity (live frame ``run_event``)."
       },
+      "RunHold": {
+        "properties": {
+          "check": {
+            "type": "string",
+            "enum": [
+              "connect_github",
+              "paused",
+              "human_approval",
+              "dependencies",
+              "file_overlap",
+              "concurrency",
+              "spend_cap",
+              "auth_runway",
+              "base_commit",
+              "reusable_sandbox"
+            ],
+            "title": "Check",
+            "description": "connect_github: GitHub is not connected or not set up (#258); paused: the owner paused the worker; human_approval through auth_runway: the Gate check that failed (auth_runway is the sign-in, also when signed out); base_commit: the repo's default branch could not be read yet, retried every tick; reusable_sandbox: the owner's reusable Sandbox (waiting_for_sandbox) is busy or still being set up (#290)"
+          },
+          "caption": {
+            "type": "string",
+            "title": "Caption",
+            "description": "What to show in place of the queue position"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "check",
+          "caption"
+        ],
+        "title": "RunHold",
+        "description": "Why the worker has not started a queued run yet (#302), in plain words."
+      },
       "RunInputRequest": {
         "properties": {
           "answer": {
@@ -5843,6 +5877,17 @@
               }
             ]
           },
+          "held_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunHold"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why this queued run has not started (#302); null when it is simply next in line, or not queued. Its check agrees with needs_you when that is set"
+          },
           "outcome": {
             "$ref": "#/components/schemas/RunOutcome"
           },
@@ -5956,6 +6001,7 @@
           "trace_url",
           "pr",
           "needs_you",
+          "held_reason",
           "outcome",
           "guardrails",
           "evidence",

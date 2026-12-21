@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from codaf.auth.secure_code import SecureCodeError, SecureCodeSignIn, sign_in_for
+from codaf.worker.launch import wake_worker
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -77,9 +78,12 @@ async def secure_code_confirm(
     body: SecureCodeConfirmRequest, request: Request
 ) -> dict[str, Any] | JSONResponse:
     try:
-        return await _secure_code(request).confirm(body.flow_id, body.confirmation_code)
+        status = await _secure_code(request).confirm(body.flow_id, body.confirmation_code)
     except SecureCodeError as exc:
         return _secure_code_error(exc)
+    # #302: Gate #6 holds queued runs while the sign-in is gone or short; start them now
+    wake_worker(getattr(request.app.state, "worker", None))
+    return status
 
 
 @router.post("/secure-code/sign-out", response_model=None)

@@ -109,6 +109,32 @@ class NeedsYou(View):
     approval_ids: list[str] = Field(description="ApprovalView.approval_id values for this run")
 
 
+class RunHold(View):
+    """Why the worker has not started a queued run yet (#302), in plain words."""
+
+    check: Literal[
+        "connect_github",
+        "paused",
+        "human_approval",
+        "dependencies",
+        "file_overlap",
+        "concurrency",
+        "spend_cap",
+        "auth_runway",
+        "base_commit",
+        "reusable_sandbox",
+    ] = Field(
+        description=(
+            "connect_github: GitHub is not connected or not set up (#258); paused: the owner"
+            " paused the worker; human_approval through auth_runway: the Gate check that failed"
+            " (auth_runway is the sign-in, also when signed out); base_commit: the repo's default"
+            " branch could not be read yet, retried every tick; reusable_sandbox: the owner's"
+            " reusable Sandbox (waiting_for_sandbox) is busy or still being set up (#290)"
+        )
+    )
+    caption: str = Field(description="What to show in place of the queue position")
+
+
 class RunOutcome(View):
     summary: str | None = Field(description="Untrusted: the agent's own report summary")
     reason: str | None = Field(description="Why a stopped run stopped, as the worker saw it")
@@ -212,6 +238,12 @@ class RunView(View):
     trace_url: str | None
     pr: PullRequestLink | None
     needs_you: NeedsYou | None
+    held_reason: RunHold | None = Field(
+        description=(
+            "Why this queued run has not started (#302); null when it is simply next in line,"
+            " or not queued. Its check agrees with needs_you when that is set"
+        )
+    )
     outcome: RunOutcome
     guardrails: Guardrails
     evidence: EvidencePackView | None

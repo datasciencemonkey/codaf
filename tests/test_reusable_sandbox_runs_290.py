@@ -169,10 +169,12 @@ async def test_runs_reuse_the_owners_sandbox_one_at_a_time_and_it_is_kept(
         assert (await _run(db_conn, "run_8"))[0] == "queued"
         assert (await _run(db_conn, "run_7"))[2:] == (BOX, BOX)
         assert await reusable.waiting_for(db_conn) == {OWNER: BOX}
+        assert worker.holds()["run_8"].check == "reusable_sandbox"  # #302: RunView.held_reason
 
         await _settle(worker)
         t2 = await worker.tick()  # run_7 ends, then run_8 goes to the same Sandbox
         assert t2["dispatched_runs"] == ["run_8"]
+        assert "run_8" not in worker.holds()
         assert (await _run(db_conn, "run_8"))[2] == BOX
         await _settle(worker)
         await worker.tick()

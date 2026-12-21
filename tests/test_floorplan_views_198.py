@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -22,6 +23,7 @@ from codaf.auth.middleware import issue_csrf_token
 from codaf.auth.secure_code import SecureCodeSignIn
 from codaf.config import load_settings
 from codaf.execution.worker_bootstrap import SandboxWorkerPreparer, WorkerGuardSettings
+from codaf.gate.holds import GateHold
 from codaf.genie.client import GenieOneClient
 from codaf.github.vault import GitHubTokenVault
 from codaf.memory.conversation import owner_conversation_id
@@ -331,10 +333,15 @@ async def test_a_queued_run_waits_on_github_until_it_is_connected(
 
     view = await _json(app, "/api/floor")
     assert _by_id(view)["run-q"]["needs_you"] == {"reason": "connect_github", "approval_ids": []}
+    assert _by_id(view)["run-q"]["held_reason"] == {  # #302
+        "check": "connect_github",
+        "caption": "Connect GitHub so this run can start: every run ends in a pull request.",
+    }
     assert view["repos"][0]["needs_you"] == 1
 
     app.state.github_vault.set_token_for_testing("gho_test_memory_only", scopes=("repo",))
-    assert (await _json(app, "/api/floor/runs/run-q"))["needs_you"] is None
+    run = await _json(app, "/api/floor/runs/run-q")
+    assert run["needs_you"] is None and run["held_reason"] is None
 
 
 @pytest.mark.parametrize(
@@ -364,6 +371,41 @@ async def test_a_queued_run_waits_on_the_secure_code_sign_in(
 
     run = await _json(app, "/api/floor/runs/run-q")
     assert (run["needs_you"] or {}).get("reason") == reason
+    # #302: and the bay says why in words (the captions: test_run_holds_302.py)
+    assert (run["held_reason"] or {}).get("check") == (reason and "auth_runway")
+
+
+@pytest.mark.parametrize(
+    ("hold", "paused", "runway", "check"),
+    [
+        (GateHold("file_overlap", "Waiting for another run on this repo to finish."), False,
+         None, "file_overlap"),
+        # The sign-in is read per request: the worker's last pass is a tick behind a sign-in
+        (GateHold("auth_runway", "Sign in again so this run can start."), False, 50_000, None),
+        # ...unless the Floor can't read it: then the worker's word stands
+        (GateHold("auth_runway", "Sign in again so this run can start."), False, None,
+         "auth_runway"),
+        (GateHold("a_new_check", "Waiting."), False, None, None),  # never a failing page
+        (None, True, None, "paused"),
+    ],
+)
+async def test_a_queued_run_says_why_the_worker_holds_it(
+    db_conn: psycopg.AsyncConnection, hold: GateHold | None, paused: bool, runway: int | None,
+    check: str | None,
+) -> None:
+    # #302: run 06 read "Queued · 1st in line" while the Gate held it
+    await _factory(db_conn)
+    await _run(db_conn, "run-q", state="queued")
+    app = _app(db_conn, None if runway is None else _secure_code_broker("RUNNING", runway))
+    app.state.github_vault = GitHubTokenVault(client_id="Iv1.test")
+    app.state.github_vault.set_token_for_testing("gho_test_memory_only", scopes=("repo",))
+    holds = {} if hold is None else {"run-q": hold}
+    app.state.worker = SimpleNamespace(paused=paused, holds=lambda: holds)
+
+    held = (await _json(app, "/api/floor/runs/run-q"))["held_reason"]
+    assert (held or {}).get("check") == check
+    if hold is not None and check is not None:
+        assert held["caption"] == hold.caption
 
 
 async def test_floor_needs_you_names_the_runs_pending_approvals(

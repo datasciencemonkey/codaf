@@ -51,6 +51,7 @@ from codaf.execution.sandbox import (
     SandboxAttemptRecord,
 )
 from codaf.gate.evaluator import GateContext, GateEvaluator, TicketGateInput
+from codaf.gate.holds import GateHold, base_commit_hold, gate_hold, sandbox_hold
 from codaf.github.errors import GitHubAPIError, GitHubRateLimitError
 from codaf.interfaces.sandbox import SandboxState
 from codaf.interfaces.worker import HardeningFailedError, WorkerHardeningUnavailableError
@@ -236,6 +237,8 @@ class FactoryWorker:
         # of each run cancel_active_run is still ending (its reset must not hit the next run)
         self._box_tasks: dict[str, asyncio.Task[None]] = {}
         self._cancelling_boxes: dict[str, str] = {}
+        # #302: why the last dispatch pass left each queued run queued (RunView.held_reason)
+        self._holds: dict[str, GateHold] = {}
 
     def wake(self) -> None:
         """Immediately wake the worker loop after intake, approval, or input events."""
@@ -261,6 +264,12 @@ class FactoryWorker:
             self._cancelling.discard(run_id)
             self._cancelling_boxes.pop(run_id, None)
         return True
+
+    def holds(self) -> dict[str, GateHold]:
+        """#302: why the last dispatch pass left each queued run queued, by run id (the Floor's
+        ``RunView.held_reason``). A run it started, or did not reach, has none, and a worker
+        that is not the leader holds nothing."""
+        return dict(self._holds) if self.is_leader else {}
 
     def busy_run_ids(self) -> frozenset[str]:
         """Runs this worker may still write to (#266): being dispatched, executing, being
@@ -710,6 +719,7 @@ class FactoryWorker:
         """Evaluate the 6-check Gate on queued runs and launch approved executions."""
         self._dispatching = None
         if not await self._require_live_lease() or self._target_resolver is None:
+            self._holds = {}  # nothing evaluated (#302)
             return []
         dispatched: list[str] = []
         await self._fail_queued_in_app_runs()
@@ -718,6 +728,7 @@ class FactoryWorker:
         # Sandbox; the Floor says connect_github, and connecting wakes this loop.
         connected = getattr(self._publisher, "github_connected", None)
         if connected is not None and not connected():
+            self._holds = {}  # none was evaluated (#302)
             return dispatched
 
         async with acquire_connection(self._conn) as db:
@@ -732,12 +743,16 @@ class FactoryWorker:
                 """
             )
             queued_rows = await cur.fetchall()
+        # #302: only a queued run this pass reaches keeps a hold, and the pass renews it
+        reached = {str(row[0]) for row in queued_rows}
+        self._holds = {k: v for k, v in self._holds.items() if k in reached}
 
         for (
             run_id, _team_id, owner, factory_id, issue_num, _target_name, base_sha, run_intent
         ) in queued_rows:
             self._dispatching = None
             if not await self._require_live_lease():
+                self._holds = {}
                 break
             async with acquire_connection(self._conn) as db:
                 factory = await FactoryRepo(db).get_factory(factory_id)
@@ -833,16 +848,23 @@ class FactoryWorker:
                 )
                 decision = self._gate.evaluate(ticket_input, ctx)
                 if not decision.allowed:
+                    try:
+                        hold = gate_hold(decision, ticket_input, ctx)
+                    except Exception:  # noqa: BLE001 - words never stop the dispatch pass
+                        hold = GateHold(str(decision.failed_check), decision.reason)
+                    self._holds[run_id] = hold
                     continue
 
                 target = self._target_resolver(cfg.execution_target, factory)
                 if target is None:
+                    self._holds.pop(run_id, None)
                     continue
                 # #290: the owner's setting may send the run to a reusable Sandbox, which takes
                 # one run at a time. The run stays queued while another holds it, or while it is
                 # still being created (the Floor says "Waiting for Sandbox <name>").
                 box = await reusable.reuse_box_for(db, str(owner))
                 if box is not None and await self._box_busy(db, box):
+                    self._holds[run_id] = sandbox_hold(box.sandbox_id)  # #302
                     continue
 
             # #145: an approved run is queued at 'HEAD'. Pin it to the default branch's commit
@@ -855,6 +877,10 @@ class FactoryWorker:
                     base_sha = await pin(cfg.repo, cfg.default_branch)
                 except Exception as exc:  # noqa: BLE001 - recorded on the run
                     transient = getattr(exc, "transient", False) is True
+                    if transient:
+                        self._holds[run_id] = base_commit_hold(cfg.repo, cfg.default_branch)
+                    else:
+                        self._holds.pop(run_id, None)  # failed: it waits for nothing
                     await self._fenced_transition(
                         run_id,
                         expected="queued",
@@ -867,6 +893,8 @@ class FactoryWorker:
                         )[:2000],
                     )
                     continue
+            # Kept until here, so a base_commit hold stays shown while the pin is retried
+            self._holds.pop(run_id, None)
 
             async with acquire_connection(self._conn) as db:
                 base_root = self.runs_root or (Path(tempfile.gettempdir()) / "codaf_runs")
@@ -1901,6 +1929,7 @@ class FactoryWorker:
     async def tick(self) -> dict[str, Any]:
         """Execute one deterministic fenced worker cycle (halts immediately if lease dropped)."""
         if not await self._require_live_lease():
+            self._holds = {}  # #302: a pass that never ran holds nothing
             return {"status": "lease_lost"}
         await self.write_heartbeat()
         if self._interrupted_pending:

@@ -173,8 +173,10 @@ async def test_fenced_worker_suspends_stall_in_paused_auth_and_attention_api(
             assert p.status_code == 200 and p.json()["paused"] is True
             ws = await c.get("/api/worker/status", headers=headers)
             assert ws.status_code == 200 and ws.json()["paused"] is True
+            worker.wake_event.clear()
             r = await c.post("/api/worker/resume", headers=headers)
             assert r.status_code == 200 and r.json()["paused"] is False
+            assert worker.wake_event.is_set()  # #302: the runs it held start now
 
             # TOCTOU ticket approval: empty body (422), stale body_hash/paths (409),
             # exact reviewed hash+paths succeeds (200)
