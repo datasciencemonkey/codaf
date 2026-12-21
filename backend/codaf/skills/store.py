@@ -13,7 +13,13 @@ import json
 import secrets
 from typing import Any
 
-from codaf.skills.bundle import SKILL_MD, SkillBundle, SkillBundleError, validate_bundle
+from codaf.skills.bundle import (
+    SKILL_MD,
+    SkillBundle,
+    SkillBundleError,
+    shown_text,
+    validate_bundle,
+)
 
 MAX_LISTED_ADDITIONS = 50
 
@@ -146,10 +152,11 @@ async def get_addition(conn: Any, owner: str, addition_id: str) -> dict[str, Any
     texts: list[dict[str, str]] = []
     for path, raw in sorted((row[-1] or {}).items()):
         try:
-            text = base64.b64decode(raw, validate=True).decode("utf-8")
+            text = shown_text(base64.b64decode(raw, validate=True))
         except (binascii.Error, ValueError, TypeError):
-            continue  # an image (listed by name only)
-        texts.append({"path": path, "text": text})
+            continue
+        if text is not None:  # else an image (listed by name only)
+            texts.append({"path": path, "text": text})
     out["skill_md"] = next((t["text"] for t in texts if t["path"] == SKILL_MD), "")
     out["text_files"] = [t for t in texts if t["path"] != SKILL_MD]
     return out
