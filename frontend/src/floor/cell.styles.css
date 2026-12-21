@@ -1,0 +1,85 @@
+/* The live Cell (Floorplan spec §4.3, S8 #227): the focused bay's WebGL barrel over S1's SVG Cell.
+   The SVG is always there: it paints first, it is every fallback, and it stays the named picture.
+   While the scene draws, the SVG is transparent (opacity, so assistive tech still reads it). */
+
+.fp-cell-live {
+  position: relative;
+  display: block;
+  width: 200px;
+  height: 200px;
+  flex: none;
+}
+
+.fp-cell-gl {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.fp-cell-live[data-renderer="webgl"] > .fp-cell {
+  opacity: 0;
+}
+
+/* The SVG's own pulse, where the Cell stays SVG (a phone, no WebGL): one glint along the line,
+   then one ring from the head. Keyed per real event, so each event plays it once. */
+.fp-cell-pulse-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  fill: none;
+  --cell-agent: var(--agent-claude);
+}
+
+.fp-cell-pulse-layer[data-agent="codex"] {
+  --cell-agent: var(--agent-codex);
+}
+
+.fp-cell-pulse {
+  stroke: color-mix(in srgb, var(--cell-agent) 55%, var(--ink));
+  stroke-linecap: butt;
+  stroke-dasharray: 14 200;
+  stroke-dashoffset: 14;
+  /* No fill: before and after its run the dash sits before the line's start, so nothing shows */
+  animation: fp-cell-glint var(--dur-3) linear 1;
+}
+
+.fp-cell-ping {
+  stroke: var(--cell-agent);
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0;
+  /* It starts as the glint arrives; hidden (opacity 0) before and after */
+  animation: fp-cell-ping var(--dur-3) var(--ease-out) var(--dur-3) 1;
+}
+
+@keyframes fp-cell-glint {
+  from {
+    stroke-dashoffset: 14;
+  }
+  to {
+    stroke-dashoffset: -86;
+  }
+}
+
+@keyframes fp-cell-ping {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(3.25);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fp-cell-pulse-layer {
+    display: none;
+  }
+}
