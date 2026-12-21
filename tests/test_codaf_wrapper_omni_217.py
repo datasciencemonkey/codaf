@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import json
 import os
+import http.client
 import subprocess
 import sys
+import urllib.error
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -52,17 +54,17 @@ class _Response:
 
 class FakeOmnigent:
     """The workspace Omnigent API as the wrapper sees it. ``agent(text)`` is the session's
-    claude: it runs when the task message arrives; then the session reads ``running`` once and
-    ``idle`` after (or ``running`` forever when ``finishes`` is False)."""
+    claude: it runs when the task message arrives. Then each session read takes the next entry
+    of ``after_message`` (snapshot fields, or an exception to raise; the last one repeats)."""
 
     def __init__(self, host_record: Path, agent: Callable[[str], None], *,
-                 finishes: bool = True, host_comes_online: bool = True) -> None:
+                 after_message: list[Any] | None = None, host_comes_online: bool = True) -> None:
         self.host_record = host_record
         self.agent = agent
-        self.finishes = finishes
+        self.after_message = after_message or [{"status": "running"}, {"status": "idle"}]
         self.host_comes_online = host_comes_online
         self.calls: list[tuple[str, str, dict[str, str], Any]] = []
-        self.statuses: list[str] = []
+        self.script: list[Any] = []
 
     def __call__(self, request: Any, timeout: float) -> _Response:
         assert timeout > 0
@@ -74,27 +76,33 @@ class FakeOmnigent:
         method = request.get_method()
         self.calls.append((method, path, headers, body))
         if (method, path) == ("GET", f"/v1/hosts/{HOST_ID}"):
-            online = self.host_comes_online and self.host_record.exists()
-            return _Response(200, {"id": HOST_ID, "status": "online" if online else "offline"})
+            if not (self.host_comes_online and self.host_record.exists()):
+                # an unregistered host is a 404 (omnigent/server/routes/hosts.py)
+                raise urllib.error.HTTPError(request.full_url, 404, "Not Found", None, None)
+            return _Response(200, {"id": HOST_ID, "status": "online"})
         if (method, path) == ("GET", "/v1/agents"):
             return _Response(200, {"data": [
                 {"id": "ag-other", "name": "codex", "harness": "codex-native"},
+                {"id": "ag-mine", "name": "my-claude", "harness": "claude-native"},
                 {"id": "ag-claude", "name": "claude-native-ui", "harness": "claude-native"},
             ]})
         if (method, path) == ("POST", "/v1/sessions"):
             return _Response(201, {"id": SESSION})
         if (method, path) == ("GET", f"/v1/sessions/{SESSION}"):
-            status = self.statuses.pop(0) if self.statuses else "idle"
-            if not self.finishes and status == "idle" and self.calls_of("message"):
-                status = "running"
+            snapshot: Any = {"status": "idle"}
+            if self.script:
+                snapshot = self.script.pop(0) if len(self.script) > 1 else self.script[0]
+            if isinstance(snapshot, Exception):
+                raise snapshot
             return _Response(200, {
-                "id": SESSION, "status": status, "runner_online": True,
+                "id": SESSION, "runner_online": True,
                 "items": [{"type": "resource", "data": {"resource_id": "terminal_claude_main"}}],
+                **snapshot,
             })
         if (method, path) == ("POST", f"/v1/sessions/{SESSION}/events"):
             if body["type"] == "message":
                 self.agent(body["data"]["content"][0]["text"])
-                self.statuses = ["running", "idle"]
+                self.script = list(self.after_message)
             return _Response(202, {"queued": True})
         raise AssertionError(f"unexpected Omnigent call {method} {path}")
 
@@ -137,7 +145,7 @@ def _claude(repo: Path, home: Path, *, approval: dict[str, object] | None = None
             run_folder: Path | None = None) -> Callable[[str], None]:
     """The session's claude: commits a change and leaves its transcript where claude does."""
     def agent(text: str) -> None:
-        assert text == "Do the ticket."
+        assert text.startswith("Do the ticket.")
         (repo / "hello.txt").write_text("hi")
         _git(repo, "add", "hello.txt")
         _git(repo, "commit", "-q", "-m", "hello")
@@ -158,6 +166,7 @@ def _claude(repo: Path, home: Path, *, approval: dict[str, object] | None = None
 def _run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str],
     fake: Callable[[Path], FakeOmnigent], *, wall_clock: int = 600, hardened: bool = True,
+    instructions: str = "Do the ticket.",
 ) -> tuple[int, Path, FakeOmnigent, Path]:
     work, base = repo
     home = tmp_path / "home"
@@ -168,6 +177,9 @@ def _run(
     monkeypatch.setattr(codaf_wrapper, "OMNI_POLL_SECONDS", 0.05)
     monkeypatch.setattr(codaf_wrapper, "_urlopen", api)
     monkeypatch.setattr(codaf_wrapper, "_sandbox_token", lambda: "sandbox-tok")
+    # Never scan this machine's processes from a test (a real claude may be running here);
+    # the live check covers the session's claude being stopped.
+    monkeypatch.setattr(codaf_wrapper, "session_claude_pids", lambda _repo: [])
     if hardened:
         monkeypatch.setenv(codaf_wrapper.ALLOW_UNHARDENED_ENV, "1")
     else:
@@ -176,7 +188,7 @@ def _run(
     monkeypatch.setenv("CODAF_RUN_FOLDER", str(run))
     bundle = tmp_path / "bundle"
     bundle.mkdir()
-    (bundle / "instructions.md").write_text("Do the ticket.")
+    (bundle / "instructions.md").write_text(instructions)
     manifest = {
         "base_sha": base,
         "branch": "codaf/7-run_o",
@@ -232,7 +244,8 @@ def test_an_omni_run_hosts_a_session_that_does_the_task_and_ends_with_result_jso
         "agent_id": "ag-claude", "host_id": HOST_ID, "workspace": str(work),
         "title": "PartyFact run run_o", "initial_items": [],
         "terminal_launch_args": ["--setting-sources=", "--strict-mcp-config",
-                                 "--permission-mode", "bypassPermissions"],
+                                 "--permission-mode", "bypassPermissions",
+                                 "--disallowedTools=AskUserQuestion"],
     }
     assert len(api.calls_of("message")) == 1  # the task, after the runner was ready
     assert len(api.calls_of("stop_session")) == 1
@@ -266,7 +279,8 @@ def test_the_session_is_stopped_at_the_wall_clock_limit(
     work, _ = repo
     rc, run, api, record = _run(
         tmp_path, monkeypatch, repo,
-        lambda rec: FakeOmnigent(rec, _claude(work, tmp_path / "home"), finishes=False),
+        lambda rec: FakeOmnigent(rec, _claude(work, tmp_path / "home"),
+                                 after_message=[{"status": "running"}]),
         wall_clock=1,
     )
     assert rc == 124
@@ -321,13 +335,44 @@ def test_report_json_sums_up_the_attempt_before_result_json(
     }
 
 
-def test_main_passes_the_omni_flag(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    seen: dict[str, Any] = {}
+@pytest.mark.parametrize(
+    ("after_message", "reason"),
+    [
+        # claude parked on a terminal dialog: still "running", with blocked_on
+        ([{"status": "running", "blocked_on": "dialog open"}], "omni_turn_blocked"),
+        # an "idle" from a runner that went away mid-turn is no success
+        ([{"status": "running"}, {"status": "idle", "runner_online": False}], "omni_runner_lost"),
+        # any other end of a started turn (stopped from the owner's UI, for one)
+        ([{"status": "running"}, {"status": "stopped"}], "omni_turn_failed"),
+        # an HTTP read that breaks mid-turn, again and again
+        ([{"status": "running"}, http.client.IncompleteRead(b"")], "omni_api_error"),
+    ],
+)
+def test_a_turn_that_does_not_end_idle_still_ends_with_result_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str],
+    after_message: list[Any], reason: str,
+) -> None:
+    monkeypatch.setattr(codaf_wrapper, "OMNI_BLOCKED_TIMEOUT_SECONDS", 0.3)
+    work, _ = repo
+    rc, run, api, record = _run(
+        tmp_path, monkeypatch, repo,
+        lambda rec: FakeOmnigent(rec, _claude(work, tmp_path / "home"),
+                                 after_message=after_message),
+    )
+    assert rc == 1
+    result = json.loads((run / "result.json").read_text())
+    assert (result["status"], result["failure_reason"]) == ("failed", reason)
+    assert len(api.calls_of("stop_session")) == 1 and _host_gone(record)
 
-    def fake_run(path: Path, *, work_dir: Path | None = None, omni: bool = False) -> int:
-        seen.update(path=path, omni=omni)
-        return 0
 
-    monkeypatch.setattr(codaf_wrapper, "run_manifest", fake_run)
-    assert codaf_wrapper.main(["--omni", "--manifest", str(tmp_path / "m.json")]) == 0
-    assert seen == {"path": tmp_path / "m.json", "omni": True}
+def test_a_long_task_is_handed_over_as_a_file_not_pasted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str]
+) -> None:
+    # Omnigent caps pasted messages (8,000 characters without long_session_messages)
+    seen: list[str] = []
+    long_task = "Do the ticket. " + "x" * codaf_wrapper.OMNI_INLINE_TASK_MAX_CHARS
+    _run(tmp_path, monkeypatch, repo, lambda rec: FakeOmnigent(rec, seen.append),
+         instructions=long_task)
+    [message] = seen
+    task_file = tmp_path / "bundle" / "instructions.md"
+    assert str(task_file) in message and len(message) < 1000

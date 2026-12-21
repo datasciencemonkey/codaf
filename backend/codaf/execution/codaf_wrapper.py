@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import pwd
@@ -442,14 +443,27 @@ OMNI_HOST_LOG = "omni-host.log"
 CLAUDE_NATIVE_HARNESS = "claude-native"
 # `--setting-sources=` loads no user, project or local settings: under `--setting-sources user` a
 # user hook can rewrite a call pf-guard approved (live, #199). The managed drop-in carries the
-# gateway env and apiKeyHelper; `--strict-mcp-config` ignores a repo's .mcp.json.
+# gateway env and apiKeyHelper; `--strict-mcp-config` ignores a repo's .mcp.json. Claude runs
+# interactively in Omnigent's tmux, so a question dialog would park the turn: no AskUserQuestion
+# (one token, so the list option cannot swallow what Omnigent appends).
 OMNI_LAUNCH_ARGS = (
-    "--setting-sources=", "--strict-mcp-config", "--permission-mode", "bypassPermissions"
+    "--setting-sources=", "--strict-mcp-config", "--permission-mode", "bypassPermissions",
+    "--disallowedTools=AskUserQuestion",
+)
+CLAUDE_NATIVE_AGENT_NAME = "claude-native-ui"  # the seeded agent (#199)
+# Omnigent caps a pasted message (8,000 characters without the host's long_session_messages
+# capability); a longer task is handed over as the instructions file the app uploaded.
+OMNI_INLINE_TASK_MAX_CHARS = 7000
+OMNI_TASK_FOOTER = (
+    "\n\n(This run is an Omnigent session: where these instructions say to exit with code 42, "
+    "write the file and end your turn instead.)"
 )
 OMNI_POLL_SECONDS = 3.0
 OMNI_HOST_ONLINE_TIMEOUT_SECONDS = 120.0
 OMNI_RUNNER_READY_TIMEOUT_SECONDS = 180.0
 OMNI_TURN_START_TIMEOUT_SECONDS = 180.0
+OMNI_BLOCKED_TIMEOUT_SECONDS = 300.0  # parked on a terminal prompt this long ends the turn
+OMNI_STOP_WAIT_SECONDS = 10.0
 OMNI_HTTP_TIMEOUT_SECONDS = 30.0
 OMNI_MAX_POLL_ERRORS = 10  # consecutive API errors a long wait tolerates
 _TOKEN_TTL_SECONDS = 300.0  # the Sandbox token is valid 1 h and rotates every 30 min (#199)
@@ -467,8 +481,9 @@ _urlopen = urllib.request.urlopen  # tests swap in a fake Omnigent
 class OmniError(RuntimeError):
     """An Omnigent step failed; ``reason`` is the stable ``failure_reason``. Never a token."""
 
-    def __init__(self, reason: str, detail: str = "") -> None:
+    def __init__(self, reason: str, detail: str = "", *, status: int | None = None) -> None:
         self.reason = reason
+        self.status = status
         super().__init__(f"{reason}: {detail}" if detail else reason)
 
 
@@ -483,7 +498,7 @@ def omni_settings(raw: Any) -> dict[str, str]:
         (values["host_id"], _HOST_ID_RE),
         (values["host_name"], _HOST_NAME_RE),
     )
-    if not all(isinstance(v, str) and pattern.match(v) for v, pattern in checks):
+    if not all(isinstance(v, str) and pattern.fullmatch(v) for v, pattern in checks):
         raise OmniError("omni_config_invalid")
     out = {k: str(v) for k, v in values.items()}
     out["title"] = title[:200] if isinstance(title, str) and title.isprintable() else "PartyFact"
@@ -534,14 +549,14 @@ class OmniApi:
         try:
             with _urlopen(request, timeout=OMNI_HTTP_TIMEOUT_SECONDS) as response:
                 raw = response.read(4 * 1024 * 1024)
-        except urllib.error.HTTPError as exc:
-            raise OmniError("omni_api_error", f"{method} {path}: HTTP {exc.code}") from None
-        except (OSError, ValueError) as exc:  # URLError, timeouts and resets are OSErrors
-            raise OmniError("omni_api_error", f"{method} {path}: {type(exc).__name__}") from None
-        try:
             return json.loads(raw) if raw else None
-        except ValueError:
-            raise OmniError("omni_api_error", f"{method} {path}: not JSON") from None
+        except urllib.error.HTTPError as exc:
+            raise OmniError("omni_api_error", f"{method} {path}: HTTP {exc.code}",
+                            status=exc.code) from None
+        # URLError, timeouts and resets (OSError), a broken read (http.client.HTTPException),
+        # bad or hostile JSON (ValueError, RecursionError): one failed call, never a crash
+        except (OSError, ValueError, RecursionError, http.client.HTTPException) as exc:
+            raise OmniError("omni_api_error", f"{method} {path}: {type(exc).__name__}") from None
 
     def get(self, path: str) -> dict[str, Any]:
         out = self.call("GET", path)
@@ -592,7 +607,8 @@ def start_omni_host(
 
 
 def stop_omni_host(proc: subprocess.Popen[bytes]) -> None:
-    """Stop the host and anything left in its process group, then reap it."""
+    """Stop the host's process group and reap it (the session's claude runs in a session of
+    its own; ``stop_session_claude`` handles it)."""
     for sig, wait in ((signal.SIGTERM, 15.0), (signal.SIGKILL, None)):
         try:
             os.killpg(proc.pid, sig)
@@ -621,7 +637,7 @@ class _Waiter:
         self.reason = reason
         self.errors = 0
 
-    def poll(self, api: OmniApi, path: str) -> dict[str, Any] | None:
+    def poll(self, api: OmniApi, path: str, *, missing_ok: bool = False) -> dict[str, Any] | None:
         if self.host.poll() is not None:
             raise OmniError("omni_host_exited")
         now = time.monotonic()
@@ -631,7 +647,9 @@ class _Waiter:
             raise OmniError(self.reason)
         try:
             out = api.get(path)
-        except OmniError:
+        except OmniError as exc:
+            if missing_ok and exc.status == 404:
+                return None  # a host that has not registered yet
             self.errors += 1
             if self.errors >= OMNI_MAX_POLL_ERRORS:
                 raise
@@ -656,24 +674,80 @@ def _has_claude_terminal(snapshot: dict[str, Any]) -> bool:
 
 
 def _claude_native_agent(api: OmniApi) -> str:
-    listed = api.get("/v1/agents").get("data")
-    for agent in listed if isinstance(listed, list) else []:
-        if isinstance(agent, dict) and agent.get("harness") == CLAUDE_NATIVE_HARNESS:
-            agent_id = agent.get("id")
-            if isinstance(agent_id, str) and _AGENT_ID_RE.match(agent_id):
-                return agent_id
-    raise OmniError("omni_agent_missing")
+    """The seeded claude-native agent by name, else the first claude-native one."""
+    listed = api.get("/v1/agents?limit=100").get("data")
+    found = [
+        a for a in (listed if isinstance(listed, list) else [])
+        if isinstance(a, dict) and a.get("harness") == CLAUDE_NATIVE_HARNESS
+        and isinstance(a.get("id"), str) and _AGENT_ID_RE.fullmatch(a["id"])
+    ]
+    found.sort(key=lambda a: a.get("name") != CLAUDE_NATIVE_AGENT_NAME)
+    if not found:
+        raise OmniError("omni_agent_missing")
+    return str(found[0]["id"])
 
 
 def _write_json(path: Path, obj: dict[str, Any]) -> None:
+    """Best effort: the link is a convenience, never a reason to lose the run."""
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(obj), encoding="utf-8")
-    tmp.replace(path)
+    try:
+        tmp.write_text(json.dumps(obj), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
+def omni_task_message(instructions: str, instructions_path: Path) -> str:
+    """The task as the first message: inline, or a pointer to the instructions file."""
+    if len(instructions) <= OMNI_INLINE_TASK_MAX_CHARS:
+        return instructions + OMNI_TASK_FOOTER
+    return (
+        f"Your task is in {instructions_path}. Read all of that file first, then do what it "
+        "says." + OMNI_TASK_FOOTER
+    )
+
+
+def session_claude_pids(repo_dir: Path) -> list[int]:
+    """This user's raw claude processes working in this run's repo, and nothing else: Omnigent
+    starts runners in their own sessions and tmux keeps panes alive, so stopping the host does not
+    reach them. Matching both the binary and the cwd never touches another claude."""
+    me, repo = os.getuid(), os.path.realpath(repo_dir)
+    pids = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            if os.stat(f"/proc/{entry}").st_uid != me:
+                continue
+            if os.readlink(f"/proc/{entry}/exe") != CLAUDE_BINARY:
+                continue
+            if os.readlink(f"/proc/{entry}/cwd") != repo:
+                continue
+        except OSError:
+            continue
+        pids.append(int(entry))
+    return pids
+
+
+def stop_session_claude(repo_dir: Path) -> None:
+    """The tail must not bundle a repo the session's claude may still be writing."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        pids = session_claude_pids(repo_dir)
+        if not pids:
+            return
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+        end = time.monotonic() + OMNI_STOP_WAIT_SECONDS
+        while time.monotonic() < end and session_claude_pids(repo_dir):
+            time.sleep(0.2)
 
 
 def run_omni_session(
     cfg: dict[str, str], instructions: str, repo_dir: Path, run_folder: Path, work_dir: Path,
-    wall_clock: int,
+    wall_clock: int, instructions_path: Path | None = None,
 ) -> tuple[int, bool, str | None]:
     """Host, session, task, idle; then stop both. ``(exit_code, timed_out, failure_reason)``.
 
@@ -683,12 +757,17 @@ def run_omni_session(
     """
     deadline = time.monotonic() + wall_clock
     api = OmniApi(cfg)
-    host = start_omni_host(cfg, repo_dir, run_folder, work_dir / OMNI_HOST_LOG)
+    try:
+        host = start_omni_host(cfg, repo_dir, run_folder, work_dir / OMNI_HOST_LOG)
+    except OSError:
+        return 1, False, "omni_host_exited"
     session_id: str | None = None
     status = ""
+    outcome: tuple[int, bool, str | None] = (1, False, "omni_turn_failed")
     try:
         wait = _Waiter(host, deadline, OMNI_HOST_ONLINE_TIMEOUT_SECONDS, "omni_host_offline")
-        while (wait.poll(api, f"/v1/hosts/{cfg['host_id']}") or {}).get("status") != "online":
+        host_path = f"/v1/hosts/{cfg['host_id']}"
+        while (wait.poll(api, host_path, missing_ok=True) or {}).get("status") != "online":
             wait.sleep()
         body = {
             "agent_id": _claude_native_agent(api),
@@ -700,7 +779,7 @@ def run_omni_session(
         }
         created = api.call("POST", "/v1/sessions", body)
         sid = created.get("id") if isinstance(created, dict) else None
-        if not isinstance(sid, str) or not _OMNI_SESSION_ID_RE.match(sid):
+        if not isinstance(sid, str) or not _OMNI_SESSION_ID_RE.fullmatch(sid):
             raise OmniError("omni_session_failed")
         session_id = sid
         # The owner's link, as early as possible: the app reads it while it polls.
@@ -713,22 +792,40 @@ def run_omni_session(
                 break
             wait.sleep()
         wait.sleep()  # claude's input is ready shortly after its terminal appears (#199)
-        api.call("POST", f"{path}/events", message_event(instructions))
+        task = omni_task_message(instructions, instructions_path or work_dir / "instructions.md")
+        api.call("POST", f"{path}/events", message_event(task))
         wait = _Waiter(host, deadline, OMNI_TURN_START_TIMEOUT_SECONDS, "omni_turn_not_started")
         busy = False
+        blocked_since: float | None = None
+        snap: dict[str, Any] = {}
         while True:
-            snap = wait.poll(api, path)
-            status = str((snap or {}).get("status") or "")
+            polled = wait.poll(api, path)
+            if polled is None:  # a failed read: the waiter counts it; try again
+                wait.sleep()
+                continue
+            snap = polled
+            status = str(snap.get("status") or "")
             if status in _BUSY and not busy:
                 busy = True
                 wait.until = deadline  # started: only the wall clock bounds the turn now
-            if busy and status in {"idle", "failed"}:
-                break
+            if busy and status not in _BUSY:
+                break  # idle, failed, or any other end of the turn
+            # Parked on a terminal prompt ("running" with blocked_on): no one will answer it
+            if busy and snap.get("blocked_on"):
+                blocked_since = blocked_since or time.monotonic()
+                if time.monotonic() - blocked_since >= OMNI_BLOCKED_TIMEOUT_SECONDS:
+                    raise OmniError("omni_turn_blocked")
+            else:
+                blocked_since = None
             wait.sleep()
+        if status == "idle" and snap.get("runner_online") is False:
+            outcome = (1, False, "omni_runner_lost")  # an idle from a runner that went away
+        elif status == "idle":
+            outcome = (0, False, None)
     except OmniError as exc:
-        if exc.reason == "timed_out":
-            return 124, True, None
-        return 1, False, exc.reason
+        outcome = (124, True, None) if exc.reason == "timed_out" else (1, False, exc.reason)
+    except Exception:  # noqa: BLE001 - whatever breaks, the tail still writes result.json
+        outcome = (1, False, "omni_wrapper_error")
     finally:
         if session_id is not None:
             try:  # owner-only; kills claude's pane, keeps the conversation (the owner's link)
@@ -737,7 +834,8 @@ def run_omni_session(
             except OmniError:
                 pass
         stop_omni_host(host)
-    return (0, False, None) if status == "idle" else (1, False, "omni_turn_failed")
+        stop_session_claude(repo_dir)
+    return outcome
 
 
 def copy_claude_transcript(repo_dir: Path, home: str, events_path: Path) -> bool:
@@ -922,9 +1020,12 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None, omni: boo
             exit_code, timed_out, failure_reason = 1, False, exc.reason
         else:
             exit_code, timed_out, failure_reason = run_omni_session(
-                cfg, instructions, repo_dir, run_folder, bundle_dir, wall_clock
+                cfg, instructions, repo_dir, run_folder, bundle_dir, wall_clock, instr_file
             )
-        copy_claude_transcript(repo_dir, _real_home(), events_path)
+        try:
+            copy_claude_transcript(repo_dir, _real_home(), events_path)
+        except OSError:
+            pass
         if exit_code == 0 and (run_folder / "input_request.json").exists():
             exit_code = ASK_HUMAN_EXIT_CODE  # the agent asked; a session never exits 42
     else:
@@ -987,7 +1088,10 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None, omni: boo
     summary = extract_summary(events_path)
     if summary:
         payload["summary"] = summary
-    write_report(run_folder, payload, repo_dir, base_sha, branch)
+    try:
+        write_report(run_folder, payload, repo_dir, base_sha, branch)
+    except Exception:  # noqa: BLE001, S110 - convenience; result.json must still be written
+        pass
     _write_result(run_folder, payload)
     return exit_code
 
