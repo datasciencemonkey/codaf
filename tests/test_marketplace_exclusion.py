@@ -571,6 +571,20 @@ def test_audit_requires_the_agent_bricks_packages_as_runtime_dependencies(tmp_pa
     line = next(ln for ln in text.splitlines() if ln.strip().startswith('"databricks-agentbricks'))
     pyproject.write_text(text.replace(line + "\n", "").replace('dev = [\n', f"dev = [\n{line}\n"))
     assert any("databricks-agentbricks" in e for e in audit_repo(root))
+    # A marker that skips the Apps runtime (Linux, Python 3.11) is not a runtime dependency
+    pyproject.write_text(text.replace(line, line.replace('",', '; sys_platform == \'win32\'",')))
+    assert any("databricks-agentbricks" in e for e in audit_repo(root))
+    pyproject.unlink()
+    assert "Missing root pyproject.toml" in audit_repo(root)
+
+
+def test_audit_requires_the_project_readme_in_the_marketplace_sync(tmp_path: Path) -> None:
+    """#257: building the project needs [project].readme, so the Marketplace target syncs it."""
+    root = _copy_minimal_repo(tmp_path)
+    pyproject = root / "pyproject.toml"
+    text = pyproject.read_text()
+    pyproject.write_text(text.replace('readme = "README.md"', 'readme = "AGENTS.md"'))
+    assert any("readme" in e and "AGENTS.md" in e for e in audit_repo(root))
 
 
 # --- #195 / PartyFact §11, §20 item 5: the release tag tree, read with `git ls-tree -r <ref>` ---

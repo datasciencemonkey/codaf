@@ -55,8 +55,8 @@ MARKETPLACE_PINNED_VARIABLES = {"build_variant": "marketplace", "main_agent": "a
 # #182 / #257: the chat main agent. Default and Marketplace are "agentbricks".
 MAIN_AGENT_VARIABLE = ("main_agent", "CODAF_MAIN_AGENT")
 MAIN_AGENT_CHOICES = ("orchestrator", "agentbricks")
-# #257: the packages the Agent Bricks main agent imports at boot; Marketplace installs only
-# pyproject.toml's [project].dependencies (from uv.lock), so they must be listed there.
+# #257: the packages the Agent Bricks main agent imports at boot. They must be unconditional
+# [project].dependencies (no environment marker), not a dependency group or an extra.
 MAIN_AGENT_PACKAGES = ("databricks-agentbricks", "openai-agents")
 _REQUIREMENT_NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 # #136 / PartyFact §11, §19: these stay "false" on EVERY target (default and overrides),
@@ -156,20 +156,33 @@ def _audit_main_agent(dab: dict[str, Any]) -> list[str]:
     return errors
 
 
-def _audit_main_agent_packages(pyproject_text: str | None) -> list[str]:
+def _audit_pyproject(pyproject_text: str | None, dab: dict[str, Any]) -> list[str]:
+    """The project builds from the Marketplace sync and installs the main agent's packages."""
     if pyproject_text is None:
         return ["Missing root pyproject.toml"]
-    deps = (tomllib.loads(pyproject_text).get("project") or {}).get("dependencies") or []
+    project = tomllib.loads(pyproject_text).get("project") or {}
     names = set()
-    for dep in deps:
+    for dep in project.get("dependencies") or []:
         match = _REQUIREMENT_NAME.match(str(dep))
-        if match:
+        if match and ";" not in str(dep):
             names.add(re.sub(r"[-_.]+", "-", match.group(1)).lower())
-    return [
-        f"pyproject.toml [project].dependencies must include {pkg} (the main agent needs it)"
+    errors = [
+        f"pyproject.toml [project].dependencies must include {pkg} unconditionally (the main "
+        "agent needs it)"
         for pkg in MAIN_AGENT_PACKAGES
         if pkg not in names
     ]
+    # Building the project (hatchling) reads the readme; a file the target excludes breaks it.
+    readme = project.get("readme")
+    readme = readme.get("file") if isinstance(readme, dict) else readme
+    mp = ((dab.get("targets") or {}).get("marketplace")) or {}
+    excludes = [str(p) for p in ((mp.get("sync") or {}).get("exclude") or [])]
+    if isinstance(readme, str) and _matches_any(readme, excludes):
+        errors.append(
+            f"pyproject.toml [project].readme {readme} is excluded from the marketplace sync, so "
+            "the synced project cannot be built"
+        )
+    return errors
 
 
 def _audit_off_on_every_target(dab: dict[str, Any]) -> list[str]:
@@ -272,7 +285,7 @@ def _audit_config(
     dab_text: str | None, app_yaml_text: str | None, pyproject_text: str | None
 ) -> tuple[list[str], dict]:
     """databricks.yml, app.yaml and pyproject.toml rules (the working-tree and git-ref audits)."""
-    errors: list[str] = _audit_main_agent_packages(pyproject_text)
+    errors: list[str] = []
 
     # 1. Verify root databricks.yml marketplace target is default & excludes required paths
     dab: dict[str, Any] = {}
@@ -314,6 +327,7 @@ def _audit_config(
         apps = (dab.get("resources") or {}).get("apps") or {}
         if not apps:
             errors.append("databricks.yml must declare resources.apps")
+    errors.extend(_audit_pyproject(pyproject_text, dab))
 
     if app_yaml_text is None:
         errors.append("Missing root app.yaml")
