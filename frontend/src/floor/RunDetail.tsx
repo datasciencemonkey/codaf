@@ -1,9 +1,9 @@
 import type { ReactNode, Ref } from "react";
 import type { RunView } from "../api/types";
 import { trackInfo } from "../home/tracks";
+import { LiveCell } from "../cell/LiveCell";
 import { judgeScore, parseEvidence, type EvidencePackData } from "../runs/RunResults";
 import { AgentText } from "./ApprovalCard";
-import { CellGlyph } from "./CellGlyph";
 import { guardrailsHashFor } from "./floorRoute";
 import { RunFeed } from "./RunFeed";
 import { OutLink, RunLinks, safeUrl } from "./RunLinks";
@@ -13,8 +13,8 @@ import { useRunEvents } from "./useRunEvents";
 import "./runs.styles.css";
 
 /**
- * A focused bay (Floorplan spec §2.3 Sketch C): what kind of run it is, the Cell (the static
- * SVG picture until S8's live one), all five stations named, the live activity, what it
+ * A focused bay (Floorplan spec §2.3 Sketch C): what kind of run it is, the live Cell (S8,
+ * `cell/LiveCell`), all five stations named, the live activity, what it
  * produced (outcome, pull request, evidence pack), what the guardrails did, and its links.
  * Everything a run or an agent wrote is a text node; evidence links survive only as this run's
  * own downloads (`parseEvidence`).
@@ -180,7 +180,7 @@ export function RunDetail({
       </p>
       <div className="fp-detail-grid">
         <div className="fp-detail-cell">
-          <CellGlyph run={run} size={200} described />
+          <LiveCell run={run} eventCount={run.event_count + fresh} />
         </div>
         <div className="fp-detail-main">
           <StationTrack run={run} now={now} eventCount={run.event_count + fresh} labelled />

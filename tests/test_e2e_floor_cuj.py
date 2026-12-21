@@ -37,6 +37,11 @@ and drives headless Chrome:
   first message to the agent panel through the real turn route and the Floor takes its normal
   shape under the track; "What the rings are" opens the Guardrails sheet, and "Skip the
   walkthrough" ends it for good.
+- The live Cell (S8, #227) in the focused bay: the three.js chunk loads only on focus, the
+  scene takes over from S1's SVG Cell (still the named picture), issues no GL draw call and
+  requests no frame at rest, moves only when a real run event arrives over the SSE stream, and
+  its WebGL context is lost on purpose once the bay closes. On a phone the Cell stays SVG and
+  makes no context.
 
 Later slices (S1 to S6) extend this file; S9 folds it into the rewritten CUJs.
 """
@@ -205,6 +210,161 @@ def _check_runs_surface_209(open_page: Any, origin: str, shots: Path) -> list[st
     return csp
 
 
+# Counts every WebGL2 draw call and every requestAnimationFrame the page asks for, records each
+# WebGL2 context made, and can hold the page's frames a set time after a pulse starts (so a
+# screenshot catches the scene mid-pulse). Playwright's own polling runs in its utility world.
+_CELL_PROBE = """
+window.__draws = 0; window.__frames = 0; window.__gl = [];
+window.__hold = false; window.__holdAt = 0; window.__held = [];
+for (const name of ['drawArrays', 'drawElements', 'drawArraysInstanced',
+                    'drawElementsInstanced', 'drawRangeElements']) {
+    const draw = WebGL2RenderingContext.prototype[name];
+    WebGL2RenderingContext.prototype[name] = function (...args) {
+        window.__draws += 1;
+        return draw.apply(this, args);
+    };
+}
+const getContext = HTMLCanvasElement.prototype.getContext;
+HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
+    const ctx = getContext.call(this, type, ...rest);
+    if (type === 'webgl2' && ctx) window.__gl.push(ctx);
+    return ctx;
+};
+const raf = window.requestAnimationFrame.bind(window);
+window.requestAnimationFrame = (cb) => {
+    window.__frames += 1;
+    return raf((t) => {
+        if (window.__hold) { window.__held.push(cb); return; }
+        cb(t);
+        if (window.__holdAt && t >= window.__holdAt) window.__hold = true;
+    });
+};
+window.__release = () => {
+    window.__hold = false; window.__holdAt = 0;
+    const held = window.__held; window.__held = [];
+    held.forEach((cb) => raf(cb));
+};
+window.__holdAfterPulse = (ms) => new Promise((resolve) => {
+    const watch = new MutationObserver(() => {
+        if (document.querySelector('.fp-cell-live')?.dataset.pulse === 'playing') {
+            watch.disconnect();
+            window.__holdAt = performance.now() + ms;
+            resolve(true);
+        }
+    });
+    watch.observe(document.body,
+                  {attributes: true, subtree: true, attributeFilter: ['data-pulse']});
+});
+"""
+
+_THREE_LOADED_JS = (
+    "performance.getEntriesByType('resource').some((e) => /\\/three-[^/]*\\.js$/.test(e.name))"
+)
+
+
+def _quiet(page: Any, ms: int = 1500) -> tuple[int, int]:
+    """GL draw calls and frame requests over ``ms`` of wall time."""
+    before = page.evaluate("[window.__draws, window.__frames]")
+    page.wait_for_timeout(ms)
+    after = page.evaluate("[window.__draws, window.__frames]")
+    return after[0] - before[0], after[1] - before[1]
+
+
+def _settle(page: Any) -> None:
+    """Waits until the page has drawn nothing for 400 ms (a dolly or a pulse has played out)."""
+    for _ in range(40):
+        if _quiet(page, 400)[0] == 0:
+            return
+    raise AssertionError("the Cell never came to rest")
+
+
+def _cell_event(pg_dsn: str, text: str) -> None:
+    """One real event for the focused run, as the worker records it; the SSE stream sends it."""
+    with psycopg.connect(pg_dsn, autocommit=True) as db:
+        db.execute(
+            "INSERT INTO codaf.events (team_id, launched_by, factory_id, run_id, source, type,"
+            " data) VALUES ('t1', 'owner-201', 'f-conn', 'run-work', 'sandbox', 'tool_output',"
+            " %s)",
+            (json.dumps({"text": text}),),
+        )
+
+
+def _check_cell_227(open_page: Any, origin: str, shots: Path, pg_dsn: str) -> list[str]:
+    """The live Cell (#227) in the focused bay of run-work; returns the CSP violations it saw."""
+    csp: list[str] = []
+    n = 0
+    for theme in THEMES:
+        for name, size in views(VIEWS).items():
+            phone = size[0] <= 640
+            ctx, page = open_page(size, theme, "/#floor")
+            ctx.add_init_script(_CELL_PROBE)
+            page.reload(wait_until="networkidle")
+            page.wait_for_function(_NEXT_SETTLED_JS)
+            # The three.js chunk is not in the entry: nothing loads it until a bay is focused
+            assert page.evaluate(_THREE_LOADED_JS) is False, name
+            page.locator("[data-run-id=run-work]").get_by_role(
+                "button", name="partner/conn · check the User-Agent"
+            ).click()
+            cell = page.locator(".fp-cell-live")
+            cell.wait_for()
+            # S1's SVG Cell stays the one named picture, in both renderers
+            img = cell.get_by_role("img")
+            assert img.evaluate("e => e.tagName") == "svg", name
+            assert img.get_attribute("aria-label").startswith("Claude Code run at Working"), name
+            if phone:
+                # A phone keeps the SVG: no canvas, no context, no three.js
+                page.wait_for_timeout(500)
+                assert cell.get_attribute("data-renderer") == "svg", name
+                made = "[window.__gl.length, document.querySelectorAll('canvas').length]"
+                assert page.evaluate(made) == [0, 0], name
+                assert page.evaluate(_THREE_LOADED_JS) is False, name
+            else:
+                cell.locator("canvas[aria-hidden=true]").wait_for(state="attached")
+                page.locator('.fp-cell-live[data-renderer="webgl"]').wait_for()
+                assert page.evaluate(_THREE_LOADED_JS) is True, name
+                assert page.evaluate("window.__gl.length") == 1, name
+                # The focus dolly plays once, then the scene is still: no draws, no frames
+                _settle(page)
+                assert _quiet(page) == (0, 0), f"frames at rest in {name}"
+            page.screenshot(path=str(shots / f"227-cell-rest-{name}-{theme}.png"))
+
+            # A real run event: the stream brings it, the Cell pulses once, then rests again
+            n += 1
+            if phone:
+                _cell_event(pg_dsn, f"phone event {n}")
+                cell.locator(".fp-cell-pulse").wait_for()
+                page.wait_for_timeout(230)
+                page.evaluate("document.getAnimations().forEach((a) => a.pause())")
+                page.screenshot(path=str(shots / f"227-cell-pulse-{name}-{theme}.png"))
+                page.evaluate("document.getAnimations().forEach((a) => a.play())")
+            else:
+                drawn = page.evaluate("window.__draws")
+                # Armed, not awaited: it resolves only once the pulse this event starts is playing
+                page.evaluate("() => { window.__holdAfterPulse(200); }")
+                _cell_event(pg_dsn, f"desktop event {n}")
+                page.wait_for_function("() => window.__hold === true", polling=20)
+                page.screenshot(path=str(shots / f"227-cell-pulse-{name}-{theme}.png"))
+                page.evaluate("window.__release()")
+                page.wait_for_function(
+                    "() => !document.querySelector('.fp-cell-live').dataset.pulse"
+                )
+                assert page.evaluate("window.__draws") > drawn, "the event drew nothing"
+                _settle(page)
+                assert _quiet(page) == (0, 0), f"frames after the pulse in {name}"
+            page.get_by_role("region", name="Run 02").get_by_text(f"event {n}").wait_for()
+
+            # Closing the bay releases the GPU: the canvas goes and every context is lost
+            page.keyboard.press("Escape")
+            cell.wait_for(state="detached")
+            assert page.evaluate(
+                "[document.querySelectorAll('canvas').length,"
+                " window.__gl.every((gl) => gl.isContextLost())]"
+            ) == [0, True], name
+            csp.extend(page.evaluate("window.__csp"))
+            ctx.close()
+    return csp
+
+
 _NEXT_SETTLED_JS = """() => {
     const line = document.querySelector('[data-testid=next-line]');
     return line && !line.textContent.includes('Checking');
@@ -312,7 +472,10 @@ def test_floor_preview_shell_in_real_chrome(
         try:
             with sync_playwright() as p:
                 browser = p.chromium.launch(
-                    executable_path=CHROME_PATH, headless=True, args=["--no-sandbox"]
+                    executable_path=CHROME_PATH,
+                    headless=True,
+                    # Software WebGL2 for the live Cell (#227) on Chrome builds without a fallback
+                    args=["--no-sandbox", "--enable-unsafe-swiftshader"],
                 )
 
                 def _open(size: tuple[int, int], theme: str, path: str) -> Any:
@@ -460,6 +623,7 @@ def test_floor_preview_shell_in_real_chrome(
                 ctx.close()
 
                 csp.extend(_check_runs_surface_209(_open, origin, shots))
+                csp.extend(_check_cell_227(_open, origin, shots, pg_dsn))
                 browser.close()
         finally:
             srv = holder.get("srv")

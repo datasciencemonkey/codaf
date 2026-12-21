@@ -1,6 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { fakeRunView } from "../api/fake/runView.fake";
+import { runToCellModel } from "../cell/runToCellModel";
 import { CellGlyph } from "./CellGlyph";
 
 // Floorplan S1 (#209), spec §4.3: every bay carries a static Cell, the detector seen end-on and
@@ -29,11 +30,8 @@ describe("CellGlyph", () => {
     expect(parts(container)).toEqual(["line", "core", "hook", "judge-blocked", "judge-flagged", "head"]);
     const line = container.querySelector("[data-part=line]")!;
     expect([line.getAttribute("data-agent"), line.hasAttribute("data-waiting")]).toEqual(["codex", true]);
-    expect(
-      screen.getByRole("img", {
-        name: "Codex run at Working. 1 command blocked · 2 pieces of content blocked · 1 piece of content flagged, not blocked. Waiting for you.",
-      })
-    ).toBeTruthy();
+    // The words are runToCellModel's (its own test); the described Cell is named with them
+    expect(screen.getByRole("img", { name: runToCellModel(guarded).description })).toBeTruthy();
 
     const landed = render(<CellGlyph run={fakeRunView({ state: "done", stage: "shipped", pr: { url: "https://github.com/a/b/pull/1", number: 1, state: null } })} />);
     expect(parts(landed.container)).toContain("landed");
