@@ -55,7 +55,8 @@ export interface ConnectionFlows {
   /** Null until the Connections view is first read. */
   databricks: DatabricksSide | null;
   github: GitHubSide | null;
-  /** The latest change worth reading out (a polite live region shows it). */
+  /** The latest code or connection worth reading out (a polite live region shows it). Errors
+   *  are not here: the card shows them with `role="alert"`. */
   announcement: string;
   startDatabricks(): void;
   confirmDatabricks(code: string): void;
@@ -129,7 +130,6 @@ export function useConnectionFlows(session: Session, connections: ViewState<Conn
         ghGen.current += 1;
         setGh((s) => ({ ...s, ...ended }));
       }
-      if (error) setAnnouncement(error);
     },
     [dismiss]
   );
@@ -201,9 +201,7 @@ export function useConnectionFlows(session: Session, connections: ViewState<Conn
       .then((reply) => {
         if (gen !== ghGen.current) return;
         if (!reply.ok || !reply.data) {
-          const error = githubStartProblem(reply.ok ? 0 : reply.status);
-          setGh({ ...IDLE, error });
-          setAnnouncement(error);
+          setGh({ ...IDLE, error: githubStartProblem(reply.ok ? 0 : reply.status) });
           return;
         }
         const d = reply.data;
@@ -258,9 +256,7 @@ export function useConnectionFlows(session: Session, connections: ViewState<Conn
     void secure.start().then((result) => {
       if (gen !== dbGen.current) return;
       if (!result.ok) {
-        const error = secureCodeProblem(result.error);
-        setDb({ ...IDLE, error });
-        setAnnouncement(error);
+        setDb({ ...IDLE, error: secureCodeProblem(result.error) });
         return;
       }
       const f = result.value;

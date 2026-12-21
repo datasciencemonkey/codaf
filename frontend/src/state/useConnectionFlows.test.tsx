@@ -128,7 +128,6 @@ describe("useConnectionFlows", () => {
 
     await tick(10 * 60_000);
     expect(flows.databricks).toMatchObject({ flow: null, error: EXPIRED_NOTE, restart: true });
-    expect(flows.announcement).toBe(EXPIRED_NOTE);
     expect(flows.github?.flow).toBeNull();
   });
 
