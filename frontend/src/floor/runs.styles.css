@@ -265,6 +265,111 @@
   fill: var(--stop);
 }
 
+/* ---------------------------------------------------------------- activity (§2.3 Sketch C) */
+
+.fp-feed {
+  min-width: 0;
+}
+
+.fp-feed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: 24px;
+}
+
+.fp-feed-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+/* A dot plus the word: filled while live, an outline while connecting */
+.fp-feed-status::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.fp-feed-status[data-status="live"] {
+  color: var(--ok);
+}
+
+.fp-feed-status[data-status="reconnecting"] {
+  color: var(--warn);
+}
+
+.fp-feed-status:is([data-status="connecting"], [data-status="reconnecting"])::before {
+  background: transparent;
+}
+
+.fp-feed-list {
+  margin: var(--space-2) 0 0;
+  padding: var(--space-1) 0;
+  max-height: 216px;
+  overflow-y: auto;
+  list-style: none;
+  border-top: 1px solid var(--rule);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.fp-feed-row {
+  display: grid;
+  grid-template-columns: 64px 108px minmax(0, 1fr);
+  column-gap: var(--space-3);
+  padding: 0 0 0 var(--space-2);
+  border-left: 2px solid transparent;
+}
+
+.fp-feed-row[data-guardrail] {
+  border-left-color: var(--stop);
+}
+
+.fp-feed-time,
+.fp-feed-kind {
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.fp-feed-kind {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fp-feed-row[data-guardrail] .fp-feed-kind {
+  color: var(--warn);
+}
+
+.fp-feed-text {
+  min-width: 0;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.fp-feed-empty {
+  margin: var(--space-2) 0 0;
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--rule);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-muted);
+}
+
 /* ---------------------------------------------------------------- reduced motion */
 
 @media (prefers-reduced-motion: reduce) {
