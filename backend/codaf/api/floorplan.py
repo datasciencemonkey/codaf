@@ -214,7 +214,7 @@ _DETAIL_SQL = """
 """
 # #266: the attempt chain of each run shown (every run of its ticket), oldest attempt first
 _CHAIN_SQL = """
-    SELECT r.factory_id, r.issue_number, r.run_id, r.state
+    SELECT r.factory_id, r.issue_number, r.run_id, r.state, r.launched_by
     FROM codaf.runs r
     WHERE (r.factory_id, r.issue_number) IN (
         SELECT factory_id, issue_number FROM codaf.runs WHERE run_id = ANY(%s::text[])
@@ -357,7 +357,7 @@ def _run_view(
     approval_ids: list[str],
     github_host: str,
     owner: str,
-    chain: list[tuple[str, str]],
+    chain: list[tuple[str, str, str]],
     workspace: tuple[str, str | None] = ("", None),
 ) -> RunView:
     newest_at, event_count, results_data, evidence_data = detail or (None, 0, None, None)
@@ -418,13 +418,11 @@ def _run_view(
         can_cancel=row["state"] in _ACTIVE,
         can_retry=not archived and row["latest"] and row["state"] in _RETRYABLE,
         archived_at=_iso(row["archived_at"]),
-        # As the archive route: the owner's run, with every attempt of its chain finished
-        can_archive=(
-            not archived
-            and row["launched_by"] == owner
-            and all(state in ARCHIVABLE_STATES for _, state in chain)
+        # As the archive route: every attempt of the chain the owner's, and finished
+        can_archive=not archived and all(
+            state in ARCHIVABLE_STATES and launched_by == owner for _, state, launched_by in chain
         ),
-        chain_run_ids=[run_id for run_id, _ in chain],
+        chain_run_ids=[run_id for run_id, _, _ in chain],
     )
 
 
@@ -456,10 +454,10 @@ async def _run_views(
     cur = await conn.execute(_DETAIL_SQL, (ids,))
     details = {str(d[0]): tuple(d[1:]) for d in await cur.fetchall()}
     cur = await conn.execute(_CHAIN_SQL, (ids,))
-    chains: dict[tuple[str, int], list[tuple[str, str]]] = {}
-    for factory_id, issue_number, run_id, state in await cur.fetchall():
+    chains: dict[tuple[str, int], list[tuple[str, str, str]]] = {}
+    for factory_id, issue_number, run_id, state, launched_by in await cur.fetchall():
         chains.setdefault((str(factory_id), int(issue_number)), []).append(
-            (str(run_id), str(state))
+            (str(run_id), str(state), str(launched_by))
         )
     awaiting = [str(r["run_id"]) for r in rows if r["state"] == "awaiting_input"]
     approval_ids = await _run_approval_ids(conn, awaiting) if awaiting else {}
@@ -476,7 +474,8 @@ async def _run_views(
             github_host=host,
             owner=_owner(request),
             chain=chains.get(
-                (str(r["factory_id"]), int(r["issue_number"])), [(str(r["run_id"]), r["state"])]
+                (str(r["factory_id"]), int(r["issue_number"])),
+                [(str(r["run_id"]), str(r["state"]), str(r["launched_by"]))],
             ),
             workspace=workspace,
         )

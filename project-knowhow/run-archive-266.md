@@ -9,13 +9,16 @@ archived runs out; `GET /api/floor/archive`), migration 174, `FactoryWorker.busy
   attempt of its chain. A repeat keeps the first `archived_at`.
 - `POST /api/runs/{id}/restore` → `RunArchiveReply` with `archived_at: null`. A chain already on
   the Floor answers the same and changes nothing.
-- `DELETE /api/runs/{id}` → `RunDeleteReply {run_ids, deleted_at}`. 409 `Archive the run first.`,
-  `Attempt N of this run isn't archived. Archive it first.`,
-  `This run's Sandbox isn't deleted yet. Try again in a few minutes.`,
-  `The worker is still finishing this run. Try again in a minute.` A repeat answers the same reply
-  from the audit rows; a run that never existed is 404.
-- All three: 404 `Run not found` unless `runs.launched_by` is the owner (owner + JWKS + Origin +
-  CSRF come from `TrustBoundaryMiddleware`, proved for every route by the route audit).
+- `DELETE /api/runs/{id}` → `RunDeleteReply {run_ids, deleted_at}`. 409 `Archive the run first.`;
+  for a relaunched attempt `Attempt N of this run isn't archived. Archive it first.` or, still
+  going, `… is still going. Cancel it first.`; `This run's Sandbox isn't deleted yet. The worker
+  deletes it while you're signed in with a code: try again in a few minutes.`;
+  `The worker is still finishing this run. Try again in a minute.`; on a standby instance
+  `The app is restarting. Try again in a minute.` A repeat answers the same reply from the audit
+  rows; a run that never existed is 404.
+- All three: 404 `Run not found` unless every run of the chain has `launched_by` = the owner (a
+  chain moves whole or not at all; `can_archive` says the same). Owner + JWKS + Origin + CSRF come
+  from `TrustBoundaryMiddleware`, proved for every route by the route audit.
 - `GET /api/floor/archive?cursor=` → `ArchivedRunsView {runs, total, cursor}`: newest bay first,
   50 a page, `cursor` = the last bay's `seq` (like `shipped_cursor`).
 - `RunView` gains `archived_at`, `can_archive`, `chain_run_ids`; `RunsView` gains
@@ -36,8 +39,12 @@ retries). Archiving only the newest attempt would strand the older one on the Fl
 bay that cannot be retried; deleting only a parent would leave a child whose
 `consumed_by_run_id` approvals and `parent_run_id` point at nothing. Cost: an old shipped attempt
 cannot be archived while a relaunch of the same ticket is still going (409 names the attempt).
-A relaunch after archiving lands on the Floor alone; archiving it later archives the rest
-(`COALESCE` keeps the older `archived_at`), and restore brings the whole chain back.
+A relaunch after archiving lands on the Floor alone; archiving it later archives the rest (the
+update sets only rows `WHERE archived_at IS NULL`, so older ones keep theirs), and restore brings
+the whole chain back. Retry's `INSERT … SELECT … FOR UPDATE` waits for an archive holding the
+chain lock and then re-checks `archived_at IS NULL`, so a retry racing an archive gets 409
+`Restore the run first.` instead of a queued child under an archived parent (the test holds the
+lock on a second connection).
 
 ## Delete
 - One transaction: lock the chain (`SELECT … JOIN codaf.runs me … FOR UPDATE OF r`), check, write
@@ -62,10 +69,16 @@ A relaunch after archiving lands on the Floor alone; archiving it later archives
     so that row must outlive the Sandbox (409 until `deleted_at` is set; the reaper needs the
     secure-code sign-in);
   - `FactoryWorker.busy_run_ids()`: the run being dispatched (between the `queued → dispatched`
-    CAS and `_active`, so a cancel mid-dispatch is covered), every `_active` execution, and every
-    unfinished evidence-pack task (named `EVIDENCE_TASK_PREFIX + run_id`; the in-review
+    CAS and `_active`, so a cancel mid-dispatch is covered; an exception mid-dispatch leaves it
+    set until the next pass, a stray 409 for seconds), every `_active` execution, a run
+    `cancel_active_run` is still tearing down (`_cancelling`, until its `_record_attempt`), and
+    every unfinished evidence-pack task (named `EVIDENCE_TASK_PREFIX + run_id`; the in-review
     transition and `create_task` have no `await` between them, so an archivable run's pack is
-    always already listed);
+    always already listed). The worker deletes the Sandbox right after it starts the pack, so
+    while a pack builds only this set protects the run;
+  - only the leader's set means anything: on a standby instance (`is_leader` false, another holds
+    the advisory lock, as while a deploy overlaps) delete refuses every run. With no worker
+    attached (tests, tools) nothing is writing;
   - the PR check (`track_pull_requests`) writes `in_review`/`done` runs at any time: its update
     and its merged/closed event are now one transaction, and the event is written only when the
     `UPDATE … RETURNING` found the row. A delete either waits for that row lock (and then deletes
@@ -75,7 +88,13 @@ A relaunch after archiving lands on the Floor alone; archiving it later archives
 ## Left alone on purpose
 - `/api/approvals` is unchanged: a flagged-content card of an archived run still waits until it
   is dismissed (archiving is not reviewing the flag). Decided receipts of deleted runs drop out
-  with their rows.
+  with their rows. `/api/attention` (browser notifications) does leave archived runs out.
+- The flag dismiss route takes no run lock. A dismiss racing a delete cannot leave a row: its
+  `judge_flag_dismissals` insert checks the FK to the event the delete is removing, waits on it,
+  and fails, rolling back its `judge_flags_dismissed` event (a 500 on that race, not an orphan).
+- A broader guard would make every worker insert of a run's rows `JOIN codaf.runs … FOR KEY SHARE`
+  so it waits for a delete in progress from any process. Not done: the leader check plus the
+  busy set cover today's single worker.
 - The legacy `/api/runs` list and Path A still list archived runs (the Floor is the only UI).
 - Migration 174 sits in build-plan issue 7's block (171–179), beside cancel and retry.
 

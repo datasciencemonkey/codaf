@@ -20,13 +20,16 @@ row per run is the audit record (run, owner, time), with what must keep counting
 numbers, Gate #5's daily spend and the tickets a done run satisfied. The log gets a
 ``run_deleted`` security audit line too. It refuses while a writer may remain: a run of the chain
 not archived, a Sandbox of the chain not yet deleted (the reaper deletes only recorded Sandboxes,
-so its row must stay until then), or a run the worker is still dispatching, executing or building
-an evidence pack for (``FactoryWorker.busy_run_ids``). A repeat answers from the audit rows.
+so its row must stay until then), a run the worker is still dispatching, executing, cancelling or
+building an evidence pack for (``FactoryWorker.busy_run_ids``), or any run at all while this
+instance's worker is on standby (it cannot see the leader's). A repeat answers from the audit rows.
+Retry locks the run it retries (``FOR UPDATE``), so it waits for an archive in progress and then
+refuses the archived run.
 
-Owner-scoped: the run must be the owner's (``launched_by``), and the trust boundary checks owner,
-JWKS, Origin and CSRF on every one of these writes. Idempotent: archiving an archived chain keeps
-its first ``archived_at``; restoring a chain on the Floor changes nothing. Each change logs one
-``human`` event per run, like cancel and retry.
+Owner-scoped: every run of the chain must be the owner's (``launched_by``; else 404), and the
+trust boundary checks owner, JWKS, Origin and CSRF on every one of these writes. Idempotent:
+archiving an archived chain keeps its first ``archived_at``; restoring a chain on the Floor
+changes nothing. Each change logs one ``human`` event per run, like cancel and retry.
 """
 
 from __future__ import annotations
@@ -51,7 +54,13 @@ ARCHIVABLE_STATES = frozenset(
 CANCEL_FIRST = "Cancel the run first."
 ARCHIVE_FIRST = "Archive the run first."
 WORKER_STILL_WRITING = "The worker is still finishing this run. Try again in a minute."
-SANDBOX_NOT_DELETED = "This run's Sandbox isn't deleted yet. Try again in a few minutes."
+# A standby instance (another one holds the worker lock, as while a deploy overlaps) cannot see
+# what the leading worker is still writing
+WORKER_ELSEWHERE = "The app is restarting. Try again in a minute."
+SANDBOX_NOT_DELETED = (
+    "This run's Sandbox isn't deleted yet. The worker deletes it while you're signed in with a"
+    " code: try again in a few minutes."
+)
 # Dependents first; `{ids}` is the chain's run ids
 _DELETE_SQL = (
     "DELETE FROM codaf.judge_flag_dismissals WHERE run_id = ANY(%(ids)s::text[])",
@@ -77,26 +86,30 @@ class _Attempt:
     team_id: str
     factory_id: str
     archived_at: datetime | None
+    launched_by: str
 
 
 async def _chain(conn: Any, run_id: str, owner: str) -> list[_Attempt]:
-    """The owner's run's attempt chain, oldest first, each row locked until the transaction ends
-    (a concurrent archive, restore or delete waits). Empty when the run is not the owner's."""
+    """The run's attempt chain, oldest first, each row locked until the transaction ends (a
+    concurrent archive, restore, delete or retry waits). Empty unless every attempt is the
+    owner's: a chain is moved whole or not at all."""
     cur = await conn.execute(
         """
-        SELECT r.run_id, r.attempt, r.state, r.team_id, r.factory_id, r.archived_at
+        SELECT r.run_id, r.attempt, r.state, r.team_id, r.factory_id, r.archived_at,
+               r.launched_by
         FROM codaf.runs r
         JOIN codaf.runs me ON me.factory_id = r.factory_id AND me.issue_number = r.issue_number
-        WHERE me.run_id = %s AND me.launched_by = %s
+        WHERE me.run_id = %s
         ORDER BY r.attempt, r.run_id
         FOR UPDATE OF r
         """,
-        (run_id, owner),
+        (run_id,),
     )
-    return [
-        _Attempt(str(r[0]), int(r[1]), str(r[2]), str(r[3]), str(r[4]), r[5])
+    chain = [
+        _Attempt(str(r[0]), int(r[1]), str(r[2]), str(r[3]), str(r[4]), r[5], str(r[6]))
         for r in await cur.fetchall()
     ]
+    return chain if all(a.launched_by == owner for a in chain) else []
 
 
 def _owner(request: Request) -> str:
@@ -179,10 +192,17 @@ async def restore_run(run_id: str, request: Request) -> RunArchiveReply:
     return RunArchiveReply(run_ids=[a.run_id for a in chain], archived_at=None)
 
 
-def _worker_busy(request: Request, run_ids: list[str]) -> bool:
+def _worker_refusal(request: Request, run_ids: list[str]) -> str | None:
+    """Why the in-process worker may still write to these runs, or None."""
     worker = getattr(request.app.state, "worker", None)
+    if worker is None:
+        return None  # no worker in this app (tests, tools): nothing writes
+    if not getattr(worker, "is_leader", False):
+        return WORKER_ELSEWHERE
     busy = getattr(worker, "busy_run_ids", None)
-    return callable(busy) and not busy().isdisjoint(run_ids)
+    if callable(busy) and not busy().isdisjoint(run_ids):
+        return WORKER_STILL_WRITING
+    return None
 
 
 async def _deleted(conn: Any, run_id: str, owner: str) -> RunDeleteReply | None:
@@ -222,13 +242,17 @@ async def delete_run(run_id: str, request: Request) -> RunDeleteReply:
             if any(a.run_id == run_id for a in shown):
                 raise HTTPException(status_code=409, detail=ARCHIVE_FIRST)
             if shown:
+                # A relaunch after the archive: finished, archive it; still going, cancel it
+                going = shown[0].state not in ARCHIVABLE_STATES
                 raise HTTPException(
                     status_code=409,
-                    detail=f"Attempt {shown[0].attempt} of this run isn't archived. Archive it "
-                    "first.",
+                    detail=f"Attempt {shown[0].attempt} of this run "
+                    + ("is still going. Cancel it first." if going
+                       else "isn't archived. Archive it first."),
                 )
-            if _worker_busy(request, ids):
-                raise HTTPException(status_code=409, detail=WORKER_STILL_WRITING)
+            refusal = _worker_refusal(request, ids)
+            if refusal is not None:
+                raise HTTPException(status_code=409, detail=refusal)
             cur = await conn.execute(
                 """
                 SELECT 1 FROM codaf.sandbox_attempts

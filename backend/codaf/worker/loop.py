@@ -222,6 +222,8 @@ class FactoryWorker:
         self._interrupted_pending = False
         # The queued run dispatch_queued_runs is moving to a Sandbox, until it is in _active
         self._dispatching: str | None = None
+        # Runs cancel_active_run took out of _active and is still tearing down
+        self._cancelling: set[str] = set()
 
     def wake(self) -> None:
         """Immediately wake the worker loop after intake, approval, or input events."""
@@ -232,24 +234,28 @@ class FactoryWorker:
         active = self._active.pop(run_id, None)
         if active is None:
             return False
-        active.task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, Exception):
-            await active.task
-        with contextlib.suppress(Exception):
-            await active.target.cancel(active.handle)
-        await self._record_attempt(active.target, active=active)
+        self._cancelling.add(run_id)  # still busy (#266) until the attempt's last write
+        try:
+            active.task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await active.task
+            with contextlib.suppress(Exception):
+                await active.target.cancel(active.handle)
+            await self._record_attempt(active.target, active=active)
+        finally:
+            self._cancelling.discard(run_id)
         return True
 
     def busy_run_ids(self) -> frozenset[str]:
-        """Runs this worker may still write to (#266): being dispatched, executing, or building
-        an evidence pack. Deleting a run waits until it is none of these."""
+        """Runs this worker may still write to (#266): being dispatched, executing, being
+        cancelled, or building an evidence pack. Deleting a run waits until it is none of these."""
         building = {
             t.get_name().removeprefix(EVIDENCE_TASK_PREFIX)
             for t in self._evidence_tasks
             if not t.done()
         }
         dispatching = {self._dispatching} if self._dispatching else set()
-        return frozenset({*self._active, *building, *dispatching})
+        return frozenset({*self._active, *self._cancelling, *building, *dispatching})
 
     @property
     def fencing_epoch(self) -> int:
