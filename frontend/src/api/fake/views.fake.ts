@@ -25,6 +25,8 @@ const ACTIVE = new Set(["queued", "dispatched", "running", "publishing", "awaiti
 const TERMINAL = new Set(["in_review", "done", "failed", "cancelled", "closed_unmerged"]);
 
 const iso = (ms: number) => new Date(ms).toISOString();
+/** As live (`_trusted_repo_base`): a link only for an owner/name repo, never for one kept as a URL. */
+const repoUrl = (repo: string) => (/^[\w.-]+\/[\w.-]+$/.test(repo) ? `https://github.com/${repo}` : null);
 
 function factoryOf(world: World, run: { factory_id: string }) {
   return world.factories.find((f) => f.factory_id === run.factory_id);
@@ -119,7 +121,7 @@ export function runView(world: World, run: FakeRun): RunView {
     run_id: run.run_id,
     seq: run.seq ?? run.issue_number,
     repo,
-    repo_url: `https://github.com/${repo}`,
+    repo_url: repoUrl(repo),
     intent: run.title ?? factory?.config.intent ?? "",
     title: null,
     track: trackOf(repo),
@@ -169,7 +171,7 @@ export function runsView(world: World, q: URLSearchParams): RunsView {
       const latest = mine.map((r) => r.last_event_at).filter(Boolean).sort().pop() ?? null;
       return {
         repo: name,
-        repo_url: `https://github.com/${name}`,
+        repo_url: repoUrl(name),
         needs_you: mine.filter((r) => r.needs_you !== null).length,
         // As live: a run that needs the owner counts there, not here
         working: mine.filter((r) => r.pr === null && ACTIVE.has(r.state) && r.needs_you === null).length,

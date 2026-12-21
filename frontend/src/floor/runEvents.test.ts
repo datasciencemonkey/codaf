@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { eventWords, readRunEnd, readRunEvent } from "./runEvents";
+import { eventWords, feedVoice, readRunEnd, readRunEvent } from "./runEvents";
 
 // Floorplan S1 (#209, #236): the contract run stream's frames (`/api/floor/runs/{id}/stream`,
 // shared/events.schema.json). Text stays text: nothing is parsed as markup.
@@ -39,5 +39,20 @@ describe("eventWords", () => {
     expect(words("run_cancelled", "{}")).toBe("{}");
     expect(words("tool_output", "12 passed")).toBe("12 passed");
     expect(words("tool_output", '["a"]')).toBe('["a"]');
+    // Codex's own message and command, which the server leaves as JSON
+    expect(words("item.completed", '{"item": {"id": "i1", "type": "agent_message", "text": "All 12 tests pass."}}')).toBe("All 12 tests pass.");
+    expect(words("item.started", '{"item": {"type": "command_execution", "command": "pytest -q", "status": "in_progress"}}')).toBe("$ pytest -q");
+  });
+});
+
+describe("feedVoice", () => {
+  it("marks the agent's own words, which read as prose across the feed; ids and commands stay mono", () => {
+    const line = (kind: string, text: string) => ({ seq: 1, at: "", kind, text, guardrail: null });
+    expect(feedVoice(line("assistant", "I'll start by reading the connector's README."))).toBe("agent");
+    expect(feedVoice(line("result", "Opened PR #41."))).toBe("agent");
+    expect(feedVoice(line("item.completed", '{"item": {"type": "agent_message", "text": "Done."}}'))).toBe("agent");
+    // A tool call with no text is still JSON: it stays as it came, in mono
+    expect(feedVoice(line("assistant", '{"message": {"content": [{"type": "tool_use"}]}}'))).toBeNull();
+    expect(feedVoice(line("tool_call", "$ pytest -q"))).toBeNull();
   });
 });

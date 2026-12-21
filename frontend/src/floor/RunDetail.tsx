@@ -6,7 +6,7 @@ import { judgeScore, parseEvidence, type EvidencePackData } from "../runs/eviden
 import { AgentText } from "./ApprovalCard";
 import { guardrailsHashFor } from "./floorRoute";
 import { RunFeed } from "./RunFeed";
-import { OutLink, PrState, RunLinks, safeUrl } from "./RunLinks";
+import { OmniWatch, OutLink, PrState, RunLinks, safeUrl } from "./RunLinks";
 import { AGENT_LABEL, bayLabel, guardrailWords, type GitHubState } from "./runsModel";
 import { StationTrack } from "./StationTrack";
 import { useRunEvents } from "./useRunEvents";
@@ -178,6 +178,7 @@ export function RunDetail({
   const fresh = feed.events.filter((e) => Date.parse(e.at) > seenUntil).length;
   return (
     <div className="fp-detail" id={id} ref={ref} role="region" aria-label={`Run ${bayLabel(run.seq)}`} tabIndex={-1}>
+      <OmniWatch session={run.omni_session} allowedHosts={allowedHosts} />
       <p className="fp-detail-meta">
         <span className="fp-label">{kind}</span>
         {" · "}

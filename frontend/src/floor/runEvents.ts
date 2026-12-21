@@ -77,6 +77,10 @@ export function eventWords(e: RunEventView, bayOf: (runId: string) => number | n
     return seq === null ? id : bayLabel(seq);
   };
   const run = (id: string) => `run ${bay(id)}`;
+  // Codex --json, which the server leaves as JSON: its own message, and a command it runs
+  const item = isObject(data.item) ? data.item : null;
+  if (item?.type === "agent_message" && typeof item.text === "string") return item.text;
+  if (item?.type === "command_execution" && typeof item.command === "string") return `$ ${item.command}`;
   const attempt = typeof data.attempt === "number" ? ` · attempt ${data.attempt}` : "";
   if (e.kind === "run_retried" && typeof data.parent_run_id === "string") return `Retry of ${run(data.parent_run_id)}${attempt}`;
   if (e.kind === "approvals_resumed" && typeof data.child_run_id === "string") return `Continued as ${run(data.child_run_id)}${attempt}`;
@@ -92,4 +96,20 @@ export function eventWords(e: RunEventView, bayOf: (runId: string) => number | n
       return Array.isArray(v) ? `${name} ${v.map(word).join(", ")}` : `${name} ${word(v as string | number | boolean | null)}`;
     })
     .join(" · ");
+}
+
+/** Claude stream-json's assistant text and final result (the server picks their text out). */
+const AGENT_KINDS: ReadonlySet<string> = new Set(["assistant", "result"]);
+
+/**
+ * "agent" for the agent's own words (#260): Claude's assistant text and final result, Codex's
+ * agent_message. The feed gives them its full width in the reading face; everything else (ids,
+ * commands, tool output, raw JSON) stays mono in its columns.
+ */
+export function feedVoice(e: RunEventView): "agent" | null {
+  const json = e.text.trimStart().startsWith("{");
+  if (AGENT_KINDS.has(e.kind)) return json ? null : "agent";
+  if (!json) return null;
+  const data = parse(e.text);
+  return isObject(data) && isObject(data.item) && data.item.type === "agent_message" && typeof data.item.text === "string" ? "agent" : null;
 }

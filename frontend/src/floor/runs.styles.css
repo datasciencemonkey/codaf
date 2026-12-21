@@ -380,6 +380,16 @@
   overflow-wrap: anywhere;
 }
 
+/* The agent's own words take the feed's width under their time and kind, in the reading face */
+.fp-feed-row[data-voice="agent"] .fp-feed-text {
+  grid-column: 1 / -1;
+  padding: 0 0 var(--space-1);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: break-word;
+}
+
 .fp-feed-empty {
   margin: var(--space-2) 0 0;
   padding: var(--space-3) 0;
@@ -601,10 +611,36 @@
   --fp-btn-ink: var(--ink);
 }
 
-.fp-run[data-focused] :is(.fp-run-repo, .fp-run-what) {
+/* The repo is its own line, cut if it must, and what it checks wraps under it: the title never
+   runs into the state and the close button, at any width (a repo with no spaces did, #260) */
+.fp-run[data-focused] .fp-run-repo {
+  flex: 0 0 100%;
+  min-width: 0;
   max-width: none;
+  white-space: nowrap;
+}
+
+/* Said, not drawn: the button's name stays "owner/name · what it checks" */
+.fp-run[data-focused] .fp-run-sep {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.fp-run[data-focused] .fp-run-what {
+  min-width: 0;
+  max-width: 100%;
   overflow: visible;
   overflow-wrap: anywhere;
+}
+
+/* A live Omni session, first thing in the focused bay (#260) */
+.fp-detail-watch {
+  margin: 0 0 var(--space-3);
+  font-size: 15px;
+  line-height: 24px;
 }
 
 .fp-run[data-focused] :is(.fp-run-open, .fp-run-when) {

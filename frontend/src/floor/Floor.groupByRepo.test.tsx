@@ -95,19 +95,23 @@ describe("Floor grouped and filtered by repo", () => {
     const working = [...document.querySelectorAll<HTMLElement>("[data-lane] .fp-run-bay")];
     expect(working.map((b) => [b.querySelector(".fp-bay")?.textContent, b.querySelector(".fp-track-caption")?.textContent])).toEqual([
       ["Run 25", "Waiting for GitHub. Connect it to start."],
-      ["Run 23", "Working · 3 events"],
+      ["Run 23", "Working · 4 events"],
+      ["Run 26", "Working · 4 events"],
       ["Run 24", "Waiting for GitHub · 2nd try. Connect it to start."],
     ]);
     // Nothing is in Needs you: no repo carries the waiting ring, and the tried-again first
     // attempt (needs_human) is history in its lane, not a bay "Waiting for you"
     expect(screen.queryByRole("region", { name: /^Needs you/ })).toBeNull();
-    expect([...document.querySelectorAll<HTMLElement>("[data-lane]")].map((l) => [l.dataset.lane, l.querySelector(".fp-lane-counts")?.textContent])).toEqual([
+    // A repo kept as its GitHub URL (live, #267) reads owner/name
+    expect([...document.querySelectorAll<HTMLElement>("[data-lane]")].map((l) => [l.querySelector(".fp-lane-name")?.textContent, l.querySelector(".fp-lane-counts")?.textContent])).toEqual([
       ["acme/mcp-server", "needs you 0 · working 2 · shipped 2"],
+      ["datasciencemonkey/partyfact-live-test", "needs you 0 · working 1 · shipped 0"],
       ["acme/connector", "needs you 0 · working 1 · shipped 0"],
     ]);
     expect(within(chips()!).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
-      "All repos: 3 unfinished",
+      "All repos: 4 unfinished",
       "acme/mcp-server: 2 unfinished",
+      "datasciencemonkey/partyfact-live-test: 1 unfinished",
       "acme/connector: 1 unfinished",
     ]);
     held.unmount();

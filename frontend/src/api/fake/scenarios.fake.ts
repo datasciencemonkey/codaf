@@ -125,6 +125,8 @@ function factory(id: string, repo: string, harness: "claude" | "codex"): Factory
 const CONNECTOR = factory("acme-connector", "acme/connector", "claude");
 const MCP = factory("acme-mcp", "acme/mcp-server", "codex");
 const SHARE = factory("acme-share", "acme/share", "claude");
+// Live (#267): a dev factory kept the URL it was asked for as its repo
+const BY_URL = factory("live-test", "https://github.com/datasciencemonkey/partyfact-live-test", "claude");
 
 function evidence(overall: "PASS" | "WARN" | "FAIL", pass: number, warn: number, fail: number) {
   return {
@@ -594,14 +596,25 @@ function githubHeld(now: number): World {
   // The retry route's event, which the server shows as its raw data (#260)
   const retried = ev(now - 40 * SEC, "run_retried", JSON.stringify({ attempt: 2, parent_run_id: first.run_id }));
   const again: FakeRun = { ...seedRun(now, { n: 21, factory: CONNECTOR, state: "queued", title: "check the User-Agent", ago: 40 * SEC, attempt: 2 }), run_id: "run_21b", seq: 24, events: [retried] };
+  // Dispatched before the restart and still working, in an Omni session that is live now
+  const live: FakeRun = {
+    ...seedRun(now, { n: 26, factory: BY_URL, state: "running", title: "check that every request sends the partner User-Agent, including retries and the token refresh", ago: 3 * SEC }),
+    omni_session: { state: "live", url: `https://${w.me.app_host}/omnigent/c/sess_26?o=7474`, ended_at: null },
+  };
+  live.events.push(
+    ev(now - 2 * SEC, "assistant", "I read the connector's HTTP client. Every request goes through one session, so I'll check the User-Agent there, then the retry and token-refresh paths, which build their own requests.")
+  );
+  const codex = seedRun(now, { n: 23, factory: MCP, state: "running", title: "OAuth instead of PATs", ago: 5 * SEC });
+  codex.events.push(ev(now - SEC, "item.completed", JSON.stringify({ item: { id: "item_4", type: "agent_message", text: "The PAT path is gone; the OAuth flow passes the schema check." } })));
   const runs = [
+    live,
     seedRun(now, { n: 25, factory: MCP, state: "queued", title: "retry on 429", ago: 10 * SEC }),
     again,
-    seedRun(now, { n: 23, factory: MCP, state: "running", title: "OAuth instead of PATs", ago: 5 * SEC }),
+    codex,
     first,
     ...shipped(now, 2, 2, [MCP]),
   ];
-  return { ...w, github: { ...w.github, login: null }, factories: [CONNECTOR, MCP], runs };
+  return { ...w, github: { ...w.github, login: null }, factories: [CONNECTOR, MCP, BY_URL], runs };
 }
 
 function errors(now: number): World {

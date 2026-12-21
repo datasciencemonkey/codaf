@@ -46,7 +46,8 @@ workstation, Home/Launch, secure-code and v1-loop CUJs into it (Floorplan spec Â
   sign-ins inline on the tutorial's stage; a wrong confirmation code says the tries left) ->
   ask (the embedded Agent Bricks main agent drafts the run with the real ``dispatch_run``) ->
   approve (Needs you; the real Gate and worker loop launch it in a fake Sandbox) -> watch (the
-  Omni session link appears once the attempt's session is real, never a dead one) -> step in
+  Omni session link appears once the attempt's session is real, never a dead one, and the
+  focused bay leads with "Watch live in Omni", #260) -> step in
   (pf-guard stopped a call; hold to allow it, the agent's hostile text shown as text) ->
   collect (the resumed attempt's bundle passes the real BundleChecker and publisher; the PR
   lands in Shipped). Each step is shot at 2 viewports x 2 themes. Chrome's CSP blocks a remote
@@ -2059,6 +2060,13 @@ def test_floor_first_session_in_real_chrome(
         # The tutorial points at it too: the live session, to watch or steer
         hint = first.get_by_role("link", name="Omni session")
         assert hint.get_attribute("href") == omni
+        # Focused, the live session is the first thing in the bay (#260)
+        bay.locator(".fp-run-open").click()
+        watch = page.get_by_role("link", name="Watch live in Omni (opens in a new tab)")
+        watch.wait_for()
+        assert watch.get_attribute("href") == omni
+        page.keyboard.press("Escape")
+        watch.wait_for(state="detached")
         matrix("4-omni", "() => !!document.querySelector('[data-link=omni] a')")
 
         # 5. Step in: the guard stopped a call; the run waits on the owner. The agent's text is

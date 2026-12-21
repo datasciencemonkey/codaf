@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { RunView } from "../api/types";
-import { RunLinks } from "./RunLinks";
+import { OmniWatch, RunLinks } from "./RunLinks";
 
 // Floorplan S1 (#209), spec §2.3 and §8.1: each run shows its Sandbox and Omni session. A link
 // appears only for a real https URL on an allowed host; until then (and after the Sandbox is
@@ -58,6 +58,21 @@ describe("RunLinks", () => {
     render(<RunLinks sandbox={{ ...sandbox, url: SB }} omniSession={null} traceUrl={null} allowedHosts={HOSTS} />);
     const a = screen.getByRole("link", { name: "Sandbox (opens in a new tab)" });
     expect([a.getAttribute("target"), a.getAttribute("rel")]).toEqual(["_blank", "noopener noreferrer"]);
+  });
+
+  it("puts a live Omni session at the top of the focused bay, drawn in when it goes live (#260)", () => {
+    const OMNI = "https://partner.cloud.databricks.com/omnigent/c/s1?o=1";
+    const watch = (session: RunView["omni_session"], hosts = HOSTS) => <OmniWatch session={session} allowedHosts={hosts} />;
+    const view = render(watch({ state: "starting", url: null, ended_at: null }));
+    expect(view.container.textContent).toBe("");
+    view.rerender(watch({ state: "live", url: OMNI, ended_at: null }));
+    const link = screen.getByRole("link", { name: "Watch live in Omni (opens in a new tab)" });
+    expect([link.getAttribute("href"), link.closest("[data-arrived]") !== null]).toEqual([OMNI, true]);
+    // Ended, or on a host the contract does not allow: not here (the footer says it ended)
+    view.rerender(watch({ state: "ended", url: OMNI, ended_at: null }));
+    expect(view.container.textContent).toBe("");
+    view.rerender(watch({ state: "live", url: OMNI, ended_at: null }, ["github.com"]));
+    expect(view.container.textContent).toBe("");
   });
 
   it("draws a link in when the run's URL turns real, not when the allowed hosts arrive (§4.2 #6)", () => {

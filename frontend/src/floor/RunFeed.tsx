@@ -1,7 +1,7 @@
 import { createContext, useContext, useLayoutEffect, useRef } from "react";
 import type { RunEventView } from "../api/types";
 import { AgentText } from "./ApprovalCard";
-import { eventWords } from "./runEvents";
+import { eventWords, feedVoice } from "./runEvents";
 import { clockTime } from "./runsModel";
 import type { RunEvents } from "./useRunEvents";
 import "./runs.styles.css";
@@ -73,7 +73,7 @@ export function RunFeed({ events, status }: RunEvents) {
         <div className="fp-feed-list" ref={listRef} onScroll={onScroll} role="log" aria-label="Activity" tabIndex={0}>
           <ol className="fp-feed-rows">
             {events.map((e) => (
-              <li key={e.key} className="fp-feed-row" data-guardrail={e.guardrail ?? undefined}>
+              <li key={e.key} className="fp-feed-row" data-guardrail={e.guardrail ?? undefined} data-voice={feedVoice(e) ?? undefined}>
                 <time className="fp-feed-time" dateTime={e.at || undefined}>
                   {clockTime(e.at, true) ?? ""}
                 </time>

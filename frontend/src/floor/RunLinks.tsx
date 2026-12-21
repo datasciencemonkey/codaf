@@ -126,6 +126,26 @@ function OmniLink({ session, allowedHosts, detail }: { session: RunView["omni_se
   }
 }
 
+/**
+ * "Watch live in Omni ↗" at the top of the focused bay while the run's Omni session is live on an
+ * allowed host (#260): the owner never saw one come up when it was only in the footer. It draws
+ * in with the link reveal when it goes live while the bay is open; the Floor's live region says
+ * "its Omni session is live" once. Ended, it is the footer's "Omni session ↗ · ended" again.
+ */
+export function OmniWatch({ session, allowedHosts }: { session: RunView["omni_session"]; allowedHosts: readonly string[] }) {
+  const live = session?.state === "live" ? session.url : null;
+  const arrived = useArrived(live);
+  const url = safeUrl(live, allowedHosts);
+  if (!url) return null;
+  return (
+    <p className="fp-detail-watch">
+      <span className="fp-run-link-slot" data-link="omni-watch" data-arrived={arrived || undefined}>
+        <OutLink href={url}>Watch live in Omni</OutLink>
+      </span>
+    </p>
+  );
+}
+
 export function RunLinks({
   sandbox,
   omniSession,

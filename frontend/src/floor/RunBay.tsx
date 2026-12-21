@@ -58,7 +58,11 @@ export function BayOpen({ run, showRepo, focused, detailId, onFocus }: Pick<BayP
       aria-controls={focused ? detailId : undefined}
       onClick={() => onFocus(focused ? null : run.run_id)}
     >
-      {showRepo && <span className="fp-run-repo">{repoLabel(run.repo)}</span>}
+      {showRepo && (
+        <span className="fp-run-repo" title={run.repo}>
+          {repoLabel(run.repo)}
+        </span>
+      )}
       {showRepo && <span className="fp-run-sep">{" · "}</span>}
       <span className="fp-run-what">
         <AgentText text={run.title ?? run.intent} />
