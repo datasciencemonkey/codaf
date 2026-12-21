@@ -392,11 +392,6 @@
     padding: var(--space-6) var(--space-4) var(--space-7);
   }
 
-  /* No margin around the column to register it in: the sheet's corners are a desktop detail */
-  .fp-grid-frame {
-    display: none;
-  }
-
   .fp-home-title {
     font-size: 36px;
     line-height: 40px;

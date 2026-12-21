@@ -49,8 +49,9 @@ Builds on S9 (`floorplan-s9-249.md`). Files: `frontend/src/floor/Home.tsx`, `Int
 - **Registered at rest (finish review).** Without a pointer the page read as a plain hero, so the
   grid also draws two static crop corners around the hero block (`frameRef`), on the lines one
   cell clear of it and on the column's edges; the pointer's corners skip cells that cross that
-  block so the display line is never struck through. Phones hide the frame (no margin to put it
-  in); the top corner is clamped to the first line under the bar.
+  block so the display line is never struck through. The top corner is clamped to the first line
+  under the bar; on phones the bottom one sits 12 px under the block when the strip's top line is
+  too close.
 
 ## Opening the composer from Home
 - `agentHandoff.ts` gained `useAgentOpener(open | null)` / `openAgentComposer()`. AgentPanel
