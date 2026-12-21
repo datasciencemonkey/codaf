@@ -25,9 +25,12 @@ workstation, Home/Launch, secure-code and v1-loop CUJs into it (Floorplan spec �
   receipt, the run it launched (the reply's run id on the receipt) arrives as a bay, and then
   nothing is left running (no ghost frame, inline style, document animation or
   requestAnimationFrame call); under reduced motion the answer and the deny reach their
-  receipts with no animation at all.
+  receipts with no animation at all. Desktop notifications (#260) ride it too: opted in from
+  the Agent sheet, a new question pings once while the tab is behind another (structured words,
+  never the agent's text), and nothing pings once the owner is looking.
 - The runs surface (#209, S1) on runs seeded into the live Postgres across two repos: numbered
-  bays with station tracks, the Sandbox said in plain words while its URL is null, the repo
+  bays with station tracks (the queued one "Waiting for GitHub" until GitHub is connected,
+  #260), the Sandbox said in plain words while its URL is null, the repo
   chips filtering the runs, repo lanes, and a focused bay whose activity arrives over the real
   ``/api/runs/<id>/stream`` SSE; Escape closes it.
 - The agent panel (S2, #210), on ``_live_floor`` with the main agent's model mocked: a
@@ -278,6 +281,8 @@ def _check_runs_surface_209(open_page: Any, origin: str, shots: Path) -> list[st
             caption = "Working · sign in to finish" if waits else "Working · 2 events"
             assert caption in work.inner_text(), name
             assert "Publishing" in page.locator("[data-run-id=run-pub]").inner_text()
+            # GitHub was connected above: the hold is computed per read, so it is gone
+            assert "Queued · 1st in line" in page.locator("[data-run-id=run-queue]").inner_text()
             # No Sandbox URL from the backend yet: plain words, never a dead link
             assert "Sandbox running" in work.inner_text()
             assert work.locator(".fp-run-links a").count() == 0
@@ -621,6 +626,10 @@ def test_floor_preview_shell_in_real_chrome(
                         # The live API answered: neither still loading nor unreachable
                         next_text = page.get_by_test_id("next-line").inner_text()
                         assert "Can't reach PartyFact" not in next_text, next_text
+                        # GitHub is not connected yet: the worker holds the queued run (#258),
+                        # and its bay says so, under Working (#260)
+                        held = page.locator("[data-run-id=run-queue]")
+                        assert "Waiting for GitHub. Connect it to start." in held.inner_text()
                         style = page.evaluate(
                             """() => {
                                 const bar = document.querySelector('.fp-bar')
@@ -1006,6 +1015,72 @@ def _decided(pg_dsn: str) -> dict[str, Any]:
     }
 
 
+# Desktop notifications (#260): every Notification the page makes, through the real constructor
+_NOTIFY_PROBE = """
+(() => {
+  const Real = window.Notification;
+  window.__notes = [];
+  if (!Real) return;
+  window.Notification = class extends Real {
+    constructor(title, options) {
+      super(title, options);
+      window.__notes.push([title, options && options.body]);
+    }
+  };
+})();
+"""
+
+
+def _ask_again(pg_dsn: str, run_id: str, issue: int) -> None:
+    """A new run that stops to ask the owner (hostile text: it must never reach the OS)."""
+    with psycopg.connect(pg_dsn, autocommit=True) as db:
+        db.execute(
+            "INSERT INTO codaf.runs (run_id, team_id, launched_by, factory_id, issue_number,"
+            " attempt, target, harness, state, summary, started_at, last_event_at)"
+            " VALUES (%s, 't1', %s, 'f212', %s, 1, 'sandbox', 'claude', 'awaiting_input', %s,"
+            " NOW(), NOW())",
+            (run_id, OWNER, issue, ASK_212),
+        )
+
+
+def _check_notifications_260(browser: Any, origin: str, seen: _Seen, pg_dsn: str) -> None:
+    """Opted in from the Agent sheet, a run that needs the owner pings while the tab is behind
+    another one, in structured words only; nothing pings while the owner is looking."""
+    ctx, page = _open_page(
+        browser, origin, seen, VIEWS["1440x900"], "light", "/#floor/agent", init=_NOTIFY_PROBE
+    )
+    ctx.grant_permissions(["notifications"], origin=origin)
+    notify = page.get_by_role("dialog", name="Agent").get_by_role("switch", name="Notify me")
+    notify.click()
+    page.wait_for_function(
+        "() => document.querySelector('[aria-describedby][role=switch]')"
+        "?.getAttribute('aria-checked') === 'true'"
+    )
+    page.keyboard.press("Escape")
+    # Headless Chrome reports every tab focused unless focus emulation is off
+    ctx.new_cdp_session(page).send("Emulation.setFocusEmulationEnabled", {"enabled": False})
+    other = ctx.new_page()
+    other.bring_to_front()
+    assert page.evaluate("document.hasFocus()") is False
+
+    _ask_again(pg_dsn, "run-260-ask", 5)
+    _until(page, "() => window.__notes.length > 0")
+    view = page.evaluate("fetch('/api/floor').then((r) => r.json())")
+    seq = next(r["seq"] for r in view["runs"] if r["run_id"] == "run-260-ask")
+    assert page.evaluate("window.__notes") == [
+        [f"PartyFact · Run {seq:02d} needs you", "partner/widget: the agent asked you a question."]
+    ]
+
+    # Back in front: the next one shows on the Floor, not in the notification centre
+    page.bring_to_front()
+    assert page.evaluate("document.hasFocus()") is True
+    _ask_again(pg_dsn, "run-260-ask-2", 6)
+    _until(page, "() => document.querySelectorAll('article.fp-card').length === 2")
+    assert page.evaluate("window.__notes.length") == 1
+    seen.csp.extend(page.evaluate("window.__csp"))
+    ctx.close()
+
+
 # The motion pass (S7, #228): count ghost frames and requestAnimationFrame calls from page load
 _MOTION_PROBE = """
 (() => {
@@ -1147,6 +1222,7 @@ def test_floor_needs_you_decisions_in_real_chrome(
             assert needs.locator("article.fp-card").count() == 0
             seen.csp.extend(page.evaluate("window.__csp"))
             ctx.close()
+            _check_notifications_260(browser, origin, seen, pg_dsn)
             browser.close()
 
         decided = _decided(pg_dsn)

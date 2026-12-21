@@ -53,7 +53,7 @@ Builds on S0 (`floorplan-s0-201.md`) and S6 (`floorplan-s6-224.md`).
   `theme.ts`/`tracks.ts` to `floor/`; `home/eventDisplay/` to `cell/eventDisplay/`;
   `fonts.test.ts` to `src/`.
 - **Kept on purpose, unimported:** `hooks/useAttentionNotifications.ts` (spec §2.10 says keep it,
-  fed by approvals; the Floor never wired desktop notifications, see Gaps).
+  fed by approvals; the Floor wires it since #260, `floor-followups-260.md`).
 - **Find what is dead with a reach graph, not by eye.** A 40-line node script that follows
   static and dynamic imports from `main.tsx` + `terminal/TerminalHost.tsx` lists every
   production file nothing reaches; a second pass lists exports no other production file names.
@@ -141,7 +141,7 @@ Builds on S0 (`floorplan-s0-201.md`) and S6 (`floorplan-s6-224.md`).
   (`agentbricks`) works end to end. Needs a backend/config change: Marketplace on `agentbricks`,
   or `dispatch_run` on the orchestrator, or orchestrator tickets as `run_proposal` approvals.
 - Desktop notifications: the Floor never wired `useAttentionNotifications` (spec §2.10: fed by
-  approvals, toggle in the Agent sheet's Work section). An owner who opted in gets no pings.
+  approvals, toggle in the Agent sheet's Work section). Done in #260.
 - ~~`open_factory_form` / `sync_factory_issues` are still in `shared/a2ui-catalog.json`.~~ Removed
   by #257's contract PR (the hand-off stopped emitting the sync button in its PR B).
 - Text that still points at retired screens, all outside `frontend/`: `PRODUCT.md`'s workstation
@@ -150,6 +150,7 @@ Builds on S0 (`floorplan-s0-201.md`) and S6 (`floorplan-s6-224.md`).
   Attention Queue and "Setup & Auth tab".
 - The Launch page's "This install" rows (Sandboxes reachable, the injection judge's warehouse and
   thresholds) have no Floor equivalent: `ConnectionsView` has no field for them (contract).
-- A resumed run shows as a new bay with the paused attempt under Stopped (backend views).
+- A resumed run shows as a new bay with the paused attempt under Stopped (backend views). #260
+  asks for `RunView.parent_run_id`; the retry route's parent no longer sits under Working.
 - The CI chrome job runs the first-session CUJ twice (the shim step): delete the step and the
   shim together.
