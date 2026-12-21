@@ -34,6 +34,9 @@ describe("the Next line (Floorplan spec §2.4)", () => {
       [{ working: 3 }, "3 runs working. Nothing needed from you.", null],
       [{ shipped: 4 }, "Tell the agent what to validate next.", null],
       [{}, "Tell the agent what to validate first.", null],
+      // Rule 10: the tutorial's step, once nothing earlier applies
+      [{ firstRun: "Ask the agent to validate a repo." }, "Ask the agent to validate a repo.", null],
+      [{ firstRun: "Ask the agent to validate a repo.", github: "disconnected" }, "Connect GitHub so runs can open pull requests.", "Connect"],
     ];
     for (const [patch, text, action] of cases) {
       const line = nextLine({ ...calm, ...patch });
