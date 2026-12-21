@@ -348,6 +348,9 @@ def test_v1_loop_sign_in_chat_approve_run_results_in_real_chrome(
                     "CODAF_PORT": str(port),
                     "CODAF_PATH_A_SOCKET": str(tmp_path / "sock" / "a.sock"),
                     "CODAF_ENABLE_TERMINAL": "false",
+                    # #257: this CUJ mocks the orchestrator's model call; agentbricks is the
+                    # default now, and the orchestrator's retirement moves the CUJ to it.
+                    "CODAF_MAIN_AGENT": "orchestrator",
                 }
             )
             async with bootstrap_runtime(

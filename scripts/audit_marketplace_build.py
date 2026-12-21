@@ -50,8 +50,8 @@ STAGED_TEXT_SUFFIXES = frozenset(
 
 # enable_terminal is covered by OFF_ON_EVERY_TARGET below.
 MARKETPLACE_OPT_IN_VARIABLES = ("auto_install_ug",)
-MARKETPLACE_PINNED_VARIABLES = {"build_variant": "marketplace", "main_agent": "orchestrator"}
-# #182: the chat main agent. Default and Marketplace stay "orchestrator"; dev may opt in.
+MARKETPLACE_PINNED_VARIABLES = {"build_variant": "marketplace", "main_agent": "agentbricks"}
+# #182 / #257: the chat main agent. Default and Marketplace are "agentbricks".
 MAIN_AGENT_VARIABLE = ("main_agent", "CODAF_MAIN_AGENT")
 MAIN_AGENT_CHOICES = ("orchestrator", "agentbricks")
 # #136 / PartyFact §11, §19: these stay "false" on EVERY target (default and overrides),
@@ -128,8 +128,8 @@ def _audit_main_agent(dab: dict[str, Any]) -> list[str]:
     var_name, env_name = MAIN_AGENT_VARIABLE
     errors: list[str] = []
     spec = (dab.get("variables") or {}).get(var_name)
-    if not isinstance(spec, dict) or str(spec.get("default")).strip() != "orchestrator":
-        errors.append(f'databricks.yml variables.{var_name}.default must be "orchestrator"')
+    if not isinstance(spec, dict) or str(spec.get("default")).strip() != "agentbricks":
+        errors.append(f'databricks.yml variables.{var_name}.default must be "agentbricks"')
     for target_name, target in (dab.get("targets") or {}).items():
         overrides = (target or {}).get("variables") or {}
         if var_name in overrides and str(overrides[var_name]).strip() not in MAIN_AGENT_CHOICES:
@@ -205,9 +205,9 @@ def _audit_app_yaml_flags(app_yaml: dict[str, Any]) -> list[str]:
                 errors.append(f'app.yaml env {env_name} must be "false" when set')
     for e in env:
         if e.get("name") == MAIN_AGENT_VARIABLE[1] and str(e.get("value")).strip() != (
-            "orchestrator"
+            "agentbricks"
         ):
-            errors.append(f'app.yaml env {MAIN_AGENT_VARIABLE[1]} must be "orchestrator" when set')
+            errors.append(f'app.yaml env {MAIN_AGENT_VARIABLE[1]} must be "agentbricks" when set')
     variants = [e for e in env if e.get("name") == "CODAF_BUILD_VARIANT"]
     if len(variants) != 1 or str(variants[0].get("value")).strip().lower() != "marketplace":
         errors.append('app.yaml env must set CODAF_BUILD_VARIANT exactly once, to "marketplace"')
