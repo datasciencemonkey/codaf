@@ -236,3 +236,48 @@ async def test_fenced_worker_suspends_stall_in_paused_auth_and_attention_api(
             assert ok.json()["approved_depends_on"] == [12]
     finally:
         await worker.stop()
+
+
+async def test_queued_runs_naming_the_removed_in_app_target_fail_with_the_fix(
+    pg_dsn: str,
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """#205: a factory saved as in_app (raw JSON, as stored before) and an in_app run copied by a
+    retry after the factory was re-saved as sandbox both fail, so neither holds the queue."""
+    await db_conn.execute(
+        """
+        INSERT INTO codaf.factories (factory_id, team_id, launched_by, owner, name, config)
+        VALUES ('f-old', 't1', 'owner-42', 'owner-42', 'Old',
+                '{"intent": "x", "repo": "o/r", "execution_target": "in_app"}'::jsonb),
+               ('f-new', 't1', 'owner-42', 'owner-42', 'New',
+                '{"intent": "x", "repo": "o/r", "execution_target": "sandbox"}'::jsonb)
+        """
+    )
+    runs = RunEventRepo(db_conn)
+    for run_id, factory_id in (("run-old", "f-old"), ("run-retry", "f-new")):
+        await runs.create_run(
+            run_id=run_id,
+            team_id="t1",
+            launched_by="owner-42",
+            factory_id=factory_id,
+            issue_number=1,
+            target="in_app",
+            base_sha="abc123",
+        )
+    asked: list[str] = []
+    worker = FactoryWorker(
+        conn=db_conn,
+        lease=PostgresLeaderLease(pg_dsn),
+        broker=FakeCredentialBroker(remaining_ttl_seconds=20000, state="RUNNING"),
+        target_resolver=lambda name, _factory: asked.append(name),
+    )
+    await worker.start_leader(WORKER_ADVISORY_LOCK_KEY)
+    try:
+        assert (await worker.tick())["status"] == "ok"
+        cur = await db_conn.execute("SELECT state, summary FROM codaf.runs ORDER BY run_id")
+        rows = await cur.fetchall()
+        assert [state for state, _ in rows] == ["failed", "failed"]
+        assert all("in_app" in s and "sandbox" in s for _, s in rows)
+        assert asked == []
+    finally:
+        await worker.stop()

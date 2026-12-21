@@ -14,8 +14,8 @@ router = APIRouter(prefix="/api/factories", tags=["factories"])
 
 # #205: every run goes to a Sandbox. This route is the only writer of factory configs, so no new
 # factory can name in_app. FactoryConfig still parses it, for configs saved before #205 (the
-# dispatcher gives them no target) and for the committed contract, which drops the enum member
-# only in a contract-first PR (removing one is a breaking change, #204).
+# worker fails their queued runs with the fix) and for the committed contract, which drops the
+# enum member only in a contract-first PR (removing one is a breaking change, #204).
 IN_APP_REMOVED = (
     "execution_target 'in_app' was removed: every run goes to a Sandbox. "
     "Use execution_target 'sandbox'."

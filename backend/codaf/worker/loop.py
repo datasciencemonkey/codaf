@@ -61,6 +61,11 @@ TargetResolver = Callable[[str, dict[str, Any]], ExecutionTarget | None]
 OriginRepoResolver = Callable[[str, dict[str, Any]], Path | None]
 
 logger = logging.getLogger(__name__)
+# #205: the summary a queued run naming the removed in_app target fails with.
+IN_APP_REMOVED_SUMMARY = (
+    "Not launched: this run names the in_app target, which was removed. Every run goes to a "
+    "Sandbox now. Re-save the factory with execution_target 'sandbox', then relaunch the ticket."
+)
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 # #181: the pack summary and its contents in one fenced statement. `evidence_files` points at
@@ -535,11 +540,41 @@ class FactoryWorker:
                         (session_id, active.run_id),
                     )
 
+    async def _fail_queued_in_app_runs(self) -> None:
+        """#205: fail (fenced) every queued run that names the removed in_app target.
+
+        A factory saved before #205 can still say in_app (it parses, so the contract is unchanged),
+        and a retry copies its parent's target. The dispatcher has no target for them, so they would
+        hold the ticket's active slot and the head of the queue forever. This runs before the
+        stored config is parsed, so it keeps working once the enum member is dropped.
+        """
+        async with acquire_connection(self._conn) as db:
+            await db.execute(
+                """
+                UPDATE codaf.runs r
+                SET state = 'failed',
+                    fencing_epoch = %s,
+                    summary = %s,
+                    ended_at = NOW(),
+                    last_event_at = NOW()
+                FROM codaf.leader l
+                WHERE r.state = 'queued'
+                  AND (r.target = 'in_app' OR EXISTS (
+                        SELECT 1 FROM codaf.factories f
+                        WHERE f.factory_id = r.factory_id
+                          AND f.config->>'execution_target' = 'in_app'))
+                  AND l.id = 1
+                  AND l.epoch = %s
+                """,
+                (self._epoch, IN_APP_REMOVED_SUMMARY, self._epoch),
+            )
+
     async def dispatch_queued_runs(self) -> list[str]:
         """Evaluate the 6-check Gate on queued runs and launch approved executions."""
         if not await self._require_live_lease() or self._target_resolver is None:
             return []
         dispatched: list[str] = []
+        await self._fail_queued_in_app_runs()
 
         async with acquire_connection(self._conn) as db:
             cur = await db.execute(
