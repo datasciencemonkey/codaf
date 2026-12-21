@@ -8,7 +8,7 @@ Branches named ``factory/code-a-f/{fe,be,contract}-issue-<N>-<slug>`` belong to 
   ``scripts/check_contract_compat.py`` finds the change additive only (#204; the drift test
   proves the files are what ``scripts/export_openapi.py`` generates);
 * ``contract``: ``shared/**``, ``backend/codaf/api/**`` (the view models in ``views.py`` and the
-  routes' ``response_model`` lines), the export and lane scripts, ``tests/**`` and the CI
+  routes' ``response_model`` lines), the export, compat and lane scripts, ``tests/**`` and the CI
   workflow that runs them.
 
 Every lane may also touch the shared docs (``docs/**``, ``project-knowhow/**``, ``AGENTS.md``,
