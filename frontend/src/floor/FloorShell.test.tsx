@@ -105,6 +105,9 @@ describe("FloorShell", () => {
     expect(within(sheet).getByText("Run 04 · acme/connector")).toBeTruthy();
     expect(within(sheet).getByText("This run: 1 piece of content blocked.")).toBeTruthy();
     expect(within(sheet).getByRole("region", { name: "What these layers do not catch" })).toBeTruthy();
+    // Closing it goes back to the run it was opened from
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(window.location.hash).toBe("#floor/run/run_04conn"));
   });
 
   it("runs on a fake scenario named in the hash (development builds only)", async () => {

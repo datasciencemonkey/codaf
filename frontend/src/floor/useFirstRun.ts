@@ -44,7 +44,7 @@ export interface FirstRunState {
    * first run and the runs have not been read yet (so the panel never flashes in and out).
    */
   holdsPanel: boolean;
-  /** The conversation read, bound into the session's refresh until the tutorial is over. */
+  /** The conversation read, bound into the session's full refresh while the tutorial shows. */
   slices: readonly LiveSlice[];
   sending: boolean;
   sendError: string | null;
@@ -69,14 +69,31 @@ export function useFirstRun(
   session: Session,
   {
     runs,
+    runsFailed,
     pending,
     connections,
-  }: { runs: RunsView | null; pending: readonly ApprovalView[]; connections: ConnectionsView | null }
+  }: {
+    runs: RunsView | null;
+    /** The runs view could not be read: the tutorial cannot know, so it holds nothing back. */
+    runsFailed: boolean;
+    pending: readonly ApprovalView[];
+    connections: ConnectionsView | null;
+  }
 ): FirstRunState {
-  const { api } = session;
+  const { api, loadState } = session;
   const [memory, setMemory] = useState(readMemory);
-  const conversation = useView(useCallback(() => api.views.getConversation(), [api]), { poll: true });
+  // Read with every full refresh, never on the pinned-tab poll: a failing conversation read must
+  // not stall the whole Floor's live updates (the agent panel reads it on its own)
+  const conversation = useView(useCallback(() => api.views.getConversation(), [api]));
   const gate = firstRunGate(memory, runs);
+  const showing = gate === "show";
+
+  // Only a Floor that shows the tutorial reads the conversation: once when it first shows, then
+  // with every full refresh (an install with runs, or past the tutorial, never asks)
+  const { slice } = conversation;
+  useEffect(() => {
+    if (showing && loadState === "ready") void slice.load().then((commit) => commit());
+  }, [showing, loadState, slice]);
 
   // An empty install starts the tutorial here; an install that already had runs never sees it
   useEffect(() => {
@@ -94,7 +111,9 @@ export function useFirstRun(
     () =>
       gate === "show"
         ? firstRunStep({
-            ready: connections?.ready_for_runs ?? null,
+            connected: connections
+              ? connections.databricks.background.state === "on" && connections.github.state === "connected"
+              : null,
             ownerTurns: view ? view.turns.filter((t) => t.role === "owner").length : null,
             agentAnswering: Boolean(view?.in_flight_turn_id),
             runs: runs?.runs ?? [],
@@ -153,9 +172,9 @@ export function useFirstRun(
   return {
     active,
     stage: active && !asked && !handedOff,
-    holdsPanel: (active && !asked && !handedOff) || (gate === "wait" && memory !== "done"),
+    holdsPanel: (active && !asked && !handedOff) || (gate === "wait" && memory !== "done" && !runsFailed),
     step: active ? step : null,
-    slices: memory === "done" ? [] : [conversation.slice],
+    slices: showing ? [slice] : [],
     sending,
     sendError,
     send,

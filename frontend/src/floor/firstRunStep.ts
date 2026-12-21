@@ -16,8 +16,8 @@ export interface Station {
 }
 
 export interface FirstRunFacts {
-  /** `ConnectionsView.ready_for_runs`: the background sign-in is on and GitHub is connected. */
-  ready: boolean | null;
+  /** The background sign-in is on and GitHub is connected (`ConnectionsView`); null until read. */
+  connected: boolean | null;
   /** The owner's turns in the conversation; null until it is read. */
   ownerTurns: number | null;
   /** The conversation has a reply in flight (`ConversationView.in_flight_turn_id`). */
@@ -34,8 +34,10 @@ export interface FirstRunStep {
   stations: Station[];
   /** The first station not yet done; null once a run has shipped. */
   current: StationId | null;
-  /** The run the tutorial follows: the first to ship, else the newest. */
+  /** The run the tutorial follows: the first to ship, else one still going, else the newest. */
   run: RunView | null;
+  /** That run ended without a pull request: it stopped (failed) or was cancelled or closed. */
+  ended: "stopped" | "cancelled" | null;
   /** The run proposal waiting in Needs you (the Approve station's card). */
   proposal: ApprovalView | null;
   /** A pending approval for a run (the Step in station's card). */
@@ -56,16 +58,29 @@ const LABEL: Record<StationId, string> = {
 };
 
 const WORKING_OR_LATER: ReadonlySet<RunView["stage"]> = new Set(["working", "publishing", "shipped"]);
+const GOING: ReadonlySet<RunView["state"]> = new Set([
+  "queued",
+  "dispatched",
+  "running",
+  "publishing",
+  "awaiting_input",
+  "needs_human",
+  "paused_auth",
+]);
+/** The asks a run stops and waits on (a flag on its output is reviewed, never waited on). */
+const WAITS_ON: ReadonlySet<ApprovalView["kind"]> = new Set(["command", "question"]);
 
 export function firstRunStep(f: FirstRunFacts): FirstRunStep {
   const shipped = f.runs.find((r) => r.pr !== null) ?? null;
+  const run = shipped ?? f.runs.find((r) => GOING.has(r.state)) ?? f.runs[0] ?? null;
+  const ended = run && !shipped && !GOING.has(run.state) ? (run.state === "failed" ? "stopped" : "cancelled") : null;
   const ids = new Set(f.runs.map((r) => r.run_id));
   const proposal = f.pending.find((a) => a.kind === "run_proposal") ?? null;
-  const ask = f.pending.find((a) => a.kind !== "run_proposal" && a.run_id !== null && ids.has(a.run_id)) ?? null;
+  const ask = f.pending.find((a) => WAITS_ON.has(a.kind) && a.run_id !== null && ids.has(a.run_id)) ?? null;
   const stepIn = ask !== null || f.steppedIn;
 
   const done: [StationId, boolean][] = [
-    ["connect", f.ready === true],
+    ["connect", f.connected === true],
     ["ask", (f.ownerTurns ?? 0) > 0 || f.runs.length > 0],
     ["approve", f.runs.length > 0],
     ["watch", f.runs.some((r) => WORKING_OR_LATER.has(r.stage))],
@@ -76,10 +91,20 @@ export function firstRunStep(f: FirstRunFacts): FirstRunStep {
   const current = stations.find((s) => !s.done)?.id ?? null;
 
   const drafting = current === "approve" && proposal === null && f.agentAnswering;
-  return { stations, current, run: shipped ?? f.runs[0] ?? null, proposal, ask, drafting, line: lineFor(current, drafting, proposal) };
+  const line = lineFor(current, drafting, proposal, ended);
+  return { stations, current, run, ended, proposal, ask, drafting, line };
 }
 
-function lineFor(current: StationId | null, drafting: boolean, proposal: ApprovalView | null): string {
+function lineFor(
+  current: StationId | null,
+  drafting: boolean,
+  proposal: ApprovalView | null,
+  ended: FirstRunStep["ended"]
+): string {
+  // A run that ended is never "starting" or "working", whatever station it reached
+  if (current !== null && current !== "connect" && current !== "ask" && ended) {
+    return ended === "stopped" ? "Your first run stopped." : "Your first run was cancelled.";
+  }
   switch (current) {
     case "connect":
       return "Connect Databricks and GitHub to start.";

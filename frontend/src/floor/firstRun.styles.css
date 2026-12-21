@@ -248,6 +248,11 @@
   color: var(--err);
 }
 
+/* The agent isn't ready yet: said plainly, not as an error */
+.fp-beam-wait {
+  color: var(--ink-secondary);
+}
+
 /* ---------------------------------------------------------------- the ghost of the first run */
 
 .fp-first-ghost {
@@ -596,7 +601,11 @@
     flex-wrap: wrap;
   }
 
-  .fp-shell .fp-first-examples .fp-first-example {
+  .fp-shell .fp-first-examples .fp-first-example,
+  .fp-shell .fp-first-foot .fp-text-btn,
+  .fp-shell .fp-first-ghost-cap .fp-text-btn,
+  .fp-shell .fp-first-strip-foot .fp-first-skip,
+  .fp-shell .fp-first-hint .fp-text-btn {
     min-height: 44px;
   }
 

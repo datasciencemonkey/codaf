@@ -15,6 +15,8 @@ export interface StartComposerProps {
   /** The send is the single next action on screen: draw it Lava (when there is text). */
   primary: boolean;
   error: string | null;
+  /** The agent can't take a message yet: the send waits, and says why. */
+  notReadyReason?: string | null;
 }
 
 export const START_PLACEHOLDER = "validate org/repo: what to check";
@@ -28,22 +30,24 @@ function VertexArrow() {
 }
 
 export const StartComposer = forwardRef<HTMLInputElement, StartComposerProps>(function StartComposer(
-  { text, onText, onSend, busy, primary, error },
+  { text, onText, onSend, busy, primary, error, notReadyReason = null },
   fieldRef
 ) {
   const formRef = useRef<HTMLFormElement>(null);
   const errorId = useId();
   const hasText = text.trim().length > 0;
+  const blocked = notReadyReason !== null;
+  const note = error ?? notReadyReason;
   return (
     <form
       ref={formRef}
       className="fp-beam"
       data-has-text={hasText || undefined}
-      data-primary={(primary && hasText) || undefined}
+      data-primary={(primary && hasText && !blocked) || undefined}
       aria-busy={busy || undefined}
       onSubmit={(e) => {
         e.preventDefault();
-        if (!hasText || busy) return;
+        if (!hasText || busy || blocked) return;
         onSend(formRef.current?.getBoundingClientRect() ?? null);
       }}
     >
@@ -57,18 +61,24 @@ export const StartComposer = forwardRef<HTMLInputElement, StartComposerProps>(fu
           readOnly={busy}
           autoComplete="off"
           spellCheck={false}
-          aria-describedby={error ? errorId : undefined}
+          aria-describedby={note ? errorId : undefined}
           onChange={(e) => onText(e.target.value)}
         />
       </label>
       <span className="fp-beam-wire" aria-hidden="true" />
-      <button type="submit" className="fp-vertex" disabled={!hasText || busy} aria-label={busy ? "Sending…" : "Send"}>
+      <button type="submit" className="fp-vertex" disabled={!hasText || busy || blocked} aria-label={busy ? "Sending…" : "Send"}>
         <VertexArrow />
       </button>
-      {error && (
+      {error ? (
         <p className="fp-beam-error" id={errorId} role="alert">
           {error}
         </p>
+      ) : (
+        notReadyReason && (
+          <p className="fp-beam-error fp-beam-wait" id={errorId}>
+            {notReadyReason}
+          </p>
+        )
       )}
     </form>
   );

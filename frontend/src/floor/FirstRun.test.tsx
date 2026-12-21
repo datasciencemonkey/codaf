@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
 import { FloorShell } from "./FloorShell";
@@ -95,18 +95,38 @@ describe("FirstRun", () => {
     expect(screen.getByRole("region", { name: /Working/ })).toBeTruthy();
   });
 
+  it("on a phone, hands off into the bottom sheet over an inert Floor", async () => {
+    const phone = (query: string) =>
+      ({ matches: query.includes("max-width: 640px"), media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList;
+    vi.stubGlobal("matchMedia", phone);
+    try {
+      renderFloor(connectedFirstRun());
+      const field = await screen.findByRole("textbox", { name: "Message to the agent" });
+      fireEvent.change(field, { target: { value: "validate acme/connector: check the User-Agent" } });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      await screen.findByRole("region", { name: "First run" });
+      expect(screen.getByRole("complementary", { name: "Agent" }).dataset.size).toBe("dock");
+      expect((document.querySelector(".fp-stage") as HTMLElement).hasAttribute("inert")).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("ends for good when skipped, and never shows to an install that already has runs", async () => {
     const { unmount } = renderFloor(createFakeApi("firstRun"));
     fireEvent.click(await screen.findByRole("button", { name: "Skip the walkthrough" }));
     await waitFor(() => expect(screen.queryByRole("list", { name: "Your first run" })).toBeNull());
     expect(window.localStorage.getItem("pf-first-run-done")).toBe("1");
-    expect(nextLine().textContent).toContain("Connect GitHub so runs can open pull requests.");
+    await waitFor(() => expect(nextLine().textContent).toContain("Connect GitHub so runs can open pull requests."));
     unmount();
 
     window.localStorage.clear();
     renderFloor(createFakeApi("runsInFlight"));
     await waitFor(() => expect(nextLine().textContent).toContain("runs working"));
     expect(screen.queryByRole("list", { name: "Your first run" })).toBeNull();
-    expect(window.localStorage.getItem("pf-first-run-done")).toBe("1");
+    // Written once the runs are read (an effect after that render)
+    await waitFor(() => expect(window.localStorage.getItem("pf-first-run-done")).toBe("1"));
   });
 });

@@ -37,6 +37,8 @@ export interface FirstRunProps {
   now: Date;
   /** The Next line carries no action, so the composer's send is the one next action (Lava). */
   sendIsNext: boolean;
+  /** `AgentView.agent.not_ready_reason` while the agent can't take a message; null when it can. */
+  notReadyReason: string | null;
   allowedHosts: readonly string[];
   onOpenGuardrails(): void;
   /** Bring Needs you up with its first card focused (the Next line's "Review"). */
@@ -134,12 +136,24 @@ function Hint({ state, allowedHosts, onReview }: Pick<FirstRunProps, "state" | "
     </button>
   );
   let text: ReactNode;
-  switch (step.current) {
+  // A run that ended is never "starting" or "working", whatever station it reached
+  const ended = step.current !== null && step.current !== "connect" && step.current !== "ask" ? step.ended : null;
+  switch (ended ? "ended" : step.current) {
+    case "ended":
+      text =
+        ended === "stopped" ? (
+          <>
+            {bay} stopped before it opened a pull request. See why, and try it again, in Needs you. {review}
+          </>
+        ) : (
+          `${bay} was cancelled. Ask the agent for another run to collect your first pull request.`
+        );
+      break;
     case "connect":
       text = "Starting a run needs both sign-ins.";
       break;
     case "ask":
-      text = "Sent. The agent is reading it.";
+      text = "Your message is with the agent; its reply is in the agent panel.";
       break;
     case "approve":
       text = step.proposal ? (
@@ -220,7 +234,17 @@ function useStationNews(stations: Station[]): string {
   return news;
 }
 
-export function FirstRun({ state, connections, flows, now, sendIsNext, allowedHosts, onOpenGuardrails, onReview }: FirstRunProps) {
+export function FirstRun({
+  state,
+  connections,
+  flows,
+  now,
+  sendIsNext,
+  notReadyReason,
+  allowedHosts,
+  onOpenGuardrails,
+  onReview,
+}: FirstRunProps) {
   const titleId = useId();
   const fieldRef = useRef<HTMLInputElement>(null);
   const [text, setText] = useState("");
@@ -233,10 +257,15 @@ export function FirstRun({ state, connections, flows, now, sendIsNext, allowedHo
   // the joined dots draw in once (§4.2 #19; a reload that is already connected draws them still)
   const wasConnected = useRef(connected);
   const [justConnected, setJustConnected] = useState(false);
+  const sectionRef = useRef<HTMLElement>(null);
   useEffect(() => {
     if (connected && !wasConnected.current && state.stage) {
       setJustConnected(true);
-      fieldRef.current?.focus({ preventScroll: true });
+      // Only from the stage itself (or nowhere): never out of an open dialog, such as Connections
+      const active = document.activeElement;
+      if (!active || active === document.body || sectionRef.current?.contains(active)) {
+        fieldRef.current?.focus({ preventScroll: true });
+      }
     }
     wasConnected.current = connected;
   }, [connected, state.stage]);
@@ -291,7 +320,7 @@ export function FirstRun({ state, connections, flows, now, sendIsNext, allowedHo
   }
 
   return (
-    <section className="fp-first" data-mode="stage" aria-labelledby={titleId}>
+    <section className="fp-first" data-mode="stage" aria-labelledby={titleId} ref={sectionRef}>
       <Track stations={step.stations} current={step.current} />
       <div className="fp-first-intro">
         <h2 className="fp-first-title" id={titleId}>
@@ -310,7 +339,9 @@ export function FirstRun({ state, connections, flows, now, sendIsNext, allowedHo
             <i />
             <i />
           </span>
-          Databricks and GitHub are connected. Runs can start.
+          {view && view.missing_tools.length > 0
+            ? `Databricks and GitHub are connected. This install is missing ${view.missing_tools.join(", ")}: ask whoever installed PartyFact.`
+            : "Databricks and GitHub are connected. Runs can start."}
         </p>
       )}
       <StartComposer
@@ -321,6 +352,7 @@ export function FirstRun({ state, connections, flows, now, sendIsNext, allowedHo
         busy={state.sending}
         primary={sendIsNext}
         error={state.sendError}
+        notReadyReason={notReadyReason}
       />
       <figure className="fp-first-ghost pf-tokens">
         <EventDisplaySvg model={EMPTY_EVENT} />

@@ -204,7 +204,7 @@ Flat. Depth is hairlines and one glass layer.
 
 ## Shapes
 
-- **3 px** (`--radius`) on controls, tags, kbd, verdicts, toasts. **0** on rows, sections, the Next line. **6 px** (`--radius-lg`) on popovers and sheets (0 when full-screen on phones). Circles only for dots and the switch.
+- **3 px** (`--radius`) on controls, tags, kbd, verdicts, toasts. **0** on rows, sections, the Next line. **6 px** (`--radius-lg`) on popovers and sheets (0 when full-screen on phones). Circles only for dots, the switch, the hold ring and the first-run request beam's send button (it sits on the detector's round core, as on Launch).
 - **Hairlines:** 1 px `--rule` replaces cards everywhere; dashed hairlines mean "not set up / unknown".
 - **State marks:** authored SVG, 16 px grid, 1.5 px stroke, `currentColor` (`StateMark.tsx`): queued (ring), starting (ring + quarter wedge), working (ring + dot), publishing (ring + three-quarter wedge), waiting (double ring), shipped (filled square), stopped (filled bar), cancelled (outlined square).
 - **Registration grid:** `.fp-shell::before`, 1 px dots at 24 px pitch, masked by a radial ellipse densest under the Floor column (half the dock and its gap left of centre on wide screens) so it fades toward the edges; fixed, non-interactive.
@@ -279,5 +279,5 @@ On one clock (`--beat` 70 ms): `--dur-1` 140 ms for hover and colour, `--dur-2` 
 - **Don't** put glass anywhere but the top bar and the agent panel at Wide and Full (and the Full rail), at 0.94.
 - **Don't** use `--ease-snap` for anything but approve and ship.
 - **Don't** use icon-font glyphs for state; use the authored 1.5 px SVG marks.
-- **Don't** use a radius other than 0, 3 px or 6 px.
+- **Don't** use a radius other than 0, 3 px or 6 px (circles only where Shapes lists them).
 - **Don't** set Lava as text on Oat (3.4:1); use Lava Ink.

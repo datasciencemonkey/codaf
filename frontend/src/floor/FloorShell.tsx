@@ -46,7 +46,12 @@ export function FloorShell() {
   const flows = useConnectionFlows(session, connections);
   const agent = useAgentView(session);
   // The first-run tutorial (S6): it reads the conversation only until it is over
-  const firstRun = useFirstRun(session, { runs: runs.view, pending: approvals.pending, connections: connections.view });
+  const firstRun = useFirstRun(session, {
+    runs: runs.view,
+    runsFailed: runs.error !== null,
+    pending: approvals.pending,
+    connections: connections.view,
+  });
   const { reconnecting } = useLiveSync(session, [
     connections.slice,
     approvals.slice,
@@ -194,6 +199,7 @@ export function FloorShell() {
               flows={flows}
               now={new Date(now)}
               sendIsNext={line.action === null}
+              notReadyReason={agent.view && !agent.view.agent.ready ? (agent.view.agent.not_ready_reason ?? "The agent isn't ready yet.") : null}
               allowedHosts={allowedHosts}
               onOpenGuardrails={() => navigate({ overlay: "guardrails", guardrailsRunId: undefined })}
               onReview={reviewNeedsYou}
@@ -246,7 +252,13 @@ export function FloorShell() {
       <Overlay open={route.overlay === "agent"} kind="sheet" title="Agent" onClose={closeOverlay}>
         <AgentSheet agent={agent} onSignIn={() => act("sign_in")} />
       </Overlay>
-      <Overlay open={route.overlay === "guardrails"} kind="sheet" title="Guardrails" onClose={closeOverlay}>
+      <Overlay
+        open={route.overlay === "guardrails"}
+        kind="sheet"
+        title="Guardrails"
+        // Opened from a run's guardrail line: closing goes back to that run
+        onClose={() => navigate({ overlay: null, focusedRunId: route.guardrailsRunId ?? null })}
+      >
         <GuardrailsSheet run={runs.view?.runs.find((r) => r.run_id === route.guardrailsRunId) ?? null} />
       </Overlay>
     </div>

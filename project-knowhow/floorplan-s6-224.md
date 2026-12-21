@@ -23,17 +23,22 @@ Builds on S0 (`floorplan-s0-201.md`), S3's cards (`floorplan-s3-211.md`), S4's c
 ## Every station from real state
 | Station | Done when |
 |---|---|
-| Connect | `ConnectionsView.ready_for_runs` (background on, GitHub connected, no missing tools) |
+| Connect | the background sign-in is `on` and GitHub is `connected` (spec §2.9; not `ready_for_runs`, which also needs every required tool: a missing tool is said on the joined line instead) |
 | Ask | an owner turn in `GET /api/conversation`, or any run exists |
 | Approve | any run exists |
 | Watch | a run's `stage` is working, publishing or shipped |
-| Step in | shown only once a pending non-proposal approval names one of the runs; done when none is pending |
+| Step in | shown only once a pending `command` or `question` names one of the runs (what a run stops and waits on; a judge flag is reviewed, never waited on, and could leave the station undecidable); done when none is pending |
 | Collect | a run has a `pr` |
 
 - **Step in needs one remembered fact.** After the decision nothing in the views says an approval
   ever arose, so `steppedIn` is set (during render) the first time one is seen. A reload after the
   decision drops the station from the track; that is honest, not lost state.
 - **Ask counts any run too**: a run can only exist if someone asked, even from the old workstation.
+- **A run that ended is never "starting" or "working".** The backend gives a stopped run the
+  furthest `stage` it reached, so the stations alone would leave a failed or cancelled first run
+  at Watch or Collect with "Your first run is working." The tutorial follows the first shipped
+  run, else one still going, else the newest, and says `ended` ("Your first run stopped." with
+  "See why, and try it again, in Needs you"; "was cancelled", ask for another). Found by review.
 - **The gate.** Done → never. Runs not read yet → wait. Started in this browser → show (its own
   first run must not count as "the install already had runs"). Otherwise show only on an empty
   install (`runs` empty and `shipped_total` 0); an install with history writes done and never sees
@@ -68,13 +73,25 @@ Builds on S0 (`floorplan-s0-201.md`), S3's cards (`floorplan-s3-211.md`), S4's c
   which would sit on the stage's detector and be a second composer. FloorShell passes
   `held={firstRun.holdsPanel}`; the panel keeps all its state and its receiver but renders nothing.
   `holdsPanel` is also true while the gate still waits (runs not read) and this browser is not past
-  the tutorial, so the dock never flashes in and out on a first visit.
+  the tutorial, so the dock never flashes in and out on a first visit; a failed runs read releases
+  it, so the panel never stays hidden behind an error.
+- **`covers` must include `!held`.** The receiver opens the panel while it is still held, so on a
+  phone `covers` (the sheet makes the Floor inert) turned true while `panelRef` was null, and the
+  layout effect never ran again when `held` dropped: the Floor stayed focusable behind the sheet.
+  Folding `!held` into `covers` makes the change that matters fire the effect. Found by review;
+  `FirstRun.test.tsx` stubs `matchMedia` for the phone.
+- The stage's composer honours `AgentView.agent.not_ready_reason` like the panel's own: the send
+  waits and the reason shows under the beam.
 - **The FLIP** (§4.2 #1) is translation only, from `from` to `.fp-agent-foot`, 420 ms `expo.out`,
   in a layout effect keyed on `open` and `held` (the panel is held when the receiver dispatches
   `open`, so the effect fires when `held` drops). No scale: scaling the composer squashes its text.
   `scope.play` skips it under reduced motion.
 - S2's `send` returns true even when the turn fails (it shows its own error turn), so "Couldn't send
-  that." on the stage means only that no panel could take it.
+  that." on the stage means only that no panel could take it, and the strip's Ask hint says only
+  where the message is ("its reply is in the agent panel"), never that it was sent.
+- **The conversation read is not polled.** It is bound to the session's full refresh only: the
+  pinned-tab poll is a `Promise.all`, so one failing `/api/conversation` would stop every slice and
+  flip the Next line to "Can't reach PartyFact." for the whole tutorial.
 
 ## Pitfalls
 - **An example's selection must land in the same commit.** Selecting `org/repo` in a
@@ -87,6 +104,9 @@ Builds on S0 (`floorplan-s0-201.md`), S3's cards (`floorplan-s3-211.md`), S4's c
   does) and wrap the figure in `.pf-tokens` for the `--pf-*` colours until S9 moves them to `:root`.
 - **floor.css's reduced-motion rule only zeroes transitions.** A keyframe animation (the joined dots)
   needs its own `animation: none`.
+- **Focus moves to the composer when Connect fills only from the stage or the body**, never out of
+  an open dialog (the Connections popover is `aria-modal`).
+- Closing a run's Guardrails sheet goes back to that run (`focusedRunId: guardrailsRunId`).
 - **Every animation from a state change, not a mount.** The joined dots draw in only when Connect
   turns done while the page is open (`data-fresh`); a reload that is already connected draws them still.
 - **S2's CUJ ran on an empty install**, which now opens on the tutorial with the panel held: it opens
@@ -108,7 +128,7 @@ Builds on S0 (`floorplan-s0-201.md`), S3's cards (`floorplan-s3-211.md`), S4's c
   (about 45 s of real time; the Floor's runs poll is 15 s).
 
 ## Tests
-- vitest: `firstRunStep.test.ts` (5), `FirstRun.test.tsx` (3), `GuardrailsSheet.test.tsx` (2),
+- vitest: `firstRunStep.test.ts` (6), `FirstRun.test.tsx` (4), `GuardrailsSheet.test.tsx` (2),
   `agentHandoff.test.tsx` (1), one FloorShell test (the sheet from a run), cases added to
   `nextLine.test.ts`, `useFloorRoute.test.ts`, `ApprovalCard.test.tsx`.
 - CUJ: `test_floor_first_run_in_real_chrome` (live backend, real secure-code IdP and mock GitHub

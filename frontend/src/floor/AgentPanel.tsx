@@ -218,7 +218,8 @@ export function AgentPanel({
   }, [inFlight, conversation.turns]);
 
   // Wide and Full (and the phone sheet) cover the Floor: it dims and goes inert
-  const covers = COVERS.has(size) || (phone && open);
+  // Held (the first-run stage owns the composer), it covers nothing; when it appears, it may
+  const covers = !held && (COVERS.has(size) || (phone && open));
   useLayoutEffect(() => {
     const floor = panelRef.current?.parentElement?.querySelector<HTMLElement>(":scope > .fp-stage");
     if (!floor) return;
