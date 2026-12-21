@@ -5,6 +5,9 @@
 * ``PUT /api/skills/settings``: pick the catalog (first run; the default is the workspace
   default catalog). The schema is always ``partyfact_<user_short>``.
 * ``POST /api/skills/publish-vendored``: publish the 57 vendored skills (background task).
+  Optional since #264: the chat agent reads them from the app bundle (``codaf.skills.builtin``)
+  and every run unpacks them, so this only shares them into the owner's schema for other
+  Skills MCP clients. It no longer changes the Agent view's ``builtin`` state.
 * ``POST /api/skills/additions``: validate an upload, a GitHub URL or a UC skill name into a
   **pending** addition. Nothing is published yet.
 * ``GET /api/skills/additions/{id}``: the approval preview (SKILL.md as plain text).

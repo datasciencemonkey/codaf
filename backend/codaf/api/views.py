@@ -452,13 +452,24 @@ class SkillView(View):
 
 
 class BuiltinSkills(View):
-    state: Literal["off", "turning_on", "on"]
+    state: Literal["off", "turning_on", "on"] = Field(
+        description=(
+            "Always on since #264: the chat agent reads them from the app bundle and every run"
+            " unpacks them, with no catalog and no publish"
+        )
+    )
     count: int
-    can_turn_on: bool
-    blocked_reason: str | None
-    destination: str | None = Field(description="catalog.schema they publish to")
+    can_turn_on: bool = Field(description="False since #264: there is nothing to turn on")
+    blocked_reason: str | None = Field(description="Null since #264: nothing blocks them")
+    destination: str | None = Field(
+        description=(
+            "catalog.schema that sharing them to Unity Catalog (POST"
+            " /api/skills/publish-vendored, optional since #264) publishes to"
+        )
+    )
     failed_reason: str | None = Field(
-        description="Why the last turn-on failed, while they are off; app-written (#233)"
+        description="Why the last turn-on failed, while they are off; app-written (#233)."
+        " Null since #264"
     )
 
 
