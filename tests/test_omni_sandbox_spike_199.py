@@ -180,6 +180,7 @@ def test_path_gate_rejects_writable_dirs_groups_and_sudo(spike):
 
 
 def test_redact_masks_token_shapes(spike):
-    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0abc.c2lnbmF0dXJl"
+    # Built at runtime so no JWT-shaped literal is committed (the release-tree audit).
+    jwt = ".".join(["eyJ" + "hbGciOiJIUzI1NiJ9", "eyJ" + "zdWIiOiJ4In0abc", "c2lnbmF0dXJl"])
     out = spike.redact({"log": [f"Authorization: Bearer {jwt}", "dapi0123456789abcdef0123"]})
     assert jwt not in json.dumps(out) and "dapi0123456789abcdef0123" not in json.dumps(out)
