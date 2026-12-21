@@ -203,6 +203,7 @@ class HardeningFailedError(RuntimeError):
     ) -> None:
         self.attempt_id = attempt_id
         self.checks = tuple(checks)
+        self.detail = detail
         seen = {c.name for c in self.checks}
         self.failed: tuple[PreflightCheckName, ...] = tuple(
             [c.name for c in self.checks if not c.passed]

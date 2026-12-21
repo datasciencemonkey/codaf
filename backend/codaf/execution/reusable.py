@@ -41,6 +41,28 @@ MAX_REUSABLE_SANDBOXES = 3
 REUSABLE_IDLE_TIMEOUT_SECONDS = 4 * 3600
 REASON_MAX_CHARS = 500
 
+# #290, as sandbox-agent in a reused Sandbox. kill(-1) ends every other process of the uid
+# (never the caller; root's are out of reach), so nothing an earlier run left keeps running, and
+# no process started before a (re)hardening keeps the groups it removed. Then it clears what a
+# later process loads on its own: Python's user site, on the persisted home and read by every
+# python that is not -I (the image's boot-time `ug configure` too, which after a restart runs
+# while sudo is back), and Codex's global instructions. "$1" = start also empties the skill dirs
+# (the run's are unpacked next) and refuses a setuid or setgid file under the home.
+REUSED_RESET_SH = (
+    'kill -KILL -1 2>/dev/null; '
+    'rm -rf -- "$HOME"/.local/lib/python3* "$HOME"/.pfx/AGENTS.md "$HOME"/.pfx/AGENTS.override.md; '
+    '[ "$1" = start ] || { echo PF_OK; exit 0; }; '
+    'rm -rf -- "$HOME/.claude/skills" "$HOME/.agents/skills"; '
+    'f=$(find "$HOME" -xdev -type f -perm /6000 -print -quit 2>/dev/null); '
+    'if [ -n "$f" ]; then echo "PF_FAIL setuid or setgid file under the home"; else echo PF_OK; fi'
+)
+
+
+def reused_reset_argv(phase: Literal["start", "end"]) -> tuple[str, ...]:
+    """``start``: before a run (the prepare); ``end``: the run's attempt is over (cleanup)."""
+    return ("/bin/sh", "-c", REUSED_RESET_SH, "pf-reset", phase)
+
+
 _BOX_COLUMNS = (
     "sandbox_id, owner_user, status, status_reason, hardening, created_at, ready_at, deleted_at"
 )

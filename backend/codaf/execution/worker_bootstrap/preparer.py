@@ -52,7 +52,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Literal, NoReturn, TypeVar
 
-from codaf.execution.reusable import Hardening
+from codaf.execution.reusable import Hardening, reused_reset_argv
 from codaf.execution.worker_bootstrap import files as fixed_files
 from codaf.execution.worker_bootstrap.preflight import SUDO_ARGV, run_preflight
 from codaf.execution.worker_bootstrap.script import (
@@ -155,27 +155,6 @@ for w in data.get("warehouses") or []:
         best = best or w["id"]
 print(best)
 """
-
-# #290, as sandbox-agent in a reused Sandbox. kill(-1) ends every other process of the uid
-# (never the caller; root's are out of reach), so nothing an earlier run left keeps running, and
-# no process started before a (re)hardening keeps the groups it removed. Then it clears what a
-# later process loads on its own: Python's user site, on the persisted home and read by every
-# python that is not -I (the image's boot-time `ug configure` too, which after a restart runs
-# while sudo is back), and Codex's global instructions. "$1" = start also empties the skill dirs
-# (the run's are unpacked next) and refuses a setuid or setgid file under the home.
-REUSED_RESET_SH = (
-    'kill -KILL -1 2>/dev/null; '
-    'rm -rf -- "$HOME"/.local/lib/python3* "$HOME"/.pfx/AGENTS.md "$HOME"/.pfx/AGENTS.override.md; '
-    '[ "$1" = start ] || { echo PF_OK; exit 0; }; '
-    'rm -rf -- "$HOME/.claude/skills" "$HOME/.agents/skills"; '
-    'f=$(find "$HOME" -xdev -type f -perm /6000 -print -quit 2>/dev/null); '
-    'if [ -n "$f" ]; then echo "PF_FAIL setuid or setgid file under the home"; else echo PF_OK; fi'
-)
-
-
-def reused_reset_argv(phase: Literal["start", "end"]) -> tuple[str, ...]:
-    return ("/bin/sh", "-c", REUSED_RESET_SH, "pf-reset", phase)
-
 
 USER_LAUNCH_PATHS = {
     AgentHarness.CLAUDE: ".claude/settings.json",

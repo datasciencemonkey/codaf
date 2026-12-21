@@ -522,7 +522,7 @@ MIGRATION_V152_SQL: tuple[str, ...] = (
 # that block. A reusable Sandbox's id is chosen and recorded here before the Sandbox exists, so
 # ownership always comes from this row, never from a name alone. The owner's setting picks one
 # of them (or none: a new Sandbox for each run, the default when there is no row). One reusable
-# Sandbox hosts many attempts, so an attempt row is keyed by its attempt id from now on.
+# Sandbox hosts many attempts, so an attempt row is keyed by (Sandbox, attempt) from now on.
 MIGRATION_V153_SQL: tuple[str, ...] = (
     """
     CREATE TABLE IF NOT EXISTS codaf.reusable_sandboxes (
@@ -565,7 +565,7 @@ MIGRATION_V153_SQL: tuple[str, ...] = (
     "ALTER TABLE codaf.sandbox_attempts DROP CONSTRAINT IF EXISTS sandbox_attempts_pkey",
     """
     ALTER TABLE codaf.sandbox_attempts
-        ADD CONSTRAINT sandbox_attempts_pkey PRIMARY KEY (attempt_id)
+        ADD CONSTRAINT sandbox_attempts_pkey PRIMARY KEY (sandbox_id, attempt_id)
     """,
     # A run Sandbox still hosts exactly one attempt
     """
