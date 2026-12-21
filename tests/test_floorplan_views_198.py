@@ -15,6 +15,7 @@ import httpx
 import psycopg
 import pytest
 
+from codaf.api import floorplan
 from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.auth.secure_code import SecureCodeSignIn
@@ -24,7 +25,7 @@ from codaf.github.vault import GitHubTokenVault
 from codaf.memory.conversation import owner_conversation_id
 from codaf.protocols import FakeCredentialBroker
 from codaf.skills import store
-from codaf.skills.bundle import bundle_from_files
+from codaf.skills.bundle import MAX_ARCHIVE_BYTES, bundle_from_files
 from codaf.skills.publish import vendored_bundles
 from codaf.skills.service import SkillsAccess
 from secure_code_idp import SecureCodeIdP
@@ -800,9 +801,10 @@ async def test_agent_signed_out_lists_builtin_skills_off_and_the_worker(
     assert {s["status"] for s in builtin} == {"off"}
     assert view["builtin"] == {"state": "off", "count": len(builtin), "can_turn_on": False,
                                "blocked_reason": "Sign in with a code first.",
-                               "destination": None}
+                               "destination": None, "failed_reason": None}
     assert view["skills_location"] == {"catalog": None, "schema": None, "can_write": False,
-                                       "blocked_reason": "Sign in with a code first."}
+                                       "blocked_reason": "Sign in with a code first.",
+                                       "default_catalog": None, "list_failed_reason": None}
     assert view["worker"] == {"paused": False, "online": None, "last_seen_at": None}
     prefs = {p["preference_id"]: p for p in view["preferences"]}
     assert (prefs["p1"]["origin"], prefs["p1"]["status"], prefs["p1"]["scope_repo"]) == (
@@ -850,6 +852,68 @@ async def test_agent_signed_in_lists_uc_added_and_pending_skills(
     assert review["skill_md"] == GOOD_MD.decode() and review["files"][0]["path"] == "SKILL.md"
     # Approving echoes the hash of exactly what was reviewed
     assert review["bundle_sha256"] == pending["bundle_sha256"] and review["text_files"] == []
+
+
+async def test_agent_prefills_the_workspace_default_catalog_until_one_is_saved(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    fake = FakeUc(default_catalog="main")
+    app = _app(db_conn)
+    app.state.skills_access = SkillsAccess(
+        provider=_Provider(True), workspace_host="https://ws", transport=fake.transport()
+    )
+
+    assert (await _json(app, "/api/agent"))["skills_location"]["default_catalog"] == "main"
+    await store.save_settings(db_conn, owner=OWNER, team_id="t1", catalog="dev",
+                              schema="partyfact_owner")
+    location = (await _json(app, "/api/agent"))["skills_location"]
+    assert (location["catalog"], location["default_catalog"]) == ("dev", None)
+
+
+async def test_agent_says_why_built_in_skills_failed_and_when_uc_could_not_be_read(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """#233: a failed read is not "no skills"; a schema not created yet is."""
+    fake = FakeUc()
+    fake.schemas.add("main.partyfact_owner")
+    fake.fail[("GET", "/api/2.1/unity-catalog/skills")] = 500
+    await store.save_settings(db_conn, owner=OWNER, team_id="t1", catalog="main",
+                              schema="partyfact_owner")
+    detail = "Unity Catalog upload skill file failed (HTTP 403, PERMISSION_DENIED)"
+    await store.set_vendored_result(db_conn, owner=OWNER, status="failed", detail=detail)
+    app = _app(db_conn)
+    app.state.skills_access = SkillsAccess(
+        provider=_Provider(True), workspace_host="https://ws", transport=fake.transport()
+    )
+
+    view = await _json(app, "/api/agent")
+
+    assert (view["builtin"]["state"], view["builtin"]["failed_reason"]) == ("off", detail)
+    assert view["skills_location"]["list_failed_reason"] == (
+        "Couldn't read the skills in main.partyfact_owner. Try again.")
+    fake.fail.clear()
+    fake.schemas.clear()  # not created yet: a 404, which is none
+    assert (await _json(app, "/api/agent"))["skills_location"]["list_failed_reason"] is None
+
+
+async def test_agent_counts_every_pending_review_beyond_those_shown(
+    db_conn: psycopg.AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(floorplan, "PENDING_REVIEWS", 1)
+    ids = [
+        (await store.create_addition(
+            db_conn, owner=OWNER, team_id="t1", source_kind="upload", source_ref="x.zip",
+            bundle=bundle_from_files([("SKILL.md", GOOD_MD)]),
+        ))["addition_id"]
+        for _ in range(2)
+    ]
+    app = _app(db_conn)
+    app.state.skills_access = SkillsAccess(provider=_Provider(False), workspace_host="https://ws")
+
+    view = await _json(app, "/api/agent")
+
+    assert [r["addition_id"] for r in view["pending_skills"]] == ids[1:]  # the newest
+    assert (view["pending_total"], view["max_upload_bytes"]) == (2, MAX_ARCHIVE_BYTES)
 
 
 async def test_agent_lists_every_published_added_skill_however_many_came_after(

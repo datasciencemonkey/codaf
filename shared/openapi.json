@@ -2776,6 +2776,30 @@
             },
             "type": "array",
             "title": "Preferences"
+          },
+          "pending_total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Total",
+            "description": "Every pending addition; pending_skills shows the newest 10 (#233)"
+          },
+          "max_upload_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Upload Bytes",
+            "description": "The largest skill file an upload may send (#233)"
           }
         },
         "additionalProperties": false,
@@ -2787,7 +2811,9 @@
           "skills_location",
           "pending_skills",
           "worker",
-          "preferences"
+          "preferences",
+          "pending_total",
+          "max_upload_bytes"
         ],
         "title": "AgentView"
       },
@@ -3316,6 +3342,18 @@
             ],
             "title": "Destination",
             "description": "catalog.schema they publish to"
+          },
+          "failed_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failed Reason",
+            "description": "Why the last turn-on failed, while they are off; app-written (#233)"
           }
         },
         "additionalProperties": false,
@@ -3325,7 +3363,8 @@
           "count",
           "can_turn_on",
           "blocked_reason",
-          "destination"
+          "destination",
+          "failed_reason"
         ],
         "title": "BuiltinSkills"
       },
@@ -5315,6 +5354,30 @@
               }
             ],
             "title": "Blocked Reason"
+          },
+          "default_catalog": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Catalog",
+            "description": "The workspace default catalog, to prefill the field while none is saved; null once one is saved, signed out, or when the workspace has none (#233)"
+          },
+          "list_failed_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "List Failed Reason",
+            "description": "Set when the skills in catalog.schema could not be read, so their absence is not \"none\"; null when they were read or there was nothing to read (#233)"
           }
         },
         "additionalProperties": false,
@@ -5323,7 +5386,9 @@
           "catalog",
           "schema",
           "can_write",
-          "blocked_reason"
+          "blocked_reason",
+          "default_catalog",
+          "list_failed_reason"
         ],
         "title": "SkillsLocation"
       },

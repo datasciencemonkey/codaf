@@ -141,6 +141,20 @@ async def list_additions(conn: Any, owner: str) -> list[dict[str, Any]]:
     return [_addition(r) for r in await cur.fetchall()]
 
 
+async def pending_additions(conn: Any, owner: str, limit: int) -> tuple[list[str], int]:
+    """The ids of the newest ``limit`` pending additions, and how many are pending in all."""
+    cur = await conn.execute(
+        """
+        SELECT addition_id, COUNT(*) OVER () FROM codaf.skill_additions
+        WHERE launched_by = %s AND status = 'pending'
+        ORDER BY created_at DESC, addition_id LIMIT %s
+        """,
+        (owner, limit),
+    )
+    rows = await cur.fetchall()
+    return [r[0] for r in rows], int(rows[0][1]) if rows else 0
+
+
 async def get_addition(conn: Any, owner: str, addition_id: str) -> dict[str, Any] | None:
     """One addition plus, while pending, every text file in full for the approval preview.
 

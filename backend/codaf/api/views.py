@@ -442,6 +442,9 @@ class BuiltinSkills(View):
     can_turn_on: bool
     blocked_reason: str | None
     destination: str | None = Field(description="catalog.schema they publish to")
+    failed_reason: str | None = Field(
+        description="Why the last turn-on failed, while they are off; app-written (#233)"
+    )
 
 
 class SkillsLocation(View):
@@ -449,6 +452,18 @@ class SkillsLocation(View):
     schema_: str | None = Field(alias="schema")
     can_write: bool
     blocked_reason: str | None
+    default_catalog: str | None = Field(
+        description=(
+            "The workspace default catalog, to prefill the field while none is saved; null once"
+            " one is saved, signed out, or when the workspace has none (#233)"
+        )
+    )
+    list_failed_reason: str | None = Field(
+        description=(
+            "Set when the skills in catalog.schema could not be read, so their absence is not"
+            " \"none\"; null when they were read or there was nothing to read (#233)"
+        )
+    )
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True, serialize_by_alias=True)
 
@@ -519,6 +534,12 @@ class AgentView(View):
     pending_skills: list[SkillAdditionView]
     worker: WorkerView
     preferences: list[PreferenceView]
+    pending_total: int | None = Field(
+        description="Every pending addition; pending_skills shows the newest 10 (#233)"
+    )
+    max_upload_bytes: int | None = Field(
+        description="The largest skill file an upload may send (#233)"
+    )
 
 
 # --- Live event frames (shared/events.schema.json) -------------------------------------------
