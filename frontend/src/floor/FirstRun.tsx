@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ConnectionsView } from "../api/types";
 import { EventDisplaySvg } from "../home/eventDisplay/EventDisplaySvg";
 import { EMPTY_EVENT } from "../home/eventDisplay/model";
@@ -54,7 +54,9 @@ const REPO_SLOT = "org/repo";
 const STATE_WORD = { done: "done", current: "now", todo: "not yet" } as const;
 
 function Track({ stations, current }: { stations: Station[]; current: StationId | null }) {
+  const now = stations.findIndex((s) => s.id === current);
   return (
+    <div className="fp-first-trackbox">
     <ol className="fp-first-track" aria-label="Your first run" data-count={stations.length}>
       {stations.map((s, i) => {
         const state = s.done ? "done" : s.id === current ? "current" : "todo";
@@ -77,6 +79,13 @@ function Track({ stations, current }: { stations: Station[]; current: StationId 
         );
       })}
     </ol>
+    {/* Phones show five dots; the station that is now gets its name on one line under them */}
+    {now >= 0 && (
+      <p className="fp-first-now" aria-hidden="true">
+        <span className="fp-first-station-n">{String(now + 1).padStart(2, "0")}</span> {stations[now].label}
+      </p>
+    )}
+    </div>
   );
 }
 
@@ -227,17 +236,21 @@ export function FirstRun({ state, connections, flows, now, sendIsNext, allowedHo
     wasConnected.current = connected;
   }, [connected, state.stage]);
 
+  // An example lands in the field with its "org/repo" selected, in the same commit, so the very
+  // next key press types over it
+  const [picked, setPicked] = useState<{ text: string } | null>(null);
   const fill = (example: string) => {
     setText(example);
-    window.requestAnimationFrame(() => {
-      const field = fieldRef.current;
-      if (!field) return;
-      field.focus();
-      const at = example.indexOf(REPO_SLOT);
-      if (at >= 0) field.setSelectionRange(at, at + REPO_SLOT.length);
-      else field.setSelectionRange(example.length, example.length);
-    });
+    setPicked({ text: example });
   };
+  useLayoutEffect(() => {
+    const field = fieldRef.current;
+    if (!picked || !field) return;
+    field.focus();
+    const at = picked.text.indexOf(REPO_SLOT);
+    if (at >= 0) field.setSelectionRange(at, at + REPO_SLOT.length);
+    else field.setSelectionRange(picked.text.length, picked.text.length);
+  }, [picked]);
 
   const send = (from: DOMRect | null) => {
     void state.send(text, from).then((sent) => sent && setText(""));
@@ -257,13 +270,15 @@ export function FirstRun({ state, connections, flows, now, sendIsNext, allowedHo
             First run
           </h2>
           <Track stations={step.stations} current={step.current} />
+        </div>
+        <div className="fp-first-strip-foot">
+          <Hint state={state} allowedHosts={allowedHosts} onReview={onReview} />
           {step.current !== null && (
             <button type="button" className="fp-text-btn fp-first-skip" onClick={state.skip}>
               Skip the walkthrough
             </button>
           )}
         </div>
-        <Hint state={state} allowedHosts={allowedHosts} onReview={onReview} />
         {step.current === "connect" && view && <ConnectCards view={view} flows={flows} now={now} />}
         {live}
       </section>
