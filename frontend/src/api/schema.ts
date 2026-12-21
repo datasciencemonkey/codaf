@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:b5e257cc79d85db3d06bfde298bc17c9504c8f99371d89404a389e3de7582c8c
+// shared/openapi.json sha256:4d83ecd4e9cafca1aa1ceba00ac89a7156757d28fe8583ab03c0e8b73f564583
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -449,9 +449,7 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            [key: string]: unknown;
-                        };
+                        "application/json": components["schemas"]["ProposalApprovedReply"];
                     };
                 };
                 /** @description Validation Error */
@@ -851,9 +849,7 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            [key: string]: unknown;
-                        };
+                        "application/json": components["schemas"]["RetryReply"];
                     };
                 };
                 /** @description Validation Error */
@@ -3789,7 +3785,10 @@ export interface components {
             default_branch: string;
             /** Skills */
             skills?: string[];
-            /** Mcp Services */
+            /**
+             * Mcp Services
+             * @description Not used: workers load no factory MCP services (#259)
+             */
             mcp_services?: string[];
             /**
              * Execution Target
@@ -3890,13 +3889,27 @@ export interface components {
             /** Blocked */
             blocked: boolean;
         };
+        /** LaunchedTicket */
+        LaunchedTicket: {
+            /** Issue Number */
+            issue_number: number;
+            /** Launch Status */
+            launch_status: string;
+            /** Run Id */
+            run_id: string | null;
+            /** Run State */
+            run_state: string | null;
+            /** Already Active */
+            already_active: boolean;
+        };
         /** NeedsYou */
         NeedsYou: {
             /**
              * Reason
+             * @description connect_github: a queued run the worker holds until GitHub is connected (#258), on an install whose GitHub is not set up too (ConnectionsView.github.state not_set_up). The token is in memory only, so every app restart disconnects it
              * @enum {string}
              */
-            reason: "approval" | "stopped" | "sign_in";
+            reason: "approval" | "stopped" | "sign_in" | "connect_github";
             /**
              * Approval Ids
              * @description ApprovalView.approval_id values for this run
@@ -3955,6 +3968,23 @@ export interface components {
              * @description one_repo with a null scope_repo: its repo is no longer known (#233)
              */
             scope: ("all_repos" | "one_repo") | null;
+        };
+        /**
+         * ProposalApprovedReply
+         * @description ``POST /api/proposals/{intake_id}/approve``: every ticket's run, in issue order.
+         */
+        ProposalApprovedReply: {
+            /** Intake Id */
+            intake_id: number;
+            /**
+             * State
+             * @constant
+             */
+            state: "approved";
+            /** Factory Id */
+            factory_id: string;
+            /** Tickets */
+            tickets: components["schemas"]["LaunchedTicket"][];
         };
         /** ProposalTicketApproval */
         ProposalTicketApproval: {
@@ -4066,6 +4096,18 @@ export interface components {
             shipped: number;
             /** Last Event At */
             last_event_at: string | null;
+        };
+        /**
+         * RetryReply
+         * @description ``POST /api/runs/{run_id}/retry``: the new attempt's run.
+         */
+        RetryReply: {
+            /** Run Id */
+            run_id: string;
+            /** Parent Run Id */
+            parent_run_id: string;
+            /** Attempt */
+            attempt: number;
         };
         /** RunEndView */
         RunEndView: {
