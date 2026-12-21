@@ -1090,6 +1090,7 @@ def test_floor_first_run_in_real_chrome(
         sheet.get_by_role("heading", name=layers).wait_for()
         assert sheet.get_by_role("region", name="What these layers do not catch").is_visible()
         assert page.evaluate("location.hash") == "#floor/guardrails"
+        page.wait_for_timeout(500)  # the sheet's entry motion has landed
         page.screenshot(path=str(shots / "224-guardrails-1440x900-light.png"))
         page.keyboard.press("Escape")
         sheet.wait_for(state="detached")
