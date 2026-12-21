@@ -29,6 +29,18 @@
   aspect-ratio: 1;
 }
 
+/* At 96 px the drawing's own strokes scale to a hair: draw its rings at 1 px on screen instead */
+.fp-guard-fig .pf-det-ring,
+.fp-guard-fig .pf-det-ring-strong,
+.fp-guard-fig .pf-det-core,
+.fp-guard-fig .pf-det-sector {
+  vector-effect: non-scaling-stroke;
+}
+
+.fp-guard-fig .pf-det-module {
+  display: none;
+}
+
 .fp-guard-fig .pf-det > g > .pf-det-ring,
 .fp-guard-fig .pf-det > g > .pf-det-ring-strong {
   transition:
@@ -43,7 +55,7 @@
 .fp-guard-fig[data-ring="4"] .pf-det > g:nth-of-type(4) > .pf-det-ring,
 .fp-guard-fig[data-ring="5"] .pf-det > g:nth-of-type(5) > .pf-det-ring-strong {
   stroke: var(--pf-ink);
-  stroke-width: 6;
+  stroke-width: 2;
 }
 
 /* The ring numbers and quadrant names are unreadable at this size */
