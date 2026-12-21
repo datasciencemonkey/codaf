@@ -16,14 +16,18 @@ import psycopg
 import pytest
 
 from codaf.app import create_main_app
+from codaf.auth.middleware import issue_csrf_token
 from codaf.auth.secure_code import SecureCodeSignIn
 from codaf.config import load_settings
+from codaf.genie.client import GenieOneClient
+from codaf.github.vault import GitHubTokenVault
 from codaf.memory.conversation import owner_conversation_id
 from codaf.protocols import FakeCredentialBroker
 from codaf.skills import store
 from codaf.skills.bundle import bundle_from_files
 from codaf.skills.publish import vendored_bundles
 from codaf.skills.service import SkillsAccess
+from secure_code_idp import SecureCodeIdP
 from skills_support import FakeUc
 from test_skill_bundle_187 import GOOD_MD
 from test_skills_api_187 import _Provider
@@ -47,6 +51,18 @@ async def _get(app: Any, path: str) -> httpx.Response:
         transport=httpx.ASGITransport(app=app, client=("203.0.113.5", 44444)), base_url=BASE_URL
     ) as client:
         return await client.get(path, headers={"X-Forwarded-User": OWNER})
+
+
+async def _post(app: Any, path: str, body: Any = None) -> httpx.Response:
+    headers = {
+        "X-Forwarded-User": OWNER,
+        "Origin": BASE_URL,
+        "X-CoDAF-CSRF": issue_csrf_token(app.state.settings.csrf_secret, OWNER),
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("203.0.113.5", 44444)), base_url=BASE_URL
+    ) as client:
+        return await client.post(path, headers=headers, json=body)
 
 
 async def _json(app: Any, path: str) -> Any:
@@ -161,6 +177,82 @@ async def _blocked_command(
     return int(row[0])
 
 
+async def _answer(
+    db: psycopg.AsyncConnection, run_id: str, by: str = OWNER, hours_ago: int = 0
+) -> None:
+    await db.execute(
+        """
+        INSERT INTO codaf.messages
+          (team_id, launched_by, factory_id, run_id, direction, body, at, answered_at)
+        VALUES ('t1', %s, 'f1', %s, 'owner_to_run', 'use read:org',
+                NOW() - make_interval(hours => %s), NOW() - make_interval(hours => %s))
+        """,
+        (by, run_id, hours_ago, hours_ago),
+    )
+
+
+async def _decided_of_every_kind(
+    db: psycopg.AsyncConnection, by: str, tag: str, issue: int, hours_ago: int = 0
+) -> list[str]:
+    """One approval of each kind that ``by`` decided ``hours_ago`` hours ago: their ids, in
+    the order proposal, command, question, tool_write, flag."""
+    await _ticket(db, issue, f"ticket {tag}")
+    cur = await db.execute(
+        """
+        INSERT INTO codaf.intake
+          (team_id, launched_by, factory_id, source, body, state, resolved_at)
+        VALUES ('t1', %s, 'f1', 'main_agent', %s, 'approved', NOW() - make_interval(hours => %s))
+        RETURNING intake_id
+        """,
+        (by, json.dumps({"action": "launch", "issues": [issue]}), hours_ago),
+    )
+    intake = await cur.fetchone()
+    assert intake is not None
+    await _run(db, f"cmd-{tag}", state="done", issue_number=issue + 1)
+    request_id = await _blocked_command(db, f"cmd-{tag}", "git push --force origin main")
+    await db.execute(
+        """
+        UPDATE codaf.run_approval_requests
+        SET status = 'approved', decided_by = %s, decided_at = NOW() - make_interval(hours => %s)
+        WHERE request_id = %s
+        """,
+        (by, hours_ago, request_id),
+    )
+    await _run(db, f"ask-{tag}", state="awaiting_input", issue_number=issue + 2)
+    await _answer(db, f"ask-{tag}", by=by, hours_ago=hours_ago)
+    await db.execute(
+        """
+        INSERT INTO codaf.mcp_write_approvals
+          (approval_id, team_id, launched_by, factory_id, tool_name, args_json, args_sha256,
+           status, approved_by, approved_at, mcp_service)
+        VALUES (%s, 't1', %s, 'f1', 'create_ticket', '{}', 'sha', 'executed', %s,
+                NOW() - make_interval(hours => %s), 'system.ai.genie_one_mcp')
+        """,
+        (f"mcp_{tag}", by, by, hours_ago),
+    )
+    await _run(db, f"flag-{tag}", state="in_review", issue_number=issue + 3)
+    cur = await db.execute(
+        """
+        INSERT INTO codaf.events (team_id, launched_by, factory_id, run_id, source, type, data)
+        VALUES ('t1', %s, 'f1', %s, 'run_folder', 'run_results', %s::jsonb)
+        RETURNING event_id
+        """,
+        (OWNER, f"flag-{tag}", json.dumps({"judge_flags": [{"tool": "Bash", "blocked": False}]})),
+    )
+    event = await cur.fetchone()
+    assert event is not None
+    await db.execute(
+        """
+        INSERT INTO codaf.judge_flag_dismissals
+          (results_event_id, run_id, team_id, launched_by, factory_id, dismissed_at)
+        VALUES (%s, %s, 't1', %s, 'f1', NOW() - make_interval(hours => %s))
+        """,
+        (event[0], f"flag-{tag}", by, hours_ago),
+    )
+    return [f"proposal:{intake[0]}", f"command:{request_id}", f"question:ask-{tag}",
+            f"tool_write:mcp_{tag}", f"flag:flag-{tag}"]
+
+
 def _by_id(view: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {r["run_id"]: r for r in view["runs"]}
 
@@ -256,6 +348,21 @@ async def test_floor_run_with_every_approval_decided_waits_on_the_resume(
 
     assert (run["needs_you"] or {}).get("reason") == reason
     assert await _json(app, "/api/approvals") == []  # nothing left to decide
+
+
+async def test_an_answered_question_stops_waiting_before_the_worker_resumes(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    # #220: the run stays awaiting_input until resume_answered_runs; a second answer is a 409
+    await _factory(db_conn)
+    await _run(db_conn, "run-ask", state="awaiting_input")
+    await _answer(db_conn, "run-ask")
+    app = _app(db_conn)
+
+    run = _by_id(await _json(app, "/api/floor"))["run-ask"]
+
+    assert run["needs_you"] is None
+    assert [a for a in await _json(app, "/api/approvals") if a["status"] == "pending"] == []
 
 
 async def test_floor_stopped_run_shows_how_far_it_got_and_its_deleted_sandbox(
@@ -410,8 +517,9 @@ async def test_approvals_unify_every_pending_kind(db_conn: psycopg.AsyncConnecti
     write = items["tool_write:mcp_1"]["tool_write"]
     assert (write["tool_name"], write["arguments_sha256"]) == ("create_ticket", "sha-1")
     assert json.loads(write["arguments_preview"]) == {"title": "x"}
-    assert items["flag:run-flag"]["flag"] == {"source": "WebFetch", "probability": 0.93,
-                                              "blocked": True}
+    flag = items["flag:run-flag"]["flag"]
+    assert {k: flag[k] for k in ("source", "probability", "blocked")} == {
+        "source": "WebFetch", "probability": 0.93, "blocked": True}
     assert all(a["status"] == "pending" and a["receipt"] is None for a in items.values())
 
 
@@ -446,6 +554,123 @@ async def test_approvals_offer_only_the_actions_a_route_accepts(
     assert (items["command"]["actions"], items["command"]["requires_hold"]) == (["deny"], False)
     assert items["command"]["command"]["not_approvable_reason"] == "Writes outside the repo"
     assert items["tool_write"]["actions"] == ["deny"]
+
+
+async def test_a_tool_writes_hash_is_the_documented_canonical_json_of_its_preview(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    # #220: ApprovalToolWrite.arguments_sha256's description, through the JSONB round trip
+    genie = GenieOneClient(conn=db_conn, workspace_host="https://ws.example",
+                           broker=FakeCredentialBroker())
+    arguments = {"title": "Caf\u00e9 \U0001f600", "labels": ["b", "a"], "count": 3,
+                 "nested": {"z": None, "a": True}, "ratio": 2.0, "note": "a\tb\n\"q\""}
+    queued = await genie.invoke_tool(tool_name="create_ticket", arguments=arguments,
+                                     team_id="t1", owner_user=OWNER, factory_id=None)
+
+    [write] = [a["tool_write"] for a in await _json(_app(db_conn), "/api/approvals")]
+
+    canonical = json.dumps({"tool": write["tool_name"],
+                            "arguments": json.loads(write["arguments_preview"])},
+                           sort_keys=True, separators=(",", ":"))
+    assert canonical.isascii() and write["arguments_preview"].isascii()
+    assert write["arguments_sha256"] == queued["args_sha256"] == hashlib.sha256(
+        canonical.encode()).hexdigest()
+
+
+async def test_approvals_list_the_owners_recent_decisions_with_their_receipts(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    # #220: a receipt survives a reload, under its turn and in Needs you
+    await _factory(db_conn)
+    recent = await _decided_of_every_kind(db_conn, OWNER, "new", 10)
+    await _decided_of_every_kind(db_conn, OWNER, "old", 20, hours_ago=48)
+
+    items = await _json(_app(db_conn), "/api/approvals")
+
+    assert {a["approval_id"]: (a["status"], a["receipt"], a["actions"]) for a in items} == dict(
+        zip(recent, [("approved", "Approved", []), ("approved", "Allowed", []),
+                     ("answered", "Answered", []), ("approved", "Allowed", []),
+                     ("dismissed", "Dismissed", [])], strict=True)
+    )
+    assert all(a["decided_at"] and a["requires_hold"] is False for a in items)
+    [proposal] = (a["proposal"] for a in items if a["kind"] == "run_proposal")
+    assert proposal["runs"][0]["title"] == "ticket new"
+
+
+async def test_approvals_list_only_the_newest_decisions(
+    db_conn: psycopg.AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("codaf.api.floorplan.DECIDED_LIMIT", 1)
+    await _factory(db_conn)
+    for issue, hours_ago in ((1, 2), (2, 1)):
+        await _run(db_conn, f"run-{issue}", state="awaiting_input", issue_number=issue)
+        await _answer(db_conn, f"run-{issue}", hours_ago=hours_ago)
+
+    items = await _json(_app(db_conn), "/api/approvals")
+
+    assert [a["approval_id"] for a in items] == ["question:run-2"]
+
+
+async def test_an_approval_looks_up_by_id_but_never_as_another_users_decision(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    await _factory(db_conn)
+    theirs = await _decided_of_every_kind(db_conn, "someone-else", "x", 10)
+    await _run(db_conn, "run-old", state="done", issue_number=30)
+    denied = await _blocked_command(db_conn, "run-old", "rm -rf build")
+    await db_conn.execute(
+        """
+        UPDATE codaf.run_approval_requests
+        SET status = 'rejected', decided_by = %s, decided_at = NOW() - INTERVAL '30 days'
+        WHERE request_id = %s
+        """,
+        (OWNER, denied),
+    )
+    await _run(db_conn, "run-ask", state="awaiting_input", issue_number=31)
+    app = _app(db_conn)
+
+    old = await _json(app, f"/api/approvals/command:{denied}")
+    pending = await _json(app, "/api/approvals/question%3Arun-ask")  # encodeURIComponent
+
+    assert (old["status"], old["receipt"], old["command"]["command"]) == (
+        "denied", "Denied", "rm -rf build")
+    assert (pending["status"], pending["actions"]) == ("pending", ["answer"])
+    assert [a["approval_id"] for a in await _json(app, "/api/approvals")] == ["question:run-ask"]
+    for approval_id in [*theirs, "command:abc", "nope:1", "question:missing"]:
+        assert (await _get(app, f"/api/approvals/{approval_id}")).status_code == 404, approval_id
+
+
+async def test_dismissing_flagged_content_stops_it_waiting_until_new_flags_arrive(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    # #220: without a dismiss, a flag waits in Needs you for its whole 7-day window
+    await _factory(db_conn)
+    flags = {"judge_flags": [{"tool": "WebFetch", "probability": 0.93, "blocked": True}]}
+    await _run(db_conn, "run-flag", state="in_review", issue_number=4)
+    await _event(db_conn, "run-flag", "run_folder", "run_results", flags)
+    await _run(db_conn, "run-clean", state="in_review", issue_number=5)
+    await _event(db_conn, "run-clean", "run_folder", "run_results", {"judge_flags": []})
+    app = _app(db_conn)
+    [flag] = await _json(app, "/api/approvals")
+    assert (flag["approval_id"], flag["actions"]) == ("flag:run-flag", ["dismiss"])
+    shown = {"results_event_id": flag["flag"]["results_event_id"]}
+
+    dismissed = await _post(app, "/api/runs/run-flag/flags/dismiss", shown)
+
+    assert dismissed.json() == {"run_id": "run-flag", "status": "dismissed"}
+    assert [a for a in await _json(app, "/api/approvals") if a["status"] == "pending"] == []
+    assert (await _post(app, "/api/runs/run-flag/flags/dismiss", shown)).status_code == 409
+    clean = await _post(app, "/api/runs/run-clean/flags/dismiss", {"results_event_id": 1})
+    assert clean.status_code == 404
+    # The flags stay in the run's results, and a newer results event with flags waits again:
+    # the dismissal named the event the card showed, so it cannot dismiss the new one
+    run = await _json(app, "/api/floor/runs/run-flag")
+    assert run["guardrails"]["judge_blocked_total"] == 1
+    await _event(db_conn, "run-flag", "run_folder", "run_results", flags)
+    assert [a["status"] for a in await _json(app, "/api/approvals")] == ["pending"]
+    stale = await _post(app, "/api/runs/run-flag/flags/dismiss", shown)
+    assert (stale.status_code, stale.json()["detail"]) == (
+        409, "The flags changed since you reviewed them: refresh and look again")
 
 
 # --- GET /api/connections --------------------------------------------------------------------
@@ -497,6 +722,50 @@ async def test_connections_ready_when_both_are_connected(
     }
     assert view["github"]["state"] == "connected" and view["github"]["login"] == "octo"
     assert view["ready_for_runs"] is True
+
+
+async def test_connections_carry_both_sign_ins_in_progress_but_never_their_device_codes(
+    db_conn: psycopg.AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #220: a reload mid-sign-in picks the flow back up from the view
+    monkeypatch.setattr("codaf.api.floorplan.inspect_installed_tools", lambda: {})
+    now = [1_800_000_000.0]
+    idp = SecureCodeIdP("https://ws.example")
+    broker = FakeCredentialBroker(state="UNAUTHENTICATED")
+    sign_in = SecureCodeSignIn(workspace_host=idp.base, broker=broker,
+                               transport=httpx.MockTransport(idp), clock=lambda: now[0])
+
+    def github(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={
+            "device_code": "gh-SERVER-ONLY", "user_code": "C461-CF3C", "expires_in": 900,
+            "verification_uri": "https://github.com/login/device",
+        })
+
+    vault = GitHubTokenVault(client_id="Iv1.test", transport=httpx.MockTransport(github),
+                             clock=lambda: now[0])
+    app = _app(db_conn, broker)
+    app.state.github_vault = vault
+    db_flow = await sign_in.start()
+    gh_flow = await vault.start_device_flow()
+
+    resp = await _get(app, "/api/connections")
+
+    view = resp.json()
+    assert view["databricks"]["flow"] == {
+        "flow_id": db_flow["flow_id"], "user_code": db_flow["user_code"],
+        "verification_uri": "https://ws.example/device/verification",
+        "expires_at": "2027-01-15T08:10:00+00:00", "step": "enter_confirmation", "error": None,
+    }
+    assert view["github"] == {"state": "pending", "login": None, "flow": {
+        "flow_id": gh_flow["flow_id"], "user_code": "C461-CF3C",
+        "verification_uri": "https://github.com/login/device",
+        "expires_at": "2027-01-15T08:15:00+00:00", "step": "waiting", "error": None,
+    }}
+    assert "SERVER-ONLY" not in resp.text
+    now[0] += 900  # both codes have expired
+    view = await _json(app, "/api/connections")
+    assert (view["databricks"]["flow"], view["github"]["flow"]) == (None, None)
+    assert view["github"]["state"] == "disconnected"
 
 
 # --- GET /api/agent --------------------------------------------------------------------------

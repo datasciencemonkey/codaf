@@ -155,6 +155,12 @@ class RejectCommandRequest(BaseModel):
     note: str = Field(default="", max_length=approvals.MAX_NOTE_CHARS)
 
 
+class DismissFlagsRequest(BaseModel):
+    """The results event whose flags the card showed (``ApprovalFlag.results_event_id``)."""
+
+    results_event_id: int
+
+
 class ApproveMcpWriteRequest(BaseModel):
     expected_args_sha256: str = Field(min_length=1)
     # The service shown on the card (#184). Required: there is no default service
@@ -1017,6 +1023,63 @@ async def reject_mcp_write(approval_id: str, request: Request) -> dict[str, Any]
                 ),
             )
     return {"approval_id": row[0], "status": row[1]}
+
+
+@router.post("/api/runs/{run_id}/flags/dismiss")
+async def dismiss_judge_flags(
+    run_id: str, payload: DismissFlagsRequest, request: Request
+) -> dict[str, Any]:
+    """Dismiss a run's flagged-content card (#220), so it stops waiting in Needs you.
+
+    Bound to the results event the card showed, which must still be the run's newest
+    worker-recorded one: a newer one is a 409, so flags the owner never saw are never
+    dismissed. The flags stay in the run's results.
+    """
+    owner = str(request.scope["state"]["owner_user"])
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        async with conn.transaction():
+            cur = await conn.execute(
+                """
+                SELECT e.event_id, e.team_id, e.factory_id, e.data FROM codaf.events e
+                WHERE e.run_id = %s AND e.type = 'run_results' AND e.source = 'run_folder'
+                  AND e.at > NOW() - %s::interval
+                ORDER BY e.event_id DESC
+                LIMIT 1
+                """,
+                (run_id, INJECTION_WINDOW),
+            )
+            row = await cur.fetchone()
+            if row is None or not judge_flags_and_totals(row[3])[0]:
+                raise HTTPException(status_code=404, detail="No flagged content to dismiss")
+            event_id, team_id, factory_id = int(row[0]), str(row[1]), str(row[2])
+            if event_id != payload.results_event_id:
+                raise HTTPException(
+                    status_code=409,
+                    detail="The flags changed since you reviewed them: refresh and look again",
+                )
+            cur = await conn.execute(
+                """
+                INSERT INTO codaf.judge_flag_dismissals
+                  (results_event_id, run_id, team_id, launched_by, factory_id)
+                VALUES (%s, %s, %s, %s, %s)
+                ON CONFLICT DO NOTHING
+                RETURNING results_event_id
+                """,
+                (event_id, run_id, team_id, owner, factory_id),
+            )
+            if await cur.fetchone() is None:
+                raise HTTPException(status_code=409, detail="Already dismissed")
+            await conn.execute(
+                """
+                INSERT INTO codaf.events
+                  (team_id, launched_by, factory_id, run_id, source, type, data)
+                VALUES (%s, %s, %s, %s, 'human', 'judge_flags_dismissed', %s::jsonb)
+                """,
+                (team_id, owner, factory_id, run_id,
+                 json.dumps({"results_event_id": event_id})),
+            )
+    return {"run_id": run_id, "status": "dismissed"}
 
 
 @router.post("/api/runs/{run_id}/cancel")

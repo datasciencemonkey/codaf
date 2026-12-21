@@ -77,12 +77,25 @@
         "blocked": {
           "title": "Blocked",
           "type": "boolean"
+        },
+        "results_event_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The run results these flags come from. Dismissing echoes it back, so the dismissal binds to the flags shown (#220)",
+          "title": "Results Event Id"
         }
       },
       "required": [
         "source",
         "probability",
-        "blocked"
+        "blocked",
+        "results_event_id"
       ],
       "title": "ApprovalFlag",
       "type": "object"
@@ -156,11 +169,12 @@
           "type": "string"
         },
         "arguments_preview": {
-          "description": "Untrusted: the arguments as indented JSON",
+          "description": "Untrusted: the stored arguments object as indented JSON (Python `json.dumps(arguments, indent=2, sort_keys=True)`), so every character outside printable ASCII is a `\\uXXXX` escape",
           "title": "Arguments Preview",
           "type": "string"
         },
         "arguments_sha256": {
+          "description": "sha256 (lowercase hex) of the UTF-8 bytes of the canonical JSON of `{\"arguments\": A, \"tool\": tool_name}`, where A is `JSON.parse(arguments_preview)`: object keys sorted by code point at every level; no whitespace (separators `,` and `:`); `\\\"`, `\\\\`, `\\b`, `\\f`, `\\n`, `\\r`, `\\t` for those characters; every other character outside U+0020-U+007E as a lowercase `\\uXXXX` escape (a UTF-16 surrogate pair above U+FFFF); numbers as Python's json module writes them (Python `json.dumps(obj, sort_keys=True, separators=(\",\", \":\"))`). A browser re-derives it exactly when every number in arguments_preview is an integer within +/-(2^53 - 1) written without `.`, `e` or `E`; otherwise it can only echo it",
           "title": "Arguments Sha256",
           "type": "string"
         },
@@ -188,7 +202,7 @@
     },
     "ApprovalView": {
       "additionalProperties": false,
-      "description": "One decision the owner owes: a card in Needs you and under the agent turn that raised it.\n\nExactly one of ``proposal``, ``command``, ``tool_write``, ``question`` and ``flag`` is set,\nmatching ``kind``. ``actions`` lists only decisions a route accepts today.",
+      "description": "One decision the owner owes: a card in Needs you and under the agent turn that raised it.\n\nExactly one of ``proposal``, ``command``, ``tool_write``, ``question`` and ``flag`` is set,\nmatching ``kind``. ``actions`` lists only decisions a route accepts today. A decided one\n(only ever the owner's own decision) has a ``status`` other than pending, ``decided_at``,\na ``receipt`` and no ``actions``.",
       "properties": {
         "approval_id": {
           "title": "Approval Id",
@@ -355,7 +369,7 @@
               "type": "null"
             }
           ],
-          "description": "The one-line receipt after a decision",
+          "description": "The one-line receipt after a decision, without its time (decided_at): Approved, Allowed, Denied, Answered or Dismissed",
           "title": "Receipt"
         }
       },

@@ -667,6 +667,58 @@
         }
       }
     },
+    "/api/runs/{run_id}/flags/dismiss": {
+      "post": {
+        "tags": [
+          "attention"
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DismissFlagsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Dismiss Judge Flags Api Runs  Run Id  Flags Dismiss Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/runs/{run_id}/cancel": {
       "post": {
         "tags": [
@@ -1108,6 +1160,46 @@
                   },
                   "type": "array",
                   "title": "Response List Approvals Api Approvals Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/approvals/{approval_id}": {
+      "get": {
+        "tags": [
+          "floorplan"
+        ],
+        "parameters": [
+          {
+            "name": "approval_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Approval Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -2771,6 +2863,18 @@
           "blocked": {
             "type": "boolean",
             "title": "Blocked"
+          },
+          "results_event_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Results Event Id",
+            "description": "The run results these flags come from. Dismissing echoes it back, so the dismissal binds to the flags shown (#220)"
           }
         },
         "additionalProperties": false,
@@ -2778,7 +2882,8 @@
         "required": [
           "source",
           "probability",
-          "blocked"
+          "blocked",
+          "results_event_id"
         ],
         "title": "ApprovalFlag"
       },
@@ -2832,11 +2937,12 @@
           "arguments_preview": {
             "type": "string",
             "title": "Arguments Preview",
-            "description": "Untrusted: the arguments as indented JSON"
+            "description": "Untrusted: the stored arguments object as indented JSON (Python `json.dumps(arguments, indent=2, sort_keys=True)`), so every character outside printable ASCII is a `\\uXXXX` escape"
           },
           "arguments_sha256": {
             "type": "string",
-            "title": "Arguments Sha256"
+            "title": "Arguments Sha256",
+            "description": "sha256 (lowercase hex) of the UTF-8 bytes of the canonical JSON of `{\"arguments\": A, \"tool\": tool_name}`, where A is `JSON.parse(arguments_preview)`: object keys sorted by code point at every level; no whitespace (separators `,` and `:`); `\\\"`, `\\\\`, `\\b`, `\\f`, `\\n`, `\\r`, `\\t` for those characters; every other character outside U+0020-U+007E as a lowercase `\\uXXXX` escape (a UTF-16 surrogate pair above U+FFFF); numbers as Python's json module writes them (Python `json.dumps(obj, sort_keys=True, separators=(\",\", \":\"))`). A browser re-derives it exactly when every number in arguments_preview is an integer within +/-(2^53 - 1) written without `.`, `e` or `E`; otherwise it can only echo it"
           },
           "mcp_service": {
             "anyOf": [
@@ -3030,7 +3136,7 @@
               }
             ],
             "title": "Receipt",
-            "description": "The one-line receipt after a decision"
+            "description": "The one-line receipt after a decision, without its time (decided_at): Approved, Allowed, Denied, Answered or Dismissed"
           }
         },
         "additionalProperties": false,
@@ -3055,7 +3161,7 @@
           "receipt"
         ],
         "title": "ApprovalView",
-        "description": "One decision the owner owes: a card in Needs you and under the agent turn that raised it.\n\nExactly one of ``proposal``, ``command``, ``tool_write``, ``question`` and ``flag`` is set,\nmatching ``kind``. ``actions`` lists only decisions a route accepts today."
+        "description": "One decision the owner owes: a card in Needs you and under the agent turn that raised it.\n\nExactly one of ``proposal``, ``command``, ``tool_write``, ``question`` and ``flag`` is set,\nmatching ``kind``. ``actions`` lists only decisions a route accepts today. A decided one\n(only ever the owner's own decision) has a ``status`` other than pending, ``decided_at``,\na ``receipt`` and no ``actions``."
       },
       "ApproveBody": {
         "properties": {
@@ -3468,7 +3574,8 @@
           "step",
           "error"
         ],
-        "title": "DeviceFlowView"
+        "title": "DeviceFlowView",
+        "description": "A sign-in in progress, so a reloaded page picks it back up: the opaque id the page polls\nor confirms with, and what the owner reads. Never the device code or a token."
       },
       "DevicePollRequest": {
         "properties": {
@@ -3485,6 +3592,20 @@
           "flow_id"
         ],
         "title": "DevicePollRequest"
+      },
+      "DismissFlagsRequest": {
+        "properties": {
+          "results_event_id": {
+            "type": "integer",
+            "title": "Results Event Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "results_event_id"
+        ],
+        "title": "DismissFlagsRequest",
+        "description": "The results event whose flags the card showed (``ApprovalFlag.results_event_id``)."
       },
       "DraftTicketsRequest": {
         "properties": {
