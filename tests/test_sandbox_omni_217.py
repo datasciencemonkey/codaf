@@ -1,0 +1,196 @@
+"""TDD (#217, PR1b): ``SandboxTarget`` launches Omnigent-session workers (``CODAF_WORKER_MODE``).
+
+Over ``InMemorySandboxClient`` and the #139 rigs: the omni branch runs ``ug upgrade`` before the
+hardening, hands the wrapper ``--omni`` and its host, and reads the session id the wrapper writes
+to the run folder, bound to that host. Headless stays the fallback.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from test_sandbox_dispatcher_139 import (
+    BASE,
+    FACTORY,
+    FOLDER,
+    HOST,
+    OWNER,
+    RUN,
+    _bundle,
+    _no_sleep,
+    _Prepare,
+    _RunFolder,
+)
+from tests.fake_sandbox import ExecCall, InMemorySandboxClient
+
+from codaf.execution.sandbox import SandboxDispatcher, SandboxTarget
+from codaf.interfaces.credentials import BrokerCredentialProvider
+from codaf.interfaces.sandbox import ExecResult
+from codaf.protocols import FakeCredentialBroker
+
+WSID = "7474645105283837"
+SESSION = "2191518998662205"
+
+
+class _OmniAgent:
+    """The Sandbox side: ``ug upgrade`` finishes, the launcher 'runs' the wrapper, which writes
+    ``omni_file(host_id)`` and then result.json. ``timeline`` orders the steps."""
+
+    def __init__(self, client: InMemorySandboxClient, folder: _RunFolder, timeline: list[str],
+                 omni_file: Any = None) -> None:
+        self.client = client
+        self.folder = folder
+        self.timeline = timeline
+        self.omni_file = omni_file
+        self.launch: ExecCall | None = None
+
+    def __call__(self, call: ExecCall) -> ExecResult | None:
+        tag = next((a for a in call.argv if a.startswith("pf-")), "")
+        if tag == "pf-ug":
+            self.timeline.append("ug upgrade")
+            return ExecResult(0, "", "")
+        if tag == "pf-ug-poll":
+            return ExecResult(0, "0\n", "")
+        if tag == "pf-launch":
+            self.timeline.append("launch")
+            self.launch = call
+            if self.omni_file is not None:
+                host_id = json.loads(self.manifest(call))["omni"]["host_id"]
+                self.folder.files[f"{FOLDER}/omni.json"] = self.omni_file(host_id)
+            self.folder.files[f"{FOLDER}/result.json"] = b'{"status": "ok", "exit_code": 0}'
+            self.folder.files[f"{FOLDER}/result.bundle"] = b"BUNDLE"
+            return ExecResult(0, "4242\n", "")
+        if call.argv[:2] == ("kill", "-0"):
+            return ExecResult(1, "", "")
+        return None
+
+    def manifest(self, call: ExecCall) -> bytes:
+        files = self.client._live(call.sandbox_id).files
+        return files[call.argv[12]][0]
+
+
+class _TimedPrepare(_Prepare):
+    def __init__(self, timeline: list[str]) -> None:
+        super().__init__()
+        self.timeline = timeline
+
+    async def __call__(self, client: Any, attempt: Any) -> Any:
+        self.timeline.append("prepare_worker")
+        return await super().__call__(client, attempt)
+
+
+async def _attempt(
+    tmp_path: Path, *, mode: str = "omni", workspace_id: str | None = WSID,
+    harness: str = "claude", omni_file: Any = None,
+) -> tuple[SandboxTarget, _OmniAgent, list[str]]:
+    provider = BrokerCredentialProvider(FakeCredentialBroker(token="tok-217"))
+    client = InMemorySandboxClient(credential_provider=provider)
+    folder = _RunFolder()
+    timeline: list[str] = []
+    agent = _OmniAgent(client, folder, timeline, omni_file)
+    client.add_exec_handler(agent)
+    dispatcher = SandboxDispatcher(
+        client=client, credentials=provider, prepare_worker=_TimedPrepare(timeline),
+        run_folder_reader=folder, workspace_host=HOST, owner_workspace_user=OWNER,
+        poll_interval_seconds=0, sleep=_no_sleep, worker_mode=mode, workspace_id=workspace_id,
+    )
+    target = dispatcher("sandbox", {"config": {**FACTORY["config"], "harness": harness}})
+    assert isinstance(target, SandboxTarget)
+    handle = await target.create(run_id=RUN, factory_id="f", base_sha=BASE)
+    await target.start(handle, run_bundle_dir=_bundle(tmp_path, harness=harness),
+                       repo_bundle_path=None, run_folder=tmp_path / "r")
+    return target, agent, timeline
+
+
+def _session_file(session: str = SESSION, host: str | None = None) -> Any:
+    return lambda host_id: json.dumps({"host_id": host or host_id, "session_id": session}).encode()
+
+
+async def test_omni_upgrades_ug_before_the_hardening_and_hands_the_wrapper_its_host(
+    tmp_path: Path,
+) -> None:
+    target, agent, timeline = await _attempt(tmp_path, omni_file=_session_file())
+    assert timeline == ["ug upgrade", "prepare_worker", "launch"]
+    assert agent.launch is not None
+    assert agent.launch.argv[-3:] == ("", "", "omni")  # no wip.bundle, then the mode
+    manifest = json.loads(agent.manifest(agent.launch))
+    record = target.attempt
+    assert record is not None and record.omni_host_id is not None
+    assert manifest["omni"] == {
+        "workspace_host": HOST, "workspace_id": WSID, "host_id": record.omni_host_id,
+        "host_name": record.sandbox_id, "title": f"PartyFact run {RUN}",
+    }
+    assert len(record.omni_host_id) == 32 and int(record.omni_host_id, 16) >= 0
+
+
+@pytest.mark.parametrize(
+    ("omni_file", "expected"),
+    [
+        (_session_file(), SESSION),
+        (_session_file(host="0" * 32), None),  # another host's session is never this run's link
+        (_session_file(session="../c/1"), None),
+    ],
+)
+async def test_the_session_id_comes_from_the_run_folder_only_for_this_attempts_host(
+    tmp_path: Path, omni_file: Any, expected: str | None
+) -> None:
+    target, _, _ = await _attempt(tmp_path, omni_file=omni_file)
+    assert target.attempt is not None and target.attempt.omni_session_id == expected
+
+
+@pytest.mark.parametrize(
+    "overrides", [{"harness": "codex"}, {"workspace_id": None}, {"mode": "headless"}]
+)
+async def test_headless_is_the_fallback(tmp_path: Path, overrides: dict[str, Any]) -> None:
+    target, agent, timeline = await _attempt(tmp_path, **overrides)
+    assert timeline == ["prepare_worker", "launch"]
+    assert agent.launch is not None and "omni" not in agent.launch.argv
+    assert "omni" not in json.loads(agent.manifest(agent.launch))
+    assert target.attempt is not None and target.attempt.omni_host_id is None
+
+
+def test_the_launcher_runs_the_wrapper_with_omni_after_an_empty_wip(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    from test_sandbox_dispatcher_139 import _git
+
+    from codaf.execution.sandbox import LAUNCH_SCRIPT
+
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    _git(origin, "init", "-q", "-b", "main")
+    (origin / "a.txt").write_text("1", encoding="utf-8")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-q", "-m", "init")
+    base = _git(origin, "rev-parse", "HEAD")
+    (tmp_path / "launch.sh").write_bytes(LAUNCH_SCRIPT)
+    wrapper = tmp_path / "wrapper.py"
+    wrapper.write_text(
+        "import json, os, sys\n"
+        "open(os.path.join(os.environ['CODAF_RUN_FOLDER'], 'argv.json'), 'w')"
+        ".write(json.dumps(sys.argv[1:]))\n",
+        encoding="utf-8",
+    )
+    run_folder = tmp_path / "run"
+    subprocess.run(  # noqa: S603
+        ["/bin/sh", str(tmp_path / "launch.sh"), str(origin), base, "codaf/7-run_x",
+         str(run_folder), str(tmp_path / "work"), "m.json", str(wrapper), "", "", "omni"],
+        cwd=tmp_path, check=True, capture_output=True,
+        env={"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin", "HOME": str(tmp_path)},
+    )
+    argv = json.loads((run_folder / "argv.json").read_text())
+    assert argv == ["--omni", "--manifest", "m.json", "--work-dir", str(tmp_path / "work")]
+
+
+def test_codaf_worker_mode_defaults_to_headless_and_refuses_unknown_modes() -> None:
+    from codaf.config import ConfigurationError, load_settings
+
+    base = {"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"}
+    assert load_settings(base).worker_mode == "headless"
+    assert load_settings({**base, "CODAF_WORKER_MODE": " Omni "}).worker_mode == "omni"
+    with pytest.raises(ConfigurationError, match="CODAF_WORKER_MODE"):
+        load_settings({**base, "CODAF_WORKER_MODE": "tmux"})

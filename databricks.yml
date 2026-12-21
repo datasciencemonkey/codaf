@@ -29,6 +29,9 @@ variables:
   main_agent:
     description: "Chat main agent: 'orchestrator' (llm/orchestrator.py) or 'agentbricks' (embedded Agent Bricks DurableAgentServer, #182). Marketplace stays 'orchestrator' until parity is verified live"
     default: orchestrator
+  worker_mode:
+    description: "How a Sandbox run's agent runs: 'headless' (claude -p) or 'omni' (an Omnigent session in its Sandbox with a session link, #217; claude only). 'omni' on dev; Marketplace stays 'headless' until it is verified there"
+    default: headless
   orchestrator_model:
     description: "Unity AI Gateway 3-part UC model service name for Plan Coding orchestrator"
     default: system.ai.claude-opus-5-5
@@ -92,6 +95,8 @@ resources:
             value: ${var.auto_install_ug}
           - name: CODAF_MAIN_AGENT
             value: ${var.main_agent}
+          - name: CODAF_WORKER_MODE
+            value: ${var.worker_mode}
           - name: CODAF_ORCHESTRATOR_MODEL
             value: ${var.orchestrator_model}
           - name: CODAF_GITHUB_CLIENT_ID
@@ -125,6 +130,7 @@ targets:
     mode: development
     variables:
       main_agent: agentbricks
+      worker_mode: omni
     sync:
       include:
         - frontend/dist/**
@@ -147,6 +153,7 @@ targets:
       auto_install_ug: "false"
       build_variant: "marketplace"
       main_agent: "orchestrator"
+      worker_mode: "headless"
     sync:
       include:
         - app.yaml
