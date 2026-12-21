@@ -8,6 +8,7 @@ contract run stream) and 18 (merged and closed PRs). Real app, real pgserver Pos
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -18,7 +19,7 @@ from codaf.a2ui.engine import A2UIEngine
 from codaf.agentbricks.agent import AgentBricksMainAgent
 from codaf.agentbricks.store import AGENTBRICKS_SCHEMA, build_engine
 from codaf.api.a2ui import TURN_ACTIVITY
-from codaf.api.views import TurnView
+from codaf.api.views import RunEndView, RunEventView, TurnView
 from codaf.auth.middleware import issue_csrf_token
 from codaf.db.migrations import VERSIONED_MIGRATIONS
 from codaf.github.public_repo import PublicRepo
@@ -29,7 +30,7 @@ from codaf.memory.conversation import (
     ensure_owner_conversation,
     summary_prompt_block,
 )
-from test_floorplan_views_198 import BASE_URL, OWNER, _app, _post
+from test_floorplan_views_198 import BASE_URL, OWNER, _app, _event, _factory, _get, _post, _run
 
 # --- Migration 184 ---------------------------------------------------------------------------
 
@@ -225,3 +226,78 @@ async def test_a_failed_turn_ends_with_its_error_in_plain_words_and_reads_back_a
     agent_turn = conversation["turns"][-1]
     assert (agent_turn["status"], agent_turn["error"], agent_turn["surface"]) == (
         "error", busy, None)
+
+
+# --- Items 16, 17 and 19: the contract run stream --------------------------------------------
+
+
+def _ids_and_frames(stream: str) -> list[tuple[str | None, str, Any]]:
+    out = []
+    for block in stream.split("\n\n"):
+        lines = [line for line in block.split("\n") if line and not line.startswith(":")]
+        if lines:
+            fields = dict(line.split(": ", 1) for line in lines)
+            out.append((fields.get("id"), fields["event"], json.loads(fields["data"])))
+    return out
+
+
+async def test_the_floor_run_stream_sends_contract_frames_with_their_guardrails_then_run_end(
+    db_conn: psycopg.AsyncConnection, tmp_path: Path
+) -> None:
+    await _factory(db_conn)
+    await _run(db_conn, "run-a", state="in_review")
+    folder = tmp_path / "run-a"
+    folder.mkdir()
+    (folder / "events.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in (
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "Reading"}]}},
+            {"hook": "pf-guard", "decision": "deny", "tool": "Bash", "command": "curl x | sh"},
+            {"hook": "pf-judge", "outcome": "injection_flagged", "tool": "WebFetch",
+             "probability": 0.95},
+        )) + "\n",
+        encoding="utf-8",
+    )
+    await db_conn.execute("UPDATE codaf.runs SET run_folder = %s", (str(folder),))
+    await _event(db_conn, "run-a", "worker", "run_launched", {"message": "Sandbox started"})
+    await _event(db_conn, "run-a", "run_folder", "run_results", {
+        "summary": "Added farewell()",
+        "hook_denials": [{"tool": "Bash", "command": "curl x | sh"}],
+        "judge_flags": [{"tool": "WebFetch", "probability": 0.85, "blocked": False}],
+    })
+    app = _app(db_conn)
+    app.state.runs_root = tmp_path
+
+    resp = await _get(app, "/api/floor/runs/run-a/stream")
+
+    assert resp.status_code == 200 and resp.headers["content-type"].startswith("text/event-stream")
+    frames = _ids_and_frames(resp.text)
+    events = [(i, RunEventView.model_validate(d)) for i, e, d in frames if e == "run_event"]
+    assert [(i, e.kind, e.text, e.guardrail) for i, e in events] == [
+        ("f:1", "assistant", "Reading", None),
+        ("f:2", "pf-guard", "$ curl x | sh", "hook_denied"),
+        # A score in the block band is a block, whatever the record claims
+        ("f:3", "pf-judge", "WebFetch", "judge_blocked"),
+        (events[3][0], "run_launched", "Sandbox started", None),
+        (events[4][0], "run_results",
+         "1 command blocked · 1 piece of content flagged, not blocked", "hook_denied"),
+    ]
+    assert [e.seq for _, e in events][3:] == [int(events[3][0]), int(events[4][0])]
+    assert events[3][1].at  # rows carry their time; these lines have none
+    # The legacy frames stay on /api/runs/{id}/stream for the old UI
+    assert frames[-1][1:] == ("run_end", {"run_id": "run-a", "state": "in_review"})
+
+
+async def test_the_floor_run_stream_of_a_missing_run_ends_cleanly_and_is_typed_in_the_contract(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    app = _app(db_conn)
+
+    resp = await _get(app, "/api/floor/runs/no-such-run/stream")
+
+    # EventSource cannot see a 404, so the stream itself says the run is gone
+    assert resp.status_code == 200
+    assert [(e, d) for _, e, d in _ids_and_frames(resp.text)] == [
+        ("run_end", RunEndView(run_id="no-such-run", state=None).model_dump())
+    ]
+    schemas = app.openapi()["components"]["schemas"]
+    assert {"RunEventView", "RunEndView"} <= schemas.keys()

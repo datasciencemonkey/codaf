@@ -1051,6 +1051,76 @@
         }
       }
     },
+    "/api/floor/runs/{run_id}/stream": {
+      "get": {
+        "tags": [
+          "floorplan"
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/event-stream": {
+                "itemSchema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "string",
+                      "contentMediaType": "application/json",
+                      "contentSchema": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/RunEventView"
+                          },
+                          {
+                            "$ref": "#/components/schemas/RunEndView"
+                          }
+                        ],
+                        "title": "Streamitem Stream Floor Run Api Floor Runs  Run Id  Stream Get"
+                      }
+                    },
+                    "event": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "retry": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/floor": {
       "get": {
         "tags": [
@@ -4648,6 +4718,96 @@
         ],
         "title": "RepoSummary",
         "description": "One repo's chip and lane header. Counts cover every run, whatever the filter."
+      },
+      "RunEndView": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "queued",
+                  "dispatched",
+                  "running",
+                  "publishing",
+                  "awaiting_input",
+                  "needs_human",
+                  "paused_auth",
+                  "in_review",
+                  "done",
+                  "failed",
+                  "cancelled",
+                  "closed_unmerged"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State",
+            "description": "null when the run no longer exists"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "state"
+        ],
+        "title": "RunEndView"
+      },
+      "RunEventView": {
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "title": "Seq"
+          },
+          "at": {
+            "type": "string",
+            "title": "At"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "description": "tool_call, tool_output, ..."
+          },
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "Untrusted"
+          },
+          "guardrail": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "hook_denied",
+                  "judge_blocked",
+                  "judge_flagged"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Guardrail"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "seq",
+          "at",
+          "kind",
+          "text",
+          "guardrail"
+        ],
+        "title": "RunEventView",
+        "description": "One line of a run's activity (live frame ``run_event``)."
       },
       "RunInputRequest": {
         "properties": {
