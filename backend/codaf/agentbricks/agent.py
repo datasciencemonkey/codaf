@@ -48,7 +48,6 @@ from agents import (
     FunctionTool,
     Model,
     ModelSettings,
-    OpenAIChatCompletionsModel,
     RunConfig,
     Runner,
 )
@@ -62,11 +61,11 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from codaf.a2ui.engine import A2UIEngine, escape_markdown_html
 from codaf.agentbricks.asgi import InProcessResponse, asgi_request, iter_sse
+from codaf.agentbricks.gateway import GatewayChatCompletionsModel, reply_text
 from codaf.agentbricks.memory import (
     SUMMARY_MAX_TOKENS,
     SUMMARY_MODE,
     MemoryPolicy,
-    reply_text,
     summary_input_filter,
     summary_messages,
 )
@@ -734,7 +733,7 @@ class AgentBricksMainAgent:
     def _model_for(self, token: str) -> Model:
         if self._model_factory is not None:
             return self._model_factory(token)
-        return OpenAIChatCompletionsModel(
+        return GatewayChatCompletionsModel(
             model=self._model,
             openai_client=self._gateway_client().with_options(
                 api_key=token, timeout=_MODEL_TIMEOUT_SECONDS

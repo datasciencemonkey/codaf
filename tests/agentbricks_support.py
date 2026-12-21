@@ -24,6 +24,12 @@ def text(content: str) -> dict[str, Any]:
     return {"text": content}
 
 
+def thought_then_text(content: str) -> dict[str, Any]:
+    """A reply that thinks first: the live Unity Gateway streams the reasoning as a typed-parts
+    ``delta.content`` list (#206, AGENTS.md section 6), then the text as strings."""
+    return {"text": content, "thinking": True}
+
+
 def _chunk(delta: dict[str, Any], finish: str | None = None) -> dict[str, Any]:
     return {
         "id": "chatcmpl-fake",
@@ -59,6 +65,9 @@ def _sse(step: dict[str, Any], call_no: int) -> bytes:
     else:
         words = step["text"].split(" ")
         chunks.append(_chunk({"role": "assistant", "content": ""}))
+        if step.get("thinking"):
+            summary = [{"type": "summary_text", "text": "", "signature": "SIG-thinking"}]
+            chunks.append(_chunk({"content": [{"type": "reasoning", "summary": summary}]}))
         for i, word in enumerate(words):
             chunks.append(_chunk({"content": word if i == 0 else f" {word}"}))
         chunks.append(_chunk({}, "stop"))

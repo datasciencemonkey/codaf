@@ -13,7 +13,7 @@ from typing import Any
 import psycopg
 import pytest
 import pytest_asyncio
-from tests.agentbricks_support import MODEL, FakeGateway, text, tool_call
+from tests.agentbricks_support import MODEL, FakeGateway, text, thought_then_text, tool_call
 
 from codaf.a2ui.engine import A2UIEngine
 from codaf.agentbricks.agent import AgentBricksMainAgent
@@ -504,6 +504,23 @@ async def test_a_tool_error_that_echoes_the_token_is_redacted(
     assert "upstream said" in gateway.messages_dump(1)
     assert OBO not in gateway.messages_dump(1)
     assert OBO not in await _agentbricks_dump(seeded)
+
+
+async def test_a_reply_that_thought_first_keeps_only_its_text(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    """Live, a model that thinks streams typed reasoning parts the Agents SDK rejects; the turn
+    must still finish, with the reasoning neither shown nor stored."""
+    gateway = FakeGateway([thought_then_text("The release train is MARMALADE-73.")])
+    agent = _agent(seeded, ab_engine, gateway)
+    try:
+        events = await _run(agent, _turn())
+    finally:
+        await agent.aclose()
+    assert events[-1].payload["outcome"] == "ok"
+    assert "MARMALADE-73" in json.dumps(_final(events))
+    assert "SIG-thinking" not in json.dumps([e.payload for e in events], default=str)
+    assert "SIG-thinking" not in await _agentbricks_dump(seeded)
 
 
 async def test_a_markdown_image_in_model_text_renders_no_image_and_keeps_the_turn(

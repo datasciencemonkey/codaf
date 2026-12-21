@@ -154,20 +154,6 @@ def summary_input_filter(block: str) -> Callable[[CallModelData[Any]], ModelInpu
     return _prepend
 
 
-def reply_text(content: Any) -> str:
-    """A chat-completions reply's text. When the model thought, the Unity Gateway returns typed
-    parts (``reasoning`` with a signature, then ``text``) instead of a string: keep the text."""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "".join(
-            str(part.get("text") or "")
-            for part in content
-            if isinstance(part, dict) and part.get("type") == "text"
-        )
-    return ""
-
-
 def summary_messages(previous: str, turns: Sequence[SummarizedTurn]) -> list[dict[str, str]]:
     """The cheap model's chat messages: the current summary plus the turns to fold in."""
     folded = "\n".join(
