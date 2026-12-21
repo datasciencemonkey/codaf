@@ -29,8 +29,12 @@ Remove, and the owner put them there.
     `Built-in skill <id> is off: the owner turned PartyFact's built-in skills off`.
 - **The names stay reserved while off.** A UC skill under a built-in's name is still left out
   of the list and is never loaded.
-- **A failed read fails the tool.** `_json_tool` answers `list_skills failed (<Type>)`. Chat
-  never serves a skill the owner may have turned off.
+- **A failed read never serves a built-in.**
+  - `list_skills` answers `built_in: {"error": "Couldn't read whether the built-in skills are on
+    (<Type>)"}` and still lists the UC half (`_builtin_list`, like `_uc_list`).
+  - A load of a built-in name fails the tool: `_json_tool` answers `load_skill failed (<Type>)`.
+- **The system prompt** (`agentbricks/prompt.py`, the Agent sheet line) says the built-ins are
+  on unless the owner turned them off, which `list_skills` says.
 
 ## Runs: read at Sandbox prepare, on the app side
 - `SandboxWorkerPreparer.builtin_skills_on(run_id)` is wired in
@@ -40,6 +44,9 @@ Remove, and the owner put them there.
     workspace userName (an email, used for `/Workspace/Users/<u>` paths). Every owner-keyed row
     uses the proxy id, and the two differ. The run row carries the right id.
   - The Sandbox never reads Lakebase.
+  - An unknown run raises `LookupError` (a `LEFT JOIN` from `codaf.runs`), so the attempt fails
+    rather than default to on. Every `WorkerAttempt.run_id` comes from a `codaf.runs` row
+    today.
 - **Off:** the archive holds only the owner's published added skills
   (`build_worker_skills_archive(track, extra, builtin=False)`).
   - Every vendored folder name (`archive.BUILTIN_FOLDERS`) stays reserved for added skills, on
@@ -48,13 +55,21 @@ Remove, and the owner put them there.
   skills are on (<Type>)`). Neither choice is silently wrong: a run neither gets skills the
   owner turned off nor quietly runs without the default ones. The added-skills read stays
   lenient, because the run still gets every vendored skill without it.
+  - **The cost (review, accepted):** the read happens after the Sandbox is hardened, so a
+    Lakebase blip there wastes that Sandbox. The worker does not retry `hardening_failed`, and
+    the run's summary calls it a hardening failure.
+  - **If it shows up:** read the switch before the Sandbox is created (worker loop or target),
+    or retry the read once.
 - **A run already going is unchanged.** Only prepare reads the switch. A retry is a new
   attempt, so it follows the current switch. Omni sessions go through the same preparer.
 - **Bug avoided in `SKILLS_SH`:** with no skill names, `find "$@" -type f` searches `.` (GNU
   find's default). It would then list whatever the image left in `~/.claude/skills`, and
   `check_skills_listing` would fail the attempt. The script now skips `find` when `$# -eq 0`.
   - An empty USTAR `.tar.gz` (Python `tarfile` with no members) extracts with GNU tar, exit 0.
-    This was checked locally.
+    This was checked locally, not on a live Sandbox: a pack-off prepare and launch is not
+    live-verified yet.
+  - `claude plugin validate` (local CLI) passes the plugin with an empty `skills` dir: "Validation
+    passed with warnings", exit 0.
   - The plugin dir is still made, because every claude argv passes `--plugin-dir
     ~/.pf-skills-plugin`.
 
@@ -70,10 +85,16 @@ Remove, and the owner put them there.
 
   | Field | Meaning |
   |---|---|
-  | `state` | `on` or `off` |
-  | `can_turn_on` | true while off |
+  | `state` | `on` or `off`: the switch's position |
+  | `can_turn_on` | **still always false** (see below) |
   | `can_turn_off` | new, required but nullable (additive); true while on |
   | `count` | always every skill in the pack (57) |
+
+  **Why `can_turn_on` stays false (review).** The current sheet enables its "Turn on built-in
+  skills" button on `can_turn_on`, and that button calls `POST /api/skills/publish-vendored`. A
+  true value while the pack is off would let one click write all 57 skills into the owner's UC
+  schema and leave the pack off. So the frontend turns the pack back on from `state === "off"`
+  with the PUT, never from `can_turn_on`.
 
 - Every built-in `SkillView` follows the pack: `in_use` or `off`, with `status_reason` null. The
   sheet shows `status_reason` only for `failed`. UC "off" rows are null too.
@@ -83,11 +104,9 @@ Remove, and the owner put them there.
 - **Add the pack switch.** Call `PUT /api/agent/builtin-skills` from `agentAct`, then read the
   view again. The copy: "Off: new runs and the agent in chat won't use it." There is no "Turn on
   built-in skills" box.
-- **Interim trap.** `SkillList` shows `BuiltinBox` whenever `builtin.state !== "on"`. Its "Turn
-  on built-in skills" button is enabled by `can_turn_on`, which is now true while the pack is
-  off, and it calls `POST /api/skills/publish-vendored`. That shares the pack to UC; it does not
-  turn the pack on.
-  - Today only a direct API call can turn the pack off, so no one reaches this.
-  - The fe PR must still replace or delete `BuiltinBox` and `turn_on_builtin`
-    (`builtin-skills-on-264.md` lists the rest).
+- **Replace `BuiltinBox`.** `SkillList` shows it whenever `builtin.state !== "on"`, so with the
+  pack off it now says "Built-in skills are off", with its turn-on button disabled
+  (`can_turn_on` false). Replace it with the switch, and delete `turn_on_builtin`
+  (`builtin-skills-on-264.md` lists the rest). Today only a direct API call can turn the pack
+  off, so no one sees it yet.
 - `agent.fake.ts` needs `can_turn_off`, and `npm run api:gen` picks up the new path and fields.

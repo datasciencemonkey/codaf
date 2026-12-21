@@ -88,17 +88,23 @@ async def builtin_skills_enabled(conn: Any, owner: str) -> bool:
 
 
 async def builtin_skills_enabled_for_run(conn: Any, run_id: str) -> bool:
-    """The pack switch of the owner who launched ``run_id``, read when its Sandbox is prepared."""
+    """The pack switch of the owner who launched ``run_id``, read when its Sandbox is prepared.
+
+    Raises ``LookupError`` for an unknown run: whose switch applies is then unknown, so the
+    attempt fails rather than default to on.
+    """
     cur = await conn.execute(
         """
-        SELECT s.enabled FROM codaf.runs r
-        JOIN codaf.builtin_skills_settings s ON s.owner_user = r.launched_by
+        SELECT COALESCE(s.enabled, TRUE) FROM codaf.runs r
+        LEFT JOIN codaf.builtin_skills_settings s ON s.owner_user = r.launched_by
         WHERE r.run_id = %s
         """,
         (run_id,),
     )
     row = await cur.fetchone()
-    return True if row is None else bool(row[0])
+    if row is None:
+        raise LookupError("no such run")
+    return bool(row[0])
 
 
 async def set_builtin_skills_enabled(

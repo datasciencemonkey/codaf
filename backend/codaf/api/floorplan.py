@@ -1144,7 +1144,9 @@ async def agent(request: Request) -> AgentView:
         builtin=BuiltinSkills(
             state="on" if pack_on else "off",
             count=len(builtin),
-            can_turn_on=not pack_on,
+            # The old turn-on (the UC share the sheet's button calls) turns nothing on; while the
+            # pack is off, state says so and PUT /api/agent/builtin-skills turns it back on
+            can_turn_on=False,
             can_turn_off=pack_on,
             blocked_reason=None,
             destination=f"{settings['catalog']}.{settings['schema']}" if settings else None,

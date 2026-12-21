@@ -61,6 +61,26 @@ async def test_chat_serves_no_builtin_skill_while_the_pack_is_off(
     assert "Say hello." in (await _call(db_conn, fake, "load_skill", {"name": "pf-hello"}))["skill"]
 
 
+async def test_list_skills_says_when_the_switch_could_not_be_read_and_keeps_uc(
+    db_conn: psycopg.AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Loading a built-in then fails the tool (``_json_tool``): nothing is served."""
+    fake = await _published(db_conn)
+
+    async def broken(*_args: object) -> bool:
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(store, "builtin_skills_enabled", broken)
+
+    listed = await _call(db_conn, fake, "list_skills", {})
+
+    assert listed["built_in"] == {
+        "error": "Couldn't read whether the built-in skills are on (RuntimeError)"}
+    assert f"{SCHEMA}.pf-hello" in listed["unity_catalog"]["skills"]
+    with pytest.raises(RuntimeError):
+        await _call(db_conn, fake, "load_skill", {"name": "databricks-core"})
+
+
 async def test_a_run_prepared_while_the_pack_is_off_gets_only_the_owners_added_skills() -> None:
     """An added skill under a built-in's name still never takes its place."""
     client, image, attempt = await _setup()
@@ -112,6 +132,8 @@ async def test_prepare_reads_the_pack_setting_of_the_owner_who_launched_the_run(
     assert await pack_on("r1") is True
     await store.set_builtin_skills_enabled(db_conn, owner=OWNER, team_id="t1", enabled=False)
     assert await pack_on("r1") is False
+    with pytest.raises(LookupError):  # the preparer fails the attempt
+        await pack_on("r-unknown")
 
 
 def test_the_skills_script_with_no_skills_lists_none_and_still_makes_the_plugin(
@@ -163,7 +185,7 @@ async def test_the_owner_turns_the_builtin_pack_off_and_back_on(
     assert await put({"enabled": False}) == (200, {"enabled": False})  # idempotent
     view = await _json(app, "/api/agent")
     assert (view["builtin"]["state"], view["builtin"]["can_turn_off"],
-            view["builtin"]["can_turn_on"], view["builtin"]["count"]) == ("off", False, True, 57)
+            view["builtin"]["can_turn_on"], view["builtin"]["count"]) == ("off", False, False, 57)
     assert builtin_statuses(view) == {"off"}
 
     assert (await put({"enabled": "no"}))[0] == 422

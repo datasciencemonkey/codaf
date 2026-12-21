@@ -463,8 +463,9 @@ class BuiltinSkills(View):
     )
     count: int = Field(description="How many built-in skills the pack holds, on or off")
     can_turn_on: bool = Field(
-        description="True while the pack is off: PUT /api/agent/builtin-skills with"
-        " {\"enabled\": true} turns it back on (#280)"
+        description="False since #264: the old turn-on (POST /api/skills/publish-vendored, a"
+        " share to Unity Catalog) turns nothing on. While state is off, PUT"
+        " /api/agent/builtin-skills with {\"enabled\": true} turns the pack back on (#280)"
     )
     blocked_reason: str | None = Field(description="Null since #264: nothing blocks them")
     destination: str | None = Field(

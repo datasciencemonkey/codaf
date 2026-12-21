@@ -230,11 +230,9 @@ async def skills_tool_call(
             raise ValueError(f"paths must list 1 to {MAX_PATHS} files from the skill")
         paths = [check_path(p) if isinstance(p, str) else check_path("") for p in raw]
     found = find_builtin(name) if name is not None else None
-    pack_on = True
-    if found is not None or tool == "list_skills":
+    if found is not None:
         async with acquire_connection(conn) as db:  # a failure fails the tool: nothing served
             pack_on = await store.builtin_skills_enabled(db, owner_user)
-    if found is not None:
         if not pack_on:
             return {"error": f"Built-in skill {found.skill_id} is off: {BUILTIN_OFF_NOTE}"}
         result = await (
@@ -244,7 +242,7 @@ async def skills_tool_call(
     if tool == "list_skills":
         # The built-ins first: a cap that ever cut the reply would cut the UC half
         return {
-            "built_in": builtin_listing() if pack_on else {**BUILTIN_OFF},
+            "built_in": await _builtin_list(conn, owner_user),
             "note": UNTRUSTED_NOTE,
             "unity_catalog": await _uc_list(conn, owner_user, token, workspace_host, transport),
         }
@@ -264,6 +262,20 @@ async def skills_tool_call(
         return {"files": text, "note": UNTRUSTED_NOTE}
     except SkillsMcpError as exc:
         return {"error": str(exc)}
+
+
+async def _builtin_list(conn: DbTarget, owner_user: str) -> str | dict[str, str]:
+    """The built-ins for ``list_skills``: listed, off (#280), or why that couldn't be read.
+
+    Never raises, so a failure here never hides the owner's UC skills beside it.
+    """
+    try:
+        async with acquire_connection(conn) as db:
+            pack_on = await store.builtin_skills_enabled(db, owner_user)
+    except Exception as exc:  # a type name only, never its text
+        return {"error": f"Couldn't read whether the built-in skills are on "
+                         f"({type(exc).__name__})"}
+    return builtin_listing() if pack_on else {**BUILTIN_OFF}
 
 
 async def _uc_list(
