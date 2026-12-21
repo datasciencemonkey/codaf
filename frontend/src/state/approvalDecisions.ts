@@ -160,7 +160,12 @@ export async function decide(api: PartyFactApi, csrf: string, action: DecisionAc
     return { ok: false, error: UNREACHABLE };
   }
   if (reply.ok) return { ok: true, verb: verbOf(action), launched: launchedBy(action, reply.data) };
-  if (reply.status === 409) return { ok: false, error: action.type === "dismiss" ? NEWER_FLAGS : CHANGED };
+  if (action.type === "dismiss" && reply.status === 409) {
+    // `dismiss_judge_flags` answers 409 for both: these flags are dismissed already (another tab,
+    // a lost reply), or newer ones arrived that the owner hasn't seen
+    return /already dismissed/i.test(reply.error) ? { ok: true, verb: "dismissed", launched: [] } : { ok: false, error: NEWER_FLAGS };
+  }
+  if (reply.status === 409) return { ok: false, error: CHANGED };
   if (reply.status === 404) return { ok: false, error: DECIDED };
   return { ok: false, error: `Couldn't ${phrase(action)}. Try again.` };
 }

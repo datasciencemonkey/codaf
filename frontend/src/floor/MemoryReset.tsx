@@ -6,16 +6,19 @@ import { AgentText } from "./ApprovalCard";
  * owner's one conversation, and this clears it. It asks first, in place, and says exactly what
  * goes: only that summary. Runs, their history and the messages in the agent panel stay, and the
  * agent still sees its latest few messages as they were. Focus starts on Cancel; Escape steps
- * back without closing the sheet.
+ * back without closing the sheet, except while the reset is on its way.
  */
 export function MemoryReset({
   busy,
   error,
   onReset,
   onDone,
+  onCancel,
 }: {
   busy: boolean;
   error: string | null;
+  /** Stepped back: the last failure's words are not shown next time. */
+  onCancel(): void;
   /** Resolves true once the memory is reset. */
   onReset(): Promise<boolean>;
   /** After a reset the question closes; focus goes where the sheet says what happened. */
@@ -38,8 +41,11 @@ export function MemoryReset({
     if (reset > 0) done.current();
   }, [reset]);
 
+  // While the reset is on its way the question stays: its answer lands here, and focus with it
   const stepBack = () => {
+    if (busy) return;
     setAsking(false);
+    onCancel();
     window.setTimeout(() => opener.current?.focus(), 0);
   };
 
@@ -78,21 +84,23 @@ export function MemoryReset({
         </p>
       )}
       <div className="fp-memory-actions">
-        <button ref={cancel} type="button" className="fp-text-btn" onClick={stepBack}>
+        <button ref={cancel} type="button" className="fp-text-btn" aria-disabled={busy || undefined} onClick={stepBack}>
           Cancel
         </button>
+        {/* aria-disabled, not disabled: the focused button keeps focus while the reset is sent */}
         <button
           type="button"
           className="fp-memory-reset"
-          disabled={busy}
+          aria-disabled={busy || undefined}
           aria-busy={busy || undefined}
-          onClick={() =>
+          onClick={() => {
+            if (busy) return;
             void onReset().then((done) => {
               if (!done) return;
               setAsking(false);
               setReset((n) => n + 1);
-            })
-          }
+            });
+          }}
         >
           {busy ? "Resetting…" : "Reset memory"}
         </button>

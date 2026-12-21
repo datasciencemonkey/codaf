@@ -332,6 +332,8 @@ export function createFakeBackend(
       (m, body) => {
         // As `attention.dismiss_judge_flags` (#220): bound to the results event the card showed
         const runId = decodeURIComponent(m[1]);
+        const dismissed = world.decisions.some((d) => d.approval_id === `flag:${runId}` && d.flag?.results_event_id === body.results_event_id);
+        if (dismissed) return { status: 409, body: { detail: "Already dismissed" } };
         const item = world.attention.find((i) => i.kind === "injection" && i.run_id === runId);
         if (!item) return { status: 404, body: { detail: "No flagged content to dismiss" } };
         if (body.results_event_id !== world.flagEvents[runId]) {

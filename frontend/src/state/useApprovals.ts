@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import type { ApprovalView } from "../api/views";
+import { ApiError, type ApprovalView } from "../api/views";
 import { decide, type Decision, type DecisionAction, type ReceiptVerb } from "./approvalDecisions";
 import type { Session } from "./useSession";
 import { useView, type ViewState } from "./useView";
@@ -9,9 +9,11 @@ import { useView, type ViewState } from "./useView";
  * pinned tab, and the owner's decisions on them (#212). Decisions are native REST calls, never
  * A2UI actions (D6), bound to the view the card rendered (`approvalDecisions.ts`).
  *
- * A decision this tab made leaves a receipt at once, and keeps its approval out of `pending`
- * until the next read says it is decided: the Floor and the agent panel, which share this
- * state, never offer the same decision twice. The view also lists the owner's own decisions of
+ * A decision this tab made leaves a receipt at once, and keeps that approval out of `pending`
+ * while a read still lists it (a read already on its way): the Floor and the agent panel, which
+ * share this state, never offer the same decision twice. Only the same one: a flag's id is
+ * `flag:<run_id>`, so newer flags on the run come back under the same id with a later
+ * `created_at`, and they wait again. The view also lists the owner's own decisions of
  * the last 24 h (#220), from any tab, so receipts survive a reload (`decided`); an older one is
  * looked up by id when a turn names it (`lookUp`, `GET /api/approvals/{id}`).
  */
@@ -122,18 +124,23 @@ export function useApprovals(session: Session): ApprovalsState {
     (id: string) => {
       if (asked.current.has(id)) return;
       asked.current.add(id);
-      void api.views
-        .getApproval(id)
-        .then(receiptOfView, () => null)
-        .then((r) => setLooked((prev) => new Map(prev).set(id, r)));
+      void api.views.getApproval(id).then(
+        (a) => setLooked((prev) => new Map(prev).set(id, receiptOfView(a))),
+        (err: unknown) => {
+          // The server said no (404: not the owner's, or gone): nothing to show. A transport
+          // error or a 5xx is asked again on a later render
+          if (err instanceof ApiError && !err.transient) setLooked((prev) => new Map(prev).set(id, null));
+          else asked.current.delete(id);
+        }
+      );
     },
     [api]
   );
 
   const pending = useMemo(() => {
-    const decided = new Set(receipts.map((r) => r.key));
+    const decided = new Map(receipts.map((r) => [r.key, r.createdAt]));
     return (state.view ?? [])
-      .filter((a) => a.status === "pending" && !decided.has(a.approval_id))
+      .filter((a) => a.status === "pending" && decided.get(a.approval_id) !== a.created_at)
       .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
   }, [state.view, receipts]);
 

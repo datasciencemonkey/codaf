@@ -10,9 +10,17 @@ function scopeWords(p: PreferenceView): string {
   return p.scope_repo ?? "All repos"; // a backend before #233
 }
 
-/** The same key for the same repos: using one replaces the other (`- [scope] pref_key: value`). */
+/**
+ * The same key for the same repos: using one replaces the other (`- [scope] pref_key: value`).
+ * The server matches the factory, which the view does not carry; a one-repo preference whose repo
+ * is no longer known is never said to match.
+ */
 const sameSlot = (a: PreferenceView, b: PreferenceView) =>
-  a.pref_key !== null && a.pref_key === b.pref_key && a.scope === b.scope && a.scope_repo === b.scope_repo;
+  a.pref_key !== null &&
+  a.pref_key === b.pref_key &&
+  a.scope === b.scope &&
+  a.scope_repo === b.scope_repo &&
+  !(a.scope === "one_repo" && a.scope_repo === null);
 
 /**
  * "What I've learned" (spec §2.7): each preference is the text the agent is told, the key it is

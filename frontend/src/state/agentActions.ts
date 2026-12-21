@@ -72,8 +72,8 @@ export async function checkShownBundle(addition: SkillAdditionView): Promise<Bun
   // A file that is neither shown nor an image is one the owner was never shown
   if (unshown.some((f) => !IMAGE.test(f.path))) return { kind: "mismatch" };
   if (!globalThis.crypto?.subtle) return { kind: "no_crypto" };
+  if (unshown.some((f) => f.sha256 !== null && !SHA256_HEX.test(f.sha256))) return { kind: "mismatch" };
   if (unshown.some((f) => f.sha256 === null)) return { kind: "unshown", paths: unshown.map((f) => f.path) };
-  if (unshown.some((f) => !SHA256_HEX.test(f.sha256 ?? ""))) return { kind: "mismatch" };
 
   const enc = new TextEncoder();
   const fileHashes = new Map<string, Uint8Array<ArrayBuffer>>(unshown.map((f) => [f.path, hexBytes(f.sha256!)]));

@@ -57,6 +57,9 @@ describe("agentAct", () => {
     // Another image than the one the hash names; or a backend that sends no per-file hash (#233)
     expect(await checkShownBundle(withImage("0".repeat(64)))).toEqual({ kind: "mismatch" });
     expect(await checkShownBundle(withImage(null))).toEqual({ kind: "unshown", paths: ["assets/logo.png"] });
+    // A malformed hash is a mismatch even beside an image that has none
+    const odd = withImage(null);
+    expect(await checkShownBundle({ ...odd, files: [...odd.files, { path: "assets/b.png", size: 3, sha256: "not-a-hash" }] })).toEqual({ kind: "mismatch" });
 
     expect((await agentAct(api, CSRF, { type: "approve_skill", addition: review })).ok).toBe(true);
     expect(additionOf(api, review.addition_id).status).toBe("published");

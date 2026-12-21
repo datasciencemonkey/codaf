@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type { AgentView, SkillView } from "../api/types";
 import { CloseIcon } from "../components/Icons";
 import { AgentText } from "./ApprovalCard";
@@ -215,11 +215,13 @@ function BuiltinBox({
         )}
       </div>
       {(error || failed || builtin.failed_reason) && (
-        // An alert only for what just happened here; a failure the view keeps is not news
+        // An alert only for what just happened here; a failure the view keeps is not news. The
+        // view's reason is the last turn-on's, so it never sits under a different error
         <p className="fp-sheet-error" role={error || failed ? "alert" : undefined}>
           {error ?? "Couldn't turn on built-in skills. Try again."}
-          {builtin.failed_reason && (
+          {!error && builtin.failed_reason && (
             <span className="fp-builtin-reason">
+              {"Last attempt: "}
               <AgentText text={builtin.failed_reason} />
             </span>
           )}
@@ -258,9 +260,12 @@ export function SkillList({
   onChooseLocation(): void;
   onSignIn?: () => void;
   /** Read the agent view again (after Unity Catalog couldn't be read). */
-  onReload(): void;
+  onReload(): Promise<void>;
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
+  const ucHead = useRef<HTMLHeadingElement>(null);
+  // The button leaves once the read works: focus goes to the group it read
+  const readAgain = () => void onReload().then(() => ucHead.current?.focus());
   const toggle = (key: string) => setExpanded((open) => (open === key ? null : key));
   const loc = view.skills_location;
   // No Unity Catalog skills means "none" only when the catalog could be read (#233: a failed read
@@ -289,7 +294,7 @@ export function SkillList({
         const headId = `floor-skills-${group}`;
         return (
           <div className="fp-skill-group" role="group" aria-labelledby={headId} key={group}>
-            <h4 className="fp-skill-group-head" id={headId}>
+            <h4 className="fp-skill-group-head" id={headId} tabIndex={-1} ref={group === "unity_catalog" ? ucHead : undefined}>
               <span className="fp-label">{GROUP_LABEL[group]}</span>
               <span className="fp-skill-group-rule" aria-hidden="true" />
               {/* Unread is not none: the count is a dash until the catalog can be read */}
@@ -325,7 +330,7 @@ export function SkillList({
                   <>
                     {" "}
                     {/* The reason already says "Try again.": the button says what it does */}
-                    <button type="button" className="fp-text-btn" onClick={onReload}>
+                    <button type="button" className="fp-text-btn" onClick={readAgain}>
                       Read again
                     </button>
                   </>

@@ -123,9 +123,11 @@ function TurnApproval({
   const listed = approvals.view?.some((a) => a.approval_id === id) ?? false;
   const { lookUp } = approvals;
   const unknown = approvals.view !== null && !receipt && !approval && !listed;
+  // Again on each read of the list, after a lookup that could not be read
+  const read = approvals.view;
   useEffect(() => {
     if (unknown) lookUp(id);
-  }, [unknown, lookUp, id]);
+  }, [unknown, lookUp, id, read]);
   if (receipt) {
     return (
       <p className="fp-turn-receipt">

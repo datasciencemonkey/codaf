@@ -33,19 +33,21 @@ const nextLine = () => screen.getByTestId("next-line");
  * loaded test machine); a clock that moves 10 ms per read makes it yield after every task, so the
  * click lands in that gap every time.
  */
+let watching: MutationObserver | null = null;
+
 function clickWhenDrawn(name: string): Promise<void> {
   const now = performance.now.bind(performance);
   let t = now();
   const slowClock = vi.spyOn(performance, "now").mockImplementation(() => (t = Math.max(now(), t + 10)));
   return new Promise((resolve) => {
-    const observer = new MutationObserver(() => {
+    const observer = (watching = new MutationObserver(() => {
       const button = screen.queryByRole("button", { name });
       if (!button) return;
       observer.disconnect();
       fireEvent.click(button);
       slowClock.mockRestore();
       resolve();
-    });
+    }));
     observer.observe(document.body, { childList: true, subtree: true });
   });
 }
@@ -54,6 +56,9 @@ const turns = (api: FakeApi) => api.fake.requests.filter((r) => r === "POST /api
 
 describe("FirstRun", () => {
   afterEach(() => {
+    // A button that never drew must not leave the slow clock or the observer to later tests
+    watching?.disconnect();
+    vi.restoreAllMocks();
     window.history.replaceState(null, "", window.location.pathname);
     window.localStorage.clear();
   });

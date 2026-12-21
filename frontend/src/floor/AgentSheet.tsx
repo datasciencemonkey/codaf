@@ -203,7 +203,7 @@ export function AgentSheet({ agent, onSignIn }: { agent: AgentState; onSignIn?: 
           }
           onChooseLocation={openLocation}
           onSignIn={onSignIn}
-          onReload={() => void agent.reload()}
+          onReload={agent.reload}
         />
 
         <AddSkill
@@ -277,6 +277,7 @@ export function AgentSheet({ agent, onSignIn }: { agent: AgentState; onSignIn?: 
           error={errors["memory"] ?? null}
           onReset={() => doAct("memory", { type: "reset_memory" }, { say: setMemorySaid })}
           onDone={() => memoryLine.current?.focus()}
+          onCancel={() => setErrors(({ memory: _gone, ...rest }) => rest)}
         />
       </section>
     </div>

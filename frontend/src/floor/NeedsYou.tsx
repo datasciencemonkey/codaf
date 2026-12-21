@@ -133,11 +133,14 @@ export function NeedsYou({ approvals, stoppedRuns, now, allowedHosts, onOpenRun 
   }, [loaded, mine, elsewhere]);
 
   const decided = new Set(approvals.receipts.map((r) => r.key));
+  const cards = approvals.pending.filter((a) => KNOWN_KINDS.has(a.kind));
+  // A card under an id wins over a receipt of that id (newer flags on a run whose flags were
+  // dismissed); otherwise a receipt holds while the server still lists what it decided
+  const carded = new Set(cards.map((a) => a.approval_id));
   const listed = new Set([
     ...(approvals.view ?? []).filter((a) => a.status === "pending").map((a) => a.approval_id),
     ...stoppedRuns.map((r) => `stopped:${r.run_id}`),
   ]);
-  const cards = approvals.pending.filter((a) => KNOWN_KINDS.has(a.kind));
   const stopped = stoppedRuns.filter((r) => !decided.has(`stopped:${r.run_id}`));
   const entries: Entry[] = [
     ...cards.map((a): Entry => ({
@@ -150,7 +153,7 @@ export function NeedsYou({ approvals, stoppedRuns, now, allowedHosts, onOpenRun 
     })),
     ...stopped.map((r): Entry => ({ key: `stopped:${r.run_id}`, group: 1, at: r.ended_at ?? r.created_at, card: "stopped", run: r })),
     ...allReceipts
-      .filter((r) => listed.has(r.key) || now - r.at < RECEIPT_MS)
+      .filter((r) => !carded.has(r.key) && (listed.has(r.key) || now - r.at < RECEIPT_MS))
       .map((r): Entry => ({ key: r.key, group: r.key.startsWith("stopped:") ? 1 : r.key.startsWith("flag:") ? 2 : 0, at: r.createdAt, card: "receipt", receipt: r })),
   ].sort((a, b) => a.group - b.group || Date.parse(a.at) - Date.parse(b.at));
 

@@ -95,7 +95,10 @@ describe("AgentSheet", () => {
     const confirm = within(memory).getByRole("group", { name: "Reset the agent's memory of your conversation?" });
     expect(confirm.textContent).toContain("This clears only the agent's summary of older messages. Your runs and their history stay");
     await waitFor(() => expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "Cancel" })));
-    fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    // Escape steps back from the question and keeps the sheet open
+    fireEvent.keyDown(within(confirm).getByRole("button", { name: "Cancel" }), { key: "Escape" });
+    expect(within(memory).queryByRole("group")).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Agent" })).toBeTruthy();
     expect(resets()).toBe(0);
 
     fireEvent.click(within(memory).getByRole("button", { name: "Reset conversation memory…" }));

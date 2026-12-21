@@ -79,4 +79,23 @@ describe("NeedsYou", () => {
     expect(within(needsYou()).getByText("Allowed").closest("li")!.textContent).toMatch(/^—Allowed \d\d:\d\d · genie_create_space \(agent-written text\)$/);
     expect(within(needsYou()).getAllByRole("status").map((s) => s.textContent)).toContain("Allowed: genie_create_space");
   });
+
+  it("shows newer flags on a run whose flags this tab dismissed as a card again, not under the old receipt", async () => {
+    const api = createFakeApi("needsApproval");
+    renderFloor(api);
+    await waitFor(() => expect(titles()).toHaveLength(7));
+    const flag = within(needsYou()).getByRole("article", { name: "Review flagged content" });
+    const item = api.fake.world.attention.find((i) => i.kind === "injection")!;
+    await act(async () => void fireEvent.click(within(flag).getByRole("button", { name: "Dismiss" })));
+    await within(needsYou()).findByText("Dismissed");
+
+    // The run's results are recorded again with new flags: the same `flag:<run_id>`, a new event
+    const w = api.fake.world;
+    w.flagEvents[item.run_id!] = 4300;
+    w.attention.push({ ...item, created_at: new Date(w.now).toISOString() });
+    await act(async () => void window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(within(needsYou()).getByRole("article", { name: "Review flagged content" })).toBeTruthy());
+    expect(within(needsYou()).queryByText("Dismissed")).toBeNull();
+    expect(screen.getByTestId("next-line").textContent).toContain("7 runs are waiting for you.");
+  });
 });

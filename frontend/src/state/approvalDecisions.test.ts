@@ -140,15 +140,12 @@ describe("decide", () => {
       ok: false,
       error: "Newer flagged content arrived since you looked. Review it, then dismiss.",
     });
-    expect(await decide(api, csrf, { type: "dismiss", approval: await approval(card.approval_id) })).toEqual({
-      ok: true,
-      verb: "dismissed",
-      launched: [],
-    });
-    expect(sent).toEqual([
-      { method: "POST", path: `/api/runs/${flagged.run_id}/flags/dismiss`, body: { results_event_id: 4204 } },
-      { method: "POST", path: `/api/runs/${flagged.run_id}/flags/dismiss`, body: { results_event_id: 4207 } },
-    ]);
+    const fresh = await approval(card.approval_id);
+    expect(await decide(api, csrf, { type: "dismiss", approval: fresh })).toEqual({ ok: true, verb: "dismissed", launched: [] });
+    // Already dismissed (another tab, or a lost reply) is a 409 too, and it is done, not newer
+    expect(await decide(api, csrf, { type: "dismiss", approval: fresh })).toEqual({ ok: true, verb: "dismissed", launched: [] });
+    expect(sent.map((s) => s.body)).toEqual([{ results_event_id: 4204 }, { results_event_id: 4207 }, { results_event_id: 4207 }]);
+    expect(sent.every((s) => s.path === `/api/runs/${flagged.run_id}/flags/dismiss`)).toBe(true);
   });
 
   it("tries a stopped run again, naming the new attempt's run", async () => {

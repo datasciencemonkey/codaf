@@ -14,7 +14,7 @@ const NOW = Date.parse("2026-12-21T14:00:00Z");
 const agentOf = (scenario: ScenarioName) => createFakeApi(scenario, { now: NOW }).views.getAgent();
 
 function renderList(view: AgentView, props: Partial<Parameters<typeof SkillList>[0]> = {}) {
-  const handlers = { onTurnOn: vi.fn(), onRemove: vi.fn(), onChooseLocation: vi.fn(), onSignIn: vi.fn(), onReload: vi.fn() };
+  const handlers = { onTurnOn: vi.fn(), onRemove: vi.fn(), onChooseLocation: vi.fn(), onSignIn: vi.fn(), onReload: vi.fn(async () => {}) };
   render(<SkillList view={view} turnOnFailed={false} turnOnError={null} turningOn={false} removing={null} {...handlers} {...props} />);
   return handlers;
 }
@@ -115,7 +115,7 @@ describe("SkillList", () => {
       () => {
         const box = screen.getByText("Built-in skills are off.").closest(".fp-builtin") as HTMLElement;
         expect(box.querySelector(".fp-sheet-error")?.textContent).toBe(
-          "Couldn't turn on built-in skills. Try again.UcSkillsError: create skill databricks-jobs in main.partyfact_you failed (HTTP 403, PERMISSION_DENIED)"
+          "Couldn't turn on built-in skills. Try again.Last attempt: UcSkillsError: create skill databricks-jobs in main.partyfact_you failed (HTTP 403, PERMISSION_DENIED)"
         );
         // Not news on a page that just opened: no alert
         expect(screen.queryByRole("alert")).toBeNull();
