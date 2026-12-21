@@ -224,7 +224,6 @@ class FactoryWorker:
 
     async def start_leader(self, lock_key: int = WORKER_ADVISORY_LOCK_KEY) -> int:
         self._epoch = await self._lease.acquire(lock_key, holder=self.worker_id)
-        await self._recover_interrupted_in_app_runs()
         return self._epoch
 
     async def stop(self) -> None:
@@ -247,31 +246,6 @@ class FactoryWorker:
         if self._epoch <= 0:
             return False
         return await self._lease.is_alive()
-
-    async def _recover_interrupted_in_app_runs(self) -> int:
-        """Mark any running/dispatched in_app runs from before a restart as failed (fenced)."""
-        if not await self._require_live_lease():
-            return 0
-        async with acquire_connection(self._conn) as db:
-            cur = await db.execute(
-                """
-                UPDATE codaf.runs r
-                SET state = 'failed',
-                    fencing_epoch = %s,
-                    summary = 'Interrupted by app restart (in_app run)',
-                    ended_at = NOW(),
-                    last_event_at = NOW()
-                FROM codaf.leader l
-                WHERE r.target = 'in_app'
-                  AND r.state IN ('dispatched', 'running')
-                  AND l.id = 1
-                  AND l.epoch = %s
-                RETURNING r.run_id
-                """,
-                (self._epoch, self._epoch),
-            )
-            rows = await cur.fetchall()
-        return len(rows)
 
     async def write_heartbeat(self) -> None:
         if not await self._require_live_lease():
@@ -993,7 +967,7 @@ class FactoryWorker:
                 status_str = str(res_data.get("status") or "failed")[:64]
                 exit_code = res_data.get("exit_code")
                 await self._record_run_results(active, artifacts, res_data)
-                # Read report.json from downloaded artifacts (works for BOTH Sandbox & in_app!)
+                # Read the agent's bounded report.json from the downloaded run folder
                 report_folder = (
                     artifacts.report_json_path.parent
                     if artifacts.report_json_path is not None
@@ -1330,7 +1304,7 @@ class FactoryWorker:
         if not moved:
             return {"run_id": active.run_id, "state": "skipped_stale_epoch"}
 
-        # The publisher slot (#145) fetches its own origin; a resolver (tests, in_app) wins.
+        # The publisher slot (#145) fetches its own origin; a resolver (tests) wins.
         origin_bare = (
             self._origin_repo_resolver(active.factory_id, {"repo": active.repo})
             if self._origin_repo_resolver is not None

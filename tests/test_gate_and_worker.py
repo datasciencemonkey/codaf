@@ -93,7 +93,7 @@ async def test_six_check_gate_enforces_toctou_deps_overlap_concurrency_spend_and
     assert d6.allowed is False and d6.failed_check == "auth_runway"
 
 
-async def test_fenced_worker_recovers_in_app_runs_suspends_stall_in_paused_auth_and_attention_api(
+async def test_fenced_worker_suspends_stall_in_paused_auth_and_attention_api(
     pg_dsn: str,
     db_conn: psycopg.AsyncConnection,
 ) -> None:
@@ -103,25 +103,9 @@ async def test_fenced_worker_recovers_in_app_runs_suspends_stall_in_paused_auth_
         launched_by="owner-42",
         owner="owner-42",
         name="CoDAF",
-        config=FactoryConfig(
-            intent="Build CoDAF",
-            repo="datasciencemonkey/codaf",
-            execution_target="in_app",
-        ),
+        config=FactoryConfig(intent="Build CoDAF", repo="datasciencemonkey/codaf"),
     )
     runs = RunEventRepo(db_conn)
-    await runs.create_run(
-        run_id="run-inapp-crash",
-        team_id="t1",
-        launched_by="owner-42",
-        factory_id="f1",
-        issue_number=1,
-        target="in_app",
-        base_sha="abc123",
-    )
-    await db_conn.execute(
-        "UPDATE codaf.runs SET state = 'running' WHERE run_id = 'run-inapp-crash'"
-    )
 
     # Seed a stale sandbox run whose last_event_at is 2 hours old
     await runs.create_run(
@@ -138,8 +122,7 @@ async def test_fenced_worker_recovers_in_app_runs_suspends_stall_in_paused_auth_
         "last_event_at = NOW() - INTERVAL '2 hours' WHERE run_id = 'run-stale-sbx'"
     )
 
-    # Start worker while PAUSED_AUTH -> startup recovers in_app run to failed,
-    # but SUSPENDS stall detection on sandbox run while PAUSED_AUTH!
+    # Start worker while PAUSED_AUTH -> it SUSPENDS stall detection on the sandbox run
     lease = PostgresLeaderLease(pg_dsn)
     paused_broker = FakeCredentialBroker(remaining_ttl_seconds=0, state="PAUSED_AUTH")
     worker = FactoryWorker(
@@ -154,7 +137,6 @@ async def test_fenced_worker_recovers_in_app_runs_suspends_stall_in_paused_auth_
         await worker.tick()
         cur = await db_conn.execute("SELECT run_id, state FROM codaf.runs ORDER BY run_id")
         states = dict(await cur.fetchall())
-        assert states["run-inapp-crash"] == "failed"
         assert states["run-stale-sbx"] == "running"  # stall suspended in PAUSED_AUTH!
 
         # Once auth is RUNNING again, stall detection moves run-stale-sbx -> needs_human
