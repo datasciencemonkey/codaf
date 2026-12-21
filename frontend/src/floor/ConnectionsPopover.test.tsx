@@ -71,6 +71,23 @@ describe("ConnectionsPopover", () => {
     expect((container.querySelector(".fp-conns") as HTMLElement).dataset.joined).toBe("true");
   });
 
+  it("keeps the dot on and the hairline drawn while the owner signs in again: runs keep going meanwhile", () => {
+    const v = view();
+    const flows = flowsFor(v);
+    flows.databricks!.flow = {
+      flow_id: "sc_flow_2",
+      user_code: "QWRT-7XKD",
+      verification_uri: "https://partner.cloud.databricks.com/oidc/v1/device",
+      expires_at: TOMORROW_1803,
+      step: "enter_confirmation",
+      error: null,
+    };
+    const { container } = show(v, flows);
+    expect(within(card("Databricks")).getByText("QWRT-7XKD")).toBeTruthy();
+    expect(card("Databricks").dataset.mark).toBe("on");
+    expect((container.querySelector(".fp-conns") as HTMLElement).dataset.joined).toBe("true");
+  });
+
   it("leads with what is needed: Connect GitHub first, filled in ink, and focus goes there", async () => {
     const v = view({ background: { state: "off", expires_at: null }, github: { state: "disconnected", login: null } });
     const flows = flowsFor(v);

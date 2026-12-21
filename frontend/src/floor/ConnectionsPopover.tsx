@@ -17,8 +17,9 @@ import "./connections.styles.css";
 type Need = "databricks" | "github" | null;
 
 function databricksMark(d: DatabricksSide): CardMark {
-  if (d.flow) return "pending";
   const state = d.background.state;
+  // Signing in again while still signed in: runs keep going meanwhile, so the dot stays on
+  if (d.flow) return state === "on" ? "on" : "pending";
   return state === "on" ? "on" : state === "expired" ? "expired" : state === "unavailable" ? "not_set_up" : "off";
 }
 
