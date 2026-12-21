@@ -65,9 +65,9 @@ class FakeEventSource {
     this.listeners.get(type)?.delete(fn);
   }
 
-  emit(type: string, data: string) {
+  emit(type: string, data: string, lastEventId = "") {
     if (this.readyState === 2) return;
-    const ev = new MessageEvent(type, { data });
+    const ev = new MessageEvent(type, { data, lastEventId });
     this.listeners.get(type)?.forEach((fn) => fn(ev));
     if (type === "message") this.onmessage?.(ev);
   }
@@ -81,6 +81,19 @@ class FakeEventSource {
     this.readyState = 2;
     this.onClose(this);
   }
+}
+
+const floorStreamOf = (url: string) => url.match(/^\/api\/floor\/runs\/([^/?]+)\/stream$/)?.[1];
+
+/**
+ * One events.jsonl line of the fake's runs as the contract's `run_event` frame, the way
+ * `api/floor_stream.py` `line_view` reads it: `seq` is its line number, `text` the line's text
+ * when it has some, else `$ <command>`.
+ */
+function runEventFrame(line: string, n: number): string {
+  const e = JSON.parse(line) as { type?: string; at?: string; text?: string; command?: string };
+  const text = e.text?.trim() ? e.text.trim() : e.command?.trim() ? `$ ${e.command.trim()}` : "";
+  return JSON.stringify({ seq: n, at: e.at ?? "", kind: e.type ?? "line", text, guardrail: null });
 }
 
 export function createFakeBackend(
@@ -102,14 +115,18 @@ export function createFakeBackend(
     const line = JSON.stringify({ ...event, at: iso() });
     run.events.push(line);
     run.last_event_at = iso();
-    for (const es of streams) if (es.url === `/api/runs/${run.run_id}/stream`) es.emit("run_event", line);
+    const n = run.events.length;
+    for (const es of streams) {
+      if (es.url === `/api/runs/${run.run_id}/stream`) es.emit("run_event", line);
+      if (es.url === `/api/floor/runs/${run.run_id}/stream`) es.emit("run_event", runEventFrame(line, n), `f:${n}`);
+    }
   }
 
   function endStreams(run: FakeRun) {
+    const end = JSON.stringify({ run_id: run.run_id, state: run.state });
     for (const es of [...streams]) {
-      if (es.url === `/api/runs/${run.run_id}/stream`) {
-        es.emit("end", JSON.stringify({ run_id: run.run_id, state: run.state }));
-      }
+      if (es.url === `/api/runs/${run.run_id}/stream`) es.emit("end", end);
+      if (es.url === `/api/floor/runs/${run.run_id}/stream`) es.emit("run_end", end);
     }
   }
 
@@ -402,6 +419,15 @@ export function createFakeBackend(
         if (turnId) {
           const turn = agentTurn(world, decodeURIComponent(turnId));
           return turn ? es.emit("turn", JSON.stringify(turn)) : es.fail();
+        }
+        // The contract run stream (#220): frames with their SSE ids; a missing run ends at once
+        const floorRunId = floorStreamOf(url);
+        if (floorRunId) {
+          const run = findRun(floorRunId);
+          if (!run) return es.emit("run_end", JSON.stringify({ run_id: decodeURIComponent(floorRunId), state: null }));
+          run.events.forEach((line, i) => es.emit("run_event", runEventFrame(line, i + 1), `f:${i + 1}`));
+          if (TERMINAL_STATES.has(run.state)) es.emit("run_end", JSON.stringify({ run_id: run.run_id, state: run.state }));
+          return;
         }
         const runId = url.match(/^\/api\/runs\/([^/]+)\/stream$/)?.[1];
         const run = runId ? findRun(runId) : undefined;

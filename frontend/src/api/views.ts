@@ -2,7 +2,7 @@ import { enc, record, type Http } from "./http";
 import type { components } from "./schema";
 
 /**
- * The Floorplan contract (#198, Floorplan spec §7.1–7.2): the six read-only view routes, typed
+ * The Floorplan contract (#198, Floorplan spec §7.1–7.2): the read-only view routes, typed
  * from `schema.ts`, which `npm run api:gen` generates from `shared/openapi.json`. The Floor reads
  * only these; the old workstation keeps its legacy routes. Writes still go through the legacy
  * write routes in `runs.ts`, `attention.ts`, `connections.ts` and `skills.ts` until the contract
@@ -60,6 +60,12 @@ export interface ViewsApi {
   getAgent(): Promise<AgentView>;
   /** `GET /api/conversation`: the owner's conversation, newest page; `before` pages back. */
   getConversation(q?: { before?: string }): Promise<ConversationView>;
+  /**
+   * `GET /api/floor/runs/{id}/stream` (#220): `run_event` frames (`RunEventView`, SSE id
+   * `<event_id>` or `f:<line>`), then one `run_end` (`RunEndView`; `state` null for a run that
+   * no longer exists). Null where the browser has no EventSource.
+   */
+  openRunStream(runId: string): EventSource | null;
 }
 
 const UNREACHABLE = "Couldn't reach PartyFact. Try again.";
@@ -97,5 +103,6 @@ export function createViewsApi(http: Http): ViewsApi {
     getConnections: () => view("/api/connections"),
     getAgent: () => view("/api/agent"),
     getConversation: (q = {}) => view(`/api/conversation${query({ before: q.before })}`),
+    openRunStream: (runId) => http.stream(`/api/floor/runs/${enc(runId)}/stream`),
   };
 }

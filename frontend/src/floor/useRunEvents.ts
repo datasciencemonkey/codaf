@@ -1,18 +1,17 @@
 import { useEffect, useState } from "react";
 import { useApi } from "../api/context";
 import type { RunEventView, RunState } from "../api/types";
-import { parseSseTranscript, readEndState } from "../components/RunsPanel";
-import { readRunEvent } from "./runEvents";
+import { readRunEnd, readRunEvent } from "./runEvents";
 
 /**
  * A focused run's activity, live (Floorplan spec §3.3 `useRunEvents`, #209). It follows the
- * run's stream through `api.runs.openStream` while `runId` is set and closes it when the bay is
- * unfocused. The run's end (`event: end`, or the contract's `run_end` frame) closes the stream
- * before the browser can reconnect. A dropped stream says "Reconnecting…" and reopens with a
- * backoff; the server replays from the start, and an event already shown is skipped by its SSE
- * id (`<event_id>` for a row, `f:<n>` for an events.jsonl line), or by its payload where a
- * stream has no ids. Five failures in a row with nothing received (a 404 or a 401 looks the
- * same to an EventSource) stop the retries: "Couldn't connect".
+ * contract's run stream (`api.views.openRunStream`, #220) while `runId` is set and closes it when
+ * the bay is unfocused. The run's end (`run_end`, also sent at once for a run that no longer
+ * exists) closes the stream before the browser can reconnect. A dropped stream says
+ * "Reconnecting…" and reopens with a backoff; the server replays from the start, and an event
+ * already shown is skipped by its SSE id (`<event_id>` for a row, `f:<n>` for an events.jsonl
+ * line), or by its payload where a stream has no ids. Five failures in a row with nothing
+ * received stop the retries: "Couldn't connect".
  */
 export type FeedStatus = "connecting" | "live" | "reconnecting" | "ended" | "failed";
 
@@ -32,15 +31,6 @@ const MAX_EVENTS = 500;
 const RETRY_MS = [1_000, 2_000, 4_000, 8_000];
 
 const EMPTY: RunEvents = { events: [], status: "connecting", endState: null };
-
-const RUN_STATES: ReadonlySet<string> = new Set<RunState>([
-  "queued", "dispatched", "running", "publishing", "awaiting_input", "needs_human", "paused_auth",
-  "in_review", "done", "failed", "cancelled", "closed_unmerged",
-]);
-
-/** The end frame's state, or null for one this build does not know ("missing": the run is gone). */
-const endStateOf = (state: string | null): RunState | null =>
-  state !== null && RUN_STATES.has(state) ? (state as RunState) : null;
 
 export function useRunEvents(runId: string | null): RunEvents {
   const api = useApi();
@@ -78,21 +68,16 @@ export function useRunEvents(runId: string | null): RunEvents {
     const end = (payload: string) => {
       done = true;
       es?.close();
-      update((f) => ({ ...f, status: "ended", endState: endStateOf(readEndState(payload)) }));
+      update((f) => ({ ...f, status: "ended", endState: readRunEnd(payload) }));
     };
 
     const open = () => {
       retry = null;
-      const source = api.runs.openStream(runId);
+      const source = api.views.openRunStream(runId);
       if (!source) {
-        // No EventSource here: read the stream once as text
-        void api.runs.readTranscript(runId).then((reply) => {
-          if (done || !reply.ok) return;
-          const { lines, endState } = parseSseTranscript(reply.data ?? "");
-          add(lines.map((data) => ({ data, id: "" })));
-          done = true;
-          update((f) => ({ ...f, status: "ended", endState: endStateOf(endState) }));
-        });
+        // A browser without EventSource can't follow a live run
+        done = true;
+        update((f) => ({ ...f, status: "failed" }));
         return;
       }
       es = source;
@@ -105,9 +90,7 @@ export function useRunEvents(runId: string | null): RunEvents {
         const msg = ev as MessageEvent;
         add([{ data: String(msg.data ?? ""), id: msg.lastEventId ?? "" }]);
       });
-      for (const type of ["end", "run_end"]) {
-        source.addEventListener(type, (ev) => end(String((ev as MessageEvent).data ?? "")));
-      }
+      source.addEventListener("run_end", (ev) => end(String((ev as MessageEvent).data ?? "")));
       source.onerror = () => {
         source.close();
         if (done) return;
