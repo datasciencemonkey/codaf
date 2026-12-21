@@ -54,6 +54,8 @@ def test_session_body_is_the_external_host_shape(spike):
     assert body["terminal_launch_args"][:3] == ["--setting-sources", "user", "--strict-mcp-config"]
     assert body["initial_items"] == [spike.message_event("hi")]
     assert body["initial_items"][0]["data"]["content"] == [{"type": "input_text", "text": "hi"}]
+    no_seed = spike.session_create_body(agent_id="ag", host_id=HOST_ID, workspace="/w", prompt=None)
+    assert no_seed["initial_items"] == []  # claude-native never types a seed item (live #199)
     with pytest.raises(ValueError):
         spike.session_create_body(agent_id="ag", host_id=HOST_ID, workspace="repo", prompt="x")
     with pytest.raises(ValueError):
