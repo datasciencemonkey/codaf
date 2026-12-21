@@ -118,10 +118,13 @@ export function PanelApproval({ approvalId, approval, session, onDecided, onRevi
       ) : (
         approval.repo && <p className="fp-data fp-approval-where">{approval.repo}</p>
       )}
-      {approval.agent_text && <p className="fp-approval-why">“{approval.agent_text}”</p>}
-      {(approval.agent_text || proposal) && (
-        // What each run checks, and the why, came from the agent
-        <p className="fp-approval-why fp-agent-text">Agent-written</p>
+      {/* What each run checks, and the why, came from the agent: one tag says so */}
+      {approval.agent_text ? (
+        <p className="fp-approval-why">
+          “{approval.agent_text}”<span className="fp-agent-text">Agent-written</span>
+        </p>
+      ) : (
+        proposal && <p className="fp-approval-why fp-agent-text">Agent-written</p>
       )}
       {proposal && proposal.unknown_issues.length > 0 && (
         <p className="fp-muted">Some proposed tickets no longer exist, so this can only be denied.</p>
