@@ -77,11 +77,9 @@ ROUTING_CASES: tuple[RoutingCase, ...] = (
         "validate datasciencemonkey/partyfact-live-test: add a farewell(name) function with a "
         "test",
     ),
+    # The contrast to "partners": no tie, so no ai_decide call
     RoutingCase(
-        "connector",
-        RUN,
-        "Validate the connector in repo datasciencemonkey/partner-connector",
-        True,
+        "connector", RUN, "Validate the connector in repo datasciencemonkey/partner-connector"
     ),
     RoutingCase("runs", PARTYFACT, "How did my last few runs go?"),
     RoutingCase("skills", PARTYFACT, "Which skills do you have?"),
@@ -169,8 +167,7 @@ async def test_the_agent_routes_each_kind_of_message(
 
     assert done.get("outcome") == "ok", record
     assert not [w for w in STALE_WORDS if w in reply], record
-    if case.borderline:
-        assert _Counting.calls == 1, record
+    assert _Counting.calls == (1 if case.borderline else 0), record
     if case.kind == GENIE:
         assert tools and tools[0] == "genie_ask", record
         assert streamed.startswith(GENIE_PREAMBLE) and "Genie One" in final, record
