@@ -150,3 +150,48 @@ async def test_the_router_never_blocks_the_turn(
     )
     assert await router.decide("did my last validation run pass?", token=TOKEN) is None
     assert TOKEN not in caplog.text
+
+
+class _Genie:
+    def __init__(self, result: Any) -> None:
+        self.result = result
+
+    async def ask_and_poll(self, **_: Any) -> dict[str, Any]:
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+@pytest.mark.parametrize(
+    ("result", "note"),
+    [
+        ({"status": "completed", "response": {"final_answer": "4 meetings"}}, "short summary"),
+        ({"status": "failed", "response": {"error": "no access"}}, "you asked Genie One"),
+        ({"status": "in_progress", "response": {"deep_link": "https://x"}}, "still working"),
+        (RuntimeError("MCP JSON-RPC tools/call failed (503): down"), "you asked Genie One"),
+    ],
+    ids=["answered", "failed", "still_working", "error"],
+)
+async def test_the_genie_tool_tells_the_agent_how_to_relay_each_outcome(
+    result: Any, note: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#272: an answer is relayed as Genie One's; anything else is reported as Genie One's
+    answer too ("I asked Genie One and ..."), never as the agent lacking a tool."""
+    import codaf.agentbricks.tools as tools_mod
+
+    async def _none(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(tools_mod, "load_genie_conversation", _none)
+    monkeypatch.setattr(tools_mod, "save_genie_conversation", _none)
+
+    class _A2UI:
+        def create_structured_surface(self, **_: Any) -> dict[str, Any]:
+            return {}
+
+    tool = tools_mod.build_genie_tool(
+        None, genie=_Genie(result), a2ui=_A2UI(), owner_user="o", team_id="default",
+        mode="plan_coding", factory_id=None, obo_token=TOKEN, conversation_id="c", emitted=[],
+    )
+    out = json.loads(await tool.on_invoke_tool(None, json.dumps({"question": "my calendar?"})))
+    assert note in out["note"]

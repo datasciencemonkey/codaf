@@ -25,6 +25,7 @@ def build_main_agent(ctx: ComponentContext) -> Any:
     if ctx.ticket_drafter is None or ctx.a2ui_engine is None:
         raise ValueError("main_agent needs ComponentContext.ticket_drafter and .a2ui_engine")
     from codaf.agentbricks.agent import AgentBricksMainAgent
+    from codaf.agentbricks.routing import AiDecideRouter
     from codaf.agentbricks.store import build_engine
 
     pool = ctx.pool
@@ -41,6 +42,11 @@ def build_main_agent(ctx: ComponentContext) -> Any:
         model=ctx.ticket_drafter.model,
         # #257: optional; a refused turn reruns on this model (unset: it ends refused)
         refusal_fallback_model=os.environ.get("CODAF_REFUSAL_FALLBACK_MODEL"),
+        # #272: the route tie-breaker uses the workers' ai_decide warehouse (else discovery)
+        router=AiDecideRouter(
+            workspace_host=ctx.workspace_host,
+            warehouse_id=os.environ.get("CODAF_JUDGE_WAREHOUSE_ID") or None,
+        ),
     )
 
 

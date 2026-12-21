@@ -71,7 +71,8 @@ from codaf.agentbricks.memory import (
     summary_input_filter,
     summary_messages,
 )
-from codaf.agentbricks.prompt import MAIN_AGENT_SYSTEM_PROMPT
+from codaf.agentbricks.prompt import AGENT_TITLE, GENIE_PREAMBLE, MAIN_AGENT_SYSTEM_PROMPT
+from codaf.agentbricks.routing import AiDecideRouter, is_ambiguous, route_hint
 from codaf.agentbricks.store import build_runtime_store, owner_session, owner_session_id
 from codaf.agentbricks.tools import (
     RepoLookup,
@@ -124,7 +125,7 @@ _SUMMARY_CALL_TIMEOUT_SECONDS = 30.0
 _MODEL_TIMEOUT = openai.Timeout(300.0, connect=10.0)
 
 _TOOL_STATUS_LABELS: dict[str, str] = {
-    "list_factories": "Inspecting factories…",
+    "list_factories": "Checking your repos…",
     "list_sandboxes": "Checking Databricks Sandboxes…",
     "query_runs": "Checking recent runs…",
     "get_run": "Reading run report…",
@@ -173,6 +174,10 @@ def safe_markdown(text: str) -> str:
     return escape_markdown_html(strip_markdown_images(text))
 
 
+def _preamble_block() -> dict[str, Any]:
+    return {"id": "genie-preamble-md", "component": "Markdown", "props": {"text": GENIE_PREAMBLE}}
+
+
 @dataclass(slots=True)
 class _TurnState:
     """Per-turn, process-local state. Never serialized (the token is excluded from repr)."""
@@ -184,6 +189,7 @@ class _TurnState:
     summary_context: str = ""  # #206: untrusted, sent as a context message, never instructions
     emitted: list[dict[str, Any]] = field(default_factory=list)
     drafted: dict[str, Any] = field(default_factory=lambda: {"batch": None})
+    genie_asked: bool = False  # #272: the preamble was streamed, so the final card leads with it
 
 
 def _ran_tools(calls: list[tuple[str, Any]]) -> bool:
@@ -227,6 +233,7 @@ class AgentBricksMainAgent:
         memory: MemoryPolicy | None = None,
         repo_lookup: RepoLookup = lookup_public_repo,
         refusal_fallback_model: str | None = None,
+        router: AiDecideRouter | None = None,
     ) -> None:
         self._conn = conn
         self._refusal_fallback_model = (refusal_fallback_model or "").strip() or None
@@ -235,6 +242,8 @@ class AgentBricksMainAgent:
         self._broker = broker
         self._genie = genie
         self._github_host = github_host
+        # #272: ai_decide breaks a tie between the three routes (None: the agent decides alone)
+        self._router = router
         self._a2ui = a2ui_engine
         self._workspace_host = workspace_host.rstrip("/")
         self._engine = engine
@@ -428,7 +437,16 @@ class AgentBricksMainAgent:
                 actor=turn.owner_user,
                 details={"conversation_id": conv_id, "through_seq": summary.through_seq},
             )
-        instructions = MAIN_AGENT_SYSTEM_PROMPT + (f"\n\n{pref_ctx}" if pref_ctx else "")
+        # #272: only a message whose signals disagree asks ai_decide (2-3 s), as the owner; its
+        # answer is one fixed sentence, and a failure leaves the route to the agent
+        route_ctx = ""
+        if self._router is not None and is_ambiguous(turn.prompt):
+            route_ctx = route_hint(await self._router.decide(turn.prompt, token=token))
+        instructions = (
+            MAIN_AGENT_SYSTEM_PROMPT
+            + (f"\n\n{pref_ctx}" if pref_ctx else "")
+            + (f"\n\n{route_ctx}" if route_ctx else "")
+        )
         state = _TurnState(
             turn=turn,
             conversation_id=conv_id,
@@ -455,7 +473,7 @@ class AgentBricksMainAgent:
             },
             "stream": True,
         }
-        title = "CoDAF Planner" if turn.mode == "plan_coding" else "CoDAF Assistant"
+        title = AGENT_TITLE
         cards_sent = 0
         finished: Any = None
         partial: list[str] = []
@@ -486,7 +504,16 @@ class AgentBricksMainAgent:
                         name = str(data.get("name") or "")
                         yield MainAgentEvent(MainAgentEventKind.TOOL_CALL, {"name": name})
                         label = _TOOL_STATUS_LABELS.get(name, f"Running {name}…")
-                        yield _surface(self._progress(turn, title, label, []), ephemeral=True)
+                        if name == "genie_ask" and not state.genie_asked:
+                            # #272: PartyFact, not the model, says it first (once per turn), and
+                            # it stays above the reply as it streams
+                            state.genie_asked = True
+                            partial.insert(0, f"{GENIE_PREAMBLE}\n\n")
+                            yield MainAgentEvent(
+                                MainAgentEventKind.TEXT_DELTA, {"text": GENIE_PREAMBLE}
+                            )
+                        shown = partial if state.genie_asked else []
+                        yield _surface(self._progress(turn, title, label, shown), ephemeral=True)
                     elif kind == "tool_result":
                         yield MainAgentEvent(
                             MainAgentEventKind.TOOL_RESULT, {"name": str(data.get("name") or "")}
@@ -725,10 +752,9 @@ class AgentBricksMainAgent:
         if state.emitted:
             last = state.emitted[-1]
             roots = (last.get("message") or {}).get("updateComponents", {}).get("components", [])
-            default_title = "CoDAF Planner" if turn.mode == "plan_coding" else "CoDAF Assistant"
             card_title: str | None = (
                 str((roots[0].get("props") or {}).get("title") or "").strip() if roots else ""
-            ) or default_title
+            ) or AGENT_TITLE
             if _same_words(card_title, turn.prompt):
                 card_title = None  # #220: the owner's own words are not a title
             children = [
@@ -742,6 +768,8 @@ class AgentBricksMainAgent:
                 if isinstance(c, dict) and c.get("component") == "Markdown"
             )
             blocks = list(children)
+            if state.genie_asked:
+                blocks.insert(0, _preamble_block())
             if final_text != COMPLETED_FALLBACK_TEXT and final_text not in existing_md:
                 blocks.append(
                     {
@@ -761,7 +789,7 @@ class AgentBricksMainAgent:
         if handoff:
             return final_surface(
                 self._a2ui,
-                title="CoDAF Planner",
+                title=AGENT_TITLE,
                 mode=turn.mode,
                 blocks=[
                     {
@@ -772,8 +800,12 @@ class AgentBricksMainAgent:
                 ],
                 handoff=handoff,
             )
+        answer = strip_markdown_images(final_text)
         return self._a2ui.create_turn_surface(
-            mode=turn.mode, prompt=turn.prompt, answer_text=strip_markdown_images(final_text)
+            mode=turn.mode,
+            prompt=turn.prompt,
+            answer_text=f"{GENIE_PREAMBLE}\n\n{answer}" if state.genie_asked else answer,
+            title=AGENT_TITLE,
         )
 
     # --- DurableAgentServer handlers --------------------------------------------------------------

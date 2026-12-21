@@ -26,6 +26,8 @@ from codaf.a2ui.engine import A2UIEngine
 from codaf.agentbricks.agent import AgentBricksMainAgent
 from codaf.agentbricks.asgi import asgi_request
 from codaf.agentbricks.memory import DEFAULT_SUMMARY_MODEL, MemoryPolicy
+from codaf.agentbricks.prompt import GENIE_PREAMBLE
+from codaf.agentbricks.routing import RouteDecision
 from codaf.agentbricks.store import AGENTBRICKS_SCHEMA, build_engine, owner_session_id
 from codaf.db.repos import FactoryConfig, FactoryRepo
 from codaf.interfaces.main_agent import (
@@ -126,6 +128,11 @@ async def test_a_turn_runs_as_a_durable_invocation_through_the_gateway(
     assert terminal == [events[-1]] and events[-1].kind == MainAgentEventKind.DONE
     assert events[-1].payload["outcome"] == "ok"
     assert "CoDAF Live is active." in json.dumps(_final(events))
+    # #272: the reply card and the instructions name the PartyFact agent, not the old planner
+    [root] = _final(events)["message"]["updateComponents"]["components"][:1]
+    assert root["props"]["title"] == "PartyFact"
+    system = gateway.requests[0]["body"]["messages"][0]["content"]
+    assert system.startswith("You are the PartyFact agent") and "Orchestrator" not in system
 
     # The pinned system.ai Claude model through Unity Gateway's OpenAI-compatible route, per-turn
     # OBO bearer, and exactly the §5.1 tools (the tool result reached the second model call).
@@ -405,6 +412,15 @@ async def test_a_data_question_goes_to_genie_one_as_an_agent_tool(
     final = json.dumps(_final(events))
     assert "Genie One" in final and '"tue"' in final and "42." in final
     assert "[mode=" not in gateway.messages_dump(0)
+    # #272: PartyFact (not the model) streams the preamble before Genie's card, and keeps it
+    deltas = [e.payload["text"] for e in events if e.kind == MainAgentEventKind.TEXT_DELTA]
+    genie_card = next(
+        i for i, e in enumerate(events)
+        if e.kind == MainAgentEventKind.SURFACE and not e.payload["ephemeral"]
+    )
+    first_delta = next(i for i, e in enumerate(events) if e.kind == MainAgentEventKind.TEXT_DELTA)
+    assert deltas[0] == GENIE_PREAMBLE and first_delta < genie_card
+    assert final.count(GENIE_PREAMBLE) == 1
     cur = await seeded.execute("SELECT genie_conversation_id FROM codaf.conversations")
     assert await cur.fetchall() == [("g1",)]
     cur = await seeded.execute("SELECT role, content_blocks FROM codaf.turns ORDER BY seq")
@@ -453,6 +469,35 @@ async def test_the_genie_tool_keeps_one_genie_conversation_and_replaces_a_stale_
         assert genie.continued == [None, "g1"]
         assert "HTTP 401" in gateway.messages_dump(3) or "(401)" in gateway.messages_dump(3)
         assert await cur.fetchall() == [("g1",)]
+
+
+class _Router:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    async def decide(self, text: str, *, token: str) -> RouteDecision | None:
+        self.calls.append((text, token))
+        return RouteDecision("partyfact", 0.93)
+
+
+async def test_only_an_ambiguous_message_asks_ai_decide_and_gets_its_route(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    """#272: the tie-breaker runs as the owner only when the signals disagree, and its answer
+    reaches that turn's instructions as one fixed sentence (never the session)."""
+    router = _Router()
+    gateway = FakeGateway([text("It passed."), text("None yet.")])
+    agent = _agent(seeded, ab_engine, gateway, router=router)
+    try:
+        await _run(agent, _turn("Did my last validation run pass?"))
+        await _run(agent, _turn("Which skills do you have?"))
+    finally:
+        await agent.aclose()
+    assert router.calls == [("Did my last validation run pass?", OBO)]
+    first, second = (r["body"]["messages"][0]["content"] for r in gateway.requests)
+    assert "ai_decide reads the owner's message as kind 3" in first
+    assert "ai_decide reads" not in second
+    assert "<<<PARTYFACT_ROUTE>>> ai_decide" not in await _agentbricks_dump(seeded)
 
 
 async def test_a_coding_ask_becomes_a_dispatch_run_proposal_with_repo_and_intent(
