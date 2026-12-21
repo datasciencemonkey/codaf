@@ -39,7 +39,7 @@ import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
 import { polar, type Point } from "../home/eventDisplay/geometry";
-import { BAND, BLOCK_SPAN, CORE, RINGS, TICK, VIEW, layoutCell, lineAngle, lineLength, linePoint, reachRadius } from "./cellGeometry";
+import { BAND, BLOCK_SPAN, CORE, RINGS, TICK, VIEW, layoutCell, lineLength, linePoint, reachRadius } from "./cellGeometry";
 import type { CellModel } from "./runToCellModel";
 
 /** Solid sRGB hex colours, read from the Floor's tokens. */
@@ -119,8 +119,8 @@ const SLAB = 2.5;
 const GLINT = 7;
 /** The head's ring grows to this radius as it fades. */
 const PING_RADIUS = 6.5;
-/** One clock (Floorplan spec §4.1): --dur-1 140 ms, --dur-2 280 ms, --dur-3 420 ms. */
-const DUR = { 1: 140, 2: 280, 3: 420 } as const;
+/** One clock (Floorplan spec §4.1): --dur-2 280 ms, --dur-3 420 ms. */
+const DUR = { 2: 280, 3: 420 } as const;
 
 const rad = (deg: number) => (deg * Math.PI) / 180;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -305,6 +305,12 @@ interface CameraState {
   yaw: Spring;
 }
 
+/** The marks a run is built from: a change rebuilds them (the reach and the pulse do not). */
+function runKey(m: CellModel): string {
+  const { guards, block } = layoutCell(m);
+  return [m.agent, m.heading, m.rho, block?.part, block?.angle.toFixed(3), ...guards.map((g) => g.part)].join("|");
+}
+
 /** The parts of a model that change the picture (the words do not). */
 const pictureKey = (m: CellModel) =>
   [m.agent, m.heading, m.rho, m.progress, m.started, m.waiting, m.guards.hook, m.guards.judgeBlocked, m.guards.judgeFlagged, m.block, m.finished].join("|");
@@ -415,7 +421,7 @@ export function createCellScene(options: CellSceneOptions): CellSceneHandle {
     planLength: number;
     line: Line2;
     glint: Line2;
-    guards: { line: LineSegments2; ring: 2 | 3 }[];
+    guards: LineSegments2[];
     block: { front: Mesh; sides: Mesh } | null;
   }
   let run: RunParts | null = null;
@@ -427,7 +433,7 @@ export function createCellScene(options: CellSceneOptions): CellSceneHandle {
   };
 
   function buildRun(): RunParts {
-    const { heading, rho } = model;
+    const { rho } = model;
     const planLength = lineLength(rho, BAND.inner);
     const positions: number[] = [];
     const lengths: number[] = [0];
@@ -447,23 +453,23 @@ export function createCellScene(options: CellSceneOptions): CellSceneHandle {
     glint.renderOrder = 11;
     glint.visible = false;
 
+    // A guardrail mark lies on its ring's floor, where the line crosses it
     const layout = layoutCell(model);
     const guards = layout.guards.map((g) => {
       const out: number[] = [];
-      const z = floorAt(RINGS[g.ring - 1]);
-      arc(g.radius, g.angle, g.span, z, out);
+      arc(g.radius, g.angle, g.span, floorAt(RINGS[g.ring - 1]), out);
       const object = new LineSegments2(segments(out), g.weight > 1 ? guardBar : guardOutline);
       object.renderOrder = 30;
-      return { line: object, ring: g.ring };
+      return object;
     });
     let block: RunParts["block"] = null;
     if (layout.block) {
-      const shape = blockGeometry(lineAngle(heading, rho, reachRadius(model.progress)));
+      const shape = blockGeometry(layout.block.angle);
       block = { sides: new Mesh(shape.sides, blockSides), front: new Mesh(shape.front, blockFront) };
       block.sides.renderOrder = 50;
       block.front.renderOrder = 51;
     }
-    const parts: RunParts = { key: [model.agent, heading, rho, model.block, ...layout.guards.map((g) => g.part)].join("|"), lengths, planLength, line, glint, guards, block };
+    const parts: RunParts = { key: runKey(model), lengths, planLength, line, glint, guards, block };
     for (const object of partsOf(parts)) {
       object.frustumCulled = false;
       scene.add(object);
@@ -474,7 +480,7 @@ export function createCellScene(options: CellSceneOptions): CellSceneHandle {
   const partsOf = (parts: RunParts): (Line2 | LineSegments2 | Mesh)[] => [
     parts.line,
     parts.glint,
-    ...parts.guards.map((g) => g.line),
+    ...parts.guards,
     ...(parts.block ? [parts.block.sides, parts.block.front] : []),
   ];
 
@@ -483,7 +489,7 @@ export function createCellScene(options: CellSceneOptions): CellSceneHandle {
     for (const object of partsOf(run)) scene.remove(object);
     // The line and the glint share one geometry
     run.line.geometry.dispose();
-    for (const g of run.guards) g.line.geometry.dispose();
+    for (const g of run.guards) g.geometry.dispose();
     run.block?.front.geometry.dispose();
     run.block?.sides.geometry.dispose();
     run = null;
@@ -496,10 +502,6 @@ export function createCellScene(options: CellSceneOptions): CellSceneHandle {
   const flash = new Tween(0);
   const tweens = [progress, glint, pingT, flash];
 
-  const runKey = (m: CellModel) => {
-    const layout = layoutCell(m);
-    return [m.agent, m.heading, m.rho, m.block, ...layout.guards.map((g) => g.part)].join("|");
-  };
 
   function applyModel(): void {
     if (!run || run.key !== runKey(model)) {
@@ -576,7 +578,6 @@ export function createCellScene(options: CellSceneOptions): CellSceneHandle {
     lineSolid.color.set(agent);
     lineDashed.color.set(agent);
     headMaterial.color.set(agent);
-    // The glint: the agent's colour pushed towards the ink, so it reads on either ground
     // The glint: the agent's colour pushed towards the ink, so it reads against the line itself
     // (darker on Oat, lighter on Navy)
     glintMaterial.color.copy(mix(agent, palette.ink, darkGround() ? 0.45 : 0.35));
