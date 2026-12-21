@@ -23,9 +23,17 @@
   cursor: pointer;
 }
 
-.fp-box-mode input,
-.fp-box-pick input {
+/* The workstation skins every <input> (a 190 px min width, padding, a border): radios here are
+   reset at (0,2,0), as the sheet's other inputs are */
+.fp-sheet-sections .fp-box-mode input,
+.fp-sheet-sections .fp-box-pick input {
+  flex: none;
+  width: 16px;
+  min-width: 0;
+  height: 16px;
   margin: 0;
+  padding: 0;
+  border: 0;
   accent-color: var(--ink);
 }
 
