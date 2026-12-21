@@ -1,0 +1,162 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { RunView } from "../api/types";
+import type { DecisionAction } from "../state/approvalDecisions";
+import type { ApprovalsState, Receipt } from "../state/useApprovals";
+import { ApprovalCard, StoppedRunCard } from "./ApprovalCard";
+import { KNOWN_KINDS, cardAnchorId, clock, verbWord } from "./approvalText";
+import { bayNumber } from "./floorModel";
+import { Section } from "./Section";
+import "./needsYou.styles.css";
+
+/**
+ * Needs you (Floorplan spec §2.3, §2.8, #212): the owner's turn. The decisions come first, oldest
+ * first; then runs that stopped and can be tried again; then flagged content, which asks for
+ * nothing yet. A card the owner decides collapses in place to a one-line receipt ("Allowed 14:02
+ * · git push --force origin main"), focus moves onto it, and a live region says it.
+ *
+ * Hidden when there is nothing to show. A receipt stays while the server still lists what it
+ * decided, and for ten minutes after.
+ */
+
+const RECEIPT_MS = 10 * 60_000;
+/** A card first seen after the first read just arrived: it pings once (§4.2 #8). */
+const FRESH_MS = 2_000;
+
+export interface NeedsYouProps {
+  approvals: ApprovalsState;
+  /** Runs whose `needs_you.reason` is "stopped". */
+  stoppedRuns: readonly RunView[];
+  now: number;
+  allowedHosts: readonly string[];
+  onOpenRun: (runId: string) => void;
+}
+
+type Entry =
+  | { key: string; group: number; at: string; card: "approval"; approval: ApprovalsState["pending"][number] }
+  | { key: string; group: number; at: string; card: "stopped"; run: RunView }
+  | { key: string; group: number; at: string; card: "receipt"; receipt: Receipt };
+
+function ReceiptRow({ receipt, focus }: { receipt: Receipt; focus: boolean }) {
+  const ref = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (focus) ref.current?.focus({ preventScroll: true });
+  }, [focus]);
+  const denied = receipt.verb === "denied";
+  return (
+    <li
+      ref={ref}
+      className="fp-receipt"
+      id={cardAnchorId(receipt.key)}
+      data-verb={receipt.verb}
+      tabIndex={-1}
+    >
+      <span className="fp-card-bay">{bayNumber(receipt.seq) ?? "—"}</span>
+      <svg className="fp-receipt-glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+        {denied ? (
+          <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
+        ) : (
+          <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
+        )}
+      </svg>
+      <span className="fp-receipt-word">{verbWord(receipt.verb)}</span>{" "}
+      <time className="fp-receipt-time" dateTime={new Date(receipt.at).toISOString()}>
+        {clock(receipt.at)}
+      </time>
+      {receipt.subject && (
+        <>
+          {" · "}
+          <span className="fp-receipt-subject">{receipt.subject}</span>
+        </>
+      )}
+    </li>
+  );
+}
+
+export function NeedsYou({ approvals, stoppedRuns, now, allowedHosts, onOpenRun }: NeedsYouProps) {
+  const [focusKey, setFocusKey] = useState<string | null>(null);
+  const [said, setSaid] = useState("");
+  const { decide } = approvals;
+
+  // When each card was first seen; everything in the first read counts as already there
+  const seen = useRef<Map<string, number> | null>(null);
+  if (seen.current === null && approvals.view !== null) {
+    seen.current = new Map(approvals.view.map((a) => [a.approval_id, -Infinity]));
+  }
+  const freshness = (key: string) => {
+    if (seen.current === null) return false;
+    if (!seen.current.has(key)) seen.current.set(key, now);
+    return now - seen.current.get(key)! < FRESH_MS;
+  };
+
+  const onDecide = useCallback(
+    async (key: string, action: DecisionAction) => {
+      const card = document.getElementById(cardAnchorId(key));
+      const hadFocus = card?.contains(document.activeElement) ?? false;
+      const result = await decide(action);
+      if (result.ok) {
+        if (hadFocus) setFocusKey(key);
+      }
+      return result;
+    },
+    [decide]
+  );
+
+  // Say each new receipt once, in words (the live region exists before it changes)
+  const newest = approvals.receipts[0];
+  useEffect(() => {
+    if (newest) setSaid(`${verbWord(newest.verb)}${newest.subject ? `: ${newest.subject}` : ""}`);
+  }, [newest]);
+
+  const decided = new Set(approvals.receipts.map((r) => r.key));
+  const listed = new Set([
+    ...(approvals.view ?? []).filter((a) => a.status === "pending").map((a) => a.approval_id),
+    ...stoppedRuns.map((r) => `stopped:${r.run_id}`),
+  ]);
+  const cards = approvals.pending.filter((a) => KNOWN_KINDS.has(a.kind));
+  const stopped = stoppedRuns.filter((r) => !decided.has(`stopped:${r.run_id}`));
+  const entries: Entry[] = [
+    ...cards.map((a): Entry => ({
+      key: a.approval_id,
+      // Flagged content asks for nothing yet: it goes last
+      group: a.actions.length === 0 ? 2 : 0,
+      at: a.created_at,
+      card: "approval",
+      approval: a,
+    })),
+    ...stopped.map((r): Entry => ({ key: `stopped:${r.run_id}`, group: 1, at: r.ended_at ?? r.created_at, card: "stopped", run: r })),
+    ...approvals.receipts
+      .filter((r) => listed.has(r.key) || now - r.at < RECEIPT_MS)
+      .map((r): Entry => ({ key: r.key, group: r.key.startsWith("stopped:") ? 1 : 0, at: r.createdAt, card: "receipt", receipt: r })),
+  ].sort((a, b) => a.group - b.group || Date.parse(a.at) - Date.parse(b.at));
+
+  if (entries.length === 0) return null;
+  return (
+    <Section id="needs" label="Needs you" count={cards.length + stopped.length}>
+      <ul className="fp-cards">
+        {entries.map((e) =>
+          e.card === "receipt" ? (
+            <ReceiptRow key={e.key} receipt={e.receipt} focus={focusKey === e.key} />
+          ) : (
+            <li key={e.key} className="fp-cards-item">
+              {e.card === "approval" ? (
+                <ApprovalCard
+                  approval={e.approval}
+                  now={now}
+                  allowedHosts={allowedHosts}
+                  onDecide={(action) => onDecide(e.key, action)}
+                  onOpenRun={onOpenRun}
+                  fresh={freshness(e.key)}
+                />
+              ) : (
+                <StoppedRunCard run={e.run} now={now} onDecide={(action) => onDecide(e.key, action)} onOpenRun={onOpenRun} />
+              )}
+            </li>
+          )
+        )}
+      </ul>
+      <p className="fp-visually-hidden" role="status">
+        {said}
+      </p>
+    </Section>
+  );
+}

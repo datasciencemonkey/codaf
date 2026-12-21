@@ -87,10 +87,10 @@ function CardHead({
         </span>
       )}
       <StateMark mark="waiting" word="Waiting for you" showWord={false} />
-      {repo && <span className="fp-card-repo">{repo}</span>}
       <h3 className="fp-card-title" id={titleId}>
         {title}
       </h3>
+      {repo && <span className="fp-card-repo">{repo}</span>}
       {when && at && (
         <time className="fp-card-when" dateTime={at}>
           {when}

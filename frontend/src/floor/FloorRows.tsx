@@ -1,12 +1,12 @@
 import { formatRelativeTime } from "../components/RunsPanel";
 import type { RunView } from "../api/types";
-import { bayNumber, type WaitingItem } from "./floorModel";
+import { bayNumber } from "./floorModel";
 import { StateMark, stateMarkOf } from "./StateMark";
 
 /**
- * The S0 rows of the Floor: one hairline row per run or waiting item on one shared grid
- * (bay, mark and word, repo, what, when), in plain text nodes. The run surface (S1: `RunBay`,
- * station track, links) and the approval cards (S4) replace them.
+ * The S0 rows of the Floor: one hairline row per run on one shared grid (bay, mark and word,
+ * repo, what, when), in plain text nodes. The run surface (S1: `RunBay`, station track, links)
+ * replaces them; Needs you has its own cards (`NeedsYou`, S4).
  */
 
 const EMPTY = "—";
@@ -69,33 +69,6 @@ export function RunRow({ run, now, allowedHosts }: { run: RunView; now: number; 
         )}
       </span>
       <When at={run.last_event_at} now={now} />
-    </li>
-  );
-}
-
-export function WaitingRow({ waiting, now }: { waiting: WaitingItem; now: number }) {
-  return (
-    <li className="fp-row fp-row-turn" data-key={waiting.key}>
-      <span className="fp-bay">{waiting.bay ?? EMPTY}</span>
-      {/* The section already says it; the word stays for screen readers */}
-      <StateMark mark="waiting" word="Waiting for you" showWord={false} />
-      <span className="fp-row-repo">{waiting.repo ?? EMPTY}</span>
-      <span className="fp-row-what">
-        <span className="fp-row-title">{waiting.title}</span>
-      </span>
-      <When at={waiting.at} now={now} />
-      {/* Shown whole: the owner decides on exactly this text (a command, a question) */}
-      {waiting.detail && (
-        <span className="fp-row-detail">
-          <span className={waiting.code ? "fp-row-quote fp-code" : "fp-row-quote"}>{waiting.detail}</span>
-          {waiting.agentText && (
-            <>
-              {" "}
-              <span className="fp-agent-text">Agent-written</span>
-            </>
-          )}
-        </span>
-      )}
     </li>
   );
 }

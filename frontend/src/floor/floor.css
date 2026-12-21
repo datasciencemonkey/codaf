@@ -46,8 +46,7 @@
 }
 
 .fp-count,
-.fp-data,
-.fp-code {
+.fp-data {
   font-family: var(--font-mono);
   font-size: 13px;
   line-height: 20px;
@@ -92,15 +91,6 @@
   font-weight: 500;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--ink-muted);
-  white-space: nowrap;
-}
-
-/* Agent-written text is said in words after the quote, not boxed (§2.8) */
-.fp-agent-text {
-  margin-left: var(--space-1);
-  font-size: 13px;
-  line-height: 20px;
   color: var(--ink-muted);
   white-space: nowrap;
 }
@@ -540,16 +530,6 @@
   white-space: nowrap;
 }
 
-/* A waiting item shares the run rows' grid: its question in the "what" column, the detail
-   under it */
-.fp-row-turn {
-  grid-template-areas:
-    "bay mark repo what when"
-    ". . . detail detail";
-  row-gap: 2px;
-  padding: var(--space-3) 0;
-}
-
 .fp-row-text {
   min-width: 0;
   overflow: hidden;
@@ -562,31 +542,6 @@
   display: none;
   flex: none;
   color: var(--ink-secondary);
-}
-
-.fp-row-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 15px;
-  line-height: 24px;
-  font-weight: 500;
-  color: var(--ink);
-}
-
-.fp-row-detail {
-  grid-area: detail;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.fp-row-quote {
-  color: var(--ink-secondary);
-}
-
-.fp-row-quote.fp-code {
-  color: var(--ink);
 }
 
 .fp-empty {
@@ -986,13 +941,6 @@
 
   .fp-phone-word {
     display: inline;
-  }
-
-  .fp-row-turn {
-    grid-template-areas:
-      "bay mark repo when"
-      ". what what what"
-      ". detail detail detail";
   }
 
 

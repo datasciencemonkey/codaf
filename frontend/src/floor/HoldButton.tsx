@@ -1,4 +1,13 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
+} from "react";
 import { REDUCED_MOTION_QUERY } from "../motion/gsapMotion";
 
 /**
@@ -142,6 +151,8 @@ export function HoldButton({
         data-armed={armed ? "true" : "false"}
         disabled={inactive}
         aria-busy={busy || undefined}
+        // The ring closes in exactly the time the hold takes
+        style={{ "--hold-ms": `${ms}ms` } as CSSProperties}
         onPointerDown={onPointerDown}
         onPointerUp={release}
         onPointerLeave={release}

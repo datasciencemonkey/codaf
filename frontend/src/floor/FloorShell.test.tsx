@@ -41,11 +41,10 @@ describe("FloorShell", () => {
     expect(within(bar).getByRole("button", { name: /Agent/ })).toBeTruthy();
 
     const needs = screen.getByRole("region", { name: /Needs you/ });
-    // The approvable command and the one that can never be allowed
+    // The approvable command and the one that can never be allowed (cards: NeedsYou.test.tsx)
     expect(within(needs).getAllByText("Allow this command?")).toHaveLength(2);
-    expect(within(needs).getByText("$ git push --force origin main")).toBeTruthy();
+    expect(within(needs).getByText("git push --force origin main")).toBeTruthy();
     expect(within(needs).getByText("Run stopped")).toBeTruthy();
-    expect(within(needs).getAllByText("Agent-written").length).toBeGreaterThan(0);
     expect(screen.getByRole("region", { name: /Working/ }).querySelectorAll(".fp-row")).toHaveLength(2);
     expect(within(screen.getByRole("region", { name: /Shipped/ })).getByText("PR #39")).toBeTruthy();
     // Lava is a fill on exactly one control: the next action
