@@ -159,6 +159,12 @@
   display: inline-flex;
 }
 
+/* "· ended 01:44" beside an ended session's link: its leading space kept in the flex slot */
+.fp-run-link-note {
+  color: var(--ink-muted);
+  white-space: pre;
+}
+
 /* The underline is a 1 px background so it can draw in when the URL arrives (§4.2 #6) */
 .fp-run-link {
   display: inline-flex;

@@ -8,8 +8,8 @@ import "./runs.styles.css";
  * A run's Sandbox, Omni session and trace (Floorplan spec §2.3, §6.6, §8.1). Each is a link
  * only for a real https URL on a host the contract allows (`ConnectionsView.allowed_link_hosts`);
  * otherwise it is plain words for its honest state: "Sandbox starting…", "Sandbox running"
- * (no link format yet), "Sandbox deleted 14:02". A null Omni session is left out of a bay and
- * said plainly in the focused one. A link that becomes real draws its underline in once (§4.2 #6).
+ * (no link format yet), "Sandbox deleted 14:02". An ended Omni session keeps its link ("Omni
+ * session ↗ · ended 01:44"); a null one is left out of a bay and said plainly in the focused one. A link that becomes real draws its underline in once (§4.2 #6).
  */
 
 /** The URL when it is https on an allowed host, else null: the Needs you cards' own check. */
@@ -96,8 +96,10 @@ function SandboxLink({ sandbox, allowedHosts, detail }: { sandbox: RunView["sand
 }
 
 function OmniLink({ session, allowedHosts, detail }: { session: RunView["omni_session"]; allowedHosts: readonly string[]; detail: boolean }) {
-  const url = session?.state === "live" ? safeUrl(session.url, allowedHosts) : null;
-  const arrived = useArrived(session?.state === "live" ? session.url : null);
+  // The session outlives its Sandbox (`_omni_session`): an ended one keeps its link
+  const linked = session?.state === "live" || session?.state === "ended" ? session.url : null;
+  const url = safeUrl(linked, allowedHosts);
+  const arrived = useArrived(linked);
   if (!session) return detail ? <Plain kind="omni">No Omni session</Plain> : null;
   switch (session.state) {
     case "starting":
@@ -112,7 +114,14 @@ function OmniLink({ session, allowedHosts, detail }: { session: RunView["omni_se
       );
     default: {
       const at = clockTime(session.ended_at);
-      return <Plain kind="omni">{at ? `Session ended ${at}` : "Session ended"}</Plain>;
+      return url ? (
+        <span className="fp-run-link-slot" data-link="omni" data-arrived={arrived || undefined}>
+          <OutLink href={url}>Omni session</OutLink>
+          <span className="fp-run-link-note">{at ? ` · ended ${at}` : " · ended"}</span>
+        </span>
+      ) : (
+        <Plain kind="omni">{at ? `Session ended ${at}` : "Session ended"}</Plain>
+      );
     }
   }
 }

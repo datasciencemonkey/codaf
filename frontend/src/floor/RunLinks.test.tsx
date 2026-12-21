@@ -46,7 +46,10 @@ describe("RunLinks", () => {
     const live = links(sandbox, { omniSession: { state: "live", url: "https://partner.cloud.databricks.com/omni/s1", ended_at: null } });
     expect(live.anchors).toEqual([["Omni session", "https://partner.cloud.databricks.com/omni/s1"]]);
     const endedAt = new Date(2026, 11, 21, 15, 30).toISOString();
-    expect(links(sandbox, { omniSession: { state: "ended", url: "https://partner.cloud.databricks.com/omni/s1", ended_at: endedAt } }).text).toContain("Session ended 15:30");
+    // The session outlives its Sandbox: an ended one keeps its link (#260), plain only without one
+    const ended = links(sandbox, { omniSession: { state: "ended", url: "https://partner.cloud.databricks.com/omni/s1", ended_at: endedAt } });
+    expect([ended.anchors, ended.text]).toEqual([[["Omni session", "https://partner.cloud.databricks.com/omni/s1"]], "Sandbox runningOmni session · ended 15:30"]);
+    expect(links(sandbox, { omniSession: { state: "ended", url: "https://evil.example/omni/s1", ended_at: endedAt } })).toEqual({ text: "Sandbox runningSession ended 15:30", anchors: [] });
     // Trace appears in the focused bay, and only for an allowed URL
     expect(links(sandbox, { detail: true, traceUrl: "https://partner.cloud.databricks.com/ml/t1" }).anchors).toEqual([["Trace", "https://partner.cloud.databricks.com/ml/t1"]]);
     expect(links(sandbox, { detail: true, traceUrl: "https://evil.example/t1" }).anchors).toEqual([]);
