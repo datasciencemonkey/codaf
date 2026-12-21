@@ -44,9 +44,11 @@ latest turns verbatim plus a model-written summary of everything older.
 - The replay window is `keep + every + slack` (`replay_turns`). The slack covers turns the session
   holds but `codaf.turns` does not (a failed turn saves the owner's input to the session, but no
   turn row) and a refresh that failed or is still running.
-- A failed or empty summary call (HTTP error, or a reply that is all reasoning) leaves the row as
-  it was and logs `Conversation summary not refreshed/stored` (type, length and finish reason
-  only); the next turn retries.
+- A failed, empty (all reasoning) or cut-off (`finish_reason == "length"`) summary reply is never
+  stored (a cut-off one would lose its turns for good, since the save never rewinds). It logs
+  `Conversation summary not refreshed (<type>)` or `not stored (<chars>, finish_reason=<r>)`.
+  The summary call has `max_retries=0`, and the owner's next try waits for `summarize_every` more
+  turns (`_refresh_backoff`), so a failing call is not paid for on every turn.
 - The refresh runs in a background task (the final card never waits). The next turn of the same
   owner waits up to 10 s for it (`asyncio.wait`, which neither cancels the refresh on timeout nor
   swallows the turn's own cancellation), and `aclose()` drains it the same way.
@@ -71,13 +73,16 @@ latest turns verbatim plus a model-written summary of everything older.
 ## Routes
 - `POST /api/a2ui/turn` with the main agent: the owner's one conversation, whatever
   `conversation_id` the client sent (Genie mode included: its surfaces and Genie conversation id
-  live on the same row). Genie mode therefore continues one Genie conversation forever, so an MCP
-  error on it (a `RuntimeError`, never the auth `PermissionError`) retries once in a fresh Genie
-  conversation, whose id is stored. The orchestrator path still mints per-thread ids; it retires
+  live on the same row). Genie mode therefore continues one Genie conversation forever, so an
+  HTTP 400/404/410 on it retries once in a fresh Genie conversation, whose id is stored.
+  `GenieOneClient` raises `RuntimeError` for every MCP failure (401, 429 and 5xx included, and
+  poll failures after the ask succeeded), so the route parses the status: anything else is never
+  asked twice, because a second ask is a second warehouse query. The orchestrator path still mints per-thread ids; it retires
   later and replays its threads unbounded, so it was left alone.
 - One session per owner means the runtime runs the owner's turns one at a time, so the main
-  model client has a 120 s per-operation timeout (connect, and read between stream chunks)
-  instead of the openai default 600 s: a stalled stream cannot hold the owner's queue for long.
+  model client has `openai.Timeout(300, connect=10)` instead of the openai default 600 s. The read
+  timeout is the longest gap between stream chunks; 300 s leaves room for a long silent think
+  (whether the gateway sends keep-alive bytes while the model thinks is unverified).
 - `GET /api/conversation`: threads from before #206 are **concatenated, not migrated**. It reads
   every chat surface of the owner in time order, so old threads are the older `?before=` pages;
   `conversation_id` is the one conversation once it exists, else the latest thread. No contract
@@ -106,14 +111,21 @@ token as the turn's OBO token, a recording `httpx2` transport that keeps request
 
   Fix for both: `GatewayChatCompletionsModel` (`agentbricks/gateway.py`) overrides
   `_fetch_response` and reduces typed parts to their `text` (reasoning is never shown, stored or
-  replayed), and `reply_text` does the same for the summary. Live, a "think carefully" turn then
-  finished normally (622 output tokens). `reasoning_effort: "none"` does not stop the reasoning
+  replayed), and `reply_text` does the same for the summary. It also clears `reasoning_content`,
+  `reasoning` and `thinking_blocks`: without that, the SDK stored a `reasoning_content` delta in
+  `agentbricks.agent_messages`. Live, a "think carefully" turn then finished normally (622 output
+  tokens). In another live turn the model thought, called `list_factories` twice and answered:
+  its later calls sent `assistant{tool_calls}` back without the reasoning parts and got HTTP 200,
+  so this gateway does not need the thinking block carried across a tool call. `reasoning_effort: "none"` does not stop the reasoning
   parts, and `thinking: {"type": "disabled"}` is a 400. Tests reproduce both shapes:
   `FakeGateway(summary=[...])` and `thought_then_text(...)`.
 - Haiku declined to record a "codeword" while the summarizer prompt banned "secrets". The rule now
   names credentials only (passwords, access tokens, API keys).
 
 ## Known gaps (next PRs)
+- No owner action views or resets the summary. A prompt injection folded into it (through an
+  answer that echoed Genie, MCP or skill text) stays in every later model call until newer turns
+  push it out of the summary. Suggested follow-up: an owner-only "reset conversation memory".
 - Switching an install back to the orchestrator: `GET /api/conversation` would offer
   `conv_owner_…`, and the orchestrator replays a client-supplied conversation unbounded.
 - `GET /api/conversation` and the legacy detail read every surface of the owner (or of the one
