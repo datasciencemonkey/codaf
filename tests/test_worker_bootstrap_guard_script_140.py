@@ -85,6 +85,8 @@ def test_judge_allow_prints_nothing_and_sends_bearer_token(
     assert path == "/ai-gateway/anthropic/v1/messages"
     assert headers["Authorization"] == f"Bearer {FAKE_TOKEN}"
     assert body["model"] == "system.ai.claude-haiku-5-5"
+    # #250: with thinking on, Haiku spent the token budget thinking and cut the verdict off.
+    assert body["thinking"] == {"type": "disabled"}
     assert "git status" in json.dumps(body["messages"])
     assert "/Workspace/Apps/pf" in body["system"]
     events = (run / "hook_events.jsonl").read_text()
@@ -111,6 +113,23 @@ def test_unusable_judge_reply_fails_closed(
     config, approved, _ = _setup(tmp_path, gateway)
     _, out, _ = run_hook("pf_guard", _bash("ls"), config, approved)
     assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_a_cut_off_judge_reply_fails_closed_and_tells_the_owner_why(
+    tmp_path: Path, gateway: FakeGateway
+) -> None:
+    # #250 live: the verdict ran out of tokens mid-reason, and the record said only "HookError".
+    # A cut-off reply is never parsed, even when what arrived reads as a complete allow.
+    gateway.judge_text = '{"decision": "allow", "reason": "ok"}'
+    gateway.judge_stop_reason = "max_tokens"
+    config, approved, run = _setup(tmp_path, gateway)
+    _, out, _ = run_hook("pf_guard", _bash("python3 t.py"), config, approved)
+    reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert reason.startswith("pf-guard judge unavailable (HookError)")
+    request = json.loads((run / "approval_requests.jsonl").read_text().splitlines()[0])
+    assert request["layer"] == "judge_unavailable"
+    assert "max_tokens" in request["detail"]
+    assert "max_tokens" not in out
 
 
 def test_token_helper_failure_fails_closed(tmp_path: Path, gateway: FakeGateway) -> None:

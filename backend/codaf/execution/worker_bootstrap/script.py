@@ -7,6 +7,9 @@ The script is generated per attempt, but its only variable parts are the attempt
 2. writes each fixed file through a temp file in the same directory, ``chown root:root``,
    ``chmod`` 0644 (scripts 0755), then an atomic ``mv``;
 3. creates the worker's ``/workspace/codaf`` owned by ``sandbox-agent`` (the image has none);
+   then installs the pinned test toolchain (``files.WORKER_TOOLCHAIN``, #250) into the system
+   Python with the image's uv, only if that uv is a root-owned regular file nobody else can
+   write. Best effort: a failure is logged and the bootstrap goes on;
 4. removes ``sandbox-agent`` from every privileged group it is in (root, docker, sudo, admin,
    wheel, disk, lxd, shadow) and deletes ``/etc/sudoers.d/sandbox-agent``;
 5. writes the sentinel ``/opt/partyfact/bootstrap.done`` (the attempt ID) last.
@@ -25,7 +28,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from codaf.execution.worker_bootstrap.files import InstalledFile
+from codaf.execution.worker_bootstrap.files import WORKER_TOOLCHAIN_PATH, InstalledFile
 from codaf.interfaces.worker import (
     BOOTSTRAP_SENTINEL_PATH,
     HOOKS_DIR,
@@ -39,6 +42,10 @@ BOOTSTRAP_FAILED_PATH = f"{PARTYFACT_ROOT}/bootstrap.failed"
 SUDOERS_PATH = f"/etc/sudoers.d/{WORKER_USER}"
 DEFAULT_PATH_ENV = "/usr/sbin:/usr/bin:/sbin:/bin"
 PRIVILEGED_GROUPS = ("root", "docker", "sudo", "admin", "wheel", "disk", "lxd", "shadow")
+# The image's uv and Python (#250); the toolchain step runs uv only if root owns it.
+IMAGE_UV_PATH = "/usr/local/bin/uv"
+IMAGE_PYTHON_PATH = "/usr/bin/python3"
+TOOLCHAIN_TIMEOUT_SECONDS = 30  # live: 0.37 s; where pypi.org is blocked, the most it costs
 # The run's working directory. The image has no /workspace and sandbox-agent cannot create it
 # under the root-owned / (verified live, #140), so root creates it, owned by sandbox-agent.
 WORKER_WORK_DIRS = ("/workspace", "/workspace/codaf")
@@ -131,6 +138,26 @@ def _lines(plan: BootstrapPlan, prefix: str, path_env: str) -> Iterable[str]:
             f"[ -e {p(directory)} ] || "
             f"install -d -o {WORKER_USER} -g {WORKER_USER} -m 0755 {p(directory)}"
         )
+    yield "# The test toolchain (#250): best effort, never fails the bootstrap."
+    # The `if` below keeps this function's failures non-fatal, but a failing command
+    # substitution used as a `case` word still trips the ERR trap (set -E, bash 5.2) and marks
+    # the whole bootstrap failed, so the stat result is captured with `|| true` first.
+    yield "pf_toolchain() {"
+    yield "  local uv_mode"
+    yield f"  uv_mode=\"$(stat -c '%u:%F:%A' {p(IMAGE_UV_PATH)} 2>/dev/null || true)\""
+    yield '  case "$uv_mode" in'
+    yield '    "0:regular file:-"????[!w]??[!w]?) ;;'
+    yield "    *) echo 'toolchain: the image uv is missing or not root-only'; return 1 ;;"
+    yield "  esac"
+    yield "  cd /"
+    yield (
+        f"  timeout {TOOLCHAIN_TIMEOUT_SECONDS} {p(IMAGE_UV_PATH)} pip install "
+        "--no-config --no-cache --system --break-system-packages "
+        f"--python {p(IMAGE_PYTHON_PATH)} --only-binary :all: --no-deps --require-hashes "
+        f"-r {p(WORKER_TOOLCHAIN_PATH)}"
+    )
+    yield "}"
+    yield "if pf_toolchain; then echo 'toolchain: installed'; else echo 'toolchain: skipped'; fi"
     yield "# Remove privilege (spec §9.0 step 6); the preflight proves it took effect."
     yield f"for g in {' '.join(PRIVILEGED_GROUPS)}; do"
     yield f"  if id -nG {WORKER_USER} | tr ' ' '\\n' | grep -qx \"$g\"; then"

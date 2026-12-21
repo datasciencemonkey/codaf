@@ -73,8 +73,9 @@ def fake_cli(tmp_path: Path, *, token: str = FAKE_TOKEN, exit_code: int = 0) -> 
 class FakeGateway:
     """Local HTTP stand-in for ``/ai-gateway/anthropic/v1/messages`` and the SQL statements API.
 
-    ``judge_text`` is the model's reply text; ``statement`` is the full statements response
-    body (or an int HTTP status). Every request is recorded (path, headers, JSON body).
+    ``judge_text`` is the model's reply text and ``judge_stop_reason`` its ``stop_reason``;
+    ``statement`` is the full statements response body (or an int HTTP status). Every request
+    is recorded (path, headers, JSON body).
     """
 
     def __init__(self) -> None:
@@ -83,6 +84,7 @@ class FakeGateway:
 
         self.requests: list[tuple[str, dict[str, str], dict[str, object]]] = []
         self.judge_text = '{"decision": "allow", "reason": "ok"}'
+        self.judge_stop_reason = "end_turn"
         self.statement: dict[str, object] | int = statement_result(0.0)
         gateway = self
 
@@ -92,7 +94,10 @@ class FakeGateway:
                 body = json.loads(self.rfile.read(length) or b"{}")
                 gateway.requests.append((self.path, dict(self.headers.items()), body))
                 if self.path.endswith("/v1/messages"):
-                    out: object = {"content": [{"type": "text", "text": gateway.judge_text}]}
+                    out: object = {
+                        "content": [{"type": "text", "text": gateway.judge_text}],
+                        "stop_reason": gateway.judge_stop_reason,
+                    }
                     status = 200
                 elif isinstance(gateway.statement, int):
                     out, status = {"error_code": "X"}, gateway.statement

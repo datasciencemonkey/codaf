@@ -6,6 +6,8 @@ build-plan issue 3, so the settings live here and are read with ``from_env``:
 * ``CODAF_JUDGE_WAREHOUSE_ID``: the serverless PRO warehouse for ``ai_decide``. When unset,
   ``prepare_worker`` discovers the first serverless PRO warehouse the user can use (§9.2).
 * ``CODAF_WORKER_JUDGE_MODEL``: the pf-guard judge model (default ``system.ai.claude-haiku-5-5``).
+  pf-guard sends it ``thinking: disabled`` (#250); a model that rejects that field fails every
+  judged call closed, so check a replacement on ``/ai-gateway/anthropic/v1/messages`` first.
 * ``CODAF_WORKER_CLAUDE_MODEL`` / ``CODAF_WORKER_CODEX_MODEL``: pinned worker models (§7.3).
 * ``CODAF_APP_SOURCE_PATH``: comma-separated workspace paths holding PartyFact's app source.
   The DAB wires it to ``${workspace.file_path}`` on every target (#145); a path given as

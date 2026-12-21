@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import tomllib
 
 import pytest
@@ -64,8 +65,19 @@ def test_installs_exactly_partyfacts_fixed_files(installed: dict[str, files.Inst
         CODEX_RULES_PATH,
         files.CODEX_MANAGED_CONFIG_PATH,
         files.CLAUDE_LAUNCHER_PATH,
+        files.WORKER_TOOLCHAIN_PATH,
         files.INSTALLED_MANIFEST_PATH,
     }
+
+
+def test_the_worker_test_toolchain_is_exact_hash_pinned_pins(
+    installed: dict[str, files.InstalledFile],
+) -> None:
+    # #250: root installs these with --require-hashes --no-deps, so each line is one exact pin.
+    lines = installed[files.WORKER_TOOLCHAIN_PATH].content.decode("ascii").splitlines()
+    pin = re.compile(r"^[a-z0-9-]+==[0-9][0-9.]* --hash=sha256:[0-9a-f]{64}$")
+    assert lines and all(pin.match(line) for line in lines), lines
+    assert any(line.startswith("pytest==") for line in lines)
 
 
 def test_modes_are_0755_for_scripts_and_0644_otherwise(
