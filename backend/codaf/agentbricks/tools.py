@@ -8,7 +8,8 @@
 * **New tools**: ``dispatch_run`` (#221: proposes one run on a public repo named in chat; never
   approves, launches, or changes an approved ticket or a factory config), ``run_status``
   (read-only), ``read_evidence`` (the stored evidence pack summary, #187), and the read-only
-  Skills MCP tools (#187, ``build_skills_tools``).
+  skills tools (#187, ``build_skills_tools``: the built-in skills from the app bundle since #264,
+  plus the owner's Unity Catalog skills through the Skills MCP).
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ import httpx
 from agents import FunctionTool, RunContextWrapper
 
 from codaf.a2ui.engine import A2UIValidationError
-from codaf.agentbricks.bounded import cap_tool_result, redact
+from codaf.agentbricks.bounded import MAX_TOOL_RESULT_BYTES, cap_tool_result, redact
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.db.repos import (
     CHAT_ISSUE_BASE,
@@ -52,6 +53,7 @@ def _json_tool(
     required: list[str],
     fn: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]],
     secrets: tuple[str, ...] = (),
+    max_bytes: int = MAX_TOOL_RESULT_BYTES,
 ) -> FunctionTool:
     async def _invoke(_ctx: RunContextWrapper[Any], raw_args: str) -> str:
         try:
@@ -61,7 +63,8 @@ def _json_tool(
         if not isinstance(args, dict):
             return json.dumps({"error": "Tool arguments must be a JSON object"})
         try:
-            return redact(cap_tool_result(json.dumps(await fn(args), default=str)), secrets)
+            text = json.dumps(await fn(args), default=str)
+            return redact(cap_tool_result(text, max_bytes=max_bytes), secrets)
         except (TypeError, ValueError) as exc:
             return redact(json.dumps({"error": str(exc)}), secrets)
         except Exception as exc:  # e.g. a database error: a type name only, never its text
@@ -82,6 +85,9 @@ def _json_tool(
 
 
 RepoLookup = Callable[[str], Awaitable[PublicRepo]]
+# #264: list_skills carries the 57 built-in skills (about 7.3 KiB, one short line each) plus the
+# owner's Unity Catalog list; the default cap would cut the list, and its UC half, mid-JSON.
+LIST_SKILLS_MAX_BYTES = 16 * 1024
 # #221 review: the approval card (title only, today) must show everything the worker will run, so
 # a chat ask is one line (whitespace collapsed) of at most this many characters, which is the
 # ticket title, the PR title and the run's intent alike. Raise it once the card shows `intent`.
@@ -442,9 +448,10 @@ def build_skills_tools(
     transport: httpx.AsyncBaseTransport | None = None,
     secrets: tuple[str, ...] = (),
 ) -> list[FunctionTool]:
-    """#187: ``list_skills`` / ``load_skill`` / ``read_skill_files`` over the Skills MCP.
+    """#187: ``list_skills`` / ``load_skill`` / ``read_skill_files``, read-only.
 
-    Read-only and pinned to the owner's UC skills schema (``codaf.skills.mcp``).
+    The built-in skills come straight from the app bundle (#264); the rest from the owner's UC
+    skills schema over the Skills MCP (``codaf.skills.mcp``).
     """
 
     def _tool(name: str) -> Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]:
@@ -460,11 +467,13 @@ def build_skills_tools(
     return [
         _json_tool(
             "list_skills",
-            "List the skills in the owner's PartyFact skills schema (name and description).",
+            "List the skills you can load: PartyFact's built-in skills (name and a short "
+            "description) and the owner's Unity Catalog skills.",
             {},
             [],
             _tool("list_skills"),
             secrets,
+            max_bytes=LIST_SKILLS_MAX_BYTES,
         ),
         _json_tool(
             "load_skill",

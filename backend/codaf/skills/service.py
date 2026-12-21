@@ -9,16 +9,13 @@ every write answers 403 ``sign_in_required`` with ``SIGN_IN_TO_ADD``, before any
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import lru_cache
 from typing import Any
 
 import httpx
 
 from codaf.auth.secure_code import sign_in_for
 from codaf.interfaces.credentials import CredentialProvider
-from codaf.skills.bundle import parse_frontmatter
-from codaf.skills.databricks import ALL_DATABRICKS_SKILLS, DATABRICKS_SKILLS_ROOT
-from codaf.skills.partner import ALL_PARTNER_SKILLS, PARTNER_SKILLS_ROOT
+from codaf.skills.builtin import builtin_names
 from codaf.skills.publish import skills_schema_name
 from codaf.skills.uc import UcSkillsClient
 
@@ -73,12 +70,6 @@ def owner_schema(settings: Any) -> str:
     return skills_schema_name(owner_email(settings))
 
 
-@lru_cache(maxsize=1)
 def reserved_skill_names() -> frozenset[str]:
     """Vendored skill ids and their SKILL.md names: an added skill may not replace one."""
-    names = set(ALL_DATABRICKS_SKILLS) | set(ALL_PARTNER_SKILLS)
-    for root, skills in ((DATABRICKS_SKILLS_ROOT, ALL_DATABRICKS_SKILLS),
-                         (PARTNER_SKILLS_ROOT, ALL_PARTNER_SKILLS)):
-        for skill in skills:
-            names.add(parse_frontmatter((root / skill / "SKILL.md").read_text())[0])
-    return frozenset(names)
+    return builtin_names()

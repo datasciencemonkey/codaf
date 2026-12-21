@@ -55,7 +55,13 @@ def worker_skill_sources(track: Track | None) -> tuple[SkillSource, ...]:
     return tuple(sources)
 
 
-def _skill_files(root: Path, skill: str) -> list[tuple[str, bytes]]:
+def vendored_skill_files(root: Path, skill: str) -> list[tuple[str, bytes]]:
+    """Every file of one vendored skill as ``(<skill>/<rel>, bytes)``, read safely.
+
+    Raises ``ValueError`` for an unsafe name, a symlinked or missing folder, a symlink or special
+    file anywhere in it, an unsafe file name, a file over ``MAX_SKILL_FILE_BYTES`` or no SKILL.md.
+    The worker archive and the chat agent's built-in reads (``codaf.skills.builtin``) share it.
+    """
     if not _SKILL_NAME_RE.fullmatch(skill):
         raise ValueError(f"unsafe skill name: {skill!r}")
     base = root / skill
@@ -124,7 +130,7 @@ def build_skills_archive(
             if skill in names:
                 raise ValueError(f"skill {skill!r} comes from two sources")
             names.append(skill)
-            files.update(_skill_files(root, skill))
+            files.update(vendored_skill_files(root, skill))
     if sum(len(v) for v in files.values()) > MAX_SKILLS_TOTAL_BYTES:
         raise ValueError(f"worker skills exceed {MAX_SKILLS_TOTAL_BYTES} bytes")
     total = sum(len(v) for v in files.values())
