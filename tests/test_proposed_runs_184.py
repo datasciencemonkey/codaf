@@ -2,12 +2,13 @@
 
 A proposal is one `codaf.intake` row (`source='main_agent'`). It never launches by itself: the
 worker does not claim it, and Approve runs the same hash-bound ticket approval as Approve &
-Launch, so every run still waits for the 6-check Gate. `dispatch_run` itself (no Gate input
-changes) is tested in `test_agentbricks_tools_182.py`.
+Launch, so every run still waits for the 6-check Gate. `dispatch_run` itself (no approval, no
+run) is tested in `test_one_input_221.py`.
 """
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import httpx
@@ -20,12 +21,17 @@ from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
 from codaf.db.repos import FactoryConfig, FactoryRepo, IntakeRepo
+from codaf.github.public_repo import PublicRepo
 from codaf.protocols import FakeCredentialBroker
 from codaf.worker.loop import FactoryWorker
 
 OWNER = "owner-42"
 FID = "codaf-live"
 BASE_URL = "http://localhost:8000"
+
+
+async def _found(slug: str) -> PublicRepo:
+    return PublicRepo("found", slug, "main")
 
 
 @pytest_asyncio.fixture
@@ -57,8 +63,13 @@ async def proposal(db_conn: psycopg.AsyncConnection) -> int:
                 f"h{issue}" if approved else None,
             ),
         )
-    res = await dispatch_run(db_conn, owner_user=OWNER, factory_id=FID, issues=[7, 8])
-    return int(res["intake_id"])
+    return await IntakeRepo(db_conn).enqueue(
+        team_id="default",
+        launched_by=OWNER,
+        factory_id=FID,
+        source="main_agent",
+        body=json.dumps({"action": "launch", "issues": [7, 8]}),
+    )
 
 
 def _app(db_conn: psycopg.AsyncConnection) -> tuple[Any, dict[str, str]]:
@@ -228,7 +239,11 @@ async def test_dispatch_run_stops_filing_once_the_queue_holds_every_card_it_can_
 
     assert tools.MAX_PENDING_PROPOSALS == PROPOSAL_LIMIT
     monkeypatch.setattr(tools, "MAX_PENDING_PROPOSALS", 1)
-    res = await dispatch_run(db_conn, owner_user=OWNER, factory_id=FID, issues=[8])
+    res = await dispatch_run(
+        db_conn, owner_user=OWNER, repo="datasciencemonkey/codaf", intent="x", lookup=_found
+    )
     assert res["status"] == "too_many_pending_proposals"
     cur = await db_conn.execute("SELECT count(*) FROM codaf.intake")
     assert await cur.fetchone() == (1,)
+    cur = await db_conn.execute("SELECT count(*) FROM codaf.tickets")
+    assert await cur.fetchone() == (2,)  # no chat ticket either

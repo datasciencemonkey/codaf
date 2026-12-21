@@ -149,7 +149,8 @@ _BASE_SQL = f"""
     WITH {_SEQS}
     SELECT r.run_id, r.state, r.target, r.harness, r.attempt, r.pr_url, r.pr_number, r.summary,
            r.run_folder, r.started_at, r.ended_at, r.last_event_at,
-           f.config ->> 'repo', f.config ->> 'intent', f.config ->> 'track', t.title,
+           f.config ->> 'repo', COALESCE(r.intent, f.config ->> 'intent'), f.config ->> 'track',
+           t.title,
            s.seq,
            NOT EXISTS (
                SELECT 1 FROM codaf.runs newer
@@ -568,10 +569,11 @@ def _approval(
 
 
 def _proposed_run(config: dict[str, Any], ticket: tuple[Any, ...], host: str) -> ProposedRun:
-    _factory_id, number, title, body_hash, paths, depends_on, est_usd = ticket
+    _factory_id, number, title, body_hash, paths, depends_on, est_usd, intent = ticket
     return ProposedRun(
         repo=str(config.get("repo") or ""),
-        intent=str(config.get("intent") or ""),
+        # A chat ticket's own ask (#221), else the factory's
+        intent=str(intent or config.get("intent") or ""),
         agent=config.get("harness") or "claude",
         title=title,
         issue_number=int(number),
@@ -627,7 +629,7 @@ async def _proposal_approvals(request: Request, conn: Any, scope: _Scope) -> lis
         return []
     cur = await conn.execute(
         """
-        SELECT factory_id, issue_number, title, body_hash, paths, depends_on, est_usd
+        SELECT factory_id, issue_number, title, body_hash, paths, depends_on, est_usd, intent
         FROM codaf.tickets
         WHERE factory_id = ANY(%s::text[]) AND issue_number = ANY(%s::int[])
         """,

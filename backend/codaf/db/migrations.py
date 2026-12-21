@@ -633,6 +633,20 @@ MIGRATION_V182_SQL: tuple[str, ...] = (
     """,
 )
 
+MIGRATION_V183_SQL: tuple[str, ...] = (
+    # #221: repos come from chat. A chat ticket holds the owner's ask (its body_hash covers it),
+    # and every run keeps the intent it was approved with, so the run shows its own intent rather
+    # than its factory's. dispatch_run takes at most CHAT_INTENT_CHARS today; 4000 leaves room.
+    """
+    ALTER TABLE codaf.tickets
+    ADD COLUMN IF NOT EXISTS intent TEXT CHECK (char_length(intent) <= 4000)
+    """,
+    """
+    ALTER TABLE codaf.runs
+    ADD COLUMN IF NOT EXISTS intent TEXT CHECK (char_length(intent) <= 4000)
+    """,
+)
+
 # --- PartyFact build-plan issue 9 (partner skills, UC publish; #181/#187): versions 191–199 ----
 MIGRATION_V191_SQL: tuple[str, ...] = (
     # #187: the owner's UC skills location (catalog chosen at first run; schema
@@ -755,6 +769,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (173, "judge_flag_dismissals", MIGRATION_V173_SQL),
     (181, "mcp_write_approval_service", MIGRATION_V181_SQL),
     (182, "conversation_summaries", MIGRATION_V182_SQL),
+    (183, "chat_ticket_and_run_intent", MIGRATION_V183_SQL),
     (191, "skills_settings_and_additions", MIGRATION_V191_SQL),
 )
 

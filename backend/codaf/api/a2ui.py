@@ -7,7 +7,6 @@ import contextlib
 import inspect
 import json
 import logging
-import re
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -21,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from codaf.a2ui.engine import ALLOWED_ACTIONS, A2UIEngine, A2UIValidationError
 from codaf.db.pool import request_db_connection
-from codaf.genie.client import GenieAuthRequiredError, build_genie_a2ui_blocks
+from codaf.genie.client import GenieAuthRequiredError, build_genie_a2ui_blocks, mcp_http_status
 from codaf.interfaces.main_agent import MainAgent, MainAgentEventKind, MainAgentTurn
 from codaf.memory.conversation import owner_conversation_id
 from codaf.memory.preferences import PreferenceDistiller, PreferenceError, PreferenceStore
@@ -29,11 +28,9 @@ from codaf.memory.preferences import PreferenceDistiller, PreferenceError, Prefe
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/a2ui", tags=["a2ui"])
 
-_MCP_HTTP_STATUS_RE = re.compile(r"MCP JSON-RPC [A-Za-z0-9_/.-]+ failed \((\d{3})\)")
 # #206: the owner's one conversation grows forever; the legacy detail returns its newest turns
 # (GET /api/conversation pages through all of them).
 LEGACY_DETAIL_SURFACES = 200
-_STALE_GENIE_STATUSES = frozenset({"400", "404", "410"})
 
 
 def _safe_turn_error_message(exc: Exception, mode: str) -> str:
@@ -54,9 +51,8 @@ def _safe_turn_error_message(exc: Exception, mode: str) -> str:
             "Check app logs or retry."
         )
     if isinstance(exc, RuntimeError):
-        m = _MCP_HTTP_STATUS_RE.search(str(exc))
-        if m:
-            code = int(m.group(1))
+        code = mcp_http_status(exc)
+        if code is not None:
             if code in {401, 403}:
                 return (
                     f"{service_label} denied access (HTTP {code}). "
@@ -333,8 +329,29 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
         async def _run_background_turn() -> None:
             try:
                 genie_client = getattr(request.app.state, "genie_client", None)
-                # Direct Genie One call in `ask_genie` mode (zero unnecessary Claude round-trip!)
-                if payload.mode == "ask_genie" and genie_client is not None:
+                if main_agent is not None:
+                    # #221: one input. Every turn goes to the agent, whatever `mode` an old
+                    # client sends: it routes data questions to its own Genie tool, so Genie
+                    # turns land in codaf.turns with the rest of the conversation.
+                    done = await _drive_main_agent_turn(
+                        main_agent,
+                        MainAgentTurn(
+                            owner_user=owner,
+                            prompt=payload.prompt,
+                            mode=payload.mode,
+                            conversation_id=conv_id,
+                            factory_id=payload.factory_id,
+                            obo_token=obo,
+                            principal=str(
+                                request.scope["state"].get("principal") or "owner_browser"
+                            ),
+                        ),
+                        push_live=_push_live,
+                        push_ephemeral=_push_ephemeral,
+                    )
+                    await _maybe_distill(done.get("user_turn_id"))
+                elif payload.mode == "ask_genie" and genie_client is not None:
+                    # The legacy orchestrator's direct Genie One call (no Claude round-trip)
                     genie_conv = await _lookup_genie_conv_id()
                     await _upsert_conversation(genie_conv_id=genie_conv)
 
@@ -353,35 +370,17 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                         prog_env["conversation_id"] = conv_id
                         await _push_ephemeral(prog_env)
 
-                    async def _ask_genie(genie_conversation: str | None) -> dict[str, Any]:
-                        return await genie_client.ask_and_poll(
-                            question=payload.prompt,
-                            team_id="default",
-                            owner_user=owner,
-                            factory_id=payload.factory_id,
-                            obo_token=obo,
-                            conversation_id=genie_conversation,
-                            max_polls=35,
-                            poll_interval_seconds=0.5,
-                            on_progress=_genie_progress,
-                        )
-
-                    try:
-                        genie_res = await _ask_genie(genie_conv)
-                    except RuntimeError as exc:
-                        # #206: the owner's one conversation keeps continuing one Genie
-                        # conversation, so a stale one (HTTP 400/404/410) is replaced once with
-                        # a fresh Genie conversation. Auth, rate-limit and server errors are
-                        # never asked twice (a second ask is a second warehouse query).
-                        status = _MCP_HTTP_STATUS_RE.search(str(exc))
-                        stale = status is not None and status.group(1) in _STALE_GENIE_STATUSES
-                        if main_agent is None or not genie_conv or not stale:
-                            raise
-                        logger.warning(
-                            "Genie conversation failed (HTTP %s); retrying in a new one",
-                            status.group(1) if status else "?",
-                        )
-                        genie_res = await _ask_genie(None)
+                    genie_res = await genie_client.ask_and_poll(
+                        question=payload.prompt,
+                        team_id="default",
+                        owner_user=owner,
+                        factory_id=payload.factory_id,
+                        obo_token=obo,
+                        conversation_id=genie_conv,
+                        max_polls=35,
+                        poll_interval_seconds=0.5,
+                        on_progress=_genie_progress,
+                    )
                     new_genie_conv = str(genie_res.get("conversation_id") or "").strip() or None
                     if new_genie_conv:
                         await _upsert_conversation(genie_conv_id=new_genie_conv)
@@ -392,24 +391,6 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                     )
                     tmp["conversation_id"] = conv_id
                     await _push_live(tmp)
-                elif main_agent is not None:
-                    done = await _drive_main_agent_turn(
-                        main_agent,
-                        MainAgentTurn(
-                            owner_user=owner,
-                            prompt=payload.prompt,
-                            mode=payload.mode,
-                            conversation_id=conv_id,
-                            factory_id=payload.factory_id,
-                            obo_token=obo,
-                            principal=str(
-                                request.scope["state"].get("principal") or "owner_browser"
-                            ),
-                        ),
-                        push_live=_push_live,
-                        push_ephemeral=_push_ephemeral,
-                    )
-                    await _maybe_distill(done.get("user_turn_id"))
                 elif orchestrator is not None:
                     params = inspect.signature(orchestrator.run_turn).parameters
                     kwargs: dict[str, Any] = {

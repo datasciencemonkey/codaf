@@ -179,7 +179,8 @@ async def test_the_model_sees_only_the_latest_turns_however_long_the_conversatio
     assert [len(r["body"]["messages"]) for r in gateway.requests] == [2, 4, 6, 8, 11, 13, 13, 13]
     last = gateway.requests[-1]["body"]["messages"]
     owner_prompts = [m["content"] for m in last if "turn number" in str(m["content"])]
-    assert owner_prompts == [f"[mode=ask_genie] turn number {n}" for n in range(2, 8)]
+    # #221: no modes, so the model sees the owner's words only (no "[mode=...]" prefix)
+    assert owner_prompts == [f"turn number {n}" for n in range(2, 8)]
 
 
 async def test_older_turns_fold_into_a_rolling_summary_that_later_turns_see(
@@ -345,22 +346,108 @@ class _RecordingGenie:
 
     async def ask_and_poll(self, **kwargs: Any) -> dict[str, Any]:
         self.calls.append(kwargs)
-        return {"status": "COMPLETED", "text": "42 rows"}
+        return {
+            "status": "completed",
+            "conversation_id": "g1",
+            "response": {"text": "Rows per day"},
+            "query_result": {"columns": ["day", "rows"], "rows": [["mon", "40"], ["tue", "42"]]},
+        }
 
 
-async def test_genie_ask_runs_with_the_turns_obo_token(
+async def test_a_data_question_goes_to_genie_one_as_an_agent_tool(
     seeded: psycopg.AsyncConnection, ab_engine: Any
 ) -> None:
+    """#221: one input. The agent routes a data question to its Genie tool, which runs with the
+    turn's OBO token, shows Genie's own card, and the turn lands in the owner's conversation."""
     genie = _RecordingGenie()
-    gateway = FakeGateway([tool_call("genie_ask", {"question": "How many rows?"}), text("42.")])
+    gateway = FakeGateway([tool_call("genie_ask", {"question": "Rows per day?"}), text("42.")])
     agent = _agent(seeded, ab_engine, gateway, genie=genie)
     try:
-        await _run(agent, _turn())
+        events = await _run(agent, _turn("How many rows per day?"))
     finally:
         await agent.aclose()
-    assert [(c["question"], c["obo_token"], c["owner_user"]) for c in genie.calls] == [
-        ("How many rows?", OBO, OWNER)
+    [call] = genie.calls
+    assert (call["question"], call["obo_token"], call["owner_user"]) == (
+        "Rows per day?", OBO, OWNER
+    )
+    assert call["conversation_id"] is None and call["max_polls"] >= 30  # real Genie takes a while
+    final = json.dumps(_final(events))
+    assert "Genie One" in final and '"tue"' in final and "42." in final
+    assert "[mode=" not in gateway.messages_dump(0)
+    cur = await seeded.execute("SELECT genie_conversation_id FROM codaf.conversations")
+    assert await cur.fetchall() == [("g1",)]
+    cur = await seeded.execute("SELECT role, content_blocks FROM codaf.turns ORDER BY seq")
+    rows = await cur.fetchall()
+    assert [(r, c[0]["text"]) for r, c in rows] == [
+        ("user", "How many rows per day?"), ("assistant", "42.")
     ]
+
+
+class _StaleGenie:
+    """Genie One failing (with ``status``) every call that continues a conversation."""
+
+    def __init__(self, status: int) -> None:
+        self.status = status
+        self.continued: list[str | None] = []
+
+    async def ask_and_poll(self, **kwargs: Any) -> dict[str, Any]:
+        self.continued.append(kwargs["conversation_id"])
+        if kwargs["conversation_id"]:
+            raise RuntimeError(f"MCP JSON-RPC tools/call failed ({self.status}): nope")
+        n = len(self.continued)
+        return {"status": "completed", "conversation_id": f"g{n}", "response": {"text": f"a{n}"}}
+
+
+@pytest.mark.parametrize("status", [404, 401])
+async def test_the_genie_tool_keeps_one_genie_conversation_and_replaces_a_stale_one(
+    seeded: psycopg.AsyncConnection, ab_engine: Any, status: int
+) -> None:
+    """#206 → #221: the owner's one conversation continues one Genie conversation. A stale one
+    (400/404/410) is replaced once with a fresh one; anything else (auth, rate limit, server
+    error) is never asked twice, since a second ask is a second warehouse query."""
+    genie = _StaleGenie(status)
+    ask = tool_call("genie_ask", {"question": "Q4 ARR?"})
+    gateway = FakeGateway([ask, text("one"), ask, text("two")])
+    agent = _agent(seeded, ab_engine, gateway, genie=genie)
+    try:
+        for prompt in ("Q4 ARR?", "And Q3?"):
+            await _run(agent, _turn(prompt))
+    finally:
+        await agent.aclose()
+    cur = await seeded.execute("SELECT genie_conversation_id FROM codaf.conversations")
+    if status == 404:
+        assert genie.continued == [None, "g1", None]
+        assert await cur.fetchall() == [("g3",)]
+    else:
+        assert genie.continued == [None, "g1"]
+        assert "HTTP 401" in gateway.messages_dump(3) or "(401)" in gateway.messages_dump(3)
+        assert await cur.fetchall() == [("g1",)]
+
+
+async def test_a_coding_ask_becomes_a_dispatch_run_proposal_with_repo_and_intent(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    """#221: repos come from chat; the proposal still waits for the owner and the Gate."""
+    from codaf.github.public_repo import PublicRepo
+
+    async def found(slug: str) -> PublicRepo:
+        return PublicRepo("found", slug, "main")
+
+    ask = {"repo": "datasciencemonkey/partyfact-live-test", "intent": "add farewell(name)"}
+    gateway = FakeGateway([tool_call("dispatch_run", ask), text("Proposed for your approval.")])
+    agent = _agent(seeded, ab_engine, gateway, repo_lookup=found)
+    try:
+        await _run(agent, _turn("validate datasciencemonkey/partyfact-live-test: add farewell"))
+    finally:
+        await agent.aclose()
+    assert "pending_owner_approval" in gateway.messages_dump(1)
+    cur = await seeded.execute(
+        "SELECT f.config ->> 'repo', t.intent, t.approved_by FROM codaf.tickets t "
+        "JOIN codaf.factories f USING (factory_id)"
+    )
+    assert await cur.fetchall() == [(ask["repo"], ask["intent"], None)]
+    cur = await seeded.execute("SELECT state FROM codaf.intake WHERE source = 'main_agent'")
+    assert await cur.fetchall() == [("queued",)]
 
 
 async def test_invoke_mcp_tool_queues_writes_for_approval_instead_of_running_them(

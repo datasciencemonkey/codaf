@@ -93,6 +93,41 @@ class FactoryRepo:
             "config_version": int(row[6]),
         }
 
+    async def insert_factory(
+        self,
+        *,
+        factory_id: str,
+        team_id: str,
+        owner: str,
+        name: str,
+        config: FactoryConfig,
+    ) -> dict[str, Any] | None:
+        """Create a factory, or return None when ``factory_id`` exists: never changes one (#221,
+        the path ``dispatch_run`` uses; ``upsert_factory`` is the owner's own edit)."""
+        if config.execution_target == "in_app":
+            raise RemovedTargetError(IN_APP_REMOVED)
+        cur = await self._conn.execute(
+            """
+            INSERT INTO codaf.factories
+              (factory_id, team_id, launched_by, owner, name, config, config_version)
+            VALUES (%s, %s, %s, %s, %s, %s::jsonb, 1)
+            ON CONFLICT (factory_id) DO NOTHING
+            RETURNING factory_id, team_id, launched_by, owner, name, config, config_version
+            """,
+            (factory_id, team_id, owner, owner, name, json.dumps(config.model_dump())),
+        )
+        row = await cur.fetchone()
+        if row is None:
+            return None
+        return dict(
+            zip(
+                ("factory_id", "team_id", "launched_by", "owner", "name", "config"),
+                row[:6],
+                strict=True,
+            ),
+            config_version=int(row[6]),
+        )
+
     async def list_factories(self, owner: str | None = None) -> list[dict[str, Any]]:
         if owner is None:
             cur = await self._conn.execute(
@@ -154,6 +189,15 @@ MAIN_AGENT_INTAKE_SOURCE = "main_agent"
 MAX_PROPOSAL_ISSUES = 50
 # Pending proposals at once: the Attention Queue lists exactly this many, so none is hidden
 MAX_PENDING_PROPOSALS = 50
+# #221: a run the owner asks for in chat (`dispatch_run(repo, intent)`) has no GitHub issue. Its
+# ticket is numbered above every real issue number, so (factory_id, issue_number) stays unique and
+# the approval and Gate path is unchanged; issue links and `Closes #N` skip these numbers.
+CHAT_ISSUE_BASE = 900_000_000
+
+
+def is_chat_issue(issue_number: int) -> bool:
+    """True for a chat ticket's number, which names no GitHub issue."""
+    return issue_number > CHAT_ISSUE_BASE
 
 
 class IntakeRepo:

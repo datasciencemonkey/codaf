@@ -8,7 +8,6 @@ from typing import Any
 
 import httpx
 import psycopg
-import pytest
 from tests.agentbricks_support import MODEL, FakeGateway, text, tool_call
 
 from codaf.a2ui.engine import A2UIEngine
@@ -138,58 +137,36 @@ async def test_chat_turn_streams_the_main_agents_cards_and_its_invocation_is_rea
     assert missing.status_code == 404
 
 
-class _StaleGenie:
-    """Genie One failing (with ``status``) every call that continues a conversation."""
-
-    def __init__(self, status: int) -> None:
-        self.status = status
-        self.continued: list[str | None] = []
+class _DirectGenie:
+    """A Genie client the route must no longer call itself (#221: Genie is the agent's tool)."""
 
     async def ask_and_poll(self, **kwargs: Any) -> dict[str, Any]:
-        self.continued.append(kwargs["conversation_id"])
-        if kwargs["conversation_id"]:
-            raise RuntimeError(f"MCP JSON-RPC tools/call failed ({self.status}): nope")
-        n = len(self.continued)
-        return {"status": "COMPLETED", "conversation_id": f"g{n}", "text": f"answer {n}"}
+        raise AssertionError("the route called Genie One directly")
 
 
-@pytest.mark.parametrize("status", [404, 401])
-async def test_genie_mode_keeps_one_genie_conversation_and_replaces_a_stale_one(
-    db_conn: psycopg.AsyncConnection, pg_dsn: str, tmp_path: Any, status: int
+async def test_the_old_uis_genie_mode_still_works_and_goes_through_the_agent(
+    db_conn: psycopg.AsyncConnection, pg_dsn: str, tmp_path: Any
 ) -> None:
-    """#206: Genie-mode turns join the owner's one conversation and continue its Genie
-    conversation. A stale one (400/404/410) is replaced once with a fresh Genie conversation;
-    anything else (auth, rate limit, server error) is never asked twice."""
-    app, agent, hdrs, _settings = await _main_agent_app(
-        db_conn, pg_dsn, tmp_path, FakeGateway([text("unused")])
-    )
-    genie = _StaleGenie(status)
-    app.state.genie_client = genie
+    """#221: one input. ``mode=ask_genie`` is still accepted, but the turn runs through the
+    main agent (which routes data questions to its Genie tool), so it lands in its turns."""
+    gateway = FakeGateway([text("ARR was 42.")])
+    app, agent, hdrs, _settings = await _main_agent_app(db_conn, pg_dsn, tmp_path, gateway)
+    app.state.genie_client = _DirectGenie()
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, client=("203.0.113.5", 44444)),
             base_url=BASE_URL,
             timeout=15.0,
         ) as client:
-            ids, streams = [], []
-            for prompt in ("Q4 ARR?", "And Q3?"):
-                accepted = await client.post(
-                    "/api/a2ui/turn", json={"mode": "ask_genie", "prompt": prompt}, headers=hdrs
-                )
-                ids.append(accepted.json()["conversation_id"])
-                async with client.stream(
-                    "GET", accepted.json()["stream_url"], headers=hdrs
-                ) as sse:
-                    streams.append("".join([chunk async for chunk in sse.aiter_text()]))
+            accepted = await client.post(
+                "/api/a2ui/turn", json={"mode": "ask_genie", "prompt": "Q4 ARR?"}, headers=hdrs
+            )
+            assert accepted.status_code == 202
+            async with client.stream("GET", accepted.json()["stream_url"], headers=hdrs) as sse:
+                stream = "".join([chunk async for chunk in sse.aiter_text()])
     finally:
         await agent.aclose()
-    assert ids == [owner_conversation_id("owner-42")] * 2
-    cur = await db_conn.execute("SELECT genie_conversation_id FROM codaf.conversations")
-    if status == 404:
-        assert genie.continued == [None, "g1", None]
-        assert all("Turn Failed" not in s for s in streams)
-        assert await cur.fetchall() == [("g3",)]
-    else:
-        assert genie.continued == [None, "g1"]
-        assert "Turn Failed" in streams[1] and "HTTP 401" in streams[1]
-        assert await cur.fetchall() == [("g1",)]
+    assert "ARR was 42." in stream and "Turn Failed" not in stream
+    assert "genie_ask" in gateway.tool_names()
+    cur = await db_conn.execute("SELECT role FROM codaf.turns ORDER BY seq")
+    assert await cur.fetchall() == [("user",), ("assistant",)]

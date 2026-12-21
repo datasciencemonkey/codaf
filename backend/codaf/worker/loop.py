@@ -28,7 +28,7 @@ from typing import Any
 
 from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, fenced_tx
 from codaf.db.pool import DbTarget, acquire_connection
-from codaf.db.repos import FactoryConfig, FactoryRepo, IntakeRepo
+from codaf.db.repos import FactoryConfig, FactoryRepo, IntakeRepo, is_chat_issue
 from codaf.evidence.runner import EvidenceSpec, build_evidence_in_subprocess
 from codaf.evidence.templates import TEMPLATES
 from codaf.evidence.tree import EvidenceTreeError
@@ -336,8 +336,10 @@ class FactoryWorker:
                         """
                         INSERT INTO codaf.runs
                           (run_id, team_id, launched_by, factory_id, issue_number, attempt,
-                           parent_run_id, target, base_sha, harness, state, fencing_epoch)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'queued', %s)
+                           parent_run_id, target, base_sha, harness, state, fencing_epoch,
+                           intent)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'queued', %s,
+                                (SELECT intent FROM codaf.runs WHERE run_id = %s))
                         ON CONFLICT (factory_id, issue_number, attempt) DO NOTHING
                         """,
                         (
@@ -352,6 +354,7 @@ class FactoryWorker:
                             r[7],
                             r[8],
                             self._epoch,
+                            r[0],
                         ),
                     )
                 resumed.append(new_id)
@@ -435,13 +438,14 @@ class FactoryWorker:
                 """
                 INSERT INTO codaf.runs
                   (run_id, team_id, launched_by, factory_id, issue_number, attempt,
-                   parent_run_id, target, base_sha, harness, state, fencing_epoch)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'queued', %s)
+                   parent_run_id, target, base_sha, harness, state, fencing_epoch, intent)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'queued', %s,
+                        (SELECT intent FROM codaf.runs WHERE run_id = %s))
                 ON CONFLICT DO NOTHING
                 RETURNING run_id
                 """,
                 (new_id, r[1], r[2], r[3], int(r[4]), next_attempt, r[0], r[6], r[7], r[8],
-                 self._epoch),
+                 self._epoch, r[0]),
             )
             if await ins.fetchone() is None:
                 # That attempt number exists already: roll the parent's move back too
@@ -580,7 +584,7 @@ class FactoryWorker:
             cur = await db.execute(
                 """
                 SELECT r.run_id, r.team_id, r.launched_by, r.factory_id, r.issue_number,
-                       r.target, r.base_sha
+                       r.target, r.base_sha, r.intent
                 FROM codaf.runs r
                 WHERE r.state = 'queued'
                 ORDER BY r.started_at ASC
@@ -589,7 +593,9 @@ class FactoryWorker:
             )
             queued_rows = await cur.fetchall()
 
-        for run_id, _team_id, owner, factory_id, issue_num, _target_name, base_sha in queued_rows:
+        for (
+            run_id, _team_id, owner, factory_id, issue_num, _target_name, base_sha, run_intent
+        ) in queued_rows:
             if not await self._require_live_lease():
                 break
             async with acquire_connection(self._conn) as db:
@@ -816,7 +822,8 @@ class FactoryWorker:
                 branch=branch,
                 base_sha=str(base_sha),
                 approved_title=str(t_row[0]),
-                approved_body=str(t_row[0]),
+                # #221: a chat run's own ask (approved with the ticket); else the ticket title
+                approved_body=str(run_intent or t_row[0]),
                 preferences_prompt=pref_ctx,
                 workspace_host=self._workspace_host,
                 parent_run_id=parent_run_id,
@@ -1363,7 +1370,11 @@ class FactoryWorker:
             issue_number=active.issue_number,
             run_id=active.run_id,
             pr_title=active.title,
-            pr_summary=f"Automated CoDAF delivery for issue #{active.issue_number}.",
+            pr_summary=(
+                "Automated CoDAF delivery of a request made in chat."
+                if is_chat_issue(active.issue_number)
+                else f"Automated CoDAF delivery for issue #{active.issue_number}."
+            ),
             origin_bare_path=origin_bare,
             bundle_path=bundle_path,
             expected_bundle_sha256=expected_sha,

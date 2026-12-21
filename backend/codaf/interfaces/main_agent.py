@@ -14,11 +14,14 @@ Invariants every implementation keeps:
   (AGENTS.md invariant 8). ``draft_tickets`` drafts, never approves. ``list_factories``,
   ``query_runs``, ``get_run``, ``list_sandboxes``, ``run_status``, ``read_evidence`` and the
   skills tools (``list_skills``, ``load_skill``, ``read_skill_files``) are read-only.
-  ``genie_ask`` uses the OBO token of the current request (``MainAgentTurn.obo_token``).
+  ``genie_ask`` uses the OBO token of the current request (``MainAgentTurn.obo_token``); since
+  #221 it is how the agent itself answers data questions (one input, no modes: ``mode`` is
+  metadata from older clients).
   ``invoke_mcp_tool`` keeps the read-only allowlist; writes become Attention Queue items.
-* **The Gate is never skipped.** ``dispatch_run`` only creates a pending launch row; the owner
-  approves in the UI and the 6-check Gate runs as today. No tool can approve, launch, or change
-  Gate inputs.
+* **The Gate is never skipped.** ``dispatch_run(repo, intent)`` (#221) only creates a pending
+  launch row naming one **unapproved** chat ticket (plus the repo's factory when the owner has
+  none); the owner approves in the UI and the 6-check Gate runs as today. No tool can approve,
+  launch, change an approved ticket, or change an existing factory's config.
 * **Preferences** are injected into the instructions per turn with the 800-token cap and the
   quarantine rules (AGENTS.md invariant 7).
 * **Model** is a pinned ``system.ai`` Claude model through Unity Gateway, read from

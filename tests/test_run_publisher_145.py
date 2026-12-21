@@ -93,11 +93,13 @@ class _Origin:
 class _GitHub:
     def __init__(self, *, fail: dict[str, httpx.Response] | None = None) -> None:
         self.calls: list[tuple[str, str]] = []
+        self.bodies: dict[str, bytes] = {}  # the last request body per path
         self.fail = fail or {}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         self.calls.append((request.method, path))
+        self.bodies[path] = request.content
         for suffix, resp in self.fail.items():
             if path.endswith(suffix):
                 return resp

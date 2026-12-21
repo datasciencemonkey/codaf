@@ -73,8 +73,9 @@ latest turns verbatim plus a model-written summary of everything older.
 ## Routes
 - `POST /api/a2ui/turn` with the main agent: the owner's one conversation, whatever
   `conversation_id` the client sent (Genie mode included: its surfaces and Genie conversation id
-  live on the same row). Genie mode therefore continues one Genie conversation forever, so an
-  HTTP 400/404/410 on it retries once in a fresh Genie conversation, whose id is stored.
+  live on the same row). Genie therefore continues one Genie conversation forever, so an
+  HTTP 400/404/410 on it retries once in a fresh Genie conversation, whose id is stored (since
+  #221 inside the agent's `genie_ask` tool, not the route: `one-input-221.md`).
   `GenieOneClient` raises `RuntimeError` for every MCP failure (401, 429 and 5xx included, and
   poll failures after the ask succeeded), so the route parses the status: anything else is never
   asked twice, because a second ask is a second warehouse query. The orchestrator path still mints per-thread ids; it retires
@@ -131,6 +132,6 @@ token as the turn's OBO token, a recording `httpx2` transport that keeps request
 - `GET /api/conversation` and the legacy detail read every surface of the owner (or of the one
   conversation) through `DISTINCT ON` per request; `codaf.a2ui_surfaces` has only its primary key.
   Fine at chat volumes; select the page's ids first (no `envelope_json`) if it shows up.
-- Genie-mode turns go straight to Genie and write no `codaf.turns` row, so neither the session nor
-  the summary sees them until Genie becomes an agent tool.
+- ~~Genie-mode turns go straight to Genie and write no `codaf.turns` row.~~ Closed by #221: Genie
+  is the agent's own tool and every turn goes through the agent (`one-input-221.md`).
 - Old threads are readable, not remembered: their turns are not folded into the summary.

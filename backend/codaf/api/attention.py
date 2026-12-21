@@ -23,7 +23,12 @@ from codaf.db.idempotency import (
     store_idempotency,
 )
 from codaf.db.pool import request_db_connection
-from codaf.db.repos import MAIN_AGENT_INTAKE_SOURCE, MAX_PENDING_PROPOSALS, MAX_PROPOSAL_ISSUES
+from codaf.db.repos import (
+    CHAT_ISSUE_BASE,
+    MAIN_AGENT_INTAKE_SOURCE,
+    MAX_PENDING_PROPOSALS,
+    MAX_PROPOSAL_ISSUES,
+)
 from codaf.execution import approvals
 from codaf.execution.artifacts import safe_read_input_question
 from codaf.genie.client import GenieAuthRequiredError, GenieOneClient
@@ -193,9 +198,12 @@ async def attention_queue(request: Request) -> dict[str, Any]:
                    t.depends_on, f.config->>'repo'
             FROM codaf.tickets t
             LEFT JOIN codaf.factories f ON f.factory_id = t.factory_id
-            WHERE t.approved_by IS NULL OR t.approved_body_hash IS DISTINCT FROM t.body_hash
+            WHERE (t.approved_by IS NULL OR t.approved_body_hash IS DISTINCT FROM t.body_hash)
+              -- #221: a chat ticket is approved only through its dispatch_run proposal
+              AND t.issue_number <= %s
             ORDER BY t.updated_at DESC
-            """
+            """,
+            (CHAT_ISSUE_BASE,),
         )
         ticket_rows = await cur_tickets.fetchall()
 
@@ -232,7 +240,7 @@ async def attention_queue(request: Request) -> dict[str, Any]:
                 SELECT t.factory_id, t.issue_number, t.title, t.est_usd, t.body_hash, t.paths,
                        t.depends_on,
                        t.approved_by IS NOT NULL AND t.approved_body_hash = t.body_hash,
-                       f.config->>'repo'
+                       f.config->>'repo', t.intent
                 FROM codaf.tickets t
                 LEFT JOIN codaf.factories f ON f.factory_id = t.factory_id
                 WHERE t.factory_id = ANY(%s::text[]) AND t.issue_number = ANY(%s::int[])
@@ -410,6 +418,9 @@ async def attention_queue(request: Request) -> dict[str, Any]:
                     "depends_on": [int(x) for x in (t[6] or [])],
                     "approved": bool(t[7]),
                     "issue_url": trusted_issue_url(t[8], n, host=github_host),
+                    # #221: what a chat run will do, and where (untrusted: agent-written text)
+                    "repo": t[8],
+                    "intent": t[9],
                 }
             )
         items.append(
@@ -1165,9 +1176,9 @@ async def retry_run(run_id: str, request: Request) -> dict[str, Any]:
                 """
                 INSERT INTO codaf.runs
                   (run_id, team_id, launched_by, factory_id, issue_number, attempt,
-                   parent_run_id, target, base_sha, harness, state)
+                   parent_run_id, target, base_sha, harness, intent, state)
                 SELECT %s, team_id, %s, factory_id, issue_number, attempt + 1,
-                       run_id, target, base_sha, harness, 'queued'
+                       run_id, target, base_sha, harness, intent, 'queued'
                 FROM codaf.runs
                 WHERE run_id = %s AND state IN ('needs_human', 'failed')
                 ON CONFLICT DO NOTHING

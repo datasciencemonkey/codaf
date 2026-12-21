@@ -58,6 +58,15 @@ class GenieAuthRequiredError(PermissionError):
     """Raised when neither an OBO token nor an active CredentialBroker token is available."""
 
 
+_MCP_HTTP_STATUS_RE = re.compile(r"MCP JSON-RPC [A-Za-z0-9_/.-]+ failed \((\d{3})\)")
+
+
+def mcp_http_status(exc: BaseException) -> int | None:
+    """The HTTP status of a failed MCP call (``_rpc`` raises ``RuntimeError`` for every one)."""
+    match = _MCP_HTTP_STATUS_RE.search(str(exc))
+    return int(match.group(1)) if match else None
+
+
 def canonical_tool_hash(tool_name: str, arguments: dict[str, Any]) -> str:
     """Compute canonical SHA-256 over (tool_name, sorted-key arguments) for approval binding."""
     canonical = json.dumps(
