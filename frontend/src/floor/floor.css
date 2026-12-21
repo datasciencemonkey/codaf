@@ -490,6 +490,14 @@
   background: var(--rule);
 }
 
+/* What the count leaves out, in words before it ("2 need you", #302) */
+.fp-section-note {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--ink);
+}
+
 /* The section head's hairline is the top edge; rows close with their own */
 .fp-rows {
   margin: 0;

@@ -9,10 +9,13 @@
 
 /* ---------------------------------------------------------------- the station track */
 
+/* A caption too long to stand beside the track (a hold's reason, #302) goes under it, at the
+   row's width */
 .fp-track {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-3);
+  gap: 2px var(--space-3);
   min-width: 0;
   color: var(--ink-secondary);
 }
@@ -103,11 +106,12 @@
   }
 }
 
+/* The state in words. A hold's reason is a sentence that says what to do (#302), so it wraps
+   rather than lose its end; the short ones stay one line */
 .fp-track-caption {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: break-word;
+  text-wrap: pretty;
   font-size: 13px;
   line-height: 20px;
   color: var(--ink-secondary);
@@ -133,6 +137,7 @@
 
 .fp-track-labelled {
   flex-direction: column;
+  flex-wrap: nowrap;
   align-items: flex-start;
   gap: var(--space-2);
 }
@@ -486,6 +491,15 @@
   --fp-btn-bg-hover: var(--surface-subtle);
   --fp-btn-border-hover: var(--rule);
   --fp-btn-ink-hover: var(--ink);
+}
+
+/* What lifts a queued run's hold (#302: Sign in, Connect GitHub, Resume): outlined in ink, so
+   it reads as the thing to press. The Lava one is the Next line's */
+.fp-run-action[data-lift] {
+  padding: 0 var(--space-3);
+  --fp-btn-ink: var(--ink);
+  --fp-btn-border: var(--rule-strong);
+  --fp-btn-border-hover: var(--ink);
 }
 
 .fp-run-action:disabled {
@@ -1012,13 +1026,6 @@
 /* ---------------------------------------------------------------- phone (§2.3 Sketch D) */
 
 @media (max-width: 640px) {
-  /* A caption that says what to do ("Waiting for GitHub. Connect it to start.") wraps rather
-     than losing its end; the short ones stay one line */
-  .fp-track-caption {
-    white-space: normal;
-    text-wrap: pretty;
-  }
-
   /* The focused bay is a full-screen sheet under the top bar */
   .fp-row.fp-run[data-focused] {
     position: fixed;

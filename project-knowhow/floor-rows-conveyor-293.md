@@ -65,6 +65,26 @@ the Archive (`floorplan-archive-266.md`) and `parent_run_id` (`backend-followups
 - The fake's `parent_run_id` is each `FakeRun`'s own field (#297): a seeded chain must set it, or
   the chain does not fold.
 
+## A queued run the Gate holds (`held_reason`, #302)
+- `trackOf` shows `run.held_reason.caption` in place of "Queued · Nth in line" (a later attempt
+  as "2nd try · <caption>"). The client's own GitHub and sign-in captions for a queued run are
+  gone with their `github` parameter: the backend's words cover both, the not-set-up case too.
+- **The action follows the check** (`rowModel.holdAction`): `auth_runway` is Sign in,
+  `connect_github` is Connect GitHub (none where `github.state` is `not_set_up`), `paused` is
+  Resume; every other check has no button. They are the Next line's own handlers (`FloorShell`'s
+  `act`, passed down as `onLift`), on the bay and in its open detail, outlined in ink: the Lava
+  one stays the Next line's.
+- **Counts.** A run with `needs_you` set counts as needs you, not as working, as `RepoSummary`
+  does: the lane header and the chips (`floorModel.repos`), and the Working header, which counts
+  what works and says the rest in words ("2 need you"). The run is still drawn where it was. A
+  run with several cards is counted once; a card with no run of its own (a proposal) is counted
+  on its own.
+- A Gate hold with no `needs_you` (another run on the same files, a spend cap) stays working.
+- **A hold's caption is a sentence**, so `.fp-track-caption` wraps, and `.fp-track` wraps it
+  under the track when it cannot stand beside it. An ellipsis cut the instruction off.
+- The fake: `heldReasonOf` in `views.fake.ts` gives the install's holds from the world (GitHub,
+  the sign-in, the pause), else `FakeRun.held_reason`, which `everySection` seeds on run 15.
+
 ## The conveyor
 - **Drawn only for `running` and `publishing`.** Its work piece stands at the run's station
   (`trackOf(...).reached`); the belt moves unless the run is quiet (no event for 60 s, the track's

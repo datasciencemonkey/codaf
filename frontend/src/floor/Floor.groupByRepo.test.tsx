@@ -43,12 +43,13 @@ describe("Floor grouped and filtered by repo", () => {
 
     renderFloor(createFakeApi("multiRepo"));
     await settled();
-    // Ordered by what needs the owner (its cards and stopped runs in Needs you: acme/share's is
-    // the proposal), then what is working; each counts its unfinished runs once
+    // Ordered by what needs the owner (each run that asks once, however many cards it has, and
+    // a card with no run of its own: acme/share's is the proposal), then what is working; each
+    // counts its unfinished runs once
     expect(within(chips()!).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
       "All repos: 6 unfinished",
-      "acme/connector: 2 unfinished, needs you",
       "acme/mcp-server: 3 unfinished, needs you",
+      "acme/connector: 2 unfinished, needs you",
       "acme/share: 1 unfinished, needs you",
     ]);
     const before = needsCount();
@@ -88,38 +89,45 @@ describe("Floor grouped and filtered by repo", () => {
     await waitFor(() => expect(lanes[1].querySelectorAll(".fp-run:not(.fp-run-bay)")).toHaveLength(6));
   });
 
-  it("after a restart, runs held for GitHub are queued bays that say so, counted under Working (#258, #260)", async () => {
+  it("after a restart, runs held for GitHub say why, offer Connect GitHub and count as needs you (#258, #302)", async () => {
     const held = renderFloor(createFakeApi("githubHeld"), "#floor?group=repo");
     await settled();
     expect(screen.getByTestId("next-line").textContent).toContain("Connect GitHub so runs can open pull requests.");
     const working = [...document.querySelectorAll<HTMLElement>("[data-lane] .fp-run-bay")];
+    const why = "Connect GitHub so this run can start: every run ends in a pull request.";
     expect(working.map((b) => [b.querySelector(".fp-bay")?.textContent, b.querySelector(".fp-track-caption")?.textContent])).toEqual([
-      ["Run 25", "Waiting for GitHub. Connect it to start."],
+      ["Run 25", why],
       ["Run 23", "Working · 4 events"],
+      ["Run 24", `2nd try · ${why}`],
       ["Run 26", "Working · 4 events"],
-      ["Run 24", "Waiting for GitHub · 2nd try. Connect it to start."],
     ]);
-    // Nothing is in Needs you: no repo carries the waiting ring, and the tried-again first
-    // attempt (needs_human) is history in its lane, not a bay "Waiting for you"
-    expect(screen.queryByRole("region", { name: /^Needs you/ })).toBeNull();
+    // The held runs stay bays (no card in Needs you), and each lane counts them as needs you.
     // A repo kept as its GitHub URL (live, #267) reads owner/name
+    expect(screen.queryByRole("region", { name: /^Needs you/ })).toBeNull();
     expect([...document.querySelectorAll<HTMLElement>("[data-lane]")].map((l) => [l.querySelector(".fp-lane-name")?.textContent, l.querySelector(".fp-lane-counts")?.textContent])).toEqual([
-      ["acme/mcp-server", "needs you 0 · working 2 · shipped 2"],
+      ["acme/mcp-server", "needs you 1 · working 1 · shipped 2"],
+      ["acme/connector", "needs you 1 · working 0 · shipped 0"],
       ["datasciencemonkey/partyfact-live-test", "needs you 0 · working 1 · shipped 0"],
-      ["acme/connector", "needs you 0 · working 1 · shipped 0"],
     ]);
     expect(within(chips()!).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
       "All repos: 4 unfinished",
-      "acme/mcp-server: 2 unfinished",
+      "acme/mcp-server: 2 unfinished, needs you",
+      "acme/connector: 1 unfinished, needs you",
       "datasciencemonkey/partyfact-live-test: 1 unfinished",
-      "acme/connector: 1 unfinished",
     ]);
+    // The bay's own button does what the Next line's does: the code is on screen as Connections opens
+    fireEvent.click(screen.getByRole("button", { name: "Connect GitHub: run 25" }));
+    expect(await screen.findByRole("dialog", { name: "Connections" })).toBeTruthy();
     held.unmount();
 
-    // GitHub not set up on this install: nothing to connect, so the line and the bays say why
+    // GitHub not set up on this install: nothing to connect, so the line and the bays say why,
+    // with no button. By status, the Working header counts what works and says how many need you
     renderFloor(createFakeApi("githubNotSetUp"));
     await settled();
     expect(screen.getByTestId("next-line").textContent).toBe("NextGitHub isn't set up on this install, so queued runs can't start.");
-    expect(within(screen.getByRole("region", { name: /^Working/ })).getAllByText("Waiting for GitHub. It isn't set up on this install.")).toHaveLength(1);
+    const section = screen.getByRole("region", { name: /^Working/ });
+    expect(within(section).getAllByText("GitHub isn't set up on this app, so this run can't start.")).toHaveLength(1);
+    expect(within(section).queryByRole("button", { name: /^Connect GitHub/ })).toBeNull();
+    expect(section.querySelector(".fp-section-head")?.textContent).toBe("Working2 need you2");
   });
 });

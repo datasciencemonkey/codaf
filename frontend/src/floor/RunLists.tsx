@@ -35,6 +35,7 @@ const bayProps = (run: RunView, ctx: ListContext) => ({
   earlier: ctx.earlier?.get(run.run_id),
   unreachable: ctx.unreachable,
   onFocus: ctx.onFocus,
+  onLift: ctx.onLift,
   onCancel: ctx.onCancel,
   onRetry: ctx.onRetry,
   onArchive: ctx.onArchive,

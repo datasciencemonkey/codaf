@@ -59,22 +59,14 @@ export function clockTime(iso: string | null | undefined, seconds = false): stri
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-/** `ConnectionsView.github.state`: whether a run held for GitHub can be helped from here. */
+/** `ConnectionsView.github.state`: whether the owner can connect GitHub from here at all. */
 export type GitHubState = ConnectionsView["github"]["state"];
-
-/** What a queued run held for GitHub (#258) tells the owner to do, by the install's GitHub. */
-function githubHint(github: GitHubState | null | undefined): string {
-  if (github === "not_set_up") return " It isn't set up on this install.";
-  if (github === "disconnected" || github === "pending") return " Connect it to start.";
-  return "";
-}
 
 type TrackInput = Pick<
   RunView,
   "state" | "stage" | "queue_position" | "event_count" | "last_event_at" | "attempt" | "needs_you"
 > &
-  // #290: the reusable Sandbox a queued run waits for; the Cell's own model leaves it out
-  Partial<Pick<RunView, "waiting_for_sandbox">>;
+  Partial<Pick<RunView, "held_reason">>;
 
 /**
  * A run's mark and word (spec §2.3). A waiting state reads "Waiting for you" only while the
@@ -88,7 +80,7 @@ export function runMark(run: Pick<RunView, "state" | "needs_you">): { mark: Mark
   return run.state === "needs_human" ? { mark: "stopped", word: "Stopped" } : { mark: "starting", word: "Resuming" };
 }
 
-export function trackOf(run: TrackInput, now: number, github?: GitHubState | null): TrackModel {
+export function trackOf(run: TrackInput, now: number): TrackModel {
   const reached = STAGE_INDEX[run.stage] ?? 0;
   const { mark } = runMark(run);
   const sinceEvent = run.last_event_at ? now - Date.parse(run.last_event_at) : NaN;
@@ -135,16 +127,11 @@ export function trackOf(run: TrackInput, now: number, github?: GitHubState | nul
     }
   }
   const tries = run.attempt >= 2 ? ` · ${ordinal(run.attempt)} try` : "";
-  if (run.state === "queued" && run.needs_you?.reason === "connect_github") {
-    // The worker starts no Sandbox until GitHub is connected: every run ends in a pull request
-    caption = `Waiting for GitHub${tries}.${githubHint(github)}`;
-  } else if (run.state === "queued" && run.needs_you?.reason === "sign_in") {
-    // Gate #6 holds it: the secure-code sign-in is gone, or ends before the run's wall clock
-    // would (#272, #278). Signing in again (the Next line, Connections) lets it start
-    caption = `Sign in again so this run can finish${tries}`;
-  } else if (run.state === "queued" && run.waiting_for_sandbox) {
-    // The owner's reusable Sandbox takes one run at a time (#290): another run is in it
-    caption = `Waiting for Sandbox ${run.waiting_for_sandbox}${tries}`;
+  if (run.state === "queued" && run.held_reason) {
+    // Why the Gate holds it, in the backend's own words (#302): the sign-in's time left, GitHub,
+    // a pause, another run on the same files. They replace the place in line, which would only
+    // say it waits; a later attempt still says which try it is
+    caption = run.attempt >= 2 ? `${ordinal(run.attempt)} try · ${run.held_reason.caption}` : run.held_reason.caption;
   } else {
     caption += tries;
   }

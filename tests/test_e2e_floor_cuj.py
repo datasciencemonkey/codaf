@@ -30,8 +30,8 @@ workstation, Home/Launch, secure-code and v1-loop CUJs into it (Floorplan spec Â
   the Agent sheet, a new question pings once while the tab is behind another (structured words,
   never the agent's text), and nothing pings once the owner is looking.
 - The runs surface (#209, S1) on runs seeded into the live Postgres across two repos: numbered
-  bays with station tracks (the queued one "Waiting for GitHub" until GitHub is connected,
-  #260), the Sandbox said in plain words while its URL is null, the repo
+  bays with station tracks (the queued one says why the Gate holds it and offers Connect
+  GitHub until GitHub is connected, #260, #302), the Sandbox said in plain words while its URL is null, the repo
   chips filtering the runs, repo lanes, and a focused bay whose activity arrives over the real
   ``/api/runs/<id>/stream`` SSE; Escape closes it.
 - The agent panel (S2, #210), on ``_live_floor`` with the main agent's model mocked: a
@@ -668,10 +668,13 @@ def test_floor_preview_shell_in_real_chrome(
                         # The live API answered: neither still loading nor unreachable
                         next_text = page.get_by_test_id("next-line").inner_text()
                         assert "Can't reach PartyFact" not in next_text, next_text
-                        # GitHub is not connected yet: the worker holds the queued run (#258),
-                        # and its bay says so, under Working (#260)
+                        # GitHub is not connected yet: the worker holds the queued run (#258).
+                        # Its bay, under Working (#260), says why in the backend's own words
+                        # and carries the button that lifts the hold (#302)
                         held = page.locator("[data-run-id=run-queue]")
-                        assert "Waiting for GitHub. Connect it to start." in held.inner_text()
+                        why = "Connect GitHub so this run can start"
+                        assert f"{why}: every run ends in a pull request." in held.inner_text()
+                        assert held.get_by_role("button", name="Connect GitHub").count() == 1
                         style = page.evaluate(
                             """() => {
                                 const bar = document.querySelector('.fp-bar')

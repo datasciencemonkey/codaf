@@ -7,7 +7,7 @@ import { SectionBelt } from "./Conveyor";
 import { anyBeltMoving } from "./conveyorModel";
 import { RepoBar } from "./RepoBar";
 import { RepoLane } from "./RepoLane";
-import { RunBay } from "./RunBay";
+import { RunBay, type HoldLift } from "./RunBay";
 import { RunBayLookup } from "./RunFeed";
 import { ShippedList, StoppedList, WorkingBays, type ListContext } from "./RunLists";
 import { bayLabel, lanesOf, orderRepos, type GitHubState, type RepoCounts } from "./runsModel";
@@ -55,6 +55,8 @@ export interface FloorProps {
   earlier?: ReadonlyMap<string, readonly RunView[]>;
   /** PartyFact can't be reached: the view is the last good read, so the conveyors hold (#293). */
   unreachable?: boolean;
+  /** Lift a queued run's hold from its bay (#302): the Next line's own sign-in, connect or resume. */
+  onLift?: (kind: HoldLift) => void;
 }
 
 /** An empty list the Floor could not read: what happened and the next step, never "none". */
@@ -74,7 +76,7 @@ function Unread({ onRetry }: { onRetry?: () => void }) {
   );
 }
 
-export function Floor({ session, view, repos: counts, working, shipped, stopped, route, now, allowedHosts, github, runsFailed = false, earlier, unreachable = false }: FloorProps) {
+export function Floor({ session, view, repos: counts, working, shipped, stopped, route, now, allowedHosts, github, runsFailed = false, earlier, unreachable = false, onLift }: FloorProps) {
   const { focusedRunId, repoFilter, group, navigate } = route;
   const actions = useBayActions(session);
   const history = useShippedHistory();
@@ -125,6 +127,7 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
     earlier,
     unreachable,
     onFocus: focus,
+    onLift,
     onCancel: actions.cancel,
     onRetry: actions.retry,
     // An archived run leaves the Floor, older Shipped pages included; its open bay closes, and
@@ -140,6 +143,7 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
     <ArchiveLink total={view?.archived_total} href={floorHash({ ...route, focusedRunId: null, overlay: null, archive: true })} />
   );
 
+  const asking = groups.working.filter((r) => r.needs_you !== null).length;
   const filtered = repoFilter ? repos.find((r) => r.repo === repoFilter) : null;
   const shippedTotal = repoFilter ? (filtered?.shipped ?? 0) : (view?.shipped_total ?? 0);
 
@@ -199,7 +203,10 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
           <Section
             id="working"
             label="Working"
-            count={runsFailed && groups.working.length === 0 ? null : groups.working.length}
+            // A bay that needs the owner (a sign-in, GitHub, an approval) is counted as that, not
+            // as working (#302): the count is what works, the note what waits on the owner
+            count={runsFailed && groups.working.length === 0 ? null : groups.working.length - asking}
+            note={asking > 0 ? `${asking} ${asking === 1 ? "needs" : "need"} you` : null}
             adornment={<SectionBelt moving={!unreachable && anyBeltMoving(groups.working, now)} />}
           >
             {groups.working.length > 0 ? (
@@ -251,6 +258,7 @@ function OrphanBay({ run, ctx }: { run: RunView; ctx: ListContext }) {
     earlier: ctx.earlier?.get(run.run_id),
     unreachable: ctx.unreachable,
     onFocus: ctx.onFocus,
+    onLift: ctx.onLift,
     onCancel: ctx.onCancel,
     onRetry: ctx.onRetry,
     onArchive: ctx.onArchive,

@@ -40,21 +40,21 @@ describe("trackOf", () => {
     );
   });
 
-  it("says a queued run is held for GitHub, and what the owner can do about it (#258)", () => {
-    const held = (attempt = 1) =>
-      fakeRunView({ state: "queued", stage: "queued", queue_position: 1, attempt, needs_you: { reason: "connect_github", approval_ids: [] } });
-    const caption = (run: RunView, github?: Parameters<typeof trackOf>[2]) => trackOf(run, FAKE_NOW, github).caption;
-    expect(trackOf(held(), FAKE_NOW, "disconnected").mark).toBe("queued");
-    expect(caption(held(), "disconnected")).toBe("Waiting for GitHub. Connect it to start.");
-    expect(caption(held(2), "pending")).toBe("Waiting for GitHub · 2nd try. Connect it to start.");
-    // The owner can't connect a GitHub this install has no client for (start answers 503)
-    expect(caption(held(), "not_set_up")).toBe("Waiting for GitHub. It isn't set up on this install.");
-    expect(caption(held())).toBe("Waiting for GitHub.");
-  });
-
-  it("asks a queued run's owner to sign in again when the sign-in would end before the run could (#278, #269)", () => {
-    const held = fakeRunView({ state: "queued", stage: "queued", queue_position: 1, needs_you: { reason: "sign_in", approval_ids: [] } });
-    expect(trackOf(held, FAKE_NOW).caption).toBe("Sign in again so this run can finish");
+  it("says why a queued run has not started in the backend's own words, keeping which try it is (#302)", () => {
+    const held = (over: Parameters<typeof fakeRunView>[0] = {}) =>
+      fakeRunView({
+        state: "queued",
+        stage: "queued",
+        queue_position: 1,
+        needs_you: { reason: "sign_in", approval_ids: [] },
+        held_reason: { check: "auth_runway", caption: "Sign in to Databricks so this run can start." },
+        ...over,
+      });
+    expect(trackOf(held(), FAKE_NOW)).toMatchObject({ mark: "queued", reached: 0, caption: "Sign in to Databricks so this run can start." });
+    expect(trackOf(held({ attempt: 2 }), FAKE_NOW).caption).toBe("2nd try · Sign in to Databricks so this run can start.");
+    // No hold: it is simply next in line. A hold is a queued run's: any other state says its own
+    expect(trackOf(held({ held_reason: null, needs_you: null }), FAKE_NOW).caption).toBe("Queued · 1st in line");
+    expect(trackOf(held({ state: "running", stage: "working", needs_you: null }), FAKE_NOW).caption).toBe("Working · 3 events");
   });
 
   it("says which reusable Sandbox a queued run waits for, one run at a time (#290)", () => {

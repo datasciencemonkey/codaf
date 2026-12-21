@@ -27,7 +27,7 @@ const command = (id: string, repo: string): ApprovalView => ({
 });
 
 describe("floorModel repo counts", () => {
-  it("counts each repo's Needs you entries and Working bays the way the sections draw them", () => {
+  it("counts a run that needs the owner as needs you, not as working, as the server does (#302)", () => {
     const held = { reason: "connect_github" as const, approval_ids: [] };
     const view: RunsView = {
       runs: [
@@ -47,12 +47,16 @@ describe("floorModel repo counts", () => {
     };
     const model = floorModel(view, [command("command:1", "acme/connector"), command("command:2", "acme/connector")]);
     expect(model.working.map((r) => r.seq)).toEqual([5, 6, 7]);
-    // Needs you holds two cards for acme/connector and acme/mcp's stopped run; the held runs are
-    // bays under Working, and the chip's number is still each repo's unfinished runs
+    // acme/connector: run 05 (its two cards are one run's ask, counted once) and the held run
+    // 06. acme/mcp: the held run 07 and the stopped run 04. The held runs are still bays under
+    // Working, and the chip's number is each repo's unfinished runs
     expect(model.repos.map(({ repo, needs_you, working, shipped, unfinished }) => [repo, needs_you, working, shipped, unfinished])).toEqual([
-      ["acme/connector", 2, 2, 3, 2],
-      ["acme/mcp", 1, 1, 0, 2],
+      ["acme/connector", 2, 0, 3, 2],
+      ["acme/mcp", 2, 0, 0, 2],
     ]);
+    // A card with no run of its own (a proposal) is counted on its own
+    const proposal = floorModel({ ...view, runs: [] }, [{ ...command("run_proposal:1", "acme/connector"), run_id: null }]);
+    expect(proposal.repos[0]).toMatchObject({ needs_you: 1, working: 0 });
   });
 
   it("draws an attempt chain as one row: the newest attempt, with the ones it retried inside it (#293)", () => {

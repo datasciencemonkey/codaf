@@ -32,7 +32,26 @@ export type RowGlyph =
  */
 export type RowLinks = "places" | "output" | "verdict";
 
-export type RowAction = "cancel" | "retry" | "restore" | "delete";
+/** `sign_in`, `connect_github` and `resume` lift a Gate hold (#302); the rest act on the run. */
+export type RowAction = "sign_in" | "connect_github" | "resume" | "cancel" | "retry" | "restore" | "delete";
+
+/**
+ * What lifts the hold on a queued run (`RunView.held_reason`, #302), when the owner can: signing
+ * in again, connecting GitHub (not where this install has no GitHub to connect), resuming runs.
+ * Every other check waits on something the owner cannot press.
+ */
+export function holdAction(run: Partial<Pick<RunView, "held_reason">>, github?: GitHubState | null): Extract<RowAction, "sign_in" | "connect_github" | "resume"> | null {
+  switch (run.held_reason?.check) {
+    case "auth_runway":
+      return "sign_in";
+    case "connect_github":
+      return github === "not_set_up" ? null : "connect_github";
+    case "paused":
+      return "resume";
+    default:
+      return null;
+  }
+}
 
 export interface RowModel {
   density: "open" | "line";
@@ -59,7 +78,8 @@ type RowRun = Pick<
   RunView,
   | "seq" | "repo" | "intent" | "title" | "state" | "stage" | "queue_position" | "event_count" | "last_event_at" | "ended_at"
   | "attempt" | "needs_you" | "agent" | "can_cancel" | "can_retry" | "archived_at" | "chain_run_ids"
->;
+> &
+  Partial<Pick<RunView, "held_reason">>;
 
 /** A run's row, as its section draws it. */
 export function runRow(
@@ -74,6 +94,7 @@ export function runRow(
   }: {
     now: number;
     showRepo?: boolean;
+    /** `ConnectionsView.github.state`: whether a run held for GitHub can offer Connect. */
     github?: GitHubState | null;
     /** PartyFact can't be reached: the view is the last good read, so no belt moves on it. */
     unreachable?: boolean;
@@ -84,7 +105,7 @@ export function runRow(
   const working = section === "working" ? beltOf(run, now) : null;
   // The Floor cannot know a run still works on a view it could not re-read
   const belt = working && unreachable ? { ...working, moving: false } : working;
-  const track = trackOf(run, now, github);
+  const track = trackOf(run, now);
   // An archived run waits for nothing: the Floor's "Waiting for you" is a stop there
   const mark = section === "archived" && run.state === "needs_human" ? ({ mark: "stopped", word: "Stopped" } as const) : runMark(run);
   const base = {
@@ -94,7 +115,8 @@ export function runRow(
     what: run.title ?? run.intent,
     agentWritten: true,
   };
-  const actions: RowAction[] = [...(run.can_cancel ? (["cancel"] as const) : []), ...(run.can_retry ? (["retry"] as const) : [])];
+  const lift = section === "working" ? holdAction(run, github) : null;
+  const actions: RowAction[] = [...(lift ? [lift] : []), ...(run.can_cancel ? (["cancel"] as const) : []), ...(run.can_retry ? (["retry"] as const) : [])];
   switch (section) {
     case "working":
       return {

@@ -90,9 +90,20 @@ export function floorModel(runs: RunsView | null, approvals: readonly ApprovalVi
     queued: all.filter((r) => r.state === "queued").length,
     shippedTotal: runs?.shipped_total ?? 0,
     repos: (runs?.repos ?? []).map((r) => {
-      const bays = working.filter(inRepo(r.repo)).length;
-      const stopped = stoppedAsks.filter(inRepo(r.repo)).length;
-      return { ...r, needs_you: cards.filter(inRepo(r.repo)).length + stopped, working: bays, unfinished: bays + stopped };
+      const bays = working.filter(inRepo(r.repo));
+      // A bay that needs the owner (an approval, a sign-in, GitHub) counts as needs you, not as
+      // working, as the server's own summary does (#302); it is still drawn under Working
+      const asking = [...bays.filter((b) => b.needs_you !== null), ...stoppedAsks.filter(inRepo(r.repo))];
+      const asked = new Set(asking.map((b) => b.run_id));
+      const theirs = new Set(asking.flatMap((b) => b.needs_you?.approval_ids ?? []));
+      // A card is counted once: with its run when that run asks, else on its own (a proposal)
+      const loose = cards.filter(inRepo(r.repo)).filter((c) => !theirs.has(c.approval_id) && !(c.run_id !== null && asked.has(c.run_id)));
+      return {
+        ...r,
+        needs_you: asking.length + loose.length,
+        working: bays.filter((b) => b.needs_you === null).length,
+        unfinished: bays.length + stoppedAsks.filter(inRepo(r.repo)).length,
+      };
     }),
   };
 }

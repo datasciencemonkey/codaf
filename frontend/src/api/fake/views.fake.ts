@@ -119,6 +119,40 @@ function needsYouOf(world: World, run: FakeRun): RunView["needs_you"] {
   return null;
 }
 
+/**
+ * Why a queued run has not started (`RunView.held_reason`, #302), in the backend's own words
+ * (`gate/holds.py`). Only the latest attempt of a queued, unarchived run has one; the install's
+ * holds agree with `needs_you`, then the worker's pause, then a Gate hold the scenario seeded,
+ * then a busy reusable Sandbox.
+ */
+function heldReasonOf(world: World, run: FakeRun, needs: RunView["needs_you"]): RunView["held_reason"] {
+  if (run.state !== "queued" || run.archived_at) return null;
+  if (needs?.reason === "connect_github") {
+    return {
+      check: "connect_github",
+      caption: world.github.configured
+        ? "Connect GitHub so this run can start: every run ends in a pull request."
+        : "GitHub isn't set up on this app, so this run can't start.",
+    };
+  }
+  if (needs?.reason === "sign_in") {
+    const left = world.secureCode.state === "signed_in" && world.secureCode.renewsUntil !== null ? world.secureCode.renewsUntil - world.now / 1000 : null;
+    return {
+      check: "auth_runway",
+      caption:
+        left === null
+          ? "Sign in to Databricks so this run can start."
+          : `Sign in again so this run can start: your Databricks sign-in ends in ${Math.floor(left / 3600)} h ${Math.floor((left % 3600) / 60)} min, before this run's 4 h time limit.`,
+    };
+  }
+  if (world.worker.paused) return { check: "paused", caption: "Runs are paused, so this one waits. Resume runs to start it." };
+  if (run.held_reason) return run.held_reason;
+  // Last, as the backend does: the owner's busy reusable Sandbox (#290), the same read as
+  // `waiting_for_sandbox`
+  const box = waitingForSandbox(world, run);
+  return box ? { check: "reusable_sandbox", caption: `Waiting for Sandbox ${box}: another run is using it, or it is still being set up.` } : null;
+}
+
 export function runView(world: World, run: FakeRun): RunView {
   const factory = factoryOf(world, run);
   const repo = factory?.config.repo ?? "unknown/repo";
@@ -146,6 +180,8 @@ export function runView(world: World, run: FakeRun): RunView {
   const pr = run.pr_url?.match(/\/pull\/(\d+)/);
   const chain = chainOf(world, run);
   const archived = Boolean(run.archived_at);
+  // Archived (#266): it needs nothing from the owner and is restored, not retried
+  const needs = archived ? null : needsYouOf(world, run);
   return {
     run_id: run.run_id,
     seq: run.seq ?? run.issue_number,
@@ -168,8 +204,8 @@ export function runView(world: World, run: FakeRun): RunView {
     omni_session: run.omni_session ?? null,
     trace_url: null,
     pr: pr && run.pr_url ? { url: run.pr_url, number: Number(pr[1]), state: run.pr_state ?? null } : null,
-    // Archived (#266): it needs nothing from the owner and is restored, not retried
-    needs_you: archived ? null : needsYouOf(world, run),
+    needs_you: needs,
+    held_reason: heldReasonOf(world, run, needs),
     outcome: { summary: run.summary ?? null, reason: null },
     guardrails: {
       hook_denials_total: 0,
@@ -186,8 +222,6 @@ export function runView(world: World, run: FakeRun): RunView {
     chain_run_ids: chain.map((r) => r.run_id),
     parent_run_id: run.parent_run_id ?? null,
     waiting_for_sandbox: archived ? null : waitingForSandbox(world, run),
-    // #304: the fake holds no queued run at the Gate; its Floor slice fills this in
-    held_reason: null,
   } satisfies RunView;
 }
 

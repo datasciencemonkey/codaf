@@ -64,6 +64,8 @@ export interface FakeRun extends RunSummary {
   omni_session?: RunView["omni_session"];
   /** When the owner archived it with its attempt chain (#266); unset or null: on the Floor. */
   archived_at?: string | null;
+  /** A Gate hold the worker recorded for this queued run (`RunView.held_reason`, #302); unset: none. */
+  held_reason?: RunView["held_reason"];
   /** The attempt this one retried or resumed (`RunView.parent_run_id`, #278); unset: none. */
   parent_run_id?: string | null;
   /** The owner's reusable Sandbox it ran in (#290, `sandboxes.fake.ts`); unset: a new one. */
@@ -644,10 +646,17 @@ function githubHeld(now: number): World {
 /**
  * Every section at once (#293): `multiRepo`'s Needs you, Working and Shipped, plus a run that is
  * publishing, one that has gone quiet (no event for three minutes), an attempt chain (a failed
- * first try whose retry is working: one bay), and a cancelled run under Stopped.
+ * first try whose retry is working: one bay), a queued run the Gate holds, and a cancelled run
+ * under Stopped.
  */
 function everySection(now: number): World {
   const w = multiRepo(now);
+  // The Gate holds run 15: acme/mcp-server's other run may change the same files (#302)
+  for (const run of w.runs) {
+    if (run.state === "queued") {
+      run.held_reason = { check: "file_overlap", caption: "Waiting for another run on this repo to finish: both may change the same files." };
+    }
+  }
   const publishing = seedRun(now, { n: 18, factory: SHARE, state: "publishing", title: "recipient token docs", ago: 5 * SEC });
   const quiet = seedRun(now, { n: 17, factory: MCP, state: "running", title: "schema check on every tool", ago: 3 * MIN });
   const chain = [2, 1].map((attempt) => ({

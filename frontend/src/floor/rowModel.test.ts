@@ -32,6 +32,18 @@ describe("the row model", () => {
     expect(runRow(fakeRunView(), "working", { now: FAKE_NOW, unreachable: true }).glyph).toMatchObject({ kind: "belt", belt: { moving: false } });
   });
 
+  it("a queued run the Gate holds: the action that lifts the hold, when there is one (#302)", () => {
+    const held = (check: string, github?: "not_set_up") =>
+      runRow(fakeRunView({ state: "queued", stage: "queued", held_reason: { check: check as never, caption: "…" } }), "working", { now: FAKE_NOW, github }).actions;
+    expect(held("auth_runway")).toEqual(["sign_in", "cancel"]);
+    expect(held("connect_github")).toEqual(["connect_github", "cancel"]);
+    // The owner can't connect a GitHub this install has no client for
+    expect(held("connect_github", "not_set_up")).toEqual(["cancel"]);
+    expect(held("paused")).toEqual(["resume", "cancel"]);
+    // Every other check waits on something the owner cannot press
+    expect(held("file_overlap")).toEqual(["cancel"]);
+  });
+
   it("a shipped run: one line, its output, no state word (the section says it)", () => {
     const run = fakeRunView({ state: "in_review", stage: "shipped", ended_at: ended, can_cancel: false, title: "User-Agent check" });
     expect(runRow(run, "shipped", { now: FAKE_NOW })).toMatchObject({

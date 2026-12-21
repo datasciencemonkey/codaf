@@ -8,12 +8,15 @@ export function Section({
   id,
   label,
   count,
+  note,
   adornment,
   children,
 }: {
   id: string;
   label: string;
   count: number | null;
+  /** Words before the count, for what the count leaves out ("2 need you", #302). */
+  note?: string | null;
   /** A small picture after the label (the Working header's belt, #293). */
   adornment?: ReactNode;
   children: ReactNode;
@@ -25,6 +28,7 @@ export function Section({
         <span className="fp-label">{label}</span>
         {adornment}
         <span className="fp-section-rule" aria-hidden="true" />
+        {note && <span className="fp-section-note">{note}</span>}
         <span className="fp-count" data-tick={`section:${id}`}>
           {count ?? "–"}
         </span>

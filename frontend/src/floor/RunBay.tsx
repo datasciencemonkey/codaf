@@ -4,7 +4,7 @@ import { formatRelativeTime } from "./runText";
 import { CloseIcon } from "../components/Icons";
 import { ArchiveAction, DetailActions } from "./ArchiveAction";
 import { RowFrame, RowGlyph, RowNumber, RowTime, RowWhat } from "./Row";
-import { runRow, type RowModel } from "./rowModel";
+import { holdAction, runRow, type RowModel } from "./rowModel";
 import { RunDetail } from "./RunDetail";
 import { parseEvidence } from "../runs/evidence";
 import { OutputLinks, RunLinks, Verdict } from "./RunLinks";
@@ -27,6 +27,8 @@ export interface BayHandlers {
   onFocus(runId: string | null): void;
   onCancel?(run: RunView): void;
   onRetry?(run: RunView): void;
+  /** Lift a Gate hold (#302): sign in again, connect GitHub or resume runs, as the Next line does. */
+  onLift?(kind: HoldLift): void;
   /** Archive the run with its attempt chain (#266); offered only when `can_archive`. */
   onArchive?(run: RunView): void;
   /** A write for this run is in flight. */
@@ -40,7 +42,7 @@ export interface BayProps extends BayHandlers {
   focused: boolean;
   /** Left out inside a repo lane, so what the run checks gets the room. */
   showRepo: boolean;
-  /** The install's GitHub (`ConnectionsView.github.state`): what a run held for it says. */
+  /** The install's GitHub (`ConnectionsView.github.state`): whether a run held for it can offer Connect. */
   github?: GitHubState | null;
   /** The attempts this run retried or resumed, newest first: drawn inside its open bay (#293). */
   earlier?: readonly RunView[];
@@ -116,13 +118,34 @@ export function useBayFocus(focused: boolean) {
   return { rowRef, detailRef };
 }
 
-export function BayAction({ run, onCancel, onRetry, busy }: Pick<BayProps, "run" | "onCancel" | "onRetry" | "busy">): ReactNode {
+export type HoldLift = NonNullable<ReturnType<typeof holdAction>>;
+
+const LIFT_LABEL: Record<HoldLift, string> = { sign_in: "Sign in", connect_github: "Connect GitHub", resume: "Resume" };
+
+/**
+ * What lifts a queued run's hold (#302): the same sign-in, GitHub connection or resume as the
+ * Next line's, on the bay that waits for it. Outlined in ink: Lava stays the Next line's.
+ */
+function LiftAction({ run, github, onLift }: Pick<BayProps, "run" | "github" | "onLift">): ReactNode {
+  const lift = holdAction(run, github);
+  if (!lift || !onLift) return null;
+  return (
+    <button type="button" className="fp-run-action" data-lift={lift} aria-label={`${LIFT_LABEL[lift]}: run ${bayLabel(run.seq)}`} onClick={() => onLift(lift)}>
+      {LIFT_LABEL[lift]}
+    </button>
+  );
+}
+
+export function BayAction({ run, github, onLift, onCancel, onRetry, busy }: Pick<BayProps, "run" | "github" | "onLift" | "onCancel" | "onRetry" | "busy">): ReactNode {
   const n = bayLabel(run.seq);
   if (run.can_cancel && onCancel) {
     return (
-      <button type="button" className="fp-run-action" aria-label={`Cancel run ${n}`} disabled={busy} onClick={() => onCancel(run)}>
-        Cancel
-      </button>
+      <>
+        <LiftAction run={run} github={github} onLift={onLift} />
+        <button type="button" className="fp-run-action" aria-label={`Cancel run ${n}`} disabled={busy} onClick={() => onCancel(run)}>
+          Cancel
+        </button>
+      </>
     );
   }
   if (run.can_retry && onRetry) {
@@ -140,11 +163,11 @@ export type FloorSection = "working" | "shipped" | "stopped";
 
 const FLIP_KIND: Record<FloorSection, string> = { working: "bay", shipped: "shipped", stopped: "stopped" };
 
-export function RunRow({ section, run, now, allowedHosts, focused, showRepo, github, earlier, unreachable, onFocus, onCancel, onRetry, onArchive, busy }: BayProps & { section: FloorSection }) {
+export function RunRow({ section, run, now, allowedHosts, focused, showRepo, github, earlier, unreachable, onFocus, onLift, onCancel, onRetry, onArchive, busy }: BayProps & { section: FloorSection }) {
   const detailId = useId();
   const { rowRef, detailRef } = useBayFocus(focused);
   const row = runRow(run, section, { now, showRepo, github, unreachable });
-  const action = <BayAction run={run} onCancel={onCancel} onRetry={onRetry} busy={busy} />;
+  const action = <BayAction run={run} github={github} onLift={onLift} onCancel={onCancel} onRetry={onRetry} busy={busy} />;
   const offersAction = row.actions.some((a) => (a === "cancel" && onCancel) || (a === "retry" && onRetry));
   return (
     <RowFrame
@@ -166,7 +189,7 @@ export function RunRow({ section, run, now, allowedHosts, focused, showRepo, git
       when={focused ? <BayStatus run={run} now={now} onFocus={onFocus} /> : <RowTime time={row.time} now={now} />}
       state={
         focused || !row.state ? null : row.state.kind === "track" ? (
-          <StationTrack run={run} now={now} github={github} />
+          <StationTrack run={run} now={now} />
         ) : (
           <span className="fp-row-word">{row.state.word}</span>
         )
@@ -189,7 +212,6 @@ export function RunRow({ section, run, now, allowedHosts, focused, showRepo, git
             run={run}
             now={now}
             allowedHosts={allowedHosts}
-            github={github}
             earlier={earlier}
             onOpenRun={onFocus}
             action={

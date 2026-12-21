@@ -7,7 +7,7 @@ import { AgentText } from "./ApprovalCard";
 import { guardrailsHashFor } from "./floorRoute";
 import { RunFeed } from "./RunFeed";
 import { OmniWatch, OutLink, PrState, RunLinks, safeUrl } from "./RunLinks";
-import { AGENT_LABEL, bayLabel, earlierCaption, guardrailWords, type GitHubState } from "./runsModel";
+import { AGENT_LABEL, bayLabel, earlierCaption, guardrailWords } from "./runsModel";
 import { formatRelativeTime } from "./runText";
 import { StationTrack } from "./StationTrack";
 import { useRunEvents } from "./useRunEvents";
@@ -190,7 +190,6 @@ export function RunDetail({
   run,
   now,
   allowedHosts,
-  github,
   action,
   earlier = [],
   onOpenRun,
@@ -200,7 +199,6 @@ export function RunDetail({
   run: RunView;
   now: number;
   allowedHosts: readonly string[];
-  github?: GitHubState | null;
   /** Cancel or Try again, when the run offers one. */
   action: ReactNode;
   /** The attempts this one retried or resumed, newest first. */
@@ -227,7 +225,7 @@ export function RunDetail({
           <LiveCell run={run} eventCount={run.event_count + fresh} />
         </div>
         <div className="fp-detail-main">
-          <StationTrack run={run} now={now} eventCount={run.event_count + fresh} labelled github={github} />
+          <StationTrack run={run} now={now} eventCount={run.event_count + fresh} labelled />
           {asked && (
             <p className="fp-detail-text">
               {"What it checks: "}
