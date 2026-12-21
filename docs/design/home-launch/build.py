@@ -6,7 +6,7 @@ Usage (from the repo root; DM Sans is already a frontend dependency, DM Mono is 
         frontend/node_modules/@fontsource/dm-sans/files \
         frontend/node_modules/@fontsource/dm-mono/files
 
-reference.html is a design reference only. It is not shipped.
+reference.html is a design reference only. It is generated, git-ignored and not shipped.
 """
 import base64
 import io

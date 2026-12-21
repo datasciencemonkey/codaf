@@ -3,6 +3,7 @@
     python3 docs/design/home-launch/build_design.py <dm-sans files dir> <dm-mono files dir> <dir of .webp screenshots>
 
 The screenshots are shots/*.png converted to WebP (ffmpeg -c:v libwebp -quality 84).
+design.html is generated and git-ignored.
 """
 import base64
 import io

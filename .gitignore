@@ -38,3 +38,7 @@ npm-debug.log*
 .omc/
 .npmrc
 *.tsbuildinfo
+
+# Generated design documents: rebuild with docs/design/home-launch/build.py / build_design.py
+docs/design/home-launch/design.html
+docs/design/home-launch/reference.html
