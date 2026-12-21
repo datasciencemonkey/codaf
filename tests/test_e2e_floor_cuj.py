@@ -1908,6 +1908,7 @@ _ARCHIVED_ROW = "section[data-section=archive] li.fp-archive-row"
 _ARCHIVE_CHAIN = re.compile(r"^Archive run \d+ and its other attempt$")
 _ARCHIVED_SAID = re.compile(r"^Run \d+ and its other attempt are in the Archive\.$")
 _NOTHING_ARCHIVED = "Nothing is archived. Finished runs you archive wait here."
+_RESTORED_SAID = re.compile(r"^Run \d+ and its other attempt are back on the Floor\.$")
 
 
 def _check_archive_266(
@@ -1924,7 +1925,9 @@ def _check_archive_266(
         bay = page.locator(".fp-run[data-focused]")
         bay.get_by_role("button", name=_ARCHIVE_CHAIN).click()
         page.get_by_text(_ARCHIVED_SAID).wait_for()
-        assert page.evaluate("location.hash") == "#floor"
+        # The bay closes once the Floor has re-read its runs, and focus goes to the link
+        page.wait_for_function("() => location.hash === '#floor'")
+        page.wait_for_function("() => document.activeElement?.textContent === 'Archive · 2'")
         shipped.get_by_role("link", name="Archive · 2").wait_for()
         shipped.locator("li.fp-run-ledger").first.wait_for(state="detached")
 
@@ -1960,7 +1963,7 @@ def _check_archive_266(
     )
     row = page.locator(_ARCHIVED_ROW)
     row.get_by_role("button", name=re.compile(r"^Restore run \d+$")).click()
-    page.get_by_text(re.compile(r"^Run \d+ is back on the Floor\.$")).wait_for()
+    page.get_by_text(_RESTORED_SAID).wait_for()
     page.get_by_text(_NOTHING_ARCHIVED).wait_for()
     page.get_by_role("button", name="Back to the Floor").click()
     shipped = page.locator("section[data-section=shipped]")
@@ -1971,8 +1974,8 @@ def _check_archive_266(
     page.get_by_role("link", name="Archive · 2").click()
     row.get_by_role("button", name=re.compile(r"^Delete run \d+$")).click()
     row.get_by_text(
-        "Deletes this run and its history from PartyFact. The pull request on GitHub and the Omni"
-        " transcript stay."
+        "Deletes this run's 2 attempts and their history from PartyFact. The pull request on"
+        " GitHub and the Omni transcript stay."
     ).wait_for()
     page.screenshot(path=str(shots / "266-delete-confirm-1440x900-light.png"))
     called = len(github_calls)
@@ -1983,7 +1986,7 @@ def _check_archive_266(
     page.mouse.down()
     page.wait_for_timeout(800)
     page.mouse.up()
-    page.get_by_text(re.compile(r"^Run \d+ and its history are deleted\.$")).wait_for()
+    page.get_by_text(re.compile(r"^Run \d+ and its other attempt are deleted\.$")).wait_for()
     page.get_by_text(_NOTHING_ARCHIVED).wait_for()
     seen.csp.extend(page.evaluate("window.__csp"))
     ctx.close()

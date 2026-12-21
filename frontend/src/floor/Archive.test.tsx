@@ -71,9 +71,9 @@ describe("Archive", () => {
     expect(within(page).queryByRole("button", { name: "Show older" })).toBeNull();
 
     await act(async () => fireEvent.click(within(chain).getByRole("button", { name: "Restore run 20" })));
-    await waitFor(() => expect(screen.getByText("Run 20 is back on the Floor.")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Run 20 and its other attempt are back on the Floor.")).toBeTruthy());
     expect(within(page).queryByRole("listitem", { name: "Run 20" })).toBeNull();
-    expect(page.querySelector(".fp-section-head .fp-count")?.textContent).toBe("9");
+    await waitFor(() => expect(page.querySelector(".fp-section-head .fp-count")?.textContent).toBe("9"));
 
     // Delete says what it removes and what stays, then asks for the hold (or its two steps)
     const run04 = within(page).getByRole("listitem", { name: "Run 04" });
@@ -107,6 +107,73 @@ describe("Archive", () => {
     await waitFor(() => expect(screen.getByRole("region", { name: /^Working/ })).toBeTruthy());
     // Run 20's chain is back (its stop waits in Needs you); one run fewer is archived for good
     expect(screen.getByRole("link", { name: "Archive · 8" })).toBeTruthy();
+  });
+
+  it("archives the whole attempt chain as one unit, and says so", async () => {
+    const api = createFakeApi("archive");
+    for (const run of api.fake.world.runs) if (run.issue_number === 20) run.archived_at = null;
+    renderFloor(api, "#floor/run/run_20mcp2");
+    await settled();
+    const detail = await screen.findByRole("region", { name: "Run 20" });
+    const button = within(detail).getByRole("button", { name: "Archive run 20 and its other attempt" });
+    expect(button.textContent).toBe("Archive all 2 attempts");
+
+    await act(async () => fireEvent.click(button));
+    await waitFor(() => expect(screen.getByText("Run 20 and its other attempt are in the Archive.")).toBeTruthy());
+    expect(api.fake.world.runs.filter((r) => r.issue_number === 20).every((r) => r.archived_at)).toBe(true);
+    // The Archive link has focus: the row it was on is gone
+    await waitFor(() => expect(document.activeElement?.textContent).toBe("Archive · 11"));
+  });
+
+  it("takes a run archived from an older Shipped page off the Floor", async () => {
+    const api = createFakeApi("prShipped");
+    renderFloor(api, "#floor");
+    await settled();
+    const shipped = screen.getByRole("region", { name: /^Shipped/ });
+    await act(async () => fireEvent.click(within(shipped).getByRole("button", { name: "Show all 12" })));
+    await waitFor(() => expect(shipped.querySelectorAll(".fp-run-ledger")).toHaveLength(12));
+    window.location.hash = "#floor/run/run_01mcp";
+    await act(async () => fireEvent.click(await screen.findByRole("button", { name: "Archive run 01" })));
+
+    await waitFor(() => expect(shipped.querySelectorAll(".fp-run-ledger")).toHaveLength(11));
+    expect(shipped.querySelector('[data-run-id="run_01mcp"]')).toBeNull();
+  });
+
+  it("says an archived run opened by its id is in the Archive, with the way there", async () => {
+    renderFloor(createFakeApi("archive"), "#floor/run/run_05mcp");
+    await settled();
+    expect(await screen.findByText("Run 05 is in the Archive.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open the Archive" }).getAttribute("href")).toBe("#floor/archive");
+    expect(screen.queryByRole("region", { name: "Run 05" })).toBeNull();
+  });
+
+  it("names every attempt a chain's delete removes", async () => {
+    const api = createFakeApi("archive");
+    renderFloor(api, "#floor/archive");
+    const page = await archivePage();
+    const chain = await within(page).findByRole("listitem", { name: "Run 20" });
+    fireEvent.click(within(chain).getByRole("button", { name: "Delete run 20" }));
+    const copy =
+      "Deletes this run's 2 attempts and their history from PartyFact. The pull request on GitHub and the Omni transcript stay.";
+    expect(within(chain).getByText(copy)).toBeTruthy();
+    // A screen reader hears it at the hold
+    const hold = within(chain).getByRole("button", { name: "Hold to delete" });
+    expect(document.getElementById(hold.getAttribute("aria-describedby") ?? "")?.textContent).toBe(copy);
+    fireEvent.click(hold, { detail: 1 });
+    await act(async () => fireEvent.click(within(chain).getByRole("button", { name: "Confirm delete" }), { detail: 1 }));
+    await waitFor(() => expect(screen.getByText("Run 20 and its other attempt are deleted.")).toBeTruthy());
+    expect(api.fake.world.runs.some((r) => r.issue_number === 20)).toBe(false);
+  });
+
+  it("says when the archive could not be read, and reads it again", async () => {
+    const api = createFakeApi("archive");
+    api.fake.world.failures["GET /api/floor/archive"] = { status: 503, body: { detail: "The run store is not answering." } };
+    renderFloor(api, "#floor/archive");
+    const page = await archivePage();
+    expect((await within(page).findByRole("alert")).textContent).toContain("The run store is not answering.");
+    delete api.fake.world.failures["GET /api/floor/archive"];
+    await act(async () => fireEvent.click(within(page).getByRole("button", { name: "Try again" })));
+    await waitFor(() => expect(within(page).getAllByRole("listitem")).toHaveLength(9));
   });
 
   it("opens from the command palette, and says when nothing is archived", async () => {

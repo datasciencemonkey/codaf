@@ -644,11 +644,14 @@ function archive(now: number): World {
       summary: attempt === 1 ? "The token exchange failed" : "Stopped: the bundle check found a secret",
     }),
     run_id: `run_20mcp${attempt}`,
+    // As live, each attempt is its own bay
+    seq: 18 + attempt,
     archived_at: new Date(now - 30 * MIN).toISOString(),
   }));
   const retrying = [1, 2].map((attempt) => ({
     ...seedRun(now, { n: 22, factory: CONNECTOR, state: attempt === 1 ? "failed" : "running", title: "error codes", ago: attempt * MIN, attempt }),
     run_id: `run_22conn${attempt}`,
+    seq: 21 + attempt,
   }));
   const cancelled = seedRun(now, { n: 21, factory: CONNECTOR, state: "cancelled", title: "connector docs", ago: 20 * MIN });
   return {

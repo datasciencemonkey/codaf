@@ -38,6 +38,8 @@ export interface HoldButtonProps {
   /** Shown while the decision is being sent, e.g. "Allowing…". */
   busyLabel?: string;
   busy?: boolean;
+  /** The id of the text that says what the decision does (`aria-describedby`). */
+  describedBy?: string;
 }
 
 function subscribeReduced(onChange: () => void) {
@@ -64,6 +66,7 @@ export function HoldButton({
   disabled = false,
   busyLabel,
   busy = false,
+  describedBy,
 }: HoldButtonProps) {
   const reduced = useReducedMotion();
   const [holding, setHolding] = useState(false);
@@ -159,6 +162,7 @@ export function HoldButton({
         data-armed={armed ? "true" : "false"}
         disabled={inactive}
         aria-busy={busy || undefined}
+        aria-describedby={describedBy}
         // The ring closes in exactly the time the hold takes
         style={{ "--hold-ms": `${ms}ms` } as CSSProperties}
         onPointerDown={onPointerDown}

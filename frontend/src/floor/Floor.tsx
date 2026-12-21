@@ -2,13 +2,13 @@ import { useEffect, useMemo, useRef } from "react";
 import type { RunsView, RunView } from "../api/types";
 import type { Session } from "../state/useSession";
 import { ArchiveLink } from "./ArchiveAction";
-import { floorHash } from "./floorRoute";
+import { floorHash, parseFloorHash } from "./floorRoute";
 import { RepoBar } from "./RepoBar";
 import { RepoLane } from "./RepoLane";
 import { RunBay } from "./RunBay";
 import { RunBayLookup } from "./RunFeed";
 import { ShippedList, StoppedList, WorkingBays, type ListContext } from "./RunLists";
-import { lanesOf, orderRepos, type GitHubState, type RepoCounts } from "./runsModel";
+import { bayLabel, lanesOf, orderRepos, type GitHubState, type RepoCounts } from "./runsModel";
 import { Section } from "./Section";
 import { ShippedRow, StoppedRow } from "./ShippedRow";
 import type { FloorRouteState } from "./useFloorRoute";
@@ -87,8 +87,14 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
     onFocus: (runId) => navigate({ focusedRunId: runId }),
     onCancel: actions.cancel,
     onRetry: actions.retry,
-    // An archived run leaves the Floor: an open bay closes with it
-    onArchive: (run) => actions.archive(run, () => navigate({ focusedRunId: null })),
+    // An archived run leaves the Floor, older Shipped pages included; its open bay closes, and
+    // focus goes to the Archive link (the row it was on is gone)
+    onArchive: (run) =>
+      actions.archive(run, (ids) => {
+        history.forget(ids);
+        if (ids.includes(parseFloorHash(window.location.hash).route.focusedRunId ?? "")) navigate({ focusedRunId: null });
+        window.setTimeout(() => document.querySelector<HTMLElement>(".fp-archive-link")?.focus(), 0);
+      }),
   };
   const archiveLink = (
     <ArchiveLink total={view?.archived_total} href={floorHash({ ...route, focusedRunId: null, overlay: null, archive: true })} />
@@ -112,7 +118,18 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
 
       {focusedRunId && !onScreen && (
         <section className="fp-section fp-focus-alone" aria-label="Focused run" data-flip="section:focus" data-flip-kind="section">
-          {orphan.run ? (
+          {orphan.run?.archived_at ? (
+            // Reached by its id (Back, a link): it is not on the Floor, so say where it is
+            <p className="fp-empty">
+              {`Run ${bayLabel(orphan.run.seq)} is in the Archive. `}
+              <a className="fp-text-btn" href={floorHash({ ...route, focusedRunId: null, overlay: null, archive: true })}>
+                Open the Archive
+              </a>{" "}
+              <button type="button" className="fp-text-btn" onClick={() => navigate({ focusedRunId: null })}>
+                Close
+              </button>
+            </p>
+          ) : orphan.run ? (
             <ul className="fp-rows">
               <OrphanBay run={orphan.run} ctx={ctx} />
             </ul>

@@ -137,7 +137,7 @@ export function FloorShell() {
     onOpen: (n: FloorNotice) => {
       if ("run" in n.open) return navigate({ overlay: null, focusedRunId: n.open.run });
       const { card } = n.open;
-      navigate({ overlay: null, focusedRunId: null });
+      navigate({ overlay: null, focusedRunId: null, archive: undefined });
       // After the closed overlay gives the Floor back
       window.setTimeout(() => reviewNeedsYou(card), 0);
     },
@@ -146,7 +146,13 @@ export function FloorShell() {
   const act = (kind: NextAction) => {
     if (kind === "retry") void session.refreshAll();
     else if (kind === "resume") togglePause();
-    else if (kind === "review") reviewNeedsYou();
+    else if (kind === "review") {
+      // Needs you is on the Floor: from the Archive page, go there first
+      if (route.archive) {
+        navigate({ archive: undefined });
+        window.setTimeout(() => reviewNeedsYou(), 0);
+      } else reviewNeedsYou();
+    }
     else {
       // "Connect" and "Sign in" do the thing: the code is on screen as the popover opens
       if (kind === "connect_github") flows.startGitHub();
@@ -238,7 +244,7 @@ export function FloorShell() {
           />
         ) : (
         <main className="fp-floor" aria-label="Runs">
-          {!route.archive && <NextLine line={line} onAction={() => line.action && act(line.action.kind)} />}
+          <NextLine line={line} onAction={() => line.action && act(line.action.kind)} />
 
           {session.notice && (
             <p className="fp-toast" data-tone={session.notice.tone} role="status">
@@ -251,7 +257,17 @@ export function FloorShell() {
 
           {/* The Archive page (#266) stands in for the runs */}
           {ready && route.archive && (
-            <ArchivePage session={session} now={now} allowedHosts={allowedHosts} onBack={() => navigate({ archive: undefined })} />
+            <ArchivePage
+              session={session}
+              now={now}
+              allowedHosts={allowedHosts}
+              archivedTotal={runs.view?.archived_total ?? null}
+              onBack={() => {
+                navigate({ archive: undefined });
+                // Focus lands where the owner came from: the Archive link, else the first section
+                window.setTimeout(() => document.querySelector<HTMLElement>(".fp-archive-link, .fp-section-head")?.focus(), 0);
+              }}
+            />
           )}
 
           {ready && !route.archive && firstRun.active && (

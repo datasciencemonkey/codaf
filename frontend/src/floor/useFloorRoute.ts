@@ -45,8 +45,13 @@ export function useFloorRoute(): FloorRouteState {
   const agentDock = useRef(false);
   if (parsed.agentDock) agentDock.current = true;
 
+  // navigate reads the route as it is when called: a write's follow-up (#266) runs after an
+  // await, and must not undo where the owner went meanwhile
+  const current = useRef(route);
+  current.current = route;
   const navigate = useCallback(
     (patch: Partial<FloorRoute>) => {
+      const route = current.current;
       // One path at a time: opening an overlay leaves a focused run, and focusing a run closes one;
       // the Archive page (#266) gives way to both, and opening it closes them
       const next: FloorRoute = {
@@ -76,7 +81,7 @@ export function useFloorRoute(): FloorRouteState {
       window.history.pushState(null, "", target);
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     },
-    [route]
+    []
   );
 
   return { ...route, agentDock: agentDock.current, navigate };

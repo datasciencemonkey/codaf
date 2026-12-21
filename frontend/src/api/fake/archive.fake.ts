@@ -28,15 +28,20 @@ const ok = (body: unknown): Answer => ({ status: 200, body });
 const refuse = (detail: string): Answer => ({ status: 409, body: { detail } });
 const notFound: Answer = { status: 404, body: { detail: "Run not found" } };
 
-/** `GET /api/floor/archive`: archived runs, newest bay first; the cursor is an offset here. */
+/** `GET /api/floor/archive`: archived runs, newest bay first; the cursor is the last bay shown. */
 export function archivedRunsView(world: World, q: URLSearchParams): ArchivedRunsView {
   const all = world.runs
     .filter((r) => r.archived_at)
     .map((r) => runView(world, r))
-    .sort((a, b) => b.seq - a.seq || b.attempt - a.attempt);
-  const start = Number(q.get("cursor") ?? 0) || 0;
-  const end = start + ARCHIVE_PAGE;
-  return { runs: all.slice(start, end), total: all.length, cursor: end < all.length ? String(end) : null } satisfies ArchivedRunsView;
+    .sort((a, b) => b.seq - a.seq);
+  const cursor = q.get("cursor");
+  const after = cursor === null ? all : all.filter((r) => r.seq < Number(cursor));
+  const page = after.slice(0, ARCHIVE_PAGE);
+  return {
+    runs: page,
+    total: all.length,
+    cursor: after.length > ARCHIVE_PAGE ? String(page[page.length - 1].seq) : null,
+  } satisfies ArchivedRunsView;
 }
 
 export function archiveRoutes(world: World, now: () => string): ArchiveRoute[] {
