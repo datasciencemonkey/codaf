@@ -431,6 +431,8 @@ export function createFakeBackend(
     // The owner's one conversation (#210): the reply streams in steps on `advance`
     ["POST", /^\/api\/a2ui\/turn$/, (_m, body) => ({ status: 202, body: { status: "accepted", ...startTurn(world, String(body.prompt ?? "")) } })],
     ["POST", /^\/api\/a2ui\/event$/, () => ok()],
+    // As `api/conversation.py` (#220): the summary is cleared, the turns stay
+    ["POST", /^\/api\/conversation\/memory\/reset$/, () => ((world.memoryResets += 1), { status: 204 })],
     // The Agent sheet's skills and preferences writes (S5)
     ...agentRoutes(world),
   ];
@@ -461,6 +463,7 @@ export function createFakeBackend(
         return new Response(JSON.stringify({ detail: "Invalid JSON" }), { status: 422 });
       }
       const reply = answer(method, path, new URLSearchParams(qs), new Headers(init?.headers), body);
+      if (reply.status === 204) return new Response(null, { status: 204 });
       if (reply.text !== undefined) {
         return new Response(reply.text, { status: reply.status, headers: { "Content-Type": "text/event-stream" } });
       }

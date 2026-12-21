@@ -5,6 +5,7 @@ import type { AgentState } from "../state/useAgentView";
 import { AddSkill } from "./AddSkill";
 import { AgentText } from "./ApprovalCard";
 import { LearnedList } from "./LearnedList";
+import { MemoryReset } from "./MemoryReset";
 import { SkillList, SkillRack } from "./SkillList";
 import { SkillReview } from "./SkillReview";
 import { SkillsLocation } from "./SkillsLocation";
@@ -25,8 +26,8 @@ function SaidLine({ said, lineRef }: { said: Said; lineRef: React.Ref<HTMLParagr
 /**
  * The Agent sheet (Floorplan spec §2.7, #223), from `AgentView`: every skill the agent has by
  * source and whether it is in use, turning the built-in skills on, adding a skill through a
- * plain-text review, where skills are stored, the one Work switch, and what the agent has
- * learned. Writes go through `useAgentView` (`agentActions.ts`); the view is read again after
+ * plain-text review, where skills are stored, the one Work switch, what the agent has learned,
+ * and resetting its memory of the conversation. Writes go through `useAgentView` (`agentActions.ts`); the view is read again after
  * each one, so the sheet always shows what the server holds.
  */
 export function AgentSheet({ agent, onSignIn }: { agent: AgentState; onSignIn?: () => void }) {
@@ -36,8 +37,10 @@ export function AgentSheet({ agent, onSignIn }: { agent: AgentState; onSignIn?: 
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [skillsSaid, setSkillsSaid] = useState<Said>(null);
   const [learnedSaid, setLearnedSaid] = useState<Said>(null);
+  const [memorySaid, setMemorySaid] = useState<Said>(null);
   const skillsLine = useRef<HTMLParagraphElement>(null);
   const learnedLine = useRef<HTMLParagraphElement>(null);
+  const memoryLine = useRef<HTMLParagraphElement>(null);
   const [locationOpen, setLocationOpen] = useState<boolean | null>(null);
   const reviewHeads = useRef(new Map<string, HTMLHeadingElement>());
   const knownReviews = useRef<ReadonlySet<string> | null>(null);
@@ -260,6 +263,20 @@ export function AgentSheet({ agent, onSignIn }: { agent: AgentState; onSignIn?: 
           onRemove={(preference) =>
             void doAct(`pref:${preference.preference_id}`, { type: "remove_preference", preference }, { say: setLearnedSaid, line: learnedLine })
           }
+        />
+      </section>
+
+      <section className="fp-sheet-section" aria-labelledby="floor-agent-memory">
+        <h3 className="fp-sheet-head" id="floor-agent-memory">
+          <span className="fp-label">Memory</span>
+        </h3>
+        <p className="fp-muted">The agent keeps a short summary of the older messages in your conversation, so it remembers them.</p>
+        <SaidLine said={memorySaid} lineRef={memoryLine} />
+        <MemoryReset
+          busy={busy.has("memory")}
+          error={errors["memory"] ?? null}
+          onReset={() => doAct("memory", { type: "reset_memory" }, { say: setMemorySaid })}
+          onDone={() => memoryLine.current?.focus()}
         />
       </section>
     </div>

@@ -108,6 +108,11 @@ export interface ConversationApi {
    */
   sendOwnerTurn(text: string, conversationId: string | null, csrf: string): Promise<Reply<SentTurn>>;
   /**
+   * `POST /api/conversation/memory/reset` → 204 (#220): clears the agent's rolling summary of the
+   * owner's conversation. Runs, the stored turns and the agent's latest replayed turns stay.
+   */
+  resetMemory(csrf: string): Promise<Reply<unknown>>;
+  /**
    * Follows one agent turn as `TurnView` updates until it ends; returns the unsubscribe.
    * Today's backend streams `a2ui` envelopes then `end`; the contract's `turn` frame (a whole
    * `TurnView`, shared/events.schema.json) gives the fields a reply may change, each checked.
@@ -133,6 +138,7 @@ export function createConversationApi(http: Http): ConversationApi {
         action,
         payload,
       }),
+    resetMemory: (csrf) => http.write("POST", "/api/conversation/memory/reset", csrf),
     async sendOwnerTurn(text, conversationId, csrf) {
       const reply = await http.write("POST", "/api/a2ui/turn", csrf, {
         mode: FLOOR_TURN_MODE,

@@ -911,6 +911,63 @@ summary.fp-review-row:focus-visible {
   --fp-btn-border-hover: var(--ink-muted);
 }
 
+/* ---------------------------------------------------------------- memory */
+
+.fp-memory {
+  display: flex;
+}
+
+/* Asked in place: a ruled box, the question, what goes and what stays, then the two choices */
+.fp-memory-confirm {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--rule-strong);
+  background: var(--surface);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.fp-memory-ask {
+  margin: 0;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.fp-memory-note {
+  margin: 0;
+  color: var(--ink-secondary);
+}
+
+.fp-memory-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.fp-sheet-sections .fp-memory-open {
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  white-space: nowrap;
+  --fp-btn-border: var(--rule-strong);
+  --fp-btn-ink: var(--ink);
+  --fp-btn-bg-hover: var(--surface-subtle);
+  --fp-btn-border-hover: var(--ink-muted);
+}
+
+/* What it clears is gone for good: outlined in the error ink, never Lava */
+.fp-sheet-sections .fp-memory-reset {
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  white-space: nowrap;
+  --fp-btn-border: var(--err);
+  --fp-btn-ink: var(--err);
+  --fp-btn-bg-hover: var(--surface-subtle);
+  --fp-btn-border-hover: var(--err);
+  --fp-btn-ink-hover: var(--err);
+}
+
 /* ---------------------------------------------------------------- phone */
 
 @media (max-width: 640px) {
@@ -927,6 +984,8 @@ summary.fp-review-row:focus-visible {
   .fp-sheet-sections .fp-add-open,
   .fp-sheet-sections .fp-where-save,
   .fp-sheet-sections .fp-pref-use,
+  .fp-sheet-sections .fp-memory-open,
+  .fp-sheet-sections .fp-memory-reset,
   .fp-sheet-sections .fp-add-input,
   .fp-seg-opt,
   summary.fp-review-row,

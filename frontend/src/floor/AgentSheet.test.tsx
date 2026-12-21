@@ -84,4 +84,25 @@ describe("AgentSheet", () => {
     expect(reviews.querySelector(".fp-skill-group-head .fp-count")?.textContent).toBe("12");
     expect(within(reviews).getByText("2 more are waiting. Decide these to see them.")).toBeTruthy();
   });
+
+  it("resets conversation memory only once confirmed, and says it clears only the agent's summary", async () => {
+    const api = createFakeApi("runsInFlight");
+    const sheet = await openSheet(api);
+    const memory = within(sheet).getByRole("region", { name: "Memory" });
+    const resets = () => api.fake.requests.filter((r) => r === "POST /api/conversation/memory/reset").length;
+
+    fireEvent.click(within(memory).getByRole("button", { name: "Reset conversation memory…" }));
+    const confirm = within(memory).getByRole("group", { name: "Reset the agent's memory of your conversation?" });
+    expect(confirm.textContent).toContain("This clears only the agent's summary of older messages. Your runs and their history stay");
+    await waitFor(() => expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "Cancel" })));
+    fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    expect(resets()).toBe(0);
+
+    fireEvent.click(within(memory).getByRole("button", { name: "Reset conversation memory…" }));
+    fireEvent.click(within(memory).getByRole("button", { name: "Reset memory" }));
+    await waitFor(() => expect(resets()).toBe(1));
+    const said = memory.querySelector(".fp-sheet-said") as HTMLElement;
+    await waitFor(() => expect(said.textContent).toBe("Memory reset. Your runs and the conversation are unchanged."));
+    await waitFor(() => expect(document.activeElement).toBe(said));
+  });
 });

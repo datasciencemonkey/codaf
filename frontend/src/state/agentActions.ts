@@ -5,8 +5,8 @@ import type { PreferenceView, SkillAdditionView, SkillView } from "../api/views"
 
 /**
  * The Agent sheet's writes (Floorplan spec §2.7, #223): each action is one call on the existing
- * `skills` or `preferences` write module, and its outcome comes back in plain words. Nothing here
- * rejects.
+ * `skills`, `preferences`, `runs` or `conversation` write module, and its outcome comes back in
+ * plain words. Nothing here rejects.
  *
  * Approving an added skill is bound to what the sheet showed (#187). The approval echoes the
  * view's `bundle_sha256`, which the route checks against the stored bytes, re-validated. Before
@@ -26,7 +26,8 @@ export type AgentAction =
   | { type: "remove_skill"; skill: SkillView }
   | { type: "use_preference"; preference: PreferenceView }
   | { type: "remove_preference"; preference: PreferenceView }
-  | { type: "set_paused"; paused: boolean };
+  | { type: "set_paused"; paused: boolean }
+  | { type: "reset_memory" };
 
 export type AgentOutcome = { ok: true; said: string } | { ok: false; error: string };
 
@@ -143,6 +144,12 @@ export async function agentAct(api: PartyFactApi, csrf: string, action: AgentAct
           await api.preferences.remove(action.preference.preference_id, csrf),
           "Removed. The agent won't be told this again.",
           "Couldn't remove this. Try again."
+        );
+      case "reset_memory":
+        return fromReply(
+          await api.conversation.resetMemory(csrf),
+          "Memory reset. Your runs and the conversation are unchanged.",
+          "Couldn't reset the memory. Try again."
         );
       case "set_paused": {
         const reply = await api.runs.setWorkerPaused(action.paused, csrf);
