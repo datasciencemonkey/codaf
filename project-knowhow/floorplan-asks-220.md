@@ -163,6 +163,13 @@ test in `test_agentbricks_main_agent_182.py`). Migration **184** (build-plan iss
   land in `components.schemas`. It also adds `Cache-Control: no-cache`, `X-Accel-Buffering: no`
   and its own `: ping` every 15 s. A `ServerSentEvent` item skips validation, so the views are
   built (validated) before yielding.
+- **The FastAPI floor is 0.140.8** (`pyproject.toml`; the lock still pins 0.166.0). Measured
+  in a throwaway venv, one version at a time: `fastapi.sse` exists from 0.135.0 and the stream
+  runs there, but before 0.140.8 the stream's item type never reaches `components.schemas`
+  (the export differs and the missing-run test fails). At 0.140.8 the whole suite passes and
+  `export_openapi.py --check` is byte-identical. Relocked with `UV_DEFAULT_INDEX=<proxy> uv lock
+  --python 3.11` then `scripts/rewrite_lockfiles.py`: the diff is the specifier plus a
+  reordered `resolution-markers` line (uv 0.13.5), and no proxy URL.
 - Why not `responses={200: {"model": ...}}` on the legacy route: the model lands under the
   route's media type, `application/json`, whose schema was `{}`; adding `$ref` there is a
   breaking change to the compat check.
@@ -208,9 +215,6 @@ test in `test_agentbricks_main_agent_182.py`). Migration **184** (build-plan iss
 - **Retried turns** (`POST /api/a2ui/event` `run_genie_followup`, the old UI's Retry button)
   run without a `turn_id` and outside the live surface, so a proposal they raise has no turn
   link and their errors are not recorded as `turn_error`. The Floor re-sends instead.
-- `pyproject.toml` still says `fastapi>=0.115.0`, but `api/floor_stream.py` imports
-  `fastapi.sse` (FastAPI 0.135+). The lock pins 0.166.0, which every build uses; raising the
-  floor changes `uv.lock`, so it is left for a lockfile PR (`scripts/rewrite_lockfiles.py`).
 - **Item 15** was already true: with no main agent and no orchestrator `agent.ready` is false
   with "The agent isn't set up on this install." (`test_agent_signed_out_lists_builtin_...`).
   Every runtime attaches the orchestrator, so a deployed app always reads ready.
