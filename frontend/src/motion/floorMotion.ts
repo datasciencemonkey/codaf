@@ -174,6 +174,10 @@ export interface Slide {
 export interface MotionPlan {
   /** FLIP: blocks that moved slide from where they were (§4.1 #4: transform only). */
   slides: Slide[];
+  /** When this commit's layout change starts (s): after an approve's snap, else at once. */
+  hold: number;
+  /** How long it takes (s): one flight's length when a run ships or spawns, else 4 beats. */
+  pace: number;
   /** A decided card collapses into its receipt (§4.2 #10, #11); `snap` for all but a deny. */
   collapses: { key: string; from: Box; snap: boolean }[];
   /** The runs a decision launched, and the card they came from (remembered for their bays). */
@@ -201,10 +205,28 @@ const runIdOf = (key: string) => (key.startsWith("run:") ? key.slice(4) : null);
 
 /**
  * What one commit plays, from the Floor read just before it and just after. `launched` holds the
- * runs decided here whose bays have not appeared yet, with the card each came from.
+ * runs decided here whose bays have not appeared yet, with the card each came from; `holding` is
+ * how much of an earlier commit's approve snap is still to run (s), which every slide waits out.
  */
-export function planMotion(before: FloorSnapshot, after: FloorSnapshot, launched: ReadonlyMap<string, Box | null>): MotionPlan {
-  const plan: MotionPlan = { slides: [], collapses: [], launches: [], spawns: [], ships: [], turns: [], grows: [], stops: [], ticks: [] };
+export function planMotion(
+  before: FloorSnapshot,
+  after: FloorSnapshot,
+  launched: ReadonlyMap<string, Box | null>,
+  holding = 0
+): MotionPlan {
+  const plan: MotionPlan = {
+    slides: [],
+    hold: 0,
+    pace: DUR[2],
+    collapses: [],
+    launches: [],
+    spawns: [],
+    ships: [],
+    turns: [],
+    grows: [],
+    stops: [],
+    ticks: [],
+  };
   const origins = new Map(launched);
 
   for (const node of after.nodes.values()) {
@@ -247,29 +269,37 @@ export function planMotion(before: FloorSnapshot, after: FloorSnapshot, launched
   plan.ships.forEach((s, i) => Object.assign(s, { sweep: i === 0, delay: i * BEAT }));
 
   // FLIP: what moved in the layout, each block by its own share of the move (a parent carries its
-  // children). A block still in flight from an earlier commit that did not move again keeps that
-  // flight; one that moved again starts from where it is on screen (its own offset added)
+  // children). Every block still in flight from an earlier commit flies on from where it is on
+  // screen (its own offset added), on this commit's timing, so siblings never fall out of step
   const delta = new Map<string, { dx: number; dy: number }>();
   for (const node of after.nodes.values()) {
     const was = before.nodes.get(node.key);
     if (was?.rect && node.rect) delta.set(node.key, { dx: was.rect.x - node.rect.x, dy: was.rect.y - node.rect.y });
   }
-  const snapping = plan.collapses.some((c) => c.snap);
-  const travelling = plan.ships.length > 0 || plan.spawns.length > 0;
-  for (const [key, d] of delta) {
+  plan.hold = Math.max(holding, plan.collapses.some((c) => c.snap) ? DUR[1] : 0);
+  plan.pace = plan.ships.length > 0 || plan.spawns.length > 0 ? DUR[3] : DUR[2];
+  const far = (x: number, y: number) => Math.abs(x) >= 0.5 || Math.abs(y) >= 0.5;
+  const shares = Array.from(delta, ([key, d]) => {
+    const parent = delta.get(after.nodes.get(key)!.parent ?? "");
+    return { key, dx: d.dx - (parent?.dx ?? 0), dy: d.dy - (parent?.dy ?? 0) };
+  });
+  // A commit that moved nothing leaves every flight in progress to land as it was
+  const moved = shares.some((s) => far(s.dx, s.dy));
+  for (const share of moved ? shares : []) {
+    const { key } = share;
     const node = after.nodes.get(key)!;
-    const parent = node.parent ? delta.get(node.parent) : undefined;
-    const own = { dx: d.dx - (parent?.dx ?? 0), dy: d.dy - (parent?.dy ?? 0) };
-    if (Math.abs(own.dx) < 0.5 && Math.abs(own.dy) < 0.5) continue;
     const was = before.nodes.get(key)!;
+    const dx = share.dx + (was.offset?.x ?? 0);
+    const dy = share.dy + (was.offset?.y ?? 0);
+    if (!far(dx, dy)) continue;
     if (!onScreen(was.rect!, after.viewport) && !onScreen(node.rect!, after.viewport)) continue;
     const ship = plan.ships.find((s) => s.key === key);
     plan.slides.push({
       key,
-      dx: own.dx + (was.offset?.x ?? 0),
-      dy: own.dy + (was.offset?.y ?? 0),
-      delay: ship ? ship.delay : snapping ? DUR[1] : 0,
-      duration: travelling ? DUR[3] : DUR[2],
+      dx,
+      dy,
+      delay: ship ? ship.delay : plan.hold,
+      duration: plan.pace,
     });
   }
 
@@ -349,7 +379,14 @@ export function playPlan(gsap: Gsap, plan: MotionPlan, read: FloorRead, onDone: 
     done = true;
     const mine = Array.from(touched).filter((el) => owners.get(el) === token);
     if (mine.length) gsap.set(mine, { clearProps: "transform,opacity,clipPath" });
-    for (const el of mine) owners.delete(el);
+    for (const el of mine) {
+      owners.delete(el);
+      // GSAP keeps an SVG element's transform origin as its own style and attribute
+      if (el instanceof SVGElement) {
+        el.style.removeProperty("transform-origin");
+        el.removeAttribute("data-svg-origin");
+      }
+    }
     for (const g of ghosts) g.remove();
     for (const el of flying) if (owners.get(el) === undefined) delete el.dataset.flying;
     onDone();
@@ -391,9 +428,11 @@ export function playPlan(gsap: Gsap, plan: MotionPlan, read: FloorRead, onDone: 
     ghostFrame(tl, toView(c.from, view), toView(to, view), hold, DUR[2], ghosts);
   }
 
-  for (const key of plan.grows) {
-    fromTo(blocks.get(key), { clipPath: "inset(0px 0px 100% 0px)" }, { clipPath: "inset(0px 0px 0% 0px)", duration: DUR[2], ease: EASE_OUT }, 0);
-  }
+  // A new block opens from its top edge exactly as what is under it slides down to make room
+  // (same start, length and curve), so the two never overlap
+  const reveal = (el: Element | undefined, at: number) =>
+    fromTo(el, { clipPath: "inset(0px 0px 100% 0px)" }, { clipPath: "inset(0px 0px 0% 0px)", duration: plan.pace, ease: EASE_OUT }, at);
+  for (const key of plan.grows) reveal(blocks.get(key), plan.hold);
 
   for (const key of plan.turns) {
     const ring = blocks.get(key)?.querySelector(".fp-mark-ping");
@@ -404,8 +443,9 @@ export function playPlan(gsap: Gsap, plan: MotionPlan, read: FloorRead, onDone: 
     const el = blocks.get(s.key);
     const to = snapshot.nodes.get(s.key)?.rect;
     if (!el || !to || !s.from || !onScreen(to, view)) continue;
-    ghostFrame(tl, toView(s.from, view), toView(to, view), s.delay, DUR[3], ghosts);
-    fromTo(el, { opacity: 0 }, { opacity: 1, duration: DUR[2], ease: EASE_OUT }, s.delay + DUR[1]);
+    // The card's frame lands on the bay as the bay opens into the room the rows make for it
+    ghostFrame(tl, toView(s.from, view), toView(to, view), plan.hold + s.delay, plan.pace, ghosts);
+    reveal(el, plan.hold + s.delay);
   }
 
   for (const s of plan.ships) {

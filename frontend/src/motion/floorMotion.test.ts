@@ -57,18 +57,27 @@ describe("planMotion", () => {
     ]);
   });
 
-  it("leaves a block still in flight alone unless it moved again, then flies it on from where it is", () => {
+  it("flies every block still in flight on from where it is, on one timing, so siblings stay in step", () => {
     const before = snap([
-      { key: "card:a", kind: "receipt", rect: box(100, 44), offset: { x: 9, y: 0 } },
-      { key: "section:working", kind: "section", rect: box(300), offset: { x: 0, y: 60 } },
+      // Mid-snap: scaled, not translated, so it is left to land
+      { key: "card:a", kind: "receipt", rect: box(100, 44), offset: { x: 0, y: 0 } },
+      // Still sliding from the last commit, and moved again by this one
+      { key: "section:shipped", kind: "section", rect: box(300), offset: { x: 0, y: 60 } },
+      // Still sliding from the last commit, not moved by this one
+      { key: "section:working", kind: "section", rect: box(200), offset: { x: 0, y: 40 } },
     ]);
     const after = snap([
       { key: "card:a", kind: "receipt", rect: box(100, 44) },
-      { key: "section:working", kind: "section", rect: box(380) },
+      { key: "section:shipped", kind: "section", rect: box(380) },
+      { key: "section:working", kind: "section", rect: box(200) },
     ]);
-    expect(planMotion(before, after, empty).slides).toEqual([
-      { key: "section:working", dx: 0, dy: -20, delay: 0, duration: DUR[2] },
+    // An approve's snap from the last commit still has 0.1 s to hold
+    expect(planMotion(before, after, empty, 0.1).slides).toEqual([
+      { key: "section:shipped", dx: 0, dy: -20, delay: 0.1, duration: DUR[2] },
+      { key: "section:working", dx: 0, dy: 40, delay: 0.1, duration: DUR[2] },
     ]);
+    // A commit that moves nothing leaves every flight to land as it was
+    expect(planMotion(before, snap([...before.nodes.values()].map((n) => ({ ...n, offset: undefined }))), empty).slides).toEqual([]);
   });
 
   it("collapses a decided card into its receipt: an approve snaps first, a deny does not", () => {
@@ -94,6 +103,7 @@ describe("planMotion", () => {
     });
     // The runs this decision launched remember the card they came from
     expect(plan.launches).toEqual([{ runId: "new", from: box(100, 200) }]);
+    expect([plan.hold, plan.pace]).toEqual([DUR[1], DUR[2]]);
   });
 
   it("spawns a launched run's bay from its card; a run nobody here launched just appears", () => {
@@ -128,6 +138,7 @@ describe("planMotion", () => {
       { key: "run:a", sweep: true, delay: 0 },
       { key: "run:b", sweep: false, delay: BEAT_MS / 1000 },
     ]);
+    expect(plan.pace).toBe(DUR[3]);
     expect(plan.slides.every((s) => s.duration === DUR[3])).toBe(true);
     expect(plan.ticks).toEqual([{ key: "section:shipped", up: true }]);
   });

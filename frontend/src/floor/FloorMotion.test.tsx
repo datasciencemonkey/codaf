@@ -99,7 +99,7 @@ describe("FloorMotion", () => {
     // The refresh lands mid-collapse: the bay arrives from where the card was, the collapse goes on
     view.rerender(<Column step={2} />);
     expect(ghosts()).toBe(2);
-    expect(styled("run:run_new")).toContain("opacity: 0");
+    expect(styled("run:run_new")).toContain("inset(0px 0px 100% 0px)");
     expect(styled("card:proposal:3")).toContain("scale(");
 
     // At rest: nothing left in flight, no inline style, no ghost
