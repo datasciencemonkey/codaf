@@ -622,8 +622,7 @@ class FactoryWorker:
                     """
                     SELECT
                       COUNT(*) FILTER (WHERE factory_id = %s),
-                      COUNT(*),
-                      COUNT(*) FILTER (WHERE target = 'in_app')
+                      COUNT(*)
                     FROM codaf.runs
                     WHERE state IN ('dispatched', 'running', 'publishing')
                     """,
@@ -684,11 +683,9 @@ class FactoryWorker:
 
                 ttl = await self.broker.remaining_ttl_seconds()
                 ctx = GateContext(
-                    execution_target=cfg.execution_target,
                     factory_max_concurrency=cfg.max_concurrency,
                     active_factory_runs=int(c_row[0]),
                     active_industry_runs=int(c_row[1]),
-                    active_in_app_runs=int(c_row[2]),
                     active_ticket_paths=active_paths,
                     factory_today_spend_usd=float(s_row[0]) + fac_llm_usd,
                     industry_today_spend_usd=float(s_row[1]) + ind_llm_usd,

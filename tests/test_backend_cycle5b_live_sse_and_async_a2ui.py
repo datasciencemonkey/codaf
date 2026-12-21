@@ -122,6 +122,42 @@ async def test_runs_sse_tails_codaf_events_live_emits_keepalives_and_end_on_term
         assert "event: end" in full
 
 
+async def test_runs_sse_replays_the_run_folder_events_with_file_ids_and_sse_headers(
+    db_conn: psycopg.AsyncConnection, tmp_path: Path
+) -> None:
+    run_folder = tmp_path / "runs" / "run-ask-1"
+    run_folder.mkdir(parents=True)
+    (run_folder / "events.jsonl").write_text(
+        json.dumps({"type": "assistant", "text": "need input"}) + "\n", encoding="utf-8"
+    )
+    await RunEventRepo(db_conn).create_run(
+        run_id="run-ask-1",
+        team_id="t1",
+        launched_by="owner-42",
+        factory_id="f1",
+        issue_number=2,
+        target="sandbox",
+        base_sha="abc",
+    )
+    await db_conn.execute(
+        "UPDATE codaf.runs SET state = 'awaiting_input', run_folder = %s "
+        "WHERE run_id = 'run-ask-1'",
+        (str(run_folder),),
+    )
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    app = create_main_app(settings=settings, broker=FakeCredentialBroker())
+    app.state.db_conn = db_conn
+    transport = httpx.ASGITransport(app=app, client=("203.0.113.5", 44444))
+    async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+        sse = await client.get(
+            "/api/runs/run-ask-1/stream", headers={"X-Forwarded-User": "owner-42"}
+        )
+    assert sse.status_code == 200
+    assert sse.headers["cache-control"] == "no-cache"
+    assert sse.headers["x-accel-buffering"] == "no"
+    assert "id: f:1\nevent: run_event" in sse.text and "need input" in sse.text
+
+
 async def test_a2ui_turn_returns_202_and_streams_live_envelopes_with_bounded_surface_cache(
     db_conn: psycopg.AsyncConnection,
 ) -> None:

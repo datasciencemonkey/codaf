@@ -1,1 +1,1 @@
-"""Execution target abstractions and runtime engines (InAppWorktreeTarget, SandboxTarget)."""
+"""Execution target abstractions and runtime engines (SandboxTarget, the only run target)."""

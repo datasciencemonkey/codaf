@@ -1,4 +1,4 @@
-"""ExecutionTarget protocol decoupled from concrete in_app (#6) and sandbox (#14) targets."""
+"""ExecutionTarget protocol; SandboxTarget is the only run target since #205."""
 
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ class TargetHandle:
     sandbox_id: str | None = None
     sandbox_name: str | None = None
     command_id: str | None = None
-    work_dir: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,7 +38,7 @@ class RunArtifacts:
 
 @runtime_checkable
 class ExecutionTarget(Protocol):
-    """Unified execution contract shared by InAppWorktreeTarget and SandboxTarget."""
+    """The contract the worker drives; ``SandboxTarget`` implements it."""
 
     async def create(self, *, run_id: str, factory_id: str, base_sha: str) -> TargetHandle: ...
 

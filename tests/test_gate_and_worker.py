@@ -42,12 +42,10 @@ async def test_six_check_gate_enforces_toctou_deps_overlap_concurrency_spend_and
         approved_depends_on=[1],
     )
     base_ctx = GateContext(
-        execution_target="sandbox",
         factory_max_concurrency=4,
         industry_max_concurrency=10,
         active_factory_runs=0,
         active_industry_runs=0,
-        active_in_app_runs=0,
         active_ticket_paths=[],
         factory_today_spend_usd=0.0,
         industry_today_spend_usd=0.0,
@@ -76,11 +74,8 @@ async def test_six_check_gate_enforces_toctou_deps_overlap_concurrency_spend_and
     )
     assert d3.allowed is False and d3.failed_check == "file_overlap"
 
-    # 4. in_app hard concurrency cap = 2 -> REJECTED at 2 active!
-    d4 = gate.evaluate(
-        base_ticket,
-        base_ctx.model_copy(update={"execution_target": "in_app", "active_in_app_runs": 2}),
-    )
+    # 4. Factory concurrency cap -> REJECTED at max_concurrency active!
+    d4 = gate.evaluate(base_ticket, base_ctx.model_copy(update={"active_factory_runs": 4}))
     assert d4.allowed is False and d4.failed_check == "concurrency"
 
     # 5. Spend cap -> REJECTED!
