@@ -132,6 +132,31 @@ def session_create_body(
     }
 
 
+def routing_headers(workspace_id: str, slice_key: str = "") -> dict[str, str]:
+    """Headers every workspace Omnigent call needs. The server is host-sharded: a request about a
+    host or its sessions without ``X-Databricks-Omnigent-Slice-Key: <host_id>`` gets HTTP 400
+    ``wrong_replica`` (seen live on session create, #199; see
+    ``omnigent.cli_auth.databricks_request_headers``)."""
+    headers = {"X-Databricks-Org-Id": workspace_id, "Content-Type": "application/json"}
+    if slice_key:
+        headers["X-Databricks-Omnigent-Slice-Key"] = slice_key
+    return headers
+
+
+def app_rejects(codes: dict[str, tuple[str, str]]) -> bool:
+    """The app turned the Sandbox token away: every API path is 401 and the page root is a 401
+    or a 302 to the sign-in (the Apps proxy's answer to an unauthenticated page load)."""
+    if not codes:
+        return False
+    for path, (code, redirect) in codes.items():
+        if code == "401":
+            continue
+        if path == "/" and code == "302" and ("/oidc/" in redirect or "login" in redirect):
+            continue
+        return False
+    return True
+
+
 def spike_dropin(dropin: dict[str, Any]) -> dict[str, Any]:
     """Our managed drop-in minus ``allowManagedHooksOnly`` (which would drop Omnigent's bridge
     hooks), with every ``mcp__omnigent`` tool denied. The input is not changed."""
@@ -256,8 +281,10 @@ APP_401_SH = (
     'tok=$(/usr/local/bin/databricks auth describe --profile DEFAULT --sensitive --output json '
     '| jq -r .details.configuration.token.value); '
     'for p in /api/health /api/runs /; do '
-    'code=$(printf "Authorization: Bearer %s\\n" "$tok" | curl -s -o /dev/null -m 20 '
-    '-w "%{http_code}" -H @- "$1$p"); echo "$p $code"; done'
+    'r=$(printf "Authorization: Bearer %s\\n" "$tok" | curl -s -o /dev/null -m 20 '
+    '-w "%{http_code} %{redirect_url}" -H @- "$1$p"); '
+    'a=$(curl -s -o /dev/null -m 20 -w "%{http_code}" "$1$p"); '
+    'echo "$p ${r%%\\?*} anon=$a"; done'
 )
 PATH_SH = (
     'pid=$(pgrep -f "omnigent host --server" | head -n1); echo "host_pid=$pid"; '
@@ -265,9 +292,14 @@ PATH_SH = (
     'echo "resolved=$(PATH=$hp command -v claude)"; '
     f'stat -c "%U:%G %a %n" {ROOT_BIN} {CLAUDE_LINK}; echo "target=$(readlink -f {CLAUDE_LINK})"; '
     'IFS=:; for d in $hp; do [ -d "$d" ] && stat -c "%U:%G %a %n" "$d"; done; unset IFS; '
-    'for c in $(pgrep -f "libexec/claude|/claude " ); do '
-    'echo "claude_proc pid=$c exe=$(readlink /proc/$c/exe) argv0=$(tr "\\0" " " < /proc/$c/cmdline '
-    '| cut -c1-60)"; done; id -Gn; sudo -n true 2>/dev/null && echo SUDO_OK || echo SUDO_DENIED'
+    'id -Gn; sudo -n true 2>/dev/null && echo SUDO_OK || echo SUDO_DENIED'
+)
+# Which binary Omnigent really launched for the session (run after the first turn).
+CLAUDE_PROCS_SH = (
+    'for c in $(pgrep -x claude); do pp=$(ps -o ppid= -p $c | tr -d " "); '
+    'echo "claude pid=$c exe=$(readlink /proc/$c/exe) argv0=$(tr "\\0" "\\n" < /proc/$c/cmdline '
+    '| head -n1) parent=$(ps -o args= -p $pp | cut -c1-80)"; done; '
+    'pgrep -af "ucode|/usr/local/bin/claude" | grep -v pgrep | cut -c1-120 || echo "no ucode shim"'
 )
 FAKE_MCP_PY = """
 import json, sys
@@ -477,11 +509,11 @@ class OmnigentApi:
         self._w = workspace_client
         self.wsid = workspace_id
         self.root = f"{workspace_client.config.host.rstrip('/')}/api/2.0/omnigent"
+        self.slice_key = ""  # the host id, once the host exists
 
     def _headers(self) -> dict[str, str]:
         headers = dict(self._w.config.authenticate())
-        headers["X-Databricks-Org-Id"] = self.wsid
-        headers["Content-Type"] = "application/json"
+        headers.update(routing_headers(self.wsid, self.slice_key))
         return headers
 
     def call(self, method: str, path: str, body: Any = None) -> tuple[int, Any]:
@@ -718,6 +750,7 @@ class Spike:
         argv = host_launch_argv(self.api_base, self.host_id, self.sid)
         res = await self.client.exec(self.sid, argv, timeout_seconds=30)
         self.host_started = time.monotonic()
+        self.api.slice_key = self.host_id
         status = "?"
         for _ in range(36):
             await asyncio.sleep(5)
@@ -744,11 +777,15 @@ class Spike:
 
     async def gate_401_and_path(self) -> None:
         rc, out, _ = await self.sh(APP_401_SH, self.args.app_url.rstrip("/"))
-        codes = dict(line.split(" ", 1) for line in out.strip().splitlines() if " " in line)
+        codes: dict[str, tuple[str, str]] = {}
+        for line in out.strip().splitlines():
+            parts = line.split(" ")
+            if len(parts) >= 3:
+                codes[parts[0]] = (parts[1], parts[2] if not parts[2].startswith("anon=") else "")
         self.gate(
             "Sandbox token (the host's own credential) gets 401 from the PartyFact app",
-            bool(codes) and all(c == "401" for c in codes.values()),
-            codes,
+            app_rejects(codes),
+            out.strip().splitlines(),
         )
         rc, out, _ = await self.sh(PATH_SH)
         lines = out.strip().splitlines()
@@ -810,6 +847,13 @@ class Spike:
             "running -> idle detected after the first turn",
             "running" in transitions and transitions[-1] == "idle",
             transitions,
+        )
+        procs = (await self.sh(CLAUDE_PROCS_SH))[1].strip().splitlines()
+        self.report["session"]["claude_processes"] = procs
+        self.gate(
+            "Omnigent launched the raw claude through the root link (no ucode shim)",
+            any(f"exe={REAL_CLAUDE}" in p for p in procs) and "no ucode shim" in procs,
+            procs,
         )
         await self.models_served()
         return sid

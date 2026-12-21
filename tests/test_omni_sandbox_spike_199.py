@@ -113,3 +113,18 @@ def test_variant_verdict_needs_a_guard_deny_and_a_judge_block(spike):
 def test_jsonl_after_offset_skips_bad_lines(spike):
     text = '{"a": 1}\n{"a": 2}\nnope\n{"a": 3}\n'
     assert spike.jsonl_after(text, 1) == [{"a": 2}, {"a": 3}]
+
+
+def test_routing_headers_carry_the_host_slice_key(spike):
+    assert spike.routing_headers(WSID) == {
+        "X-Databricks-Org-Id": WSID, "Content-Type": "application/json"
+    }
+    assert spike.routing_headers(WSID, HOST_ID)["X-Databricks-Omnigent-Slice-Key"] == HOST_ID
+
+
+def test_app_rejects_only_401s_or_a_root_redirect_to_sign_in(spike):
+    login = "https://ws.example/oidc/oauth2/v2.0/authorize"
+    assert spike.app_rejects({"/api/health": ("401", ""), "/": ("302", login)})
+    assert not spike.app_rejects({"/api/health": ("200", "")})
+    assert not spike.app_rejects({"/api/runs": ("302", login)})  # only the page root may redirect
+    assert not spike.app_rejects({})
