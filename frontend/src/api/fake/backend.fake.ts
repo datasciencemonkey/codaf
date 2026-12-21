@@ -531,7 +531,8 @@ export function createFakeBackend(
         if (holdForOwner(world, run, elapsed)) continue;
         while (run.script.length > 0 && run.script[0].at <= elapsed) {
           const step = run.script.shift()!;
-          if (world.worker.paused && run.state === "queued") {
+          // As the live worker: paused, or no GitHub to publish to (#258), nothing queued starts
+          if ((world.worker.paused || !world.github.login) && run.state === "queued") {
             run.script.unshift(step);
             break;
           }

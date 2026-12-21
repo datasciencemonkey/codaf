@@ -24,6 +24,8 @@ export const SCENARIOS = [
   "prShipped",
   "errors",
   "multiRepo",
+  "githubHeld",
+  "githubNotSetUp",
 ] as const;
 
 export type ScenarioName = (typeof SCENARIOS)[number];
@@ -50,6 +52,8 @@ export interface FakeRun extends RunSummary {
   script: RunStep[];
   /** What GitHub last said about the run's PR (`PullRequestView.state`); unset: not asked yet. */
   pr_state?: "open" | "merged" | "closed";
+  /** The bay number, when it is not the issue's: a later attempt of a ticket is a new bay. */
+  seq?: number;
 }
 
 export interface World {
@@ -565,6 +569,32 @@ function multiRepo(now: number): World {
   return { ...w, runs: [...extra, ...w.runs] };
 }
 
+/**
+ * After an app restart (#250, #258): the GitHub token lived in memory, so GitHub is disconnected
+ * and the worker holds every queued run. A run tried again left its stopped first attempt behind
+ * (`needs_human`, history now); one run dispatched before the restart is still working.
+ */
+function githubHeld(now: number): World {
+  const w = withConversation(connected(baseWorld(now)));
+  const first = seedRun(now, {
+    n: 21,
+    factory: CONNECTOR,
+    state: "needs_human",
+    title: "check the User-Agent",
+    ago: 20 * MIN,
+    summary: "Stopped: the agent needs a person to look at the failing auth test",
+  });
+  const again: FakeRun = { ...seedRun(now, { n: 21, factory: CONNECTOR, state: "queued", title: "check the User-Agent", ago: 40 * SEC, attempt: 2 }), run_id: "run_21b", seq: 24, events: [] };
+  const runs = [
+    seedRun(now, { n: 25, factory: MCP, state: "queued", title: "retry on 429", ago: 10 * SEC }),
+    again,
+    seedRun(now, { n: 23, factory: MCP, state: "running", title: "OAuth instead of PATs", ago: 5 * SEC }),
+    first,
+    ...shipped(now, 2, 2, [MCP]),
+  ];
+  return { ...w, github: { ...w.github, login: null }, factories: [CONNECTOR, MCP], runs };
+}
+
 function errors(now: number): World {
   const w = runsInFlight(now);
   return {
@@ -608,5 +638,12 @@ export function seedWorld(name: ScenarioName, now: number): World {
       return errors(now);
     case "multiRepo":
       return multiRepo(now);
+    case "githubHeld":
+      return githubHeld(now);
+    case "githubNotSetUp": {
+      // The DAB default (no GitHub client id): the owner cannot connect, and runs are held too
+      const w = githubHeld(now);
+      return { ...w, github: { ...w.github, configured: false } };
+    }
   }
 }

@@ -86,6 +86,8 @@ function needsYouOf(world: World, run: FakeRun): RunView["needs_you"] {
   const retried = world.runs.some(
     (r) => r.factory_id === run.factory_id && r.issue_number === run.issue_number && r.attempt > run.attempt
   );
+  // As live (#258): the worker starts no queued run while GitHub is not connected
+  if (!retried && run.state === "queued" && !world.github.login) return { reason: "connect_github", approval_ids: [] };
   if (!retried && (run.state === "failed" || run.state === "needs_human")) return { reason: "stopped", approval_ids: [] };
   return null;
 }
@@ -115,7 +117,7 @@ export function runView(world: World, run: FakeRun): RunView {
   const pr = run.pr_url?.match(/\/pull\/(\d+)/);
   return {
     run_id: run.run_id,
-    seq: run.issue_number,
+    seq: run.seq ?? run.issue_number,
     repo,
     repo_url: `https://github.com/${repo}`,
     intent: run.title ?? factory?.config.intent ?? "",
@@ -169,7 +171,8 @@ export function runsView(world: World, q: URLSearchParams): RunsView {
         repo: name,
         repo_url: `https://github.com/${name}`,
         needs_you: mine.filter((r) => r.needs_you !== null).length,
-        working: mine.filter((r) => r.pr === null && ACTIVE.has(r.state)).length,
+        // As live: a run that needs the owner counts there, not here
+        working: mine.filter((r) => r.pr === null && ACTIVE.has(r.state) && r.needs_you === null).length,
         shipped: mine.filter((r) => r.pr !== null).length,
         last_event_at: latest,
       };

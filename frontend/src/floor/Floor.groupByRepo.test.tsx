@@ -87,4 +87,35 @@ describe("Floor grouped and filtered by repo", () => {
     await act(async () => fireEvent.click(within(lanes[1]).getByRole("button", { name: "Show older" })));
     await waitFor(() => expect(lanes[1].querySelectorAll(".fp-run-ledger")).toHaveLength(6));
   });
+
+  it("after a restart, runs held for GitHub are queued bays that say so, counted under Working (#258, #260)", async () => {
+    const held = renderFloor(createFakeApi("githubHeld"), "#floor?group=repo");
+    await settled();
+    expect(screen.getByTestId("next-line").textContent).toContain("Connect GitHub so runs can open pull requests.");
+    const working = [...document.querySelectorAll<HTMLElement>("[data-lane] .fp-run-bay")];
+    expect(working.map((b) => [b.querySelector(".fp-bay")?.textContent, b.querySelector(".fp-track-caption")?.textContent])).toEqual([
+      ["Run 25", "Waiting for GitHub. Connect it to start."],
+      ["Run 23", "Working · 3 events"],
+      ["Run 24", "Waiting for GitHub · 2nd try. Connect it to start."],
+    ]);
+    // Nothing is in Needs you: no repo carries the waiting ring, and the tried-again first
+    // attempt (needs_human) is history in its lane, not a bay "Waiting for you"
+    expect(screen.queryByRole("region", { name: /^Needs you/ })).toBeNull();
+    expect([...document.querySelectorAll<HTMLElement>("[data-lane]")].map((l) => [l.dataset.lane, l.querySelector(".fp-lane-counts")?.textContent])).toEqual([
+      ["acme/mcp-server", "needs you 0 · working 2 · shipped 2"],
+      ["acme/connector", "needs you 0 · working 1 · shipped 0"],
+    ]);
+    expect(within(chips()!).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
+      "All repos: 3 unfinished",
+      "acme/mcp-server: 2 unfinished",
+      "acme/connector: 1 unfinished",
+    ]);
+    held.unmount();
+
+    // GitHub not set up on this install: nothing to connect, so the line and the bays say why
+    renderFloor(createFakeApi("githubNotSetUp"));
+    await settled();
+    expect(screen.getByTestId("next-line").textContent).toBe("NextGitHub isn't set up on this install, so queued runs can't start.");
+    expect(within(screen.getByRole("region", { name: /^Working/ })).getAllByText("Waiting for GitHub. It isn't set up on this install.")).toHaveLength(1);
+  });
 });
