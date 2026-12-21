@@ -46,10 +46,17 @@ describe("agentAct", () => {
     expect(additionOf(api, review.addition_id).status).toBe("pending");
   });
 
-  it("binds a bundle with an image it cannot show to the server's hash, and names the image", async () => {
+  it("verifies a bundle with an image it cannot show through the image's sha256 in the view", async () => {
     const api = createFakeApi("errors", { now: NOW });
     const review = await firstReview(api);
-    expect(await checkShownBundle(review)).toEqual({ kind: "unshown", paths: ["assets/logo.png"] });
+    expect(await checkShownBundle(review)).toEqual({ kind: "verified" });
+    const withImage = (sha256: string | null) => ({
+      ...review,
+      files: review.files.map((f) => (f.path === "assets/logo.png" ? { ...f, sha256 } : f)),
+    });
+    // Another image than the one the hash names; or a backend that sends no per-file hash (#233)
+    expect(await checkShownBundle(withImage("0".repeat(64)))).toEqual({ kind: "mismatch" });
+    expect(await checkShownBundle(withImage(null))).toEqual({ kind: "unshown", paths: ["assets/logo.png"] });
 
     expect((await agentAct(api, CSRF, { type: "approve_skill", addition: review })).ok).toBe(true);
     expect(additionOf(api, review.addition_id).status).toBe("published");
