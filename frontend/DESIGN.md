@@ -189,9 +189,9 @@ Restrained: Navy and Oat neutrals carry everything; colour appears only as meani
 - **Stage:** grid of the 720 px Floor column (`--floor-w`) plus the 400 px agent-dock gutter (`--agent-w-dock`) with a 48 px gap, centred; padding 32 / 24 / 72. The gutter stays empty so docking never reflows the Floor. Below 1180 px the gutter is dropped and the dock will overlay.
 - **Rhythm:** 4 px scale (`--space-1..8`: 4, 8, 12, 16, 24, 32, 48, 72). Sections sit 32 px apart.
 - **Next line:** grid 56 px label / text / action, min 72 px tall, Rule Strong above and below.
-- **Run row:** grid 28 / 132 / ≤168 / 1fr / 76 (bay, mark and word, repo, what, when), min 44 px, closed by a Rule hairline. An empty cell reads as a dash.
+- **Run bay (S1):** grid 28 / 40 / 1fr / auto (bay, Cell, what, when) over three lines: the repo (500, Ink) and what it checks (400, Ink Secondary) at 15/24; the station track with its caption; the Sandbox and Omni session words or links with one quiet action on the right. 12 px padding, closed by a Rule hairline. **Ledger row (Shipped, Stopped):** 28 / auto / 1fr / auto / 64 (bay, mark, what, PR · Evidence · verdict, when) at 13/20. Neither has a card or a fill.
 - **Approval card (Needs you):** head = bay (28) · waiting ring (16) · title (15/24 500) · repo and time pushed right; body, error and actions indented 68 px to the title's edge (0 on phones, where repo and time wrap under the title). Cards stack with a 12 px gap.
-- **Breakpoints:** 1179 px (no dock gutter; the dot grid recentres), 860 px (Connections loses its names), 640 px (phone: 16 px margins; a run row's state word moves to lead its second line, "Working · check the User-Agent"; the NEXT label sits beside its sentence with the action under it; overlays go full-screen; top-bar controls become 44 px).
+- **Breakpoints:** 1179 px (no dock gutter; the dot grid recentres), 860 px (Connections loses its names), 640 px (phone: 16 px margins; a bay drops its Cell glyph and runs at 13/20; a ledger row puts PR, evidence and verdict on a second line; a focused bay becomes a full-screen sheet under the bar; the NEXT label sits beside its sentence with the action under it; overlays go full-screen; top-bar controls become 44 px).
 
 ## Elevation & Depth
 
@@ -228,6 +228,20 @@ Every Floor button is skinned through the **`--fp-btn-*` contract**: the base is
 - **Overlay** (`.fp-overlay`): popover centred 8 px under the bar, max 520 px (560 px for Connections, room for the code beside its step track); sheet pinned right with 8 px inset, max 480 px, over the scrim. Head 22/28 title with a close icon button over a Rule.
 - **Switch** (`.fp-switch`): 36 × 20, knob 14 px travelling 16 px; on = Ink track, Canvas knob.
 
+### The runs surface (S1, `runs.styles.css`)
+
+- **Station track** (`.fp-track`): five stations at a 26 px pitch (72 px, named in 10 px mono under it, in a focused bay). Reached: filled 3 px dots joined by solid 1.5 px segments; current: the run's own authored state mark; to come: a dashed Rule Strong hairline and hollow rings; past a stop, those fade to 45 %. Colour follows the mark: agent colour in flight, Ink waiting, Stop amber, `--hit` shipped, Ink Muted queued or cancelled. The caption beside it is the state in words ("Queued · 1st in line", "Working · 12 events", "Working · quiet 2m", "Stopped at Working", "· 2nd try").
+- **Cell glyph** (`.fp-cell`): the detector end-on on a 100-unit box: a 7-unit core (the Sandbox, dashed until it exists), five Rule Strong rings (the guardrail layers), a lighter two-circle band (where results land). The run's line leaves the core on a per-bay golden-angle heading in its agent's colour, dashed while it waits; amber arcs mark a blocked command (ring 2), blocked content (ring 3, thick) and flagged content (ring 3, thin); a solid `--hit` block lands on the band for a pull request, a Stop one for a stop. 40 px and decorative in a bay; 200 px with a spoken description and four registration ticks in the focused bay.
+- **Run links** (`.fp-run-links`): a link is a 1 px Rule Strong underline drawn as a background (so it can draw in) plus the 10 px out-arrow; anything not real is Ink Muted words, never a dead link.
+- **Quiet action** (`.fp-run-action`): Cancel / Try again as unboxed Ink Secondary words with a Surface Subtle hover; links are underlined, actions are not.
+- **Repo bar** (`.fp-repobar`): outlined 3 px chips (repo in words, unfinished count in mono; the ink waiting ring when the repo needs the owner; selected = Ink fill, Canvas text) and the Group segmented control (two native radios, checked = Ink fill). Placed under Needs you, which it never filters.
+- **Lane** (`.fp-lane`): a section head with a chevron toggle and the repo (15/24), an out-arrow to GitHub, the Rule, and mono counts "needs you 1 · working 2 · shipped 9".
+- **Focused bay**: Rule Strong hairlines above and below instead of a frame; the header is the Title (22/28, wrapping, 17/24 on a phone) with "Working · 2m" and a close button; then the meta line (track · agent in Label, the raw run id in mono), the 200 px Cell beside the named track and the activity log (mono 12/20, 216 px tail that follows the newest line; guardrail lines get a 2 px Stop edge and a Warn word), the outcome, evidence and guardrail blocks on 112 px label columns, and the links with the action.
+
+### Motion (runs surface)
+
+State-driven, one-shot, CSS only: a segment draws in and the mark slides to the next station (`--dur-2`); one dot travels the active segment per real new event (`--dur-3` linear); a working run with no event for a minute goes hollow and says "quiet"; a link that turns real draws its underline in and its arrow moves 4 px (`--dur-2`); the focused detail and an opened lane fade in (`--dur-1`); a stop's amber edge fades in (`--dur-2`). Under reduced motion every one of them is off and the end state shows.
+
 ### Motion
 
 On one clock (`--beat` 70 ms): `--dur-1` 140 ms for hover and colour, `--dur-2` 280 ms for dots, chevrons and the switch; `--dur-3` 420 ms and `--dur-4` 700 ms are reserved for S1–S6 choreography. `--ease-out` (`cubic-bezier(0.16, 1, 0.3, 1)`) everywhere; `--ease-snap` (`cubic-bezier(0.34, 1.4, 0.64, 1)`) only for approve and ship. Under `prefers-reduced-motion: reduce`, all Floor transitions drop to 0 s and press scaling is off.
@@ -245,6 +259,7 @@ On one clock (`--beat` 70 ms): `--dur-1` 140 ms for hover and colour, `--dur-2` 
 - **Do** pair every state mark with its word (in Needs you the section is the word; it stays in the accessibility tree).
 - **Do** render agent-written text as text nodes behind the quotation rule, with its one "Agent-written text" tag; never as HTML, Markdown or a link.
 - **Do** give every hold a two-step path ("Allow", then "Confirm allow") for the keyboard, assistive tech and reduced motion.
+- **Do** draw a link only for a real https URL on an allowed host; say the state in words otherwise ("Sandbox starting…", "Sandbox deleted 14:02").
 - **Do** read the Floor's data from the contract's views only (`state/use*View`, `useApprovals`), never a URL (`api/boundary.test.ts`).
 
 ### Don't:
