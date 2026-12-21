@@ -18,7 +18,10 @@ turns: items 3, 4, 10, 11, 13 to 15) follows #221. Builds on `floorplan-contract
   `background.state` keeps the session state (`on` while signing in again, `off`, `expired`),
   never `pending`: a re-sign-in is not a disconnection (S3).
 - **`POST /api/github/auth/start` answers 409 "GitHub is already connected."** once the vault
-  holds a token, without calling GitHub. `GitHubAlreadyConnectedError` subclasses
+  holds a token, without calling GitHub. Frontend follow-up: S3's hook shows any start failure as
+  "Couldn't start connecting" and does not re-read the view, so a tab whose view is stale (GitHub
+  connected in another tab) should treat this 409 as connected, as it already does for the
+  poll's "already authenticated". `GitHubAlreadyConnectedError` subclasses
   `GitHubAuthError`, so the route must catch it before the generic 400 mapping. The poll still
   refuses a session swap ("already authenticated") for a flow started before the token landed.
 
@@ -45,17 +48,27 @@ turns: items 3, 4, 10, 11, 13 to 15) follows #221. Builds on `floorplan-contract
   `requires_hold: false`.
 - Status mapping: intake `approved`/`rejected`; requests `approved`/`rejected`; tool writes
   `approved` (claimed, executing) and `executed` both map to `approved`, `rejected` to `denied`.
-- An answered question's `created_at` is `LEAST(runs.last_event_at, answered_at)`: the resume
-  bumps `last_event_at`, which would otherwise move the receipt.
+  Known wrinkle: when `approve_and_execute_write` refuses a claimed write on a recomputed-hash
+  mismatch it sets `rejected` and keeps `approved_by` (the owner), so that rare refusal reads
+  "Denied" although the owner clicked Allow (the approve call itself answered 409).
+- An answered question's `created_at` is `LEAST(runs.last_event_at, answered_at)`. Nothing
+  records when a run entered `awaiting_input` except `last_event_at`, which the resume sets to
+  NOW(): so `created_at` is the ask time until the resume, then the answer time (it moves once,
+  never past the answer).
+- Each reader keeps only its own newest `DECIDED_LIMIT` decided rows (`_newest_decided`) before
+  the per-row work (the proposals' ticket query, each question's run-folder read), then the list
+  caps all kinds together.
 - The frontend already filters on `status === "pending"` everywhere (`useApprovals`,
   `floorModel`, `NeedsYou`), so adding decided items to the list needed no frontend change.
 
 ## Flagged content: `POST /api/runs/{run_id}/flags/dismiss`
-- Bound to the newest worker-recorded `run_results` event within `INJECTION_WINDOW`, the one
-  the card shows: `codaf.judge_flag_dismissals` (migration 173, primary key
-  `results_event_id`), plus a `judge_flags_dismissed` human event. 404 when there is nothing
-  to dismiss, 409 when already dismissed (`ON CONFLICT DO NOTHING RETURNING`). The flags stay
-  in the run's results; a newer results event with flags waits again.
+- Bound to what the card showed: `ApprovalFlag.results_event_id` goes back in the body, and it
+  must still be the run's newest worker-recorded `run_results` event within `INJECTION_WINDOW`
+  (else 409 "The flags changed since you reviewed them"), so a newer (maybe blocked) flag the
+  owner never saw is never dismissed. Recorded in `codaf.judge_flag_dismissals` (migration 173,
+  primary key `results_event_id`) plus a `judge_flags_dismissed` human event. 404 when there is
+  nothing to dismiss, 409 when already dismissed (`ON CONFLICT DO NOTHING RETURNING`). The
+  flags stay in the run's results; a newer results event with flags waits again.
 - A table rather than only the audit event: `codaf.events` has no index on `type` or `at`, so
   "dismissed in the last 24 h" would scan it; the primary key also makes the once-only 409
   atomic.
