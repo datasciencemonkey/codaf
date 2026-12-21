@@ -1,0 +1,116 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { ApiProvider } from "../api/context";
+import { createFakeApi, type FakeApi } from "../api/fake";
+import { FloorShell } from "./FloorShell";
+
+// Floorplan S2 (#210, spec §2.5, §2.8): the agent panel on the Floor, on the in-memory fakes.
+
+function renderFloor(api: FakeApi) {
+  window.history.replaceState(null, "", "#floor");
+  return render(
+    <ApiProvider api={api}>
+      <FloorShell />
+    </ApiProvider>
+  );
+}
+
+const panel = () => screen.getByRole("complementary", { name: "Agent" });
+const composer = () => screen.getByRole("textbox", { name: "Message to the agent" });
+const stage = () => document.querySelector(".fp-stage") as HTMLElement;
+const advance = (api: FakeApi, ms: number) => act(() => api.fake.advance(ms));
+
+async function say(text: string) {
+  fireEvent.change(composer(), { target: { value: text } });
+  await act(async () => void fireEvent.keyDown(composer(), { key: "Enter" }));
+}
+
+describe("AgentPanel", () => {
+  afterEach(() => {
+    window.history.replaceState(null, "", window.location.pathname);
+    window.localStorage.clear();
+  });
+
+  it("docks beside the Floor, streams a reply, and stretches over it for a wide table without moving focus", async () => {
+    const api = createFakeApi("runsInFlight");
+    renderFloor(api);
+    await waitFor(() => expect(within(panel()).getByText(/Two more runs are on the line/)).toBeTruthy());
+    expect(panel().dataset.size).toBe("dock");
+    // The run chips under a reply focus that bay
+    fireEvent.click(within(panel()).getByRole("button", { name: "Run 08" }));
+    expect(window.location.hash).toBe("#floor/run/run_08conn");
+
+    composer().focus();
+    await say("compare the runs as a table");
+    expect(within(panel()).getByText("compare the runs as a table")).toBeTruthy();
+    await waitFor(() => expect(within(panel()).getByRole("status").textContent).toContain("Reading the runs · 0:0"));
+    await advance(api, 2400);
+    expect(within(panel()).getByTestId("a2ui-table")).toBeTruthy();
+    expect(panel().dataset.size).toBe("wide");
+    expect(stage().hasAttribute("inert")).toBe(true);
+    expect(document.activeElement).toBe(composer());
+
+    await advance(api, 600);
+    await waitFor(() => expect(screen.getByTestId("agent-live").textContent).toBe("The agent replied."));
+    // It stays wide while the owner reads; the next narrow reply brings it back to the dock
+    await say("thanks, what next?");
+    await advance(api, 2000);
+    await waitFor(() => expect(panel().dataset.size).toBe("dock"));
+    expect(stage().hasAttribute("inert")).toBe(false);
+  });
+
+  it("closes to the pill and opens again from the keyboard; a manual resize turns automatic stretching off", async () => {
+    const api = createFakeApi("runsInFlight");
+    renderFloor(api);
+    await waitFor(() => expect(within(panel()).getByText(/Two more runs are on the line/)).toBeTruthy());
+
+    fireEvent.keyDown(window, { key: "j", metaKey: true });
+    expect(panel().dataset.size).toBe("pill");
+    // The pill previews the last reply on one line; typing opens the dock and keeps the field
+    expect(within(panel()).getByText(/^Two more runs are on the line/).closest(".fp-agent-preview")).toBeTruthy();
+    expect(window.localStorage.getItem("pf-agent-panel")).toBe("pill");
+    composer().focus();
+    fireEvent.change(composer(), { target: { value: "c" } });
+    expect(panel().dataset.size).toBe("dock");
+    expect(document.activeElement).toBe(composer());
+
+    fireEvent.click(within(panel()).getByRole("button", { name: "Make the panel wider" }));
+    expect(panel().dataset.size).toBe("wide");
+    fireEvent.keyDown(window, { key: ".", metaKey: true });
+    expect(panel().dataset.size).toBe("full");
+    // Full keeps one mark per active run beside it
+    const rail = screen.getByRole("navigation", { name: "Active runs" });
+    expect(within(rail).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Run 10, Queued",
+      "Run 09, Starting",
+      "Run 08, Working",
+      "Run 07, Publishing",
+    ]);
+    fireEvent.click(within(panel()).getByRole("button", { name: "Make the panel narrower" }));
+    fireEvent.click(within(panel()).getByRole("button", { name: "Make the panel narrower" }));
+    expect(panel().dataset.size).toBe("dock");
+
+    // Resized by hand: a wide reply no longer stretches it
+    await say("compare the runs as a table");
+    await advance(api, 3000);
+    await waitFor(() => expect(within(panel()).getByTestId("a2ui-table")).toBeTruthy());
+    expect(panel().dataset.size).toBe("dock");
+  });
+
+  it("approves a proposed run with native buttons on the REST route, never through the reply's A2UI", async () => {
+    const api = createFakeApi("needsApproval");
+    renderFloor(api);
+    const card = await waitFor(() => within(panel()).getByRole("group", { name: "Approve this run?" }));
+    expect(within(card).getByText("acme/share")).toBeTruthy();
+    // The reply's own surface carries no decision control (D6, invariant 8)
+    for (const surface of panel().querySelectorAll(".codaf-a2ui-surface")) {
+      expect(within(surface as HTMLElement).queryByRole("button", { name: /approve|deny/i })).toBeNull();
+    }
+
+    await act(async () => void fireEvent.click(within(card).getByRole("button", { name: "Approve run" })));
+    expect(api.fake.requests).toContain("POST /api/proposals/3/approve");
+    await waitFor(() => expect(within(panel()).getByText(/^Approved \d\d:\d\d$/)).toBeTruthy());
+    // The run it started is named on the turn
+    await waitFor(() => expect(within(panel()).getByRole("button", { name: /^Run \d+$/ })).toBeTruthy());
+  });
+});
