@@ -1,11 +1,8 @@
 """MainAgent tools for the embedded Agent Bricks agent (#182, spec §5.1 table).
 
-* **Parity tools** (``render_surface``, ``draft_tickets``, ``list_factories``, ``query_runs``,
-  ``get_run``, ``list_sandboxes``, ``invoke_mcp_tool``) are the orchestrator's own
-  bounded tool closures, bridged unchanged into OpenAI Agents SDK ``FunctionTool``s: same names,
-  same JSON schemas, same per-turn context (owner, OBO token, A2UI engine, read allowlist and
-  write-approval queue). Parity is by construction; their rules are tested in
-  ``tests/test_orchestrator*.py`` and ``tests/test_genie_and_a2ui.py``.
+* **Bounded tools** (``render_surface``, ``draft_tickets``, ``list_factories``, ``query_runs``,
+  ``get_run``, ``list_sandboxes``, ``invoke_mcp_tool``) live in ``codaf.agentbricks.bounded``
+  (moved out of the retired orchestrator, #257, with the same names and JSON schemas).
 * **Genie One** (#221): ``genie_ask`` is the agent's own tool (``build_genie_tool``), so the agent
   routes data questions itself: no modes, and its turns land in ``codaf.turns``.
 * **New tools**: ``dispatch_run`` (#221: proposes one run on a public repo named in chat; never
@@ -26,6 +23,7 @@ import httpx
 from agents import FunctionTool, RunContextWrapper
 
 from codaf.a2ui.engine import A2UIValidationError
+from codaf.agentbricks.bounded import cap_tool_result, redact
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.db.repos import (
     CHAT_ISSUE_BASE,
@@ -39,55 +37,12 @@ from codaf.evidence.store import load_evidence_summary
 from codaf.genie.client import GenieAuthRequiredError, build_genie_a2ui_blocks, mcp_http_status
 from codaf.github.parser import compute_ticket_hash
 from codaf.github.public_repo import PublicRepo, lookup_public_repo, repo_slug
-from codaf.llm.orchestrator import cap_tool_result
 from codaf.memory.conversation import load_genie_conversation, save_genie_conversation
 from codaf.skills.mcp import skills_tool_call
 
 logger = logging.getLogger(__name__)
 
 DISPATCH_SOURCE = MAIN_AGENT_INTAKE_SOURCE
-
-
-REDACTED = "[REDACTED]"
-
-
-def redact(text: str, secrets: tuple[str, ...]) -> str:
-    """Remove the turn's credentials from anything handed back to the model (and so stored)."""
-    for secret in secrets:
-        if secret:
-            text = text.replace(secret, REDACTED)
-    return text
-
-
-def bridge_beta_tool(beta_tool: Any, *, secrets: tuple[str, ...] = ()) -> FunctionTool:
-    """Expose an Anthropic ``@beta_async_tool`` closure as an Agents SDK ``FunctionTool``.
-
-    Results and errors are redacted of ``secrets`` (the turn's OBO/broker token), because an
-    upstream error can echo a bearer and tool output lands in the session store.
-    """
-    spec = beta_tool.to_dict()
-
-    async def _invoke(_ctx: RunContextWrapper[Any], raw_args: str) -> str:
-        try:
-            args = json.loads(raw_args or "{}")
-        except json.JSONDecodeError as exc:
-            return json.dumps({"error": f"Invalid tool arguments: {exc.msg}"})
-        if not isinstance(args, dict):
-            return json.dumps({"error": "Tool arguments must be a JSON object"})
-        try:
-            result = await beta_tool.call(args)
-        except Exception as exc:  # same contract as the orchestrator loop: errors go to the model
-            return redact(json.dumps({"error": str(exc)}), secrets)
-        text = result if isinstance(result, str) else json.dumps(result, default=str)
-        return redact(text, secrets)
-
-    return FunctionTool(
-        name=str(spec["name"]),
-        description=str(spec.get("description") or ""),
-        params_json_schema=dict(spec["input_schema"]),
-        on_invoke_tool=_invoke,
-        strict_json_schema=False,
-    )
 
 
 def _json_tool(
@@ -182,7 +137,7 @@ async def dispatch_run(
     which is also its title, so the approval card shows all of it; ``CHAT_ISSUE_BASE``
     numbering, the factory's ``allowed_paths``; an identical unapproved one is reused),
     and one ``codaf.intake`` row (``source='main_agent'``) naming it, reused when queued already.
-    The owner approves or dismisses it as a Proposed run in the Attention Queue; approval queues
+    The owner approves or dismisses it as a proposed run in Needs you (the Floor); approval queues
     the run and the 6-check Gate decides when it starts, exactly as for a GitHub issue.
     A new proposal records ``turn_id``, the agent turn that raised it (#220: the card and the run
     chips under that turn); a reused one stays under the turn that first raised it.
@@ -260,7 +215,7 @@ async def dispatch_run(
         )
         pending = int((await cur.fetchone() or (0,))[0])
         if pending >= MAX_PENDING_PROPOSALS:
-            # The Attention Queue lists this many; one more would be hidden from the owner
+            # Needs you lists this many; one more would be hidden from the owner
             return {
                 "status": "too_many_pending_proposals",
                 "pending": pending,
@@ -327,7 +282,7 @@ def _proposed(intake_id: int, slug: str, intent: str) -> dict[str, Any]:
         "intent": intent,
         "note": (
             "Pending launch request recorded. Nothing has been approved or launched: the owner "
-            "approves or dismisses it as a Proposed run in the Attention Queue, and the 6-check "
+            "approves or dismisses it as a proposed run in Needs you, and the 6-check "
             "Gate still decides when an approved run starts."
         ),
     }
@@ -563,7 +518,7 @@ def build_new_tools(
             "dispatch_run",
             "Propose ONE run on a public GitHub repo for the owner to approve. It checks the repo "
             "exists, then records a PENDING proposal: it never approves or launches anything. The "
-            "owner approves it in the Attention Queue and the 6-check Gate still decides when it "
+            "owner approves it in Needs you and the 6-check Gate still decides when it "
             "starts. `repo_not_found` / `invalid_repo` mean no such public repo: say so.",
             {
                 "repo": {

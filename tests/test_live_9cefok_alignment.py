@@ -150,8 +150,9 @@ def test_grant_app_sp_only_sql_accepts_digit_leading_uuid_sp_role() -> None:
     assert '"8ec8d4fe-66d5-4d91-a816-8cf36232e68a"' in sql
 
 
-async def test_ask_genie_calls_genie_one_directly_without_claude_orchestrator() -> None:
-    """ask_genie routes straight to GenieOneClient (response_id schema) with zero LLM detour."""
+async def test_ask_genie_without_a_main_agent_calls_genie_one_directly() -> None:
+    """With no main agent attached, ask_genie goes straight to GenieOneClient (response_id
+    schema) with zero LLM detour."""
     from codaf.app import create_main_app
     from codaf.auth.middleware import issue_csrf_token
     from codaf.genie.client import GenieOneClient
@@ -205,10 +206,6 @@ async def test_ask_genie_calls_genie_one_directly_without_claude_orchestrator() 
             )
         return httpx.Response(404)
 
-    class _FailIfCalledOrchestrator:
-        async def run_turn(self, **_kwargs):
-            raise AssertionError("ask_genie must call GenieOneClient directly, not Claude SDK!")
-
     cfg = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=cfg,
@@ -220,13 +217,13 @@ async def test_ask_genie_calls_genie_one_directly_without_claude_orchestrator() 
         broker=FakeCredentialBroker(),
         transport=httpx.MockTransport(mcp_handler),
     )
-    app.state.orchestrator = _FailIfCalledOrchestrator()
     csrf = issue_csrf_token(cfg.csrf_secret, "owner-42")
     hdrs = {
         "X-Forwarded-User": "owner-42",
         "X-Forwarded-Access-Token": "browser-obo",
         "Origin": "http://localhost:8000",
         "X-CoDAF-CSRF": csrf,
+        "Prefer": "respond-async",
     }
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app, client=("203.0.113.5", 44444)),

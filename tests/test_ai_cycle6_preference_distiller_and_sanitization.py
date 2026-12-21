@@ -7,17 +7,15 @@ import json
 import httpx2
 import psycopg
 import pytest
+from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient
 
-from codaf.a2ui.engine import A2UIEngine
 from codaf.db.migrations import run_migrations
-from codaf.llm.orchestrator import DEFAULT_ORCHESTRATOR_MODEL, AnthropicOrchestrator
 from codaf.memory.preferences import (
     PreferenceDistiller,
     PreferenceError,
     PreferenceStore,
     sanitize_preference_text,
 )
-from codaf.protocols import FakeCredentialBroker
 
 
 async def test_preference_sanitization_and_quarantined_only_activate(
@@ -141,7 +139,7 @@ async def test_preference_distiller_reads_only_owner_user_turns_and_verifies_ver
                 "id": "m_distill",
                 "type": "message",
                 "role": "assistant",
-                "model": DEFAULT_ORCHESTRATOR_MODEL,
+                "model": "claude-opus-5-5",
                 "content": [
                     {
                         "type": "text",
@@ -169,15 +167,15 @@ async def test_preference_distiller_reads_only_owner_user_turns_and_verifies_ver
             },
         )
 
-    orch = AnthropicOrchestrator(
-        conn=db_conn,
-        workspace_host="https://ws.cloud.databricks.com",
-        a2ui_engine=A2UIEngine(workspace_host="ws.cloud.databricks.com"),
-        broker=FakeCredentialBroker(),
-        transport=httpx2.MockTransport(handler),
+    client = AsyncAnthropic(
+        api_key="unset",
+        base_url="https://ws.cloud.databricks.com/ai-gateway/anthropic",
+        http_client=DefaultAsyncHttpxClient(transport=httpx2.MockTransport(handler)),
     )
     try:
-        distiller = PreferenceDistiller(conn=db_conn, client_factory=orch._get_client)
+        distiller = PreferenceDistiller(
+            conn=db_conn, client_factory=lambda tok: client.with_options(api_key=tok)
+        )
         # Assistant turn AND Path A loopback_cli turn MUST both yield empty! (B9)
         from_asst = await distiller.distill_from_owner_turn(
             turn_id=assistant_turn_id,
@@ -218,4 +216,4 @@ async def test_preference_distiller_reads_only_owner_user_turns_and_verifies_ver
         assert created[0]["source_ref"] == f"turn:{user_turn_id}"
         assert created[0]["raw_signal"] == "always include p95 latency in Genie tables"
     finally:
-        await orch.aclose()
+        await client.close()

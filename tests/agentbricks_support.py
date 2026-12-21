@@ -20,8 +20,14 @@ def tool_call(name: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
     return {"tool": name, "args": args or {}}
 
 
-def text(content: str) -> dict[str, Any]:
-    return {"text": content}
+def text(content: str, *, finish: str = "stop") -> dict[str, Any]:
+    """A text reply; ``finish="length"`` is one cut off at max_tokens (#257)."""
+    return {"text": content, "finish": finish}
+
+
+def refusal(content: str = "I can't help with that.") -> dict[str, Any]:
+    """The model declines: chat completions' ``delta.refusal`` (#257)."""
+    return {"refusal": content}
 
 
 def thought_then_text(content: str) -> dict[str, Any]:
@@ -62,6 +68,9 @@ def _sse(step: dict[str, Any], call_no: int) -> bytes:
             )
         )
         chunks.append(_chunk({}, "tool_calls"))
+    elif "refusal" in step:
+        chunks.append(_chunk({"role": "assistant", "refusal": step["refusal"]}))
+        chunks.append(_chunk({}, "stop"))
     else:
         words = step["text"].split(" ")
         chunks.append(_chunk({"role": "assistant", "content": ""}))
@@ -77,7 +86,7 @@ def _sse(step: dict[str, Any], call_no: int) -> bytes:
             )
         for i, word in enumerate(words):
             chunks.append(_chunk({"content": word if i == 0 else f" {word}"}))
-        chunks.append(_chunk({}, "stop"))
+        chunks.append(_chunk({}, step.get("finish", "stop")))
     chunks.append(
         {
             "id": "chatcmpl-fake",

@@ -1147,7 +1147,7 @@ async def agent(request: Request) -> AgentView:
         blocked = None
     worker = getattr(request.app.state, "worker", None)
     main_agent = getattr(request.app.state, "main_agent", None)
-    ready = main_agent is not None or getattr(request.app.state, "orchestrator", None) is not None
+    ready = main_agent is not None
     return AgentView(
         agent=AgentReadiness(
             ready=ready,
@@ -1247,7 +1247,7 @@ async def conversation(
     Threads from before #206 are concatenated, not migrated: every chat surface the owner has
     reads in time order, so the old threads are the older pages (``?before=``) of the same
     timeline and no stored row changes. ``conversation_id`` is the owner's one conversation once
-    it exists, else (the legacy orchestrator, which still mints thread ids) the latest thread.
+    it exists, else the latest thread from before #206.
     """
     cursor = _parse_turn_cursor(before) if before is not None else None
     owner = _owner(request)

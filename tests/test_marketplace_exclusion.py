@@ -521,48 +521,6 @@ def test_audit_requires_the_app_source_path_wired_exactly_once(tmp_path: Path) -
         )
 
 
-def test_audit_pins_the_agentbricks_main_agent_on_marketplace(tmp_path: Path) -> None:
-    """#257: CODAF_MAIN_AGENT is wired once; Marketplace (DAB and app.yaml) runs agentbricks."""
-    root = _copy_minimal_repo(tmp_path)
-    original = (root / "databricks.yml").read_text()
-    original_app_yaml = (root / "app.yaml").read_text()
-
-    def _env(d: dict) -> list:
-        return d["resources"]["apps"]["codaf_app"]["config"]["env"]
-
-    def _marketplace_orchestrator(d: dict) -> None:
-        d["targets"]["marketplace"]["variables"]["main_agent"] = "orchestrator"
-
-    def _default_orchestrator(d: dict) -> None:
-        d["variables"]["main_agent"]["default"] = "orchestrator"
-
-    def _unknown_on_dev(d: dict) -> None:
-        d["targets"]["dev"].setdefault("variables", {})["main_agent"] = "langgraph"
-
-    def _drop(d: dict) -> None:
-        _env(d)[:] = [e for e in _env(d) if e["name"] != "CODAF_MAIN_AGENT"]
-
-    def _duplicate(d: dict) -> None:
-        _env(d).insert(0, {"name": "CODAF_MAIN_AGENT", "value": "agentbricks"})
-
-    for mutate in (_marketplace_orchestrator, _default_orchestrator, _unknown_on_dev, _drop,
-                   _duplicate):
-        (root / "databricks.yml").write_text(original)
-        _rewrite_dab(root, mutate)
-        errors = audit_repo(root)
-        assert any("main_agent" in e or "CODAF_MAIN_AGENT" in e for e in errors), (
-            mutate.__name__,
-            errors,
-        )
-
-    (root / "databricks.yml").write_text(original)
-    assert audit_repo(root) == []
-    (root / "app.yaml").write_text(
-        original_app_yaml + "  - name: CODAF_MAIN_AGENT\n    value: orchestrator\n"
-    )
-    assert any("CODAF_MAIN_AGENT" in e for e in audit_repo(root))
-
-
 def test_audit_requires_the_agent_bricks_packages_as_runtime_dependencies(tmp_path: Path) -> None:
     """#257: Marketplace runs the Agent Bricks main agent, so its packages ship as runtime deps."""
     root = _copy_minimal_repo(tmp_path)

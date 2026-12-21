@@ -11,12 +11,12 @@ import httpx
 import psycopg
 
 from codaf.a2ui.engine import ALLOWED_ACTIONS
+from codaf.agentbricks.prompt import MAIN_AGENT_SYSTEM_PROMPT
 from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.genie.client import GenieOneClient, build_genie_a2ui_blocks
 from codaf.github.vault import GitHubTokenVault
-from codaf.llm.orchestrator import STATIC_ORCHESTRATOR_SYSTEM_PROMPT, AnthropicOrchestrator
 from codaf.protocols import FakeCredentialBroker
 
 
@@ -196,28 +196,8 @@ async def test_genie_turn_persists_conversation_history_maps_genie_id_and_uses_i
         assert det_data["turns"][0]["mode"] == "ask_genie"
 
 
-def test_sandbox_capability_tool_and_open_factory_form_catalog_action(
-    db_conn: psycopg.AsyncConnection,
-) -> None:
-    """D10: Catalog allows open_factory_form, orchestrator has list_sandboxes & accurate prompt."""
+def test_sandbox_capability_prompt_and_open_factory_form_catalog_action() -> None:
+    """D10: Catalog allows open_factory_form; the main agent's prompt explains Sandbox runs."""
     assert "open_factory_form" in ALLOWED_ACTIONS
-    assert "list_sandboxes" in STATIC_ORCHESTRATOR_SYSTEM_PROMPT
-    assert "isolated Databricks Sandboxes" in STATIC_ORCHESTRATOR_SYSTEM_PROMPT
-
-    from codaf.a2ui.engine import A2UIEngine
-
-    orch = AnthropicOrchestrator(
-        conn=db_conn,
-        workspace_host="https://ws.cloud.databricks.com",
-        a2ui_engine=A2UIEngine(workspace_host="ws.cloud.databricks.com", db=db_conn),
-    )
-    tools = orch._build_bounded_tools(
-        owner_user="owner-42",
-        team_id="default",
-        factory_id=None,
-        mode="plan_coding",
-        obo_token="obo",
-        emitted_envelopes=[],
-    )
-    tool_names = {t.name for t in tools}
-    assert "list_sandboxes" in tool_names
+    assert "list_sandboxes" in MAIN_AGENT_SYSTEM_PROMPT
+    assert "isolated Databricks Sandboxes" in MAIN_AGENT_SYSTEM_PROMPT

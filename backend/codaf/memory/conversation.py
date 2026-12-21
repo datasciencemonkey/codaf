@@ -21,6 +21,7 @@ Runs stay the durable history; the conversation is the operator talking to the a
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -131,6 +132,64 @@ async def ensure_owner_conversation(
             (conversation_id, team_id, owner, factory_id, mode, title[:160]),
         )
     return conversation_id
+
+
+async def append_turn_pair(
+    conn: DbTarget,
+    *,
+    conversation_id: str,
+    team_id: str,
+    owner_user: str,
+    factory_id: str | None,
+    next_seq: int,
+    user_blocks: list[dict[str, Any]],
+    assistant_blocks: list[dict[str, Any]],
+    input_tokens: int,
+    output_tokens: int,
+    principal: str = "owner_browser",
+) -> int:
+    """One finished turn as two ``codaf.turns`` rows (``next_seq``, ``next_seq + 1``): the
+    owner's prompt and the answer. Returns the user row's ``turn_id``."""
+    async with acquire_connection(conn) as db:
+        u_cur = await db.execute(
+            """
+            INSERT INTO codaf.turns
+              (conversation_id, team_id, launched_by, factory_id, seq, role,
+               content_blocks, principal)
+            VALUES (%s, %s, %s, %s, %s, 'user', %s::jsonb, %s)
+            RETURNING turn_id
+            """,
+            (
+                conversation_id,
+                team_id,
+                owner_user,
+                factory_id,
+                next_seq,
+                json.dumps(user_blocks),
+                principal,
+            ),
+        )
+        u_row = await u_cur.fetchone()
+        await db.execute(
+            """
+            INSERT INTO codaf.turns
+              (conversation_id, team_id, launched_by, factory_id, seq, role, content_blocks,
+               input_tokens, output_tokens, principal)
+            VALUES (%s, %s, %s, %s, %s, 'assistant', %s::jsonb, %s, %s, %s)
+            """,
+            (
+                conversation_id,
+                team_id,
+                owner_user,
+                factory_id,
+                next_seq + 1,
+                json.dumps(assistant_blocks),
+                input_tokens,
+                output_tokens,
+                principal,
+            ),
+        )
+    return int(u_row[0]) if u_row is not None else 0
 
 
 @dataclass(frozen=True, slots=True)

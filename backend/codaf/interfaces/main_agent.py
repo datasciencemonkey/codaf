@@ -2,10 +2,9 @@
 
 Issue 8 (#182) implements it as ``codaf.agentbricks.agent.AgentBricksMainAgent`` on an embedded
 Agent Bricks ``DurableAgentServer`` (OpenAI Agents SDK), built by the ``main_agent`` component
-slot. Since #257 it is the default on every target, Marketplace included
-(``CODAF_MAIN_AGENT=agentbricks``); retiring ``backend/codaf/llm/orchestrator.py`` follows in
-#257's second PR. The adapter exists so the embed can later
-move to a sibling app as a deployment change, not a rewrite (§16 O6).
+slot. Since #257 it is the only main agent (the orchestrator it replaced is retired). The
+adapter exists so the embed can later move to a sibling app as a deployment change, not a
+rewrite (§16 O6).
 
 Invariants every implementation keeps:
 
@@ -17,7 +16,7 @@ Invariants every implementation keeps:
   ``genie_ask`` uses the OBO token of the current request (``MainAgentTurn.obo_token``); since
   #221 it is how the agent itself answers data questions (one input, no modes: ``mode`` is
   metadata from older clients).
-  ``invoke_mcp_tool`` keeps the read-only allowlist; writes become Attention Queue items.
+  ``invoke_mcp_tool`` keeps the read-only allowlist; writes wait for the owner's approval.
 * **The Gate is never skipped.** ``dispatch_run(repo, intent)`` (#221) only creates a pending
   launch row naming one **unapproved** chat ticket (plus the repo's factory when the owner has
   none); the owner approves in the UI and the 6-check Gate runs as today. No tool can approve,
@@ -80,7 +79,7 @@ def validate_main_agent_tools(names: Iterable[str]) -> frozenset[str]:
 
 @dataclass(frozen=True, slots=True)
 class MainAgentTurn:
-    """One owner prompt. Mirrors today's ``AnthropicOrchestrator.run_turn`` inputs."""
+    """One owner prompt: who asked, what, and the request's OBO token (never shown)."""
 
     owner_user: str
     prompt: str

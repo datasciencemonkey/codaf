@@ -14,7 +14,8 @@ from typing import Any
 
 import httpx
 import psycopg
-from tests.agentbricks_support import MODEL, FakeGateway, text, tool_call
+import pytest
+from tests.agentbricks_support import MODEL, FakeGateway, refusal, text, tool_call
 
 from codaf.a2ui.engine import A2UIEngine
 from codaf.agentbricks.agent import AgentBricksMainAgent
@@ -27,7 +28,7 @@ from codaf.db.migrations import VERSIONED_MIGRATIONS
 from codaf.github.public_repo import PublicRepo
 from codaf.github.vault import GitHubTokenVault
 from codaf.interfaces.main_agent import MAIN_AGENT_TOOLS
-from codaf.llm.orchestrator import AnthropicOrchestrator
+from codaf.llm.ticket_drafter import TicketDrafter
 from codaf.memory.conversation import (
     ConversationSummaryStore,
     ensure_owner_conversation,
@@ -142,13 +143,13 @@ async def _agent_app(
     await db.execute(f"DROP SCHEMA IF EXISTS {AGENTBRICKS_SCHEMA} CASCADE")
     app = _app(db)
     engine = A2UIEngine(workspace_host="localhost:8000", db=db)
-    orch = AnthropicOrchestrator(conn=db, workspace_host=WS, a2ui_engine=engine)
     agent = AgentBricksMainAgent(
-        conn=db, orchestrator=orch, a2ui_engine=engine, workspace_host=WS,
+        conn=db, ticket_drafter=TicketDrafter(conn=db, workspace_host=WS), a2ui_engine=engine,
+        workspace_host=WS,
         engine=build_engine(pg_dsn), model=MODEL, transport=gateway.transport,
         repo_lookup=lookup,
     )
-    app.state.a2ui_engine, app.state.orchestrator, app.state.main_agent = engine, orch, agent
+    app.state.a2ui_engine, app.state.main_agent = engine, agent
     headers = {
         "X-Forwarded-User": OWNER,
         "X-Forwarded-Access-Token": "obo-220",
@@ -258,6 +259,34 @@ async def test_a_failed_turn_ends_with_its_error_in_plain_words_and_reads_back_a
     agent_turn = conversation["turns"][-1]
     assert (agent_turn["status"], agent_turn["error"], agent_turn["surface"]) == (
         "error", busy, None)
+
+
+@pytest.mark.parametrize(
+    ("step", "status", "error"),
+    [
+        # #257: the cut-off answer is the reply, under its alert, never an error
+        (text("The first half of an answer", finish="length"), "done", None),
+        (refusal(), "error", "The model declined that request. Try rewording it."),
+    ],
+)
+async def test_a_cut_off_reply_reads_back_as_the_answer_and_a_refusal_says_declined(
+    db_conn: psycopg.AsyncConnection, pg_dsn: str, step: dict, status: str, error: str | None
+) -> None:
+    app, agent, headers = await _agent_app(db_conn, pg_dsn, FakeGateway([step]))
+    try:
+        async with _client(app) as client:
+            frames = await _turn(client, headers, "Explain the runs in detail")
+            conversation = (await client.get("/api/conversation", headers=headers)).json()
+    finally:
+        await agent.aclose()
+
+    last = TurnView.model_validate([data for event, data in frames if event == "turn"][-1])
+    agent_turn = conversation["turns"][-1]
+    assert (last.status, last.error, agent_turn["status"], agent_turn["error"]) == (
+        status, error, status, error)
+    if status == "done":
+        card = json.dumps(agent_turn["surface"])
+        assert "Response Truncated" in card and "The first half of an answer" in card
 
 
 # --- Items 16, 17 and 19: the contract run stream --------------------------------------------

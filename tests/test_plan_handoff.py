@@ -1,14 +1,14 @@
-"""Issue #106: Plan Coding hand-off on real pgserver Postgres.
+"""Issue #106: the plan hand-off, driven by the main agent on real pgserver Postgres.
 
-A successful `plan_coding` `draft_tickets` turn ends with a server-built `Next step` section:
-a prefilled GitHub new-issue link (built only from the factory's validated repo), a copyable
-canonical Markdown body and ONE `sync_factory_issues` button. CoDAF itself never writes to
-GitHub while drafting, and one prompt still persists exactly one surface (#100).
+A turn whose `draft_tickets` call validated ends with a server-built `Next step` section: a
+prefilled GitHub new-issue link (built only from the factory's validated repo) and a copyable
+canonical Markdown body per ticket. Since #257 there is no sync button (the Floor has no issue
+sync): the section says to ask for a run in chat. CoDAF itself never writes to GitHub while
+drafting.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -17,31 +17,25 @@ import httpx
 import httpx2
 import psycopg
 import pytest
-from fastapi import FastAPI
+from tests.agentbricks_support import FakeGateway, text, tool_call
 
 from codaf.a2ui.engine import ALLOWED_ACTIONS, A2UIEngine, A2UIValidationError
-from codaf.app import create_main_app
-from codaf.auth.middleware import issue_csrf_token
-from codaf.config import load_settings
+from codaf.agentbricks.agent import AgentBricksMainAgent
+from codaf.agentbricks.prompt import MAIN_AGENT_SYSTEM_PROMPT
+from codaf.agentbricks.store import AGENTBRICKS_SCHEMA, build_engine
 from codaf.db.repos import FactoryConfig, FactoryRepo
 from codaf.github.client import GitHubClient
 from codaf.github.links import MAX_PREFILLED_URL_CHARS, trusted_new_issue_url
 from codaf.github.parser import parse_declared_paths, parse_depends_on
-from codaf.llm.orchestrator import (
-    DEFAULT_ORCHESTRATOR_MODEL,
-    STATIC_ORCHESTRATOR_SYSTEM_PROMPT,
-    AnthropicOrchestrator,
-)
+from codaf.interfaces.main_agent import MainAgentEventKind, MainAgentTurn
 from codaf.llm.plan_handoff import build_plan_handoff_blocks
-from codaf.protocols import FakeCredentialBroker
+from codaf.llm.ticket_drafter import TicketDrafter
 
 OWNER = "owner-42"
 FID = "f-plan"
 REPO = "datasciencemonkey/codaf"
-BASE_URL = "http://localhost:8000"
 WS_HOST = "ws.cloud.databricks.com"
 CLOSING = "Review the tickets above, then file each one on GitHub."
-SYNC_LABEL = "Sync issues into Attention Queue"
 
 TICKETS: list[dict[str, Any]] = [
     {
@@ -59,24 +53,6 @@ TICKETS: list[dict[str, Any]] = [
         "depends_on": [],
     },
 ]
-
-
-def _message(content: list[dict[str, Any]], stop_reason: str) -> dict[str, Any]:
-    return {
-        "id": "msg_handoff",
-        "type": "message",
-        "role": "assistant",
-        "model": DEFAULT_ORCHESTRATOR_MODEL,
-        "content": content,
-        "stop_reason": stop_reason,
-        "stop_sequence": None,
-        "usage": {"input_tokens": 40, "output_tokens": 20},
-    }
-
-
-def _tool_use(name: str, tool_input: dict[str, Any]) -> httpx2.Response:
-    block = {"type": "tool_use", "id": f"toolu_{name}", "name": name, "input": tool_input}
-    return httpx2.Response(200, json=_message([block], "tool_use"))
 
 
 PLANNER_BLOCKS = [
@@ -118,44 +94,79 @@ PLANNER_BLOCKS = [
 ]
 
 
-def _planner_handler(
-    *,
-    drafts: list[dict[str, Any]] | None = None,
-    render: bool = True,
-    seen: list[str] | None = None,
-):
-    """draft_tickets -> (render_surface) -> closing narration, per prompt."""
-    payload = {"tickets": drafts if drafts is not None else TICKETS}
+def _drafter_reply(drafts: list[dict[str, Any]]):
+    """The drafter's one Unity Gateway call: the tickets as its JSON-schema output."""
 
     def handler(request: httpx2.Request) -> httpx2.Response:
-        if seen is not None:
-            seen.append(str(request.url))
-        body = json.loads(request.content.decode("utf-8"))
-        if (body.get("output_config") or {}).get("format"):
-            text = json.dumps(payload)
-            return httpx2.Response(200, json=_message([{"type": "text", "text": text}], "end_turn"))
-        msgs = body["messages"]
-        last = msgs[-1]
-        answered = isinstance(last.get("content"), list) and any(
-            isinstance(b, dict) and b.get("type") == "tool_result" for b in last["content"]
-        )
-        if not answered:
-            return _tool_use("draft_tickets", {"request": "Add metrics", "target_factory_id": FID})
-        prev_tools = [
-            b.get("name")
-            for b in msgs[-2]["content"]
-            if isinstance(b, dict) and b.get("type") == "tool_use"
-        ]
-        if render and prev_tools == ["draft_tickets"]:
-            return _tool_use(
-                "render_surface",
-                {"title": "Plan: metrics", "blocks_json": json.dumps(PLANNER_BLOCKS)},
-            )
+        assert json.loads(request.content.decode("utf-8"))["output_config"]["format"]
         return httpx2.Response(
-            200, json=_message([{"type": "text", "text": CLOSING}], "end_turn")
+            200,
+            json={
+                "id": "msg_draft", "type": "message", "role": "assistant",
+                "model": "system.ai.claude-opus-5-5",
+                "content": [{"type": "text", "text": json.dumps({"tickets": drafts})}],
+                "stop_reason": "end_turn", "stop_sequence": None,
+                "usage": {"input_tokens": 40, "output_tokens": 20},
+            },
         )
 
     return handler
+
+
+async def _planner_turn(
+    db_conn: psycopg.AsyncConnection,
+    pg_dsn: str,
+    *,
+    drafts: list[dict[str, Any]] | None = None,
+    render: bool = True,
+) -> dict[str, Any]:
+    """draft_tickets -> (render_surface) -> closing narration; the turn's final card."""
+    async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as prep:
+        await prep.execute(f"DROP SCHEMA IF EXISTS {AGENTBRICKS_SCHEMA} CASCADE")
+    steps = [tool_call("draft_tickets", {"request": "Add metrics", "target_factory_id": FID})]
+    if render:
+        steps.append(
+            tool_call(
+                "render_surface",
+                {"title": "Plan: metrics", "blocks_json": json.dumps(PLANNER_BLOCKS)},
+            )
+        )
+    steps.append(text(CLOSING))
+    gateway = FakeGateway(steps)
+    a2ui = A2UIEngine(workspace_host=WS_HOST, db=db_conn)
+    drafter = TicketDrafter(
+        conn=db_conn,
+        workspace_host=f"https://{WS_HOST}",
+        transport=httpx2.MockTransport(_drafter_reply(TICKETS if drafts is None else drafts)),
+    )
+    agent = AgentBricksMainAgent(
+        conn=db_conn,
+        ticket_drafter=drafter,
+        a2ui_engine=a2ui,
+        workspace_host=f"https://{WS_HOST}",
+        engine=build_engine(pg_dsn),
+        transport=gateway.transport,
+    )
+    try:
+        events = [
+            e
+            async for e in agent.stream_turn(
+                MainAgentTurn(
+                    owner_user=OWNER, prompt="Add metrics", mode="plan_coding", factory_id=FID,
+                    obo_token="obo-106",
+                )
+            )
+        ]
+    finally:
+        await agent.aclose()
+        await drafter.aclose()
+    assert events[-1].payload["outcome"] == "ok"
+    [final] = [
+        e.payload["envelope"]
+        for e in events
+        if e.kind == MainAgentEventKind.SURFACE and e.payload.get("final")
+    ]
+    return final
 
 
 async def _seed_factory(db_conn: psycopg.AsyncConnection, *, repo: str = REPO) -> None:
@@ -178,18 +189,6 @@ async def _seed_factory(db_conn: psycopg.AsyncConnection, *, repo: str = REPO) -
         VALUES (%s, 10, 't1', %s, 'Existing prereq', 'h10', ARRAY['backend/codaf/app.py'], '{}')
         """,
         (FID, OWNER),
-    )
-
-
-def _orchestrator(
-    db_conn: psycopg.AsyncConnection, handler, *, engine: A2UIEngine | None = None
-) -> AnthropicOrchestrator:
-    return AnthropicOrchestrator(
-        conn=db_conn,
-        workspace_host=f"https://{WS_HOST}",
-        a2ui_engine=engine or A2UIEngine(workspace_host=WS_HOST, db=db_conn),
-        broker=FakeCredentialBroker(),
-        transport=httpx2.MockTransport(handler),
     )
 
 
@@ -238,20 +237,8 @@ def _buttons(node: dict[str, Any], call: str) -> list[dict[str, Any]]:
     ]
 
 
-def _sync_buttons(node: dict[str, Any]) -> list[dict[str, Any]]:
-    return [
-        b
-        for b in _buttons(node, "invoke_codaf_action")
-        if b["props"]["onClick"]["action"] == "sync_factory_issues"
-    ]
-
-
-async def _surface_ids(db_conn: psycopg.AsyncConnection, conv_id: str) -> list[str]:
-    cur = await db_conn.execute(
-        "SELECT DISTINCT surface_id FROM codaf.a2ui_surfaces WHERE conversation_id = %s",
-        (conv_id,),
-    )
-    return sorted(str(r[0]) for r in await cur.fetchall())
+def _codaf_actions(node: dict[str, Any]) -> list[str]:
+    return [b["props"]["onClick"]["action"] for b in _buttons(node, "invoke_codaf_action")]
 
 
 # ---------------------------------------------------------------------------- links & catalog
@@ -312,13 +299,12 @@ def test_catalog_allows_sync_factory_issues_and_still_rejects_unknown_actions() 
             )
 
 
-def test_system_prompt_explains_file_on_github_then_sync() -> None:
-    prompt = STATIC_ORCHESTRATOR_SYSTEM_PROMPT
-    assert "filed on GitHub" in prompt
-    assert "Sync issues into Attention Queue" in prompt
-    assert "Attention Queue" in prompt
-    # The old wording implied an approval path that does not exist for unfiled drafts
-    assert "once the owner approves them in the Control Plane" not in prompt
+def test_system_prompt_explains_file_on_github_and_asking_for_a_run_in_chat() -> None:
+    prompt = MAIN_AGENT_SYSTEM_PROMPT
+    assert "File on GitHub" in prompt
+    assert "A drafted ticket never runs by itself" in prompt and "Needs you" in prompt
+    # The screens and the sync button the Floor retired are gone from the prompt (#257)
+    assert "Attention Queue" not in prompt and "Sync issues" not in prompt
 
 
 # ---------------------------------------------------------------------------- handoff builder
@@ -327,7 +313,6 @@ def test_system_prompt_explains_file_on_github_then_sync() -> None:
 def test_oversized_body_falls_back_to_a_title_only_link_and_keeps_the_copyable_body() -> None:
     long_body = "## Goal\n" + ("x" * 9000) + "\n\nDepends on: none\n"
     blocks = build_plan_handoff_blocks(
-        factory_id=FID,
         repo=REPO,
         drafts=[{"title": "Huge ticket", "body": long_body}],
         github_host="github.com",
@@ -345,66 +330,64 @@ def test_oversized_body_falls_back_to_a_title_only_link_and_keeps_the_copyable_b
     assert [c["props"] for c in code] == [{"code": long_body, "language": "markdown"}]
 
 
-def test_handoff_skips_links_it_cannot_allowlist_but_keeps_body_and_sync() -> None:
+def test_handoff_skips_links_it_cannot_allowlist_but_keeps_the_body() -> None:
     drafts = [{"title": "T", "body": "## Goal\nG\n\nDepends on: none\n"}]
     # GHES host is not on the openUrl allowlist; a malformed repo cannot be linked at all
     for repo, host in ((REPO, "ghe.example.com"), ("not-a-repo", "github.com")):
         section = build_plan_handoff_blocks(
-            factory_id=FID, repo=repo, drafts=drafts, github_host=host, workspace_host=WS_HOST
+            repo=repo, drafts=drafts, github_host=host, workspace_host=WS_HOST
         )[-1]
         assert _buttons(section, "openUrl") == []
         assert [n["props"]["code"] for n in _walk(section) if n["component"] == "CodeBlock"] == [
             drafts[0]["body"]
         ]
-        assert len(_sync_buttons(section)) == 1
+        assert _codaf_actions(section) == []
     # And the result always validates against the custom catalog
     engine = A2UIEngine(workspace_host=WS_HOST)
     engine.create_structured_surface(
         title="ok",
         mode="plan_coding",
         blocks=build_plan_handoff_blocks(
-            factory_id=FID, repo=REPO, drafts=drafts, github_host="github.com",
-            workspace_host=WS_HOST,
+            repo=REPO, drafts=drafts, github_host="github.com", workspace_host=WS_HOST
         ),
     )
 
 
-# ---------------------------------------------------------------------------- orchestrator turns
+# ---------------------------------------------------------------------------- main agent turns
 
 
-async def test_plan_coding_draft_appends_server_built_handoff_after_narration(
-    db_conn: psycopg.AsyncConnection, github_spy: list[str]
+@pytest.mark.parametrize("render", [True, False])
+async def test_a_validated_draft_ends_the_card_with_the_server_built_handoff(
+    db_conn: psycopg.AsyncConnection, pg_dsn: str, github_spy: list[str], render: bool
 ) -> None:
     await _seed_factory(db_conn)
-    seen: list[str] = []
-    orch = _orchestrator(db_conn, _planner_handler(seen=seen))
-    res = await orch.run_turn(
-        owner_user=OWNER, mode="plan_coding", prompt="Add metrics", factory_id=FID,
-        obo_token="obo-106",
-    )
-    assert res.outcome == "ok"
-
-    # Zero CoDAF-side GitHub writes or HTTP calls: only the Unity AI Gateway was reached
+    final = await _planner_turn(db_conn, pg_dsn, render=render)
+    # Zero CoDAF-side GitHub writes or HTTP calls while drafting
     assert github_spy == []
-    assert seen and all(u.startswith(f"https://{WS_HOST}/ai-gateway/") for u in seen)
 
-    root = _root(res.envelope)
-    assert root["props"]["title"] == "Plan: metrics"
+    root = _root(final)
     ids = [c["id"] for c in root["children"]]
-    # LLM card first, then the closing narration, then the server-built hand-off LAST
-    assert ids == ["plan-metrics", "plan-table", "plan-actions", "final-narration-md",
-                   "handoff-section"]
-    assert root["children"][3]["props"]["text"] == CLOSING
+    if render:
+        # The agent's card first, then the closing narration, then the hand-off LAST
+        assert root["props"]["title"] == "Plan: metrics"
+        assert ids == ["plan-metrics", "plan-table", "plan-actions", "final-narration-md",
+                       "handoff-section"]
+        assert root["children"][3]["props"]["text"] == CLOSING
+        assert "Refine scope" in json.dumps(root)  # the agent's own quick replies survive
+    else:
+        assert root["props"]["title"] == "CoDAF Planner"
+        assert ids == ["answer-md", "handoff-section"]
 
-    section = _handoff(res.envelope)
+    section = _handoff(final)
     assert all(n["id"].startswith("handoff-") for n in _walk(section))
-    assert "LLM-made handoff" not in json.dumps(res.envelope)
-    assert "Next step" in json.dumps(section)
+    assert "LLM-made handoff" not in json.dumps(final)
+    intro = section["children"][0]["props"]["text"]
+    assert "Next step" in intro and f"validate {REPO}:" in intro and "Needs you" in intro
+    assert _codaf_actions(section) == []  # no sync button (#257)
 
     links = _buttons(section, "openUrl")
     assert [b["props"]["label"] for b in links] == ["File on GitHub ↗", "File on GitHub ↗"]
     bodies = [n["props"] for n in _walk(section) if n["component"] == "CodeBlock"]
-    assert len(bodies) == 2
     for ticket, link, code in zip(TICKETS, links, bodies, strict=True):
         url = link["props"]["onClick"]["url"]
         assert len(url) <= MAX_PREFILLED_URL_CHARS
@@ -415,150 +398,18 @@ async def test_plan_coding_draft_appends_server_built_handoff_after_narration(
         query = parse_qs(parsed.query)
         assert query["title"] == [ticket["title"]]
         body = query["body"][0]
-        # The prefilled body IS the canonical body, and it round-trips the sync parser
+        # The prefilled body IS the canonical body, and it round-trips the issue parser
         assert code == {"code": body, "language": "markdown"}
         assert parse_declared_paths(body) == ticket["declared_paths"]
         assert parse_depends_on(body) == ticket["depends_on"]
 
-    syncs = _sync_buttons(root)
-    assert len(syncs) == 1
-    assert syncs[0]["props"]["label"] == SYNC_LABEL
-    assert syncs[0]["props"]["onClick"]["payload"] == {"factory_id": FID}
-    assert section["children"][-1]["children"] == [syncs[0]]
-    # The LLM's own quick replies survive
-    assert "Refine scope" in json.dumps(root)
-
-    # One prompt, one persisted surface (#100)
-    assert await _surface_ids(db_conn, res.conversation_id) == [res.envelope["surface_id"]]
-
-
-async def test_handoff_is_appended_even_when_the_llm_renders_no_card(
-    db_conn: psycopg.AsyncConnection, github_spy: list[str]
-) -> None:
-    await _seed_factory(db_conn)
-    orch = _orchestrator(db_conn, _planner_handler(render=False))
-    res = await orch.run_turn(
-        owner_user=OWNER, mode="plan_coding", prompt="Add metrics", factory_id=FID,
-        obo_token="obo-106",
-    )
-    root = _root(res.envelope)
-    assert root["props"]["title"] == "CoDAF Planner"
-    assert [c["id"] for c in root["children"]] == ["answer-md", "handoff-section"]
-    assert root["children"][0]["props"]["text"] == CLOSING
-    assert len(_buttons(_handoff(res.envelope), "openUrl")) == 2
-    assert len(_sync_buttons(root)) == 1
-    assert github_spy == []
-
-
-async def test_no_handoff_on_ask_genie_turns(
-    db_conn: psycopg.AsyncConnection, github_spy: list[str]
-) -> None:
-    await _seed_factory(db_conn)
-    orch = _orchestrator(db_conn, _planner_handler())
-    res = await orch.run_turn(
-        owner_user=OWNER, mode="ask_genie", prompt="Add metrics", factory_id=FID,
-        obo_token="obo-106",
-    )
-    raw = json.dumps(res.envelope)
-    assert '"handoff-' not in raw
-    assert "sync_factory_issues" not in raw
-    assert github_spy == []
-
 
 async def test_no_handoff_when_draft_tickets_fails_validation(
-    db_conn: psycopg.AsyncConnection, github_spy: list[str]
+    db_conn: psycopg.AsyncConnection, pg_dsn: str, github_spy: list[str]
 ) -> None:
     await _seed_factory(db_conn)
     denied = [{**TICKETS[0], "declared_paths": [".github/workflows/ci.yml"]}]
-    orch = _orchestrator(db_conn, _planner_handler(drafts=denied))
-    res = await orch.run_turn(
-        owner_user=OWNER, mode="plan_coding", prompt="Edit CI", factory_id=FID,
-        obo_token="obo-106",
-    )
-    assert res.outcome == "ok"
-    raw = json.dumps(res.envelope)
+    raw = json.dumps(await _planner_turn(db_conn, pg_dsn, drafts=denied))
     assert '"handoff-' not in raw
-    assert "sync_factory_issues" not in raw
     assert "File on GitHub" not in raw
-    assert github_spy == []
-    assert await _surface_ids(db_conn, res.conversation_id) == [res.envelope["surface_id"]]
-
-
-# ---------------------------------------------------------------------------- async API (#100)
-
-
-def _build_app(db_conn: psycopg.AsyncConnection) -> FastAPI:
-    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER})
-    app = create_main_app(
-        settings=settings,
-        broker=FakeCredentialBroker(),
-    )
-    engine = A2UIEngine(workspace_host=WS_HOST, db=db_conn)
-    app.state.db_conn = db_conn
-    app.state.a2ui_engine = engine
-    app.state.orchestrator = _orchestrator(db_conn, _planner_handler(), engine=engine)
-    return app
-
-
-def _headers(app: FastAPI) -> dict[str, str]:
-    return {
-        "X-Forwarded-User": OWNER,
-        "Origin": BASE_URL,
-        "X-CoDAF-CSRF": issue_csrf_token(app.state.settings.csrf_secret, OWNER),
-        "X-Forwarded-Access-Token": "obo-106",
-    }
-
-
-async def test_async_plan_coding_persists_one_surface_per_prompt_with_the_handoff(
-    db_conn: psycopg.AsyncConnection, github_spy: list[str]
-) -> None:
-    await _seed_factory(db_conn)
-    app = _build_app(db_conn)
-    transport = httpx.ASGITransport(app=app, client=("203.0.113.5", 44444))
-    async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
-        started: list[dict[str, Any]] = []
-        conv_id = None
-        for prompt in ("Add metrics", "Split it smaller"):
-            resp = await client.post(
-                "/api/a2ui/turn",
-                json={
-                    "mode": "plan_coding",
-                    "prompt": prompt,
-                    "factory_id": FID,
-                    "conversation_id": conv_id,
-                    "async_mode": True,
-                },
-                headers=_headers(app),
-            )
-            assert resp.status_code == 202, resp.text
-            for task in list(getattr(app.state, "a2ui_turn_tasks", ())):
-                await asyncio.wait_for(task, timeout=5.0)
-            started.append(resp.json())
-            conv_id = resp.json()["conversation_id"]
-
-        assert await _surface_ids(db_conn, conv_id) == sorted(s["surface_id"] for s in started)
-        det = await client.get(f"/api/a2ui/conversations/{conv_id}", headers=_headers(app))
-        turns = det.json()["turns"]
-        assert [t["surface_id"] for t in turns] == [s["surface_id"] for s in started]
-        for turn in turns:
-            section = _handoff(turn["envelope"])
-            assert len(_buttons(section, "openUrl")) == 2
-            assert len(_sync_buttons(_root(turn["envelope"]))) == 1
-
-        # The event route never syncs GitHub for this action: the browser
-        # handles it client-side through the guarded sync route.
-        last_sid = turns[-1]["surface_id"]
-        surf = app.state.a2ui_engine.get_surface(last_sid)
-        ev = await client.post(
-            "/api/a2ui/event",
-            json={
-                "surface_id": last_sid,
-                "expected_seq": surf.current_seq,
-                "action": "sync_factory_issues",
-                "payload": {"factory_id": FID},
-            },
-            headers=_headers(app),
-        )
-        assert ev.status_code == 200, ev.text
-        assert ev.json() == {"ok": True, "action": "sync_factory_issues", "surface_id": last_sid}
     assert github_spy == []

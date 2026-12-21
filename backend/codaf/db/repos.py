@@ -189,10 +189,10 @@ class FactoryRepo:
         }
 
 
-# `dispatch_run` proposals (#182, #184): resolved only by the owner in the Attention Queue
+# `dispatch_run` proposals (#182, #184): resolved only by the owner in Needs you
 MAIN_AGENT_INTAKE_SOURCE = "main_agent"
 MAX_PROPOSAL_ISSUES = 50
-# Pending proposals at once: the Attention Queue lists exactly this many, so none is hidden
+# Pending proposals at once: Needs you lists exactly this many, so none is hidden
 MAX_PENDING_PROPOSALS = 50
 # #221: a run the owner asks for in chat (`dispatch_run(repo, intent)`) has no GitHub issue. Its
 # ticket is numbered above every real issue number, so (factory_id, issue_number) stays unique and

@@ -14,7 +14,7 @@ and the pitfalls found while building them.
   - `codaf.execution.worker_bootstrap` (issue 6, a package): `prepare_worker`
   - `codaf.publisher.run_publisher` (#145): `publisher` (gets `ctx.github_vault`)
   - `codaf.agentbricks` (#182): `main_agent` (built last; gets `ctx.a2ui_engine`, `ctx.genie`,
-    `ctx.orchestrator`; None unless `CODAF_MAIN_AGENT=agentbricks`; attached to the main app only)
+    `ctx.ticket_drafter`; always built since #257; attached to the main app only)
 - A listed module that does not exist yet is skipped (`ModuleNotFoundError.name` equals the module
   or a parent package). If the provider's **own** imports fail, the error propagates, so a broken
   provider never quietly falls back to the default.

@@ -86,7 +86,7 @@ async def test_path_a_launch_persists_intake_404s_unknown_factory_and_drafts_via
         rows = await cur.fetchall()
         assert len(rows) == 1 and rows[0][0] == "path_a"
 
-        # 3. Draft tickets calls TicketService when orchestrator is absent
+        # 3. Draft tickets calls TicketService when no ticket drafter is attached
         r_draft = await client.post(
             "/path-a/tickets/draft",
             json={"factory_id": "f1", "prompt": "Add cursor follow"},
@@ -137,6 +137,33 @@ async def test_path_a_launch_persists_intake_404s_unknown_factory_and_drafts_via
 
         # 7. Path A exposes no /openapi.json route (strictly 6 routes)
         assert (await client.get("/openapi.json")).status_code == 404
+
+
+async def test_path_a_ask_answers_from_genie_one_as_the_owner_with_no_main_agent() -> None:
+    """#257: with the orchestrator retired, Path A's non-coding ask goes straight to Genie One
+    (the main agent never serves Path A), with the broker's token (no OBO on the socket)."""
+
+    class _Genie:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        async def ask_and_poll(self, **kw: object) -> dict:
+            self.calls.append(kw)
+            return {"status": "completed", "response": {"text": "Three tables: a, b and c."}}
+
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    app = create_path_a_app(settings=settings, broker=FakeCredentialBroker())
+    app.state.genie_client = genie = _Genie()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://path-a.local"
+    ) as client:
+        r = await client.post("/path-a/ask", json={"factory_id": "f1", "query": "What tables?"})
+    assert r.status_code == 200
+    assert r.json()["status"] == "answered"
+    assert r.json()["answer"] == "Three tables: a, b and c."
+    assert genie.calls[0]["question"] == "What tables?"
+    assert genie.calls[0]["owner_user"] == "owner-42"
+    assert genie.calls[0].get("obo_token") is None
 
 
 async def test_path_a_follow_long_polls_codaf_events_with_cursor_and_cli_handles_missing_socket(

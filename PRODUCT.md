@@ -42,7 +42,7 @@ What a neighbouring product cannot truthfully copy:
 - Every visitor is already authenticated by the Databricks Apps proxy. There is no anonymous public visitor.
 - Four validation tracks: Connected ISV (PIRR), MCPM, Built-On, Delta Sharing (PWAF).
 - Partner skills come from the Partner AI Dev-Kit (18 Agent Skills plus the `validate_pwaf` tool). Skills can be added any time without a redeploy.
-- Existing workstation views: Attention Queue, Chat, Factories & Runs, Settings. The Browser Terminal is behind a flag, off on every target.
+- The app is one screen, the Floor (#249): the runs as bays, Needs you (approvals), Shipped, the agent panel (one chat input, the Agent Bricks main agent, #257), Connections and the Agent sheet. The old workstation views (Attention Queue, Chat, Factories & Runs, Settings) are retired. The Browser Terminal is behind a flag, off on every target.
 - Distribution: a Databricks Labs project first; a Marketplace app if the Marketplace PM approves.
 
 ## Capabilities and Constraints

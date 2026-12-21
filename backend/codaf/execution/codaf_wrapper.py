@@ -267,8 +267,8 @@ _SESSION_ID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
 APPROVAL_QUESTION = (
-    "PartyFact's guard blocked {n} call(s) in this attempt. Approve or reject each one in the "
-    "Attention Queue; the run then continues in a new attempt."
+    "PartyFact's guard blocked {n} call(s) in this attempt. Approve or reject each one in "
+    "Needs you; the run then continues in a new attempt."
 )
 WIP_COMMIT_MESSAGE = "PartyFact: work in progress before the owner's decision"
 
