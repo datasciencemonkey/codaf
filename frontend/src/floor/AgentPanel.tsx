@@ -318,11 +318,13 @@ export function AgentPanel({
   }, [size, phone, scope]);
 
   // Hand-off FLIP: from the centre composer's box to this one's, translation only (no text
-  // scaling), 420 ms on the one curve; reduced motion skips it (`scope.play`)
+  // scaling), 420 ms on the one curve; reduced motion skips it (`scope.play`). Opening from the
+  // pill and closing to it fly the same way: the pill rests in the window's corner, or where the
+  // owner put it, and the dock in the gutter (#265)
   useLayoutEffect(() => {
     const from = handoffFrom.current;
     const foot = panelRef.current?.querySelector<HTMLElement>(".fp-agent-foot");
-    if (!open || held || !from || !foot) return;
+    if (held || !from || !foot) return;
     handoffFrom.current = null;
     const to = foot.getBoundingClientRect();
     if (!to.width) return;
@@ -332,10 +334,29 @@ export function AgentPanel({
   }, [open, held, scope]);
 
   const resize = useCallback((next: AgentSize) => dispatch({ type: "resize", size: next }), []);
-  const openPanel = useCallback(() => {
+  // Where the composer was, for the flight, when this open or close really moves it
+  const sizeNow = useRef(size);
+  sizeNow.current = size;
+  const flyFrom = useCallback(
+    (opening: boolean) => {
+      if (phone || (sizeNow.current === "pill") !== opening) return;
+      const foot = panelRef.current?.querySelector<HTMLElement>(".fp-agent-foot");
+      if (foot) handoffFrom.current = foot.getBoundingClientRect();
+    },
+    [phone]
+  );
+  const openUp = useCallback(() => {
+    flyFrom(true);
     dispatch({ type: "open" });
+  }, [flyFrom]);
+  const closeDown = useCallback(() => {
+    flyFrom(false);
+    dispatch({ type: "close" });
+  }, [flyFrom]);
+  const openPanel = useCallback(() => {
+    openUp();
     composerRef.current?.focus();
-  }, []);
+  }, [openUp]);
 
   // ⌘J (Ctrl+J) closes and opens it; ⌘. (Ctrl+.) steps it wider, from Full back to the dock
   useEffect(() => {
@@ -344,7 +365,7 @@ export function AgentPanel({
       const key = e.key.toLowerCase();
       if (key === "j") {
         e.preventDefault();
-        if (open) dispatch({ type: "close" });
+        if (open) closeDown();
         else openPanel();
       } else if (key === "." && open && !phone) {
         e.preventDefault();
@@ -353,7 +374,7 @@ export function AgentPanel({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, phone, size, resize, openPanel]);
+  }, [open, phone, size, resize, openPanel, closeDown]);
 
   // Before showing something on the Floor, get out of its way
   const uncover = useCallback(() => {
@@ -386,7 +407,7 @@ export function AgentPanel({
       if (action === "run_genie_followup") {
         if (typeof payload.prompt !== "string" || !payload.prompt.trim()) return;
         const text = payload.prompt;
-        dispatch({ type: "open" });
+        openUp();
         setPrefill((p) => ({ text, key: (p?.key ?? 0) + 1 }));
         return;
       }
@@ -399,7 +420,7 @@ export function AgentPanel({
       notify(reply.ok ? "Saved as a suggestion. Review it in Agent settings." : reply.error, reply.ok ? "ok" : "err");
       if (reply.ok) void refreshAll();
     },
-    [api, csrfToken, notify, refreshAll]
+    [api, csrfToken, notify, refreshAll, openUp]
   );
 
   // Edge drag: the panel follows the pointer, then settles on the nearest size
@@ -525,7 +546,7 @@ export function AgentPanel({
               <button type="button" className="fp-icon-btn" aria-label="Agent settings" title="Agent settings" onClick={onOpenSettings}>
                 <SlidersIcon size={14} />
               </button>
-              <button type="button" className="fp-icon-btn" aria-label="Close the agent panel" title="Close (⌘J)" onClick={() => dispatch({ type: "close" })}>
+              <button type="button" className="fp-icon-btn" aria-label="Close the agent panel" title="Close (⌘J)" onClick={closeDown}>
                 <CloseIcon size={14} />
               </button>
             </div>
@@ -609,7 +630,7 @@ export function AgentPanel({
             busy={conversation.busy}
             notReadyReason={notReady}
             onSend={conversation.send}
-            onType={() => dispatch({ type: "open" })}
+            onType={openUp}
             prefill={prefill}
           />
         </div>
