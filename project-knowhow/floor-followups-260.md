@@ -100,6 +100,24 @@ Builds on `floorplan-s9-249.md` (the flip), `github-gate-258.md` (`connect_githu
   `assets/logo.png` to `assets/logo.pn` / `g`. Now the path has `<wbr>` after each slash,
   `overflow-wrap: break-word`, and under 640 px the size sits under the path (`grid-row: 2`).
 
+## The focused bay (the owner's screenshots, 2026-12-21)
+- **"Watch live in Omni ↗" leads the focused bay** while `omni_session.state === "live"` on an
+  allowed https host (`OmniWatch` in `RunLinks.tsx`, the first child of `RunDetail`). It draws in
+  with the link reveal (`useArrived`: only when it turns live while the bay is open), and the
+  Floor's live region already says "Run NN: its Omni session is live." once, so the bay adds no
+  second live region. Ended, it goes; the footer says "Omni session ↗ · ended 11:03".
+- **The focused title never overlaps the state and close button.** `.fp-run-repo` was
+  `flex: none` (its base rule), so a repo with no spaces (a URL) kept its max-content width and
+  ran under "Waiting for you · just now ×". Focused, the repo is its own line
+  (`flex: 0 0 100%`, `max-width: none`, one line with an ellipsis; its base `max-width: 60%` had
+  let the intent onto the repo's line) and the separator is visually hidden, so the button's
+  name still reads "owner/name · what it checks".
+- **The agent's own words read as prose** (`feedVoice`): Claude `assistant` and `result` lines
+  (the server already picks their text) and Codex `item.completed` `agent_message` span the
+  feed's width under their time and kind in the reading face (`data-voice="agent"`). A Codex
+  `command_execution` reads `$ <command>`. Everything else stays in the mono columns; an
+  `assistant` line that is still JSON (a tool call with no text) is not prose.
+
 ## Pitfalls
 - **An optional parameter on a click handler gets the event.** `reviewNeedsYou(card?)` passed
   straight as `onClick` received the MouseEvent as `card` (TypeError in `cardAnchorId`); TS
