@@ -1,0 +1,46 @@
+{
+  "openapi": "3.1.0",
+  "info": {"title": "Fixture", "version": "1"},
+  "paths": {
+    "/api/runs": {
+      "get": {
+        "tags": ["runs"],
+        "parameters": [
+          {"name": "team", "in": "query", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Run"}}}
+          }
+        }
+      }
+    },
+    "/api/runs/{run_id}": {
+      "get": {
+        "parameters": [
+          {"name": "run_id", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {"200": {"description": "OK"}}
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Run": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["run_id", "repo", "state", "track", "note", "owner"],
+        "properties": {
+          "run_id": {"type": "integer", "title": "Run Id"},
+          "seq": {"type": "integer"},
+          "repo": {"type": "string", "maxLength": 100},
+          "state": {"type": "string", "enum": ["queued", "running"]},
+          "track": {"anyOf": [{"type": "string", "enum": ["a", "b"]}, {"type": "null"}]},
+          "note": {"type": "string"},
+          "owner": {"type": "string"}
+        }
+      }
+    }
+  }
+}

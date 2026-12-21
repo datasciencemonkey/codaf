@@ -1,0 +1,53 @@
+{
+  "openapi": "3.1.0",
+  "info": {"title": "Fixture", "version": "1"},
+  "paths": {
+    "/api/health": {"get": {"responses": {"200": {"description": "OK"}}}},
+    "/api/runs": {
+      "get": {
+        "tags": ["runs"],
+        "parameters": [
+          {"name": "limit", "in": "query", "required": false, "schema": {"type": "integer"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Run"}}}
+          }
+        }
+      }
+    },
+    "/api/runs/{run_id}": {
+      "get": {
+        "parameters": [
+          {"name": "run_id", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {"200": {"description": "OK"}}
+      },
+      "delete": {
+        "parameters": [
+          {"name": "run_id", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {"204": {"description": "Deleted"}}
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Run": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["run_id", "seq", "repo", "state", "track", "title"],
+        "properties": {
+          "run_id": {"type": "string", "title": "Run Id"},
+          "seq": {"type": "integer"},
+          "repo": {"type": "string"},
+          "state": {"type": "string", "enum": ["queued", "running", "done"]},
+          "track": {"anyOf": [{"type": "string", "enum": ["a", "b"]}, {"type": "null"}]},
+          "title": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+          "note": {"type": "string"}
+        }
+      }
+    }
+  }
+}
