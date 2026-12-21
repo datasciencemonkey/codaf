@@ -63,7 +63,9 @@ function verificationLink(uri: string, allowedHosts: readonly string[]): { href:
 
 /** An address that wraps after a "/" or a "." rather than mid-word (long workspace hosts). */
 function breakable(address: string): ReactNode[] {
-  return address.split(/(?<=[/.])/).flatMap((part, i) => (i === 0 ? [part] : [<wbr key={i} />, part]));
+  // No lookbehind: Safari before 16.4 throws a SyntaxError on one, which would blank the page
+  const parts = address.match(/[^/.]*[/.]|[^/.]+$/g) ?? [address];
+  return parts.flatMap((part, i) => (i === 0 ? [part] : [<wbr key={i} />, part]));
 }
 
 function OutArrow() {
@@ -121,8 +123,9 @@ function Steps({
     }, selectCode);
   };
 
-  const waiting = flow.step === "waiting";
-  const confirm = flow.step === "enter_confirmation";
+  // Step 3 follows the provider: GitHub only waits; Databricks always takes the confirmation code
+  const waiting = provider === "github";
+  const confirm = provider === "databricks";
   return (
     <>
       <ol className="fp-dcc-steps" aria-label={provider === "github" ? "Connect GitHub" : "Sign in with a code"}>
@@ -172,44 +175,42 @@ function Steps({
             </p>
           </div>
         </li>
-        {(waiting || confirm) && (
-          <li className="fp-dcc-step" data-done="false" data-waiting={waiting || undefined}>
-            <span className="fp-dcc-node" aria-hidden="true">3</span>
-            <div className="fp-dcc-body">
-              {waiting ? (
-                <p className="fp-dcc-say">Waiting for you to approve on {site}.</p>
-              ) : (
-                <form
-                  className="fp-dcc-confirm"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    onConfirm?.(code);
-                  }}
-                >
-                  <label className="fp-dcc-say" htmlFor={inputId}>
-                    Enter the confirmation code
-                  </label>
-                  <span className="fp-dcc-confirm-row">
-                    <input
-                      id={inputId}
-                      ref={inputRef}
-                      className="fp-dcc-input"
-                      value={code}
-                      onChange={(e) => setCode(e.target.value)}
-                      autoComplete="one-time-code"
-                      autoCapitalize="characters"
-                      spellCheck={false}
-                      maxLength={64}
-                    />
-                    <button type="submit" className="fp-dcc-btn" disabled={confirming}>
-                      {confirming ? "Confirming…" : "Confirm"}
-                    </button>
-                  </span>
-                </form>
-              )}
-            </div>
-          </li>
-        )}
+        <li className="fp-dcc-step" data-done="false" data-waiting={waiting || undefined}>
+          <span className="fp-dcc-node" aria-hidden="true">3</span>
+          <div className="fp-dcc-body">
+            {waiting ? (
+              <p className="fp-dcc-say">Waiting for you to approve on {site}.</p>
+            ) : (
+              <form
+                className="fp-dcc-confirm"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  onConfirm?.(code);
+                }}
+              >
+                <label className="fp-dcc-say" htmlFor={inputId}>
+                  Enter the confirmation code
+                </label>
+                <span className="fp-dcc-confirm-row">
+                  <input
+                    id={inputId}
+                    ref={inputRef}
+                    className="fp-dcc-input"
+                    value={code}
+                    onChange={(e) => setCode(e.target.value)}
+                    autoComplete="one-time-code"
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                    maxLength={64}
+                  />
+                  <button type="submit" className="fp-dcc-btn" disabled={confirming}>
+                    {confirming ? "Confirming…" : "Confirm"}
+                  </button>
+                </span>
+              </form>
+            )}
+          </div>
+        </li>
       </ol>
       <p className="fp-dcc-foot">
         <span>
@@ -219,7 +220,7 @@ function Steps({
           </time>
           .
         </span>
-        <button type="button" className="fp-text-btn" onClick={onCancel}>
+        <button type="button" className="fp-text-btn" onClick={onCancel} disabled={confirming}>
           Cancel
         </button>
       </p>

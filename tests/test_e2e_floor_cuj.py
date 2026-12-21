@@ -123,6 +123,7 @@ def test_floor_preview_shell_in_real_chrome(
     import codaf.runtime as runtime
 
     monkeypatch.setattr(runtime, "COMPONENTS", runtime.build_component_registry())
+    _GITHUB.update(approved=False, polls=0)
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
@@ -270,8 +271,11 @@ def test_floor_preview_shell_in_real_chrome(
                 _GITHUB["approved"] = True
                 connected = gh_card.locator(".fp-dcc-line", has_text="Connected as cuj-dev")
                 connected.wait_for(timeout=10_000)
-                conn_label = page.locator(".fp-conn").get_attribute("aria-label") or ""
-                assert "GitHub connected" in conn_label, conn_label
+                # The card reveals from the poll reply; the top bar follows the Connections re-read
+                page.wait_for_function(
+                    "document.querySelector('.fp-conn').getAttribute('aria-label')"
+                    ".includes('GitHub connected')"
+                )
                 db_card.get_by_label("Enter the confirmation code").fill(
                     idp.confirmation_code_for(db_code.inner_text())
                 )

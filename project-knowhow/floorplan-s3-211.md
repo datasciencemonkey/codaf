@@ -32,6 +32,16 @@ plain-words helpers in `floor/connectionsText.ts`.
 - **Blips keep polling.** Network errors, 429 and 5xx reschedule; the vault keeps the pending flow
   on those (`vault.py`). Only a definitive 400 (`access_denied`, `expired_token`, unknown flow) ends
   the flow, in plain words (`githubPollProblem`).
+- **"Already authenticated" is success.** Once the vault holds a token, every poll answers 400
+  "GitHub session is already authenticated; clear it first" (`vault.py`), and `/auth/start` never
+  checks first. A lost "authenticated" reply, a cancel racing the winning poll, or a connection
+  made in another tab would otherwise strand the owner behind "Start again" until a reload. The
+  hook treats it as connected, and any flow that ends with a problem re-reads the Connections view
+  (that slice has no `poll`; only `refreshAll` reloads it otherwise). Found by the #211 review.
+- **Don't trust `step` for behaviour.** A view flow may name any of `show_code`,
+  `enter_confirmation`, `waiting`: GitHub flows are polled whatever the step, and the Databricks
+  card always offers the confirmation input. Cancel is disabled while a confirmation is in flight,
+  so it can't drop a sign-in the server already accepted.
 - **Expiry is a timer at `expires_at`**, not a check on the next render: the steps close with
   "That sign-in expired. Start again." even when nothing else moves. `expires_at` is `now +
   expires_in` from the start reply; `api/secureCode.ts` now parses `expires_in` (`CodeFlow.expiresIn`)
@@ -55,6 +65,10 @@ plain-words helpers in `floor/connectionsText.ts`.
   ring; `input { min-width: 190px }`). `.fp-dcc-input` resets both.
 - **Long workspace hosts** wrapped mid-word with `overflow-wrap: anywhere`; the address now carries
   `<wbr>` after each "/" and "." (`breakable()`), and `anywhere` is only the last resort.
+- **No regex lookbehind in `src/`.** Vite 6 keeps esbuild's safari14 target and turns `/(?<=…)/`
+  into `new RegExp(...)`, which throws a SyntaxError on Safari before 16.4 when it runs; `src/` has
+  no error boundary, so the whole page blanks. `breakable()` uses a `match` instead. Check with
+  `grep -E '\(\?<[=!]' dist/assets/*.js`.
 - **A re-sign-in is not a disconnection.** Starting "Sign in again" while signed in drew the dot as
   pending and un-joined the hairline; runs keep going meanwhile, so the dot stays on.
 - **Style guard.** `styles.test.ts` now reads `floor.css` plus every `floor/*.styles.css` (the
@@ -72,6 +86,9 @@ plain-words helpers in `floor/connectionsText.ts`.
   `GitHubTokenVault` on `httpx.MockTransport`: `/login/device/code` (interval 1), then
   `authorization_pending` until the test sets `_GITHUB["approved"]`, then a fake token and `/user`.
   Wait for a pending poll explicitly: with a 1 s interval the first one may not have fired yet.
+  Reset the module-level `_GITHUB` at the start of the test (a rerun would start approved), and
+  *wait* for the top bar's label: the card reveals from the poll reply one Connections re-read
+  before the top bar does.
   Databricks uses the loopback `SecureCodeIdP` (`confirmation_code_for(user_code)`). Grant
   `clipboard-read`/`-write` to check Copy with `navigator.clipboard.readText()`. Never click
   "Open …": the new tab would be a foreign request.

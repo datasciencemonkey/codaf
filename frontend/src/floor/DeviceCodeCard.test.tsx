@@ -94,6 +94,8 @@ describe("DeviceCodeCard", () => {
       />
     );
     expect((screen.getByRole("button", { name: "Confirming…" }) as HTMLButtonElement).disabled).toBe(true);
+    // A confirmation already on its way can't be thrown away by Cancel
+    expect((screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText("That code didn't match. 2 tries left.")).toBeTruthy();
   });
 

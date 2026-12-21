@@ -130,8 +130,10 @@ export function useConnectionFlows(session: Session, connections: ViewState<Conn
         ghGen.current += 1;
         setGh((s) => ({ ...s, ...ended }));
       }
+      // The view may be behind what really happened (a reply that was dropped): read it again
+      if (error !== null) void reread(() => {});
     },
-    [dismiss]
+    [dismiss, reread]
   );
 
   // --- GitHub -------------------------------------------------------------------------------
@@ -147,7 +149,8 @@ export function useConnectionFlows(session: Session, connections: ViewState<Conn
     [dismiss, reread]
   );
 
-  const pollingId = ghFlow?.step === "waiting" ? ghFlow.flow_id : null;
+  // Any step the contract allows: a GitHub flow only ever waits on the owner approving
+  const pollingId = ghFlow?.flow_id ?? null;
   useEffect(() => {
     if (!pollingId || !csrfToken) return;
     let stopped = false;
@@ -166,6 +169,8 @@ export function useConnectionFlows(session: Session, connections: ViewState<Conn
       inFlight = false;
       if (stopped) return;
       if (reply === null || (!reply.ok && transient(reply.status))) return schedule(ghInterval.current * 1000);
+      // The vault already holds a token (a lost "authenticated" reply, or another tab): connected
+      if (!reply.ok && /already authenticated/i.test(reply.error)) return connectedGitHub(pollingId, null);
       if (!reply.ok) return endFlow("github", pollingId, githubPollProblem(reply.error));
       const p = reply.data ?? {};
       if (p.status === "authenticated") return connectedGitHub(pollingId, p.login ?? null);

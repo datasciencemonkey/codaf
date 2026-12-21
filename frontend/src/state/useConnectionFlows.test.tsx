@@ -114,6 +114,21 @@ describe("useConnectionFlows", () => {
     expect(count(api, "POST /api/github/auth/poll")).toBe(2);
   });
 
+  it("shows GitHub connected when a poll finds it already is (a lost reply, or connected in another tab)", async () => {
+    const api = createFakeApi("firstRun", { now: NOW });
+    await mount(api);
+    act(() => flows.startGitHub());
+    await tick();
+    // The vault's answer once it holds a token (backend/codaf/github/vault.py)
+    api.fake.world.github.login = "partner-dev";
+    api.fake.world.failures["POST /api/github/auth/poll"] = {
+      status: 400,
+      body: { detail: "GitHub session is already authenticated; clear it first" },
+    };
+    await tick(2_000);
+    expect(flows.github).toMatchObject({ state: "connected", login: "partner-dev", flow: null, error: null });
+  });
+
   it("picks up flows already in progress, ends each at its expiry, and never brings back a cancelled one", async () => {
     const api = createFakeApi("connecting", { now: NOW });
     api.fake.world.github.pollsUntilAuth = 1_000;
