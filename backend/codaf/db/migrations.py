@@ -619,6 +619,30 @@ MIGRATION_V173_SQL: tuple[str, ...] = (
     """,
 )
 
+MIGRATION_V174_SQL: tuple[str, ...] = (
+    # #266, beside cancel and retry (api/attention.py): the owner archives a finished run's
+    # attempt chain off the Floor (codaf.api.run_archive); restore sets it back to NULL.
+    "ALTER TABLE codaf.runs ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ",
+    # One audit row per run the owner deleted for good (its other rows are gone). It also keeps
+    # what still counts after the delete: the bay numbers (started_at), Gate #5's daily spend
+    # (usd_spent) and the tickets a done run satisfied (issue_number, state).
+    """
+    CREATE TABLE IF NOT EXISTS codaf.run_deletions (
+        run_id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        factory_id TEXT NOT NULL,
+        issue_number INT NOT NULL,
+        attempt INT NOT NULL,
+        state TEXT NOT NULL,
+        usd_spent NUMERIC(10, 4) NOT NULL,
+        started_at TIMESTAMPTZ NOT NULL,
+        deleted_by TEXT NOT NULL,
+        deleted_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+)
+
 # --- PartyFact build-plan issue 8 (embed the MainAgent, #182/#184): versions 181–189 ---------
 MIGRATION_V181_SQL: tuple[str, ...] = (
     # #184: the MCP service a write was queued for. Approval executes on exactly this service
@@ -822,6 +846,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (171, "events_run_indexes", MIGRATION_V171_SQL),
     (172, "run_approval_requests", MIGRATION_V172_SQL),
     (173, "judge_flag_dismissals", MIGRATION_V173_SQL),
+    (174, "run_archive_and_deletions", MIGRATION_V174_SQL),
     (181, "mcp_write_approval_service", MIGRATION_V181_SQL),
     (182, "conversation_summaries", MIGRATION_V182_SQL),
     (183, "chat_ticket_and_run_intent", MIGRATION_V183_SQL),
