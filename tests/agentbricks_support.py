@@ -88,7 +88,7 @@ class FakeGateway:
     requests: list[dict[str, Any]] = field(default_factory=list)
     status: int = 200
     fail_from: int = 1  # with status != 200, the first failing call (1-based)
-    summary: str = "The owner and the agent talked."
+    summary: str | list[dict[str, Any]] = "The owner and the agent talked."
     summary_requests: list[dict[str, Any]] = field(default_factory=list)
 
     def __call__(self, request: httpx2.Request) -> httpx2.Response:

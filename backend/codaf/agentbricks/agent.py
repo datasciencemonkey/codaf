@@ -66,6 +66,7 @@ from codaf.agentbricks.memory import (
     SUMMARY_MAX_TOKENS,
     SUMMARY_MODE,
     MemoryPolicy,
+    reply_text,
     summary_messages,
 )
 from codaf.agentbricks.store import build_runtime_store, owner_session, owner_session_id
@@ -587,14 +588,14 @@ class AgentBricksMainAgent:
                 )
             except Exception as exc:
                 logger.warning("Summary usage not recorded (%s)", type(exc).__name__)
-            text = response.choices[0].message.content if response.choices else None
+            text = reply_text(response.choices[0].message.content) if response.choices else ""
             secrets = tuple(t for t in {token, turn.obo_token or ""} if t)
             await store.save(
                 owner=owner,
                 team_id=turn.team_id,
                 factory_id=turn.factory_id,
                 conversation_id=conversation_id,
-                summary=redact(str(text or ""), secrets),
+                summary=redact(text, secrets),
                 through_seq=batch[-1].last_seq,
                 model=policy.summary_model,
             )
