@@ -46,10 +46,11 @@ describe("RunBay", () => {
     expect(onFocus.mock.calls).toEqual([["run_08conn"], ["run_08conn"]]);
   });
 
-  it("drops the repo inside its lane and offers Try again once it stopped", () => {
-    const stopped = fakeRunView({ run_id: "run_03", seq: 3, state: "failed", stage: "working", can_cancel: false, can_retry: true });
+  it("drops the repo inside its lane, shows hidden characters, and offers Try again once it stopped", () => {
+    // What a run checks is agent-written: a character that would reorder it shows as its code point
+    const stopped = fakeRunView({ run_id: "run_03", seq: 3, intent: "check the\u202e User-Agent", state: "failed", stage: "working", can_cancel: false, can_retry: true });
     const { onRetry } = bay({ run: stopped, showRepo: false });
-    expect(screen.getByRole("button", { name: "check the User-Agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "check the U+202E User-Agent" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Cancel/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Try again: run 03" }));
     expect(onRetry).toHaveBeenCalledWith(stopped);

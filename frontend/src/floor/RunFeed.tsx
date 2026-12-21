@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import type { RunEventView } from "../api/types";
+import { AgentText } from "./ApprovalCard";
 import { clockTime } from "./runsModel";
 import type { RunEvents } from "./useRunEvents";
 import "./runs.styles.css";
@@ -72,7 +73,9 @@ export function RunFeed({ events, status }: RunEvents) {
                   {clockTime(e.at, true) ?? ""}
                 </time>
                 <span className="fp-feed-kind">{e.guardrail ? GUARD_WORD[e.guardrail] : e.kind}</span>
-                <span className="fp-feed-text">{e.text}</span>
+                <span className="fp-feed-text">
+                  <AgentText text={e.text} />
+                </span>
               </li>
             ))}
           </ol>

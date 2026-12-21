@@ -2,6 +2,7 @@ import type { ReactNode, Ref } from "react";
 import type { RunView } from "../api/types";
 import { trackInfo } from "../home/tracks";
 import { judgeScore, parseEvidence, type EvidencePackData } from "../runs/RunResults";
+import { AgentText } from "./ApprovalCard";
 import { CellGlyph } from "./CellGlyph";
 import { RunFeed } from "./RunFeed";
 import { OutLink, RunLinks, safeUrl } from "./RunLinks";
@@ -76,15 +77,20 @@ function Outcome({ run, allowedHosts }: { run: RunView; allowedHosts: readonly s
       {reason && (
         <div className="fp-detail-block">
           <span className="fp-label">{waiting ? "What it needs" : "Why it stopped"}</span>
-          <p className="fp-detail-text">{reason}</p>
+          <p className="fp-detail-text">
+            <AgentText text={reason} />
+          </p>
         </div>
       )}
       {summary && (
         <div className="fp-detail-block">
           <span className="fp-label">Summary</span>
-          <p className="fp-detail-text">
-            {summary} <span className="fp-agent-text">Agent-written</span>
-          </p>
+          <div className="fp-detail-quote">
+            <p className="fp-detail-text">
+              <AgentText text={summary} />
+            </p>
+            <span className="fp-detail-tag">Agent-written text</span>
+          </div>
         </div>
       )}
       {run.pr && (
@@ -111,8 +117,15 @@ function Guardrails({ run }: { run: RunView }) {
             {g.hook_denials.map((d, i) => (
               <li key={`h${i}`}>
                 <span className="fp-detail-guard-word">Command blocked</span>
-                <span>{[d.tool, d.layer, d.reason].filter(Boolean).join(" · ")}</span>
-                {d.command && <code className="fp-code">{`$ ${d.command}`}</code>}
+                <span>
+                  <AgentText text={[d.tool, d.layer, d.reason].filter(Boolean).join(" · ")} />
+                </span>
+                {d.command && (
+                  <code className="fp-detail-cmd">
+                    {"$ "}
+                    <AgentText text={d.command} strict />
+                  </code>
+                )}
               </li>
             ))}
             {g.judge_flags.map((f, i) => (
@@ -165,7 +178,12 @@ export function RunDetail({
         </div>
         <div className="fp-detail-main">
           <StationTrack run={run} now={now} eventCount={run.event_count + fresh} labelled />
-          {asked && <p className="fp-detail-text">{`What it checks: ${asked}`}</p>}
+          {asked && (
+            <p className="fp-detail-text">
+              {"What it checks: "}
+              <AgentText text={asked} />
+            </p>
+          )}
           <RunFeed {...feed} />
         </div>
       </div>

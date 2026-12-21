@@ -1,5 +1,6 @@
 import { useRef, type ReactNode } from "react";
 import type { RunView } from "../api/types";
+import { allowedHref } from "./approvalText";
 import { clockTime } from "./runsModel";
 import "./runs.styles.css";
 
@@ -11,16 +12,8 @@ import "./runs.styles.css";
  * said plainly in the focused one. A link that becomes real draws its underline in once (§4.2 #6).
  */
 
-/** The URL when it is https on an allowed host, else null. */
-export function safeUrl(url: string | null | undefined, allowedHosts: readonly string[]): string | null {
-  if (!url) return null;
-  try {
-    const u = new URL(url);
-    return u.protocol === "https:" && allowedHosts.includes(u.hostname) ? url : null;
-  } catch {
-    return null;
-  }
-}
+/** The URL when it is https on an allowed host, else null: the Needs you cards' own check. */
+export const safeUrl = allowedHref;
 
 export function OutArrow() {
   return (

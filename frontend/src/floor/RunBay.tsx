@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, type MouseEvent, type ReactNode } from "react
 import type { RunView } from "../api/types";
 import { formatRelativeTime } from "../components/RunsPanel";
 import { CloseIcon } from "../components/Icons";
+import { AgentText } from "./ApprovalCard";
 import { CellGlyph } from "./CellGlyph";
 import { RunDetail } from "./RunDetail";
 import { RunLinks } from "./RunLinks";
@@ -58,7 +59,9 @@ export function BayOpen({ run, showRepo, focused, detailId, onFocus }: Pick<BayP
     >
       {showRepo && <span className="fp-run-repo">{run.repo}</span>}
       {showRepo && <span className="fp-run-sep">{" · "}</span>}
-      <span className="fp-run-what">{run.title ?? run.intent}</span>
+      <span className="fp-run-what">
+        <AgentText text={run.title ?? run.intent} />
+      </span>
     </button>
   );
 }

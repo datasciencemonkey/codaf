@@ -673,6 +673,33 @@
   overflow-wrap: anywhere;
 }
 
+/* Agent-written text: behind one quotation rule, under one tag, as on the Needs you cards */
+.fp-detail-quote {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: 2px 0 2px var(--space-3);
+  border-left: 2px solid var(--rule-strong);
+}
+
+.fp-detail-tag {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+.fp-detail-cmd {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
 .fp-detail-facts {
   display: flex;
   flex-wrap: wrap;

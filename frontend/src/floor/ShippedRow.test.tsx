@@ -83,7 +83,7 @@ describe("ShippedRow", () => {
     const detail = screen.getByRole("region", { name: "Run 04" });
     expect(within(detail).getByRole("img", { name: /Pull request #41 landed\./ })).toBeTruthy();
     expect(within(detail).getByText("Opened PR #41 with the evidence pack")).toBeTruthy();
-    expect(within(detail).getByText("Agent-written")).toBeTruthy();
+    expect(within(detail).getByText("Agent-written text")).toBeTruthy();
     expect(within(detail).getByText("18 pass · 2 warn · 0 fail")).toBeTruthy();
     expect(within(detail).getByText("User-Agent found")).toBeTruthy();
     expect(within(detail).getByRole("link", { name: "04-evidence.md" }).getAttribute("href")).toBe("/api/runs/run_04conn/evidence/1");
