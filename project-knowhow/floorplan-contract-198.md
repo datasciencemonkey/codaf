@@ -94,14 +94,25 @@ stays contract-only).
   the PR merge commit.
 - **Allowlist, fail closed.** Only known additive shapes pass: a new entry in `paths`, a path
   item (method), `responses`, `content`, `components.schemas`, `$defs` or a discriminator
-  `mapping`; a new optional parameter; a new enum member; a new field that is not required or
-  is nullable (`anyOf [..., {"type": "null"}]` or a `type` list with `"null"`). Prose keywords
-  are skipped. Anything else is breaking, so a new kind of difference needs a rule here
-  before it can pass.
+  `mapping`; a new optional parameter; a new enum member; a new field that is not required, or
+  is nullable (`anyOf [..., {"type": "null"}]` or a `type` list with `"null"`) on a schema only
+  the server sends. Prose keywords are skipped. Anything else is breaking, so a new kind of
+  difference needs a rule here before it can pass. Fail-closed details: equality is JSON
+  equality (`json.dumps(sort_keys=True)`, because Python has `1 == True == 1.0`); in a path
+  item only HTTP methods are names (shared `parameters` go through the parameter rule); a
+  `required` entry with no matching property is reported; a `$ref` parameter keys by its
+  `$ref` and counts as required when added; a base-side file is "new" only when
+  `git ls-tree --full-tree` shows no such path (any other git error raises).
 - **View fields are all required** (no defaults, see above), so a new view field is in
   `required` too: it is additive only because it is nullable. A new non-null field is breaking
-  even in a response. The check does not know if a schema is a request or a response (the same
-  components serve both), so it takes the strict reading.
+  even in a response.
+- **Request side vs response side.** Pydantic makes `x: str | None` (no default) a required
+  key, so on a request body a new nullable field breaks every old caller (422). The check
+  collects the component schemas reachable by `$ref` from any `requestBody` or `parameters`
+  (20 on the #203 contract, none of them views) plus everything inline under those keys; a new
+  required field there is breaking, nullable or not. Only `x: str | None = None` (optional)
+  passes. A schema used on both sides gets the request rule. Found by the #204 review: the
+  first version applied "nullable = additive" everywhere.
 - **Breaking on purpose (it surprises people).** Required → optional (the frontend's type
   becomes `foo?: T`); a field becoming nullable (`type` → `anyOf`: a type change); a new
   constraint (`maxLength`, `minimum`, `pattern`); a new `requestBody` on an existing operation;
@@ -113,6 +124,10 @@ stays contract-only).
   (`anyOf [{enum: [...]}, null]`) gaining a member is additive.
 - **Names maps vs keyword objects.** Keys under `properties`, `paths` and the like are names,
   so a field called `title` is compared, not skipped as prose.
+- **The gate is contract-owned.** A `be-` branch may not touch `scripts/export_openapi.py`,
+  `scripts/check_contract_compat.py` or `scripts/check_lane.py`, so an agent whose
+  regeneration fails cannot loosen the classifier in the same PR. It is still not a security
+  boundary: the job runs the PR's copy of `check_lane.py`.
 - **Why a subprocess.** `python3 scripts/check_lane.py` puts only `scripts/` on `sys.path`,
   while the tests import `scripts.check_lane`; neither import spelling works both ways.
   `check_lane.py` runs the compat script with `sys.executable`, and it prints its own report.
