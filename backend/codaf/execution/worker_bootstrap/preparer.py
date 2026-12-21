@@ -16,7 +16,8 @@
    failure.
 6. Check ``/workspace/codaf`` exists and is writable by ``sandbox-agent``.
 7. Upload the worker's skills archive (``codaf.skills.archive``: the Databricks agent skills,
-   plus the track's partner skills when the attempt has a track, #181) and unpack it **as**
+   plus the track's partner skills when the attempt has a track, #181, unless the run's owner
+   turned the built-in skill pack off, #280; then the owner's added skills) and unpack it **as**
    ``sandbox-agent`` into ``~/.claude/skills`` (Claude Code) and ``~/.agents/skills`` (Codex),
    then check every file's sha256 in both places. ``~/.pf-skills-plugin`` exposes the first as a
    plugin, because claude runs with ``--setting-sources=`` and loads no user skills (#239).
@@ -120,7 +121,8 @@ SKILLS_SH = (
     f"printf '%s' '{_SKILLS_PLUGIN_MANIFEST}' > \"$p/.claude-plugin/plugin.json\"; "
     'ln -s "$HOME/.claude/skills" "$p/skills"; '
     'for d in "$HOME/.claude/skills" "$HOME/.agents/skills"; do echo "DIR $d"; '
-    '(cd "$d" && find "$@" -type f -exec sha256sum {} +); done'
+    # No names (the pack off, nothing added): `find` alone would list the whole dir
+    '(cd "$d" && { [ $# -eq 0 ] || find "$@" -type f -exec sha256sum {} +; }); done'
 )
 DISCOVER_WAREHOUSE_PY = """
 import json, subprocess, sys, urllib.request
@@ -208,6 +210,9 @@ class SandboxWorkerPreparer:
         # #187: the owner's published added skills (Lakebase), read at each attempt so a skill
         # approved now reaches the next run. None = vendored skills only.
         self.added_skills: Callable[[], Awaitable[list[AddedSkill]]] | None = None
+        # #280: whether the run's owner has the built-in skill pack on (Lakebase, by run id),
+        # read at each attempt so only runs prepared after a switch follow it. None = on.
+        self.builtin_skills_on: Callable[[str], Awaitable[bool]] | None = None
 
     async def __call__(
         self, sandbox_client: SandboxClient, attempt: WorkerAttempt
@@ -339,7 +344,14 @@ class SandboxWorkerPreparer:
                 extra = tuple(await self.added_skills())
             except Exception as exc:  # the run still gets every vendored skill
                 logger.warning("Added skills not loaded for the worker (%s)", type(exc).__name__)
-        archive = build_worker_skills_archive(attempt.track, extra)
+        builtin = True
+        if self.builtin_skills_on is not None:
+            try:
+                builtin = await self.builtin_skills_on(attempt.run_id)
+            except Exception as exc:  # never the skills the owner turned off, nor silently none
+                self._fail(attempt, "couldn't read whether the built-in skills are on "
+                                    f"({type(exc).__name__})")
+        archive = build_worker_skills_archive(attempt.track, extra, builtin=builtin)
         staged = skills_staging_path(attempt.attempt_id)
         await client.upload(attempt.sandbox_id, staged, archive.data, mode=0o600)
         argv = ("/bin/sh", "-c", SKILLS_SH, "pf-skills", archive.sha256, staged, *archive.skills)

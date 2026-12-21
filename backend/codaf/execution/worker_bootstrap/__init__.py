@@ -26,7 +26,7 @@ from codaf.interfaces.components import (
     ComponentRegistry,
 )
 from codaf.skills.archive import AddedSkill
-from codaf.skills.store import published_worker_skills
+from codaf.skills.store import builtin_skills_enabled_for_run, published_worker_skills
 
 __all__ = ["SandboxWorkerPreparer", "WorkerGuardSettings", "build_prepare_worker",
            "register_components"]
@@ -46,7 +46,13 @@ def build_prepare_worker(ctx: ComponentContext) -> SandboxWorkerPreparer:
             async with acquire_connection(pool) as conn:
                 return await published_worker_skills(conn)
 
+        async def _builtin_skills_on(run_id: str) -> bool:
+            # #280: the run owner's pack switch, read app-side (the Sandbox never reads Lakebase)
+            async with acquire_connection(pool) as conn:
+                return await builtin_skills_enabled_for_run(conn, run_id)
+
         preparer.added_skills = _added_skills
+        preparer.builtin_skills_on = _builtin_skills_on
     return preparer
 
 

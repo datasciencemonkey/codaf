@@ -1,7 +1,8 @@
 """One worker's skills as a deterministic archive for ``prepare_worker`` (issue #181).
 
 Every worker gets the Databricks agent skills; a run with a track also gets that track's
-partner skills. Both are fixed PartyFact files from the repo (``skills/databricks``,
+partner skills, unless the owner turned the built-in skill pack off (#280). Both are fixed
+PartyFact files from the repo (``skills/databricks``,
 ``skills/partner``): nothing from the run plan, the repo or the agent picks a file. The archive
 holds regular files (0644) and directories (0755) only, owned 0:0 with mtime 0, gzip'd with
 mtime 0, so the same inputs always give the same bytes and sha256.
@@ -20,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from codaf.skills.databricks import ALL_DATABRICKS_SKILLS, DATABRICKS_SKILLS_ROOT
-from codaf.skills.partner import PARTNER_SKILLS_ROOT, TRACK_SKILLS, Track
+from codaf.skills.partner import ALL_PARTNER_SKILLS, PARTNER_SKILLS_ROOT, TRACK_SKILLS, Track
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,9 @@ _REL_PART_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 SkillSource = tuple[Path, tuple[str, ...]]
 # #187: an owner-approved, published skill (validated by codaf.skills.bundle) from Lakebase.
 AddedSkill = tuple[str, dict[str, bytes]]
+# Every vendored skill's folder name, reserved in every archive (on or off, any track): an added
+# skill never takes one.
+BUILTIN_FOLDERS: frozenset[str] = frozenset((*ALL_DATABRICKS_SKILLS, *ALL_PARTNER_SKILLS))
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,7 +117,10 @@ def _added_files(name: str, files: dict[str, bytes]) -> dict[str, bytes] | None:
 
 
 def build_skills_archive(
-    sources: tuple[SkillSource, ...], extra: tuple[AddedSkill, ...] = ()
+    sources: tuple[SkillSource, ...],
+    extra: tuple[AddedSkill, ...] = (),
+    *,
+    reserved: frozenset[str] = frozenset(),
 ) -> SkillsArchive:
     """Pack ``sources`` (and the owner's ``extra`` added skills) into one tree of ``<skill>/…``.
 
@@ -121,7 +128,7 @@ def build_skills_archive(
     skill name found in two sources: the vendored trees are fixed, so any of these means one was
     tampered with (or a re-sync introduced a clash). An added skill never fails the archive: one
     whose name a vendored skill already uses, or that is unsafe or would pass the total cap, is
-    left out (the vendored skill wins).
+    left out (the vendored skill wins), and so is one under a ``reserved`` name.
     """
     files: dict[str, bytes] = {}
     names: list[str] = []
@@ -135,10 +142,11 @@ def build_skills_archive(
         raise ValueError(f"worker skills exceed {MAX_SKILLS_TOTAL_BYTES} bytes")
     total = sum(len(v) for v in files.values())
     for name, added in extra:
-        entry = None if name in names else _added_files(name, added)
+        bundled = name in names or name in reserved
+        entry = None if bundled else _added_files(name, added)
         size = sum(len(v) for v in entry.values()) if entry else 0
         if entry is None or total + size > MAX_SKILLS_TOTAL_BYTES:
-            reason = ("bundled name" if name in names else "unsafe" if entry is None
+            reason = ("bundled name" if bundled else "unsafe" if entry is None
                       else "over the archive cap")
             logger.warning("Added skill %s not packed for this worker (%s)", name[:64], reason)
             continue
@@ -158,6 +166,8 @@ def build_skills_archive(
 
 
 def build_worker_skills_archive(
-    track: Track | None, extra: tuple[AddedSkill, ...] = ()
+    track: Track | None, extra: tuple[AddedSkill, ...] = (), *, builtin: bool = True
 ) -> SkillsArchive:
-    return build_skills_archive(worker_skill_sources(track), extra)
+    """``builtin`` False (the owner's pack is off, #280): only the owner's added skills."""
+    sources = worker_skill_sources(track) if builtin else ()
+    return build_skills_archive(sources, extra, reserved=BUILTIN_FOLDERS)
