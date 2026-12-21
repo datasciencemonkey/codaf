@@ -6,22 +6,29 @@ three routes move it as one unit, so no attempt is left on the Floor without the
 
 from __future__ import annotations
 
+import json
+import logging
 from typing import Any
 
 import httpx
 import psycopg
+import pytest
 
 from codaf.auth.middleware import issue_csrf_token
 from test_floorplan_views_198 import (
     BASE_URL,
     OWNER,
+    _answer,
     _app,
+    _attempt,
+    _blocked_command,
     _by_id,
     _event,
     _factory,
     _json,
     _post,
     _run,
+    _ticket,
 )
 
 
@@ -78,3 +85,186 @@ async def test_archiving_a_finished_run_moves_its_whole_attempt_chain_to_the_arc
     cur = await db_conn.execute(
         "SELECT run_id FROM codaf.events WHERE type = 'run_archived' ORDER BY run_id")
     assert await cur.fetchall() == [("run-1",), ("run-2",)]
+
+
+async def test_a_run_still_going_or_with_an_attempt_still_going_cannot_be_archived(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    await _chain(db_conn)
+    await _run(db_conn, "run-3", state="queued", attempt=3)
+    app = _app(db_conn)
+
+    itself = await _post(app, "/api/runs/run-3/archive")
+    sibling = await _post(app, "/api/runs/run-1/archive")
+
+    assert (itself.status_code, itself.json()["detail"]) == (409, "Cancel the run first.")
+    assert (sibling.status_code, sibling.json()["detail"]) == (
+        409, "Attempt 3 of this run is still going. Cancel it first.")
+    assert _by_id(await _json(app, "/api/floor"))["run-1"]["can_archive"] is False
+    cur = await db_conn.execute("SELECT count(*) FROM codaf.runs WHERE archived_at IS NOT NULL")
+    assert await cur.fetchone() == (0,)
+
+
+async def test_the_routes_are_owner_scoped(db_conn: psycopg.AsyncConnection) -> None:
+    await _chain(db_conn)
+    await db_conn.execute("UPDATE codaf.runs SET launched_by = 'someone-else'")
+    app = _app(db_conn)
+
+    assert _by_id(await _json(app, "/api/floor"))["run-1"]["can_archive"] is False
+    for resp in (
+        await _post(app, "/api/runs/run-1/archive"),
+        await _post(app, "/api/runs/run-1/restore"),
+        await _delete(app, "/api/runs/run-1"),
+    ):
+        assert (resp.status_code, resp.json()["detail"]) == (404, "Run not found")
+
+
+async def test_restoring_brings_the_whole_chain_back_to_the_floor(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    await _chain(db_conn)
+    app = _app(db_conn)
+    assert (await _post(app, "/api/runs/run-1/archive")).status_code == 200
+
+    resp = await _post(app, "/api/runs/run-2/restore")
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"run_ids": ["run-1", "run-2"], "archived_at": None}
+    floor = _by_id(await _json(app, "/api/floor"))
+    assert sorted(floor) == ["run-1", "run-2", "run-live"]
+    assert floor["run-2"]["needs_you"]["reason"] == "stopped" and floor["run-2"]["can_retry"]
+    # Idempotent: restoring a chain on the Floor changes nothing
+    assert (await _post(app, "/api/runs/run-1/restore")).json() == resp.json()
+    cur = await db_conn.execute(
+        "SELECT run_id FROM codaf.events WHERE type = 'run_restored' ORDER BY run_id")
+    assert await cur.fetchall() == [("run-1",), ("run-2",)]
+
+
+# Every table with a run's rows, and how its rows name the run
+_RUN_ROWS = (
+    "SELECT run_id FROM codaf.runs",
+    "SELECT run_id FROM codaf.events",
+    "SELECT run_id FROM codaf.messages",
+    "SELECT run_id FROM codaf.run_approval_requests",
+    "SELECT consumed_by_run_id FROM codaf.run_approval_requests",
+    "SELECT run_id FROM codaf.sandbox_attempts",
+    "SELECT run_id FROM codaf.judge_flag_dismissals",
+    "SELECT run_id FROM codaf.llm_calls",
+    "SELECT unnest(run_ids) FROM codaf.intake",
+)
+
+
+async def _run_ids_left(db: psycopg.AsyncConnection) -> set[str]:
+    left: set[str] = set()
+    for query in _RUN_ROWS:
+        cur = await db.execute(query)
+        left |= {str(r[0]) for r in await cur.fetchall() if r[0] is not None}
+    return left
+
+
+async def _dependents(db: psycopg.AsyncConnection) -> None:
+    """One row of every kind that hangs off a run, for the chain and for run-live."""
+    await _ticket(db, 7, "check the User-Agent")
+    for run_id in ("run-1", "run-2", "run-live"):
+        await _event(db, run_id, "run_folder", "run_results",
+                     {"judge_flags": [{"tool": "Read", "blocked": False}]})
+        await _attempt(db, run_id, state="result_ready", deleted=True)
+    await db.execute(
+        """
+        INSERT INTO codaf.judge_flag_dismissals
+          (results_event_id, run_id, team_id, launched_by, factory_id)
+        SELECT event_id, run_id, 't1', %s, 'f1' FROM codaf.events WHERE run_id = 'run-1'
+        """,
+        (OWNER,),
+    )
+    await _answer(db, "run-1")
+    await _blocked_command(db, "run-1", "git push --force")
+    await db.execute(
+        "UPDATE codaf.run_approval_requests SET status = 'approved', consumed_by_run_id = 'run-2'")
+    await db.execute(
+        """
+        INSERT INTO codaf.llm_calls (team_id, launched_by, factory_id, run_id, mode, model)
+        VALUES ('t1', %s, 'f1', 'run-2', 'worker', 'claude')
+        """,
+        (OWNER,),
+    )
+    await db.execute(
+        """
+        INSERT INTO codaf.intake (team_id, launched_by, factory_id, source, body, run_ids)
+        VALUES ('t1', %s, 'f1', 'main_agent', '{}', ARRAY['run-1', 'run-live'])
+        """,
+        (OWNER,),
+    )
+    await db.execute("UPDATE codaf.runs SET usd_spent = 1.25 WHERE run_id = 'run-1'")
+
+
+async def test_deleting_an_archived_chain_removes_its_rows_for_good_with_an_audit_record(
+    db_conn: psycopg.AsyncConnection,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    await _chain(db_conn)
+    await _dependents(db_conn)
+    app = _app(db_conn)
+    assert (await _post(app, "/api/runs/run-1/archive")).status_code == 200
+    seq = _by_id(await _json(app, "/api/floor"))["run-live"]["seq"]
+
+    async def no_network(*_a: Any, **_k: Any) -> None:
+        raise AssertionError("delete never calls out: not GitHub, not the workspace")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", no_network)
+    with caplog.at_level(logging.INFO, logger="codaf.audit"):
+        resp = await _delete(app, "/api/runs/run-2")
+
+    assert resp.status_code == 200, resp.text
+    reply = resp.json()
+    assert reply["run_ids"] == ["run-1", "run-2"]
+    # Every row of the chain is gone; run-live keeps all of its rows
+    assert await _run_ids_left(db_conn) == {"run-live"}
+    cur = await db_conn.execute("SELECT count(*) FROM codaf.events WHERE run_id = 'run-live'")
+    assert await cur.fetchone() == (1,)
+    cur = await db_conn.execute("SELECT count(*) FROM codaf.tickets")
+    assert await cur.fetchone() == (1,)  # the ticket is not a run row
+    cur = await db_conn.execute(
+        "SELECT run_id, deleted_by, state, usd_spent FROM codaf.run_deletions ORDER BY run_id")
+    assert [(r[0], r[1], r[2], float(r[3])) for r in await cur.fetchall()] == [
+        ("run-1", OWNER, "failed", 1.25), ("run-2", OWNER, "needs_human", 0.0)]
+    logged = [json.loads(r.getMessage()) for r in caplog.records if r.name == "codaf.audit"]
+    [audit] = [r for r in logged if r.get("audit_event") == "run_deleted"]
+    assert (audit["actor"], audit["details"]["run_ids"]) == (OWNER, ["run-1", "run-2"])
+    view = await _json(app, "/api/floor")
+    assert view["archived_total"] == 0
+    assert _by_id(view)["run-live"]["seq"] == seq  # bay numbers stay put
+    # Idempotent: a repeat finds the audit record and answers the same; an unknown run is 404
+    assert (await _delete(app, "/api/runs/run-1")).json() == reply
+    assert (await _delete(app, "/api/runs/nope")).status_code == 404
+
+
+class _BusyWorker:
+    """The in-process worker, still writing to run-2 (an evidence pack, say)."""
+
+    def busy_run_ids(self) -> frozenset[str]:
+        return frozenset({"run-2"})
+
+
+async def test_delete_refuses_while_the_chain_is_shown_or_a_writer_may_remain(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    await _chain(db_conn)
+    app = _app(db_conn)
+
+    shown = await _delete(app, "/api/runs/run-1")
+    assert (shown.status_code, shown.json()["detail"]) == (409, "Archive the run first.")
+    assert (await _post(app, "/api/runs/run-1/archive")).status_code == 200
+    await _attempt(db_conn, "run-1", state="result_ready")  # its Sandbox is not deleted yet
+    sandbox = await _delete(app, "/api/runs/run-2")
+    await db_conn.execute("UPDATE codaf.sandbox_attempts SET deleted_at = NOW()")
+    app.state.worker = _BusyWorker()
+    worker = await _delete(app, "/api/runs/run-1")
+
+    assert (sandbox.status_code, sandbox.json()["detail"]) == (
+        409, "This run's Sandbox isn't deleted yet. Try again in a few minutes.")
+    assert (worker.status_code, worker.json()["detail"]) == (
+        409, "The worker is still finishing this run. Try again in a minute.")
+    cur = await db_conn.execute("SELECT count(*) FROM codaf.runs")
+    assert await cur.fetchone() == (3,)

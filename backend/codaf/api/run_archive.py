@@ -2,13 +2,26 @@
 
 * ``POST /api/runs/{run_id}/archive`` → ``RunArchiveReply``: off the Floor, onto the Archive page
 * ``POST /api/runs/{run_id}/restore`` → ``RunArchiveReply``: back on the Floor
+* ``DELETE /api/runs/{run_id}`` → ``RunDeleteReply``: an archived chain's PartyFact rows, for good
 
 **The attempt chain moves as one unit.** A run's chain is every run of its ticket
 (``factory_id``, ``issue_number``): retry and approve-and-resume add attempt + 1 with a
 ``parent_run_id``, and a relaunch of the same ticket adds the next attempt number too. The Floor
 already reads them as one sequence (only the newest attempt needs you or can be retried), so
 archiving any attempt archives them all, and restore brings them all back: no attempt is ever left
-on the Floor without the others (a stopped parent without its retry, say).
+on the Floor without the others (a stopped parent without its retry, say). Delete takes the whole
+archived chain too, so no attempt points at a parent or an approval that is gone.
+
+**Delete** removes only rows in Lakebase, in one transaction, dependents first: judge-flag
+dismissals, approval requests, owner answers, LLM call rows, Sandbox attempts, events, the run ids
+in ``codaf.intake.run_ids``, then the runs. It never calls GitHub (the PR stays) or the workspace
+(the Omni transcript and the run folder stay), and leaves the ticket. One ``codaf.run_deletions``
+row per run is the audit record (run, owner, time), with what must keep counting: the bay
+numbers, Gate #5's daily spend and the tickets a done run satisfied. The log gets a
+``run_deleted`` security audit line too. It refuses while a writer may remain: a run of the chain
+not archived, a Sandbox of the chain not yet deleted (the reaper deletes only recorded Sandboxes,
+so its row must stay until then), or a run the worker is still dispatching, executing or building
+an evidence pack for (``FactoryWorker.busy_run_ids``). A repeat answers from the audit rows.
 
 Owner-scoped: the run must be the owner's (``launched_by``), and the trust boundary checks owner,
 JWKS, Origin and CSRF on every one of these writes. Idempotent: archiving an archived chain keeps
@@ -24,8 +37,9 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
-from codaf.api.views import RunArchiveReply
+from codaf.api.views import RunArchiveReply, RunDeleteReply
 from codaf.db.pool import request_db_connection
+from codaf.observability import emit_security_audit
 
 router = APIRouter(tags=["runs"])
 
@@ -35,6 +49,24 @@ ARCHIVABLE_STATES = frozenset(
     {"in_review", "done", "needs_human", "closed_unmerged", "cancelled", "failed"}
 )
 CANCEL_FIRST = "Cancel the run first."
+ARCHIVE_FIRST = "Archive the run first."
+WORKER_STILL_WRITING = "The worker is still finishing this run. Try again in a minute."
+SANDBOX_NOT_DELETED = "This run's Sandbox isn't deleted yet. Try again in a few minutes."
+# Dependents first; `{ids}` is the chain's run ids
+_DELETE_SQL = (
+    "DELETE FROM codaf.judge_flag_dismissals WHERE run_id = ANY(%(ids)s::text[])",
+    "DELETE FROM codaf.run_approval_requests WHERE run_id = ANY(%(ids)s::text[])",
+    "DELETE FROM codaf.messages WHERE run_id = ANY(%(ids)s::text[])",
+    "DELETE FROM codaf.llm_calls WHERE run_id = ANY(%(ids)s::text[])",
+    "DELETE FROM codaf.sandbox_attempts WHERE run_id = ANY(%(ids)s::text[])",
+    "DELETE FROM codaf.events WHERE run_id = ANY(%(ids)s::text[])",
+    """
+    UPDATE codaf.intake
+    SET run_ids = ARRAY(SELECT x FROM unnest(run_ids) x WHERE x <> ALL(%(ids)s::text[]))
+    WHERE run_ids && %(ids)s::text[]
+    """,
+    "DELETE FROM codaf.runs WHERE run_id = ANY(%(ids)s::text[])",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,3 +155,107 @@ async def archive_run(run_id: str, request: Request) -> RunArchiveReply:
     return RunArchiveReply(
         run_ids=[a.run_id for a in chain], archived_at=row[0].isoformat()
     )
+
+
+@router.post("/api/runs/{run_id}/restore", response_model=RunArchiveReply)
+async def restore_run(run_id: str, request: Request) -> RunArchiveReply:
+    owner = _owner(request)
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        async with conn.transaction():
+            chain = await _chain(conn, run_id, owner)
+            if not chain:
+                raise _not_found()
+            cur = await conn.execute(
+                """
+                UPDATE codaf.runs SET archived_at = NULL
+                WHERE run_id = ANY(%s::text[]) AND archived_at IS NOT NULL
+                RETURNING run_id
+                """,
+                ([a.run_id for a in chain],),
+            )
+            moved = {str(r[0]) for r in await cur.fetchall()}
+            await _log(conn, owner, [a for a in chain if a.run_id in moved], "run_restored")
+    return RunArchiveReply(run_ids=[a.run_id for a in chain], archived_at=None)
+
+
+def _worker_busy(request: Request, run_ids: list[str]) -> bool:
+    worker = getattr(request.app.state, "worker", None)
+    busy = getattr(worker, "busy_run_ids", None)
+    return callable(busy) and not busy().isdisjoint(run_ids)
+
+
+async def _deleted(conn: Any, run_id: str, owner: str) -> RunDeleteReply | None:
+    """The reply of the owner's earlier delete of this run's chain, from its audit rows."""
+    cur = await conn.execute(
+        """
+        SELECT d.run_id, d.deleted_at
+        FROM codaf.run_deletions d
+        JOIN codaf.run_deletions me
+          ON me.factory_id = d.factory_id AND me.issue_number = d.issue_number
+         AND me.deleted_at = d.deleted_at
+        WHERE me.run_id = %s AND me.deleted_by = %s
+        ORDER BY d.attempt, d.run_id
+        """,
+        (run_id, owner),
+    )
+    rows = await cur.fetchall()
+    if not rows:
+        return None
+    return RunDeleteReply(run_ids=[str(r[0]) for r in rows], deleted_at=rows[0][1].isoformat())
+
+
+@router.delete("/api/runs/{run_id}", response_model=RunDeleteReply)
+async def delete_run(run_id: str, request: Request) -> RunDeleteReply:
+    owner = _owner(request)
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        async with conn.transaction():
+            chain = await _chain(conn, run_id, owner)
+            if not chain:
+                replay = await _deleted(conn, run_id, owner)
+                if replay is None:
+                    raise _not_found()
+                return replay
+            ids = [a.run_id for a in chain]
+            shown = [a for a in chain if a.archived_at is None]
+            if any(a.run_id == run_id for a in shown):
+                raise HTTPException(status_code=409, detail=ARCHIVE_FIRST)
+            if shown:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Attempt {shown[0].attempt} of this run isn't archived. Archive it "
+                    "first.",
+                )
+            if _worker_busy(request, ids):
+                raise HTTPException(status_code=409, detail=WORKER_STILL_WRITING)
+            cur = await conn.execute(
+                """
+                SELECT 1 FROM codaf.sandbox_attempts
+                WHERE run_id = ANY(%s::text[]) AND deleted_at IS NULL LIMIT 1
+                """,
+                (ids,),
+            )
+            if await cur.fetchone() is not None:
+                raise HTTPException(status_code=409, detail=SANDBOX_NOT_DELETED)
+            cur = await conn.execute(
+                """
+                INSERT INTO codaf.run_deletions
+                  (run_id, team_id, launched_by, factory_id, issue_number, attempt, state,
+                   usd_spent, started_at, deleted_by)
+                SELECT run_id, team_id, launched_by, factory_id, issue_number, attempt, state,
+                       usd_spent, started_at, %s
+                FROM codaf.runs WHERE run_id = ANY(%s::text[])
+                RETURNING deleted_at
+                """,
+                (owner, ids),
+            )
+            deleted_at = (await cur.fetchall())[0][0]
+            for statement in _DELETE_SQL:
+                await conn.execute(statement, {"ids": ids})
+    emit_security_audit(
+        "run_deleted",
+        actor=owner,
+        details={"run_ids": ids, "factory_id": chain[0].factory_id},
+    )
+    return RunDeleteReply(run_ids=ids, deleted_at=deleted_at.isoformat())

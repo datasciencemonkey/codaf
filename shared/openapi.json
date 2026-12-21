@@ -2059,10 +2059,21 @@
         }
       }
     },
-    "/api/runs": {
-      "get": {
+    "/api/runs/{run_id}/restore": {
+      "post": {
         "tags": [
           "runs"
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
         ],
         "responses": {
           "200": {
@@ -2070,9 +2081,17 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response List Runs Api Runs Get"
+                  "$ref": "#/components/schemas/RunArchiveReply"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -2081,6 +2100,44 @@
       }
     },
     "/api/runs/{run_id}": {
+      "delete": {
+        "tags": [
+          "runs"
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunDeleteReply"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "get": {
         "tags": [
           "runs"
@@ -2115,6 +2172,27 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs": {
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response List Runs Api Runs Get"
                 }
               }
             }
@@ -5057,6 +5135,30 @@
         ],
         "title": "RunArchiveReply",
         "description": "``POST /api/runs/{run_id}/archive`` and ``/restore`` (#266): the attempt chain moved."
+      },
+      "RunDeleteReply": {
+        "properties": {
+          "run_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Run Ids",
+            "description": "The whole chain, oldest attempt first"
+          },
+          "deleted_at": {
+            "type": "string",
+            "title": "Deleted At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_ids",
+          "deleted_at"
+        ],
+        "title": "RunDeleteReply",
+        "description": "``DELETE /api/runs/{run_id}`` (#266): the chain deleted for good, the same on a repeat."
       },
       "RunEndView": {
         "properties": {

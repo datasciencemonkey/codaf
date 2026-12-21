@@ -120,10 +120,12 @@ SIGN_IN_FIRST = "Sign in with a code first."
 AGENT_NOT_SET_UP = "The agent isn't set up on this install."
 SECURE_CODE_UNAVAILABLE = "Sign-in with a code isn't available on this app."
 # The bay number: the run's place in start order. One CTE, joined by every query that shows a
-# seq (``JOIN seqs s ON s.run_id = r.run_id``), so the Floor and Approvals always agree.
+# seq (``JOIN seqs s ON s.run_id = r.run_id``), so the Floor and Approvals always agree. Deleted
+# runs keep their places (#266), so no bay is renumbered by a delete.
 _SEQS = (
     "seqs AS (SELECT run_id, ROW_NUMBER() OVER (ORDER BY started_at, run_id) AS seq "
-    "FROM codaf.runs)"
+    "FROM (SELECT run_id, started_at FROM codaf.runs "
+    "UNION ALL SELECT run_id, started_at FROM codaf.run_deletions) placed)"
 )
 
 
