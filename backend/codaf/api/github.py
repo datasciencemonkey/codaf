@@ -26,6 +26,7 @@ from codaf.github.vault import (
 )
 from codaf.llm.client import MockLLMClient
 from codaf.memory.preferences import PreferenceStore
+from codaf.worker.launch import wake_worker
 
 router = APIRouter(tags=["github"])
 
@@ -106,11 +107,15 @@ async def github_auth_start(request: Request) -> dict[str, Any]:
 async def github_auth_poll(payload: DevicePollRequest, request: Request) -> dict[str, Any]:
     """Non-privileged poll of a server-initiated device flow by opaque flow_id."""
     try:
-        return await _get_vault(request).poll_device_flow(payload.flow_id)
+        result = await _get_vault(request).poll_device_flow(payload.flow_id)
     except _RETRYABLE_GITHUB_ERRORS as exc:
         raise _upstream_http_exception(exc, action="checking sign-in") from exc
     except GitHubAuthError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if result.get("status") == "authenticated":
+        # #258: the worker holds queued runs until GitHub is connected; start them now
+        wake_worker(getattr(request.app.state, "worker", None))
+    return result
 
 
 @router.post("/api/github/auth/logout")

@@ -211,14 +211,30 @@ _DETAIL_SQL = """
 """
 
 
+class _Missing(NamedTuple):
+    """What the owner has not connected, read once per request."""
+
+    sign_in: bool  # the secure-code sign-in (``_secure_code_signed_out``)
+    github: bool  # #258: the worker starts no queued run until GitHub is connected
+
+
+async def _missing(request: Request) -> _Missing:
+    vault = getattr(request.app.state, "github_vault", None)
+    github = vault is None or not vault.status().get("authenticated")
+    return _Missing(sign_in=await _secure_code_signed_out(request), github=github)
+
+
 def _sign_in_required(row: dict[str, Any], signed_out: bool) -> bool:
     # As /api/runs: a live Sandbox run cannot finish while the secure-code sign-in is gone
     return signed_out and row["target"] == "sandbox" and row["state"] in _NEEDS_SIGN_IN
 
 
-def _needs_you_reason(row: dict[str, Any], signed_out: bool) -> str | None:
+def _needs_you_reason(row: dict[str, Any], missing: _Missing) -> str | None:
     if not row["latest"]:
         return None  # a newer attempt of the same ticket carries on
+    if row["state"] == "queued":
+        return "connect_github" if missing.github else None
+    signed_out = missing.sign_in
     if row["state"] == "awaiting_input":
         if row["has_pending_requests"]:
             return "approval"  # a blocked command to decide
@@ -233,9 +249,9 @@ def _needs_you_reason(row: dict[str, Any], signed_out: bool) -> str | None:
     return "stopped" if row["state"] in _STOPPED_NEEDS_YOU else None
 
 
-def _group(row: dict[str, Any], signed_out: bool) -> str:
+def _group(row: dict[str, Any], missing: _Missing) -> str:
     """The Floor section, first match wins (``RunView``'s docstring)."""
-    if _needs_you_reason(row, signed_out) is not None:
+    if _needs_you_reason(row, missing) is not None:
         return "needs_you"
     if row["state"] in _ACTIVE:
         return "working"
@@ -321,7 +337,7 @@ def _run_view(
     row: dict[str, Any],
     detail: tuple[Any, ...] | None,
     *,
-    signed_out: bool,
+    missing: _Missing,
     queue_position: int | None,
     approval_ids: list[str],
     github_host: str,
@@ -334,11 +350,11 @@ def _run_view(
         worker_summary=row["summary"],
         pr_url=row["pr_url"],
         data=results_data,
-        signed_out=signed_out,
+        signed_out=missing.sign_in,
         run_id=str(row["run_id"]),
         evidence=evidence_data,
     )
-    reason = _needs_you_reason(row, signed_out)
+    reason = _needs_you_reason(row, missing)
     last_event = max(
         (t for t in (row["last_event_at"], newest_at) if t is not None), default=None
     )
@@ -414,14 +430,14 @@ async def _run_views(
     details = {str(d[0]): tuple(d[1:]) for d in await cur.fetchall()}
     awaiting = [str(r["run_id"]) for r in rows if r["state"] == "awaiting_input"]
     approval_ids = await _run_approval_ids(conn, awaiting) if awaiting else {}
-    signed_out = await _secure_code_signed_out(request)
+    missing = await _missing(request)
     host = _github_host(request)
     workspace = _workspace(request)
     return [
         _run_view(
             r,
             details.get(str(r["run_id"])),
-            signed_out=signed_out,
+            missing=missing,
             queue_position=queue.get(str(r["run_id"])),
             approval_ids=approval_ids.get(str(r["run_id"]), []),
             github_host=host,
@@ -437,14 +453,14 @@ def _queue_positions(rows: Iterable[dict[str, Any]]) -> dict[str, int]:
 
 
 def _repo_summaries(
-    rows: list[dict[str, Any]], signed_out: bool, host: str
+    rows: list[dict[str, Any]], missing: _Missing, host: str
 ) -> list[RepoSummary]:
     by_repo: dict[str, dict[str, Any]] = {}
     for r in rows:
         s = by_repo.setdefault(
             r["repo"], {"needs_you": 0, "working": 0, "shipped": 0, "last_event_at": None}
         )
-        group = _group(r, signed_out)
+        group = _group(r, missing)
         if group != "stopped":
             s[group] += 1
         if s["last_event_at"] is None or r["last_event_at"] > s["last_event_at"]:
@@ -481,9 +497,9 @@ async def floor(
         assert conn is not None
         cur = await conn.execute(_BASE_SQL + " ORDER BY r.started_at DESC, r.run_id DESC")
         every = [dict(zip(_BASE_KEYS, row, strict=True)) for row in await cur.fetchall()]
-        signed_out = await _secure_code_signed_out(request)
+        missing = await _missing(request)
         rows = [r for r in every if repo is None or r["repo"] == repo]
-        groups = {str(r["run_id"]): _group(r, signed_out) for r in rows}
+        groups = {str(r["run_id"]): _group(r, missing) for r in rows}
         shipped = [r for r in rows if groups[str(r["run_id"])] == "shipped"]
         if shipped_cursor is not None:
             shipped = [r for r in shipped if int(r["seq"]) < int(shipped_cursor)]
@@ -499,7 +515,7 @@ async def floor(
     host = _github_host(request)
     return RunsView(
         runs=views,
-        repos=_repo_summaries(every, signed_out, host),
+        repos=_repo_summaries(every, missing, host),
         shipped_total=sum(1 for g in groups.values() if g == "shipped"),
         shipped_cursor=str(page[-1]["seq"]) if len(shipped) > SHIPPED_PAGE else None,
     )

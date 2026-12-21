@@ -4293,9 +4293,11 @@
             "enum": [
               "approval",
               "stopped",
-              "sign_in"
+              "sign_in",
+              "connect_github"
             ],
-            "title": "Reason"
+            "title": "Reason",
+            "description": "connect_github: a queued run the worker holds until GitHub is connected (#258), on an install whose GitHub is not set up too (ConnectionsView.github.state not_set_up). The token is in memory only, so every app restart disconnects it"
           },
           "approval_ids": {
             "items": {

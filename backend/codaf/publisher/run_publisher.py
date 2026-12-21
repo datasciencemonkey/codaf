@@ -261,7 +261,7 @@ class RunPublisher(GitHubPublisher):
     def vault(self) -> GitHubTokenVault:
         return self._vault
 
-    def _github_connected(self) -> bool:
+    def github_connected(self) -> bool:
         return bool(self._vault.status().get("authenticated"))
 
     async def _origin_for(self, repo: str, base_sha: str) -> Path:

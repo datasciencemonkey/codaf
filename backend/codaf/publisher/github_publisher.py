@@ -52,7 +52,8 @@ class GitHubPublisher:
         """The local bare origin holding ``base_sha``. Subclasses fetch it (``RunPublisher``)."""
         raise LookupError("no origin bare repository was given")
 
-    def _github_connected(self) -> bool:
+    def github_connected(self) -> bool:
+        """Whether a pull request can be opened now (the worker starts no run until then, #258)."""
         return True
 
     async def pull_request_state(self, repo: str, number: int) -> str | None:
@@ -61,7 +62,7 @@ class GitHubPublisher:
         In process through the vault's in-memory token; None while GitHub is not connected.
         GitHub errors propagate (token-free messages, ``codaf.github.errors``).
         """
-        if not self._github_connected():
+        if not self.github_connected():
             return None
         return await self._gh.pull_request_state(repo, number)
 
@@ -110,7 +111,7 @@ class GitHubPublisher:
                 status="needs_human",
                 reasons=tuple(r[:_MAX_REASON_CHARS] for r in checked.reasons),
             )
-        if not self._github_connected():
+        if not self.github_connected():
             return _needs_human(GITHUB_NOT_CONNECTED_REASON)
 
         # A chat ticket's number (#221) names no GitHub issue, so it closes none

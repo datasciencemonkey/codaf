@@ -93,7 +93,13 @@ class PullRequestLink(View):
 
 
 class NeedsYou(View):
-    reason: Literal["approval", "stopped", "sign_in"]
+    reason: Literal["approval", "stopped", "sign_in", "connect_github"] = Field(
+        description=(
+            "connect_github: a queued run the worker holds until GitHub is connected (#258), on"
+            " an install whose GitHub is not set up too (ConnectionsView.github.state"
+            " not_set_up). The token is in memory only, so every app restart disconnects it"
+        )
+    )
     approval_ids: list[str] = Field(description="ApprovalView.approval_id values for this run")
 
 
