@@ -60,6 +60,9 @@ NOT_CONFIGURED = {
     "the Agent sheet. The built-in skills need none.",
 }
 _FOUND = re.compile(r"Found (\d+) skill\(s\)")
+# The UC half of list_skills, as JSON-escaped bytes. The 57 built-in lines and the framing are
+# about 7.7 KiB, so with this the reply always fits the tool's 16 KiB cap and parses (#264).
+UC_LIST_MAX_BYTES = 7 * 1024
 
 
 class SkillsMcpError(RuntimeError):
@@ -159,22 +162,39 @@ def _skill_id(value: Any) -> str:
 
 def _without_builtins(listed: str, schema: str) -> str:
     """The MCP's ``- <catalog>.<schema>.<id>: <description>`` list without the entries under a
-    reserved built-in name (chat serves the built-in for that name). A dropped entry's
-    continuation lines go with it, and the ``Found N skill(s)`` header is recounted."""
-    reserved, prefix = builtin_names(), f"- {schema}."
+    reserved built-in name (chat serves the built-in for that name).
+
+    An entry starts at a line beginning ``- <catalog>.<schema>.``, in any case (UC stores names
+    lowercase, a saved catalog may not be); every other line belongs to the entry above it, so a
+    dropped entry's continuation lines go with it. The ``Found N skill(s)`` header is recounted.
+    """
+    reserved, prefix = builtin_names(), f"- {schema}.".lower()
     kept: list[str] = []
     keep, dropped = True, 0
     for line in listed.splitlines():
-        if line.startswith("- "):
-            keep = not (
-                line.startswith(prefix) and line[len(prefix):].split(":", 1)[0] in reserved
-            )
+        if line.lower().startswith(prefix):
+            keep = line[len(prefix):].split(":", 1)[0].strip().lower() not in reserved
             dropped += not keep
         if keep:
             kept.append(line)
     if dropped and kept and (found := _FOUND.fullmatch(kept[0])):
         kept[0] = f"Found {int(found[1]) - dropped} skill(s)"
     return "\n".join(kept)
+
+
+def _capped(listed: str) -> str:
+    """``listed`` cut at a line to ``UC_LIST_MAX_BYTES`` of JSON, saying how much was left out."""
+    lines = listed.splitlines()
+    size = 0
+    for i, line in enumerate(lines):
+        size += len(json.dumps(line))  # its escaped text, plus 2 (the quotes) for "\n"
+        if size > UC_LIST_MAX_BYTES:
+            return "\n".join([
+                *lines[:i],
+                f"... {len(lines) - i} more lines not shown; load_skill still reads any of them"
+                " by name.",
+            ])
+    return listed
 
 
 async def skills_tool_call(
@@ -206,14 +226,15 @@ async def skills_tool_call(
             load_builtin(found) if paths is None else read_builtin_files(found, paths)
         )
         return result if "error" in result else {**result, "note": UNTRUSTED_NOTE}
-    async with acquire_connection(conn) as db:
-        settings = await store.get_settings(db, owner_user)
     if tool == "list_skills":
+        # The built-ins first: a cap that ever cut the reply would cut the UC half
         return {
-            "unity_catalog": await _uc_list(settings, token, workspace_host, transport),
             "built_in": builtin_listing(),
             "note": UNTRUSTED_NOTE,
+            "unity_catalog": await _uc_list(conn, owner_user, token, workspace_host, transport),
         }
+    async with acquire_connection(conn) as db:
+        settings = await store.get_settings(db, owner_user)
     if settings is None:
         return {**NOT_CONFIGURED}
     catalog, schema = settings["catalog"], settings["schema"]
@@ -231,12 +252,22 @@ async def skills_tool_call(
 
 
 async def _uc_list(
-    settings: dict[str, Any] | None,
+    conn: DbTarget,
+    owner_user: str,
     token: str,
     workspace_host: str,
     transport: httpx.AsyncBaseTransport | None,
 ) -> dict[str, Any]:
-    """The owner's UC skills for ``list_skills``: listed, not set up, or why they couldn't be."""
+    """The owner's UC skills for ``list_skills``: listed, not set up, or why they couldn't be.
+
+    Never raises, so a failure here never hides the built-ins beside it.
+    """
+    try:
+        async with acquire_connection(conn) as db:
+            settings = await store.get_settings(db, owner_user)
+    except Exception as exc:  # a type name only, never its text
+        return {"error": f"Couldn't read where the owner's skills are stored "
+                         f"({type(exc).__name__})"}
     if settings is None:
         return {**NOT_CONFIGURED}
     catalog, schema = settings["catalog"], settings["schema"]
@@ -246,4 +277,4 @@ async def _uc_list(
         listed = await client.call("list_skills", {"catalog": catalog, "schema": schema})
     except SkillsMcpError as exc:
         return {"error": str(exc)}
-    return {"skills": _without_builtins(listed, f"{catalog}.{schema}")}
+    return {"skills": _capped(_without_builtins(listed, f"{catalog}.{schema}"))}

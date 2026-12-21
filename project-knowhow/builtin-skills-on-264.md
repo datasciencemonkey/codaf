@@ -4,8 +4,8 @@ Builds on `skills-mcp-187.md` (the Skills MCP, reserved names), `skills-asks-233
 fields) and `partner-skills-181.md` (the vendored trees and the worker archive).
 
 ## Why they were "off"
-Every run already unpacked all 57 bundled skills (`skills/archive.py`). The chat agent was the
-exception: `list_skills`, `load_skill` and `read_skill_files` read only through the Skills MCP,
+Runs already unpacked the bundled skills (`skills/archive.py`: the 39 Databricks skills always,
+and the 18 Partner skills a run's track needs). The chat agent was the exception: `list_skills`, `load_skill` and `read_skill_files` read only through the Skills MCP,
 pinned to the owner's UC schema. So `GET /api/agent` said "off" until the owner chose a catalog
 and published the 57 into it.
 
@@ -25,14 +25,19 @@ and published the 57 into it.
 - **The caps are the MCP path's.** `read_skill_files` takes 1 to `MAX_PATHS` (10) paths, all or
   nothing. Images are named and shown as `(binary file, not shown)`. Results go through the same
   `_json_tool` cap.
-- **`list_skills` returns three keys:**
-  - `unity_catalog`: `{skills}`, `{status: not_configured, note}`, or `{error}`, so a UC failure
-    is reported and does not hide the built-ins.
+- **`list_skills` returns three keys, built-ins first** (a cap cuts from the end):
   - `built_in`: one `- <id>: <description cut to 100 chars>` line per skill.
   - `note`.
+  - `unity_catalog`: `{skills}`, `{status: not_configured, note}`, or `{error}`. A failed MCP
+    call or settings read is reported here and never hides the built-ins.
 
-  The UC entries under a reserved name are dropped (`_without_builtins`), together with their
-  continuation lines, and the `Found N skill(s)` header is recounted.
+  The UC entries under a reserved name are dropped (`_without_builtins`). An entry starts at a
+  line beginning `- <catalog>.<schema>.`, in any case (UC stores names lowercase, a saved
+  catalog may not be). Every other line, even one starting `- `, belongs to the entry above, so
+  a dropped entry's continuation lines go with it. The `Found N skill(s)` header is recounted.
+  The UC text is then cut at a line to `UC_LIST_MAX_BYTES` (7 KiB of JSON-escaped text) and says
+  how many lines it left out, so the reply always parses (review finding: 30 UC skills with
+  300-char descriptions used to push built-ins out and break the JSON).
   **Assumption:** the MCP's list text is `- <catalog>.<schema>.<id>: <description>`, as FakeUc
   writes it. The live format was not re-checked. If it differs, nothing is dropped, but loading
   still serves the built-in.
@@ -40,9 +45,10 @@ and published the 57 into it.
 ## Size measurements (the vendored trees at #264)
 - **The list cap.** All 57 full descriptions are 26 KiB of JSON and first sentences are 9.6 KiB,
   both over the 8 KiB `MAX_TOOL_RESULT_BYTES`. `cap_tool_result` cuts JSON mid-string, so the
-  model got broken JSON and lost the UC half. Lines of 100 chars are 7.3 KiB, and
-  `list_skills` alone gets `LIST_SKILLS_MAX_BYTES` (16 KiB), so a 1024-char UC description still
-  fits (the test parses the tool's real output).
+  model got broken JSON. Lines of 100 chars are 7.3 KiB (7.7 KiB with the framing), and
+  `list_skills` alone gets `LIST_SKILLS_MAX_BYTES` (16 KiB). With the UC half held to 7 KiB the
+  worst case measured 14.1 KiB (99 UC skills of escaped non-ASCII text); the test parses the
+  tool's real output with 60 UC skills.
 - **Known limit, same as the MCP path:** `load_skill` keeps the 8 KiB cap. 45 of the 57
   SKILL.md files are over 8 KiB (median 13 KiB, max 47 KiB), so chat sees only their first
   8 KiB. The worker CLIs read the full files. A follow-up could add an offset or page
@@ -77,7 +83,8 @@ and published the 57 into it.
   with `turn_on_builtin` in `agentActions`, `turnOnFailed` in `useAgentView`, AgentSheet's
   "Built-in skills are on. The agent in chat can read them now." line, and their tests.
 - `BUILTIN_NOTE` ("Runs get these whether or not they're on … On, the agent in chat can read
-  them too.") is no longer true. Say instead that every run and the agent in chat use them.
+  them too.") is no longer true about chat. Say instead that the agent in chat can read all of
+  them, every run gets the Databricks skills, and a run gets the Partner skills its track needs.
 - `agent.fake.ts` (`builtinOnAt`, the `review` seed with built-ins off) and its scenarios should
   start with the built-ins on.
 - `npm run api:gen` picks up the new field descriptions.

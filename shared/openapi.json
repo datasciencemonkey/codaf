@@ -3389,7 +3389,7 @@
               "on"
             ],
             "title": "State",
-            "description": "Always on since #264: the chat agent reads them from the app bundle and every run unpacks them, with no catalog and no publish"
+            "description": "Always on since #264: the chat agent reads them all from the app bundle, with no catalog and no publish. Every run gets the Databricks skills, and a run gets the Partner skills its track needs"
           },
           "count": {
             "type": "integer",

@@ -1081,8 +1081,9 @@ async def agent(request: Request) -> AgentView:
         await _default_catalog(access) if signed_in and settings is None else None
     )
 
-    # #264: the chat agent reads the built-in skills from the app bundle and every run unpacks
-    # them, so they are in use with no catalog and no publish. Their names are reserved: a UC
+    # #264: the chat agent reads every built-in skill from the app bundle (runs get the
+    # Databricks ones, and the Partner ones their track needs), so they are in use with no
+    # catalog and no publish. Their names are reserved: a UC
     # skill under one (folder or SKILL.md name) is never what chat loads, so it is not listed.
     builtin = builtin_skills()
     reserved = builtin_names()
