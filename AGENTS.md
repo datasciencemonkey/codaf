@@ -177,6 +177,7 @@ Facts observed live. Prefer these over docs when they disagree; re-verify if a v
   - claude-native `initial_items` are seed-only. Send the task with `POST /v1/sessions/<id>/events` once `runner_online` is true.
   - The session URL is `https://<ws>/omnigent/c/<id>?o=<wsid>`. There is no Sandbox UI link that can be confirmed.
   - Set `OMNIGENT_CLAUDE_PATH` to the root claude link. Otherwise claude's PATH starts with an agent-writable `/tmp/omnigent-terminal-*/clipboard-bin`.
-  - **Drop `allowManagedHooksOnly` only together with `--setting-sources=` (empty).** Under `--setting-sources user`, a user PreToolUse hook (even one written mid-session) can rewrite a call through `updatedInput` after pf-guard approved it.
+  - **Keep `allowManagedHooksOnly: true`.** Dropping it lets an agent-planted PreToolUse hook rewrite a call through `updatedInput` after pf-guard approved it. It works through `~/.claude/settings.json` (mid-session too; `--setting-sources=` closes that) and through Omnigent's reused, agent-writable per-runner `--plugin-dir` (`hooks/hooks.json`, after a claude relaunch; not closed by `--setting-sources=`).
+  - With it kept, claude-native sessions still run (turns, running → idle, relaunch), but Omnigent records no chat items or usage: only the terminal view.
   - `permissions.deny: ["mcp__omnigent"]` hides the Omnigent MCP tools. The Sandbox token can still reach the Omnigent REST API.
   - Details: `project-knowhow/omni-sandbox-spike.md`.

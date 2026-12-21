@@ -9,7 +9,8 @@ Proves, live on one workspace, the PartyFact core-integration chain plus its sec
    snapshot of ``/etc/claude-code``, ``/etc/codex`` and ``~/.claude`` before and after.
 3. A root-owned ``/opt/partyfact/bin/claude`` link to the raw binary (first on the host's PATH),
    then the real ``SandboxWorkerPreparer`` with our Claude drop-in **minus**
-   ``allowManagedHooksOnly`` (Omnigent's bridge hooks must run) and with ``mcp__omnigent`` denied.
+   ``allowManagedHooksOnly`` (the issue's config, so Omnigent's bridge hooks run) and with
+   ``mcp__omnigent`` denied. ``--keep-managed-hooks-only`` keeps it: the safe config (see the doc).
 4. ``omnigent host`` started detached as ``sandbox-agent`` with the Sandbox's **own** DEFAULT
    credential. The owner's local token is used only here, for the Sandbox and Omnigent APIs; it
    never enters the Sandbox.
