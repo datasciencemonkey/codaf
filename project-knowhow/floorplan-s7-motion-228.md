@@ -10,7 +10,7 @@ Spec §4.1–4.2. Builds on S0–S6 (`floorplan-s{0-201,1-209,2-agent-panel-210,
     448.9 kB). Check with `grep -c fp-flip-ghost dist/assets/index-*.js`; it should print 0.
 - `frontend/src/motion/floorMotion.ts`: the planner and player.
   - `readFloor(root, gsap|null)` takes the snapshot.
-  - `planMotion(before, after, launched, holding)` is pure.
+  - `planMotion(before, after, launched)` is pure.
   - `playPlan(gsap, plan, read)` plays one GSAP timeline per commit.
   - `markCues` sets the cues that are colour or outline. They stay under reduced motion.
 - `frontend/src/floor/FloorMotion.tsx`: a class component that renders `null`, mounted inside
@@ -57,13 +57,21 @@ Spec §4.1–4.2. Builds on S0–S6 (`floorplan-s{0-201,1-209,2-agent-panel-210,
   - Re-flying only the blocks that moved left siblings on two schedules, and rows overlapped for
     a moment.
   - A commit that moved nothing leaves every flight alone.
-  - An approve's one-beat hold carries over to later commits on GSAP's clock
-    (`globalTimeline.time()`), so it holds under any time scale.
+- **The snap and the collapse play together, not one then the other.**
+  - The receipt replaces the card in the same commit. A one-beat hold before the collapse (the
+    spec's "140 ms, then 280 ms") therefore showed an empty card-sized box, not a snap (motion
+    review).
+  - So the receipt snaps while the card's corners close on it and the rows below slide up.
 - **A new block opens in step with the room it takes.** A spawned bay and a new card are both
   revealed with `clip-path: inset(0 0 100% 0) → 0`, at the same start, length and curve as the
   rows sliding down. Fading the bay in drew it over the row it displaced.
-- **The ghost frame** is a fixed SVG `<rect>` whose `x/y/width/height` attributes are tweened,
-  so the stroke stays 1 px at any size.
+- **The ghost** is the card's two ink registration corners: top-left and bottom-right, 10 px,
+  like the card's crop marks.
+  - It is a fixed SVG `<path>`. GSAP tweens a plain `{x, y, w, h}` object and rewrites `d` in
+    `onUpdate`, so the stroke stays 1 px at any size.
+  - A full 1 px box at ink 0.6 read as a torn card while it crossed other cards (motion review).
+  - Every ghost runs on the commit's `pace`, from 0, like the slides. A collapse ghost on 4 beats
+    beside 6-beat slides drifted about 48 px apart.
   - The SVG is only as big as the area it crosses. A full-viewport one cost headless Chrome
     about 150 ms of raster per frame.
   - It is positioned through CSSOM (`svg.style`), not a `style` attribute.

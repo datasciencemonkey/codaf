@@ -1,6 +1,5 @@
 import { Component, type RefObject } from "react";
 import {
-  DUR,
   LAUNCH_TTL_MS,
   markCues,
   planMotion,
@@ -42,8 +41,6 @@ export class FloorMotion extends Component<FloorMotionProps> {
   /** Runs decided here whose bays have not appeared yet, and the card each came from. */
   private launched = new Map<string, { from: Box | null; at: number }>();
   private playing = new Set<Played>();
-  /** When the last approve's snap has run, on GSAP's clock (s): later slides wait it out. */
-  private holdUntil = 0;
   private timers = new Set<number>();
 
   private root(): Element | null {
@@ -84,9 +81,7 @@ export class FloorMotion extends Component<FloorMotionProps> {
     const gsap = getGsap();
     const moving = before.measured && gsap !== null && motionEnabled() && visible();
     const read = readFloor(root, moving ? gsap : null);
-    const clock = gsap?.globalTimeline.time() ?? 0;
-    const plan = planMotion(before.snapshot, read.snapshot, origins, moving ? Math.max(0, this.holdUntil - clock) : 0);
-    if (moving && plan.collapses.some((c) => c.snap)) this.holdUntil = clock + DUR[1];
+    const plan = planMotion(before.snapshot, read.snapshot, origins);
     for (const l of plan.launches) this.launched.set(l.runId, { from: l.from, at: now });
     for (const s of plan.spawns) this.launched.delete(s.key.slice("run:".length));
 

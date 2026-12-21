@@ -71,16 +71,15 @@ describe("planMotion", () => {
       { key: "section:shipped", kind: "section", rect: box(380) },
       { key: "section:working", kind: "section", rect: box(200) },
     ]);
-    // An approve's snap from the last commit still has 0.1 s to hold
-    expect(planMotion(before, after, empty, 0.1).slides).toEqual([
-      { key: "section:shipped", dx: 0, dy: -20, delay: 0.1, duration: DUR[2] },
-      { key: "section:working", dx: 0, dy: 40, delay: 0.1, duration: DUR[2] },
+    expect(planMotion(before, after, empty).slides).toEqual([
+      { key: "section:shipped", dx: 0, dy: -20, delay: 0, duration: DUR[2] },
+      { key: "section:working", dx: 0, dy: 40, delay: 0, duration: DUR[2] },
     ]);
     // A commit that moves nothing leaves every flight to land as it was
     expect(planMotion(before, snap([...before.nodes.values()].map((n) => ({ ...n, offset: undefined }))), empty).slides).toEqual([]);
   });
 
-  it("collapses a decided card into its receipt: an approve snaps first, a deny does not", () => {
+  it("collapses a decided card into its receipt as what was under it closes the gap: an approve snaps, a deny does not", () => {
     const card = (k: string, y: number) => ({ key: k, kind: "card", parent: "section:needs", rect: box(y, 200) });
     const before = snap([card("card:p", 100), card("card:c", 312), { key: "section:working", kind: "section", rect: box(560) }]);
     const after = snap([
@@ -93,17 +92,17 @@ describe("planMotion", () => {
       { key: "card:p", from: box(100, 200), snap: true },
       { key: "card:c", from: box(312, 200), snap: false },
     ]);
-    // What sits under the card waits out the snap, then closes the gap
+    // What sat under the cards closes the gap at once, while the receipt snaps
     expect(plan.slides.find((s) => s.key === "section:working")).toEqual({
       key: "section:working",
       dx: 0,
       dy: 312,
-      delay: DUR[1],
+      delay: 0,
       duration: DUR[2],
     });
     // The runs this decision launched remember the card they came from
     expect(plan.launches).toEqual([{ runId: "new", from: box(100, 200) }]);
-    expect([plan.hold, plan.pace]).toEqual([DUR[1], DUR[2]]);
+    expect(plan.pace).toBe(DUR[2]);
   });
 
   it("spawns a launched run's bay from its card; a run nobody here launched just appears", () => {

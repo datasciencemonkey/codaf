@@ -5,8 +5,8 @@
  * here is set by a real state change and taken off again; none is a resting state.
  */
 
-/* A card's hairline travelling to its receipt, or to the bay of the run it launched (§4.2 #2,
-   #10): fixed over everything but overlays, and it takes no input */
+/* A card's registration corners (its two ink crop marks) travelling to its receipt, or to the
+   bay of the run it launched (§4.2 #2, #10): fixed over everything but overlays, no input */
 .fp-flip-ghost {
   position: fixed;
   z-index: 16;
@@ -17,8 +17,8 @@
 .fp-flip-ghost-frame {
   fill: none;
   stroke: var(--ink);
-  stroke-opacity: 0.6;
   stroke-width: 1;
+  stroke-linecap: square;
 }
 
 /* A shipped row in flight passes over the bays between: above them, on the canvas */

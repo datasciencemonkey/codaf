@@ -152,9 +152,7 @@ export interface Slide {
 export interface MotionPlan {
   /** FLIP: blocks that moved slide from where they were (§4.1 #4: transform only). */
   slides: Slide[];
-  /** When this commit's layout change starts (s): after an approve's snap, else at once. */
-  hold: number;
-  /** How long it takes (s): one flight's length when a run ships or spawns, else 4 beats. */
+  /** How long this commit's layout change takes (s): one flight's length when a run ships or spawns, else 4 beats. */
   pace: number;
   /** A decided card collapses into its receipt (§4.2 #10, #11); `snap` for all but a deny. */
   collapses: { key: string; from: Box; snap: boolean }[];
@@ -183,18 +181,11 @@ const runIdOf = (key: string) => (key.startsWith("run:") ? key.slice(4) : null);
 
 /**
  * What one commit plays, from the Floor read just before it and just after. `launched` holds the
- * runs decided here whose bays have not appeared yet, with the card each came from; `holding` is
- * how much of an earlier commit's approve snap is still to run (s), which every slide waits out.
+ * runs decided here whose bays have not appeared yet, with the card each came from.
  */
-export function planMotion(
-  before: FloorSnapshot,
-  after: FloorSnapshot,
-  launched: ReadonlyMap<string, Box | null>,
-  holding = 0
-): MotionPlan {
+export function planMotion(before: FloorSnapshot, after: FloorSnapshot, launched: ReadonlyMap<string, Box | null>): MotionPlan {
   const plan: MotionPlan = {
     slides: [],
-    hold: 0,
     pace: DUR[2],
     collapses: [],
     launches: [],
@@ -254,7 +245,6 @@ export function planMotion(
     const was = before.nodes.get(node.key);
     if (was?.rect && node.rect) delta.set(node.key, { dx: was.rect.x - node.rect.x, dy: was.rect.y - node.rect.y });
   }
-  plan.hold = Math.max(holding, plan.collapses.some((c) => c.snap) ? DUR[1] : 0);
   plan.pace = plan.ships.length > 0 || plan.spawns.length > 0 ? DUR[3] : DUR[2];
   const far = (x: number, y: number) => Math.abs(x) >= 0.5 || Math.abs(y) >= 0.5;
   const shares = Array.from(delta, ([key, d]) => {
@@ -276,7 +266,7 @@ export function planMotion(
       key,
       dx,
       dy,
-      delay: ship ? ship.delay : plan.hold,
+      delay: ship ? ship.delay : 0,
       duration: plan.pace,
     });
   }
@@ -297,29 +287,38 @@ const SVG = "http://www.w3.org/2000/svg";
 /** Document box to the viewport's, for the fixed ghost frame. */
 const toView = (b: Box, v: Box): Box => ({ x: b.x - v.x, y: b.y - v.y, w: b.w, h: b.h });
 
+/** The approval card's two registration corners (top-left, bottom-right, 10 px) round a box. */
+function cornersPath(b: Box): string {
+  const t = Math.min(10, b.w / 2, b.h / 2);
+  const [l, r, top, bottom] = [b.x + 0.5, b.x + b.w - 0.5, b.y + 0.5, b.y + b.h - 0.5];
+  return `M${l} ${top + t}V${top}H${l + t}M${r - t} ${bottom}H${r}V${bottom - t}`;
+}
+
 /**
- * A hairline frame that travels from one rect to another over the Floor: how a card becomes its
- * receipt or its run's bay without stretching either one's text. It is drawn in SVG (attribute
- * tweens keep the stroke 1 px at any size), only as big as the area it crosses, takes no input,
- * and is removed when it lands.
+ * The card's registration corners travelling from one rect to another over the Floor: how a card
+ * becomes its receipt or its run's bay without stretching either one's text, and without a full
+ * box that would read as a torn card as it crosses others. Drawn in SVG (the path is rewritten
+ * each frame, so the stroke stays 1 px at any size), only as big as the area it crosses; it takes
+ * no input and is removed when it lands.
  */
 function ghostFrame(tl: ReturnType<Gsap["timeline"]>, from: Box, to: Box, at: number, travel: number, ghosts: Element[]): void {
   const x = Math.floor(Math.min(from.x, to.x));
   const y = Math.floor(Math.min(from.y, to.y));
   const w = Math.ceil(Math.max(from.x + from.w, to.x + to.w)) - x;
   const h = Math.ceil(Math.max(from.y + from.h, to.y + to.h)) - y;
-  const attrs = (b: Box) => ({ x: b.x - x + 0.5, y: b.y - y + 0.5, width: Math.max(0, b.w - 1), height: Math.max(0, b.h - 1) });
+  const local = (b: Box): Box => ({ x: b.x - x, y: b.y - y, w: b.w, h: b.h });
   const svg = document.createElementNS(SVG, "svg");
   svg.setAttribute("class", "fp-flip-ghost");
   svg.setAttribute("aria-hidden", "true");
   Object.assign(svg.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
-  const rect = document.createElementNS(SVG, "rect");
-  rect.setAttribute("class", "fp-flip-ghost-frame");
-  for (const [k, v] of Object.entries(attrs(from))) rect.setAttribute(k, String(v));
-  svg.appendChild(rect);
+  const path = document.createElementNS(SVG, "path");
+  path.setAttribute("class", "fp-flip-ghost-frame");
+  const box = local(from);
+  path.setAttribute("d", cornersPath(box));
+  svg.appendChild(path);
   document.body.appendChild(svg);
   ghosts.push(svg);
-  tl.to(rect, { attr: attrs(to), duration: travel, ease: EASE_OUT }, at);
+  tl.to(box, { ...local(to), duration: travel, ease: EASE_OUT, onUpdate: () => path.setAttribute("d", cornersPath(box)) }, at);
   tl.to(svg, { opacity: 0, duration: DUR[1], ease: EASE_OUT }, at + travel);
 }
 
@@ -394,23 +393,23 @@ export function playPlan(gsap: Gsap, plan: MotionPlan, read: FloorRead, onDone: 
     fromTo(el, { x: s.dx, y: s.dy }, { x: 0, y: 0, duration: s.duration, ease }, s.delay);
   }
 
-  // The decision lands: an approve's receipt snaps (2 beats), then every card's frame closes on
-  // its receipt while what sat under it slides up; a deny's receipt fades in with no snap
-  const hold = plan.collapses.some((c) => c.snap) ? DUR[1] : 0;
+  // The decision lands: the card's corners close on its receipt while what sat under it slides
+  // up (same start, length and curve); an approve's receipt snaps as it lands (2 beats), a deny's
+  // fades in with no snap
   for (const c of plan.collapses) {
     const el = blocks.get(c.key);
     const to = snapshot.nodes.get(c.key)?.rect;
     if (!el || !to) continue;
     if (c.snap) fromTo(el, { scale: 0.97 }, { scale: 1, duration: DUR[1], ease: EASE_SNAP }, 0);
     else fromTo(el, { opacity: 0 }, { opacity: 1, duration: DUR[2], ease: EASE_OUT }, 0);
-    ghostFrame(tl, toView(c.from, view), toView(to, view), hold, DUR[2], ghosts);
+    ghostFrame(tl, toView(c.from, view), toView(to, view), 0, plan.pace, ghosts);
   }
 
   // A new block opens from its top edge exactly as what is under it slides down to make room
   // (same start, length and curve), so the two never overlap
   const reveal = (el: Element | undefined, at: number) =>
     fromTo(el, { clipPath: "inset(0px 0px 100% 0px)" }, { clipPath: "inset(0px 0px 0% 0px)", duration: plan.pace, ease: EASE_OUT }, at);
-  for (const key of plan.grows) reveal(blocks.get(key), plan.hold);
+  for (const key of plan.grows) reveal(blocks.get(key), 0);
 
   for (const key of plan.turns) {
     const ring = blocks.get(key)?.querySelector(".fp-mark-ping");
@@ -421,9 +420,9 @@ export function playPlan(gsap: Gsap, plan: MotionPlan, read: FloorRead, onDone: 
     const el = blocks.get(s.key);
     const to = snapshot.nodes.get(s.key)?.rect;
     if (!el || !to || !s.from || !onScreen(to, view)) continue;
-    // The card's frame lands on the bay as the bay opens into the room the rows make for it
-    ghostFrame(tl, toView(s.from, view), toView(to, view), plan.hold + s.delay, plan.pace, ghosts);
-    reveal(el, plan.hold + s.delay);
+    // The card's corners land on the bay as the bay opens into the room the rows make for it
+    ghostFrame(tl, toView(s.from, view), toView(to, view), s.delay, plan.pace, ghosts);
+    reveal(el, s.delay);
   }
 
   for (const s of plan.ships) {
