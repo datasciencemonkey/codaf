@@ -597,6 +597,20 @@ async def test_approvals_list_the_owners_recent_decisions_with_their_receipts(
     assert proposal["runs"][0]["title"] == "ticket new"
 
 
+async def test_approvals_list_only_the_newest_decisions(
+    db_conn: psycopg.AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("codaf.api.floorplan.DECIDED_LIMIT", 1)
+    await _factory(db_conn)
+    for issue, hours_ago in ((1, 2), (2, 1)):
+        await _run(db_conn, f"run-{issue}", state="awaiting_input", issue_number=issue)
+        await _answer(db_conn, f"run-{issue}", hours_ago=hours_ago)
+
+    items = await _json(_app(db_conn), "/api/approvals")
+
+    assert [a["approval_id"] for a in items] == ["question:run-2"]
+
+
 async def test_an_approval_looks_up_by_id_but_never_as_another_users_decision(
     db_conn: psycopg.AsyncConnection,
 ) -> None:

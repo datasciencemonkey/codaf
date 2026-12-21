@@ -584,6 +584,13 @@ def _proposed_run(config: dict[str, Any], ticket: tuple[Any, ...], host: str) ->
     )
 
 
+def _newest_decided(rows: list[Any], at: int) -> list[Any]:
+    """Every pending row, and only this kind's newest ``DECIDED_LIMIT`` decided ones
+    (``row[at]`` is the decision time, null while pending), before any per-row work."""
+    decided = sorted((r for r in rows if r[at] is not None), key=lambda r: r[at], reverse=True)
+    return [*(r for r in rows if r[at] is None), *decided[:DECIDED_LIMIT]]
+
+
 def _params(scope: _Scope, **extra: Any) -> dict[str, Any]:
     return {"owner": scope.owner, "window": scope.window, "only": scope.only, **extra}
 
@@ -608,7 +615,7 @@ async def _proposal_approvals(request: Request, conn: Any, scope: _Scope) -> lis
         """,  # noqa: S608 (splices only the constant _RECENT)
         _params(scope, source=MAIN_AGENT_INTAKE_SOURCE),
     )
-    fetched = await cur.fetchall()
+    fetched = _newest_decided(await cur.fetchall(), at=6)
     # dispatch_run never files more than MAX_PENDING_PROPOSALS pending ones
     pending = [r for r in fetched if r[5] == "queued"][:MAX_PENDING_PROPOSALS]
     rows = [
@@ -689,7 +696,7 @@ async def _command_approvals(_request: Request, conn: Any, scope: _Scope) -> lis
                 not_approvable_reason=row[6],
             ),
         )
-        for row in await cur.fetchall()
+        for row in _newest_decided(await cur.fetchall(), at=11)
     ]
 
 
@@ -719,7 +726,8 @@ async def _question_approvals(request: Request, conn: Any, scope: _Scope) -> lis
     )
     allowed_root = getattr(request.app.state, "runs_root", None)
     out = []
-    for run_id, summary, run_folder, created_at, seq, repo, answered_at in await cur.fetchall():
+    rows = _newest_decided(await cur.fetchall(), at=6)
+    for run_id, summary, run_folder, created_at, seq, repo, answered_at in rows:
         question = (
             safe_read_input_question(Path(run_folder), allowed_root=allowed_root)
             if run_folder
@@ -776,7 +784,7 @@ async def _tool_write_approvals(
                 mcp_service=row[4],
             ),
         )
-        for row in await cur.fetchall()
+        for row in _newest_decided(await cur.fetchall(), at=8)
     ]
 
 
