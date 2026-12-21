@@ -74,10 +74,28 @@ serves `https://<ws>/omnigent/c/2191518998670907?o=7474645105283837`.
 - `SandboxTarget.set_on_change(callback)` is called on every `_mark` (prepared, launched with
   its host, ended) and as soon as the app's session id is known.
 - The worker hands it `self.wake`, the same way it hands over `set_resume`. The tick that wake
-  starts reconciles and upserts the attempt within about a second. A tick wakes at most about 3
-  extra times per run, and the finished task already woke one.
+  starts reconciles and upserts the attempt within about a second. An Omni run wakes the
+  worker 4 times (prepared, launched, session open, result ready), and the finished task already
+  woke it once.
 - `test_sandbox_omni_217.py::test_the_worker_records_the_attempts_omni_session_as_soon_as_it_opens`
-  replaces the old 50-tick loop.
+  replaces the old 50-tick loop. It spies on `wake` and asserts that one wake carried the session
+  id. Asserting `wake_event.is_set()` is not enough: in the fake rig the whole start task runs
+  inside the dispatch tick's own DB awaits, so the launch's wake alone passed, and a mutant without
+  the session wake survived (the un-anchored review caught it).
+
+## Accepted edges (un-anchored review, non-blocking)
+- Migration 185 leaves rarer legacy shapes as written: `acme/x.git`, padded slugs, an uppercase
+  scheme or host, and tabs.
+  - The worker still reads them through `FactoryConfig`, so they clone, pin and publish as
+    `owner/name`.
+  - Three readers take `config ->> 'repo'` raw, so for those rows they keep the old behaviour:
+    the views, `track_pull_requests` (its `_REPO_SLUG` check lets `acme/x.git` through to
+    `/repos/acme/x.git/pulls/N`) and the issue sync.
+  - Every write since #282 is `owner/name`. The only live factory was the plain URL, which the
+    migration covers.
+- `SandboxDispatcher` reads `factory["config"]["repo"]` raw (`worker/loop.py` passes the stored
+  row). An address-bar URL that the migration missed still fails `create()` with
+  `unsupported_repo`, as it did before.
 
 ## Reading the live state (read-only)
 - **Lakebase.** Follow `restart-recovery-267.md`: the owner's credential with `conn.read_only =

@@ -229,15 +229,22 @@ async def test_the_worker_records_the_attempts_omni_session_as_soon_as_it_opens(
 
     rig.client.add_exec_handler(sandbox)
     worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
+    woken_with: list[str | None] = []  # the attempt's session id at each wake
+    wake = worker.wake
+
+    def spy() -> None:
+        [active] = worker._active.values()
+        woken_with.append(active.target.attempt.omni_session_id)
+        wake()
+
+    worker.wake = spy  # type: ignore[method-assign]
     try:
         await worker.tick()  # dispatches; the attempt starts in the background
-        [active] = worker._active.values()
         for _ in range(500):  # the start task opens the session while no tick runs
-            if active.target.attempt.omni_session_id is not None:
+            if SESSION in woken_with:
                 break
-            worker.wake_event.clear()
             await asyncio.sleep(0)
-        assert worker.wake_event.is_set()
+        assert SESSION in woken_with  # the session's own wake, not only the launch's
         await worker.tick()  # the tick that wake starts
         cur = await db_conn.execute(
             "SELECT omni_host_id, omni_session_id FROM codaf.sandbox_attempts"

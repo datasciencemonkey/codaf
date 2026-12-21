@@ -711,14 +711,14 @@ MIGRATION_V184_SQL: tuple[str, ...] = (
     "ALTER TABLE codaf.runs ADD COLUMN IF NOT EXISTS pr_checked_at TIMESTAMPTZ",
 )
 
-# --- PartyFact build-plan issue 9 (partner skills, UC publish; #181/#187): versions 191–199 ----
 MIGRATION_V185_SQL: tuple[str, ...] = (
     # #282 (#278 item 2): a factory saved with its repo as a GitHub URL made every Git Data API
     # call /repos/https://github.com/... (GitHub: 404) and left RunView.repo_url null.
-    # FactoryConfig now writes owner/name; this rewrites the rows saved before, with the same
-    # answer as codaf.github.public_repo.owner_name for https://github.com/<owner>/<name> (with
-    # or without the scheme, a .git, a trailing slash or a /tree/... path). Idempotent: an
-    # owner/name never matches again. Anything else is left for the clone rules to refuse.
+    # FactoryConfig now writes owner/name; this rewrites the rows saved before. For the
+    # lowercase https://github.com/<owner>/<name> shapes (with or without the scheme, a .git,
+    # a trailing slash or a /tree/... path) it gives the same answer as
+    # codaf.github.public_repo.owner_name; any other row is left as written (the worker still
+    # reads it through FactoryConfig). Idempotent: an owner/name never matches again.
     r"""
     UPDATE codaf.factories
     SET config = jsonb_set(
@@ -736,6 +736,7 @@ MIGRATION_V185_SQL: tuple[str, ...] = (
     """,
 )
 
+# --- PartyFact build-plan issue 9 (partner skills, UC publish; #181/#187): versions 191–199 ----
 MIGRATION_V191_SQL: tuple[str, ...] = (
     # #187: the owner's UC skills location (catalog chosen at first run; schema
     # partyfact_<user_short>) and the last vendored-skills publish outcome.
