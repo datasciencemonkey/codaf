@@ -60,10 +60,10 @@ typography:
     fontFeature: "tnum"
   tag:
     fontFamily: "DM Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
-    fontSize: "10px"
+    fontSize: "11px"
     fontWeight: 500
     lineHeight: "16px"
-    letterSpacing: "0.06em"
+    letterSpacing: "0.08em"
 rounded:
   none: "0px"
   radius: "3px"
@@ -175,12 +175,12 @@ Restrained: Navy and Oat neutrals carry everything; colour appears only as meani
 **Words:** DM Sans 400/500 only. **Labels and data:** self-hosted DM Mono (`@fontsource/dm-mono` 400/500).
 
 ### Hierarchy
-- **Next** (500, 22/28, -0.01em; 18/24 under 640 px): the Next line sentence and overlay titles.
+- **Next** (500, 22/28, -0.01em; 15/24 under 640 px): the Next line sentence and overlay titles. It is the screen's one oversized element (spec §1) until the first-run Display (56/60) arrives in S6.
 - **Title** (500, 15/24): the brand name, a waiting row's question. Shell base text is 15/24.
 - **Body** (400 or 500, 13/20): rows, buttons, links, sheet lines.
 - **Label** (DM Mono 500, 11/16, uppercase, +0.08em, Ink Secondary): section labels (NEXT, NEEDS YOU, WORKING, SHIPPED, sheet heads).
-- **Data** (DM Mono 400, 13/20, tabular): bay numbers, counts, ids, commands, emails; times at 12 px.
-- **Tag** (DM Mono 500, 10/16, uppercase, +0.06em): small outlined tags (Dev mode, agent-written text); verdicts at 11 px.
+- **Data** (DM Mono 400, 13/20, tabular): bay numbers, counts, ids, commands, emails, times.
+- **Tag** (DM Mono 500, 11/16, uppercase, +0.08em, outlined): the Dev mode tag and PASS/WARN/FAIL verdicts only. Agent-written text is said in words ("Agent-written", Body 13/20, Ink Muted) after the quote, never boxed.
 
 ## Layout
 
@@ -188,8 +188,8 @@ Restrained: Navy and Oat neutrals carry everything; colour appears only as meani
 - **Stage:** grid of the 720 px Floor column (`--floor-w`) plus the 400 px agent-dock gutter (`--agent-w-dock`) with a 48 px gap, centred; padding 32 / 24 / 72. The gutter stays empty so docking never reflows the Floor. Below 1180 px the gutter is dropped and the dock will overlay.
 - **Rhythm:** 4 px scale (`--space-1..8`: 4, 8, 12, 16, 24, 32, 48, 72). Sections sit 32 px apart.
 - **Next line:** grid 56 px label / text / action, min 72 px tall, Rule Strong above and below.
-- **Run row:** grid 28 / 132 / ≤168 / 1fr / 76 (bay, mark, repo, what, when), min 44 px, closed by a Rule hairline. Waiting rows lead with the question and put repo and detail beneath.
-- **Breakpoints:** 1179 px (no dock gutter), 860 px (Connections loses its names), 640 px (phone: 16 px margins, rows wrap to two lines with the mark word visually hidden, overlays go full-screen, top-bar controls become 44 px).
+- **Run row:** grid 28 / 132 / ≤168 / 1fr / 76 (bay, mark and word, repo, what, when), min 44 px, closed by a Rule hairline. Waiting rows use the same grid: the ring alone in the mark column (the section names the state), the question in the what column, and the detail on a second line across what and when, shown whole (a command or a question the owner decides on never truncates). An empty cell reads as a dash.
+- **Breakpoints:** 1179 px (no dock gutter; the dot grid recentres), 860 px (Connections loses its names), 640 px (phone: 16 px margins; a run row's state word moves to lead its second line, "Working · check the User-Agent"; the NEXT label sits beside its sentence with the action under it; overlays go full-screen; top-bar controls become 44 px).
 
 ## Elevation & Depth
 
@@ -204,7 +204,7 @@ Flat. Depth is hairlines and one glass layer.
 - **3 px** (`--radius`) on controls, tags, kbd, verdicts, toasts. **0** on rows, sections, the Next line. **6 px** (`--radius-lg`) on popovers and sheets (0 when full-screen on phones). Circles only for dots and the switch.
 - **Hairlines:** 1 px `--rule` replaces cards everywhere; dashed hairlines mean "not set up / unknown".
 - **State marks:** authored SVG, 16 px grid, 1.5 px stroke, `currentColor` (`StateMark.tsx`): queued (ring), starting (ring + quarter wedge), working (ring + dot), publishing (ring + three-quarter wedge), waiting (double ring), shipped (filled square), stopped (filled bar), cancelled (outlined square).
-- **Registration grid:** `.fp-shell::before`, 1 px dots at 24 px pitch, masked by a radial ellipse so it fades toward the edges; fixed, non-interactive.
+- **Registration grid:** `.fp-shell::before`, 1 px dots at 24 px pitch, masked by a radial ellipse densest under the Floor column (half the dock and its gap left of centre on wide screens) so it fades toward the edges; fixed, non-interactive.
 
 ## Components
 
@@ -214,7 +214,7 @@ Every Floor button is skinned through the **`--fp-btn-*` contract**: the base is
 - **Outline buttons** (`.fp-agent-btn`, `.fp-conn`): 32 px, Rule border, Surface Subtle hover with Rule Strong border; borderless 44 px on phones.
 - **Icon button** (`.fp-icon-btn`): 32 px square (44 px on phones), Ink Secondary to Ink on hover.
 - **Text button / link** (`.fp-text-btn`, `.fp-link`): underlined in Rule Strong, 3 px offset, underline darkens to currentColor on hover.
-- **Connections control**: two 8 px dots joined by a 20 px hairline; a dot fills Ok when its sign-in is on, borders Lava when expired, dashes when unknown or not set up; the hairline turns solid Ok when both are on. A need word appears after a Rule divider only when something is needed.
+- **Connections control**: two 8 px dots joined by a 20 px hairline; the Databricks dot is the background ("secure code") sign-in. A dot fills Ok when on, borders Lava when expired, and dashes when not set up or unknown, which includes whenever PartyFact can't be reached: it never claims a state it cannot know. The hairline turns solid Ok when both are on. A need word appears after a Rule divider only when something is needed. In the popover the workspace session ("Signed in as …", always on) and the background sign-in each get their own line and mark.
 - **Section** (`.fp-section`): Label, a flexible Rule, a mono count; 32 px head with scroll-margin under the bar.
 - **Rows** (`.fp-row`, `.fp-row-turn`): see Layout; empty state is one muted line closed by a hairline.
 - **Overlay** (`.fp-overlay`): popover centred 8 px under the bar, max 520 px; sheet pinned right with 8 px inset, max 480 px, over the scrim. Head 22/28 title with a close icon button over a Rule.
@@ -234,7 +234,8 @@ On one clock (`--beat` 70 ms): `--dur-1` 140 ms for hover and colour, `--dur-2` 
 - **Do** keep the Floor column at 720 px and leave the 400 px dock gutter empty at 1180 px and up.
 - **Do** skin new buttons through `--fp-btn-*` variables only.
 - **Do** give every phone control a 44 px target.
-- **Do** pair every state mark with its word (visually hidden on phones, still in the accessibility tree).
+- **Do** pair every state mark with its word (in Needs you the section is the word; it stays in the accessibility tree).
+- **Do** read the Floor's data from the contract's views only (`state/use*View`, `useApprovals`), never a URL (`api/boundary.test.ts`).
 
 ### Don't:
 - **Don't** add cards, KPI tiles, sidebars or tinted status pills to the Floor.
