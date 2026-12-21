@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from email.utils import format_datetime
+from types import SimpleNamespace
 
 import httpx
 import psycopg
@@ -81,6 +82,7 @@ def _app_client(
     db_conn: psycopg.AsyncConnection,
     vault: GitHubTokenVault,
     transport: httpx.MockTransport | None = None,
+    worker: object | None = None,
 ) -> tuple[httpx.AsyncClient, dict[str, str]]:
     settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
@@ -89,6 +91,7 @@ def _app_client(
     )
     app.state.db_conn = db_conn
     app.state.github_vault = vault
+    app.state.worker = worker
     app.state.github_transport = transport
     csrf = issue_csrf_token(settings.csrf_secret, "owner-42")
     headers = {"X-Forwarded-User": "owner-42", "Origin": BASE_URL, "X-CoDAF-CSRF": csrf}
@@ -420,6 +423,20 @@ async def test_device_flow_start_answers_already_connected_without_asking_github
     assert (resp.status_code, resp.json()["detail"]) == (409, "GitHub is already connected.")
     assert vault.status()["authenticated"] is True
     _assert_secret_free(resp)
+
+
+async def test_connecting_github_wakes_the_worker(db_conn: psycopg.AsyncConnection) -> None:
+    # #258: runs held for GitHub start as soon as it is connected, not on the next 60 s tick
+    woken: list[bool] = []
+    worker = SimpleNamespace(wake=lambda: woken.append(True))
+    client, headers = _app_client(db_conn, _device_vault(_DeviceFlowUpstream()), worker=worker)
+    async with client:
+        started = await client.post("/api/github/auth/start", headers=headers)
+        assert woken == []
+        done = await client.post(
+            "/api/github/auth/poll", headers=headers, json={"flow_id": started.json()["flow_id"]}
+        )
+    assert done.json()["status"] == "authenticated" and woken == [True]
 
 
 # --------------------------------------------------------------------------------------------
