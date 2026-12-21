@@ -27,7 +27,7 @@ Verified lessons captured while building CoDAF Issue #5 (`BundleChecker`, `GateE
 ## Full Fenced Worker Pipeline & Standalone `codaf_wrapper.py` (`#55`, `#65`)
 - `FactoryWorker.tick()` executes 6 deterministic leader-fenced phases: `write_heartbeat` → `claim_intake_items` (`fenced_tx`) → `reconcile_active_runs` (`running → publishing → in_review | needs_human` via `BundleChecker` + `GitHubPublisher`) → `resume_answered_runs` → `dispatch_queued_runs` (`GateEvaluator` 6 checks → `RunBundleCompiler` → `ExecutionTarget` in tracked task) → `detect_stalls` / `prune_old_run_folders`.
 - Immediate wake (`worker.wake_event`) is triggered on ticket approval, intake enqueue, Path A run launch, run input reply, and background target task completion so the worker loop reacts immediately instead of waiting for the 60s timer.
-- `backend/codaf/execution/codaf_wrapper.py` is stdlib-only and uploaded directly by `SandboxTarget.start()` alongside `manifest.json`, `instructions.md`, and harness-valid HTTP `mcp.json`.
+- `backend/codaf/execution/codaf_wrapper.py` is stdlib-only and uploaded directly by `SandboxTarget.start()` alongside `manifest.json` and `instructions.md` (the compiled `mcp.json` was removed in #259).
 
 ## Persistent Multi-Turn Anthropic Orchestrator & Real MCP JSON-RPC (`#64`, `#66`, `#67`, `#68`)
 - `codaf.turns` stores verbatim assistant `thinking` + `signature` + `text` content blocks so multi-turn Opus 5.5 conversations replay byte-identical prefixes across turns and restarts (preserving prompt cache + thinking binding).

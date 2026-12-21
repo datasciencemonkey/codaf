@@ -155,7 +155,6 @@ async def _worker(
         broker=rig.broker,
         runs_root=tmp_path / "runs",
         target_resolver=rig.resolver,
-        workspace_host=HOST,
     )
     await worker.start_leader(WORKER_ADVISORY_LOCK_KEY)
     return worker

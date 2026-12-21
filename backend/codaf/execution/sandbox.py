@@ -696,10 +696,8 @@ class SandboxTarget:
             (f"{work}/codaf_wrapper.py", _WRAPPER_PATH.read_bytes(), 0o644),
             (f"{work}/launch.sh", LAUNCH_SCRIPT, 0o755),
         ]
-        for extra in (instr_path.name, "mcp.json"):
-            src = run_bundle_dir / extra
-            if src.is_file():
-                uploads.append((f"{work}/bundle/{extra}", src.read_bytes(), 0o644))
+        if instr_path.is_file():
+            uploads.append((f"{work}/bundle/{instr_path.name}", instr_path.read_bytes(), 0o644))
         for remote, data, mode in uploads:
             await self._client.upload(sid, remote, data, mode=mode)
         res = await self._client.exec(

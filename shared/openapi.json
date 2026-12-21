@@ -3943,7 +3943,8 @@
               "type": "string"
             },
             "type": "array",
-            "title": "Mcp Services"
+            "title": "Mcp Services",
+            "description": "Not used: workers load no factory MCP services (#259)"
           },
           "execution_target": {
             "type": "string",

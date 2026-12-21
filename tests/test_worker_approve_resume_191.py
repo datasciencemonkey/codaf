@@ -183,7 +183,6 @@ async def _worker(pg_dsn: str, db: psycopg.AsyncConnection, rig: _Rig, tmp: Path
         broker=rig.broker,
         runs_root=tmp / "runs",
         target_resolver=rig.dispatcher,
-        workspace_host=HOST,
     )
     await worker.start_leader(WORKER_ADVISORY_LOCK_KEY)
     return worker
