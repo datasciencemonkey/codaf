@@ -173,7 +173,7 @@ _BASE_SQL = f"""
                SELECT 1 FROM codaf.messages m
                WHERE m.run_id = r.run_id AND m.direction = 'owner_to_run'
            ),
-           f.config ->> 'wall_clock_limit_minutes'
+           f.config ->> 'wall_clock_limit_minutes', r.parent_run_id
     FROM codaf.runs r
     JOIN seqs s ON s.run_id = r.run_id
     JOIN codaf.factories f ON f.factory_id = r.factory_id
@@ -193,6 +193,7 @@ _BASE_KEYS = (
     "seq", "latest", "sandbox_name", "sandbox_state", "sandbox_created_at", "launched_at",
     "result_at", "sandbox_ended_at", "deleted_at", "omni_host_id", "omni_session_id",
     "has_requests", "has_pending_requests", "answered", "wall_clock_limit_minutes",
+    "parent_run_id",
 )
 _DETAIL_SQL = """
     SELECT r.run_id, ev.newest_at, COALESCE(ev.n, 0), rr.data, ep.data
@@ -454,6 +455,7 @@ def _run_view(
             state in ARCHIVABLE_STATES and launched_by == owner for _, state, launched_by in chain
         ),
         chain_run_ids=[run_id for run_id, _, _ in chain],
+        parent_run_id=row["parent_run_id"],
     )
 
 

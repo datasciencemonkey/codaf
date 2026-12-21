@@ -5572,6 +5572,18 @@
             ],
             "title": "Chain Run Ids",
             "description": "The attempt chain: every run of this run's ticket (its retries and resumes), oldest attempt first, this one included. Archive, restore and delete move them together"
+          },
+          "parent_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Run Id",
+            "description": "The attempt this run retried or resumed, one of chain_run_ids (#278); null on a ticket's first attempt and on a relaunch of the same ticket"
           }
         },
         "additionalProperties": false,
@@ -5606,7 +5618,8 @@
           "can_retry",
           "archived_at",
           "can_archive",
-          "chain_run_ids"
+          "chain_run_ids",
+          "parent_run_id"
         ],
         "title": "RunView",
         "description": "One run (a bay on the Floor).\n\nFloor section, first match wins: **Needs you** when ``needs_you`` is not null; **Working**\nwhen ``state`` is queued, dispatched, running, publishing, awaiting_input or paused_auth;\n**Shipped** when ``state`` is in_review or done and ``pr`` is not null; else **Stopped**.\nAn archived run (``archived_at`` set) is in no section: only the Archive page lists it."

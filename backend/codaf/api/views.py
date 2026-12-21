@@ -229,6 +229,12 @@ class RunView(View):
             " attempt first, this one included. Archive, restore and delete move them together"
         )
     )
+    parent_run_id: str | None = Field(
+        description=(
+            "The attempt this run retried or resumed, one of chain_run_ids (#278); null on a"
+            " ticket's first attempt and on a relaunch of the same ticket"
+        )
+    )
 
 
 class RunsView(View):

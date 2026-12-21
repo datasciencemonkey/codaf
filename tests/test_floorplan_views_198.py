@@ -98,18 +98,19 @@ async def _run(
     pr_number: int | None = None,
     summary: str | None = None,
     minutes_ago: int = 0,
+    parent_run_id: str | None = None,
 ) -> None:
     await db.execute(
         """
         INSERT INTO codaf.runs
           (run_id, team_id, launched_by, factory_id, issue_number, attempt, target, harness,
-           state, pr_url, pr_number, summary, started_at, last_event_at)
+           state, pr_url, pr_number, summary, started_at, last_event_at, parent_run_id)
         VALUES (%s, 't1', %s, %s, %s, %s, 'sandbox', %s, %s, %s, %s, %s,
-                NOW() - make_interval(mins => %s), NOW() - make_interval(mins => %s))
+                NOW() - make_interval(mins => %s), NOW() - make_interval(mins => %s), %s)
         """,
         (
             run_id, OWNER, factory_id, issue_number, attempt, harness, state, pr_url,
-            pr_number, summary, minutes_ago, minutes_ago,
+            pr_number, summary, minutes_ago, minutes_ago, parent_run_id,
         ),
     )
 
@@ -417,7 +418,8 @@ async def test_floor_stopped_run_shows_how_far_it_got_and_its_deleted_sandbox(
     await _attempt(db_conn, "run-a", state="failed", deleted=True)
     await _run(db_conn, "run-b", state="failed", issue_number=8)
     await _attempt(db_conn, "run-b", state="lost", launched=False)
-    await _run(db_conn, "run-b2", state="queued", issue_number=8, attempt=2)
+    await _run(db_conn, "run-b2", state="queued", issue_number=8, attempt=2,
+               parent_run_id="run-b")
 
     runs = _by_id(await _json(_app(db_conn), "/api/floor"))
 
@@ -431,6 +433,8 @@ async def test_floor_stopped_run_shows_how_far_it_got_and_its_deleted_sandbox(
     # Over but not yet reaped: the Sandbox is neither running nor deleted
     assert runs["run-b"]["sandbox"]["state"] == "ended"
     assert runs["run-b2"]["queue_position"] == 1 and runs["run-b2"]["stage"] == "queued"
+    # #278: the attempt it retried, so one bay can show the chain; a first attempt has none
+    assert (runs["run-b2"]["parent_run_id"], runs["run-b"]["parent_run_id"]) == ("run-b", None)
 
 
 async def test_floor_carries_guardrails_and_evidence_from_the_results(
