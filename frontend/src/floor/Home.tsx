@@ -13,11 +13,12 @@ import "./home.styles.css";
 /**
  * Home (#271): the cover sheet of the Floorplan's drawing set. The plan's grid wakes under the
  * pointer; one line says what PartyFact does; a title strip at the foot carries what the Floor
- * reads right now (the Next line, the three counts, both sign-ins). Reached from the brand and
- * ⌘K; the bare URL still opens the Floor (S9).
+ * reads right now (the Next line, the three counts, both sign-ins). The bare URL opens it (#301),
+ * and so do the brand and ⌘K.
  *
  * It reads nothing itself: FloorShell hands it the Floor's own Next line, counts and
- * connections, so Home and the Floor can never disagree. Lava is one fill, Open the Floor.
+ * connections, so Home and the Floor can never disagree. Lava is one fill, Open the Floor; while
+ * the first-run walkthrough's stage is up it reads Start the walkthrough (the stage is the Floor).
  * FloorShell also owns the stage it draws in (`.fp-stage.fp-home`), one element for both pages,
  * so the agent panel's dim and inert carry across a switch; the grid fills that stage.
  */
@@ -29,6 +30,8 @@ export interface HomeProps {
   notice: Notice | null;
   /** The Floor's hash, keeping the filter, the grouping and a development fake. */
   floorHref: string;
+  /** The first-run walkthrough's stage is on the Floor (no owner message yet): the link names it. */
+  walkthrough: boolean;
   /** The Next line's own action, done in place (sign in, connect, try again, resume). */
   onAction(kind: NextAction): void;
   onDismissNotice(): void;
@@ -59,6 +62,7 @@ export function Home({
   connections,
   notice,
   floorHref,
+  walkthrough,
   onAction,
   onDismissNotice,
   onOpenConnections,
@@ -89,7 +93,7 @@ export function Home({
             </p>
             <div className="fp-home-actions">
               <a className="fp-home-open" href={floorHref}>
-                Open the Floor
+                {walkthrough ? "Start the walkthrough" : "Open the Floor"}
                 <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
                   <path d="M3 8h9M8.5 4.5 12 8l-3.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
                 </svg>

@@ -237,6 +237,7 @@ export function FloorShell() {
             connections={summary}
             notice={session.notice}
             floorHref={floorHash({ ...route, home: undefined, overlay: null })}
+            walkthrough={firstRun.stage}
             onAction={act}
             onDismissNotice={session.dismissNotice}
             onOpenConnections={() => navigate({ overlay: "connections" })}

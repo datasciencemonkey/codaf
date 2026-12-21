@@ -6,9 +6,10 @@ import { createFakeApi, type FakeApi } from "../api/fake";
 import { FloorShell } from "./FloorShell";
 import { InteractiveGrid } from "./InteractiveGrid";
 
-// Home (#271): reached from the brand and ⌘K, it shows what the Floor reads (never a number of
-// its own), keeps Lava on Open the Floor, and opens the agent's composer. Its grid lights the
-// cell under a mouse and does nothing else.
+// Home (#271): the bare URL opens it (#301) and the brand and ⌘K reach it. It shows what the
+// Floor reads (never a number of its own), keeps Lava on Open the Floor (Start the walkthrough on
+// a first run), and opens the agent's composer. Its grid lights the cell under a mouse and does
+// nothing else.
 
 function renderShell(api: FakeApi, hash: string) {
   window.history.replaceState(null, "", hash);
@@ -77,12 +78,22 @@ describe("Home", () => {
     expect(container.querySelectorAll(".fp-next-action")).toHaveLength(0);
   });
 
-  it("offers the sign-in the walkthrough's line asks for, though the line has no button", async () => {
-    renderShell(createFakeApi("firstRun"), "#home");
+  it("greets a new owner at the bare URL with the walkthrough's first step, and starts it on the Floor (#301)", async () => {
+    const { container } = renderShell(createFakeApi("firstRun"), "");
     await waitFor(() => expect(within(home()).getByTestId("home-next").textContent).toContain("Connect"));
+    expect(window.location.hash).toBe("#home");
+    // The one Lava says where the walkthrough is; the line's sign-in is offered though it has no button
+    const start = within(home()).getByRole("link", { name: "Start the walkthrough" });
+    expect(start.getAttribute("href")).toBe("#floor");
+    expect(container.querySelectorAll(".fp-home-open, .fp-next-action")).toHaveLength(1);
     fireEvent.click(within(home()).getByRole("button", { name: "Connect GitHub" }));
     expect(window.location.hash).toBe("#home/connections");
     expect(screen.getByRole("dialog", { name: "Connections" })).toBeTruthy();
+
+    fireEvent.keyDown(document.activeElement ?? window, { key: "Escape" });
+    await waitFor(() => expect(window.location.hash).toBe("#home"));
+    fireEvent.click(within(home()).getByRole("link", { name: "Start the walkthrough" }));
+    await waitFor(() => expect(container.querySelector("section.fp-first[data-mode=stage]")).not.toBeNull());
   });
 
   it("opens the agent's composer, and ⌘K goes Home and back", async () => {
