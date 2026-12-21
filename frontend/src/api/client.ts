@@ -7,14 +7,18 @@ import { createRunsApi, type RunsApi } from "./runs";
 import { createSessionApi, type SessionApi } from "./session";
 import { createSkillsApi, type SkillsApi } from "./skills";
 import { createTerminalApi, type TerminalApi } from "./terminal";
+import { createViewsApi, type ViewsApi } from "./views";
 
 /**
  * The whole backend as the frontend sees it (Floorplan spec §7.1): one object, grouped by
- * resource, typed to today's routes (`types.ts`). `createHttpApi` builds it on a transport:
- * the real network by default, or the in-memory fake (`fake/`) in development and tests.
+ * resource. `views` is the Floorplan contract (generated types, `views.ts`) the Floor reads;
+ * the rest are the legacy routes the workstation reads and every write still uses (`types.ts`).
+ * `createHttpApi` builds it on a transport: the real network by default, or the in-memory fake
+ * (`fake/`) in development and tests.
  */
 export interface PartyFactApi {
   readonly http: Http;
+  views: ViewsApi;
   session: SessionApi;
   runs: RunsApi;
   attention: AttentionApi;
@@ -30,6 +34,7 @@ export function createHttpApi(transport: Transport = liveTransport): PartyFactAp
   const http = createHttp(transport);
   return {
     http,
+    views: createViewsApi(http),
     session: createSessionApi(http),
     runs: createRunsApi(http),
     attention: createAttentionApi(http),

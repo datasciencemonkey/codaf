@@ -7,7 +7,8 @@
     "dev": "vite",
     "dev:fake": "vite --mode fake",
     "build": "tsc -b && vite build",
-    "test": "vitest"
+    "test": "vitest",
+    "api:gen": "openapi-typescript ../shared/openapi.json -o src/api/schema.ts"
   },
   "dependencies": {
     "@fontsource/dm-mono": "^5.3.1",
@@ -26,6 +27,7 @@
     "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^4.3.4",
     "jsdom": "^26.0.0",
+    "openapi-typescript": "7.13.0",
     "typescript": "^5.7.3",
     "vite": "^6.2.0",
     "vitest": "^4.1.12"

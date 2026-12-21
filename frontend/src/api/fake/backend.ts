@@ -1,6 +1,7 @@
 import type { Transport } from "../http";
 import type { A2UIEnvelope, AttentionItem } from "../types";
 import { seedWorld, type FakeRun, type ScenarioName, type World } from "./scenarios";
+import { agentView, approvalsView, connectionsView, conversationView, runsView, runView } from "./views";
 
 /**
  * An in-memory PartyFact backend behind the `Transport` seam (Floorplan spec §7.3, #201).
@@ -26,7 +27,11 @@ interface Answer {
   body?: unknown;
   text?: string;
 }
-type Route = [method: string, pattern: RegExp, handle: (m: RegExpMatchArray, body: Body) => Answer];
+type Route = [
+  method: string,
+  pattern: RegExp,
+  handle: (m: RegExpMatchArray, body: Body, query: URLSearchParams) => Answer,
+];
 
 const TERMINAL_STATES = new Set(["in_review", "done", "failed", "cancelled", "closed_unmerged"]);
 const ok = (body: unknown = { status: "ok" }): Answer => ({ status: 200, body });
@@ -147,6 +152,22 @@ export function createFakeBackend(
   }
 
   const routes: Route[] = [
+    // The Floorplan views (#198)
+    ["GET", /^\/api\/floor$/, (_m, _b, q) => ok(runsView(world, q))],
+    [
+      "GET",
+      /^\/api\/floor\/runs\/([^/]+)$/,
+      (m) => {
+        const run = findRun(m[1]);
+        return run ? ok(runView(world, run)) : notFound;
+      },
+    ],
+    ["GET", /^\/api\/approvals$/, () => ok(approvalsView(world))],
+    ["GET", /^\/api\/connections$/, () => ok(connectionsView(world))],
+    ["GET", /^\/api\/agent$/, () => ok(agentView(world))],
+    ["GET", /^\/api\/conversation$/, () => ok(conversationView(world))],
+
+    // The legacy routes the workstation reads and every write uses
     ["GET", /^\/api\/me$/, () => ok({ csrf_token: world.csrf, ...world.me })],
     ["GET", /^\/api\/auth\/status$/, () => ok({ auth_state: world.authState })],
     [
@@ -322,7 +343,7 @@ export function createFakeBackend(
     ["POST", /^\/api\/skills\/publish-vendored$/, () => ((world.skills = { ...world.skills, vendored: { status: "published", detail: "57 skills", running: false, progress: null } }), ok())],
   ];
 
-  function answer(method: string, path: string, headers: Headers, body: Body): Answer {
+  function answer(method: string, path: string, query: URLSearchParams, headers: Headers, body: Body): Answer {
     const key = `${method} ${path}`;
     const failure = world.failures[key];
     if (failure) return failure;
@@ -331,7 +352,7 @@ export function createFakeBackend(
     }
     for (const [m, pattern, handle] of routes) {
       const match = m === method ? path.match(pattern) : null;
-      if (match) return handle(match, body);
+      if (match) return handle(match, body, query);
     }
     return notFound;
   }
@@ -339,7 +360,7 @@ export function createFakeBackend(
   const transport: Transport = {
     async fetch(input, init) {
       const method = (init?.method ?? "GET").toUpperCase();
-      const path = input.split("?")[0];
+      const [path, qs = ""] = input.split("?", 2);
       requests.push(`${method} ${path}`);
       let body: Body = {};
       try {
@@ -347,7 +368,7 @@ export function createFakeBackend(
       } catch {
         return new Response(JSON.stringify({ detail: "Invalid JSON" }), { status: 422 });
       }
-      const reply = answer(method, path, new Headers(init?.headers), body);
+      const reply = answer(method, path, new URLSearchParams(qs), new Headers(init?.headers), body);
       if (reply.text !== undefined) {
         return new Response(reply.text, { status: reply.status, headers: { "Content-Type": "text/event-stream" } });
       }

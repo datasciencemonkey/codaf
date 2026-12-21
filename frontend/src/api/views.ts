@@ -1,0 +1,98 @@
+import { enc, record, type Http } from "./http";
+import type { components } from "./schema";
+
+/**
+ * The Floorplan contract (#198, Floorplan spec §7.1–7.2): the six read-only view routes, typed
+ * from `schema.ts`, which `npm run api:gen` generates from `shared/openapi.json`. The Floor reads
+ * only these; the old workstation keeps its legacy routes. Writes still go through the legacy
+ * write routes in `runs.ts`, `attention.ts`, `connections.ts` and `skills.ts` until the contract
+ * grows its own.
+ */
+type Schemas = components["schemas"];
+
+export type RunsView = Schemas["RunsView"];
+export type RunView = Schemas["RunView"];
+export type RepoSummary = Schemas["RepoSummary"];
+export type RunState = RunView["state"];
+export type RunStage = RunView["stage"];
+export type EvidencePackView = Schemas["EvidencePackView"];
+export type ApprovalView = Schemas["ApprovalView"];
+export type ConnectionsView = Schemas["ConnectionsView"];
+export type DeviceFlowView = Schemas["DeviceFlowView"];
+export type AgentView = Schemas["AgentView"];
+export type SkillView = Schemas["SkillView"];
+export type SkillAdditionView = Schemas["SkillAdditionView"];
+export type PreferenceView = Schemas["PreferenceView"];
+export type WorkerView = Schemas["WorkerView"];
+export type ConversationView = Schemas["ConversationView"];
+export type TurnView = Schemas["TurnView"];
+
+/** Every view read rejects with this one error; `message` is plain words the UI can show. */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly code: string | null = null
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+
+  /** A network error or a 5xx: the live poll backs off and shows "Reconnecting…". */
+  get transient(): boolean {
+    return this.status === 0 || this.status >= 500;
+  }
+}
+
+export interface ViewsApi {
+  /** `GET /api/floor`: every unfinished run plus the newest page of Shipped. */
+  listRuns(q?: { repo?: string; shippedCursor?: string }): Promise<RunsView>;
+  /** `GET /api/floor/runs/{id}`. */
+  getRun(runId: string): Promise<RunView>;
+  /** `GET /api/approvals`. */
+  listApprovals(): Promise<ApprovalView[]>;
+  /** `GET /api/connections`. */
+  getConnections(): Promise<ConnectionsView>;
+  /** `GET /api/agent`. */
+  getAgent(): Promise<AgentView>;
+  /** `GET /api/conversation`: the owner's conversation, newest page; `before` pages back. */
+  getConversation(q?: { before?: string }): Promise<ConversationView>;
+}
+
+const UNREACHABLE = "Couldn't reach PartyFact. Try again.";
+
+function query(params: Record<string, string | undefined>): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v) q.set(k, v);
+  const s = q.toString();
+  return s ? `?${s}` : "";
+}
+
+export function createViewsApi(http: Http): ViewsApi {
+  async function view<T>(path: string): Promise<T> {
+    let resp: Response;
+    try {
+      resp = await http.get(path);
+    } catch {
+      throw new ApiError(0, UNREACHABLE, "network");
+    }
+    const body: unknown = await resp.json().catch(() => null);
+    if (!resp.ok) {
+      const b = record(body);
+      const detail = typeof b?.detail === "string" ? b.detail : null;
+      throw new ApiError(resp.status, detail ?? (resp.status >= 500 ? UNREACHABLE : "That didn't work."));
+    }
+    if (body === null || typeof body !== "object") throw new ApiError(resp.status, UNREACHABLE, "bad_body");
+    return body as T;
+  }
+
+  return {
+    listRuns: (q = {}) =>
+      view(`/api/floor${query({ repo: q.repo, shipped_cursor: q.shippedCursor })}`),
+    getRun: (runId) => view(`/api/floor/runs/${enc(runId)}`),
+    listApprovals: () => view("/api/approvals"),
+    getConnections: () => view("/api/connections"),
+    getAgent: () => view("/api/agent"),
+    getConversation: (q = {}) => view(`/api/conversation${query({ before: q.before })}`),
+  };
+}

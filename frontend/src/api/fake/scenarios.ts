@@ -480,6 +480,7 @@ function errors(now: number): World {
     ...w,
     attention: needsApproval(now).attention.slice(0, 2),
     failures: {
+      "GET /api/floor": { status: 503, body: { detail: "The run store is not answering." } },
       "GET /api/runs": { status: 503, body: { detail: "The run store is not answering." } },
       "POST /api/a2ui/turn": { status: 502, body: { detail: "Couldn't finish that reply. Try again." } },
       "POST /api/proposals/3/approve": { status: 409, body: { detail: "Already decided." } },

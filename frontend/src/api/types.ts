@@ -1,14 +1,35 @@
 /**
- * The wire shapes the frontend reads today (#201): **the seam for the generated contract.**
+ * The wire shapes the frontend reads (#201): **the one seam between the UI and the contract.**
  *
- * Issue #198 generates `shared/openapi.json` from the backend's Pydantic view models
- * (`RunView`, `ApprovalView`, `ConnectionsView`, `AgentView`, `ConversationView`, …). Until
- * that lands, these are hand-written to match what the routes return now. The follow-up PR
- * points this file at the generated types and the resource modules at the new routes.
+ * - The Floorplan views (`RunView`, `ApprovalView`, `ConnectionsView`, `AgentView`,
+ *   `ConversationView`, …) are generated: `schema.ts` comes from `shared/openapi.json` (#198)
+ *   by `npm run api:gen`, and `views.ts` names them. They are re-exported here.
+ * - The legacy routes the workstation reads, and every write, are hand-written below to match
+ *   what those routes return; their request bodies are in the generated schema too.
  *
  * Rule: new code (`state/`, `floor/`, `api/fake/`) imports wire shapes from here only. The
  * shapes the old screens already declared are re-exported from their components unchanged.
  */
+
+export type {
+  AgentView,
+  ApprovalView,
+  ConnectionsView,
+  ConversationView,
+  DeviceFlowView,
+  EvidencePackView,
+  PreferenceView,
+  RepoSummary,
+  RunStage,
+  RunState,
+  RunsView,
+  RunView,
+  SkillAdditionView,
+  SkillView,
+  TurnView,
+  WorkerView,
+} from "./views";
+export { ApiError } from "./views";
 
 export type { A2UIEnvelope } from "../a2ui/A2UISurface";
 export type {
