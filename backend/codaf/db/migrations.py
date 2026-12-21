@@ -506,6 +506,18 @@ MIGRATION_V151_SQL: tuple[str, ...] = (
     """,
 )
 
+# #217 (Omnigent-session workers) extends issue 5's table, so it takes the next version in that
+# block. Ids only: the owner's session link is built from a template (codaf.execution.omni).
+MIGRATION_V152_SQL: tuple[str, ...] = (
+    """
+    ALTER TABLE codaf.sandbox_attempts
+        ADD COLUMN IF NOT EXISTS omni_host_id TEXT
+            CHECK (omni_host_id ~ '^[0-9a-f]{32}$'),
+        ADD COLUMN IF NOT EXISTS omni_session_id TEXT
+            CHECK (omni_session_id ~ '^[0-9]{1,32}$')
+    """,
+)
+
 # --- PartyFact build-plan issue 1 (release packaging, #195): versions 111–119 ---------------
 MIGRATION_V111_SQL: tuple[str, ...] = (
     # #195: per credential-key id, an HKDF check value of the key (never the key, which lives
@@ -764,6 +776,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (111, "cred_key_checks", MIGRATION_V111_SQL),
     (131, "install_owner", MIGRATION_V131_SQL),
     (151, "sandbox_attempts", MIGRATION_V151_SQL),
+    (152, "sandbox_attempts_omni_ids", MIGRATION_V152_SQL),
     (171, "events_run_indexes", MIGRATION_V171_SQL),
     (172, "run_approval_requests", MIGRATION_V172_SQL),
     (173, "judge_flag_dismissals", MIGRATION_V173_SQL),

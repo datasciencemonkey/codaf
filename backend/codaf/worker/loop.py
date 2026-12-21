@@ -94,12 +94,15 @@ _UPSERT_ATTEMPT_SQL = """
 INSERT INTO codaf.sandbox_attempts
   (sandbox_id, sandbox_name, run_id, attempt_id, team_id, launched_by, factory_id,
    created_with, state, failure_reason, created_at, prepared_at, launched_at, result_at,
-   ended_at, deleted_at, updated_at)
-SELECT %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW()
+   ended_at, deleted_at, omni_host_id, omni_session_id, updated_at)
+SELECT %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW()
 FROM codaf.leader l
 WHERE l.id = 1 AND l.epoch = %s
 ON CONFLICT (sandbox_id) DO UPDATE
 SET state = EXCLUDED.state,
+    -- #217: an attempt's Omnigent ids are set once; the first value stands
+    omni_host_id = COALESCE(codaf.sandbox_attempts.omni_host_id, EXCLUDED.omni_host_id),
+    omni_session_id = COALESCE(codaf.sandbox_attempts.omni_session_id, EXCLUDED.omni_session_id),
     failure_reason = COALESCE(EXCLUDED.failure_reason, codaf.sandbox_attempts.failure_reason),
     prepared_at = COALESCE(EXCLUDED.prepared_at, codaf.sandbox_attempts.prepared_at),
     launched_at = COALESCE(EXCLUDED.launched_at, codaf.sandbox_attempts.launched_at),
@@ -1124,6 +1127,8 @@ class FactoryWorker:
                         record.result_at,
                         record.ended_at,
                         record.deleted_at,
+                        record.omni_host_id,
+                        record.omni_session_id,
                         self._epoch,
                     ),
                 )

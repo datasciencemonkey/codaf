@@ -194,3 +194,63 @@ def test_codaf_worker_mode_defaults_to_headless_and_refuses_unknown_modes() -> N
     assert load_settings({**base, "CODAF_WORKER_MODE": " Omni "}).worker_mode == "omni"
     with pytest.raises(ConfigurationError, match="CODAF_WORKER_MODE"):
         load_settings({**base, "CODAF_WORKER_MODE": "tmux"})
+
+
+async def test_the_database_keeps_only_plain_omni_ids(db_conn: Any) -> None:
+    import psycopg
+
+    insert = """
+        INSERT INTO codaf.sandbox_attempts
+          (sandbox_id, sandbox_name, run_id, attempt_id, team_id, launched_by, factory_id,
+           omni_host_id, omni_session_id)
+        VALUES (%s, 'pf-run-r1', 'r1', 'a1', 't', 'u', 'f', %s, %s)
+    """
+    await db_conn.execute(insert, ("sbx-1", "a" * 32, SESSION))
+    for host_id, session_id in (("A" * 32, None), ("a" * 32, "x/../1")):
+        with pytest.raises(psycopg.errors.CheckViolation):
+            async with db_conn.transaction():
+                await db_conn.execute(insert, ("sbx-2", host_id, session_id))
+
+
+async def test_the_worker_records_the_attempts_omni_ids_while_it_runs(
+    pg_dsn: str, db_conn: Any, tmp_path: Path
+) -> None:
+    from test_worker_sandbox_dispatch_139 import _no_sleep as _yield  # yields to the worker
+    from test_worker_sandbox_dispatch_139 import _Rig, _seed, _worker
+
+    await _seed(db_conn)
+    rig = _Rig()
+    rig.dispatcher = SandboxDispatcher(
+        client=rig.client, credentials=rig.provider, prepare_worker=rig.prepare,
+        run_folder_reader=rig.folder, workspace_host=HOST, owner_workspace_user=OWNER,
+        poll_interval_seconds=0, sleep=_yield, worker_mode="omni", workspace_id=WSID,
+    )
+
+    def sandbox(call: ExecCall) -> ExecResult | None:
+        tag = next((a for a in call.argv if a.startswith("pf-")), "")
+        if tag == "pf-ug-poll":
+            return ExecResult(0, "0\n", "")
+        if tag == "pf-launch":
+            manifest = json.loads(rig.client._live(call.sandbox_id).files[call.argv[12]][0])
+            host_id = manifest["omni"]["host_id"]
+            rig.folder.files[f"{call.argv[10]}/omni.json"] = json.dumps(
+                {"host_id": host_id, "session_id": SESSION}).encode()
+            return ExecResult(0, "99\n", "")
+        return None  # kill -0: the wrapper is still running
+
+    rig.client.add_exec_handler(sandbox)
+    worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
+    try:
+        await worker.tick()
+        for _ in range(50):  # the target polls; the next tick records what it learned
+            await worker.tick()
+            cur = await db_conn.execute(
+                "SELECT omni_host_id, omni_session_id FROM codaf.sandbox_attempts"
+            )
+            host_id, session_id = (await cur.fetchone()) or (None, None)
+            if session_id is not None:
+                break
+        assert host_id is not None and len(host_id) == 32
+        assert session_id == SESSION
+    finally:
+        await worker.stop()
