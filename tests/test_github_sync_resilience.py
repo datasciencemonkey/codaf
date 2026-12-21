@@ -1,5 +1,7 @@
 """TDD tests for #115: resilient GitHub sync/device-flow error mapping (504 / 502 / 429).
 
+Also: a completed device-flow poll wakes the worker (#258).
+
 Real ``httpx.MockTransport`` upstreams + real pgserver ``db_conn``. Every failure response is
 asserted to be plain English with zero Bearer token, ``Authorization`` header, or raw upstream
 body echoed back to the browser.
