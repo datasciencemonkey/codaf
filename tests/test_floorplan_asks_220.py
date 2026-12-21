@@ -14,7 +14,8 @@ from typing import Any
 
 import httpx
 import psycopg
-from tests.agentbricks_support import MODEL, FakeGateway, text, tool_call
+import pytest
+from tests.agentbricks_support import MODEL, FakeGateway, refusal, text, tool_call
 
 from codaf.a2ui.engine import A2UIEngine
 from codaf.agentbricks.agent import AgentBricksMainAgent
@@ -258,6 +259,34 @@ async def test_a_failed_turn_ends_with_its_error_in_plain_words_and_reads_back_a
     agent_turn = conversation["turns"][-1]
     assert (agent_turn["status"], agent_turn["error"], agent_turn["surface"]) == (
         "error", busy, None)
+
+
+@pytest.mark.parametrize(
+    ("step", "status", "error"),
+    [
+        # #257: the cut-off answer is the reply, under its alert, never an error
+        (text("The first half of an answer", finish="length"), "done", None),
+        (refusal(), "error", "The model declined that request. Try rewording it."),
+    ],
+)
+async def test_a_cut_off_reply_reads_back_as_the_answer_and_a_refusal_says_declined(
+    db_conn: psycopg.AsyncConnection, pg_dsn: str, step: dict, status: str, error: str | None
+) -> None:
+    app, agent, headers = await _agent_app(db_conn, pg_dsn, FakeGateway([step]))
+    try:
+        async with _client(app) as client:
+            frames = await _turn(client, headers, "Explain the runs in detail")
+            conversation = (await client.get("/api/conversation", headers=headers)).json()
+    finally:
+        await agent.aclose()
+
+    last = TurnView.model_validate([data for event, data in frames if event == "turn"][-1])
+    agent_turn = conversation["turns"][-1]
+    assert (last.status, last.error, agent_turn["status"], agent_turn["error"]) == (
+        status, error, status, error)
+    if status == "done":
+        card = json.dumps(agent_turn["surface"])
+        assert "Response Truncated" in card and "The first half of an answer" in card
 
 
 # --- Items 16, 17 and 19: the contract run stream --------------------------------------------

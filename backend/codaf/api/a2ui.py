@@ -59,7 +59,10 @@ _OUTCOME_ERRORS = {
     "rate_limited": "The agent is busy right now. Try again in a minute.",
     "iteration_cap": "That took the agent too many steps. Try a smaller ask.",
     "interrupted": "That reply was interrupted. Try again.",
+    "refused": "The model declined that request. Try rewording it.",
 }
+# Outcomes whose final card IS the reply (#257: a cut-off answer keeps its text under its alert)
+_ANSWERED_OUTCOMES = frozenset({"ok", "truncated"})
 
 
 def plain_turn_error(exc: Exception | None = None, *, outcome: str | None = None) -> str:
@@ -376,7 +379,7 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                         push_ephemeral=_push_ephemeral,
                         on_activity=lambda label: engine.set_activity(surface_id, label),
                     )
-                    if done.get("outcome") not in (None, "ok"):
+                    if done.get("outcome") not in {None, *_ANSWERED_OUTCOMES}:
                         # The agent already sent its alert card (the old UI shows it)
                         await engine.record_turn_error(
                             surface_id, plain_turn_error(outcome=str(done.get("outcome")))
