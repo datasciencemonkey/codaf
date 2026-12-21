@@ -263,8 +263,26 @@ class ApprovalToolWrite(View):
     back, so the decision binds to exactly the arguments and service shown (#184)."""
 
     tool_name: str
-    arguments_preview: str = Field(description="Untrusted: the arguments as indented JSON")
-    arguments_sha256: str
+    arguments_preview: str = Field(
+        description=(
+            "Untrusted: the stored arguments object as indented JSON (Python"
+            " `json.dumps(arguments, indent=2, sort_keys=True)`), so every character outside"
+            " printable ASCII is a `\\uXXXX` escape"
+        )
+    )
+    arguments_sha256: str = Field(
+        description=(
+            "sha256 (lowercase hex) of the UTF-8 bytes of the canonical JSON of"
+            ' `{"arguments": A, "tool": tool_name}`, where A is `JSON.parse(arguments_preview)`:'
+            " object keys sorted by code point at every level; no whitespace (separators `,`"
+            ' and `:`); `\\"`, `\\\\`, `\\b`, `\\f`, `\\n`, `\\r`, `\\t` for those characters;'
+            " every other character outside U+0020-U+007E as a lowercase `\\uXXXX` escape (a"
+            " UTF-16 surrogate pair above U+FFFF); numbers as Python's json module writes them"
+            ' (Python `json.dumps(obj, sort_keys=True, separators=(",", ":"))`). A browser'
+            " re-derives it exactly when every number in arguments_preview is an integer within"
+            " +/-(2^53 - 1) written without `.`, `e` or `E`; otherwise it can only echo it"
+        )
+    )
     mcp_service: str | None = Field(description="null: queued before #184; it can only be denied")
 
 
@@ -286,7 +304,9 @@ class ApprovalView(View):
     """One decision the owner owes: a card in Needs you and under the agent turn that raised it.
 
     Exactly one of ``proposal``, ``command``, ``tool_write``, ``question`` and ``flag`` is set,
-    matching ``kind``. ``actions`` lists only decisions a route accepts today.
+    matching ``kind``. ``actions`` lists only decisions a route accepts today. A decided one
+    (only ever the owner's own decision) has a ``status`` other than pending, ``decided_at``,
+    a ``receipt`` and no ``actions``.
     """
 
     approval_id: str
@@ -305,7 +325,12 @@ class ApprovalView(View):
     tool_write: ApprovalToolWrite | None
     question: ApprovalQuestion | None
     flag: ApprovalFlag | None
-    receipt: str | None = Field(description="The one-line receipt after a decision")
+    receipt: str | None = Field(
+        description=(
+            "The one-line receipt after a decision, without its time (decided_at): Approved,"
+            " Allowed, Denied, Answered or Dismissed"
+        )
+    )
 
 
 # --- Connections -----------------------------------------------------------------------------

@@ -19,6 +19,7 @@ from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.auth.secure_code import SecureCodeSignIn
 from codaf.config import load_settings
+from codaf.genie.client import GenieOneClient
 from codaf.github.vault import GitHubTokenVault
 from codaf.memory.conversation import owner_conversation_id
 from codaf.protocols import FakeCredentialBroker
@@ -552,6 +553,27 @@ async def test_approvals_offer_only_the_actions_a_route_accepts(
     assert (items["command"]["actions"], items["command"]["requires_hold"]) == (["deny"], False)
     assert items["command"]["command"]["not_approvable_reason"] == "Writes outside the repo"
     assert items["tool_write"]["actions"] == ["deny"]
+
+
+async def test_a_tool_writes_hash_is_the_documented_canonical_json_of_its_preview(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    # #220: ApprovalToolWrite.arguments_sha256's description, through the JSONB round trip
+    genie = GenieOneClient(conn=db_conn, workspace_host="https://ws.example",
+                           broker=FakeCredentialBroker())
+    arguments = {"title": "Caf\u00e9 \U0001f600", "labels": ["b", "a"], "count": 3,
+                 "nested": {"z": None, "a": True}, "ratio": 2.0, "note": "a\tb\n\"q\""}
+    queued = await genie.invoke_tool(tool_name="create_ticket", arguments=arguments,
+                                     team_id="t1", owner_user=OWNER, factory_id=None)
+
+    [write] = [a["tool_write"] for a in await _json(_app(db_conn), "/api/approvals")]
+
+    canonical = json.dumps({"tool": write["tool_name"],
+                            "arguments": json.loads(write["arguments_preview"])},
+                           sort_keys=True, separators=(",", ":"))
+    assert canonical.isascii() and write["arguments_preview"].isascii()
+    assert write["arguments_sha256"] == queued["args_sha256"] == hashlib.sha256(
+        canonical.encode()).hexdigest()
 
 
 async def test_approvals_list_the_owners_recent_decisions_with_their_receipts(
