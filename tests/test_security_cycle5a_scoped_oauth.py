@@ -1,66 +1,12 @@
-"""TDD tests for Issue #35: the broker's scoped model-serving token and the scope audit gate."""
+"""TDD tests for Issue #35: the OAuth scope audit gate (the scoped token went with in_app, #205)."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-import httpx
-import psycopg
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from scripts.audit_marketplace_build import audit_repo
 
-from codaf.auth.broker import DatabricksCredentialBroker, OAuthTokenBundle
-from codaf.auth.cred_store import EncryptedCredentialStore
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
-
-
-async def test_broker_issues_short_lived_model_serving_scoped_token(
-    db_conn: psycopg.AsyncConnection,
-) -> None:
-    now = 1_700_000_000.0
-    key = AESGCM.generate_key(bit_length=256)
-    store = EncryptedCredentialStore(db_conn, active_key_id="v1", keys={"v1": key})
-    await store.save(
-        "databricks_oauth",
-        OAuthTokenBundle(
-            access_token="broad-user-token",
-            refresh_token="refresh-1",
-            access_expires_at=now + 1800,
-            session_expires_at=now + 40000,
-        ).to_dict(),
-    )
-
-    requested_scopes: list[str] = []
-
-    def handler(req: httpx.Request) -> httpx.Response:
-        body = req.content.decode("utf-8")
-        requested_scopes.append(body)
-        return httpx.Response(
-            200,
-            json={
-                "access_token": "scoped-model-serving-tok",
-                "refresh_token": "refresh-2",
-                "expires_in": 3600,
-            },
-        )
-
-    broker = DatabricksCredentialBroker(
-        conn=db_conn,
-        cred_store=store,
-        token_endpoint="https://ws.cloud.databricks.com/oidc/v1/token",
-        client_id="codaf-custom-app",
-        transport=httpx.MockTransport(handler),
-        clock=lambda: now,
-    )
-    tok = await broker.get_model_serving_token()
-    assert tok == "scoped-model-serving-tok"
-    assert requested_scopes and "scope=model-serving" in requested_scopes[0]
-
-    # Cached within TTL (<= 1h)
-    tok2 = await broker.get_model_serving_token()
-    assert tok2 == "scoped-model-serving-tok"
-    assert len(requested_scopes) == 1
 
 
 def test_databricks_yml_scopes_trimmed_and_marketplace_audit_blocks_all_apis_and_cli(
