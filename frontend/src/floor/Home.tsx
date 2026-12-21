@@ -1,4 +1,6 @@
 import { useRef } from "react";
+import { CloseIcon } from "../components/Icons";
+import type { Notice } from "../state/useSession";
 import type { ConnectionsSummary } from "./connectionsText";
 import { homeConnections, type HomeCounts } from "./homeModel";
 import { InteractiveGrid } from "./InteractiveGrid";
@@ -16,15 +18,20 @@ import "./home.styles.css";
  *
  * It reads nothing itself: FloorShell hands it the Floor's own Next line, counts and
  * connections, so Home and the Floor can never disagree. Lava is one fill, Open the Floor.
+ * FloorShell also owns the stage it draws in (`.fp-stage.fp-home`), one element for both pages,
+ * so the agent panel's dim and inert carry across a switch; the grid fills that stage.
  */
 export interface HomeProps {
   line: NextLine;
   counts: HomeCounts;
   connections: ConnectionsSummary;
+  /** The one notice on screen (an action's outcome), shown under the Next line as on the Floor. */
+  notice: Notice | null;
   /** The Floor's hash, keeping the filter, the grouping and a development fake. */
   floorHref: string;
   /** The Next line's own action, done in place (sign in, connect, try again, resume). */
   onAction(kind: NextAction): void;
+  onDismissNotice(): void;
   onOpenConnections(): void;
   /** Opens the agent's composer. */
   onAskAgent(): void;
@@ -46,7 +53,17 @@ function Figure({ value, state }: { value: number | null; state: HomeCounts["sta
   );
 }
 
-export function Home({ line, counts, connections, floorHref, onAction, onOpenConnections, onAskAgent }: HomeProps) {
+export function Home({
+  line,
+  counts,
+  connections,
+  notice,
+  floorHref,
+  onAction,
+  onDismissNotice,
+  onOpenConnections,
+  onAskAgent,
+}: HomeProps) {
   const titleRef = useRef<HTMLHeadingElement | null>(null);
   const heroRef = useRef<HTMLDivElement | null>(null);
   const stripRef = useRef<HTMLElement | null>(null);
@@ -59,13 +76,13 @@ export function Home({ line, counts, connections, floorHref, onAction, onOpenCon
   const connect = line.action === null ? connections.need : null;
 
   return (
-    <div className="fp-stage fp-home" data-testid="home">
-      <main className="fp-home-main" aria-labelledby="fp-home-title">
+    <>
+      <main className="fp-home-main" aria-labelledby="fp-home-title" data-testid="home">
         <div className="fp-home-hero">
           <div className="fp-home-col" ref={heroRef}>
-            <h1 className="fp-home-title" id="fp-home-title" ref={titleRef}>
+            <h2 className="fp-home-title" id="fp-home-title" ref={titleRef}>
               <span>Say what to validate.</span> <span>Get a pull request.</span>
-            </h1>
+            </h2>
             <p className="fp-home-lede">
               PartyFact is your partner validation factory. The agent drafts each run from your words; every run you
               approve works in its own Databricks Sandbox and comes back as a pull request.
@@ -111,6 +128,14 @@ export function Home({ line, counts, connections, floorHref, onAction, onOpenCon
                 )
               )}
             </div>
+            {notice && (
+              <p className="fp-toast fp-home-toast" data-tone={notice.tone} role="status">
+                <span>{notice.text}</span>
+                <button type="button" className="fp-icon-btn" aria-label="Dismiss" onClick={onDismissNotice}>
+                  <CloseIcon size={13} />
+                </button>
+              </p>
+            )}
             <dl className="fp-home-counts" data-state={counts.state}>
               {COUNTS.map(({ key, label, mark }) => (
                 <div className="fp-home-count" key={key}>
@@ -141,7 +166,7 @@ export function Home({ line, counts, connections, floorHref, onAction, onOpenCon
                   <button
                     type="button"
                     className="fp-home-conns-btn"
-                    aria-label={connections.label}
+                    aria-label={`Connections: Databricks ${words.databricks}, GitHub ${words.github}`}
                     aria-haspopup="dialog"
                     onClick={onOpenConnections}
                   >
@@ -168,6 +193,6 @@ export function Home({ line, counts, connections, floorHref, onAction, onOpenCon
       </main>
       {/* After the content it aligns to (see InteractiveGrid), and drawn under it */}
       <InteractiveGrid alignRef={titleRef} stopRef={stripRef} frameRef={heroRef} />
-    </div>
+    </>
   );
 }

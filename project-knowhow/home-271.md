@@ -22,8 +22,18 @@ Builds on S9 (`floorplan-s9-249.md`). Files: `frontend/src/floor/Home.tsx`, `Int
 - `homeCounts`: `checking` until the session and both views have read, `unknown` whenever the
   Floor's own "can't reach" is true. A `ViewState` keeps its last good read after an error, so the
   last numbers would be stale: Home shows an em dash instead, never a stale or zero count.
-- Home's root carries `fp-stage` too: AgentPanel finds `:scope > .fp-stage` to dim and inert under
-  Wide/Full, and the phone's pill padding rule targets it.
+- **One stage element for both pages (review finding).** AgentPanel sets `inert` and
+  `data-agent-cover` on `:scope > .fp-stage` in an effect keyed on whether it covers, not on the
+  page. A Home that brought its own `.fp-stage` left the new page live and undimmed after a switch
+  under Wide/Full. FloorShell keeps one `<div className={home ? "fp-stage fp-home" : "fp-stage"}>`
+  and swaps only its children; Home renders its `<main>` and the grid into it.
+- Notices live in FloorShell's Floor branch; Home shows the same toast under its Next row, or an
+  action taken there (Resume, ⌘K Pause) says nothing.
+- The brand stays an `<h1>` on both pages (Home's display is an h2). Swapping `<h1>` for a `<div>`
+  remounted the `<a>` and dropped a keyboard user's focus to `<body>`.
+- The Connections button's `aria-label` repeats its visible words ("Connections: Databricks
+  Signed in, GitHub Connected") so voice control can name it (WCAG 2.5.3, label in name).
+- Closing Guardrails opened on Home stays on Home (the Floor reopens the run it came from).
 
 ## The grid (Magic UI port)
 - One `<pattern>` for the lines plus at most `MAX_LIT` (8) lit `<rect>`s; the pointer is read on
@@ -62,7 +72,7 @@ Builds on S9 (`floorplan-s9-249.md`). Files: `frontend/src/floor/Home.tsx`, `Int
 - jsdom has no `PointerEvent`, `matchMedia` or `ResizeObserver`: dispatch a `MouseEvent` named
   `pointermove` with `pointerType` set by `Object.defineProperty`, stub `matchMedia` with
   `vi.stubGlobal`, and stub `getBoundingClientRect` for the strip's top.
-- The top bar swaps `<h1>` for `<div>` on Home, so the brand `<a>` remounts: re-query it.
+- A focused run's detail takes focus as it opens: wait for it before testing where focus goes.
 - The first-session CUJ's step 7 covers Home in real Chrome: same Next text as the Floor, counts
   0/0/1 after the loop, one Lava, grid lines aligned (`_GRID_ALIGNED_JS`), a 13-cell sweep leaves
   ≤ 8 cells, the composer opens docked and focused, ⌘K both ways, reduced motion lights nothing,

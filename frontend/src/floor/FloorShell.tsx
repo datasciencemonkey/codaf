@@ -216,22 +216,25 @@ export function FloorShell() {
         onOpenAgent={() => navigate({ overlay: "agent" })}
       />
 
-      {route.home ? (
-        <Home
-          line={line}
-          counts={homeCounts({
-            checking: !ready || runs.view === null || approvals.view === null,
-            unreadable: unreachable,
-            model,
-          })}
-          connections={summary}
-          floorHref={floorHash({ ...route, home: undefined, overlay: null })}
-          onAction={act}
-          onOpenConnections={() => navigate({ overlay: "connections" })}
-          onAskAgent={askAgent}
-        />
-      ) : (
-      <div className="fp-stage">
+      {/* One stage for both pages: the agent panel's dim and inert stay on it across a switch */}
+      <div className={route.home ? "fp-stage fp-home" : "fp-stage"}>
+        {route.home ? (
+          <Home
+            line={line}
+            counts={homeCounts({
+              checking: !ready || runs.view === null || approvals.view === null,
+              unreadable: unreachable,
+              model,
+            })}
+            connections={summary}
+            notice={session.notice}
+            floorHref={floorHash({ ...route, home: undefined, overlay: null })}
+            onAction={act}
+            onDismissNotice={session.dismissNotice}
+            onOpenConnections={() => navigate({ overlay: "connections" })}
+            onAskAgent={askAgent}
+          />
+        ) : (
         <main className="fp-floor" aria-label="Runs">
           <NextLine line={line} onAction={() => line.action && act(line.action.kind)} />
 
@@ -286,8 +289,8 @@ export function FloorShell() {
             </>
           )}
         </main>
+        )}
       </div>
-      )}
 
       <AgentPanel
         session={session}
@@ -312,7 +315,7 @@ export function FloorShell() {
         kind="sheet"
         title="Guardrails"
         // Opened from a run's guardrail line: closing goes back to that run
-        onClose={() => navigate({ overlay: null, focusedRunId: route.guardrailsRunId ?? null })}
+        onClose={() => navigate({ overlay: null, focusedRunId: route.home ? null : (route.guardrailsRunId ?? null) })}
       >
         <GuardrailsSheet run={runs.view?.runs.find((r) => r.run_id === route.guardrailsRunId) ?? null} />
       </Overlay>

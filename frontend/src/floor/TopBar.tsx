@@ -6,8 +6,8 @@ import type { ConnectionsSummary } from "./connectionsText";
 /**
  * The Floor's top bar (spec §2.10): the mark and name, the one Connections control, ⌘K, the
  * theme and the Agent sheet. No refresh button: data refreshes itself, and a failure shows in
- * the Next line with "Try again". The mark and name link Home (#271); on the Floor they are
- * the page's h1, and on Home its display line is.
+ * the Next line with "Try again". The mark and name link Home (#271) and are every page's h1:
+ * the same element on both, so a keyboard user who follows the link keeps their focus on it.
  */
 export interface TopBarProps {
   /** Home is the page under the bar. */
@@ -78,7 +78,7 @@ export function TopBar({
   return (
     <header className="fp-bar">
       <div className="fp-bar-start">
-        {home ? <div className="fp-brand">{brand}</div> : <h1 className="fp-brand">{brand}</h1>}
+        <h1 className="fp-brand">{brand}</h1>
         {devMode && <span className="fp-tag fp-dev">Dev mode</span>}
       </div>
       <div className="fp-bar-mid">

@@ -34,16 +34,19 @@ describe("Home", () => {
     const { container } = renderShell(createFakeApi("needsApproval"), "#floor/run/run_05conn");
     const bar = container.querySelector("header.fp-bar") as HTMLElement;
     const brand = within(bar).getByRole("link", { name: "PartyFact" });
-    // The Floor's h1 is the brand; the link leaves the focused run behind
+    // The brand is every page's h1; the link leaves the focused run behind
     expect(within(bar).getByRole("heading", { level: 1 }).contains(brand)).toBe(true);
     expect(brand.getAttribute("href")).toBe("#home");
 
+    // The focused run has drawn (its detail takes focus as it opens); then the owner tabs up
+    await waitFor(() => expect(document.activeElement?.classList.contains("fp-detail")).toBe(true));
+    brand.focus();
     fireEvent.click(brand);
     await waitFor(() => expect(within(home()).getByTestId("home-next").textContent).toContain("7 runs are waiting for you."));
-    // On Home the display line is the page's h1, and the brand says where you are
-    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Say what to validate. Get a pull request.");
-    expect(within(bar).queryByRole("heading")).toBeNull();
-    expect(within(bar).getByRole("link", { name: "PartyFact" }).getAttribute("aria-current")).toBe("page");
+    // The display line heads Home; the brand stays the h1, says where you are, and keeps focus
+    expect(within(home()).getByRole("heading", { level: 2 }).textContent).toBe("Say what to validate. Get a pull request.");
+    expect(brand.getAttribute("aria-current")).toBe("page");
+    expect(document.activeElement).toBe(brand);
     // The same numbers the Floor's sections count (six approvals and a stopped run wait)
     expect([count("Needs you"), count("Working"), count("Shipped")]).toEqual(["7", "2", "1"]);
     // Lava is Open the Floor alone: the Next line's Review is the Floor itself
@@ -101,11 +104,30 @@ describe("Home", () => {
     expect(window.location.hash).toBe("#floor");
     palette("Home");
     expect(window.location.hash).toBe("#home");
+    // An action taken on Home says how it went, on Home
+    palette("Pause new runs");
+    expect(await within(home()).findByRole("status")).toBeTruthy();
+  });
+
+  it("keeps the page under a covering agent panel dimmed and inert when it switches", async () => {
+    const { container } = renderShell(createFakeApi("prShipped"), "#floor");
+    await waitFor(() => expect(screen.getByTestId("next-line").textContent).not.toContain("Checking"));
+    const agent = screen.getByRole("complementary", { name: "Agent" });
+    expect(agent.dataset.size).toBe("dock");
+    fireEvent.click(within(agent).getByRole("button", { name: "Make the panel wider" }));
+    const stage = () => container.querySelector(".fp-stage") as HTMLElement;
+    expect(stage().hasAttribute("inert")).toBe(true);
+    fireEvent.click(within(container.querySelector("header.fp-bar") as HTMLElement).getByRole("link", { name: "PartyFact" }));
+    await waitFor(() => expect(screen.getByTestId("home")).toBeTruthy());
+    expect([stage().hasAttribute("inert"), stage().dataset.agentCover]).toEqual([true, ""]);
   });
 });
 
 describe("Home's grid", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
 
   function Page() {
     const edge = useRef<HTMLHeadingElement | null>(null);
@@ -156,7 +178,6 @@ describe("Home's grid", () => {
     act(() => void still.getByTestId("page").dispatchEvent(point("pointermove", "mouse", 100, 60)));
     expect(still.container.querySelectorAll(".fp-grid-cell")).toHaveLength(0);
     expect(still.container.querySelector("pattern")).toBeTruthy();
-    vi.restoreAllMocks();
   });
 
   it("registers the framed block at rest, and keeps the pointer's corners off it", () => {
@@ -177,6 +198,5 @@ describe("Home's grid", () => {
     expect(container.querySelector(".fp-grid-mark")).toBeNull();
     act(() => void getByTestId("page").dispatchEvent(point("pointermove", "mouse", 100, 60)));
     expect(container.querySelector(".fp-grid-mark")).toBeTruthy();
-    vi.restoreAllMocks();
   });
 });

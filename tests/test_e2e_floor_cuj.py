@@ -2176,7 +2176,7 @@ def test_floor_first_session_in_real_chrome(
         assert page.locator(".fp-home-open, .fp-next-action").count() == 1
         aligned = _GRID_ALIGNED_JS.replace("return ok", "return got")
         assert page.evaluate(_GRID_ALIGNED_JS), page.evaluate(aligned)
-        title = home.get_by_role("heading", level=1).bounding_box()
+        title = home.get_by_role("heading", level=2).bounding_box()
         assert title is not None
         for step in range(13):  # a sweep across 13 cells of the column leaves at most 8 behind it
             page.mouse.move(title["x"] + 24 + step * 48, title["y"] - 24)
@@ -2222,7 +2222,7 @@ def test_floor_first_session_in_real_chrome(
                 assert pg.evaluate(_TITLE_FITS_JS), name
                 pg.screenshot(path=str(shots / f"271-home-{name}-{theme}.png"))
                 if size[0] >= 1180:
-                    box = pg.get_by_role("heading", level=1).bounding_box()
+                    box = pg.get_by_test_id("home").get_by_role("heading", level=2).bounding_box()
                     assert box is not None
                     pg.mouse.move(box["x"] + 200, box["y"] - 24)
                     pg.mouse.move(box["x"] + 260, box["y"] - 24)

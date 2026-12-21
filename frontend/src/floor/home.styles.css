@@ -116,6 +116,12 @@
   .fp-grid-mark {
     display: none;
   }
+
+  /* A link, so floor.css's button rule misses it: no press scale and no arrow travel */
+  .fp-home-open:active,
+  .fp-home-open:hover svg {
+    transform: none;
+  }
 }
 
 /* A wide sheet: the plan runs out to its edges instead of stopping short in Oat */
@@ -243,6 +249,11 @@
 
 .fp-home-next-label {
   color: var(--ink);
+}
+
+/* An action's outcome, under the Next line as on the Floor */
+.fp-home-toast {
+  margin: var(--space-3) 0;
 }
 
 .fp-home-next-text {
