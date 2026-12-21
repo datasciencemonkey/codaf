@@ -79,6 +79,59 @@ Field lists come from the Floorplan spec §7.2 ("The view models: exact fields t
   no-op (pushes to `main`, `workflow_call` from the release). The job checks out with
   `fetch-depth: 0` so `origin/<base>...HEAD` has a merge base. Stdlib only: CI runs it with
   the runner's `python3`, no `uv sync`.
-- Every route change moves `shared/openapi.json`, and a `be-` branch may not touch `shared/`,
-  so a backend PR that adds, changes or deletes a route must follow a `contract-` PR (or be
-  one).
+- Every route change moves `shared/openapi.json`. A `be-` PR may carry the regenerated file
+  only when the change is additive (#204, below); a breaking one follows a `contract-` PR.
+
+## Additive regeneration from `be-` PRs (#204)
+Director's call: a `be-` PR may carry regenerated `shared/openapi.json` and
+`shared/events.schema.json` when the change is additive only. `scripts/check_contract_compat.py`
+decides; `check_lane.py` runs it and waives only those two files (`shared/a2ui-catalog.json`
+stays contract-only).
+- **What it compares.** Both files at `HEAD` against `git merge-base <base> HEAD`, i.e.
+  `base...HEAD` like the lane check, so a branch that is behind `main` does not see main's
+  newer additions as removals. Committed state only: commit, then run
+  `python3 scripts/check_contract_compat.py` (`--base <ref>` for another base). In CI `HEAD` is
+  the PR merge commit.
+- **Allowlist, fail closed.** Only known additive shapes pass: a new entry in `paths`, a path
+  item (method), `responses`, `content`, `components.schemas`, `$defs` or a discriminator
+  `mapping`; a new optional parameter; a new enum member; a new field that is not required, or
+  is nullable (`anyOf [..., {"type": "null"}]` or a `type` list with `"null"`) on a schema only
+  the server sends. Prose keywords are skipped. Anything else is breaking, so a new kind of
+  difference needs a rule here before it can pass. Fail-closed details: equality is JSON
+  equality (`json.dumps(sort_keys=True)`, because Python has `1 == True == 1.0`); in a path
+  item only HTTP methods are names (shared `parameters` go through the parameter rule); a
+  `required` entry with no matching property is reported; a `$ref` parameter keys by its
+  `$ref` and counts as required when added; a base-side file is "new" only when
+  `git ls-tree --full-tree` shows no such path (any other git error raises).
+- **View fields are all required** (no defaults, see above), so a new view field is in
+  `required` too: it is additive only because it is nullable. A new non-null field is breaking
+  even in a response.
+- **Request side vs response side.** Pydantic makes `x: str | None` (no default) a required
+  key, so on a request body a new nullable field breaks every old caller (422). The check
+  collects the component schemas reachable by `$ref` from any `requestBody` or `parameters`
+  (20 on the #203 contract, none of them views) plus everything inline under those keys; a new
+  required field there is breaking, nullable or not. Only `x: str | None = None` (optional)
+  passes. A schema used on both sides gets the request rule. Found by the #204 review: the
+  first version applied "nullable = additive" everywhere.
+- **Breaking on purpose (it surprises people).** Required → optional (the frontend's type
+  becomes `foo?: T`); a field becoming nullable (`type` → `anyOf`: a type change); a new
+  constraint (`maxLength`, `minimum`, `pattern`); a new `requestBody` on an existing operation;
+  a `response_model` on a route that returned `{}`; a new event frame (the events root `oneOf`
+  grows, and lists of different lengths count as changed); renaming a view class (its
+  component name and every `$ref` move).
+- **Lists.** `enum` compares as a set, `parameters` by `(name, in)`, `required` with the
+  properties. Other lists of the same length compare item by item, so a nullable enum
+  (`anyOf [{enum: [...]}, null]`) gaining a member is additive.
+- **Names maps vs keyword objects.** Keys under `properties`, `paths` and the like are names,
+  so a field called `title` is compared, not skipped as prose.
+- **The gate is contract-owned.** A `be-` branch may not touch `scripts/export_openapi.py`,
+  `scripts/check_contract_compat.py` or `scripts/check_lane.py`, so an agent whose
+  regeneration fails cannot loosen the classifier in the same PR. It is still not a security
+  boundary: the job runs the PR's copy of `check_lane.py`.
+- **Why a subprocess.** `python3 scripts/check_lane.py` puts only `scripts/` on `sys.path`,
+  while the tests import `scripts.check_lane`; neither import spelling works both ways.
+  `check_lane.py` runs the compat script with `sys.executable`, and it prints its own report.
+- **Drift is not the lane job's job.** The `lane` job is the runner's bare `python3` and cannot
+  run the export, so `tests/test_contract_drift_198.py` in the `backend` job proves the files
+  match the code. A hand-edited "additive" `shared/openapi.json` passes the lane job and fails
+  there.

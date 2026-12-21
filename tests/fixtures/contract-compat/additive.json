@@ -1,0 +1,86 @@
+{
+  "openapi": "3.1.0",
+  "info": {"title": "Fixture", "version": "2"},
+  "paths": {
+    "/api/health": {"get": {"responses": {"200": {"description": "OK"}}}},
+    "/api/turn": {
+      "post": {
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TurnRequest"}}}
+        },
+        "responses": {"200": {"description": "OK"}}
+      }
+    },
+    "/api/runs": {
+      "get": {
+        "tags": ["runs", "floorplan"],
+        "parameters": [
+          {"name": "limit", "in": "query", "required": false, "schema": {"type": "integer"}},
+          {"name": "cursor", "in": "query", "required": false, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The runs",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Run"}}}
+          }
+        }
+      },
+      "post": {"responses": {"200": {"description": "OK"}}}
+    },
+    "/api/runs/{run_id}": {
+      "get": {
+        "parameters": [
+          {"name": "run_id", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {"200": {"description": "OK"}}
+      },
+      "delete": {
+        "parameters": [
+          {"name": "run_id", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {"204": {"description": "Deleted"}}
+      }
+    },
+    "/api/agent": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Agent"}}}
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "TurnRequest": {
+        "type": "object",
+        "required": ["text"],
+        "properties": {"text": {"type": "string"}, "mode": {"type": "string"}}
+      },
+      "Run": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["run_id", "seq", "repo", "state", "track", "title", "sandbox_url"],
+        "properties": {
+          "run_id": {"type": "string", "title": "Run ID", "description": "The run's id"},
+          "seq": {"type": "integer"},
+          "repo": {"type": "string"},
+          "state": {"type": "string", "enum": ["queued", "running", "done", "failed"]},
+          "track": {"anyOf": [{"type": "string", "enum": ["a", "b", "c"]}, {"type": "null"}]},
+          "title": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+          "note": {"type": "string"},
+          "sandbox_url": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+          "queue_position": {"type": "integer"}
+        }
+      },
+      "Agent": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {"name": {"type": "string"}}
+      }
+    }
+  }
+}

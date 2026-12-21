@@ -20,6 +20,8 @@ jobs:
   lane:
     # #198: a factory PR branch (factory/code-a-f/{fe,be,contract}-issue-<N>-<slug>) stays in its
     # lane. GITHUB_HEAD_REF is set on pull_request events only, so this is a no-op on main.
+    # #204: a be- branch may carry regenerated shared/openapi.json and shared/events.schema.json
+    # when check_lane.py's call to scripts/check_contract_compat.py finds the change additive.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
