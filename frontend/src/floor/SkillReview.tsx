@@ -1,7 +1,8 @@
-import { useEffect, useId, useState, type Ref } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type Ref } from "react";
 import type { SkillAdditionView } from "../api/types";
 import { checkShownBundle, type BundleCheck } from "../state/agentActions";
 import { AgentText } from "./ApprovalCard";
+import { textSize } from "./approvalText";
 import { SOURCE_KIND_LABEL, hiddenCount, revealFile, size } from "./agentSheetText";
 
 /** Read (a check in the ring) or not yet (the ring). */
@@ -12,6 +13,30 @@ function ReadMark({ read }: { read: boolean }) {
       {read && <path d="M5.2 8.2 7.1 10l3.7-4" />}
     </svg>
   );
+}
+
+/** Where the browser can tell; without it, opening a file is the best sign it was read. */
+const canSeeEnds = () => typeof IntersectionObserver !== "undefined";
+
+/**
+ * The end of a file: once it has been in view (inside the file's own scroll box and the sheet's),
+ * the file counts as read. Blank lines can push a payload far below what opens on screen (#191).
+ */
+function EndOfFile({ path, onSeen }: { path: string; onSeen(path: string): void }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !canSeeEnds()) return;
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) {
+        io.disconnect();
+        onSeen(path);
+      }
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [path, onSeen]);
+  return <span ref={ref} className="fp-review-end" aria-hidden="true" />;
 }
 
 function FileText({ text }: { text: string }) {
@@ -42,7 +67,9 @@ function stateLine(
     return { text: "What's shown here isn't what you'd approve. Discard it and check the skill again.", tone: "err" };
   }
   if (check.kind === "no_crypto") return { text: "This browser can't check the files, so the skill can't be approved here.", tone: "err" };
-  if (unread > 0) return { text: `Read ${total - unread} of ${total} files. Open each one to approve.`, tone: "muted" };
+  if (unread > 0) {
+    return { text: `Read ${total - unread} of ${total} files. A file counts once you reach its end.`, tone: "muted" };
+  }
   if (check.kind === "unshown") {
     const n = check.paths.length;
     return {
@@ -81,7 +108,11 @@ export function SkillReview({
   const headId = useId();
   const stateId = useId();
   const [check, setCheck] = useState<BundleCheck | null>(null);
-  const [read, setRead] = useState<ReadonlySet<string>>(() => new Set(["SKILL.md"]));
+  const [read, setRead] = useState<ReadonlySet<string>>(() => new Set(canSeeEnds() ? [] : ["SKILL.md"]));
+  const markRead = useCallback(
+    (path: string) => setRead((prev) => (prev.has(path) ? prev : new Set(prev).add(path))),
+    []
+  );
 
   useEffect(() => {
     let live = true;
@@ -139,8 +170,7 @@ export function SkillReview({
               <details
                 open={f.path === "SKILL.md"}
                 onToggle={(e) => {
-                  const path = f.path;
-                  if (e.currentTarget.open) setRead((prev) => (prev.has(path) ? prev : new Set(prev).add(path)));
+                  if (e.currentTarget.open && !canSeeEnds()) markRead(f.path);
                 }}
               >
                 <summary className="fp-review-row">
@@ -148,13 +178,14 @@ export function SkillReview({
                   <span className="fp-review-path">
                     <AgentText text={f.path} />
                   </span>
-                  <span className="fp-review-size">{size(f.size)}</span>
+                  <span className="fp-review-size">{textSize(text)}</span>
                   <svg className="fp-chevron" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true">
                     <path d="M3.5 2.5 6 5 3.5 7.5" fill="none" stroke="currentColor" strokeWidth="1.25" />
                   </svg>
                 </summary>
-                <pre className="fp-review-pre" tabIndex={0} aria-label={`${f.path}, as plain text`}>
+                <pre className="fp-review-pre" tabIndex={0} role="region" aria-label={`${f.path}, as plain text`}>
                   <FileText text={text} />
+                  <EndOfFile path={f.path} onSeen={markRead} />
                 </pre>
               </details>
             </li>

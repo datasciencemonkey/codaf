@@ -563,6 +563,12 @@ summary.fp-review-row:focus-visible {
   overflow-wrap: anywhere;
 }
 
+/* The end of a file: a zero-height mark the read check watches for */
+.fp-review-end {
+  display: block;
+  height: 1px;
+}
+
 .fp-review-pre:focus-visible {
   outline: var(--focus-ring);
   outline-offset: 2px;

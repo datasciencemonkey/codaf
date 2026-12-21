@@ -83,15 +83,66 @@ export function tally(skills: readonly SkillView[]): Record<SkillView["status"],
   return out;
 }
 
+/** Variation selectors: invisible, and a known way to smuggle bytes past a reviewer. */
+const isVariation = (cp: number) => (cp >= 0xfe00 && cp <= 0xfe0f) || (cp >= 0xe0100 && cp <= 0xe01ef);
+/** Private use: no meaning anyone else can see. Planes 15 and 16 are all private use. */
+const isPrivate = (cp: number) => (cp >= 0xe000 && cp <= 0xf8ff) || cp >= 0xf0000;
+const UNASSIGNED = /^\p{Cn}$/u;
+
+/** Text or emoji presentation (U+FE0E/U+FE0F) after a symbol, an emoji or a keycap base is text. */
+function presentsPrevious(cp: number, prev: number | null): boolean {
+  if ((cp !== 0xfe0e && cp !== 0xfe0f) || prev === null) return false;
+  return (
+    (prev >= 0x2000 && prev < 0x3300) ||
+    prev >= 0x1f000 ||
+    prev === 0x23 ||
+    prev === 0x2a ||
+    (prev >= 0x30 && prev <= 0x39) ||
+    prev === 0xa9 ||
+    prev === 0xae
+  );
+}
+
+/** What a skill file may not hide beyond `revealHidden`'s set: the validator lets these through. */
+function hiddenInSkill(ch: string, prev: number | null): boolean {
+  const cp = ch.codePointAt(0)!;
+  if (isVariation(cp)) return !presentsPrevious(cp, prev);
+  return isPrivate(cp) || UNASSIGNED.test(ch);
+}
+
+const chip = (cp: number): TextPart => ({ text: `U+${cp.toString(16).toUpperCase().padStart(4, "0")}`, hidden: true });
+
 /**
- * A skill file as plain text with every character that would not show revealed. A CRLF line end
- * is a line end; a lone CR is revealed like any other control.
+ * A skill file as plain text with every character that would not show revealed: S4's
+ * `revealHidden` set, plus variation selectors (an emoji's own presentation selector stays
+ * text), private-use and unassigned code points. A CRLF line end is a line end; a lone CR is
+ * revealed like any other control.
  */
 export function revealFile(text: string): TextPart[] {
   const parts: TextPart[] = [];
   text.split("\r\n").forEach((line, i) => {
     if (i > 0) parts.push({ text: "\n", hidden: false });
-    parts.push(...revealHidden(line).filter((p) => p.text !== "" || p.hidden));
+    let prev: number | null = null;
+    for (const part of revealHidden(line)) {
+      if (part.hidden) {
+        parts.push(part);
+        prev = null;
+        continue;
+      }
+      let plain = "";
+      for (const ch of part.text) {
+        if (hiddenInSkill(ch, prev)) {
+          if (plain) parts.push({ text: plain, hidden: false });
+          plain = "";
+          parts.push(chip(ch.codePointAt(0)!));
+          prev = null;
+        } else {
+          plain += ch;
+          prev = ch.codePointAt(0)!;
+        }
+      }
+      if (plain) parts.push({ text: plain, hidden: false });
+    }
   });
   return parts;
 }
