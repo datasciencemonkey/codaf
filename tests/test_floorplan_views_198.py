@@ -315,6 +315,23 @@ async def test_floor_needs_you_reason_follows_the_run_state(
     assert (needs or {}).get("reason") == reason
 
 
+async def test_a_queued_run_waits_on_github_until_it_is_connected(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    # #258: the worker starts no run while GitHub is disconnected (every restart disconnects it)
+    await _factory(db_conn)
+    await _run(db_conn, "run-q", state="queued")
+    app = _app(db_conn)
+    app.state.github_vault = GitHubTokenVault(client_id="Iv1.test")
+
+    view = await _json(app, "/api/floor")
+    assert _by_id(view)["run-q"]["needs_you"] == {"reason": "connect_github", "approval_ids": []}
+    assert view["repos"][0]["needs_you"] == 1
+
+    app.state.github_vault.set_token_for_testing("gho_test_memory_only", scopes=("repo",))
+    assert (await _json(app, "/api/floor/runs/run-q"))["needs_you"] is None
+
+
 async def test_floor_needs_you_names_the_runs_pending_approvals(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
