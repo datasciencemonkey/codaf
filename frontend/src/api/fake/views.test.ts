@@ -5,9 +5,18 @@ import { createFakeApi, SCENARIOS } from "./index";
 // Director, #201: the fakes are validated against the contract, so they cannot drift from the
 // backend's views. Every scenario's six views are checked against shared/openapi.json as served
 // (the fake's real HTTP replies), at the start and after the clock has moved the runs along.
+// A required key may be missing only when null is allowed for it: that is the additive change a
+// be- PR may land without touching the frontend (#204). `satisfies` against the generated types
+// catches a missing key at compile time until the next `npm run api:gen`.
 
 type Schema = Record<string, unknown>;
 const schemas = (contract as { components: { schemas: Record<string, Schema> } }).components.schemas;
+
+function acceptsNull(schema: Schema | undefined): boolean {
+  if (!schema) return false;
+  if (schema.type === "null") return true;
+  return Array.isArray(schema.anyOf) && (schema.anyOf as Schema[]).some(acceptsNull);
+}
 
 /** The JSON Schema keywords the view models use; every failure as "path: why". */
 function check(value: unknown, schema: Schema, path: string, out: string[]): void {
@@ -49,7 +58,7 @@ function check(value: unknown, schema: Schema, path: string, out: string[]): voi
     const obj = value as Record<string, unknown>;
     const props = (schema.properties ?? {}) as Record<string, Schema>;
     for (const key of (schema.required ?? []) as string[]) {
-      if (!(key in obj)) out.push(`${path}.${key}: required`);
+      if (!(key in obj) && !acceptsNull(props[key])) out.push(`${path}.${key}: required`);
     }
     if (schema.additionalProperties === false) {
       for (const key of Object.keys(obj)) if (!(key in props)) out.push(`${path}.${key}: not in the contract`);

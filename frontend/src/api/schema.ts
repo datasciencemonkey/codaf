@@ -3,6 +3,8 @@
  * Do not make direct changes to the file.
  */
 
+// shared/openapi.json sha256:241a7a44aa5275ab1cb34bf8bdc197b22e74d3c28e61f16a098aaf02490b31fd
+
 export interface paths {
     "/api/a2ui/conversations": {
         parameters: {

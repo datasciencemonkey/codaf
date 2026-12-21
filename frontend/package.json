@@ -8,7 +8,7 @@
     "dev:fake": "vite --mode fake",
     "build": "tsc -b && vite build",
     "test": "vitest",
-    "api:gen": "openapi-typescript ../shared/openapi.json -o src/api/schema.ts"
+    "api:gen": "node scripts/api-gen.mjs"
   },
   "dependencies": {
     "@fontsource/dm-mono": "^5.3.1",

@@ -10,7 +10,11 @@ The foundation the Floorplan slices (S1–S6) build on. Spec:
   - `views.ts` holds the six contract reads (`listRuns`, `getRun`, `listApprovals`, `getConnections`, `getAgent`, `getConversation`); they reject with one `ApiError` (`status`, `message`, `code`, `transient`).
   - `client.ts` (`PartyFactApi`, `createHttpApi`) and `context.tsx` (`ApiProvider`, `useApi`) wire it together.
   - `types.ts` is the one seam that UI code imports wire shapes from.
-- `frontend/src/api/schema.ts` is **generated**. Run `npm run api:gen` (openapi-typescript 7.13.0, dev-only) after any change to `shared/openapi.json`; `schema.test.ts` fails when it is stale.
+- **`frontend/src/api/schema.ts` is generated.** Run `npm run api:gen` (`frontend/scripts/api-gen.mjs`, openapi-typescript 7.13.0, dev-only) after a contract change. The file's header records the sha256 of the `shared/openapi.json` it came from, and `schema.test.ts` checks it two ways.
+  - **Same contract.** The file must be exactly what the generator writes, so a hand edit or a stale file fails.
+  - **The contract moved on.** Since #204 a `be-` PR may regenerate `shared/` additively without touching `frontend/**`, so the frozen types stay valid. The test then only checks that every view `views.ts` names still exists; a removed or renamed view fails. The next `fe-` PR regenerates to use what was added.
+  - **Missing nullable keys.** For the same reason, the fake's runtime schema check (`fake/views.test.ts`) accepts a missing required key only when null is allowed for it. `satisfies` against the frozen types still catches omissions at compile time.
+  - **Hashing.** It uses Web Crypto (`crypto.subtle`) because the frontend tsconfig has no `node:` types.
 - `frontend/src/state/`: hooks.
   - The workstation's data moved out of `App.tsx` unchanged into `useSession`/`useLiveSync`, `useRuns`, `useAttention`, `useConnections`, `useAgentConversation`, `useSkills`, `usePreferences` and `useTerminal`.
   - The Floor's view hooks are `useView` plus `useRunsView`, `useApprovals`, `useConnectionsView`, `useAgentView` and `useConversationView`.
