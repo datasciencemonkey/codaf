@@ -52,10 +52,10 @@ and published the 57 into it.
   `list_skills` alone gets `LIST_SKILLS_MAX_BYTES` (16 KiB). With the UC half held to 7 KiB the
   worst case measured 14.1 KiB (99 UC skills of escaped non-ASCII text); the test parses the
   tool's real output with 60 UC skills.
-- **Known limit, same as the MCP path:** `load_skill` keeps the 8 KiB cap. 45 of the 57
-  SKILL.md files are over 8 KiB (median 13 KiB, max 47 KiB), so chat sees only their first
-  8 KiB. The worker CLIs read the full files. A follow-up could add an offset or page
-  parameter, or raise the cap for `load_skill`.
+- **Known limit, same as the MCP path (fixed in #278):** `load_skill` kept the 8 KiB cap. 45 of
+  the 57 SKILL.md files are over 8 KiB (median 13 KiB, max 47 KiB), so chat saw only their
+  first 8 KiB. It now answers a page at a time with `next_offset`
+  (`backend-followups-278.md`).
 
 ## The Agent view (`api/floorplan.py` `agent`)
 - `builtin`: `state` is `"on"`, `can_turn_on` false, and `blocked_reason` and `failed_reason`

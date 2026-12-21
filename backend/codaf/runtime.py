@@ -197,7 +197,7 @@ class BootstrappedRuntime:
         main_app.state.github_vault = self.github_vault
         main_app.state.worker = self.worker
         main_app.state.omnigent_supervisor = self.omnigent_supervisor
-        # Read by /api/setup/status for the Launch readout (#163)
+        # The install readout (#163): /api/setup/status and AgentView.install (#278)
         main_app.state.sandbox_client = self.sandbox_client
         main_app.state.prepare_worker = self.prepare_worker
         # #182: the chat main agent serves the main TCP app only, never the Path A socket.
