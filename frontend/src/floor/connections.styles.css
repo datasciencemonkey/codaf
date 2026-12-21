@@ -1,0 +1,468 @@
+/*
+ * Connections (Floorplan spec §2.6, S3 #211): the popover's two sign-ins joined by a hairline,
+ * and the DeviceCodeCard each one is built from. Tokens come from styles.css :root; every
+ * button is skinned through --fp-btn-* (floor.css). Lava stays on the Next line's action: the
+ * one thing a sign-in needs is an ink fill here.
+ */
+
+/* ---------------------------------------------------------------- the popover */
+
+.fp-conns {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: var(--space-7);
+}
+
+/*
+ * The top-bar control drawn large: the Databricks dot joined to the GitHub dot. Dashed until both
+ * are on; then a solid Ok hairline draws from one to the other (§4.2 #19). The titles carry the
+ * surface colour, so the line reads as running between the names. Column two starts at 50% plus
+ * half the 48 px gap.
+ */
+.fp-conns-joint {
+  position: absolute;
+  top: 7.5px;
+  left: 8px;
+  width: calc(50% + var(--space-5) - 8px);
+  border-top: 1px dashed var(--rule-strong);
+  pointer-events: none;
+}
+
+.fp-conns-joint::after {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: 0;
+  right: 0;
+  border-top: 1px solid var(--ok);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform var(--dur-2) var(--ease-out) var(--beat);
+}
+
+.fp-conns[data-joined="true"] .fp-conns-joint {
+  border-top-color: transparent;
+}
+
+.fp-conns[data-joined="true"] .fp-conns-joint::after {
+  transform: scaleX(1);
+}
+
+/* Desktop popovers are 560 px here (520 in S0): room for the 28 px code beside its step track */
+@media (min-width: 641px) {
+  .fp-overlay-popover .fp-overlay-panel:has(.fp-conns) {
+    width: min(560px, calc(100vw - 2 * var(--space-4)));
+  }
+}
+
+/* ---------------------------------------------------------------- the card */
+
+.fp-dcc {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  /* Everything under the head hangs from the title, the dot sits in the gutter */
+  padding-left: var(--space-4);
+}
+
+.fp-dcc-head {
+  display: flex;
+  align-items: center;
+  height: 16px;
+  margin: 0 0 0 calc(-1 * var(--space-4));
+}
+
+/* Focus lands here when the steps close; it is not a control, so no ring */
+.fp-dcc-head:focus {
+  outline: none;
+}
+
+.fp-dcc-dot {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--ink-muted);
+  background: var(--surface);
+  transition:
+    background-color var(--dur-2) var(--ease-out),
+    border-color var(--dur-2) var(--ease-out);
+}
+
+.fp-dcc[data-mark="on"] .fp-dcc-dot {
+  border-color: var(--ok);
+  background: var(--ok);
+}
+
+/* A flow in progress: an ink ring, the owner is mid-way */
+.fp-dcc[data-mark="pending"] .fp-dcc-dot {
+  border-color: var(--ink);
+}
+
+.fp-dcc[data-mark="expired"] .fp-dcc-dot {
+  border-color: var(--turn);
+}
+
+.fp-dcc[data-mark="not_set_up"] .fp-dcc-dot {
+  border-style: dashed;
+}
+
+.fp-dcc-title {
+  position: relative;
+  z-index: 1;
+  padding: 0 var(--space-2);
+  background: var(--surface);
+}
+
+.fp-dcc-status {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.fp-dcc-line {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.fp-dcc-line.is-lead {
+  font-size: 15px;
+  line-height: 24px;
+  color: var(--ink);
+}
+
+/* A connection made while the card was open draws in from the dot's side, once */
+.fp-dcc[data-just="connected"] .fp-dcc-status {
+  animation: fp-dcc-draw var(--dur-2) var(--ease-out) both;
+}
+
+@keyframes fp-dcc-draw {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+.fp-dcc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  margin-top: var(--space-1);
+}
+
+.fp-dcc-btn {
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  white-space: nowrap;
+  --fp-btn-border: var(--rule-strong);
+  --fp-btn-ink: var(--ink);
+  --fp-btn-bg-hover: var(--surface-subtle);
+  --fp-btn-border-hover: var(--ink-muted);
+}
+
+/* The one thing this sign-in needs, and the step that moves a flow on */
+.fp-dcc-btn.is-needed,
+.fp-dcc-open {
+  --fp-btn-bg: var(--ink);
+  --fp-btn-border: var(--ink);
+  --fp-btn-ink: var(--canvas);
+  --fp-btn-bg-hover: var(--ink-secondary);
+  --fp-btn-border-hover: var(--ink-secondary);
+  --fp-btn-ink-hover: var(--canvas);
+}
+
+.fp-dcc-error {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--err);
+}
+
+/* ---------------------------------------------------------------- the device-code steps */
+
+.fp-dcc-steps {
+  display: flex;
+  flex-direction: column;
+  margin: var(--space-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fp-dcc-step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  column-gap: var(--space-3);
+  padding-bottom: var(--space-4);
+}
+
+.fp-dcc-step:last-child {
+  padding-bottom: 0;
+}
+
+/* The track between nodes: dashed ahead of the owner, solid ink behind them */
+.fp-dcc-step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  top: 22px;
+  bottom: 4px;
+  left: 7.5px;
+  border-left: 1px dashed var(--rule-strong);
+  transition: border-color var(--dur-2) var(--ease-out);
+}
+
+.fp-dcc-step[data-done="true"]:not(:last-child)::before {
+  border-left-style: solid;
+  border-left-color: var(--ink);
+}
+
+.fp-dcc-node {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border: 1px solid var(--ink-muted);
+  border-radius: 50%;
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  transition:
+    background-color var(--dur-2) var(--ease-out),
+    border-color var(--dur-2) var(--ease-out),
+    color var(--dur-2) var(--ease-out);
+}
+
+.fp-dcc-step[data-done="true"] .fp-dcc-node {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--canvas);
+}
+
+/* Waiting on the owner: the Floor's double ring (StateMark "waiting"), drawn in ink, still */
+.fp-dcc-step[data-waiting] .fp-dcc-node {
+  border-color: var(--ink);
+  color: var(--ink);
+  outline: 1px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.fp-dcc-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.fp-dcc-say {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink);
+}
+
+/* Code type (§5.1): the one oversized thing in the popover, selectable in one click */
+.fp-dcc-code {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 28px;
+  line-height: 32px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--ink);
+  user-select: all;
+}
+
+.fp-dcc-code.is-long {
+  font-size: 22px;
+  line-height: 28px;
+  letter-spacing: 0.08em;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.fp-dcc-code::selection {
+  background: var(--ink);
+  color: var(--canvas);
+}
+
+.fp-dcc-open {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--fp-btn-border);
+  border-radius: var(--radius);
+  background: var(--fp-btn-bg);
+  color: var(--fp-btn-ink);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  text-decoration: none;
+  transition:
+    background-color var(--dur-1) var(--ease-out),
+    border-color var(--dur-1) var(--ease-out),
+    transform var(--beat) var(--ease-out);
+}
+
+.fp-dcc-open:hover {
+  background: var(--fp-btn-bg-hover);
+  border-color: var(--fp-btn-border-hover);
+}
+
+.fp-dcc-open:active {
+  transform: scale(0.98);
+}
+
+/* "Copy" becomes "Copied" for 2 s without moving anything */
+.fp-dcc-copy {
+  min-width: 76px;
+}
+
+.fp-dcc-where {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.fp-dcc-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+  margin: 0;
+}
+
+.fp-dcc-confirm-row {
+  display: flex;
+  gap: var(--space-2);
+  width: 100%;
+}
+
+/* The workstation skins every <input> (7 px radius, Lava-ink focus ring); the Floor's own here */
+.fp-dcc-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 15px;
+  letter-spacing: 0.08em;
+}
+
+.fp-dcc-input:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.fp-dcc-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: 0;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--rule);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-muted);
+}
+
+/* ---------------------------------------------------------------- phone */
+
+@media (max-width: 640px) {
+  .fp-conns {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--space-6);
+  }
+
+  /*
+   * Stacked, the joint runs down the gutter from the Databricks dot to the GitHub dot: it hangs
+   * off the Databricks card and ends one row gap (32 px) plus the dot's 4 px inset below it.
+   */
+  .fp-conns-joint {
+    display: none;
+  }
+
+  .fp-dcc[data-provider="databricks"]::before,
+  .fp-dcc[data-provider="databricks"]::after {
+    content: "";
+    position: absolute;
+    top: 12px;
+    bottom: calc(-1 * var(--space-6) - 4px);
+    left: 3.5px;
+    pointer-events: none;
+  }
+
+  .fp-dcc[data-provider="databricks"]::before {
+    border-left: 1px dashed var(--rule-strong);
+  }
+
+  .fp-dcc[data-provider="databricks"]::after {
+    border-left: 1px solid var(--ok);
+    transform: scaleY(0);
+    transform-origin: center top;
+    transition: transform var(--dur-2) var(--ease-out) var(--beat);
+  }
+
+  .fp-conns[data-joined="true"] .fp-dcc[data-provider="databricks"]::before {
+    border-left-color: transparent;
+  }
+
+  .fp-conns[data-joined="true"] .fp-dcc[data-provider="databricks"]::after {
+    transform: scaleY(1);
+  }
+
+  .fp-dcc-btn,
+  .fp-dcc-open,
+  .fp-dcc-input {
+    min-height: 44px;
+  }
+
+  .fp-dcc-input {
+    height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fp-dcc[data-just="connected"] .fp-dcc-status {
+    animation: none;
+  }
+
+  .fp-conns-joint::after,
+  .fp-dcc::after,
+  .fp-dcc-open {
+    transition-duration: 0s;
+  }
+
+  .fp-dcc-open:active {
+    transform: none;
+  }
+}
