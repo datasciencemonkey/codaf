@@ -1,0 +1,233 @@
+/*
+ * The one row every list of runs is made of (#293; `Row.tsx`, `rowModel.ts`): Needs you's cards
+ * and receipts, the Working bays, the Shipped and Stopped ledger, the repo lanes and the Archive.
+ *
+ *   number | glyph | owner/repo · what                      | time
+ *                  | state or track · links ........ actions
+ *                  | body (a card's ask, a focused bay's detail)
+ *
+ * The number, glyph, title and time columns are the same everywhere, so they line up down the
+ * whole Floor. A section adds only its emphasis in its own sheet: a card's frame
+ * (needsYou.styles.css), a bay's focus (runs.styles.css), an archived row's delete step
+ * (archive.styles.css).
+ */
+
+.fp-row {
+  --row-num: 28px;
+  /* Wide enough for the conveyor; a state mark stands at its left edge */
+  --row-glyph: 40px;
+  /* The title line: the number, the glyph and the time centre on it */
+  --row-line: 24px;
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--row-num) var(--row-glyph) minmax(0, 1fr) auto;
+  grid-template-areas:
+    "num glyph what when"
+    ". . meta meta"
+    ". . body body";
+  align-items: start;
+  column-gap: var(--space-3);
+  row-gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--rule);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+/* The ledger and the receipts: the whole row is one line */
+.fp-row[data-density="line"] {
+  --row-line: 20px;
+  grid-template-columns: var(--row-num) var(--row-glyph) minmax(0, 1fr) auto 64px;
+  grid-template-areas:
+    "num glyph what meta when"
+    ". . body body body";
+  align-items: center;
+  align-content: center;
+  min-height: 44px;
+  padding: var(--space-2) 0;
+}
+
+.fp-row-num {
+  grid-area: num;
+  display: flex;
+  align-items: center;
+  min-height: var(--row-line);
+}
+
+.fp-row-glyph {
+  grid-area: glyph;
+  display: flex;
+  align-items: center;
+  height: var(--row-line);
+}
+
+/* owner/repo · what: one line, cut at the end of what it checks */
+.fp-row-what {
+  grid-area: what;
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  font-size: 15px;
+  line-height: var(--row-line);
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.fp-row[data-density="line"] .fp-row-what {
+  font-size: 13px;
+}
+
+.fp-row-when {
+  grid-area: when;
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  min-height: var(--row-line);
+}
+
+/* The second line: state or track, then links, then the actions at the far end */
+.fp-row-meta {
+  grid-area: meta;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-5);
+  row-gap: var(--space-1);
+  min-width: 0;
+  min-height: 28px;
+}
+
+.fp-row[data-density="line"] .fp-row-meta {
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+  column-gap: var(--space-4);
+  min-height: 0;
+  white-space: nowrap;
+}
+
+.fp-row-state {
+  display: inline-flex;
+  min-width: 0;
+}
+
+/* The state in words, where a track would say too much ("Stopped at Working", "Cancelled") */
+.fp-row-word {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink-secondary);
+}
+
+.fp-row-links {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.fp-row-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+.fp-row[data-density="line"] .fp-row-acts {
+  margin-left: 0;
+}
+
+.fp-row-body {
+  grid-area: body;
+  min-width: 0;
+}
+
+/* A decision made: a check in Ok, or a muted cross for Denied */
+.fp-row-decision {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  color: var(--ok);
+}
+
+.fp-row-decision[data-denied] {
+  color: var(--ink-muted);
+}
+
+/* ---------------------------------------------------------------- focused: the head, then the detail */
+
+.fp-row[data-focused] {
+  --row-line: 28px;
+  grid-template-columns: var(--row-num) auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "num glyph what when"
+    ". body body body";
+}
+
+/* The conveyor at twice its size stands beside the two lines of the title */
+.fp-row[data-focused] .fp-row-glyph {
+  height: auto;
+  min-height: var(--row-line);
+}
+
+.fp-row[data-focused] .fp-belt {
+  margin-top: var(--space-2);
+}
+
+/* ---------------------------------------------------------------- phone (§2.3 Sketch D) */
+
+@media (max-width: 640px) {
+  .fp-row,
+  .fp-row[data-density="line"] {
+    --row-num: 24px;
+    --row-glyph: 28px;
+    --row-line: 20px;
+    grid-template-columns: var(--row-num) var(--row-glyph) minmax(0, 1fr) auto;
+    grid-template-areas:
+      "num glyph what when"
+      ". meta meta meta"
+      ". body body body";
+    align-items: start;
+    column-gap: var(--space-2);
+  }
+
+  .fp-row-what {
+    font-size: 13px;
+  }
+
+  .fp-row .fp-row-meta,
+  .fp-row[data-density="line"] .fp-row-meta {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    column-gap: var(--space-4);
+    white-space: normal;
+  }
+
+  .fp-row[data-density="line"] .fp-row-acts {
+    margin-left: auto;
+  }
+
+  /* The conveyor at the phone's glyph width */
+  .fp-row .fp-belt {
+    width: 28px;
+    height: 14px;
+  }
+
+  /* A card's ask and a focused bay's detail take the row's whole width */
+  .fp-row.fp-card,
+  .fp-row[data-focused] {
+    grid-template-areas:
+      "num glyph what when"
+      "body body body body";
+  }
+
+  .fp-row[data-focused] {
+    --row-line: 24px;
+    grid-template-columns: var(--row-num) auto minmax(0, 1fr) auto;
+  }
+
+  .fp-row[data-focused] .fp-belt {
+    margin-top: 5px;
+  }
+}
