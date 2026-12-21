@@ -7,13 +7,14 @@ import type {
   OmnigentStatusData,
   PreferenceItem,
   RunSummary,
+  RunView,
   SetupStatusData,
 } from "../types";
 import { agentFixture, type AgentFixture } from "./agent.fake";
 import { emptyConversation, type FakeConversation } from "./conversation.fake";
 
 /**
- * The seven Floorplan scenarios (spec §7.3), as today's route payloads. Every payload is typed
+ * The Floorplan scenarios (spec §7.3; the GitHub-held two since #260), as today's route payloads. Every payload is typed
  * with `satisfies` against `../types`, so a shape change there breaks the build here first.
  */
 export const SCENARIOS = [
@@ -54,6 +55,8 @@ export interface FakeRun extends RunSummary {
   pr_state?: "open" | "merged" | "closed";
   /** The bay number, when it is not the issue's: a later attempt of a ticket is a new bay. */
   seq?: number;
+  /** Its Omnigent session, when the attempt ran in one (`RunView.omni_session`). */
+  omni_session?: RunView["omni_session"];
 }
 
 export interface World {
@@ -576,15 +579,21 @@ function multiRepo(now: number): World {
  */
 function githubHeld(now: number): World {
   const w = withConversation(connected(baseWorld(now)));
-  const first = seedRun(now, {
-    n: 21,
-    factory: CONNECTOR,
-    state: "needs_human",
-    title: "check the User-Agent",
-    ago: 20 * MIN,
-    summary: "Stopped: the agent needs a person to look at the failing auth test",
-  });
-  const again: FakeRun = { ...seedRun(now, { n: 21, factory: CONNECTOR, state: "queued", title: "check the User-Agent", ago: 40 * SEC, attempt: 2 }), run_id: "run_21b", seq: 24, events: [] };
+  const first: FakeRun = {
+    ...seedRun(now, {
+      n: 21,
+      factory: CONNECTOR,
+      state: "needs_human",
+      title: "check the User-Agent",
+      ago: 20 * MIN,
+      summary: "Stopped: the agent needs a person to look at the failing auth test",
+    }),
+    // The session outlives its Sandbox: the ended attempt keeps its link
+    omni_session: { state: "ended", url: `https://${w.me.app_host}/omnigent/c/sess_21?o=7474`, ended_at: new Date(now - 20 * MIN).toISOString() },
+  };
+  // The retry route's event, which the server shows as its raw data (#260)
+  const retried = ev(now - 40 * SEC, "run_retried", JSON.stringify({ attempt: 2, parent_run_id: first.run_id }));
+  const again: FakeRun = { ...seedRun(now, { n: 21, factory: CONNECTOR, state: "queued", title: "check the User-Agent", ago: 40 * SEC, attempt: 2 }), run_id: "run_21b", seq: 24, events: [retried] };
   const runs = [
     seedRun(now, { n: 25, factory: MCP, state: "queued", title: "retry on 429", ago: 10 * SEC }),
     again,

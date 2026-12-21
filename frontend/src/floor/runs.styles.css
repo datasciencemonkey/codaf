@@ -1060,6 +1060,13 @@
     display: none;
   }
 
+  /* A caption that says what to do ("Waiting for GitHub. Connect it to start.") wraps rather
+     than losing its end; the short ones stay one line */
+  .fp-track-caption {
+    white-space: normal;
+    text-wrap: pretty;
+  }
+
   .fp-run-open {
     font-size: 13px;
     line-height: 20px;
