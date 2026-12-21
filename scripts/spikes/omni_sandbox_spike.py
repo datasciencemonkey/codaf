@@ -505,7 +505,9 @@ class Spike:
         self.args = args
         self.w = WorkspaceClient(profile=args.profile)
         self.host = self.w.config.host.rstrip("/")
-        self.wsid = str(self.w.get_workspace_id())
+        # The `?o=` id is the workspace id in the Sandbox JWT `aud` and the app URL. On 9cefok
+        # `w.get_workspace_id()` returned a different number (1965859176160743), so it is a flag.
+        self.wsid = args.workspace_id
         self.me = self.w.current_user.me().user_name
         self.api = OmnigentApi(self.w, self.wsid)
         self.client = SdkSandboxClient(
@@ -1083,10 +1085,16 @@ def main() -> int:
     parser.add_argument("--app-url", required=True, help="the PartyFact app URL for the 401 gate")
     parser.add_argument("--out", default=".factory/omni-spike-199")
     parser.add_argument("--skip-soak", action="store_true")
+    parser.add_argument("--workspace-id", default="7474645105283837", help="the ?o= workspace id")
     args = parser.parse_args()
     backend = Path(__file__).resolve().parents[2] / "backend"
     sys.path.insert(0, str(backend))
-    return asyncio.run(Spike(args).run())
+    spike = Spike(args)
+    try:
+        return asyncio.run(spike.run())
+    except KeyboardInterrupt:  # a second Ctrl-C skips run()'s finally: delete the Sandbox here
+        asyncio.run(spike.cleanup())
+        return 130
 
 
 if __name__ == "__main__":
