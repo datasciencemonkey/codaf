@@ -142,3 +142,96 @@ Omnigent server; never-approvable records stop being stored after 20. Noted, not
   write targets.
 - `.claude.json` is not matched by `\.claude(?=/|$|…)` (a `.` follows), so the mention regex has
   a separate `\.claude\.json` branch.
+
+## PR1b: the wrapper's `--omni` mode, the launch branch and the run links
+Code: `execution/codaf_wrapper.py` (`--omni`, `report.json`), `execution/omni.py` (ids and the
+link template), `execution/sandbox.py` (the branch, `ug upgrade`, `omni.json`), migration
+**152**, `worker/loop.py` (the attempt upsert), `api/floorplan.py` (`RunView.omni_session`),
+`config.py` (`CODAF_WORKER_MODE`), `databricks.yml`. Tests: `tests/test_codaf_wrapper_omni_217.py`
+(the real wrapper, a stub `omnigent` binary and an in-process fake Omnigent API behind
+`codaf_wrapper._urlopen`) and `tests/test_sandbox_omni_217.py`.
+
+- **The mode.** `CODAF_WORKER_MODE=omni|headless` (`Settings.worker_mode`, default `headless`;
+  the DAB `worker_mode` variable is `omni` on the dev target and `headless` on Marketplace).
+  Omni needs the claude harness and `Settings.workspace_id` (from `DATABRICKS_WORKSPACE_ID` or
+  the app host `…-<wsid>.<cloud>.databricksapps.com`, never `w.get_workspace_id()`, which was
+  wrong on 9cefok). Otherwise the run is headless and a warning is logged.
+- **The launch (`SandboxTarget`, omni):**
+  1. create (unchanged);
+  2. `ug upgrade` as `sandbox-agent`, detached (`nohup`, exec stops at ~45 s) and polled through
+     an rc file: ucode writes root files through the image's `sudo`, which the hardening then
+     removes. A finished failure is logged and the run goes on; still running after 240 s fails
+     the attempt (`ug_upgrade_timeout`), since a late ucode write would land on top of the
+     hardening (the wrapper's installed-file check would then fail closed anyway);
+  3. `prepare_worker` (unchanged, PR1a);
+  4. the manifest gains `omni: {workspace_host, workspace_id, host_id, host_name, title}` with a
+     fresh uuid4-hex host id per attempt (recorded on the attempt), and the launcher gets
+     `"" "" omni` as `$8 $9 $10` (empty wip args, then the mode), so it runs the wrapper with
+     `--omni`.
+  5. Each poll reads `omni.json` from the run folder until it has a session id. The file is
+     agent-writable, so the id counts only when it names this attempt's host id and matches
+     `^[0-9]{1,32}$`, and it is recorded once.
+- **The wrapper (`--omni`):**
+  1. the same `hardening_present()` gate, before anything starts;
+  2. `omnigent host --server https://<ws>/api/2.0/omnigent?o=<wsid> --non-interactive
+     --no-open` with the Sandbox's own env (its DEFAULT profile), the hardened git variables,
+     `PATH=OMNI_HOST_PATH`, `OMNIGENT_CLAUDE_PATH=/opt/partyfact/bin/claude`,
+     `OMNIGENT_HOST_ID`, `OMNIGENT_HOST_NAME` (the Sandbox id), `CODAF_RUN_FOLDER` and
+     `PF_REPO_DIR`; its own process group; cwd the work dir (not the repo, so its start-up
+     `claude -p` probe leaves no transcript in the repo's project dir); log `omni-host.log` in
+     the work dir, never the run folder;
+  3. wait for `GET /v1/hosts/<id>` `online`; the claude-native agent from `GET /v1/agents`;
+     `POST /v1/sessions` with `initial_items: []` and `terminal_launch_args:
+     ["--setting-sources=", "--strict-mcp-config", "--permission-mode", "bypassPermissions"]`;
+     write `omni.json` (`{host_id, session_id}`) at once; wait for `runner_online` and the
+     `terminal_claude_main` item; `POST /v1/sessions/<id>/events` with the instructions as a user
+     message;
+  4. wait for busy (`launching|running|waiting`) then `idle` (or `failed`). Bounds: host online
+     120 s, runner ready 180 s, turn start 180 s, then only the wall clock. At the wall clock:
+     exit 124, `timed_out`. Up to 10 consecutive API errors are tolerated in a wait;
+  5. always: `stop_session` (owner-only; kills claude's pane, keeps the conversation) and
+     SIGTERM/SIGKILL of the host's process group;
+  6. the session's transcript (the newest `~/.claude/projects/<repo slug>/*.jsonl`, regular file,
+     `O_NOFOLLOW`, its last 2 MiB from a line start) becomes `events.jsonl`, whose last
+     assistant text is the summary; an `input_request.json` the agent wrote means "the agent
+     asked" (exit 42: a session never exits);
+  7. the existing tail: approvals (awaiting input, WIP commit, `wip.bundle`), the bundle,
+     `report.json`, then `result.json` last (AGENTS.md §2 rule 9 unchanged). `result.json` gains
+     `worker_mode` and, for an Omnigent failure, `failure_reason` (`omni_host_offline`,
+     `omni_host_exited`, `omni_runner_offline`, `omni_turn_not_started`, `omni_turn_failed`,
+     `omni_api_error`, `omni_session_failed`, `omni_agent_missing`, `omni_token_unavailable`,
+     `omni_config_invalid`).
+- **Every API call** from the wrapper sends `Authorization: Bearer <the Sandbox's DEFAULT
+  token>` (`databricks auth describe --profile DEFAULT --sensitive`, cached 5 min, never logged),
+  `X-Databricks-Org-Id` and `X-Databricks-Omnigent-Slice-Key: <host id>`. No owner token
+  reaches the Sandbox.
+- **Approvals.** A pf-guard deny ends only that call; the turn goes idle, and the wrapper's
+  pending-approvals check sends the run to `awaiting_input` with `session_id: null` (no session
+  snapshot). Approval starts attempt N+1: a new Sandbox, host and session, restarted from
+  `wip.bundle` with the full instructions, which carry the owner's decisions and the prior
+  summary (#191's fallback path). The omni wrapper ignores a `resume` block.
+- **A STOPPED Sandbox is never resumed.** The poll treats a non-RUNNING Sandbox as lost, and the
+  next attempt always creates a new one. The poll's `kill -0` exec is the keepalive the spike
+  asked for (#199 design change 6).
+- **`report.json` (#214): the wrapper writes it again**, in both modes, before `result.json`:
+  `{status, exit_code, timed_out, worker_mode, commit_count, changed_files (≤100), summary
+  (≤1000)}`, under 15 KB. The readers (`runs.report_json`, the retry context's `report`, the
+  orchestrator's `get_run`) had no writer since #205.
+- **Data and links.** Migration 152 adds `codaf.sandbox_attempts.omni_host_id` and
+  `omni_session_id` (CHECK `^[0-9a-f]{32}$` / `^[0-9]{1,32}$`). The worker's upsert keeps the
+  first value (`COALESCE(existing, new)`). 152 sits in issue 5's block because it extends that
+  table. `RunView.omni_session` (already in the contract, so `shared/` does not move) is:
+  `null` for a headless attempt; `starting` (host, no session yet); `live`; `ended` (the attempt
+  ended or the Sandbox is deleted; the link stays, since the session outlives the Sandbox).
+  `url` is `omni.session_web_url(<secure-code workspace host>, settings.workspace_id,
+  session_id)`, `https://<ws>/omnigent/c/<id>?o=<wsid>`, or null when a part is unknown. The
+  workspace host is already in `allowed_link_hosts`.
+- **`sandbox.url` stays null**: no Sandbox UI route can be confirmed (#199); the Floor shows the
+  name.
+
+## Pitfalls (PR1b)
+- `tests/test_sandbox_dispatcher_139._no_sleep` does not yield. Driving a polling target under
+  a `FactoryWorker` with it starves the worker's own DB calls until the 40-minute attempt
+  deadline; use `test_worker_sandbox_dispatch_139._no_sleep` (`asyncio.sleep(0)`).
+- The wrapper validates `host_name` as a Sandbox id (`^[a-z][a-z0-9-]{0,62}$`); a display name
+  such as `pf-run-run_o` (underscore) fails as `omni_config_invalid`.
