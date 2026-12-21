@@ -80,6 +80,11 @@ SUBJECT_LIMIT = 32 * 1024  # one judge call sees at most this much
 MAX_JUDGE_CHUNKS = 8  # longer subjects are judged in overlapping chunks; beyond this, denied
 _CHUNK_OVERLAP = 1024
 JUDGE_HTTP_TIMEOUT_SECONDS = 25.0
+# #250 (live): system.ai.claude-haiku-5-5 thinks by default and the thinking shares max_tokens,
+# so a 200-token budget cut the verdict off mid-reason in 6-8 of 10 calls for one ordinary
+# command ("judge returned no JSON verdict", a fail-closed deny). Thinking is off and a verdict
+# is about 120 tokens, so 512 leaves room for a long reason.
+JUDGE_MAX_TOKENS = 512
 HOOK_DEADLINE_SECONDS = 70  # below the 90 s hook timeout; a deadline denies
 
 _SEGMENT_SPLIT = re.compile(r"[;&|\n(){}]+|\$\(|`")
@@ -860,9 +865,12 @@ def evaluate(
             if not ok:
                 break
     except Exception as exc:  # noqa: BLE001 - any judge failure fails closed
+        # A HookError's message never holds a token (pf_common), so the owner's record gets it;
+        # the agent gets the type name only, as before.
+        why = str(exc) if isinstance(exc, pf_common.HookError) else ""
         return _deny("judge_unavailable", f"pf-guard judge unavailable ({type(exc).__name__}); "
                      "this call was blocked. Retry later or continue with other work.",
-                     approvable=approvable)
+                     approvable=approvable, detail=why[:500])
     if not ok:
         # The judge's own words go to the approval record only: echoing them would let the
         # agent tune its next attempt against the judge.
@@ -924,7 +932,8 @@ def model_judge(cfg: dict[str, Any]) -> Judge:
         )
         body = {
             "model": cfg["judge_model"],
-            "max_tokens": 200,
+            "max_tokens": JUDGE_MAX_TOKENS,
+            "thinking": {"type": "disabled"},
             "system": system,
             "messages": [
                 {
@@ -940,6 +949,9 @@ def model_judge(cfg: dict[str, Any]) -> Judge:
             timeout=JUDGE_HTTP_TIMEOUT_SECONDS,
             headers={"anthropic-version": "2023-06-01"},
         )
+        if out.get("stop_reason") == "max_tokens":
+            # Never parse a cut-off reply: its prefix can still look like a verdict.
+            raise pf_common.HookError("judge reply was cut off (stop_reason max_tokens)")
         text = "".join(
             block.get("text", "")
             for block in out.get("content") or []
