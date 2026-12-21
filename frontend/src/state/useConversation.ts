@@ -14,7 +14,11 @@ import type { Session } from "./useSession";
  *   with `streamTurn`. The owner's message shows at once; the reply is the live turn until its
  *   stream ends, then the server's copy replaces it.
  * - **Resume:** a turn the view still reports in flight (`in_flight_turn_id`) after a reload is
- *   followed again, once.
+ *   followed again; a stream that drops while the server still runs the turn is followed again
+ *   (up to `MAX_FOLLOWS` opens), so "Try again" is offered only once the turn is really lost.
+ * - **One conversation:** the 202's `conversation_id` is used for the next turn before the next
+ *   read lands; if the newest conversation changes (the old workstation, until #206), the panel
+ *   starts over on it.
  */
 export interface ConversationState {
   /** Every loaded turn, oldest first: older pages, the newest page, then what is being sent. */
@@ -42,10 +46,19 @@ export interface ConversationState {
 const TURN_FAILED = "Couldn't finish that reply. Try again.";
 const STREAM_LOST = "Lost the connection to this reply. Try again.";
 
-/** `base` with `incoming` merged in by `turn_id`: known turns are replaced in place, new ones appended. */
+/** A follow of one reply's stream, plus up to two more after it drops while the server still runs it. */
+const MAX_FOLLOWS = 3;
+
+/**
+ * `base` with `incoming` merged in by `turn_id`: known turns are replaced in place, new ones
+ * appended. A finished turn never goes back to "streaming" (a slower, older read).
+ */
 function mergeNewer(base: TurnView[], incoming: TurnView[]): TurnView[] {
   const byId = new Map(incoming.map((t) => [t.turn_id, t]));
-  const merged = base.map((t) => byId.get(t.turn_id) ?? t);
+  const merged = base.map((t) => {
+    const next = byId.get(t.turn_id);
+    return !next || (next.status === "streaming" && t.status !== "streaming") ? t : next;
+  });
   const known = new Set(base.map((t) => t.turn_id));
   return [...merged, ...incoming.filter((t) => !known.has(t.turn_id))];
 }
@@ -73,7 +86,7 @@ function blankTurn(turnId: string, role: TurnView["role"], at: string): TurnView
 }
 
 export function useConversation(session: Session): ConversationState {
-  const { api, live, loadState, csrfToken, notify } = session;
+  const { api, live, loadState, csrfToken, notify, refreshAll } = session;
   const { view, error, slice } = useConversationView(session);
   const [known, setKnown] = useState<TurnView[]>([]);
   // Turns being sent or streamed, newer than the server's copy until their stream ends
@@ -83,13 +96,22 @@ export function useConversation(session: Session): ConversationState {
   const [posting, setPosting] = useState(false);
   const cursorSet = useRef(false);
   const streams = useRef(new Map<string, () => void>());
-  const resumed = useRef(new Set<string>());
+  // How many times each reply's stream has been opened in this mount
+  const follows = useRef(new Map<string, number>());
   const seq = useRef(0);
   // Set at once, so a second Enter before the next render cannot send a second turn
   const sending = useRef(false);
+  // The conversation the owner is in: the 202's id counts before the next read lands
+  const conversationRef = useRef<string | null>(null);
+  const shownConversation = useRef<string | null>(null);
+  const reads = useRef(0);
 
+  // Only the newest read commits: reloads fired from a stream's end, a reply and a decision can
+  // land out of order
   const reload = useCallback(async () => {
-    (await slice.load())();
+    const n = (reads.current += 1);
+    const commit = await slice.load();
+    if (n === reads.current) commit();
   }, [slice]);
 
   useEffect(() => {
@@ -100,7 +122,17 @@ export function useConversation(session: Session): ConversationState {
   // reads slide forward, and the pages already loaded sit before them)
   useEffect(() => {
     if (!view) return;
-    setKnown((prev) => mergeNewer(prev, view.turns));
+    // Another conversation became the newest (the old workstation, until #206): start over
+    const switched = shownConversation.current !== null && view.conversation_id !== shownConversation.current;
+    if (view.conversation_id) {
+      shownConversation.current = view.conversation_id;
+      conversationRef.current = view.conversation_id;
+    }
+    if (switched) {
+      cursorSet.current = false;
+      setLocal((prev) => prev.filter((t) => streams.current.has(t.turn_id)));
+    }
+    setKnown((prev) => mergeNewer(switched ? [] : prev, view.turns));
     if (!cursorSet.current) {
       cursorSet.current = true;
       setOlderCursor(view.older_cursor);
@@ -123,32 +155,59 @@ export function useConversation(session: Session): ConversationState {
     setLocal((prev) => prev.map((t) => (t.turn_id === turnId ? { ...t, ...patch, turn_id: turnId } : t)));
   }, []);
 
-  /** Follow an agent turn's stream until it ends, then re-read the conversation. */
+  /**
+   * Follow an agent turn's stream until it ends, then re-read the conversation. A reply that
+   * names approvals or runs also refreshes the Floor, so its cards and bays show at once.
+   * A stream that drops is checked against the server: still running means follow it again (up
+   * to `MAX_FOLLOWS`), never a second turn; finished means the server's copy; else the error.
+   */
   const follow = useCallback(
     (turnId: string) => {
       if (streams.current.has(turnId)) return;
+      follows.current.set(turnId, (follows.current.get(turnId) ?? 0) + 1);
       let ended = false;
+      let linked = false;
       const stop = api.conversation.streamTurn(
         turnId,
-        (update) => patchLocal(turnId, update),
+        (update) => {
+          if (update.approval_ids?.length || update.run_ids?.length) linked = true;
+          patchLocal(turnId, update);
+        },
         (dropped) => {
           ended = true;
           streams.current.delete(turnId);
-          if (dropped) patchLocal(turnId, { status: "error", error: STREAM_LOST });
-          void reload();
+          if (linked) void refreshAll();
+          if (!dropped) {
+            void reload();
+            return;
+          }
+          void (async () => {
+            let page = null;
+            try {
+              page = await api.views.getConversation();
+            } catch {
+              // Can't tell: say the connection was lost
+            }
+            if (page?.in_flight_turn_id === turnId && (follows.current.get(turnId) ?? 0) < MAX_FOLLOWS) {
+              follow(turnId);
+              return;
+            }
+            const served = page?.turns.find((t) => t.turn_id === turnId);
+            if (!served || served.status === "streaming") patchLocal(turnId, { status: "error", error: STREAM_LOST });
+            void reload();
+          })();
         }
       );
       // A stream that could not open has already ended
       if (!ended) streams.current.set(turnId, stop);
     },
-    [api, patchLocal, reload]
+    [api, patchLocal, reload, refreshAll]
   );
 
-  // A reply still streaming when the panel opened (a reload mid-turn): follow it, once
+  // A reply still streaming when the panel opened (a reload mid-turn): follow it
   const inFlightId = view?.in_flight_turn_id ?? null;
   useEffect(() => {
-    if (!inFlightId || streams.current.has(inFlightId) || resumed.current.has(inFlightId)) return;
-    resumed.current.add(inFlightId);
+    if (!inFlightId || streams.current.has(inFlightId) || follows.current.has(inFlightId)) return;
     const served = view?.turns.find((t) => t.turn_id === inFlightId);
     if (served) setLocal((prev) => (prev.some((t) => t.turn_id === inFlightId) ? prev : [...prev, served]));
     follow(inFlightId);
@@ -179,7 +238,7 @@ export function useConversation(session: Session): ConversationState {
       try {
         let reply;
         try {
-          reply = await api.conversation.sendOwnerTurn(text, view?.conversation_id ?? null, csrfToken);
+          reply = await api.conversation.sendOwnerTurn(text, conversationRef.current, csrfToken);
         } catch {
           reply = { ok: false as const, status: 0, error: TURN_FAILED };
         }
@@ -188,18 +247,22 @@ export function useConversation(session: Session): ConversationState {
           setLocal((prev) => [...prev, { ...blankTurn(`local:${n}`, "agent", now), status: "error", error: message }]);
           return true;
         }
-        const { turnId, surface } = reply.data;
+        const { turnId, surface, conversationId } = reply.data;
+        conversationRef.current = conversationId ?? conversationRef.current;
         const agent: TurnView = {
           ...blankTurn(turnId, "agent", now),
           surface: surface as TurnView["surface"],
           status: surface ? "done" : "streaming",
           started_at: now,
         };
+        // An earlier message that never got through (still a `local:` id) is dropped once a newer
+        // one does, so it never sits under the newer exchange
         setLocal((prev) => [
-          ...prev.map((t) => (t.turn_id === ownerId ? { ...t, turn_id: `${turnId}:owner` } : t)),
+          ...prev
+            .filter((t) => !t.turn_id.startsWith("local:") || t.turn_id === ownerId)
+            .map((t) => (t.turn_id === ownerId ? { ...t, turn_id: `${turnId}:owner` } : t)),
           agent,
         ]);
-        resumed.current.add(turnId);
         if (surface) void reload();
         else follow(turnId);
         return true;
@@ -208,7 +271,7 @@ export function useConversation(session: Session): ConversationState {
         setPosting(false);
       }
     },
-    [api, busy, live, csrfToken, view?.conversation_id, follow, reload]
+    [api, busy, live, csrfToken, follow, reload]
   );
 
   const retry = useCallback(

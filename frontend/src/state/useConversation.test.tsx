@@ -91,11 +91,37 @@ describe("useConversation", () => {
     expect(owners).toHaveLength(1);
     await waitFor(() => expect(result.current.inFlight).not.toBeNull());
 
-    // A stream that drops mid-reply says so instead of spinning forever
+    // A stream that drops while the server still runs the turn is followed again (no second
+    // turn), and only after that keeps failing does the panel say so
     api.fake.world.dropStreams = true;
+    const turnId = result.current.inFlight!.turn_id;
+    const opened = () => api.fake.requests.filter((r) => r === `STREAM /api/a2ui/stream/${turnId}`).length;
+    const before = opened();
     const { result: again } = mount(api);
     await waitFor(() => expect(again.current.turns.at(-1)?.status).toBe("error"));
     expect(again.current.turns.at(-1)?.error).toBe("Lost the connection to this reply. Try again.");
+    expect(opened() - before).toBe(3);
+    expect(api.fake.requests.filter((r) => r === "POST /api/a2ui/turn")).toHaveLength(2);
+    expect(again.current.busy).toBe(false);
+  });
+
+  it("starts over when the backend answers with another conversation", async () => {
+    const api = createFakeApi("runsInFlight");
+    const { result } = mount(api);
+    await waitFor(() => expect(result.current.turns).toHaveLength(4));
+    // Until #206, a turn sent from the old workstation can make another thread the newest
+    const [owner, agent] = api.fake.world.conversation.turns.slice(0, 2);
+    api.fake.world.conversation = {
+      conversation_id: "conv_other",
+      turns: [
+        { ...owner, turn_id: "surf_o:owner", text: "from the workstation" },
+        { ...agent, turn_id: "surf_o" },
+      ],
+      scripts: {},
+    };
+    await act(() => result.current.reload());
+    expect(result.current.conversationId).toBe("conv_other");
+    expect(result.current.turns.map((t) => t.turn_id)).toEqual(["surf_o:owner", "surf_o"]);
   });
 
   it("follows a reply that was still streaming when the panel opened", async () => {
