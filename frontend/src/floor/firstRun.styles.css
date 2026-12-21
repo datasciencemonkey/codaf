@@ -125,6 +125,10 @@
   width: 20px;
   border-top: 1px solid var(--ok);
   transform-origin: left center;
+}
+
+/* Drawn in once, only when Connect fills while the page is open */
+.fp-first-joined[data-fresh] .fp-first-dots::after {
   animation: fp-first-join var(--dur-2) var(--ease-out) var(--beat) both;
 }
 
@@ -634,5 +638,14 @@
 
   .fp-first[data-mode="strip"] > .fp-first-cards {
     margin-left: 0;
+  }
+}
+
+/* ---------------------------------------------------------------- reduced motion */
+
+/* floor.css drops every transition to 0 s; the one keyframe here goes too */
+@media (prefers-reduced-motion: reduce) {
+  .fp-first-joined[data-fresh] .fp-first-dots::after {
+    animation: none;
   }
 }

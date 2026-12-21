@@ -31,6 +31,12 @@ and drives headless Chrome:
 - The Agent sheet (S5, #223), signed in on an in-memory Unity Catalog (``FakeUc``): choose where
   skills are stored, turn on the built-in skills (the 57 publish), add a SKILL.md upload, read
   it as plain text and approve it (bound to ``bundle_sha256``), then pause new runs.
+- The first-run tutorial (S6, #224), on an empty install: the Floor is five stations, both
+  sign-ins inline and the request beam running into an empty detector (its send button on the
+  core); connecting both fills Connect, an example fills the composer, the Lava send hands the
+  first message to the agent panel through the real turn route and the Floor takes its normal
+  shape under the track; "What the rings are" opens the Guardrails sheet, and "Skip the
+  walkthrough" ends it for good.
 
 Later slices (S1 to S6) extend this file; S9 folds it into the rewritten CUJs.
 """
@@ -381,9 +387,10 @@ def test_floor_preview_shell_in_real_chrome(
                 cards = page.evaluate(_CARDS_JS)
                 assert abs(cards["dTop"] - cards["gTop"]) <= 1, cards
                 assert cards["gLeft"] > cards["dRight"], cards
-                assert gh_card.get_by_role("link", name="Open GitHub").get_attribute(
-                    "href"
-                ) == "https://github.com/login/device"
+                assert (
+                    gh_card.get_by_role("link", name="Open GitHub").get_attribute("href")
+                    == "https://github.com/login/device"
+                )
                 gh_card.get_by_role("button", name="Copy the code WDJB-MJHT").click()
                 gh_card.get_by_role("button", name="Copied").wait_for()
                 assert page.evaluate("navigator.clipboard.readText()") == "WDJB-MJHT"
@@ -476,12 +483,15 @@ def _live_floor(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     app_state: dict[str, Any] | None = None,
+    *,
+    idp: SecureCodeIdP | None = None,
     **boot: Any,
 ) -> Iterator[str]:
     """The built SPA on a live ``DualListenerServer`` (real CSP, real Postgres): its origin.
 
     ``app_state`` is set on the main app's state after the runtime attaches (test seams);
-    ``boot`` goes to ``bootstrap_runtime`` (the S2 CUJ mocks the orchestrator's model call).
+    ``boot`` goes to ``bootstrap_runtime`` (the S2 CUJ mocks the orchestrator's model call);
+    ``idp`` lets a test sign in for real (S6: the secure-code IdP's confirmation codes).
     """
     import codaf.runtime as runtime
 
@@ -494,7 +504,7 @@ def _live_floor(
     started = threading.Event()
     holder: dict[str, Any] = {}
 
-    with serve_http(SecureCodeIdP()) as ws:
+    with serve_http(idp or SecureCodeIdP()) as ws:
 
         async def _serve() -> None:
             async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as prep:
@@ -558,12 +568,24 @@ class _Seen:
         assert self.foreign == []
 
 
+# An install past its first-run walkthrough (S6): its Floor opens on the runs, not the tutorial
+_PAST_FIRST_RUN = "window.localStorage.setItem('pf-first-run-done', '1')"
+
+
 def _open_page(
-    browser: Any, origin: str, seen: _Seen, size: tuple[int, int], theme: str, path: str
+    browser: Any,
+    origin: str,
+    seen: _Seen,
+    size: tuple[int, int],
+    theme: str,
+    path: str,
+    init: str | None = None,
 ) -> tuple[Any, Any]:
     ctx = browser.new_context(viewport={"width": size[0], "height": size[1]})
     ctx.add_init_script(f"window.localStorage.setItem('codaf-theme', '{theme}')")
     ctx.add_init_script(_CSP_PROBE)
+    if init:
+        ctx.add_init_script(init)
     page = ctx.new_page()
     page.on("console", lambda m: seen.console.append(m.text) if m.type == "error" else None)
     page.on("pageerror", lambda e: seen.page.append(str(e)))
@@ -807,7 +829,9 @@ def test_floor_agent_panel_in_real_chrome(
             box.press("Enter")
 
         for theme in THEMES:
-            ctx, page = _open_page(browser, origin, seen, VIEWS["1440x900"], theme, "/#floor")
+            ctx, page = _open_page(
+                browser, origin, seen, VIEWS["1440x900"], theme, "/#floor", _PAST_FIRST_RUN
+            )
             page.wait_for_function(_NEXT_SETTLED_JS)
             panel = page.get_by_role("complementary", name="Agent")
             # Loaded: the empty conversation, or the one an earlier theme pass left behind
@@ -845,7 +869,9 @@ def test_floor_agent_panel_in_real_chrome(
             ctx.close()
 
             # Phone: the pill rests along the bottom, typing opens the bottom sheet
-            ctx, page = _open_page(browser, origin, seen, VIEWS["390x844"], theme, "/#floor")
+            ctx, page = _open_page(
+                browser, origin, seen, VIEWS["390x844"], theme, "/#floor", _PAST_FIRST_RUN
+            )
             page.wait_for_function(_NEXT_SETTLED_JS)
             panel = page.get_by_role("complementary", name="Agent")
             pill = page.evaluate(_PANEL_JS)
@@ -959,7 +985,9 @@ def test_floor_agent_sheet_in_real_chrome(
             sheet.get_by_role("button", name="Check skill").click()
             review = sheet.get_by_role("article", name="cuj-lint")
             expect(review.get_by_role("heading", name="cuj-lint")).to_be_focused()
-            expect(review.locator("pre")).to_contain_text("<b>Run ruff</b> [first](https://evil.example)")
+            expect(review.locator("pre")).to_contain_text(
+                "<b>Run ruff</b> [first](https://evil.example)"
+            )
             assert review.locator("a, b, img").count() == 0
             expect(review.locator(".fp-review-state").last).to_have_text(
                 "What you see here is exactly what you would approve."
@@ -994,4 +1022,141 @@ def test_floor_agent_sheet_in_real_chrome(
     finalized = {name for name, row in uc.skills.items() if row.get("finalize_time")}
     assert "main.partyfact_owner_201.cuj-lint" in finalized
     assert len(finalized) == 58
+    seen.assert_clean()
+
+
+# --- First run (S6, #224) ---------------------------------------------------------------------
+
+# The send button sits on the detector's core (Launch's composition): centre to centre, in px
+_VERTEX_ON_CORE_JS = """() => {
+    const v = document.querySelector('.fp-beam .fp-vertex').getBoundingClientRect();
+    const d = document.querySelector('.fp-first-ghost .pf-det').getBoundingClientRect();
+    return Math.max(Math.abs(v.left + v.width / 2 - (d.left + d.width / 2)),
+                    Math.abs(v.top + v.height / 2 - (d.top + d.height / 2)));
+}"""
+
+
+def _station_is(station: str, state: str) -> str:
+    return (
+        f"() => document.querySelector('.fp-first-station[data-station={station}]')"
+        f"?.dataset.state === '{state}'"
+    )
+
+
+def test_floor_first_run_in_real_chrome(
+    pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from playwright.sync_api import sync_playwright
+
+    shots = _shots(tmp_path)
+    seen = _Seen()
+    _GITHUB.update(approved=False, polls=0)
+    idp = SecureCodeIdP()
+    vault = GitHubTokenVault(client_id="Iv1.cuj-224", transport=httpx.MockTransport(_github))
+    boot = {"orchestrator_transport": httpx2.MockTransport(_model_reply)}
+
+    with (
+        _live_floor(
+            pg_dsn, tmp_path, monkeypatch, {"github_vault": vault}, idp=idp, **boot
+        ) as origin,
+        sync_playwright() as p,
+    ):
+        browser = p.chromium.launch(
+            executable_path=CHROME_PATH, headless=True, args=["--no-sandbox"]
+        )
+        for theme in THEMES:
+            for name, size in views(VIEWS).items():
+                ctx, page = _open_page(browser, origin, seen, size, theme, "/#floor")
+                page.locator("section.fp-first[data-mode=stage]").wait_for()
+                page.wait_for_function(_station_is("connect", "current"))
+                # The cards act: no Lava at rest, and one composer (the agent panel waits)
+                assert page.locator(".fp-next-action").count() == 0, name
+                assert page.locator(".fp-agent").count() == 0, name
+                assert page.get_by_role("textbox", name="Message to the agent").count() == 1
+                violations = page.evaluate(_FLOOR_VIOLATIONS_JS)
+                assert violations == [], f"Layout overflow in {name}: {violations[:5]}"
+                if size[0] >= 1180:
+                    assert page.evaluate(_VERTEX_ON_CORE_JS) <= 1.5, name
+                page.screenshot(path=str(shots / f"224-first-stage-{name}-{theme}.png"))
+                seen.csp.extend(page.evaluate("window.__csp"))
+                ctx.close()
+
+        ctx, page = _open_page(browser, origin, seen, VIEWS["1440x900"], "light", "/#floor")
+        page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=origin)
+        first = page.locator("section.fp-first")
+        first.wait_for()
+
+        # The rings are the guardrails: Home's five layers and what they do not catch
+        first.get_by_role("button", name="What the rings are").click()
+        sheet = page.get_by_role("dialog", name="Guardrails")
+        layers = "Five layers between an agent and your workspace"
+        sheet.get_by_role("heading", name=layers).wait_for()
+        assert sheet.get_by_role("region", name="What these layers do not catch").is_visible()
+        assert page.evaluate("location.hash") == "#floor/guardrails"
+        page.screenshot(path=str(shots / "224-guardrails-1440x900-light.png"))
+        page.keyboard.press("Escape")
+        sheet.wait_for(state="detached")
+
+        # Connect: both sign-ins inline, side by side, through the real flows
+        gh = first.locator('.fp-dcc[data-provider="github"]')
+        db = first.locator('.fp-dcc[data-provider="databricks"]')
+        gh.get_by_role("button", name="Connect GitHub").click()
+        gh.get_by_text("WDJB-MJHT").wait_for()
+        db.get_by_role("button", name="Sign in with a code").click()
+        code = db.locator(".fp-dcc-code")
+        code.wait_for()
+        cards = page.evaluate(_CARDS_JS)
+        assert abs(cards["dTop"] - cards["gTop"]) <= 1 and cards["gLeft"] > cards["dRight"], cards
+        page.screenshot(path=str(shots / "224-first-codes-1440x900-light.png"))
+        for _ in range(50):
+            if _GITHUB["polls"] >= 1:
+                break
+            page.wait_for_timeout(100)
+        _GITHUB["approved"] = True
+        db.get_by_label("Enter the confirmation code").fill(
+            idp.confirmation_code_for(code.inner_text())
+        )
+        db.get_by_role("button", name="Confirm").click()
+        page.wait_for_function(_station_is("connect", "done"), timeout=15_000)
+        first.get_by_text("Databricks and GitHub are connected. Runs can start.").wait_for()
+        assert "Ask the agent to validate a repo." in page.get_by_test_id("next-line").inner_text()
+        # Focus moved on to the composer, the next thing to do
+        assert page.evaluate("document.activeElement.classList.contains('fp-beam-input')")
+
+        # An example fills the composer with its repo selected; the owner types over it
+        first.get_by_role("button", name="validate org/repo: check the User-Agent").click()
+        page.keyboard.type("acme/connector")
+        box = page.get_by_role("textbox", name="Message to the agent")
+        assert box.input_value() == "validate acme/connector: check the User-Agent"
+        # The send is now the single next action: the one Lava element on the screen
+        assert page.locator(".fp-beam[data-primary]").count() == 1
+        assert page.locator(".fp-next-action").count() == 0
+        page.wait_for_timeout(300)
+        page.screenshot(path=str(shots / "224-first-ask-1440x900-light.png"))
+
+        # Send: the agent panel takes it through the real turn route; the Floor takes shape
+        box.press("Enter")
+        panel = page.get_by_role("complementary", name="Agent")
+        panel.get_by_text("validate acme/connector: check the User-Agent").wait_for()
+        panel.get_by_text("Glad that helps.", exact=False).wait_for(timeout=15_000)
+        page.locator("section.fp-first[data-mode=strip]").wait_for()
+        page.wait_for_function(_station_is("ask", "done"), timeout=15_000)
+        assert page.get_by_role("textbox", name="Message to the agent").count() == 1
+        assert page.locator("section[data-section=working]").count() == 1
+        violations = page.evaluate(_FLOOR_VIOLATIONS_JS)
+        assert violations == [], f"Layout overflow after the send: {violations[:5]}"
+        page.wait_for_timeout(500)
+        page.screenshot(path=str(shots / "224-first-handed-off-1440x900-light.png"))
+
+        # Skip the walkthrough: it ends for good, a reload included
+        page.get_by_role("button", name="Skip the walkthrough").click()
+        page.locator("section.fp-first").wait_for(state="detached")
+        page.reload(wait_until="networkidle")
+        page.wait_for_function(_NEXT_SETTLED_JS)
+        assert page.locator("section.fp-first").count() == 0
+        assert "gho_cuj211_fake" not in page.content()
+        seen.csp.extend(page.evaluate("window.__csp"))
+        ctx.close()
+        browser.close()
+
     seen.assert_clean()

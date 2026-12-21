@@ -229,10 +229,15 @@ export function FirstRun({ state, connections, flows, now, sendIsNext, allowedHo
   const connected = step.stations[0].done;
   const view = connections.view;
 
-  // The owner just connected both: focus moves on to the composer, the next thing to do
+  // The owner just connected both: focus moves on to the composer, the next thing to do, and
+  // the joined dots draw in once (§4.2 #19; a reload that is already connected draws them still)
   const wasConnected = useRef(connected);
+  const [justConnected, setJustConnected] = useState(false);
   useEffect(() => {
-    if (connected && !wasConnected.current && state.stage) fieldRef.current?.focus({ preventScroll: true });
+    if (connected && !wasConnected.current && state.stage) {
+      setJustConnected(true);
+      fieldRef.current?.focus({ preventScroll: true });
+    }
     wasConnected.current = connected;
   }, [connected, state.stage]);
 
@@ -300,7 +305,7 @@ export function FirstRun({ state, connections, flows, now, sendIsNext, allowedHo
       </div>
       {view && !connected && <ConnectCards view={view} flows={flows} now={now} />}
       {connected && (
-        <p className="fp-first-joined">
+        <p className="fp-first-joined" data-fresh={justConnected || undefined}>
           <span className="fp-first-dots" aria-hidden="true">
             <i />
             <i />
