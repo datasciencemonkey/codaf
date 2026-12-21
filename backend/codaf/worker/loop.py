@@ -51,6 +51,7 @@ from codaf.execution.sandbox import (
     SandboxAttemptRecord,
 )
 from codaf.gate.evaluator import GateContext, GateEvaluator, TicketGateInput
+from codaf.gate.holds import GateHold, base_commit_hold, gate_hold
 from codaf.github.errors import GitHubAPIError, GitHubRateLimitError
 from codaf.interfaces.sandbox import SandboxState
 from codaf.interfaces.worker import HardeningFailedError, WorkerHardeningUnavailableError
@@ -236,6 +237,8 @@ class FactoryWorker:
         # of each run cancel_active_run is still ending (its reset must not hit the next run)
         self._box_tasks: dict[str, asyncio.Task[None]] = {}
         self._cancelling_boxes: dict[str, str] = {}
+        # #302: why the last dispatch pass left each queued run queued (RunView.held_reason)
+        self._holds: dict[str, GateHold] = {}
 
     def wake(self) -> None:
         """Immediately wake the worker loop after intake, approval, or input events."""
@@ -261,6 +264,11 @@ class FactoryWorker:
             self._cancelling.discard(run_id)
             self._cancelling_boxes.pop(run_id, None)
         return True
+
+    def holds(self) -> dict[str, GateHold]:
+        """#302: why the last dispatch pass left each queued run queued, by run id (the Floor's
+        ``RunView.held_reason``). A run it started, or did not reach, has none."""
+        return dict(self._holds)
 
     def busy_run_ids(self) -> frozenset[str]:
         """Runs this worker may still write to (#266): being dispatched, executing, being
@@ -718,6 +726,7 @@ class FactoryWorker:
         # Sandbox; the Floor says connect_github, and connecting wakes this loop.
         connected = getattr(self._publisher, "github_connected", None)
         if connected is not None and not connected():
+            self._holds = {}  # none was evaluated (#302)
             return dispatched
 
         async with acquire_connection(self._conn) as db:
@@ -732,6 +741,9 @@ class FactoryWorker:
                 """
             )
             queued_rows = await cur.fetchall()
+        # #302: only a queued run this pass reaches keeps a hold, and the pass renews it
+        reached = {str(row[0]) for row in queued_rows}
+        self._holds = {k: v for k, v in self._holds.items() if k in reached}
 
         for (
             run_id, _team_id, owner, factory_id, issue_num, _target_name, base_sha, run_intent
@@ -833,7 +845,9 @@ class FactoryWorker:
                 )
                 decision = self._gate.evaluate(ticket_input, ctx)
                 if not decision.allowed:
+                    self._holds[run_id] = gate_hold(decision, ticket_input, ctx)
                     continue
+                self._holds.pop(run_id, None)
 
                 target = self._target_resolver(cfg.execution_target, factory)
                 if target is None:
@@ -855,6 +869,8 @@ class FactoryWorker:
                     base_sha = await pin(cfg.repo, cfg.default_branch)
                 except Exception as exc:  # noqa: BLE001 - recorded on the run
                     transient = getattr(exc, "transient", False) is True
+                    if transient:
+                        self._holds[run_id] = base_commit_hold(cfg.repo, cfg.default_branch)
                     await self._fenced_transition(
                         run_id,
                         expected="queued",

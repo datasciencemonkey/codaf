@@ -241,6 +241,25 @@ async def test_signed_out_launch_fails_cleanly_with_the_sign_in_reason(
         await worker.stop()
 
 
+async def test_the_worker_keeps_why_the_gate_holds_a_queued_run_until_it_starts(
+    pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any
+) -> None:
+    # #302: run 06 sat "Queued · 1st in line" while Gate #6 held it, with nothing saying why
+    await _seed(db_conn)
+    rig = _Rig(result={"status": "failed", "exit_code": 1})
+    worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
+    worker.broker = FakeCredentialBroker(remaining_ttl_seconds=600)  # under the 30-minute limit
+    try:
+        assert (await worker.tick())["dispatched_runs"] == []
+        assert worker.holds()["run_s1"].check == "auth_runway"
+
+        worker.broker = rig.broker  # signed in again
+        assert (await worker.tick())["dispatched_runs"] == ["run_s1"]
+        assert worker.holds() == {}
+    finally:
+        await worker.stop()
+
+
 async def test_hardening_failure_fails_the_run_and_deletes_the_sandbox(
     pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any
 ) -> None:
