@@ -323,10 +323,11 @@ function SafeMarkdown({ text, workspaceHost }: { text: string; workspaceHost: st
 export type PreferredWidth = "dock" | "wide";
 
 /**
- * Mono characters a code line may hold before it overflows the 400 px dock: about 320 px of
- * code box at DM Mono 13 px (0.6 em, 7.8 px a character).
+ * Mono characters a code line may hold before it overflows the 400 px dock: about 310 px of
+ * code box (the dock less its padding, the reply's gutter and the box's own padding) at the
+ * code blocks' 12.5 px DM Mono (0.6 em, 7.5 px a character).
  */
-export const DOCK_CODE_COLUMNS = 44;
+export const DOCK_CODE_COLUMNS = 40;
 
 const longestLine = (text: string) => Math.max(0, ...text.split("\n").map((l) => l.length));
 

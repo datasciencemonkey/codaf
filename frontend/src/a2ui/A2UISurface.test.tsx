@@ -334,8 +334,8 @@ describe("Custom-Catalog A2UI v1.0 Renderer", () => {
     expect(preferredWidth(card(table(3)))).toBe("dock");
     expect(preferredWidth(card(table(4)))).toBe("wide");
     expect(preferredWidth(env({ id: "d", component: "DiffPreview", props: { diff: "+a" } }))).toBe("wide");
-    expect(preferredWidth(card(code("x".repeat(44))))).toBe("dock");
-    expect(preferredWidth(card(code("x".repeat(45))))).toBe("wide");
+    expect(preferredWidth(card(code("x".repeat(40))))).toBe("dock");
+    expect(preferredWidth(card(code("x".repeat(41))))).toBe("wide");
     // The main agent mostly answers in Markdown: its pipe tables and fences count the same
     expect(preferredWidth(card(md("| a | b | c |\n| --- | --- | --- |\n| 1 | 2 | 3 |")))).toBe("dock");
     expect(preferredWidth(card(md("| a | b | c | d |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 |")))).toBe("wide");
