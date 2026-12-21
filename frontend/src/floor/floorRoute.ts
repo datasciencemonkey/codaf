@@ -1,5 +1,3 @@
-import { HOME_SECTIONS } from "../home/routes";
-
 /**
  * The Floor's own route (Floorplan spec §2.1): one screen, with a focused run or an overlay in
  * the path and the filter, grouping and (development only) fake scenario in the query.
@@ -35,9 +33,12 @@ export interface ParsedFloorHash {
   groupSet: boolean;
 }
 
+/** The retired Home page's in-page anchors (#run, #layers, …): each one opens the Floor. */
+const HOME_SECTIONS = ["run", "layers", "back", "tracks", "before"] as const;
+
 /**
- * Where each old workstation, Home and Launch hash lands on the Floor (§2.1, "after S9").
- * Until the S9 flip it applies only under `#floor/…`; S9 applies the same map to bare hashes.
+ * Where each old workstation, Home and Launch hash lands on the Floor (§2.1, "after S9"), bare
+ * (`#settings`) or under the Floor (`#floor/settings`): every URL opens the Floor since S9.
  */
 export const LEGACY_FLOOR_REDIRECTS: Readonly<Record<string, { path: string; agentDock?: true }>> = {
   "": { path: "" },

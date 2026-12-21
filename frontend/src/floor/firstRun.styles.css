@@ -8,7 +8,7 @@
  * the first send hands the composer to the dock in the same place. Everything else in the
  * column keeps its 720 px.
  *
- * Text reads only Floor tokens; the detector reads --pf-* through .pf-tokens (home.css) until S9.
+ * Text reads only Floor tokens; the detector reads --pf-* through .pf-tokens (cell/eventDisplay).
  * Motion: a station's node fills and the track draws on to it once, when its real condition
  * becomes true (§4.2 #21); floor.css drops every transition to 0 s under reduced motion.
  */

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { CommandPalette, type PaletteCommand } from "../components/CommandPalette";
 import { CloseIcon } from "../components/Icons";
 import { useAttentionTitle } from "../hooks/useAttentionTitle";
-import { useThemeMode } from "../home/theme";
+import { useThemeMode } from "./theme";
 import { prefersReducedMotion } from "../motion/gsapMotion";
 import { useAgentView } from "../state/useAgentView";
 import { useApprovals } from "../state/useApprovals";
@@ -157,7 +157,6 @@ export function FloorShell() {
       label: paused ? "Resume new runs" : "Pause new runs",
       run: togglePause,
     },
-    { id: "floor-workstation", group: "Go to", label: "Open the workstation", run: () => (window.location.hash = "#attention") },
     ...(runs.view?.repos ?? []).map((r) => ({
       id: `floor-repo-${r.repo}`,
       group: "View",
@@ -262,7 +261,7 @@ export function FloorShell() {
         <GuardrailsSheet run={runs.view?.runs.find((r) => r.run_id === route.guardrailsRunId) ?? null} />
       </Overlay>
     </div>
-    {/* Outside the shell: the palette keeps the workstation's own button styles */}
+    {/* Outside the shell: the palette keeps its own button styles (styles.css) */}
     <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={paletteCommands} />
     </>
   );

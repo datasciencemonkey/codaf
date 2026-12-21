@@ -38,7 +38,7 @@ import { LineGeometry } from "three/addons/lines/LineGeometry.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
-import { polar, type Point } from "../home/eventDisplay/geometry";
+import { polar, type Point } from "./eventDisplay/geometry";
 import { BAND, BLOCK_SPAN, CORE, RINGS, TICK, VIEW, layoutCell, lineLength, linePoint, reachRadius } from "./cellGeometry";
 import type { CellModel } from "./runToCellModel";
 

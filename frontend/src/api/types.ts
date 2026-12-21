@@ -4,11 +4,10 @@
  * - The Floorplan views (`RunView`, `ApprovalView`, `ConnectionsView`, `AgentView`,
  *   `ConversationView`, …) are generated: `schema.ts` comes from `shared/openapi.json` (#198)
  *   by `npm run api:gen`, and `views.ts` names them. They are re-exported here.
- * - The legacy routes the workstation reads, and every write, are hand-written below to match
+ * - The legacy routes the old workstation read, and every write, are hand-written below to match
  *   what those routes return; their request bodies are in the generated schema too.
  *
- * Rule: new code (`state/`, `floor/`, `api/fake/`) imports wire shapes from here only. The
- * shapes the old screens already declared are re-exported from their components unchanged.
+ * Rule: `state/`, `floor/` and `api/fake/` import wire shapes from here only.
  */
 
 export type {
@@ -34,23 +33,150 @@ export type {
 export { ApiError } from "./views";
 
 export type { A2UIEnvelope } from "../a2ui/A2UISurface";
-export type {
-  AttentionItem,
-  BlockedCall,
-  KnownAttentionKind,
-  ProposalTicket,
-} from "../components/AttentionQueue";
-export type { NewPreferenceInput, PreferenceItem } from "../components/PreferencesPanel";
-export type {
-  GitHubDeviceFlowState,
-  OmnigentStatusData,
-  SetupStatusData,
-} from "../components/SetupPanel";
 export type { TerminalTab, UgTerminalStatus } from "../terminal/TerminalView";
 
 import type { A2UIEnvelope } from "../a2ui/A2UISurface";
-import type { AttentionItem } from "../components/AttentionQueue";
+import type { JudgeFlag } from "../runs/evidence";
 import type { TerminalTab } from "../terminal/TerminalView";
+
+/* The legacy routes' shapes, as the old screens declared them (moved here when S9 retired those
+   screens, #249). */
+
+export type KnownAttentionKind =
+  | "needs_human"
+  | "awaiting_input"
+  | "in_review"
+  | "paused_auth"
+  | "failed"
+  | "ticket_approval"
+  | "mcp_write_approval"
+  | "auth_warning"
+  | "stale_heartbeat"
+  | "getting_started"
+  | "injection"
+  | "proposed_run";
+
+/** One ticket of a `dispatch_run` proposal (#184); `title` is agent-drafted, untrusted text */
+export interface ProposalTicket {
+  issue_number: number;
+  title: string;
+  body_hash: string;
+  paths: string[];
+  depends_on: number[];
+  est_usd: number;
+  approved: boolean;
+  /** Built server-side from the owner-registered factory repo, never from ticket text */
+  issue_url?: string | null;
+}
+
+/** One call PartyFact's guard blocked (#191). `command` and `reason` are agent-written text. */
+export interface BlockedCall {
+  request_id: number;
+  tool: string;
+  command: string;
+  /** The server's sha256 of `command`; the browser recomputes it before approving */
+  command_sha256: string;
+  reason?: string | null;
+  approvable: boolean;
+  /** Fixed server text, e.g. "Never approvable: PartyFact self-protection (...)" */
+  not_approvable_reason?: string | null;
+  status: "pending" | "approved" | "rejected" | (string & {});
+  decision_note?: string | null;
+}
+
+export interface AttentionItem {
+  /** Open union: a newer backend may send a kind this build does not know (generic card). */
+  kind: KnownAttentionKind | (string & {});
+  id: string;
+  run_id?: string;
+  factory_id?: string;
+  issue_number?: number;
+  title?: string;
+  est_usd?: number;
+  question?: string;
+  summary?: string;
+  body_hash?: string;
+  paths?: string[];
+  depends_on?: number[];
+  approval_id?: string;
+  tool_name?: string;
+  args_json?: Record<string, unknown>;
+  args_sha256?: string;
+  /** The MCP service the write runs on (#184); null for a write queued before it (reject only) */
+  mcp_service?: string | null;
+  auth_state?: string;
+  pr_url?: string | null;
+  /** Built server-side from the owner-registered factory repo, never from ticket text */
+  issue_url?: string | null;
+  attempt?: number;
+  worker_id?: string;
+  fencing_epoch?: number;
+  age_seconds?: number;
+  last_seen?: string | null;
+  github_signed_in?: boolean;
+  /** injection (#157, #175): one card per run from the worker-recorded run_results */
+  blocked_total?: number;
+  flagged_total?: number;
+  /** At most 3, blocks first; each `tool` is agent-written (validated server-side) */
+  top?: JudgeFlag[];
+  /** Results recorded in the last 24 h (database clock): only then does the card count in (N) */
+  recent?: boolean;
+  /** proposed_run (#184): a main-agent `dispatch_run` request waiting for the owner */
+  intake_id?: number;
+  tickets?: ProposalTicket[];
+  /** Proposed issues with no ticket any more: the proposal can only be dismissed */
+  unknown_issues?: number[];
+  created_at?: string;
+  /** awaiting_input (#191): blocked calls waiting for Approve or Reject */
+  approvals?: BlockedCall[];
+  /** The next attempt needs the secure-code sign-in (spec §6.4) */
+  sign_in_required?: boolean;
+}
+
+export interface PreferenceItem {
+  pref_id: string;
+  scope: "factory" | "global";
+  factory_id: string | null;
+  pref_key: string;
+  value_text: string;
+  raw_signal: string;
+  status: "quarantined" | "active" | "superseded";
+  source_type: string;
+}
+
+export interface NewPreferenceInput {
+  factory_id: string;
+  pref_key: string;
+  value_text: string;
+  raw_signal: string;
+}
+
+export interface SetupStatusData {
+  min_databricks_cli: string;
+  databricks_auth_state: string;
+  github_authenticated: boolean;
+  github_login: string | null;
+  tools: Record<
+    string,
+    { binary: string; required: boolean; min_version: string; installed: boolean; path: string | null }
+  >;
+}
+
+export interface OmnigentStatusData {
+  enabled: boolean;
+  running: boolean;
+  paused_for_auth: boolean;
+  server_url: string | null;
+}
+
+export interface GitHubDeviceFlowState {
+  flow_id: string;
+  user_code: string;
+  verification_uri: string;
+  interval: number;
+  polling: boolean;
+  error?: string | null;
+}
 
 /** `GET /api/me`: who the session is and the CSRF token every write carries. */
 export interface Me {

@@ -1,8 +1,8 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { formatRenewsUntil } from "../auth/SecureCodeSignIn";
 import type { ConnectionsView } from "../api/types";
 import type { ConnectionFlows, DatabricksSide, GitHubSide } from "../state/useConnectionFlows";
 import type { ViewState } from "../state/useView";
+import { formatRenewsUntil } from "./connectionsText";
 import { DeviceCodeCard, type CardMark, type DeviceCodeCardProps } from "./DeviceCodeCard";
 import "./connections.styles.css";
 

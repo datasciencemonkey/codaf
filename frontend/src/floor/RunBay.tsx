@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, type MouseEvent, type ReactNode } from "react";
 import type { RunView } from "../api/types";
-import { formatRelativeTime } from "../components/RunsPanel";
+import { formatRelativeTime } from "./runText";
 import { CloseIcon } from "../components/Icons";
 import { AgentText } from "./ApprovalCard";
 import { CellGlyph } from "./CellGlyph";

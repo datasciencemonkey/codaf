@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { polar } from "../home/eventDisplay/geometry";
+import { polar } from "./eventDisplay/geometry";
 import { BAND, RINGS, layoutCell, lineLength, linePoint, reachRadius } from "./cellGeometry";
 import type { CellModel } from "./runToCellModel";
 

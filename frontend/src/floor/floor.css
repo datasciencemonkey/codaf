@@ -1,6 +1,6 @@
 /*
- * The Floor (Floorplan spec §5, #201). Every class here is `fp-*`; the old `codaf-*` rules in
- * styles.css are not edited before S9. Tokens come from styles.css :root (§5.4).
+ * The Floor (Floorplan spec §5, #201). Every class here is `fp-*`; tokens come from styles.css
+ * :root (§5.4).
  *
  * One drawing: a 720 px working column on a registration dot grid, rows split by hairlines,
  * mono for labels, ids, counts and times, and Lava on exactly one thing, the next action.

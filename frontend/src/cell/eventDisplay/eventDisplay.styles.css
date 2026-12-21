@@ -1,0 +1,190 @@
+/*
+ * The detector (EventDisplaySvg): the Floor's first-run stage and the Guardrails sheet draw it.
+ * Kept from the retired Home page's home.css when S9 (#249) moved the detector to cell/: its
+ * --pf-* palette, lent only through the token-only class .pf-tokens (it sets nothing else), and
+ * the .pf-det-* rules, which read only --pf-* variables. The visual authority was
+ * docs/design/home-launch/reference.html (§4 tokens, §3 marks, §8.1 geometry).
+ */
+
+/* ---- Tokens (§4) ---- */
+
+.pf-tokens {
+  /* §4.1 colour, light theme (on Oat) */
+  --pf-ground: #F9F7F4;
+  --pf-panel: #FFFFFF;
+  --pf-fill: #EEEDE9;
+  --pf-ink: #0B2026;
+  --pf-ink-2: #303F47;
+  --pf-ink-3: #5A6F77;
+  --pf-ring: #BCC6CA;
+  --pf-ring-strong: #6B8088;
+  --pf-lava: #FF3621;
+  --pf-on-lava: #0B2026;
+  --pf-claude: #00875C;
+  --pf-codex: #2272B4;
+  --pf-deposit: #A86B00;
+  --pf-deposit-ink: #8A5800;
+  --pf-hit: #0B2026;
+  --pf-rule: rgba(107, 128, 136, 0.34);
+
+  /* §4.2 type */
+  --pf-sans: "DM Sans", system-ui, sans-serif;
+  --pf-mono: "DM Mono", ui-monospace, monospace;
+
+  /* §9 one curve */
+  --pf-ease: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-theme="dark"] .pf-tokens {
+  /* §4.1 colour, dark theme (on Navy) */
+  --pf-ground: #0B2026;
+  --pf-panel: #11292F;
+  --pf-fill: #1B3139;
+  --pf-ink: #F9F7F4;
+  --pf-ink-2: #C2CCD0;
+  --pf-ink-3: #8FA3AB;
+  --pf-ring: #3A535D;
+  --pf-ring-strong: #7C959D;
+  --pf-lava: #FF3621;
+  --pf-on-lava: #0B2026;
+  --pf-claude: #00A972;
+  --pf-codex: #4BA3E3;
+  --pf-deposit: #FFAB00;
+  --pf-deposit-ink: #FFAB00;
+  --pf-hit: #F9F7F4;
+  --pf-rule: rgba(124, 149, 157, 0.3);
+}
+
+/* ---- Event display (§3 what every mark means, §8.1 geometry) ---- */
+
+/*
+ * The detector, drawn by EventDisplaySvg.tsx. One colour per job: Lava never appears
+ * here (it is the request's button, laid over the core), green and blue are runs, amber is a
+ * stopped action, --pf-hit is a landed result. Quadrant names may sit just outside the viewBox.
+ */
+.pf-det {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.pf-det-ring {
+  fill: none;
+  stroke: var(--pf-ring);
+  stroke-width: 1;
+}
+
+/* Ring 5 (the real boundary) and the band's inner circle */
+.pf-det-ring-strong {
+  fill: none;
+  stroke: var(--pf-ring-strong);
+  stroke-width: 1.5;
+}
+
+.pf-det-module {
+  fill: none;
+  stroke: var(--pf-fill);
+  stroke-width: 13;
+}
+
+.pf-det-core {
+  fill: var(--pf-fill);
+  stroke: var(--pf-ring-strong);
+  stroke-width: 1;
+}
+
+.pf-det-sector {
+  fill: none;
+  stroke: var(--pf-ring);
+  stroke-width: 1;
+  stroke-dasharray: 2 6;
+}
+
+/* The four quadrant highlights; pressing a chip cross-fades one into another in 200 ms (§9) */
+.pf-det-quad {
+  fill: var(--pf-ring-strong);
+  opacity: 0;
+  transition: opacity 200ms var(--pf-ease);
+}
+
+.pf-det-quad.pf-det-sector-on {
+  opacity: 0.09;
+}
+
+.pf-det-label {
+  font-family: var(--pf-sans);
+  font-weight: 600;
+  font-size: 11.5px;
+  letter-spacing: 0.12em;
+  fill: var(--pf-ink-3);
+}
+
+.pf-det-label-on {
+  fill: var(--pf-ink);
+}
+
+.pf-det-ringno {
+  font-family: var(--pf-mono);
+  font-size: 10px;
+  fill: var(--pf-ink-3);
+}
+
+.pf-det-run {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.pf-det-run-claude {
+  stroke: var(--pf-claude);
+}
+
+.pf-det-run-codex {
+  stroke: var(--pf-codex);
+}
+
+/* A drafted run the owner has not approved: dashed and thinner */
+.pf-det-run-drafted {
+  stroke-width: 1.5;
+  stroke-dasharray: 3 6;
+  opacity: 0.55;
+}
+
+.pf-det-dep {
+  fill: var(--pf-deposit);
+}
+
+.pf-det-hit {
+  fill: var(--pf-hit);
+}
+
+/* A run that stopped in a problem state (#169): amber where its results would have landed */
+.pf-det-halt {
+  fill: var(--pf-deposit);
+}
+
+/*
+ * A judge flag (#169): the output passed with a warning, so its bars are an amber outline, not a
+ * stop's solid bars. Like the halt block, the WebGL scene draws them on its helix (#152), so
+ * they are in the transparent list below and stay attached to their run under tilt and drag.
+ */
+.pf-det-flag-run {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.pf-det-flag {
+  fill: none;
+  stroke: var(--pf-deposit);
+  stroke-width: 1.5px;
+  vector-effect: non-scaling-stroke;
+}
+
+.pf-det-key {
+  font-family: var(--pf-mono);
+  font-size: 11px;
+  font-weight: 600;
+  fill: var(--pf-deposit-ink);
+}

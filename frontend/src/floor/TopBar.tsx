@@ -1,6 +1,6 @@
 import { PartyFactMark } from "../components/PartyFactMark";
 import { MoonIcon, SlidersIcon, SunIcon } from "../components/Icons";
-import type { ThemeMode } from "../home/theme";
+import type { ThemeMode } from "./theme";
 import type { ConnectionsSummary } from "./connectionsText";
 
 /**

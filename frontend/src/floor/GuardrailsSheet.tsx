@@ -1,8 +1,7 @@
 import { useId, useState } from "react";
 import type { RunView } from "../api/types";
-import { EventDisplaySvg } from "../home/eventDisplay/EventDisplaySvg";
-import { EMPTY_EVENT } from "../home/eventDisplay/model";
-import { useDetectorStyles } from "./detectorStyles";
+import { EventDisplaySvg } from "../cell/eventDisplay/EventDisplaySvg";
+import { EMPTY_EVENT } from "../cell/eventDisplay/model";
 import { bayNumber } from "./floorModel";
 import { LAYERS, LAYERS_LEDE, LAYERS_TITLE, LIMITS, LIMITS_TITLE, runAtLayer } from "./guardrailsText";
 import "./guardrails.styles.css";
@@ -18,12 +17,11 @@ export function GuardrailsSheet({ run }: { run: RunView | null }) {
   const titleId = useId();
   const limitsId = useId();
   const [ring, setRing] = useState<number | null>(null);
-  useDetectorStyles();
   return (
     <div className="fp-guard">
       {run && <p className="fp-guard-run fp-data">{`Run ${bayNumber(run.seq)} · ${run.repo}`}</p>}
       <div className="fp-guard-head">
-        {/* `.pf-tokens` lends the detector its --pf-* colours until S9 moves them to :root */}
+        {/* `.pf-tokens` lends the detector its --pf-* colours (cell/eventDisplay's own sheet) */}
         <div className="fp-guard-fig pf-tokens" data-ring={ring ?? undefined} aria-hidden="true">
           <EventDisplaySvg model={EMPTY_EVENT} />
         </div>

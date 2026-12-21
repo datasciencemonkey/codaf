@@ -3,12 +3,12 @@ import type { ConnectionsView, DeviceFlowView } from "../api/views";
 import {
   EMPTY_CODE,
   EXPIRED_NOTE,
+  formatRenewsUntil,
   githubPollProblem,
   githubStartProblem,
   secureCodeProblem,
   spellCode,
 } from "../floor/connectionsText";
-import { formatRenewsUntil } from "../auth/SecureCodeSignIn";
 import type { Session } from "./useSession";
 import type { ViewState } from "./useView";
 
