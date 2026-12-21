@@ -9,6 +9,8 @@ import re
 import time
 import zipfile
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -377,19 +379,42 @@ async def download_evidence_file(run_id: str, index: int, request: Request) -> R
     return _attachment(*files[index])
 
 
-@router.get("/{run_id}/stream")
-async def stream_run_events(run_id: str, request: Request) -> StreamingResponse:
-    """Live durable SSE stream tailing codaf.events with <= 15s keepalives & event: end (#60)."""
-    async with request_db_connection(request) as conn:
-        assert conn is not None
-        cur = await conn.execute(
-            "SELECT state, run_folder FROM codaf.runs WHERE run_id = %s",
-            (run_id,),
-        )
-        row = await cur.fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Run not found")
+@dataclass(frozen=True, slots=True)
+class TailRow:
+    """One ``codaf.events`` row of a run (the SSE id is its ``event_id``)."""
 
+    event_id: int
+    at: datetime | None
+    source: str
+    type: str
+    data: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class TailLine:
+    """One ``events.jsonl`` line of the run folder, already SSE-safe JSON (id ``f:<seq>``)."""
+
+    seq: int
+    line: str
+
+
+@dataclass(frozen=True, slots=True)
+class TailEnd:
+    """The run reached a terminal stream state; ``state`` is None when it no longer exists."""
+
+    state: str | None
+
+
+async def tail_run_events(
+    request: Request, run_id: str
+) -> AsyncIterator[TailRow | TailLine | TailEnd | None]:
+    """A run's activity, resumed from ``Last-Event-ID`` and followed until the run ends.
+
+    Shared by the legacy ``/api/runs/{id}/stream`` and the Floorplan's contract stream (#220).
+    Yields None for a keepalive (first, then at most every 15 s), the run folder's new
+    ``events.jsonl`` lines and the new ``codaf.events`` rows (100 a page, every page drained
+    before the end), then one ``TailEnd``. No database connection is held across a yield (B8).
+    """
     raw_last_id = request.headers.get("last-event-id", "").strip()
     db_cursor = 0
     file_cursor = 0
@@ -411,106 +436,131 @@ async def stream_run_events(run_id: str, request: Request) -> StreamingResponse:
     heartbeat_interval = min(
         15.0, max(0.02, float(getattr(request.app.state, "sse_heartbeat_interval", 15.0)))
     )
+    last_hb = time.monotonic()
+    yield None
+
+    while True:
+        if await request.is_disconnected():
+            return
+
+        run_missing = False
+        run_state = "queued"
+        run_folder: Path | None = None
+        db_rows: list[Any] = []
+        async with request_db_connection(request) as db:
+            assert db is not None
+            r_cur = await db.execute(
+                "SELECT state, run_folder FROM codaf.runs WHERE run_id = %s",
+                (run_id,),
+            )
+            r_row = await r_cur.fetchone()
+            if r_row is None:
+                run_missing = True
+            else:
+                run_state = str(r_row[0])
+                run_folder = Path(r_row[1]) if r_row[1] else None
+                ev_cur = await db.execute(
+                    """
+                    SELECT event_id, at, source, type, data
+                    FROM codaf.events
+                    WHERE run_id = %s AND event_id > %s AND type <> 'evidence_files'
+                    ORDER BY event_id ASC
+                    LIMIT 101
+                    """,
+                    (run_id, db_cursor),
+                )
+                db_rows = list(await ev_cur.fetchall())
+
+        # DB connection is released BEFORE any yield (B8)
+        if run_missing:
+            yield TailEnd(None)
+            return
+
+        has_more_db = len(db_rows) > 100
+        page_rows = db_rows[:100]
+
+        # Always drain new local events.jsonl lines cleanly with distinct `f:<seq>` IDs (B8)
+        if run_folder is not None and (replay_file_from_start or raw_last_id.startswith("f:")):
+
+            def _read_file_lines(
+                folder: Path = run_folder,
+                after: int = file_cursor,
+            ) -> list[tuple[int, str]]:
+                try:
+                    return list(
+                        safe_iter_event_lines(
+                            folder,
+                            start_after=after,
+                            allowed_root=allowed_root,
+                        )
+                    )
+                except ArtifactSecurityError:
+                    return []
+
+            file_lines = await asyncio.to_thread(_read_file_lines)
+            for seq, safe_line in file_lines:
+                file_cursor = seq
+                yield TailLine(seq, safe_line)
+
+        for eid, at, src, ev_type, data in page_rows:
+            db_cursor = int(eid)
+            yield TailRow(int(eid), at, str(src), str(ev_type), dict(data or {}))
+
+        # Drain ALL remaining pages before terminating SSE stream on terminal state (B8)
+        if has_more_db:
+            continue
+
+        if run_state in TERMINAL_STREAM_STATES:
+            yield TailEnd(run_state)
+            return
+
+        now = time.monotonic()
+        if now - last_hb >= heartbeat_interval:
+            last_hb = now
+            yield None
+
+        await asyncio.sleep(poll_interval)
+
+
+@router.get("/{run_id}/stream")
+async def stream_run_events(run_id: str, request: Request) -> StreamingResponse:
+    """Live durable SSE stream tailing codaf.events with <= 15s keepalives & event: end (#60).
+
+    The old UI's frames: ``run_event`` with the raw row or line, ``end`` with the run state
+    (``missing`` when it was deleted), and 404 before streaming for a run that never existed.
+    The Floorplan reads the contract's frames from ``/api/floor/runs/{id}/stream`` (#220).
+    """
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        cur = await conn.execute("SELECT 1 FROM codaf.runs WHERE run_id = %s", (run_id,))
+        row = await cur.fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Run not found")
 
     async def _gen() -> AsyncIterator[str]:
-        nonlocal db_cursor, file_cursor
-        last_hb = time.monotonic()
-        yield ": keepalive\n\n"
-
-        while True:
-            if await request.is_disconnected():
-                return
-
-            run_missing = False
-            run_state = "queued"
-            run_folder: Path | None = None
-            db_rows: list[Any] = []
-            async with request_db_connection(request) as db:
-                assert db is not None
-                r_cur = await db.execute(
-                    "SELECT state, run_folder FROM codaf.runs WHERE run_id = %s",
-                    (run_id,),
+        async for item in tail_run_events(request, run_id):
+            if item is None:
+                yield ": keepalive\n\n"
+            elif isinstance(item, TailEnd):
+                end_data = json.dumps(
+                    {"run_id": run_id, "state": item.state or "missing"}, ensure_ascii=True
                 )
-                r_row = await r_cur.fetchone()
-                if r_row is None:
-                    run_missing = True
-                else:
-                    run_state = str(r_row[0])
-                    run_folder = Path(r_row[1]) if r_row[1] else None
-                    ev_cur = await db.execute(
-                        """
-                        SELECT event_id, at, source, type, data
-                        FROM codaf.events
-                        WHERE run_id = %s AND event_id > %s AND type <> 'evidence_files'
-                        ORDER BY event_id ASC
-                        LIMIT 101
-                        """,
-                        (run_id, db_cursor),
-                    )
-                    db_rows = list(await ev_cur.fetchall())
-
-            # DB connection is released BEFORE any yield (B8)
-            if run_missing:
-                missing = json.dumps({"run_id": run_id, "state": "missing"})
-                yield f"event: end\ndata: {missing}\n\n"
-                return
-
-            has_more_db = len(db_rows) > 100
-            page_rows = db_rows[:100]
-
-            # Always drain new local events.jsonl lines cleanly with distinct `f:<seq>` IDs (B8)
-            if run_folder is not None and (replay_file_from_start or raw_last_id.startswith("f:")):
-
-                def _read_file_lines(
-                    folder: Path = run_folder,
-                    after: int = file_cursor,
-                ) -> list[tuple[int, str]]:
-                    try:
-                        return list(
-                            safe_iter_event_lines(
-                                folder,
-                                start_after=after,
-                                allowed_root=allowed_root,
-                            )
-                        )
-                    except ArtifactSecurityError:
-                        return []
-
-                file_lines = await asyncio.to_thread(_read_file_lines)
-                for seq, safe_line in file_lines:
-                    file_cursor = seq
-                    yield f"id: f:{seq}\nevent: run_event\ndata: {safe_line}\n\n"
-
-            for eid, at, src, ev_type, data in page_rows:
-                db_cursor = int(eid)
+                yield f"event: end\ndata: {end_data}\n\n"
+            elif isinstance(item, TailLine):
+                yield f"id: f:{item.seq}\nevent: run_event\ndata: {item.line}\n\n"
+            else:
                 payload = json.dumps(
                     {
-                        "event_id": int(eid),
-                        "at": at.isoformat() if at else None,
-                        "source": str(src),
-                        "type": str(ev_type),
-                        "data": dict(data or {}),
+                        "event_id": item.event_id,
+                        "at": item.at.isoformat() if item.at else None,
+                        "source": item.source,
+                        "type": item.type,
+                        "data": item.data,
                     },
                     separators=(",", ":"),
                     ensure_ascii=True,
                 )
-                yield f"id: {db_cursor}\nevent: run_event\ndata: {payload}\n\n"
-
-            # Drain ALL remaining pages before terminating SSE stream on terminal state (B8)
-            if has_more_db:
-                continue
-
-            if run_state in TERMINAL_STREAM_STATES:
-                end_data = json.dumps({"run_id": run_id, "state": run_state}, ensure_ascii=True)
-                yield f"event: end\ndata: {end_data}\n\n"
-                return
-
-            now = time.monotonic()
-            if now - last_hb >= heartbeat_interval:
-                last_hb = now
-                yield ": keepalive\n\n"
-
-            await asyncio.sleep(poll_interval)
+                yield f"id: {item.event_id}\nevent: run_event\ndata: {payload}\n\n"
 
     return StreamingResponse(
         _gen(),
