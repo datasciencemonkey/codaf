@@ -72,7 +72,9 @@ Marketplace target) stays `orchestrator` (`llm/orchestrator.py`); the `dev` targ
   and the final-card merge reuse the orchestrator helpers, and usage goes to `codaf.llm_calls`
   (Gate #5 spend). Moving those helpers out of `orchestrator.py` is part of retiring it.
 - **New tools:** `dispatch_run` writes one `codaf.intake` row (`source='main_agent'`, reused when an
-  identical one is queued). It never touches tickets, runs, factory config or the worker. Since
+  identical one is queued). It never touches runs, an approved ticket, an existing factory config
+  or the worker (since #221 it takes `repo, intent` and adds one unapproved chat ticket, plus the
+  repo's factory when the owner has none: `one-input-221.md`). Since
   #184 the worker skips these rows and the owner approves or dismisses them as a Proposed run in
   the Attention Queue (`agent-approvals-184.md`).
   `run_status` is read-only. `read_evidence` returns `not_available` until #181.
