@@ -1961,8 +1961,10 @@ def _check_sandboxes_290(browser: Any, origin: str, seen: _Seen, shots: Path) ->
     expect(row).to_have_count(1)
     expect(row).to_contain_text("Running", timeout=30_000)  # the worker hardened it
     name = row.locator(".fp-box-name").inner_text()
-    row.get_by_role("radio").check()
+    # The radio follows the server: checked once the setting is saved and read again
+    row.get_by_role("radio").click()
     expect(said).to_have_text(f"New runs go to Sandbox {name}, one at a time.")
+    expect(row.get_by_role("radio")).to_be_checked()
     ctx.close()
 
     # As the owner sees it on any screen: picked, running, with Stop and Delete
