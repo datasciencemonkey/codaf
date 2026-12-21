@@ -279,8 +279,8 @@ Accepted, for the Director:
 - **The agent registry.** The wrapper runs whichever agent is named `claude-native-ui`; that
   registry belongs to the owner identity the agent holds, so a hostile run could change it for
   later omni runs. This is the spike's REST residual (#199 recommendation 4: the agent can
-  drive the owner's Omnigent over REST), which has no tracking issue yet; file one before omni
-  leaves the dev target.
+  drive the owner's Omnigent over REST), tracked in #238: pf-guard now refuses the API and CLI
+  (defense in depth); the hard fix awaits an owner decision (`omnigent-rest-residual-238.md`).
 
 ## Pitfalls (PR1b)
 - A process sweep by binary alone (`/proc/*/exe == /usr/local/libexec/claude`) would also hit

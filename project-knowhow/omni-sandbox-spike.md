@@ -161,7 +161,7 @@ Run A used an earlier script:
 
      Alternatively, ask the Omnigent team for root-installable (managed) bridge hooks, so (a) keeps the chat.
 3. **Install the claude link in the bootstrap.** Today it is a pre-hardening `sudo ln`. Add `/opt/partyfact/bin` to `MANAGED_DIRS`, and make `/opt/partyfact/bin/claude` a root-owned **wrapper** that re-checks `installed.sha256` and the sentinel (what `codaf_wrapper` does today) before it `exec`s `/usr/local/libexec/claude "$@"`. With Omnigent in the middle, our wrapper is no longer between the host and the agent.
-4. **Omnigent REST residual.** Add a pf-guard mandatory deny for `/api/2.0/omnigent` in agent commands, and ask whether the Sandbox's `spec.identity.api_scopes` can narrow the token. The host needs Omnigent access too, so narrowing may not be possible while the host and the agent share one uid. A separate host uid is the stronger option to evaluate.
+4. **Omnigent REST residual.** Add a pf-guard mandatory deny for `/api/2.0/omnigent` in agent commands, and ask whether the Sandbox's `spec.identity.api_scopes` can narrow the token. The host needs Omnigent access too, so narrowing may not be possible while the host and the agent share one uid. A separate host uid is the stronger option to evaluate. **Evaluated in #238** (`omnigent-rest-residual-238.md`): the deny shipped; narrowing works but breaks the host, because only the unscoped token reaches Omnigent.
 5. **The app's Omnigent client:**
    - sends `X-Databricks-Org-Id: <wsid>` (from the app URL or the token `aud`, not `get_workspace_id()`) and `X-Databricks-Omnigent-Slice-Key: <host_id>` on every call;
    - creates the session with `initial_items: []`;
