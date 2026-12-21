@@ -974,3 +974,10 @@ summary.fp-review-row:focus-visible {
   color: var(--ink-muted);
   overflow-wrap: anywhere;
 }
+
+/* More reviews wait than the view shows (`pending_total`, #233) */
+.fp-reviews-more {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+}

@@ -134,6 +134,9 @@ export function AgentSheet({ agent, onSignIn }: { agent: AgentState; onSignIn?: 
     window.setTimeout(() => locationInput.current?.focus(), 0);
   };
   const reviews = view.pending_skills;
+  // The view shows the newest 10; `pending_total` counts every one waiting (#233)
+  const waiting = Math.max(view.pending_total ?? reviews.length, reviews.length);
+  const more = waiting - reviews.length;
 
   return (
     <div className="fp-sheet-sections">
@@ -151,7 +154,7 @@ export function AgentSheet({ agent, onSignIn }: { agent: AgentState; onSignIn?: 
             <h4 className="fp-skill-group-head" id="floor-agent-reviews">
               <span className="fp-label">Waiting for your review</span>
               <span className="fp-skill-group-rule" aria-hidden="true" />
-              <span className="fp-count">{reviews.length}</span>
+              <span className="fp-count">{waiting}</span>
             </h4>
             {reviews.map((a: SkillAdditionView) => {
               const key = `review:${a.addition_id}`;
@@ -172,6 +175,11 @@ export function AgentSheet({ agent, onSignIn }: { agent: AgentState; onSignIn?: 
                   />
               );
             })}
+            {more > 0 && (
+              <p className="fp-muted fp-reviews-more">
+                {more === 1 ? "1 more is waiting." : `${more} more are waiting.`} Decide these to see {more === 1 ? "it" : "them"}.
+              </p>
+            )}
           </div>
         )}
 

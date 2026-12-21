@@ -72,4 +72,16 @@ describe("AgentSheet", () => {
     expect(await within(sheet).findByText("Turning on built-in skills…")).toBeTruthy();
     expect(api.fake.requests).toContain("POST /api/skills/publish-vendored");
   });
+
+  it("shows the newest reviews and says how many more wait (pending_total)", async () => {
+    const api = createFakeApi("needsApproval");
+    const additions = api.fake.world.agent.additions;
+    const review = additions.find((a) => a.status === "pending")!;
+    for (let i = 0; i < 11; i += 1) additions.push({ ...review, addition_id: `sa_more_${i}` });
+    const sheet = await openSheet(api);
+    const reviews = within(sheet).getByRole("group", { name: /Waiting for your review/ });
+    expect(within(reviews).getAllByRole("article")).toHaveLength(10);
+    expect(reviews.querySelector(".fp-skill-group-head .fp-count")?.textContent).toBe("12");
+    expect(within(reviews).getByText("2 more are waiting. Decide these to see them.")).toBeTruthy();
+  });
 });
