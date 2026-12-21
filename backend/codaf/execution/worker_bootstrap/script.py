@@ -45,7 +45,7 @@ PRIVILEGED_GROUPS = ("root", "docker", "sudo", "admin", "wheel", "disk", "lxd", 
 # The image's uv and Python (#250); the toolchain step runs uv only if root owns it.
 IMAGE_UV_PATH = "/usr/local/bin/uv"
 IMAGE_PYTHON_PATH = "/usr/bin/python3"
-TOOLCHAIN_TIMEOUT_SECONDS = 60  # inside the preparer's 120 s sentinel wait
+TOOLCHAIN_TIMEOUT_SECONDS = 30  # live: 0.37 s; where pypi.org is blocked, the most it costs
 # The run's working directory. The image has no /workspace and sandbox-agent cannot create it
 # under the root-owned / (verified live, #140), so root creates it, owned by sandbox-agent.
 WORKER_WORK_DIRS = ("/workspace", "/workspace/codaf")
@@ -139,8 +139,9 @@ def _lines(plan: BootstrapPlan, prefix: str, path_env: str) -> Iterable[str]:
             f"install -d -o {WORKER_USER} -g {WORKER_USER} -m 0755 {p(directory)}"
         )
     yield "# The test toolchain (#250): best effort, never fails the bootstrap."
-    # No subshell may fail in here: it would inherit the ERR trap (set -E) and mark the
-    # whole bootstrap failed. The `if` below keeps the function's own failures non-fatal.
+    # The `if` below keeps this function's failures non-fatal, but a failing command
+    # substitution used as a `case` word still trips the ERR trap (set -E, bash 5.2) and marks
+    # the whole bootstrap failed, so the stat result is captured with `|| true` first.
     yield "pf_toolchain() {"
     yield "  local uv_mode"
     yield f"  uv_mode=\"$(stat -c '%u:%F:%A' {p(IMAGE_UV_PATH)} 2>/dev/null || true)\""

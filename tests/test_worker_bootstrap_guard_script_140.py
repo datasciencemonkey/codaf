@@ -119,7 +119,8 @@ def test_a_cut_off_judge_reply_fails_closed_and_tells_the_owner_why(
     tmp_path: Path, gateway: FakeGateway
 ) -> None:
     # #250 live: the verdict ran out of tokens mid-reason, and the record said only "HookError".
-    gateway.judge_text = '{"decision": "allow", "reason": "Ordinary repository work: it'
+    # A cut-off reply is never parsed, even when what arrived reads as a complete allow.
+    gateway.judge_text = '{"decision": "allow", "reason": "ok"}'
     gateway.judge_stop_reason = "max_tokens"
     config, approved, run = _setup(tmp_path, gateway)
     _, out, _ = run_hook("pf_guard", _bash("python3 t.py"), config, approved)

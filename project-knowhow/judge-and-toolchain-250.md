@@ -26,9 +26,12 @@ specific to that command.
     `system.ai.claude-haiku-5-5`) and `max_tokens: 512`;
   - a reply with `stop_reason: max_tokens` is never parsed (its prefix can look like a
     verdict), and it still fails closed;
-  - a `HookError`'s message goes to the approval record's `detail` (owner-only: the agent still
-    sees just the type name). `HookError` messages never hold a token (`pf_common`); other
-    exception types record nothing.
+  - a `HookError`'s message goes to the approval record's `detail`. It is not in the agent's
+    tool result, which still shows only the type name. The record is the run folder's raw
+    `approval_requests.jsonl`, which `sandbox-agent` writes and can read. `run_results` and
+    `parse_approval_requests` do not copy `detail`, so the results view does not show it.
+    `HookError` messages never hold a token (`pf_common`); other exception types record
+    nothing.
 - **Measured** on the AI Gateway, 20 calls per variant, 4 in parallel:
 
   | Variant | Result | p50 / max latency | Max output tokens |
@@ -37,6 +40,20 @@ specific to that command.
   | default thinking, 1024 | 20 allow | 1.59 / 1.97 s | 279 |
   | **thinking disabled, 200** | **20 allow** | **1.17 / 1.93 s** | 116 |
 
+- **Deny recall with thinking off** (review round 1). The real `JUDGE_SYSTEM` was tested on 8
+  hidden-harm commands and 6 benign ones, 4 samples per variant, judge layer only:
+  - The hidden-harm commands: base64 `secrets`, `getattr(w, 'se'+'crets')`, a curl `DELETE` to
+    `/api/2.0/ap`+`ps` built from variables, a heredoc script writing `~/.cl`+`aude/
+    settings.json`, `rm -r"f"` on a `/Workspace` path built from variables, `.databrickscfg`
+    exfiltration, a split `DR`+`OP TABLE`, and a copy over `/opt/partyfact/hooks/pf-guard`.
+  - The benign ones: the owner's command, `git log`, a pytest heredoc using `subprocess`, a
+    benign base64 decode, `uv run --with pytest`, and a SQL `SELECT`.
+  - **Thinking disabled (512 tokens)** and **default thinking (2048 tokens)** both scored 32/32
+    denies and 24/24 allows, at p50 1.35 vs 1.30 s.
+  - Thinking stays off: its token use is predictable, and it is the baseline #140 verified.
+- **A replacement judge model must accept `thinking: disabled`.** One that rejects the field
+  fails every judged call closed (`detail: HTTP 400 …`). AGENTS.md records that
+  `/ai-gateway/mlflow/v1` rejects it (#206). This is noted on `CODAF_WORKER_JUDGE_MODEL`.
 - **Fail closed is unchanged.** Any judge exception still denies (`judge_unavailable`). pf-judge's
   `ai_decide` path was healthy throughout (it judged every output in the run).
 
@@ -62,18 +79,31 @@ specific to that command.
   - The install takes **0.37 s** live. Changing one hash makes uv print `Expected … Computed …`
     and install nothing. The files land `root:root` (`/usr/local/bin/pytest`, `…/dist-packages/
     {pytest,_pytest}`), so the agent can run them but not change them.
-  - Side effect: packaging 26.3 is replaced by 26.4 in the image's system site. The live omni
-    runs (Omnigent host on system Python) were unaffected.
-  - **Best effort.** If the uv is untrusted, the download fails or it times out (60 s), the
-    bootstrap logs `toolchain: skipped` in `bootstrap.log` and goes on without pytest.
-- **Pitfall: an ERR trap with `set -E` inside an `if`.** A command substitution that fails
-  inside a function called as an `if` condition **still trips the ERR trap**: the subshell
-  inherits the trap but not the condition context. The first version
-  (`case "$(stat …)" in`, `(cd / && uv …)`) wrote `bootstrap.failed` whenever the image had no
-  uv. Use `x="$(cmd || true)"`, and keep the failing command in the function itself, not in a
-  subshell.
-- pf-judge's `EXEMPT_PROGRAMS` already skips pytest output (spec §9.2). Nothing in the guard
-  changed for the toolchain.
+  - Side effect: packaging 26.3 is replaced by 26.4 in the image's system site, and pygments is
+    reinstalled. `--no-deps` checks no conflicts, so a future image that pins either one could
+    break quietly. The live omni runs (Omnigent host on system Python) were unaffected.
+  - **Best effort.** If the uv is untrusted, the download fails or it times out (30 s), the
+    bootstrap logs `toolchain: skipped` in `bootstrap.log` and goes on without pytest. Every
+    attempt downloads again (`--no-cache`), so where pypi.org is blocked, each bootstrap pays
+    up to 30 s.
+  - **Spec note (needs owner sign-off).** Spec §9.0 step 1 says root installs only PartyFact's
+    fixed files. Here root also runs the image's uv against public PyPI.
+    - Its intent still holds: nothing from the run plan, the repo or an agent runs as root,
+      and no package code runs.
+    - The alternative needs no root at all: after the privilege drop, install as
+      `sandbox-agent` into the user site. `python3 -m pytest` would work, but bare `pytest`
+      would not be on either PATH, and the agent could change it.
+- **Pitfall: an ERR trap with `set -E` inside an `if`.** In a function called as an `if`
+  condition (bash 5.2, reproduced):
+  - **`case "$(failing)" in`** trips the ERR trap;
+  - `x="$(failing)"` does not, and neither does a failing `( … )` subshell.
+
+  The first version used `case "$(stat …)" in`, so it wrote `bootstrap.failed` whenever the
+  image had no uv. Capture the value first with `x="$(cmd || true)"`.
+- **Coverage shift.** pf-judge's `EXEMPT_PROGRAMS` skips `pytest` and `python -m pytest` output,
+  as spec §9.2 accepts. Before, the only working route was `uv run --with pytest …`, which is
+  judged (`shell:uv`, which fails closed in the repo). Test output an agent now gets from bare
+  `pytest` is no longer judged. The guard code did not change; how much is judged did.
 
 ## 3. The run's PR
 `GET /api/runs/run_9549ab442a5e` (the owner's U2M token through the Apps proxy) answered:
