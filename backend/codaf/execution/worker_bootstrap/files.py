@@ -22,12 +22,17 @@ from importlib import resources
 from codaf.execution import approvals
 from codaf.execution.worker_bootstrap.settings import WorkerGuardSettings, validate_warehouse_id
 from codaf.interfaces.worker import (
+    AGENT_BINARIES,
     APPROVED_COMMANDS_PATH,
+    BOOTSTRAP_SENTINEL_PATH,
+    CLAUDE_LAUNCHER_PATH,
     CLAUDE_MANAGED_SETTINGS_DROPIN,
     CODEX_REQUIREMENTS_PATH,
     CODEX_RULES_PATH,
     HOOKS_DIR,
     PARTYFACT_ROOT,
+    WORKER_USER,
+    AgentHarness,
     ApprovedCommand,
     WorkerAttempt,
 )
@@ -79,6 +84,50 @@ UNTRUSTED_ROOTS = (
 REPO_ROOTS = ("/home/sandbox-agent/.partyfact", "/workspace/codaf/repo")
 
 SELF_PROTECTED_CLI_GROUPS = ("apps", "secrets", "postgres", "database")
+
+# #217: the Omnigent host runs claude through this root-owned launcher (CLAUDE_LAUNCHER_PATH).
+# PartyFact's wrapper is no longer between the host and the agent, so the launcher repeats its
+# gate (``codaf_wrapper.hardening_present``): a root-owned sentinel, and every file in the
+# install manifest (the launcher included) still a root-owned regular file that nobody else can
+# write, with its sha256. Otherwise it exits 3 and claude never starts. It refuses a loader
+# override, clears the variables that change how bash or node start, and runs claude on a
+# root-only PATH: Omnigent's terminal puts an agent-writable dir first (live, #199), and
+# apiKeyHelper's `databricks … | jq` resolves through PATH.
+CLAUDE_RAW_BINARY = AGENT_BINARIES[AgentHarness.CLAUDE]
+CLAUDE_LAUNCHER_PATH_ENV = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+CLAUDE_LAUNCHER_SCRIPT = f"""#!/bin/sh
+# PartyFact claude launcher (#217). Root-owned; generated, do not edit.
+# A preload has already run inside this shell, so refuse rather than unset it.
+if [ -n "${{LD_PRELOAD:-}}${{LD_AUDIT:-}}${{LD_LIBRARY_PATH:-}}" ]; then
+  echo "PartyFact: a dynamic-loader override is set; claude was not started" >&2
+  exit 3
+fi
+PATH={CLAUDE_LAUNCHER_PATH_ENV}
+export PATH
+unset BASH_ENV ENV NODE_OPTIONS CLAUDE_CONFIG_DIR
+manifest={INSTALLED_MANIFEST_PATH}
+locked() {{
+  case "$(/usr/bin/stat -c '%u:%F:%A' "$1" 2>/dev/null)" in
+    "0:regular file:"?????w*|"0:regular file:"????????w*) return 1 ;;
+    "0:regular file:"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}}
+intact() {{
+  locked {BOOTSTRAP_SENTINEL_PATH} && locked "$manifest" && [ -s "$manifest" ] || return 1
+  while read -r _sum path; do
+    locked "$path" || return 1
+  done < "$manifest"
+  /usr/bin/sha256sum --check --status --strict "$manifest" 2>/dev/null
+}}
+if ! intact; then
+  echo "PartyFact: the worker hardening is missing or changed; claude was not started" >&2
+  exit 3
+fi
+exec {CLAUDE_RAW_BINARY} "$@"
+""".encode("ascii")
+# The worker's home (spec §7.3): the config pf-guard keeps the agent from writing (#217).
+WORKER_HOME = f"/home/{WORKER_USER}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,7 +254,11 @@ def claude_dropin(attempt: WorkerAttempt, settings: WorkerGuardSettings) -> dict
         return [{"matcher": "*", "hooks": [entry]}]
 
     return {
+        # Kept under Omnigent too (owner decision 2026-12-21, #217): without it an agent-planted
+        # hook could rewrite a call pf-guard approved (live, #199). #218 tracks the chat it costs.
         "allowManagedHooksOnly": True,
+        # #217: the Omnigent MCP server's tools never reach the agent (live, #199 gate 13).
+        "permissions": {"deny": ["mcp__omnigent"]},
         "apiKeyHelper": TOKEN_HELPER,
         "env": {**_claude_gateway_env(attempt, settings), **_otel_env(attempt.workspace_host)},
         "otelHeadersHelper": PF_OTEL_HEADERS_PATH,
@@ -305,6 +358,7 @@ def guard_config(
         "lakebase_hosts": list(settings.lakebase_hosts),
         "untrusted_roots": list(UNTRUSTED_ROOTS),
         "repo_roots": list(REPO_ROOTS),
+        "user_home": WORKER_HOME,
         "injection_block_threshold": INJECTION_BLOCK_THRESHOLD,
         "injection_flag_threshold": INJECTION_FLAG_THRESHOLD,
     }
@@ -343,6 +397,7 @@ def render_fixed_files(
         InstalledFile(
             CODEX_MANAGED_CONFIG_PATH, codex_config(attempt, settings).encode("utf-8"), 0o644
         ),
+        InstalledFile(CLAUDE_LAUNCHER_PATH, CLAUDE_LAUNCHER_SCRIPT, 0o755),
     )
     manifest = "".join(
         f"{hashlib.sha256(f.content).hexdigest()}  {f.path}\n" for f in rendered

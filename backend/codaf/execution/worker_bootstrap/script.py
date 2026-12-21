@@ -29,6 +29,7 @@ from codaf.execution.worker_bootstrap.files import InstalledFile
 from codaf.interfaces.worker import (
     BOOTSTRAP_SENTINEL_PATH,
     HOOKS_DIR,
+    PARTYFACT_BIN_DIR,
     PARTYFACT_ROOT,
     WORKER_USER,
 )
@@ -45,6 +46,7 @@ WORKER_WORK_DIRS = ("/workspace", "/workspace/codaf")
 MANAGED_DIRS = (
     PARTYFACT_ROOT,
     HOOKS_DIR,
+    PARTYFACT_BIN_DIR,
     "/etc/claude-code",
     "/etc/claude-code/managed-settings.d",
     "/etc/codex",

@@ -12,6 +12,7 @@ from codaf.execution.worker_bootstrap.script import PRIVILEGED_GROUPS
 from codaf.interfaces.sandbox import SandboxClient
 from codaf.interfaces.worker import (
     APPROVED_COMMANDS_PATH,
+    CLAUDE_LAUNCHER_PATH,
     CLAUDE_MANAGED_SETTINGS_DROPIN,
     CODEX_REQUIREMENTS_PATH,
     CODEX_RULES_PATH,
@@ -45,9 +46,11 @@ WRITE_PROBE_SH = (
 )
 
 # The Claude check covers the drop-in and everything it points at (hooks, their config, the
-# approvals, the install manifest); the Codex check covers its three root files.
+# approvals, the install manifest) and the Omnigent host's claude launcher (#217); the Codex check
+# covers its three root files.
 CLAUDE_LOCKED_PATHS = (
     CLAUDE_MANAGED_SETTINGS_DROPIN,
+    CLAUDE_LAUNCHER_PATH,
     files.PF_GUARD_PATH,
     files.PF_JUDGE_PATH,
     files.PF_COMMON_PATH,

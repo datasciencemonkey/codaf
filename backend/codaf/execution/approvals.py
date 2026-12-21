@@ -117,6 +117,8 @@ def assess(tool: str, command: str, rules: dict[str, Any]) -> tuple[bool, str | 
         targets = guard._PATCH_PATHS.findall(command)
         if guard.protected_write(targets, "/", rules) is not None:
             return False, _never("app_source_path")
+        if guard.user_config_mention(command):  # #217: names cover the patch headers too
+            return False, _never("user_config")
         label = guard.mandatory_hit(command, rules)
         if label is not None:
             return False, _never(label)
@@ -173,8 +175,9 @@ def parse_approval_requests(
     if not raw:
         return []
     out: dict[str, ApprovalRequest] = {}
+    approvable = 0
     for line in raw.decode("utf-8", errors="replace").splitlines():
-        if len(out) >= MAX_REQUESTS_PER_RUN:
+        if approvable >= MAX_REQUESTS_PER_RUN:
             break
         try:
             record = json.loads(line)
@@ -194,6 +197,8 @@ def parse_approval_requests(
             continue
         if ok and record.get("approvable") is False:
             ok, why = False, GUARD_SAID_NOT_APPROVABLE
+        if not ok and len(out) - approvable >= MAX_REQUESTS_PER_RUN:
+            continue  # enough never-approvable ones; keep looking for approvable ones only
         reason = record.get("reason")
         out[sha] = ApprovalRequest(
             tool=tool,
@@ -203,7 +208,16 @@ def parse_approval_requests(
             approvable=ok,
             not_approvable_reason=why,
         )
-    return list(out.values())
+        approvable += ok
+    # Never-approvable denials (#217 makes them common) never push a decision off the list: the
+    # approvable ones are kept first, the rest fill what is left, both in file order.
+    room = MAX_REQUESTS_PER_RUN - approvable
+    kept: list[ApprovalRequest] = []
+    for request in out.values():
+        if request.approvable or room > 0:
+            kept.append(request)
+            room -= not request.approvable
+    return kept
 
 
 SESSION_ID_RE = re.compile(
