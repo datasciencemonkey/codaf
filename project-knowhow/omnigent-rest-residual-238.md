@@ -96,9 +96,10 @@ carries on and the run ends `ok`.
 
 ## The residual after this PR
 - **Omni mode (dev target only):** the agent's uid holds the unscoped token. Any script it
-  writes can list the owner's other hosts, read the agent registry (and so change
-  `claude-native-ui`) and create a decoy session on its own host. Both #217 accepted gaps stand.
-  pf-guard and the judge are the only cover.
+  writes can list the owner's other hosts, read the agent registry and create a decoy session
+  on its own host. Since #253 neither #217 gap stands: the decoy can never be the run's link,
+  and a changed `claude-native-ui` definition fails omni runs closed. pf-guard and the judge
+  are still the only cover for the REST access itself.
 - **Headless mode (dev with `CODAF_WORKER_MODE=headless`, and Marketplace):** the same, since
   the token is unscoped by owner decision. Narrowing at create would close it (verified above).
 
@@ -125,10 +126,11 @@ spec §13's "hooks over scope narrowing". What the worker loses:
     process sweep and transcript paths, `safe.directory` for the repo, and an owner reading of
     invariant 5 (a scope-limited access token derived from the secure-code login enters the
     Sandbox).
-- **Cheaper independent hardening (wrapper, not done here; #239 owns those files):** create
-  the Omnigent session from the app with the owner's credential instead of from the wrapper.
-  The run's link is then never agent-reported (accepted gap 1). Also check the
-  `claude-native-ui` definition before each use (gap 2 then fails closed for later runs).
+- **Cheaper independent hardening: done in #253** (`omni-app-sessions-253.md`). The app opens
+  the session with the owner's credential, so the run's link is never agent-reported (accepted
+  gap 1), and the `claude-native-ui` bundle is checked against a pin before each runner starts
+  (gap 2 fails closed). Built-in agents turned out to be read-only to users, so today only an
+  Omnigent deploy can change that definition.
 
 ## Review round 1 (un-anchored reviewer: "approve with reservations", no blocking)
 Fixed, each with a test case:

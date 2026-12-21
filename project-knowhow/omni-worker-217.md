@@ -169,7 +169,8 @@ link template), `execution/sandbox.py` (the branch, `ug upgrade`, `omni.json`), 
      fresh uuid4-hex host id per attempt (recorded on the attempt), and the launcher gets
      `"" "" omni` as `$8 $9 $10` (empty wip args, then the mode), so it runs the wrapper with
      `--omni`.
-  5. Each poll reads `omni.json` from the run folder until it has a session id. The file is
+  5. *(Replaced in #253: the app opens the session itself and the link is the id it got back;
+     `omni-app-sessions-253.md`.)* Each poll read `omni.json` from the run folder until it had a session id. The file is
      agent-writable and the agent knows its host id (it is in the host's env and the uploaded
      manifest), so a candidate counts only when it names this attempt's host, `fullmatch`es
      `[0-9]{1,32}`, **and** `OmniSessionVerifier` (the owner's secure-code credential, `GET
@@ -185,7 +186,9 @@ link template), `execution/sandbox.py` (the branch, `ug upgrade`, `omni.json`), 
      `PF_REPO_DIR`; its own process group; cwd the work dir (not the repo, so its start-up
      `claude -p` probe leaves no transcript in the repo's project dir); log `omni-host.log` in
      the work dir, never the run folder;
-  3. wait for `GET /v1/hosts/<id>` `online`; the agent from `GET /v1/agents?limit=100`
+  3. *(#253: the app now does the host wait, the agent choice (a pinned id and bundle) and the
+     create; the wrapper waits for the app's `omni-session.json` and does the rest.)* wait for
+     `GET /v1/hosts/<id>` `online`; the agent from `GET /v1/agents?limit=100`
      (`claude-native-ui` by name, else the first claude-native one);
      `POST /v1/sessions` with `initial_items: []` and `terminal_launch_args:
      ["--setting-sources=", "--strict-mcp-config", "--permission-mode", "bypassPermissions"]`;
@@ -270,7 +273,7 @@ transcript's last assistant record: `isApiErrorMessage` or model `<synthetic>`);
 instructions starting with `#` pasted into claude's input (the message now starts with a plain
 sentence); one "dead, no result" read marking an attempt lost (now two, and the lost attempt's
 `launch.log` tail goes to the app log); the process sweep and the token parsing untested.
-Accepted, for the Director:
+Accepted, for the Director (both closed in #253, `omni-app-sessions-253.md`):
 - **A decoy session.** The agent holds the owner's identity (the Sandbox token) and knows its
   host id, so it could create a second session on its own host and write that id to
   `omni.json` before the app's first read. The verifier only proves the session is on this
