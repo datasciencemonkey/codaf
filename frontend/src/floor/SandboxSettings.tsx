@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ReusableSandboxView, SandboxSettingsView } from "../api/sandboxes";
 import type { AgentAction } from "../state/agentActions";
 import { HoldButton } from "./HoldButton";
@@ -53,11 +53,24 @@ export function SandboxSettings({
   // "Reuse a Sandbox" picked here, before a Sandbox is: nothing is written until one is picked
   const [reuseOpen, setReuseOpen] = useState(false);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const openers = useRef(new Map<string, HTMLButtonElement>());
+
+  // A run took the box meanwhile: the confirm goes, and does not come back on its own
+  const deletable = settings?.sandboxes.find((b) => b.name === deleting)?.can_delete ?? false;
+  useEffect(() => {
+    if (deleting && !deletable) setDeleting(null);
+  }, [deleting, deletable]);
+
+  const stepBack = (name: string) => {
+    setDeleting(null);
+    window.setTimeout(() => openers.current.get(name)?.focus(), 0);
+  };
 
   if (!settings) {
     return <p className="fp-muted">Every run gets a new Sandbox.</p>;
   }
   const reuse = settings.mode === "reuse" || reuseOpen;
+  // Every setting write is one key, so two never race; a busy radio stays focusable
   const modeBusy = busy.has("sandbox:mode");
   const boxes = settings.sandboxes;
 
@@ -69,8 +82,9 @@ export function SandboxSettings({
             type="radio"
             name={`${id}-mode`}
             checked={!reuse}
-            disabled={modeBusy}
+            aria-disabled={modeBusy || undefined}
             onChange={() => {
+              if (modeBusy) return;
               setReuseOpen(false);
               if (settings.mode !== "new_each_run") onAct("sandbox:mode", { type: "set_sandbox_mode", mode: "new_each_run" });
             }}
@@ -78,7 +92,13 @@ export function SandboxSettings({
           <span>New Sandbox for each run (default)</span>
         </label>
         <label className="fp-box-mode">
-          <input type="radio" name={`${id}-mode`} checked={reuse} disabled={modeBusy} onChange={() => setReuseOpen(true)} />
+          <input
+            type="radio"
+            name={`${id}-mode`}
+            checked={reuse}
+            aria-disabled={modeBusy || undefined}
+            onChange={() => !modeBusy && setReuseOpen(true)}
+          />
           <span>Reuse a Sandbox</span>
         </label>
       </div>
@@ -99,11 +119,16 @@ export function SandboxSettings({
           {boxes.length === 0 ? (
             <p className="fp-muted">No reusable Sandbox yet.</p>
           ) : (
+            <div role="radiogroup" aria-label="Sandbox runs go to">
             <ul className="fp-box-list" aria-label="Reusable Sandboxes">
               {boxes.map((box) => {
-                const key = `box:${box.name}`;
-                const rowBusy = busy.has(key);
+                const stopKey = `box:${box.name}:stop`;
+                const deleteKey = `box:${box.name}:delete`;
+                const rowBusy = busy.has(stopKey) || busy.has(deleteKey);
                 const copyId = `${id}-del-${box.name}`;
+                const stateId = `${id}-state-${box.name}`;
+                const confirmId = `${id}-confirm-${box.name}`;
+                const problem = errors[stopKey] ?? errors[deleteKey];
                 return (
                   <li className="fp-box-row" key={box.name} data-status={box.status} data-selected={box.selected || undefined}>
                     <label className="fp-box-pick">
@@ -111,27 +136,62 @@ export function SandboxSettings({
                         type="radio"
                         name={`${id}-box`}
                         checked={box.selected}
-                        disabled={!box.can_select || rowBusy || modeBusy}
-                        aria-describedby={`${id}-copy`}
-                        onChange={() => onAct(key, { type: "use_sandbox", name: box.name })}
+                        disabled={!box.can_select}
+                        aria-disabled={modeBusy || rowBusy || undefined}
+                        aria-describedby={`${stateId} ${id}-copy`}
+                        onChange={() => {
+                          if (modeBusy || rowBusy) return;
+                          onAct("sandbox:mode", { type: "use_sandbox", name: box.name });
+                        }}
                       />
                       <span className="fp-box-name">{box.name}</span>
                     </label>
-                    <span className="fp-box-state">{boxWords(box)}</span>
+                    <span className="fp-box-state" id={stateId}>
+                      {boxWords(box)}
+                    </span>
                     <span className="fp-box-actions">
                       {box.can_stop && (
-                        <button type="button" className="fp-text-btn" disabled={rowBusy} onClick={() => onAct(key, { type: "stop_sandbox", name: box.name })}>
-                          {rowBusy ? "Stopping…" : "Stop"}
+                        <button
+                          type="button"
+                          className="fp-text-btn"
+                          aria-label={`Stop ${box.name}`}
+                          disabled={rowBusy}
+                          onClick={() => onAct(stopKey, { type: "stop_sandbox", name: box.name })}
+                        >
+                          {busy.has(stopKey) ? "Stopping…" : "Stop"}
                         </button>
                       )}
-                      {box.can_delete && deleting !== box.name && (
-                        <button type="button" className="fp-text-btn" disabled={rowBusy} onClick={() => setDeleting(box.name)}>
+                      {box.can_delete && (
+                        <button
+                          type="button"
+                          className="fp-text-btn"
+                          aria-label={`Delete Sandbox ${box.name}`}
+                          aria-expanded={deleting === box.name}
+                          aria-controls={deleting === box.name ? confirmId : undefined}
+                          disabled={rowBusy}
+                          ref={(el) => {
+                            if (el) openers.current.set(box.name, el);
+                            else openers.current.delete(box.name);
+                          }}
+                          onClick={() => setDeleting(deleting === box.name ? null : box.name)}
+                        >
                           Delete Sandbox
                         </button>
                       )}
                     </span>
                     {box.can_delete && deleting === box.name && (
-                      <div className="fp-box-confirm">
+                      <div
+                        className="fp-box-confirm"
+                        id={confirmId}
+                        role="group"
+                        aria-label={`Delete ${box.name}`}
+                        onKeyDown={(e) => {
+                          if (e.key !== "Escape") return;
+                          // The sheet closes on Escape at the document; here it only steps back
+                          e.stopPropagation();
+                          stepBack(box.name);
+                        }}
+                      >
                         <p className="fp-box-copy" id={copyId}>
                           Delete {box.name}? Its files go with it, earlier runs' folders too. Your runs, pull requests and run folders stay.
                         </p>
@@ -142,28 +202,29 @@ export function SandboxSettings({
                             stepLabel="Delete"
                             confirmLabel="Confirm delete"
                             busyLabel="Deleting…"
-                            busy={rowBusy}
+                            busy={busy.has(deleteKey)}
                             describedBy={copyId}
                             onConfirm={() => {
                               setDeleting(null);
-                              onAct(key, { type: "delete_sandbox", name: box.name });
+                              onAct(deleteKey, { type: "delete_sandbox", name: box.name });
                             }}
                           />
-                          <button type="button" className="fp-text-btn" onClick={() => setDeleting(null)}>
+                          <button type="button" className="fp-text-btn" onClick={() => stepBack(box.name)}>
                             Keep it
                           </button>
                         </span>
                       </div>
                     )}
-                    {errors[key] && (
+                    {problem && (
                       <p className="fp-box-problem" role="alert">
-                        {errors[key]}
+                        {problem}
                       </p>
                     )}
                   </li>
                 );
               })}
             </ul>
+            </div>
           )}
           <div className="fp-box-create">
             <button

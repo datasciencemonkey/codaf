@@ -64,14 +64,25 @@ describe("SandboxSettings", () => {
     expect((within(inUse).getByRole("radio") as HTMLInputElement).checked).toBe(true);
     expect(inUse.textContent).toContain(`In use by run ${busy}`);
     expect(within(inUse).queryByRole("button")).toBeNull();
+    // A screen reader hears why a row's radio is what it is: the row's state describes it
+    const radio = within(inUse).getByRole("radio");
+    expect(document.getElementById(radio.getAttribute("aria-describedby")!.split(" ")[0])?.textContent).toBe(`In use by run ${busy}`);
 
     // Stopped: kept, and the next run starts it again; it can be deleted, after a hold
     const stopped = rowOf(section, STOPPED_BOX);
     expect(stopped.textContent).toContain("Stopped · the next run starts it again");
-    expect(within(stopped).queryByRole("button", { name: "Stop" })).toBeNull();
-    fireEvent.click(within(stopped).getByRole("button", { name: "Delete Sandbox" }));
+    expect(within(stopped).queryByRole("button", { name: `Stop ${STOPPED_BOX}` })).toBeNull();
+    const opener = within(stopped).getByRole("button", { name: `Delete Sandbox ${STOPPED_BOX}` });
+    fireEvent.click(opener);
+    expect(opener.getAttribute("aria-expanded")).toBe("true");
     expect(stopped.textContent).toContain(`Delete ${STOPPED_BOX}? Its files go with it`);
     expect(api.fake.requests.some((r) => r.startsWith("DELETE"))).toBe(false);
+    // Escape steps back from the confirm only (the sheet stays), and focus returns to Delete
+    fireEvent.keyDown(within(stopped).getByRole("button", { name: "Hold to delete" }), { key: "Escape" });
+    expect(within(stopped).queryByRole("group", { name: `Delete ${STOPPED_BOX}` })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Agent" })).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+    fireEvent.click(opener);
 
     // The server refuses (a run took it meanwhile): its words land on the row
     const refusal = `Run ${busy} is using it. Wait for the run to end, or cancel it`;
@@ -81,7 +92,7 @@ describe("SandboxSettings", () => {
     await waitFor(() => expect(within(rowOf(section, STOPPED_BOX)).getByRole("alert").textContent).toBe(refusal));
 
     delete api.fake.world.failures[`DELETE /api/sandboxes/${STOPPED_BOX}`];
-    fireEvent.click(within(rowOf(section, STOPPED_BOX)).getByRole("button", { name: "Delete Sandbox" }));
+    fireEvent.click(within(rowOf(section, STOPPED_BOX)).getByRole("button", { name: `Delete Sandbox ${STOPPED_BOX}` }));
     fireEvent.click(within(rowOf(section, STOPPED_BOX)).getByRole("button", { name: "Hold to delete" }), { detail: 1 });
     await act(async () => fireEvent.click(within(rowOf(section, STOPPED_BOX)).getByRole("button", { name: "Confirm delete" }), { detail: 1 }));
     await waitFor(() => expect(said(section)).toBe(`Deleted ${STOPPED_BOX} and its files.`));

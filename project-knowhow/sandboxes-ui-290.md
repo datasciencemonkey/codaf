@@ -32,6 +32,20 @@ The frontend half of #290. The backend is in `reusable-sandboxes-290.md`.
   the focused bay "Sandbox <name> · kept for later runs". A run's own Sandbox that ended is still
   plain "Sandbox ended".
 
+## Keyboard and screen readers (un-anchored review)
+- **The Delete opener stays mounted**, with `aria-expanded` and `aria-controls`, as on the
+  Archive page, so pressing it keeps focus. The confirm is a `role="group"`: Escape there calls
+  `stopPropagation`, steps back and refocuses the opener (the sheet closes on Escape at the
+  document). Keep it does the same.
+- **Rows are named apart:** "Stop <name>" and "Delete Sandbox <name>". Each radio is described
+  by its row's state words, then the copy.
+- **Busy keys.** Every setting write (`use_sandbox`, `set_sandbox_mode`) shares the one
+  `sandbox:mode` key, so two can never race. Stop and Delete have their own keys per row.
+- **Busy radios are `aria-disabled`, not `disabled`, with an early return.** Arrow keys change
+  a native radio, and a disabled one drops focus.
+- **A stale confirm is cleared** when the box's `can_delete` turns false, so it never reopens on
+  its own.
+
 ## Pitfalls
 - **The workstation's global `input` rule.** `input { min-width: 190px; flex: 1 1 200px;
   padding; border }` (in `styles.css`) stretches a bare radio, so the labels and state columns
