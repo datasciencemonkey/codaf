@@ -293,8 +293,9 @@ def _proposed(intake_id: int, slug: str, intent: str) -> dict[str, Any]:
         "intent": intent,
         "confirm": confirm_question(intent, slug),
         "note": (
-            "Proposal recorded; nothing is approved or running. Reply with only the `confirm` "
-            "question. The owner starts it with Start on the proposal card under your reply "
+            "Proposal recorded; nothing is approved or running. Your whole reply is the "
+            "`confirm` question, word for word (never say the run is set up, queued or "
+            "started). The owner starts it with Start on the proposal card under your reply "
             "(also in Needs you), and the 6-check Gate still decides when an approved run "
             "begins."
         ),

@@ -230,7 +230,10 @@ def _needs_you_reason(row: dict[str, Any], missing: _Missing) -> str | None:
     if not row["latest"]:
         return None  # a newer attempt of the same ticket carries on
     if row["state"] == "queued":
-        return "connect_github" if missing.github else None
+        if missing.github:
+            return "connect_github"
+        # #272: signed out, Gate #6 (auth runway) holds every queued run without a word
+        return "sign_in" if missing.sign_in else None
     signed_out = missing.sign_in
     if row["state"] == "awaiting_input":
         if row["has_pending_requests"]:

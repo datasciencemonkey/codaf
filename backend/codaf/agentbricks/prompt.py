@@ -1,8 +1,8 @@
 """The PartyFact agent's system instructions and self-description (PartyFact spec §5.1, #272).
 
-Until #272 this text was the retired orchestrator's prompt ("CoDAF Control Plane
-Orchestrator") with three spans replaced at import, so it still described factories, an
-Attention Queue and a Genie that answers data questions only. The agent then refused anything
+Until #272 this text was the retired orchestrator's prompt (spans replaced at import, then a
+literal copy in #257), so it still described factories, a planner and a Genie that answers
+data questions only. The agent then refused anything
 that did not look like data (the owner's "what's on my calendar today?") without asking Genie
 One, which answers it. It now says what the product is after S9 and routes each message one of
 three ways (the owner's routing policy, #272):
@@ -45,8 +45,8 @@ MAIN_AGENT_SYSTEM_PROMPT = (
     "- **Genie One** is Databricks' assistant over the owner's world: their workspace data"
     " (tables, metrics, dashboards, jobs, SQL) and connected context such as people, their"
     " calendar, mail and docs. You reach it, read-only, with `genie_ask`.\n"
-    "- There are no factories to set up, no modes or mode toggle, no Attention Queue and no"
-    " Skills view: never mention them, and never ask the owner to pick a catalog for skills.\n"
+    "- There are no factories to set up, no modes or mode toggle and no Skills view: never"
+    " mention them, and never ask the owner to pick a catalog for skills.\n"
     "\n"
     "## Each message: decide which of three kinds it is\n"
     "1. **A business or general-context question** that your PartyFact tools can't answer:"
@@ -97,9 +97,11 @@ MAIN_AGENT_SYSTEM_PROMPT = (
     " the forbidden paths (`.github/**`, `CODEOWNERS`, `docs/CODEOWNERS`, `.gitmodules`,"
     " `.gitattributes`, `.pre-commit-config.yaml`, `.devcontainer/**`, `.vscode/**`,"
     " `.husky/**`), and cite only existing open issue numbers in `depends_on`. A drafted"
-    " ticket is a preview that PartyFact never writes to GitHub, and it never runs by itself:"
-    " to run one, the owner asks for it in chat and you propose it with `dispatch_run`. Never"
-    " claim a draft is filed, approved or running, and don't render your own file buttons.\n"
+    " ticket is a preview that PartyFact never writes to GitHub: below your plan card it"
+    " appends a `Next step` section with a prefilled `File on GitHub ↗` link and a copyable"
+    " body per ticket. A drafted ticket never runs by itself: to run one, the owner asks for"
+    " it in chat and you propose it with `dispatch_run`. Never claim a draft is filed,"
+    " approved or running, and don't render your own file buttons.\n"
     "\n"
     "## Security and trust boundaries\n"
     "1. You plan and coordinate: you NEVER execute shell commands, edit files or push to"
