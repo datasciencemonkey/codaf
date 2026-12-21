@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import secrets
 from typing import Any
@@ -132,7 +133,8 @@ async def get_addition(conn: Any, owner: str, addition_id: str) -> dict[str, Any
 
     An added skill is at most 1 MiB (``bundle.MAX_TOTAL_BYTES``), so the owner can read every
     byte they approve (#187 review): ``skill_md`` and ``text_files[{path, text}]`` (images are
-    listed by name only).
+    listed by name only). While pending, each ``files`` entry also carries the ``sha256`` of its
+    stored bytes (#233), the bytes the approval re-validates and re-hashes.
     """
     cur = await conn.execute(
         """
@@ -150,13 +152,17 @@ async def get_addition(conn: Any, owner: str, addition_id: str) -> dict[str, Any
         return None
     out = _addition(row[:-1])
     texts: list[dict[str, str]] = []
+    hashes: dict[str, str] = {}
     for path, raw in sorted((row[-1] or {}).items()):
         try:
-            text = shown_text(base64.b64decode(raw, validate=True))
+            data = base64.b64decode(raw, validate=True)
         except (binascii.Error, ValueError, TypeError):
             continue
-        if text is not None:  # else an image (listed by name only)
+        hashes[path] = hashlib.sha256(data).hexdigest()
+        if (text := shown_text(data)) is not None:  # else an image (listed by name only)
             texts.append({"path": path, "text": text})
+    if hashes:
+        out["files"] = [{**f, "sha256": hashes.get(f["path"])} for f in out["files"]]
     out["skill_md"] = next((t["text"] for t in texts if t["path"] == SKILL_MD), "")
     out["text_files"] = [t for t in texts if t["path"] != SKILL_MD]
     return out

@@ -1112,7 +1112,10 @@ async def agent(request: Request) -> AgentView:
                 description=r["description"],
                 source_kind=r["source_kind"],
                 source_ref=r["source_ref"],
-                files=[SkillFile(path=f["path"], size=int(f["size"])) for f in r["files"]],
+                files=[
+                    SkillFile(path=f["path"], size=int(f["size"]), sha256=f.get("sha256"))
+                    for f in r["files"]
+                ],
                 skill_md=r.get("skill_md") or "",
                 text_files=[SkillText(path=t["path"], text=t["text"]) for t in r["text_files"]],
                 bundle_sha256=r["bundle_sha256"],

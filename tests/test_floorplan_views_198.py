@@ -845,6 +845,40 @@ async def test_agent_signed_in_lists_uc_added_and_pending_skills(
     assert review["bundle_sha256"] == pending["bundle_sha256"] and review["text_files"] == []
 
 
+# The smallest valid PNG header the validator accepts (magic bytes, then not UTF-8)
+_PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff"
+
+
+async def test_the_browsers_recipe_reproduces_bundle_sha256_from_the_view(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """#233: what the Agent sheet does (``frontend/src/state/agentActions.ts``): sha256 over every
+    ``path NUL sha256(UTF-8 of the shown text)`` in path order, and for an image it cannot show,
+    the file's own ``sha256`` from the view."""
+    notes = "Café ❤️\r\nline two\n"
+    added = await store.create_addition(
+        db_conn, owner=OWNER, team_id="t1", source_kind="upload", source_ref="pf-hello.zip",
+        bundle=bundle_from_files(
+            [("SKILL.md", GOOD_MD), ("notes.md", notes.encode()), ("img/logo.png", _PNG)]
+        ),
+    )
+    app = _app(db_conn)
+    app.state.skills_access = SkillsAccess(provider=_Provider(False), workspace_host="https://ws")
+
+    [review] = (await _json(app, "/api/agent"))["pending_skills"]
+
+    shown = {"SKILL.md": review["skill_md"], **{t["path"]: t["text"] for t in review["text_files"]}}
+    assert sorted(shown) == ["SKILL.md", "notes.md"] and shown["notes.md"] == notes
+    file_sha = {f["path"]: f["sha256"] for f in review["files"]}
+    digest = hashlib.sha256()
+    for path in sorted(file_sha):
+        own = (hashlib.sha256(shown[path].encode()).hexdigest() if path in shown
+               else file_sha[path])
+        assert own == file_sha[path]
+        digest.update(path.encode() + b"\0" + bytes.fromhex(own))
+    assert digest.hexdigest() == review["bundle_sha256"] == added["bundle_sha256"]
+
+
 # --- GET /api/conversation -------------------------------------------------------------------
 
 

@@ -456,6 +456,12 @@ class SkillsLocation(View):
 class SkillFile(View):
     path: str
     size: int
+    sha256: str | None = Field(
+        description=(
+            "sha256 (hex) of the file's stored bytes, so a review can re-hash an image it cannot"
+            " show (#233); a shown text file is hashed from its text instead. null: unknown"
+        )
+    )
 
 
 class SkillText(View):

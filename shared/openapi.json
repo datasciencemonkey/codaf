@@ -5140,13 +5140,26 @@
           "size": {
             "type": "integer",
             "title": "Size"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256",
+            "description": "sha256 (hex) of the file's stored bytes, so a review can re-hash an image it cannot show (#233); a shown text file is hashed from its text instead. null: unknown"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "path",
-          "size"
+          "size",
+          "sha256"
         ],
         "title": "SkillFile"
       },
