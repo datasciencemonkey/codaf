@@ -211,7 +211,7 @@ test in `test_agentbricks_main_agent_182.py`). Migration **184** (build-plan iss
   `check_contract_compat.compare`: `required` losing `mode` is "no longer required" and a
   `default` is an added keyword (a nullable `anyOf` is a type change too). It needs a
   `contract-` PR (`mode: Literal[...] = "plan_coding"` in `api/a2ui.py`); no backend work is
-  left, the agent already ignores `mode`.
+  left, the agent already ignores `mode`. The contract landed in #242 (`floorplan-contract-198.md`); the fe- regeneration follows.
 - **Retried turns** (`POST /api/a2ui/event` `run_genie_followup`, the old UI's Retry button)
   run without a `turn_id` and outside the live surface, so a proposal they raise has no turn
   link and their errors are not recorded as `turn_error`. The Floor re-sends instead.

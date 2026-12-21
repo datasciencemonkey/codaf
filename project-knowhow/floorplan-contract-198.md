@@ -136,3 +136,23 @@ stays contract-only).
   run the export, so `tests/test_contract_drift_198.py` in the `backend` job proves the files
   match the code. A hand-edited "additive" `shared/openapi.json` passes the lane job and fails
   there.
+
+## A breaking change through a `contract-` PR (#242, `TurnRequest.mode` optional)
+The worked example of the order in AGENTS.md §5 rule 11: contract first, then the fe- follow-up.
+- **The PR.** One line in `api/a2ui.py` (`mode: Literal[...] = "plan_coding"`), the regenerated
+  `shared/openapi.json` (`mode` leaves `required`, gains `"default"`), and the route test
+  sending a turn without `mode` (red was a 422). No `frontend/**`: the lane check allows the
+  `contract-` branch only `shared/**`, `backend/codaf/api/**`, the gate scripts, `tests/**` and
+  the CI file, and `frontend/` is the fe lane's.
+- **The compat check still says breaking, and that is expected.** `python3
+  scripts/check_contract_compat.py` on the branch prints `mode.default: added` and
+  `mode: no longer required` (exit 1). `check_lane.py` runs it only for `be-` branches, so the
+  `lane` job passes for `contract-`; the PR body says the change is intentional.
+- **The frontend stays green before its regeneration.** `src/api/schema.test.ts` compares the
+  sha in `schema.ts`'s header with `shared/openapi.json`: once they differ it only checks that
+  every `Schemas["…"]` name `views.ts` uses still exists, so the stale `mode: "ask_genie" |
+  "plan_coding"` (required) type keeps compiling and the old UI keeps sending it. The fe-
+  follow-up runs `npm run api:gen` and stops sending `mode`.
+- **Pick a default, not `| None`.** A nullable `anyOf` is a type change (breaking too), and
+  `None` would hit `codaf.conversations.mode TEXT NOT NULL` on the legacy orchestrator path;
+  the default keeps every server-side reader a plain string.
