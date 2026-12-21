@@ -7,7 +7,8 @@ Builds on S0 (`floorplan-s0-201.md`) and S6 (`floorplan-s6-224.md`).
 - **`main.tsx` mounts the Floor for every URL.** `parseFloorHash` already stripped `#`/`#/` and
   `floor/`, so the §2.1 legacy map (`LEGACY_FLOOR_REDIRECTS`) works on bare hashes with no
   change: `useFloorRoute` replaces the hash in place (`history.replaceState`, no history entry).
-  The bare URL becomes `#floor`; `#workspace` docks the agent panel (it opens at `dock`, which a
+  The bare URL becomes `#floor` (`#home` since #301, with the old Home's anchors, `#launch` and
+  unknown hashes: `home-271.md`); `#workspace` docks the agent panel (it opens at `dock`, which a
   phone shows as the bottom sheet); `#settings` opens Connections; `#skills` and
   `#settings/preferences` the Agent sheet; everything else (Home's anchors, the old tabs,
   `#terminal`, unknown) the plain Floor. `Root`/`routes.ts` went; `HOME_SECTIONS` moved into

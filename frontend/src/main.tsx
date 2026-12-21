@@ -10,8 +10,9 @@ import "./styles.css";
 import { initialPageTheme } from "./floor/theme";
 import { LoadBoundary } from "./LoadBoundary";
 
-// Every URL opens the Floor (Floorplan spec §2.1, after S9). It is its own chunk, requested here as
-// the entry runs, so the entry stays React and the base styles and the download starts at once.
+// Every URL opens the Floor's shell (Floorplan spec §2.1): Home on the bare URL (#301), the Floor at
+// #floor. It is its own chunk, requested here as the entry runs, so the entry stays React and the
+// base styles and the download starts at once.
 const floorChunk = import("./floor/FloorRoot");
 const FloorRoot = lazy(() => floorChunk.then((m) => ({ default: m.FloorRoot })));
 

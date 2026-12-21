@@ -4,12 +4,13 @@ Every test serves the built SPA from the live ``DualListenerServer`` (real CSP, 
 Postgres) and drives headless Chrome. This is the one CUJ file for the UI: S9 folded the old
 workstation, Home/Launch, secure-code and v1-loop CUJs into it (Floorplan spec §7.5).
 
-- The shell (#201, S9 #249): the bare URL opens the Floor at ``#floor`` on the live API: the top
-  bar (mark, Connections control, Cmd-K, theme, Agent), a Next line the backend answered, no
-  layout spill and no sideways scroll, at 1440x900 and 390x844, light and dark. Every legacy
-  hash lands on its §2.1 destination in place: ``#workspace`` docks the agent panel,
-  ``#settings`` opens Connections, ``#skills`` and ``#settings/preferences`` the Agent sheet,
-  everything else (Home, Launch, the old tabs, the hidden terminal, unknown) the Floor.
+- The shell (#201, S9 #249): ``#floor`` opens the Floor on the live API: the top bar (mark,
+  Connections control, Cmd-K, theme, Agent), a Next line the backend answered, no layout spill
+  and no sideways scroll, at 1440x900 and 390x844, light and dark. Every legacy hash lands on
+  its §2.1 destination in place: ``#workspace`` docks the agent panel, ``#settings`` opens
+  Connections, ``#skills`` and ``#settings/preferences`` the Agent sheet, the old tabs and the
+  hidden terminal the Floor, and what went to the default (the old Home's anchors, Launch,
+  unknown) Home, as the bare URL does since #301 (the first session starts there).
 - The Connections popover opens from the top bar through the hash and Escape closes it (S0).
 - Both device flows run in it on the live backend (S3, #211): GitHub through the real
   ``GitHubTokenVault`` on a mock github.com, Databricks through the loopback secure-code IdP.
@@ -222,19 +223,20 @@ INSERT INTO codaf.events (team_id, launched_by, factory_id, run_id, source, type
 """
 
 
-# Spec §2.1 after S9 (#249): every old hash lands on the Floor, in place (history.replaceState).
-# hash -> (the Floor's hash, what it opens: an overlay's dialog name, "dock" for the agent panel).
+# Spec §2.1 after S9 (#249): every old hash lands in place (history.replaceState), on the Floor,
+# or on Home when it went to the default (#301, as the bare URL does).
+# hash -> (the landing's hash, what it opens: an overlay's dialog name, "dock" for the agent panel).
 # The old Chat's hash comes last: the docked panel is remembered for the next load.
 _LEGACY_LANDINGS: dict[str, tuple[str, str | None]] = {
-    "#launch": ("#floor", None),
-    "#tracks": ("#floor", None),  # one of Home's section anchors
+    "#launch": ("#home", None),
+    "#tracks": ("#home", None),  # one of the old Home's section anchors
     "#attention": ("#floor", None),
     "#factories": ("#floor", None),
     "#settings": ("#floor/connections", "Connections"),
     "#skills": ("#floor/agent", "Agent"),
     "#settings/preferences": ("#floor/agent", "Agent"),
     "#terminal": ("#floor", None),
-    "#no-such-view": ("#floor", None),
+    "#no-such-view": ("#home", None),
     "#workspace": ("#floor", "dock"),
 }
 
@@ -249,7 +251,7 @@ def _check_legacy_redirects_249(open_page: Any, origin: str, shots: Path) -> lis
             # A fresh load each time (a new query string), never an in-page hash change
             page.goto(f"{origin}/?load={n}{legacy}")
             page.get_by_test_id("floor-shell").wait_for()
-            page.wait_for_function(_NEXT_SETTLED_JS)
+            page.wait_for_function(_HOME_SETTLED_JS if landing == "#home" else _NEXT_SETTLED_JS)
             where = f"{legacy} at {name}"
             assert page.evaluate("location.hash") == landing, where
             if opens in (None, "dock"):
@@ -647,8 +649,8 @@ def test_floor_preview_shell_in_real_chrome(
 
                 for theme in THEMES:
                     for name, size in views(VIEWS).items():
-                        # The bare URL is the Floor (S9, #249): the app's one screen
-                        ctx, page = _open(size, theme, "/")
+                        # The Floor (S9, #249); the bare URL opens Home since #301
+                        ctx, page = _open(size, theme, "/#floor")
                         page.get_by_test_id("floor-shell").wait_for()
                         page.wait_for_function(_NEXT_SETTLED_JS)
                         assert page.evaluate("location.hash") == "#floor", name
@@ -2181,7 +2183,9 @@ def test_floor_first_session_in_real_chrome(
             first, desktop light, in CI). A fresh tab of this browser's tutorial, read live."""
             for theme in THEMES:
                 for name, size in views(VIEWS).items():
-                    ctx, pg = _open_page(browser, origin, seen, size, theme, "/", init=started)
+                    ctx, pg = _open_page(
+                        browser, origin, seen, size, theme, "/#floor", init=started
+                    )
                     pg.wait_for_function(ready, timeout=20_000)
                     assert pg.evaluate("location.hash") == "#floor", f"{step} {name}"
                     assert pg.locator(".fp-next-action").count() <= 1, f"{step} {name}"
@@ -2192,11 +2196,23 @@ def test_floor_first_session_in_real_chrome(
                     seen.csp.extend(pg.evaluate("window.__csp"))
                     ctx.close()
 
-        # 0. The bare URL on an empty install is the tutorial's stage
+        # 0. The bare URL on an empty install is Home (#301): its Next line is the walkthrough's
+        # first step, and its one Lava starts the walkthrough, the tutorial's stage on the Floor
         for theme in THEMES:
             for name, size in views(VIEWS).items():
                 ctx, page = _open_page(browser, origin, seen, size, theme, "/")
+                page.wait_for_function(_HOME_SETTLED_JS)
+                assert page.evaluate("location.hash") == "#home", name
+                home = page.get_by_test_id("home")
+                next_text = home.get_by_test_id("home-next").inner_text()
+                assert "Connect Databricks and GitHub to start." in next_text, name
+                assert page.locator(".fp-home-open, .fp-next-action").count() == 1, name
+                violations = page.evaluate(_FLOOR_VIOLATIONS_JS)
+                assert violations == [], f"Layout overflow on Home in {name}: {violations[:5]}"
+                page.screenshot(path=str(shots / f"301-bare-url-{name}-{theme}.png"))
+                home.get_by_role("link", name="Start the walkthrough").click()
                 page.locator("section.fp-first[data-mode=stage]").wait_for()
+                assert page.evaluate("location.hash") == "#floor", name
                 page.wait_for_function(_station_is("connect", "current"))
                 # The cards act: no Lava at rest, and one composer (the agent panel waits)
                 assert page.locator(".fp-next-action").count() == 0, name
@@ -2210,7 +2226,7 @@ def test_floor_first_session_in_real_chrome(
                 seen.csp.extend(page.evaluate("window.__csp"))
                 ctx.close()
 
-        ctx, page = _open_page(browser, origin, seen, VIEWS["1440x900"], "light", "/")
+        ctx, page = _open_page(browser, origin, seen, VIEWS["1440x900"], "light", "/#floor")
         first = page.locator("section.fp-first")
         first.wait_for()
 
@@ -2682,10 +2698,10 @@ def test_install_claim_states_in_real_chrome(
                     page.locator('#claim[data-state="yours"]').wait_for()
                     assert page.get_by_role("heading", level=1).text_content() == "It's yours"
                     _shoot(page, "claimed", view, theme)
-                    # The claimed install opens on the Floor (S9, #249)
+                    # The claimed install opens on Home, the bare URL (#301)
                     page.get_by_role("link", name="Open PartyFact").click()
-                    page.get_by_test_id("floor-shell").wait_for()
-                    assert page.evaluate("location.hash") == "#floor"
+                    page.get_by_test_id("home").wait_for()
+                    assert page.evaluate("location.hash") == "#home"
                     ctx.close()
 
                     # Someone else, after the claim: the SPA entry is refused with the screen

@@ -8,12 +8,39 @@ Builds on S9 (`floorplan-s9-249.md`). Files: `frontend/src/floor/Home.tsx`, `Int
 - `#home` opens Home; `#home/<overlay>` opens Connections, Agent or Guardrails over it. `FloorRoute`
   gains an optional `home: true` (absent on the Floor), so every existing route literal and
   `toEqual` stays valid. `home` left `LEGACY_FLOOR_REDIRECTS`; the bare URL, Home's old section
-  anchors and `#launch` still open the Floor (S9's default, unchanged).
+  anchors and `#launch` still opened the Floor here (S9's default). #301 flipped that (below).
 - A run is only ever focused on the Floor: `#home/run/<id>` canonicalises to `#floor/run/<id>`,
   and `navigate()` drops `home` for any patch with `focusedRunId`, `repoFilter` or `group` (so
   ⌘K "Show runs for …" from Home lands on the Floor). Going Home clears the run and overlays.
 - The brand link and Open the Floor are real `<a href>`s built with `floorHash`, so a dev
   `?fake=` survives the trip and middle-click works.
+
+## The bare URL opens Home (#301)
+- **Which legacy hashes moved.** The owner asked "why isn't home on /index?". S9's §2.1 table had
+  one row for the default (bare URL, the old Home's anchors, `#launch`) and a fallback (any
+  unknown hash). Those now open `#home`: they were the old Home's own URLs or "wherever the app
+  starts", and Home is both again. The rows that named a Floor thing keep their destination
+  (`#workspace` docks the agent on the Floor, `#attention`/`#factories`/`#terminal` the Floor,
+  `#settings` Connections, `#skills` the Agent sheet).
+- **Bare vs under `#floor`.** `parseFloorHash` now tells `floor` apart from a bare path
+  (`/^floor(?=$|[/?])/`, as `home` already was). The table's `home: true` (and an unknown name)
+  sends a bare hash Home only; under `#floor` it stays the Floor, so `#floor/launch` and
+  `#floor/<unknown>` are unchanged. `#?fake=x` (bare with a query) becomes `#home?fake=x`.
+  Bare Floor paths (`#connections`, `#run/<id>`, `#archive`) still open over the Floor.
+- **Tests that render without a hash land on Home now.** `guardrailsHashFor` builds on the
+  current page, so a card rendered with no hash linked `#home/guardrails/<id>`. In the app the
+  hash is always canonical before anything renders. Put such a test on its page
+  (`replaceState(null, "", "#floor")`) rather than changing the link.
+- **First run.** `useFirstRun` runs in FloorShell on both pages, so Home already gets the
+  walkthrough's line (Connect … with its quiet sign-in) and `stage`. While `stage` is true, Home's
+  one Lava reads "Start the walkthrough" and still links `#floor`, where the stage is. It keys on
+  `stage`, not `holdsPanel`. `holdsPanel` is also true while the runs are unread, which would
+  claim a walkthrough that an install with runs never shows. The label settles with Home's Next
+  line and counts instead.
+- **CUJs.** The first session starts at the bare URL on Home (step 0 shoots `301-bare-url-*`, then
+  clicks Start the walkthrough into the stage). The shell matrix opens `/#floor`, the claim page's
+  "Open PartyFact" (`href="/"`) lands on `#home`, and `_check_legacy_redirects_249` waits on
+  `_HOME_SETTLED_JS` for a Home landing.
 
 ## Home reads nothing itself
 - FloorShell mounts `<Home>` instead of the stage (one ternary; the Floor's block is left
