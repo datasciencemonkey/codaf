@@ -25,6 +25,14 @@
    as ``sandbox-agent``. Claude launches no longer read theirs (``--setting-sources=``, #239);
    the managed drop-in carries the same gateway env and ``apiKeyHelper``.
 
+**Reusable Sandboxes (#290).** ``harden`` runs only steps 1-6, once, when PartyFact creates one
+(and again after a restart: a restart keeps only the home and gives the image's sudo back).
+Before each run in it, ``check_reused`` says whether that hardening is intact, gone (sudo is
+back) or from another PartyFact version, and ``prepare_reused`` checks it again, runs the
+preflight, ends every process an earlier run left, clears what a later process would load on
+its own (Python's user site, Codex's global instructions, the skill dirs), and then does steps
+7-8 for the run.
+
 Exactly two commands ever run as root, both with fixed argv: the install step and the start
 step. The skills step runs after the privilege drop and the preflight, so it cannot run as
 root even by mistake. Every failure raises ``HardeningFailedError``; this never creates or
@@ -42,10 +50,11 @@ import posixpath
 import re
 import time
 from collections.abc import Awaitable, Callable
-from typing import NoReturn
+from typing import Literal, NoReturn, TypeVar
 
+from codaf.execution.reusable import Hardening
 from codaf.execution.worker_bootstrap import files as fixed_files
-from codaf.execution.worker_bootstrap.preflight import run_preflight
+from codaf.execution.worker_bootstrap.preflight import SUDO_ARGV, run_preflight
 from codaf.execution.worker_bootstrap.script import (
     BOOTSTRAP_FAILED_PATH,
     MANAGED_DIRS,
@@ -72,7 +81,9 @@ from codaf.skills.archive import AddedSkill, SkillsArchive, build_worker_skills_
 
 logger = logging.getLogger(__name__)
 
+T = TypeVar("T")
 EXEC_TIMEOUT_SECONDS = 30
+ReusedState = Literal["intact", "missing", "drifted"]
 
 INSTALL_SH = (
     'set -e; install -D -o root -g root -m 0700 "$2" "$3"; rm -f "$2"; '
@@ -145,6 +156,27 @@ for w in data.get("warehouses") or []:
 print(best)
 """
 
+# #290, as sandbox-agent in a reused Sandbox. kill(-1) ends every other process of the uid
+# (never the caller; root's are out of reach), so nothing an earlier run left keeps running, and
+# no process started before a (re)hardening keeps the groups it removed. Then it clears what a
+# later process loads on its own: Python's user site, on the persisted home and read by every
+# python that is not -I (the image's boot-time `ug configure` too, which after a restart runs
+# while sudo is back), and Codex's global instructions. "$1" = start also empties the skill dirs
+# (the run's are unpacked next) and refuses a setuid or setgid file under the home.
+REUSED_RESET_SH = (
+    'kill -KILL -1 2>/dev/null; '
+    'rm -rf -- "$HOME"/.local/lib/python3* "$HOME"/.pfx/AGENTS.md "$HOME"/.pfx/AGENTS.override.md; '
+    '[ "$1" = start ] || { echo PF_OK; exit 0; }; '
+    'rm -rf -- "$HOME/.claude/skills" "$HOME/.agents/skills"; '
+    'f=$(find "$HOME" -xdev -type f -perm /6000 -print -quit 2>/dev/null); '
+    'if [ -n "$f" ]; then echo "PF_FAIL setuid or setgid file under the home"; else echo PF_OK; fi'
+)
+
+
+def reused_reset_argv(phase: Literal["start", "end"]) -> tuple[str, ...]:
+    return ("/bin/sh", "-c", REUSED_RESET_SH, "pf-reset", phase)
+
+
 USER_LAUNCH_PATHS = {
     AgentHarness.CLAUDE: ".claude/settings.json",
     AgentHarness.CODEX: f"{fixed_files.CODEX_HOME_RELATIVE}/config.toml",
@@ -167,6 +199,12 @@ def skills_staging_path(attempt_id: str) -> str:
     if not _STAGING_RE.match(attempt_id):
         raise ValueError("unsafe attempt id")
     return f"/tmp/pf-skills-{attempt_id}.tar.gz"  # noqa: S108 - a path inside the Sandbox
+
+
+def _manifest_sha256(plan: BootstrapPlan) -> str:
+    """The sha256 of the install manifest ``plan`` writes (it lists every other file's hash)."""
+    manifest = next(f for f in plan.files if f.path == fixed_files.INSTALLED_MANIFEST_PATH)
+    return hashlib.sha256(manifest.content).hexdigest()
 
 
 def check_skills_listing(listing: str, archive: SkillsArchive) -> None:
@@ -217,33 +255,168 @@ class SandboxWorkerPreparer:
     async def __call__(
         self, sandbox_client: SandboxClient, attempt: WorkerAttempt
     ) -> PreparedWorker:
-        checks: tuple[PreflightCheck, ...] = ()
-        try:
-            warehouse_id = await self._warehouse(sandbox_client, attempt)
-            plan = BootstrapPlan(
+        checks: list[PreflightCheck] = []
+
+        async def steps() -> None:
+            await self._root(sandbox_client, attempt, checks)
+            await self._user_steps(sandbox_client, attempt)
+
+        await self._mapped(attempt, checks, steps())
+        return PreparedWorker(
+            attempt=attempt, preflight=tuple(checks), agent_binary=AGENT_BINARIES[attempt.harness]
+        )
+
+    # --- reusable Sandboxes (#290) ------------------------------------------------------------
+
+    async def harden(
+        self, sandbox_client: SandboxClient, attempt: WorkerAttempt, *, reused: bool = False
+    ) -> Hardening:
+        """Steps 1-6 only, for a reusable Sandbox's own bootstrap ``attempt`` (``shared_sandbox``).
+
+        ``reused``: the Sandbox already hosted runs and restarted (its home kept, sudo back), so
+        everything an earlier run left running is ended and cleared first.
+        """
+        if not attempt.shared_sandbox or attempt.approved_commands:
+            raise ValueError("a reusable Sandbox's bootstrap is shared and has no approvals")
+        checks: list[PreflightCheck] = []
+
+        async def steps() -> Hardening:
+            if reused:
+                await self._reset_reused(sandbox_client, attempt, "start")
+            warehouse_id, plan = await self._root(sandbox_client, attempt, checks)
+            return Hardening(
                 attempt_id=attempt.attempt_id,
-                files=fixed_files.render_fixed_files(attempt, self.settings, warehouse_id),
+                run_id=attempt.run_id,
+                run_folder=attempt.run_folder,
+                warehouse_id=warehouse_id,
+                manifest_sha256=_manifest_sha256(plan),
             )
-            await self._install_and_start(sandbox_client, attempt, render_bootstrap_script(plan))
-            await self._await_sentinel(sandbox_client, attempt)
-            await self._verify_installed(sandbox_client, attempt, plan)
-            checks = await run_preflight(sandbox_client, attempt.sandbox_id)
-            ensure_preflight_passed(attempt, checks)
+
+        return await self._mapped(attempt, checks, steps())
+
+    async def check_reused(
+        self, sandbox_client: SandboxClient, attempt: WorkerAttempt, hardening: Hardening
+    ) -> ReusedState:
+        """Before a run in a reused Sandbox: is its one hardening still in place?
+
+        ``intact``: every installed file matches what this PartyFact would install. ``missing``:
+        the image's sudo is back (a restart reset everything but the home), so it can be hardened
+        again. ``drifted``: it holds another PartyFact version's hardening and sudo is gone, so
+        only a restart lets it be hardened again. Anything else (files changed, sudo gone) fails
+        closed with ``HardeningFailedError``.
+        """
+        own = self._shared_attempt(attempt, hardening)
+
+        async def state() -> ReusedState:
+            plan = self._plan(own, hardening.warehouse_id)
+            if _manifest_sha256(plan) != hardening.manifest_sha256:
+                return "missing" if await self._sudo_works(sandbox_client, own) else "drifted"
+            try:
+                await self._verify_installed(sandbox_client, own, plan)
+            except HardeningFailedError:
+                if await self._sudo_works(sandbox_client, own):
+                    return "missing"
+                self._fail(attempt, "its guardrails are missing or were changed, and sudo is gone")
+            return "intact"
+
+        return await self._mapped(attempt, [], state())
+
+    async def prepare_reused(
+        self, sandbox_client: SandboxClient, attempt: WorkerAttempt, hardening: Hardening
+    ) -> PreparedWorker:
+        """Prepare ``attempt`` (a run) in a reused Sandbox whose ``hardening`` is intact."""
+        if attempt.approved_commands:
+            raise HardeningFailedError(
+                attempt.attempt_id, (), "approved commands are installed as root: a new Sandbox"
+            )
+        own = self._shared_attempt(attempt, hardening)
+        checks: list[PreflightCheck] = []
+
+        async def steps() -> None:
+            plan = self._plan(own, hardening.warehouse_id)
+            if _manifest_sha256(plan) != hardening.manifest_sha256:
+                self._fail(attempt, "its guardrails are from another PartyFact version")
+            await self._verify_installed(sandbox_client, own, plan)
+            checks.extend(await run_preflight(sandbox_client, attempt.sandbox_id))
+            ensure_preflight_passed(attempt, tuple(checks))
             await self._check_workdir(sandbox_client, attempt)
-            await self._install_skills(sandbox_client, attempt)
-            await self._write_launch_file(sandbox_client, attempt)
+            await self._reset_reused(sandbox_client, attempt, "start")
+            await self._user_steps(sandbox_client, attempt)
+
+        await self._mapped(attempt, checks, steps())
+        return PreparedWorker(
+            attempt=attempt, preflight=tuple(checks), agent_binary=AGENT_BINARIES[attempt.harness]
+        )
+
+    @staticmethod
+    def _shared_attempt(attempt: WorkerAttempt, hardening: Hardening) -> WorkerAttempt:
+        """The reusable Sandbox's own bootstrap attempt, rebuilt from its record."""
+        return WorkerAttempt(
+            run_id=hardening.run_id,
+            attempt_id=hardening.attempt_id,
+            sandbox_id=attempt.sandbox_id,
+            harness=AgentHarness.CLAUDE,  # the root files do not depend on the harness
+            workspace_host=attempt.workspace_host,
+            run_folder=hardening.run_folder,
+            shared_sandbox=True,
+        )
+
+    async def _sudo_works(self, client: SandboxClient, attempt: WorkerAttempt) -> bool:
+        res = await client.exec(attempt.sandbox_id, SUDO_ARGV, timeout_seconds=EXEC_TIMEOUT_SECONDS)
+        return res.exit_code == 0
+
+    async def _reset_reused(
+        self, client: SandboxClient, attempt: WorkerAttempt, phase: Literal["start", "end"]
+    ) -> None:
+        out = (await self._exec(client, attempt, reused_reset_argv(phase), "reset")).strip()
+        if out != "PF_OK":
+            self._fail(attempt, _short(out.removeprefix("PF_FAIL ")) or "reset failed")
+
+    # --- shared steps -------------------------------------------------------------------------
+
+    def _plan(self, attempt: WorkerAttempt, warehouse_id: str) -> BootstrapPlan:
+        return BootstrapPlan(
+            attempt_id=attempt.attempt_id,
+            files=fixed_files.render_fixed_files(attempt, self.settings, warehouse_id),
+        )
+
+    async def _root(
+        self, client: SandboxClient, attempt: WorkerAttempt, checks: list[PreflightCheck]
+    ) -> tuple[str, BootstrapPlan]:
+        """Steps 1-6: the root bootstrap, its verification and the preflight."""
+        warehouse_id = await self._warehouse(client, attempt)
+        plan = self._plan(attempt, warehouse_id)
+        await self._install_and_start(client, attempt, render_bootstrap_script(plan))
+        await self._await_sentinel(client, attempt)
+        await self._verify_installed(client, attempt, plan)
+        checks.extend(await run_preflight(client, attempt.sandbox_id))
+        ensure_preflight_passed(attempt, tuple(checks))
+        await self._check_workdir(client, attempt)
+        return warehouse_id, plan
+
+    async def _user_steps(self, client: SandboxClient, attempt: WorkerAttempt) -> None:
+        """Steps 7-8, as ``sandbox-agent``, after the privilege drop and the preflight."""
+        await self._install_skills(client, attempt)
+        await self._write_launch_file(client, attempt)
+
+    @staticmethod
+    async def _mapped(
+        attempt: WorkerAttempt, checks: list[PreflightCheck], steps: Awaitable[T]
+    ) -> T:
+        """Every failure is ``HardeningFailedError`` for ``attempt``."""
+        try:
+            return await steps
         except HardeningFailedError:
             raise
         except Exception as exc:  # noqa: BLE001 - every failure is hardening_failed
+            done = tuple(checks)
             if not isinstance(exc, SandboxClientError | ValueError):
-                detail = f"unexpected {type(exc).__name__}"
-                raise HardeningFailedError(attempt.attempt_id, checks, detail) from exc
+                raise HardeningFailedError(
+                    attempt.attempt_id, done, f"unexpected {type(exc).__name__}"
+                ) from exc
             raise HardeningFailedError(
-                attempt.attempt_id, checks, f"{type(exc).__name__}: {_short(str(exc))}"
+                attempt.attempt_id, done, f"{type(exc).__name__}: {_short(str(exc))}"
             ) from exc
-        return PreparedWorker(
-            attempt=attempt, preflight=checks, agent_binary=AGENT_BINARIES[attempt.harness]
-        )
 
     # --- steps ---------------------------------------------------------------------------
 

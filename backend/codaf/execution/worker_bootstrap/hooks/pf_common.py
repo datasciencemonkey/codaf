@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import pwd
+import re
 import signal
 import subprocess
 import time
@@ -171,10 +172,32 @@ def post_json(
     return out
 
 
-def append_jsonl(cfg: dict[str, Any], filename: str, record: dict[str, Any]) -> None:
-    """Best-effort append to ``<run_folder>/<filename>``. Convenience only, not an audit record."""
+_RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
+
+
+def log_folder(cfg: dict[str, Any]) -> str | None:
+    """The run folder this hook logs into.
+
+    A reused Sandbox (#290, ``shared_sandbox`` in its root config) hosts many runs, but its root
+    config was written once, by its own bootstrap. So the run's folder comes from the wrapper's
+    ``CODAF_RUN_FOLDER``, and only a sibling of the configured folder is taken: these logs are
+    convenience (the agent can write its run folder anyway), and never land anywhere else.
+    """
     folder = cfg.get("run_folder")
     if not isinstance(folder, str) or not folder.startswith("/"):
+        return None
+    if cfg.get("shared_sandbox") is True:
+        env = os.environ.get("CODAF_RUN_FOLDER", "")
+        parent, name = os.path.split(env)
+        if parent and parent == os.path.dirname(folder) and _RUN_ID.match(name):
+            return env
+    return folder
+
+
+def append_jsonl(cfg: dict[str, Any], filename: str, record: dict[str, Any]) -> None:
+    """Best-effort append to ``<run_folder>/<filename>``. Convenience only, not an audit record."""
+    folder = log_folder(cfg)
+    if folder is None:
         return
     line = json.dumps({"ts": time.time(), "attempt_id": cfg.get("attempt_id"), **record})
     try:

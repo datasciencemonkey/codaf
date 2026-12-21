@@ -1,0 +1,269 @@
+"""Reusable Sandboxes and the owner's Sandbox setting (#290): the Lakebase side.
+
+The owner picks one global mode: a new Sandbox for each run (``new_each_run``, the default:
+no row), or ``reuse`` one Sandbox that PartyFact created and hardened (``codaf.
+reusable_sandboxes``). The record is written before the Sandbox exists, under the id the
+Sandbox is then created with, so ownership always comes from this row and never from a name
+alone. Sandboxes PartyFact did not create are never listed here, so never touched.
+
+Lifecycle of a record: ``creating`` (the worker creates it with persistence on and runs the
+root bootstrap and hardening once), then ``ready`` or ``failed``; ``deleted`` once the owner
+deletes it (the row stays: it is the audit record). No PartyFact path deletes a reusable
+Sandbox by itself (``SandboxClient.delete`` refuses its id). A deleted or failed Sandbox that
+the setting points at sends the setting back to ``new_each_run``.
+
+Runs in a reused Sandbox go one at a time: a queued run waits while another run of the owner
+is dispatched, running or publishing in it, or while it is being created.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from typing import Any, Literal
+
+from codaf.interfaces.sandbox import is_reusable_sandbox_name, new_reusable_sandbox_name
+
+Mode = Literal["new_each_run", "reuse"]
+MODE_NEW: Mode = "new_each_run"
+MODE_REUSE: Mode = "reuse"
+STATUS_CREATING = "creating"
+STATUS_READY = "ready"
+STATUS_FAILED = "failed"
+STATUS_DELETED = "deleted"
+# The states a run holds its Sandbox in (the worker's in-flight states, loop._IN_FLIGHT_STATES)
+BUSY_RUN_STATES = ("dispatched", "running", "publishing")
+# A few are plenty for one owner; each one runs (and costs) until it idles out
+MAX_REUSABLE_SANDBOXES = 3
+# Stopped after this long without a run or the owner in it. A stop is not a delete: persistence
+# keeps its home, and the next run starts it again (#290).
+REUSABLE_IDLE_TIMEOUT_SECONDS = 4 * 3600
+REASON_MAX_CHARS = 500
+
+_BOX_COLUMNS = (
+    "sandbox_id, owner_user, status, status_reason, hardening, created_at, ready_at, deleted_at"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Hardening:
+    """What a reusable Sandbox's one root bootstrap installed, so each later run can check it.
+
+    ``attempt_id``/``run_id``/``run_folder`` are the bootstrap's own (a pseudo run, never a
+    ``codaf.runs`` row); ``manifest_sha256`` is the sha256 of the install manifest it wrote,
+    which also covers every installed file's hash.
+    """
+
+    attempt_id: str
+    run_id: str
+    run_folder: str
+    warehouse_id: str
+    manifest_sha256: str
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), sort_keys=True)
+
+    @classmethod
+    def from_json(cls, raw: Any) -> Hardening | None:
+        data = json.loads(raw) if isinstance(raw, str | bytes) else raw
+        if not isinstance(data, dict):
+            return None
+        try:
+            return cls(**{k: str(data[k]) for k in cls.__slots__})  # type: ignore[attr-defined]
+        except KeyError:
+            return None
+
+
+@dataclass(frozen=True, slots=True)
+class ReusableBox:
+    """One ``codaf.reusable_sandboxes`` row. Its id and its name are the same string."""
+
+    sandbox_id: str
+    owner_user: str
+    status: str
+    status_reason: str | None
+    hardening: Hardening | None
+    created_at: datetime
+    ready_at: datetime | None
+    deleted_at: datetime | None
+
+    @property
+    def name(self) -> str:
+        return self.sandbox_id
+
+    @property
+    def hardening_run_id(self) -> str:
+        """The bootstrap's pseudo run id (``box-<hex>``): names its run folder."""
+        return self.sandbox_id.removeprefix("pf-")
+
+
+def _box(row: tuple[Any, ...]) -> ReusableBox:
+    return ReusableBox(
+        sandbox_id=str(row[0]),
+        owner_user=str(row[1]),
+        status=str(row[2]),
+        status_reason=row[3],
+        hardening=Hardening.from_json(row[4]) if row[4] is not None else None,
+        created_at=row[5],
+        ready_at=row[6],
+        deleted_at=row[7],
+    )
+
+
+def short_reason(text: str) -> str:
+    return " ".join(str(text).split())[:REASON_MAX_CHARS]
+
+
+async def get_setting(conn: Any, owner: str) -> tuple[Mode, str | None]:
+    """``(mode, sandbox_id)``; no row is ``new_each_run``."""
+    cur = await conn.execute(
+        "SELECT mode, sandbox_id FROM codaf.sandbox_settings WHERE owner_user = %s", (owner,)
+    )
+    row = await cur.fetchone()
+    if row is None:
+        return MODE_NEW, None
+    return (MODE_REUSE if row[0] == MODE_REUSE else MODE_NEW), row[1]
+
+
+async def set_setting(
+    conn: Any, *, owner: str, team_id: str, mode: Mode, sandbox_id: str | None
+) -> None:
+    await conn.execute(
+        """
+        INSERT INTO codaf.sandbox_settings
+          (owner_user, team_id, launched_by, factory_id, mode, sandbox_id, updated_at)
+        VALUES (%s, %s, %s, NULL, %s, %s, NOW())
+        ON CONFLICT (owner_user) DO UPDATE
+        SET mode = EXCLUDED.mode, sandbox_id = EXCLUDED.sandbox_id, updated_at = NOW()
+        WHERE (codaf.sandbox_settings.mode, codaf.sandbox_settings.sandbox_id)
+              IS DISTINCT FROM (EXCLUDED.mode, EXCLUDED.sandbox_id)
+        """,
+        (owner, team_id, owner, mode, sandbox_id if mode == MODE_REUSE else None),
+    )
+
+
+async def list_boxes(conn: Any, owner: str) -> list[ReusableBox]:
+    """The owner's reusable Sandboxes that are not deleted, oldest first."""
+    cur = await conn.execute(
+        f"SELECT {_BOX_COLUMNS} FROM codaf.reusable_sandboxes "  # noqa: S608 - constant columns
+        "WHERE owner_user = %s AND status <> 'deleted' ORDER BY created_at, sandbox_id",
+        (owner,),
+    )
+    return [_box(r) for r in await cur.fetchall()]
+
+
+async def get_box(conn: Any, owner: str, name: str, *, for_update: bool = False) -> (
+    ReusableBox | None
+):
+    """The owner's record for ``name``, deleted ones included; None for anything else."""
+    if not is_reusable_sandbox_name(name):
+        return None
+    lock = " FOR UPDATE" if for_update else ""
+    cur = await conn.execute(
+        f"SELECT {_BOX_COLUMNS} FROM codaf.reusable_sandboxes "  # noqa: S608 - constant columns
+        f"WHERE sandbox_id = %s AND owner_user = %s{lock}",
+        (name, owner),
+    )
+    row = await cur.fetchone()
+    return _box(row) if row is not None else None
+
+
+async def get_box_by_id(conn: Any, sandbox_id: str) -> ReusableBox | None:
+    cur = await conn.execute(
+        f"SELECT {_BOX_COLUMNS} FROM codaf.reusable_sandboxes "  # noqa: S608 - constant columns
+        "WHERE sandbox_id = %s",
+        (sandbox_id,),
+    )
+    row = await cur.fetchone()
+    return _box(row) if row is not None else None
+
+
+async def create_box(conn: Any, *, owner: str, team_id: str) -> ReusableBox | None:
+    """A new ``creating`` record, or the owner's one still being created (idempotent).
+
+    None when the owner already has ``MAX_REUSABLE_SANDBOXES`` that are not deleted.
+    """
+    boxes = await list_boxes(conn, owner)
+    creating = [b for b in boxes if b.status == STATUS_CREATING]
+    if creating:
+        return creating[0]
+    if len(boxes) >= MAX_REUSABLE_SANDBOXES:
+        return None
+    cur = await conn.execute(
+        f"""
+        INSERT INTO codaf.reusable_sandboxes
+          (sandbox_id, owner_user, team_id, launched_by, factory_id, status)
+        VALUES (%s, %s, %s, %s, NULL, 'creating')
+        RETURNING {_BOX_COLUMNS}
+        """,  # noqa: S608 - constant columns
+        (new_reusable_sandbox_name(), owner, team_id, owner),
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    return _box(row)
+
+
+async def in_use_by(conn: Any, sandbox_id: str) -> str | None:
+    """The run that holds the Sandbox now (dispatched, running or publishing in it), or None."""
+    cur = await conn.execute(
+        """
+        SELECT run_id FROM codaf.runs
+        WHERE sandbox_id = %s AND state = ANY(%s::text[])
+        ORDER BY started_at LIMIT 1
+        """,
+        (sandbox_id, list(BUSY_RUN_STATES)),
+    )
+    row = await cur.fetchone()
+    return str(row[0]) if row is not None else None
+
+
+async def fall_back_from(conn: Any, sandbox_id: str) -> None:
+    """A setting that points at ``sandbox_id`` goes back to a new Sandbox for each run."""
+    await conn.execute(
+        """
+        UPDATE codaf.sandbox_settings
+        SET mode = 'new_each_run', sandbox_id = NULL, updated_at = NOW()
+        WHERE sandbox_id = %s
+        """,
+        (sandbox_id,),
+    )
+
+
+async def mark_deleted(conn: Any, *, sandbox_id: str, deleted_by: str) -> None:
+    """The owner deleted it: the row stays as the audit record; the setting falls back."""
+    await fall_back_from(conn, sandbox_id)
+    await conn.execute(
+        """
+        UPDATE codaf.reusable_sandboxes
+        SET status = 'deleted', deleted_at = NOW(), deleted_by = %s, updated_at = NOW()
+        WHERE sandbox_id = %s AND status <> 'deleted'
+        """,
+        (deleted_by, sandbox_id),
+    )
+
+
+async def reuse_box_for(conn: Any, owner: str) -> ReusableBox | None:
+    """The reusable Sandbox the owner's setting picks, or None for a new one each run."""
+    mode, sandbox_id = await get_setting(conn, owner)
+    if mode != MODE_REUSE or sandbox_id is None:
+        return None
+    return await get_box_by_id(conn, sandbox_id)
+
+
+async def waiting_for(conn: Any) -> dict[str, str]:
+    """Owner -> the reusable Sandbox their queued runs wait for now (busy, or being created)."""
+    cur = await conn.execute(
+        """
+        SELECT s.owner_user, b.sandbox_id
+        FROM codaf.sandbox_settings s
+        JOIN codaf.reusable_sandboxes b ON b.sandbox_id = s.sandbox_id
+        WHERE s.mode = 'reuse'
+          AND (b.status = 'creating' OR EXISTS (
+                SELECT 1 FROM codaf.runs r
+                WHERE r.sandbox_id = b.sandbox_id AND r.state = ANY(%s::text[])
+          ))
+        """,
+        (list(BUSY_RUN_STATES),),
+    )
+    return {str(owner): str(box) for owner, box in await cur.fetchall()}

@@ -165,6 +165,9 @@ class WorkerAttempt:
     run_folder: str
     approved_commands: tuple[ApprovedCommand, ...] = ()
     track: Track | None = None
+    # #290: the one bootstrap of a reusable Sandbox, whose root config then serves every run in
+    # it (its hooks log into each run's own folder, ``pf_common.log_folder``)
+    shared_sandbox: bool = False
 
     @property
     def approved_command_hashes(self) -> frozenset[str]:
