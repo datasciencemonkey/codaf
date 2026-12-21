@@ -13,7 +13,6 @@ import { useLiveSync, useSession } from "../state/useSession";
 import { AgentSheet } from "./AgentSheet";
 import { ConnectionsPopover } from "./ConnectionsPopover";
 import { connectionsSummary } from "./connectionsText";
-import { RunRow } from "./FloorRows";
 import { floorModel } from "./floorModel";
 import { NeedsYou } from "./NeedsYou";
 import { NextLine } from "./NextLine";
@@ -23,9 +22,8 @@ import { Section } from "./Section";
 import { TopBar } from "./TopBar";
 import { useFloorRoute } from "./useFloorRoute";
 import "./floor.css";
-
-/** Shipped is the history (spec §2.3): the newest few, then "Show all". */
-const SHIPPED_PREVIEW = 5;
+// After floor.css: the runs surface's own sheet layers over the shell's
+import { Floor } from "./Floor";
 
 const secondsSince = (iso: string | null | undefined, now: number) =>
   iso ? Math.max(0, Math.floor((now - Date.parse(iso)) / 1000)) : null;
@@ -47,7 +45,6 @@ export function FloorShell() {
   const route = useFloorRoute();
   const { theme, toggleTheme } = useThemeMode();
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [showAllShipped, setShowAllShipped] = useState(false);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -62,13 +59,6 @@ export function FloorShell() {
 
   const model = useMemo(() => floorModel(runs.view, approvals.pending), [runs.view, approvals.pending]);
   useAttentionTitle(model.waiting.length);
-  // A repo filter narrows the runs, never what needs the owner (§2.3, D1)
-  const inRepo = <T extends { repo: string }>(list: T[]) =>
-    route.repoFilter ? list.filter((r) => r.repo === route.repoFilter) : list;
-  const working = inRepo(model.working);
-  const shipped = inRepo(model.shipped);
-  const stopped = inRepo(model.stopped);
-
   const now = Date.now();
   const ready = session.loadState !== "loading";
   // A view that could not be read means the Floor cannot know: never "Nothing needed from you"
@@ -143,9 +133,13 @@ export function FloorShell() {
       run: togglePause,
     },
     { id: "floor-workstation", group: "Go to", label: "Open the workstation", run: () => (window.location.hash = "#attention") },
+    ...(runs.view?.repos ?? []).map((r) => ({
+      id: `floor-repo-${r.repo}`,
+      group: "View",
+      label: `Show runs for ${r.repo}`,
+      run: () => navigate({ repoFilter: r.repo }),
+    })),
   ];
-
-  const visibleShipped = showAllShipped ? shipped : shipped.slice(0, SHIPPED_PREVIEW);
 
   return (
     <>
@@ -183,58 +177,16 @@ export function FloorShell() {
                 onOpenRun={(runId) => navigate({ focusedRunId: runId })}
               />
 
-              <Section id="working" label="Working" count={working.length}>
-                {working.length === 0 ? (
-                  <p className="fp-empty">Nothing is running.</p>
-                ) : (
-                  <ul className="fp-rows">
-                    {working.map((r) => (
-                      <RunRow key={r.run_id} run={r} now={now} allowedHosts={allowedHosts} />
-                    ))}
-                  </ul>
-                )}
-              </Section>
-
-              <Section id="shipped" label="Shipped" count={route.repoFilter ? shipped.length : model.shippedTotal}>
-                {shipped.length === 0 ? (
-                  <p className="fp-empty">Pull requests land here.</p>
-                ) : (
-                  <>
-                    <ul className="fp-rows">
-                      {visibleShipped.map((r) => (
-                        <RunRow key={r.run_id} run={r} now={now} allowedHosts={allowedHosts} />
-                      ))}
-                    </ul>
-                    {shipped.length > SHIPPED_PREVIEW && (
-                      <button
-                        type="button"
-                        className="fp-text-btn"
-                        aria-expanded={showAllShipped}
-                        onClick={() => setShowAllShipped((all) => !all)}
-                      >
-                        {showAllShipped ? "Show fewer" : `Show all ${shipped.length}`}
-                      </button>
-                    )}
-                  </>
-                )}
-              </Section>
-
-              {stopped.length > 0 && (
-                <details className="fp-stopped">
-                  <summary className="fp-stopped-head">
-                    <svg className="fp-chevron" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true">
-                      <path d="M3.5 2.5 6 5 3.5 7.5" fill="none" stroke="currentColor" strokeWidth="1.25" />
-                    </svg>
-                    <span className="fp-label">Stopped</span>
-                    <span className="fp-count">{stopped.length}</span>
-                  </summary>
-                  <ul className="fp-rows">
-                    {stopped.map((r) => (
-                      <RunRow key={r.run_id} run={r} now={now} allowedHosts={allowedHosts} />
-                    ))}
-                  </ul>
-                </details>
-              )}
+              <Floor
+                session={session}
+                view={runs.view}
+                working={model.working}
+                shipped={model.shipped}
+                stopped={model.stopped}
+                route={route}
+                now={now}
+                allowedHosts={allowedHosts}
+              />
             </>
           )}
         </main>

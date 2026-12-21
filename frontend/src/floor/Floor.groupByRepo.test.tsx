@@ -1,0 +1,76 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { ApiProvider } from "../api/context";
+import { createFakeApi, type FakeApi } from "../api/fake";
+import { FloorShell } from "./FloorShell";
+
+// Floorplan S1 (#209), spec §2.3 and D1: people start many runs at once and watch one repo.
+// Across two or more repos a repo bar appears: chips that filter the runs (never what needs the
+// owner) and a Group control. Grouped by repo, each repo is a lane with its own counts.
+
+function renderFloor(api: FakeApi, hash = "#floor") {
+  window.history.replaceState(null, "", hash);
+  return render(
+    <ApiProvider api={api}>
+      <FloorShell />
+    </ApiProvider>
+  );
+}
+
+const settled = () => waitFor(() => expect(screen.getByTestId("next-line").textContent).not.toContain("Checking"));
+const chips = () => screen.queryByRole("group", { name: "Show runs for" });
+const needsCount = () => screen.getByRole("region", { name: /^Needs you/ }).querySelector(".fp-count")?.textContent;
+
+describe("Floor grouped and filtered by repo", () => {
+  afterEach(() => {
+    window.history.replaceState(null, "", window.location.pathname);
+    window.localStorage.clear();
+  });
+
+  it("shows the repo bar only across two or more repos; a chip filters the runs, never Needs you", async () => {
+    const single = renderFloor(createFakeApi("runsInFlight"));
+    await settled();
+    expect(chips()).toBeNull();
+    single.unmount();
+
+    renderFloor(createFakeApi("multiRepo"));
+    await settled();
+    // Ordered by what needs the owner, then what is working; each counts its unfinished runs
+    expect(within(chips()!).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
+      "All repos: 8 unfinished",
+      "acme/mcp-server: 4 unfinished, needs you",
+      "acme/connector: 3 unfinished, needs you",
+      "acme/share: 1 unfinished",
+    ]);
+    const before = needsCount();
+    fireEvent.click(within(chips()!).getByRole("button", { name: /^acme\/share/ }));
+    expect(window.location.hash).toBe("#floor?repo=acme%2Fshare");
+    expect(within(chips()!).getByRole("button", { name: /^acme\/share/ }).getAttribute("aria-pressed")).toBe("true");
+    const working = screen.getByRole("region", { name: /^Working/ });
+    expect(within(working).getAllByRole("button", { name: /·/ }).map((b) => b.textContent)).toEqual(["acme/share · validate the share"]);
+    expect(needsCount()).toBe(before);
+  });
+
+  it("groups into lanes in chip order with their own counts; an idle lane starts folded and pages its own history", async () => {
+    const api = createFakeApi("prShipped");
+    renderFloor(api);
+    await settled();
+    fireEvent.click(screen.getByRole("radio", { name: "Repo" }));
+    expect(window.location.hash).toBe("#floor?group=repo");
+    expect(window.localStorage.getItem("pf-floor-group")).toBe("repo");
+
+    const lanes = [...document.querySelectorAll<HTMLElement>("[data-lane]")];
+    expect(lanes.map((l) => [l.dataset.lane, l.querySelector(".fp-lane-counts")?.textContent])).toEqual([
+      ["acme/connector", "needs you 0 · working 1 · shipped 6"],
+      ["acme/mcp-server", "needs you 0 · working 0 · shipped 6"],
+    ]);
+    // Inside a lane the repo is left out: what the run checks gets the room
+    expect(within(lanes[0]).getByRole("button", { name: "SQL warehouse warm-up" })).toBeTruthy();
+    const idle = within(lanes[1]).getByRole("button", { name: "acme/mcp-server" });
+    expect(idle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(idle);
+    expect(lanes[1].querySelectorAll(".fp-run-ledger")).toHaveLength(2);
+    await act(async () => fireEvent.click(within(lanes[1]).getByRole("button", { name: "Show all 6" })));
+    await waitFor(() => expect(lanes[1].querySelectorAll(".fp-run-ledger")).toHaveLength(6));
+  });
+});

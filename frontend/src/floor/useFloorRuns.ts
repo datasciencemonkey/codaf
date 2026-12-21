@@ -1,0 +1,152 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useApi } from "../api/context";
+import type { RunState, RunsView, RunView } from "../api/types";
+import type { Session } from "../state/useSession";
+import { announcement, bayLabel } from "./runsModel";
+
+/**
+ * The runs surface's own state (Floorplan S1, #209). Reads go through the api's view client and
+ * writes through the existing `api.runs` write routes (CSRF from the session); nothing here
+ * calls the network itself.
+ */
+
+/* ---------------------------------------------------------------- Cancel, Try again */
+
+export interface BayActions {
+  busyRunId: string | null;
+  cancel(run: RunView): void;
+  retry(run: RunView): void;
+}
+
+/**
+ * Cancel and Try again (spec §2.3), then one full refresh so the bay moves where it now
+ * belongs. A cancel says nothing on success: the bay moves to Stopped and the live region says
+ * it. A retry says that the run is queued, since the new attempt is a new bay.
+ */
+export function useBayActions(session: Session): BayActions {
+  const { api, csrfToken, notify, refreshAll } = session;
+  const [busyRunId, setBusyRunId] = useState<string | null>(null);
+
+  const act = useCallback(
+    async (run: RunView, kind: "cancel" | "retry") => {
+      setBusyRunId(run.run_id);
+      try {
+        const reply = kind === "cancel" ? await api.runs.cancel(run.run_id, csrfToken) : await api.runs.retry(run.run_id, csrfToken);
+        if (!reply.ok) return notify(reply.error, "err");
+        if (kind === "retry") notify(`Run ${bayLabel(run.seq)} is queued to try again.`);
+        await refreshAll();
+      } catch {
+        notify("Couldn't reach PartyFact. Try again.", "err");
+      } finally {
+        setBusyRunId(null);
+      }
+    },
+    [api, csrfToken, notify, refreshAll]
+  );
+
+  return {
+    busyRunId,
+    cancel: useCallback((run: RunView) => void act(run, "cancel"), [act]),
+    retry: useCallback((run: RunView) => void act(run, "retry"), [act]),
+  };
+}
+
+/* ---------------------------------------------------------------- the Shipped history */
+
+interface Page {
+  runs: RunView[];
+  cursor: string | null;
+  loading: boolean;
+}
+
+export interface ShippedHistory {
+  /** The older shipped runs loaded for a scope ("" for every repo, else one repo). */
+  older(scope: string): RunView[];
+  /** Whether a further page exists; `unknown` answers before the scope's first page loads. */
+  hasMore(scope: string, unknown: boolean): boolean;
+  loading(scope: string): boolean;
+  /** Load the scope's next page. `firstCursor` starts paging after a page already on screen. */
+  load(scope: string, firstCursor: string | null): void;
+}
+
+/**
+ * Shipped is the history (brief #7): the Floor's read holds the newest page, and "Show all"
+ * pages back through the contract's opaque `shipped_cursor`, for every repo or for one lane.
+ */
+export function useShippedHistory(): ShippedHistory {
+  const api = useApi();
+  const [pages, setPages] = useState<Record<string, Page>>({});
+  const pagesRef = useRef(pages);
+  pagesRef.current = pages;
+
+  const load = useCallback(
+    (scope: string, firstCursor: string | null) => {
+      const current = pagesRef.current[scope];
+      if (current?.loading || (current && current.cursor === null)) return;
+      const cursor = current ? current.cursor : firstCursor;
+      setPages((p) => ({ ...p, [scope]: { runs: current?.runs ?? [], cursor, loading: true } }));
+      api.views
+        .listRuns({ repo: scope || undefined, shippedCursor: cursor ?? undefined })
+        .then((view: RunsView) => {
+          const shipped = view.runs.filter((r) => r.pr !== null);
+          setPages((p) => ({ ...p, [scope]: { runs: [...(p[scope]?.runs ?? []), ...shipped], cursor: view.shipped_cursor, loading: false } }));
+        })
+        .catch(() => setPages((p) => ({ ...p, [scope]: { runs: p[scope]?.runs ?? [], cursor, loading: false } })));
+    },
+    [api]
+  );
+
+  return {
+    older: (scope) => pages[scope]?.runs ?? [],
+    hasMore: (scope, unknown) => (pages[scope] ? pages[scope].cursor !== null : unknown),
+    loading: (scope) => pages[scope]?.loading ?? false,
+    load,
+  };
+}
+
+/* ---------------------------------------------------------------- a focused run off the list */
+
+/**
+ * The focused run when it is not one of the rows on screen (a stopped run waiting in Needs you,
+ * an old shipped run, a deep link): read on its own with `getRun`, again on every refresh of the
+ * Floor (`version`). `missing` when the run is gone.
+ */
+export function useFocusedRun(runId: string | null, onScreen: boolean, version: unknown): { run: RunView | null; missing: boolean } {
+  const api = useApi();
+  const [state, setState] = useState<{ id: string; run: RunView | null; missing: boolean } | null>(null);
+  const wanted = runId && !onScreen ? runId : null;
+
+  useEffect(() => {
+    if (!wanted) return;
+    let live = true;
+    api.views
+      .getRun(wanted)
+      .then((run) => live && setState({ id: wanted, run, missing: false }))
+      .catch((err: { status?: number }) => live && setState((s) => ({ id: wanted, run: s?.id === wanted ? s.run : null, missing: err?.status === 404 })));
+    return () => {
+      live = false;
+    };
+  }, [api, wanted, version]);
+
+  if (!wanted || state?.id !== wanted) return { run: null, missing: false };
+  return { run: state.run, missing: state.missing };
+}
+
+/* ---------------------------------------------------------------- the live region */
+
+/**
+ * The sentence a polite live region says when a run it has seen ships, stops or is cancelled
+ * (§4.2 #12–14: "Pull request opened for <repo>."). The first read only learns the states.
+ */
+export function useRunAnnouncer(runs: readonly RunView[] | undefined): string {
+  const seen = useRef<Map<string, RunState> | null>(null);
+  const [message, setMessage] = useState("");
+  useEffect(() => {
+    if (!runs) return;
+    const before = seen.current;
+    const said = before ? runs.map((r) => announcement(before.get(r.run_id), r)).filter((m): m is string => m !== null) : [];
+    seen.current = new Map(runs.map((r) => [r.run_id, r.state]));
+    if (said.length) setMessage(said.join(" "));
+  }, [runs]);
+  return message;
+}

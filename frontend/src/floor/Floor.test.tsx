@@ -1,0 +1,84 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { ApiProvider } from "../api/context";
+import { createFakeApi, type FakeApi } from "../api/fake";
+import { FloorShell } from "./FloorShell";
+
+// Floorplan S1 (#209), spec §2.3: the runs surface on the Floor. Working runs are numbered bays
+// with live station tracks; Shipped is the ledger (the history, paged); a bay focuses in place
+// through `#floor/run/<id>`; Cancel and Try again are the legacy writes; a live region says
+// when a run ships, stops or is cancelled.
+
+function renderFloor(api: FakeApi, hash = "#floor") {
+  window.history.replaceState(null, "", hash);
+  return render(
+    <ApiProvider api={api}>
+      <FloorShell />
+    </ApiProvider>
+  );
+}
+
+const region = (name: RegExp) => screen.getByRole("region", { name });
+const settled = () => waitFor(() => expect(screen.getByTestId("next-line").textContent).not.toContain("Checking"));
+
+describe("Floor runs surface", () => {
+  afterEach(() => {
+    window.history.replaceState(null, "", window.location.pathname);
+    window.localStorage.clear();
+  });
+
+  it("lays out working bays with live tracks, and Shipped as the ledger, five first and then the rest", async () => {
+    const api = createFakeApi("prShipped");
+    renderFloor(api);
+    await settled();
+    const working = region(/^Working/);
+    expect(within(working).getByRole("button", { name: "acme/connector · SQL warehouse warm-up" })).toBeTruthy();
+    expect(within(working).getByText("Publishing")).toBeTruthy();
+
+    const shipped = region(/^Shipped/);
+    expect(shipped.querySelector(".fp-section-head .fp-count")?.textContent).toBe("12");
+    expect(shipped.querySelectorAll(".fp-run-ledger")).toHaveLength(5);
+    // The first page held ten; "Show all" pages in the rest from the contract's cursor
+    await act(async () => fireEvent.click(within(shipped).getByRole("button", { name: "Show all 12" })));
+    await waitFor(() => expect(shipped.querySelectorAll(".fp-run-ledger")).toHaveLength(12));
+    expect(api.fake.requests.filter((r) => r === "GET /api/floor").length).toBeGreaterThan(1);
+    expect(within(shipped).getByRole("button", { name: "Show fewer" })).toBeTruthy();
+  });
+
+  it("focuses a bay in place through the hash; Escape closes it; a deep link opens it", async () => {
+    const api = createFakeApi("runsInFlight");
+    const { unmount } = renderFloor(api);
+    await settled();
+    fireEvent.click(within(region(/^Working/)).getByRole("button", { name: "acme/connector · check the User-Agent" }));
+    expect(window.location.hash).toBe("#floor/run/run_08conn");
+    const detail = screen.getByRole("region", { name: "Run 08" });
+    await waitFor(() => expect(within(detail).getByRole("log", { name: "Activity" }).children.length).toBe(3));
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(window.location.hash).toBe("#floor");
+    expect(screen.queryByRole("region", { name: "Run 08" })).toBeNull();
+    unmount();
+
+    renderFloor(createFakeApi("runsInFlight"), "#floor/run/run_07conn");
+    await settled();
+    expect(screen.getByRole("region", { name: "Run 07" })).toBeTruthy();
+  });
+
+  it("cancels a working run and says so; a run outside the sections still opens, and Try again queues it", async () => {
+    const api = createFakeApi("needsApproval");
+    const { unmount } = renderFloor(createFakeApi("runsInFlight"));
+    await settled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel run 10" }));
+    await waitFor(() => expect(screen.getByText("Run 10 was cancelled.")).toBeTruthy());
+    const stopped = screen.getByText("Stopped").closest("details")!;
+    expect(within(stopped).getByRole("button", { name: "acme/connector · pagination on list endpoints" })).toBeTruthy();
+    unmount();
+
+    // Run 03 stopped and waits in Needs you; its own link still opens its bay
+    renderFloor(api, "#floor/run/run_03mcp");
+    const detail = await screen.findByRole("region", { name: "Run 03" });
+    expect(within(detail).getByText("pytest failed: 2 tests in test_oauth.py")).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again: run 03" })));
+    await waitFor(() => expect(screen.getByText("Run 03 is queued to try again.")).toBeTruthy());
+    expect(api.fake.requests).toContain("POST /api/runs/run_03mcp/retry");
+  });
+});

@@ -147,6 +147,12 @@ export const AGENT_LABEL: Record<RunView["agent"], string> = { claude: "Claude C
 
 /* ---------------------------------------------------------------- repos (D1) */
 
+/** Chip and lane order (§2.3): needs-you count, then working count, then the latest activity. */
+export function orderRepos(repos: readonly RepoSummary[]): RepoSummary[] {
+  const last = (r: RepoSummary) => Date.parse(r.last_event_at ?? "") || 0;
+  return [...repos].sort((a, b) => b.needs_you - a.needs_you || b.working - a.working || last(b) - last(a));
+}
+
 export interface RepoChips {
   visible: RepoSummary[];
   /** Folded into the "+N more" menu. */

@@ -725,6 +725,245 @@
   }
 }
 
+/* ---------------------------------------------------------------- the repo bar (D1) */
+
+.fp-repobar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-5);
+  margin-top: var(--space-6);
+}
+
+.fp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* A chip: an outlined filter with the repo in words and its unfinished count in mono */
+.fp-chip {
+  min-height: 28px;
+  max-width: 100%;
+  padding: 0 var(--space-3);
+  gap: 6px;
+  border-radius: 14px;
+  --fp-btn-border: var(--rule);
+  --fp-btn-ink: var(--ink-secondary);
+  --fp-btn-bg-hover: var(--surface-subtle);
+  --fp-btn-border-hover: var(--rule-strong);
+  --fp-btn-ink-hover: var(--ink);
+}
+
+/* Selected is ink on the paper, never Lava */
+.fp-chip[aria-pressed="true"],
+.fp-chip[aria-pressed="true"]:hover:not(:disabled) {
+  --fp-btn-bg: var(--ink);
+  --fp-btn-border: var(--ink);
+  --fp-btn-ink: var(--canvas);
+  --fp-btn-bg-hover: var(--ink);
+  --fp-btn-border-hover: var(--ink);
+  --fp-btn-ink-hover: var(--canvas);
+}
+
+.fp-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fp-chip-count {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
+.fp-chip-dot {
+  flex: none;
+}
+
+.fp-chip-more {
+  position: relative;
+}
+
+.fp-chip-menu {
+  position: absolute;
+  top: calc(100% + var(--space-1));
+  left: 0;
+  z-index: 5;
+  display: grid;
+  gap: var(--space-1);
+  min-width: 200px;
+  margin: 0;
+  padding: var(--space-2);
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+}
+
+.fp-chip-menu .fp-chip {
+  width: 100%;
+  justify-content: space-between;
+}
+
+/* The Group control: two native radios drawn as one segmented hairline control */
+.fp-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+
+.fp-group legend {
+  float: left;
+  padding: 0;
+}
+
+.fp-group-opt {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--rule);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition:
+    color var(--dur-1) var(--ease-out),
+    background-color var(--dur-1) var(--ease-out);
+}
+
+.fp-group-opt + .fp-group-opt {
+  margin-left: calc(-1 * var(--space-3) - 1px);
+}
+
+.fp-group-opt:first-of-type {
+  border-radius: var(--radius) 0 0 var(--radius);
+}
+
+.fp-group-opt:last-of-type {
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+
+.fp-group-opt input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.fp-group-opt:has(input:checked) {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--canvas);
+}
+
+.fp-group-opt:has(input:focus-visible) {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* ---------------------------------------------------------------- repo lanes (Sketch B) */
+
+.fp-lane {
+  margin-top: var(--space-6);
+}
+
+.fp-lane-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 32px;
+  margin: 0;
+  font: inherit;
+  scroll-margin-top: calc(var(--bar-h) + var(--space-4));
+}
+
+.fp-lane-toggle {
+  min-height: 32px;
+  min-width: 0;
+  gap: var(--space-2);
+  justify-content: flex-start;
+  font-size: 15px;
+  line-height: 24px;
+  --fp-btn-ink: var(--ink);
+}
+
+.fp-lane-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fp-lane-toggle[aria-expanded="true"] .fp-chevron {
+  transform: rotate(90deg);
+}
+
+.fp-lane-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius);
+  color: var(--ink-secondary);
+}
+
+.fp-lane-link:hover {
+  color: var(--ink);
+  background: var(--surface-subtle);
+}
+
+.fp-lane-counts {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-secondary);
+}
+
+.fp-lane-body {
+  animation: fp-fade var(--dur-1) var(--ease-out) 1;
+}
+
+.fp-lane-body > .fp-rows:first-child {
+  border-top: 1px solid var(--rule);
+}
+
+.fp-lane .fp-stopped {
+  margin-top: var(--space-3);
+}
+
+/* "Show all 12" under a list */
+.fp-list-more {
+  margin-top: var(--space-2);
+}
+
+.fp-focus-alone {
+  margin-top: var(--space-6);
+}
+
+.fp-focus-alone > .fp-rows {
+  border-top: 1px solid var(--rule-strong);
+}
+
 /* ---------------------------------------------------------------- phone (§2.3 Sketch D) */
 
 @media (max-width: 640px) {
@@ -831,6 +1070,15 @@
   .fp-feed-kind {
     display: none;
   }
+
+  .fp-chip,
+  .fp-group-opt {
+    min-height: 36px;
+  }
+
+  .fp-lane-counts {
+    font-size: 11px;
+  }
 }
 
 /* ---------------------------------------------------------------- reduced motion */
@@ -840,7 +1088,8 @@
   .fp-run-link-slot[data-arrived] .fp-run-link,
   .fp-run-link-slot[data-arrived] .fp-out,
   .fp-run[data-state="failed"]::before,
-  .fp-detail {
+  .fp-detail,
+  .fp-lane-body {
     animation: none;
   }
 }

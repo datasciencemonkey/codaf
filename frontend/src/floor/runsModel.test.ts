@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FAKE_NOW, fakeRepoSummary, fakeRunView } from "../api/fake/runView.fake";
+import type { RunView } from "../api/types";
 import { announcement, lanesOf, ordinal, repoChips, trackOf } from "./runsModel";
 
 // Floorplan S1 (#209): the runs surface's pure model. Where a run is on its five stations and
@@ -9,7 +10,7 @@ const ago = (ms: number) => new Date(FAKE_NOW - ms).toISOString();
 
 describe("trackOf", () => {
   it("puts a run on the station it reached, drawn with its state's mark and said in words", () => {
-    const cases: [Partial<Parameters<typeof fakeRunView>[0]>, number, string, string][] = [
+    const cases: [Partial<RunView>, number, string, string][] = [
       [{ state: "queued", stage: "queued", queue_position: 1, event_count: 0 }, 0, "queued", "Queued · 1st in line"],
       [{ state: "dispatched", stage: "sandbox" }, 1, "starting", "Starting"],
       [{ state: "running", stage: "working", event_count: 12 }, 2, "working", "Working · 12 events"],
