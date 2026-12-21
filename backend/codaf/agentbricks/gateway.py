@@ -89,6 +89,7 @@ class GatewayChatCompletionsModel(OpenAIChatCompletionsModel):
     finish_reason: str | None = None  # of the latest model call (one instance per turn)
 
     async def _fetch_response(self, *args: Any, **kwargs: Any) -> Any:
+        self.finish_reason = None  # each call reports its own
         result = await super()._fetch_response(*args, **kwargs)  # type: ignore[call-overload]
         if isinstance(result, tuple):
             response, stream = result

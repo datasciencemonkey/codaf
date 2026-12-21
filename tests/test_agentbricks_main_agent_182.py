@@ -576,6 +576,16 @@ async def test_a_refused_turn_ends_with_a_declined_alert_or_reruns_on_the_fallba
     assert gateway.messages_dump(2).count("Second ask") == 1
     assert "I can't help with that." not in gateway.messages_dump(2)
 
+    # A refusal after a tool ran is not rerun: the rerun would run the tool again
+    gateway = FakeGateway([tool_call("list_factories"), refusal()])
+    agent = _agent(seeded, ab_engine, gateway, refusal_fallback_model="system.ai.fallback")
+    try:
+        events = await _run(agent, _turn("Fourth ask"))
+    finally:
+        await agent.aclose()
+    assert events[-1].payload["outcome"] == "refused"
+    assert {r["body"]["model"] for r in gateway.requests} == {MODEL}
+
 
 async def test_a_turn_without_a_token_never_reaches_the_model(
     seeded: psycopg.AsyncConnection, ab_engine: Any

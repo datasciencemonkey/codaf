@@ -186,6 +186,15 @@ class _TurnState:
     drafted: dict[str, Any] = field(default_factory=lambda: {"batch": None})
 
 
+def _ran_tools(calls: list[tuple[str, Any]]) -> bool:
+    """Whether any model call so far asked for a tool (its raw response has a function call)."""
+    return any(
+        getattr(item, "type", None) == "function_call"
+        for _model, response in calls
+        for item in getattr(response, "output", None) or []
+    )
+
+
 async def _rewind_session(session: Any, tail: list[Any]) -> None:
     """Pop session items until its newest item is ``tail`` again (``[]``: until it is empty).
 
@@ -863,20 +872,33 @@ class AgentBricksMainAgent:
         session = owner_session(self._engine, owner=state.turn.owner_user)
         started = time.monotonic()
         calls: list[tuple[str, Any]] = []  # (model, raw response) for every paid model call
-        tail = await session.get_items(limit=1)
-        outcome = await self._attempt(state, context, session, self._model, calls)
         fallback = self._refusal_fallback_model
-        if outcome["outcome"] == "refused" and fallback and fallback != self._model:
-            # #257 (the orchestrator's refusal fallback): rerun the turn on the fallback model in
-            # place of the refused attempt, so the session holds the owner's ask once.
-            await _rewind_session(session, tail)
-            outcome = await self._attempt(state, context, session, fallback, calls)
-        # Every completed (paid) model call counts toward Gate #5, even when the turn failed.
+        tail: list[Any] | None = None
+        if fallback and fallback != self._model:
+            try:
+                tail = await session.get_items(limit=1)
+            except Exception as exc:  # no rewind point: the turn simply has no fallback
+                logger.warning("Main agent session tail not read (%s)", type(exc).__name__)
         try:
-            totals = await self._record_usage(state, calls, time.monotonic() - started)
-        except Exception as exc:
-            logger.warning("Main agent usage not recorded (%s)", type(exc).__name__)
-            totals = {}
+            outcome = await self._attempt(state, context, session, self._model, calls)
+            # #257 (the orchestrator's refusal fallback): rerun the turn on the fallback model in
+            # place of the refused attempt, so the session holds the owner's ask once. Only when
+            # the refused attempt ran no tool: a rerun would run it again (a second MCP write
+            # approval, a second paid draft) and mix its cards into this turn's.
+            if outcome["outcome"] == "refused" and tail is not None and not _ran_tools(calls):
+                try:
+                    await _rewind_session(session, tail)
+                except Exception as exc:
+                    logger.warning("Main agent session not rewound (%s)", type(exc).__name__)
+                else:
+                    outcome = await self._attempt(state, context, session, fallback, calls)
+        finally:
+            # Every completed (paid) model call counts toward Gate #5, even when the turn failed.
+            try:
+                totals = await self._record_usage(state, calls, time.monotonic() - started)
+            except Exception as exc:
+                logger.warning("Main agent usage not recorded (%s)", type(exc).__name__)
+                totals = {}
         return {**outcome, **totals}
 
     async def _attempt(

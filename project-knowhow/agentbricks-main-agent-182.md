@@ -1,9 +1,9 @@
 # Embedded Agent Bricks Main Agent (#182)
 
-`CODAF_MAIN_AGENT=agentbricks` runs chat turns through `codaf.agentbricks.agent.AgentBricksMainAgent`,
-an embedded Agent Bricks `DurableAgentServer` with the OpenAI Agents SDK. Since #257 it is the
-default on every target, Marketplace included (`agentbricks-only-257.md`); `orchestrator`
-(`llm/orchestrator.py`) remains only until it retires.
+Chat turns run through `codaf.agentbricks.agent.AgentBricksMainAgent`, an embedded Agent Bricks
+`DurableAgentServer` with the OpenAI Agents SDK. Since #257 it is the only main agent, on every
+target, Marketplace included: the orchestrator (`llm/orchestrator.py`) and `CODAF_MAIN_AGENT`
+are retired (`agentbricks-only-257.md`). Lines below that mention the orchestrator are history.
 
 ## Research findings (package source read 2026-12-19, never executed from the download dir)
 - **Package:** `databricks-agentbricks` **0.14.0** on PyPI (Databricks, `Requires-Python >=3.10`,
@@ -69,9 +69,9 @@ default on every target, Marketplace included (`agentbricks-only-257.md`); `orch
   `RunConfig(tracing_disabled=True)`.
 - **Parity by construction (until #257):** the eight carried-over tools were the orchestrator's
   own `@beta_async_tool` closures, bridged into `FunctionTool`s with the same JSON schemas; since
-  #257 they are native in `agentbricks/bounded.py` (`agentbricks-only-257.md`). Conversation rows (`codaf.conversations`, `codaf.turns`), alerts, the plan hand-off
-  and the final-card merge reuse the orchestrator helpers, and usage goes to `codaf.llm_calls`
-  (Gate #5 spend). Moving those helpers out of `orchestrator.py` is part of retiring it.
+  #257 they are native in `agentbricks/bounded.py`, and the conversation rows, alerts, plan
+  hand-off and final-card merge live in `memory/conversation.py` and `agentbricks/cards.py`
+  (`agentbricks-only-257.md`). Usage goes to `codaf.llm_calls` (Gate #5 spend).
 - **New tools:** `dispatch_run` writes one `codaf.intake` row (`source='main_agent'`, reused when an
   identical one is queued). It never touches runs, an approved ticket, an existing factory config
   or the worker (since #221 it takes `repo, intent` and adds one unapproved chat ticket, plus the

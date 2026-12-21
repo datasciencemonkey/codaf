@@ -61,18 +61,28 @@ orchestrator's only ways to a run (it has no `dispatch_run`), so this had to lan
   validator, and `final_surface` then silently drops the whole hand-off. Keep angle brackets out
   of server-built Markdown.
 - **Refusal and truncation (ported).** The SDK drops `finish_reason`, so
-  `GatewayChatCompletionsModel.finish_reason` keeps the last one; `"length"` ends the turn
-  `truncated` (text kept under a Response Truncated alert, turn recorded). Live on 9cefok
+  `GatewayChatCompletionsModel.finish_reason` keeps each call's (reset per call); `"length"` ends
+  the turn `truncated` (text kept under a Response Truncated alert, turn recorded).
+  **Pitfall (review):** `/api/a2ui/turn` recorded every outcome but `ok` as a turn error, and a
+  turn with an error reads back on the Floor with `surface: null`, so the truncated answer
+  vanished behind "Couldn't finish that reply". `truncated` is an answered outcome
+  (`_ANSWERED_OUTCOMES`) and `refused` has its own `_OUTCOME_ERRORS` line; a new agent outcome
+  needs a decision in both places, tested through `/api/conversation`. Live on 9cefok
   (2026-12-21): `/ai-gateway/mlflow/v1` streams `finish_reason: "length"` at `max_tokens=16` and
   `"stop"` otherwise. A refusal is the SDK's `ModelRefusalError` (chat completions
   `delta.refusal`, or a `content_filter` finish); it ends `refused` (Request Declined), or with
   `CODAF_REFUSAL_FALLBACK_MODEL` set reruns on that model after `_rewind_session` pops the
-  attempt's items back to the session tail it started from (never past it). How the gateway
-  reports a Claude refusal on this route is not verified live.
+  attempt's items back to the session tail it started from (never past it; it compares by value,
+  so a tail identical to the new ask stops it early and leaves the ask twice, harmless). The
+  rerun happens only when the refused attempt asked for no tool: a rerun would run tools again
+  (a second MCP write approval, a second paid draft). The tail is read only when a fallback is
+  set; a failed read or rewind just skips the fallback, and usage is recorded in a `finally`.
+  How the gateway reports a Claude refusal on this route is not verified live.
 - **Gone with it:** the turn route's orchestrator branch, the never-enabled auto-distill hook
   (`PreferenceDistiller` has no caller now), the orchestrator-only tests (stop-reason mapping,
   #100's double persistence, which came from its live-sink branch), the live-evals CI job and
-  its eval suite, and the shim + CI step. The agent panel CUJ runs the real agent on a
+  its eval suite (so there is no live eval harness for the main agent now), and the shim + CI
+  step. The agent panel CUJ runs the real agent on a
   content-routed `FakeGateway` through `_main_agent_slot`. The no-main-agent direct Genie branch
   of `/api/a2ui/turn` stays (tests use it; production always has the agent).
 - **Live (2026-12-21, 9cefok, local pgserver, no deploy, no token printed):** `bootstrap_runtime`

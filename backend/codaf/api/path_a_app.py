@@ -18,7 +18,7 @@ from codaf.config import Settings
 from codaf.db.pool import request_db_connection
 from codaf.db.repos import FactoryRepo, IntakeRepo
 from codaf.execution.artifacts import ArtifactSecurityError, safe_iter_event_lines
-from codaf.genie.client import genie_answer_text
+from codaf.genie.client import GenieAuthRequiredError, genie_answer_text
 from codaf.github.service import TicketService
 from codaf.memory.preferences import PreferenceStore
 from codaf.protocols import CredentialBroker, FakeCredentialBroker
@@ -454,6 +454,10 @@ def create_path_a_app(
                     )
                     outcome = "ok" if res.get("status") == "completed" else "genie_error"
                     answer = genie_answer_text(res)
+                except GenieAuthRequiredError as exc:  # as SKILL.md's auth_required playbook
+                    raise HTTPException(
+                        status_code=503, detail="auth_required: Genie One needs a sign-in"
+                    ) from exc
                 except Exception as exc:  # the error type only: MCP errors can echo a request
                     outcome, answer = "genie_error", f"Genie One failed ({type(exc).__name__})."
                 return {
