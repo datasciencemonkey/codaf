@@ -85,6 +85,8 @@ export function useConversation(session: Session): ConversationState {
   const streams = useRef(new Map<string, () => void>());
   const resumed = useRef(new Set<string>());
   const seq = useRef(0);
+  // Set at once, so a second Enter before the next render cannot send a second turn
+  const sending = useRef(false);
 
   const reload = useCallback(async () => {
     (await slice.load())();
@@ -167,7 +169,8 @@ export function useConversation(session: Session): ConversationState {
   const send = useCallback(
     async (raw: string) => {
       const text = raw.trim();
-      if (!text || busy || !live || !csrfToken) return false;
+      if (!text || busy || sending.current || !live || !csrfToken) return false;
+      sending.current = true;
       const n = (seq.current += 1);
       const now = new Date().toISOString();
       const ownerId = `local:${n}:owner`;
@@ -201,6 +204,7 @@ export function useConversation(session: Session): ConversationState {
         else follow(turnId);
         return true;
       } finally {
+        sending.current = false;
         setPosting(false);
       }
     },

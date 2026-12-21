@@ -47,9 +47,14 @@ describe("useConversation", () => {
     const before = result.current.turns.length;
 
     let sent: Promise<boolean> | undefined;
+    let twice: Promise<boolean> | undefined;
     act(() => {
       sent = result.current.send("compare the runs as a table");
+      // A second Enter before the next render is still one turn
+      twice = result.current.send("compare the runs as a table");
     });
+    expect(await twice).toBe(false);
+    expect(api.fake.requests.filter((r) => r === "POST /api/a2ui/turn")).toHaveLength(1);
     expect(result.current.turns.at(-1)).toMatchObject({ role: "owner", text: "compare the runs as a table" });
     expect(result.current.busy).toBe(true);
     await act(async () => void (await sent));
