@@ -196,7 +196,8 @@ export function FloorShell() {
       <AgentPanel
         session={session}
         runs={runs.view?.runs ?? []}
-        approvals={approvals.view ?? []}
+        approvals={approvals}
+        allowedHosts={allowedHosts}
         agent={agent.view?.agent ?? null}
         agentDock={route.agentDock}
         onFocusRun={(runId) => navigate({ focusedRunId: runId })}

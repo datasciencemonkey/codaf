@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, describe, expect, it } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
+import { cardAnchorId } from "./approvalText";
 import { FloorShell } from "./FloorShell";
 
 // Floorplan S2 (#210, spec §2.5, §2.8): the agent panel on the Floor, on the in-memory fakes.
@@ -97,11 +98,13 @@ describe("AgentPanel", () => {
     expect(panel().dataset.size).toBe("dock");
   });
 
-  it("approves a proposed run with native buttons on the REST route, never through the reply's A2UI", async () => {
+  it("decides a proposed run with S4's native card, shared with Needs you, never through the reply's A2UI", async () => {
     const api = createFakeApi("needsApproval");
     renderFloor(api);
-    const card = await waitFor(() => within(panel()).getByRole("group", { name: "Approve this run?" }));
-    expect(within(card).getByText("acme/share")).toBeTruthy();
+    const card = await waitFor(() => within(panel()).getByRole("article", { name: /Approve this run\?/ }));
+    expect(within(card).getAllByText(/acme\/share/).length).toBeGreaterThan(0);
+    // The same decision sits in Needs you; only that copy is the bays' jump target
+    expect(document.querySelectorAll(`#${cardAnchorId("proposal:3")}`)).toHaveLength(1);
     // The reply's own surface carries no decision control (D6, invariant 8)
     for (const surface of panel().querySelectorAll(".codaf-a2ui-surface")) {
       expect(within(surface as HTMLElement).queryByRole("button", { name: /approve|deny/i })).toBeNull();
@@ -109,15 +112,17 @@ describe("AgentPanel", () => {
 
     await act(async () => void fireEvent.click(within(card).getByRole("button", { name: "Approve run" })));
     expect(api.fake.requests).toContain("POST /api/proposals/3/approve");
+    // Decided once, resolved in both places: a receipt under the turn, and gone from Needs you
     await waitFor(() => expect(within(panel()).getByText(/^Approved \d\d:\d\d$/)).toBeTruthy());
+    expect(stage().querySelector('[data-kind="run_proposal"]')).toBeNull();
     // The run it started is named on the turn
     await waitFor(() => expect(within(panel()).getByRole("button", { name: /^Run \d+$/ })).toBeTruthy());
 
     // A run the agent proposes in this chat gets its card at once, not at the next poll
     await say("validate acme/web: check the docs");
     await advance(api, 2500);
-    const raised = await waitFor(() => within(panel()).getByRole("group", { name: "Approve this run?" }));
-    expect(within(raised).getByText("acme/web")).toBeTruthy();
+    const raised = await waitFor(() => within(panel()).getByRole("article", { name: /Approve this run\?/ }));
+    expect(within(raised).getAllByText(/acme\/web/).length).toBeGreaterThan(0);
   });
 
   it("does not stretch over the Floor while the owner is working on it", async () => {

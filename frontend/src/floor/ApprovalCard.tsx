@@ -384,9 +384,14 @@ export interface ApprovalCardProps {
   onOpenRun?: (runId: string) => void;
   /** It just arrived: the one "your turn" ping (§4.2 #8). */
   fresh?: boolean;
+  /**
+   * Carry the jump-target id (`cardAnchorId`). Off for the agent panel's copy under a turn, so
+   * the id stays unique and a bay's "Waiting for you" link lands in Needs you.
+   */
+  anchor?: boolean;
 }
 
-export function ApprovalCard({ approval, now, allowedHosts, onDecide, onOpenRun, fresh = false }: ApprovalCardProps) {
+export function ApprovalCard({ approval, now, allowedHosts, onDecide, onOpenRun, fresh = false, anchor = true }: ApprovalCardProps) {
   const titleId = useId();
   const { busy, error, run } = useDecision(onDecide);
   let body: ReactNode = null;
@@ -416,7 +421,7 @@ export function ApprovalCard({ approval, now, allowedHosts, onDecide, onOpenRun,
   return (
     <article
       className="fp-card"
-      id={cardAnchorId(approval.approval_id)}
+      id={anchor ? cardAnchorId(approval.approval_id) : undefined}
       data-kind={approval.kind}
       data-fresh={fresh || undefined}
       aria-labelledby={titleId}

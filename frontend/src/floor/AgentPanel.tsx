@@ -12,10 +12,12 @@ import {
 } from "react";
 import { preferredWidth, type A2UIEnvelope } from "../a2ui/A2UISurface";
 import { envelopeOf } from "../api/conversation";
-import type { ApprovalView, RunView } from "../api/types";
+import type { RunView } from "../api/types";
 import { CloseIcon, SlidersIcon } from "../components/Icons";
-import { loadGsap, prefersReducedMotion } from "../motion/gsapMotion";
+import { loadGsap } from "../motion/gsapMotion";
 import { useMotionScope } from "../motion/useMotion";
+import type { DecisionAction } from "../state/approvalDecisions";
+import type { ApprovalsState } from "../state/useApprovals";
 import { useConversation } from "../state/useConversation";
 import type { Session } from "../state/useSession";
 import { AgentComposer } from "./AgentComposer";
@@ -28,8 +30,9 @@ import {
   wider,
   type AgentSize,
 } from "./agentPanelModel";
+import { ApprovalCard } from "./ApprovalCard";
+import { clock, verbWord } from "./approvalText";
 import { bayNumber } from "./floorModel";
-import { PanelApproval } from "./PanelApproval";
 import { StateMark, stateMarkOf } from "./StateMark";
 import { TurnList } from "./TurnList";
 // The Floor's sheet first: this one builds on its button reset, so it must come after it
@@ -46,15 +49,18 @@ import "./agentPanel.styles.css";
  * (`preferredWidth`); the owner's own resize (the size buttons, the edge, ⌘.) turns that off
  * until the panel is closed. ⌘J closes and opens it. Focus never moves because of a stretch.
  *
- * Reads go through `useConversation` (the contract's `ConversationView` / `TurnView` only);
- * decisions under a turn are native REST buttons (`PanelApproval`, D6).
+ * Reads go through `useConversation` (the contract's `ConversationView` / `TurnView` only).
+ * A decision a turn raised is S4's native `ApprovalCard` under that turn (D6), on the same
+ * `useApprovals` state as Needs you, so deciding in either place resolves both.
  */
 export interface AgentPanelProps {
   session: Session;
   /** The Floor's runs: the run chips' bay numbers and the Full size's rail. */
   runs: RunView[];
-  /** Every approval `GET /api/approvals` lists. */
-  approvals: ApprovalView[];
+  /** The Floor's approvals state (S4): pending cards, this tab's receipts and `decide`. */
+  approvals: ApprovalsState;
+  /** Hosts a card's link may open (`ConnectionsView.allowed_link_hosts`). */
+  allowedHosts: readonly string[];
   /** `AgentView.agent`: the composer waits, with the reason, while the agent isn't ready. */
   agent: { ready: boolean; not_ready_reason: string | null } | null;
   /** The old Chat's hash opened the Floor: start docked. */
@@ -113,7 +119,16 @@ function ExpandIcon({ wider: grow }: { wider: boolean }) {
   );
 }
 
-export function AgentPanel({ session, runs, approvals, agent, agentDock, onFocusRun, onOpenSettings }: AgentPanelProps) {
+export function AgentPanel({
+  session,
+  runs,
+  approvals,
+  allowedHosts,
+  agent,
+  agentDock,
+  onFocusRun,
+  onOpenSettings,
+}: AgentPanelProps) {
   const conversation = useConversation(session);
   const roomy = useMedia(ROOMY, true);
   const phone = useMedia(PHONE, false);
@@ -247,21 +262,18 @@ export function AgentPanel({ session, runs, approvals, agent, agentDock, onFocus
     onFocusRun(runId);
   };
 
-  const review = () => {
-    uncover();
-    window.requestAnimationFrame(() => {
-      const head = document.getElementById("floor-section-needs");
-      head?.scrollIntoView?.({ block: "start", behavior: prefersReducedMotion() ? "auto" : "smooth" });
-      head?.focus({ preventScroll: true });
-    });
-  };
-
   const { refreshAll, notify, api, csrfToken } = session;
   const reloadConversation = conversation.reload;
-  const onDecided = useCallback(() => {
-    void refreshAll();
-    void reloadConversation();
-  }, [refreshAll, reloadConversation]);
+  // `decide` refreshes every view; the conversation too, for the runs a decision started
+  const { decide } = approvals;
+  const decideHere = useCallback(
+    async (action: DecisionAction) => {
+      const result = await decide(action);
+      void reloadConversation();
+      return result;
+    },
+    [decide, reloadConversation]
+  );
 
   // A follow-up a reply offers goes into the composer for the owner to read and send: the
   // agent writes the button and its prompt, so one click never speaks for the owner
@@ -331,7 +343,7 @@ export function AgentPanel({ session, runs, approvals, agent, agentDock, onFocus
   const notReady = agent && !agent.ready ? (agent.not_ready_reason ?? "The agent isn't ready yet.") : null;
   const preview = newest ? (newest.status === "streaming" ? (newest.activity ?? "Thinking") : previewText(newest)) : null;
   const activeRuns = runs.filter((r) => r.pr === null && ACTIVE.has(r.state));
-  const approvalsById = useMemo(() => new Map(approvals.map((a) => [a.approval_id, a])), [approvals]);
+
   const empty = conversation.loaded && conversation.turns.length === 0;
 
   return (
@@ -447,15 +459,28 @@ export function AgentPanel({ session, runs, approvals, agent, agentDock, onFocus
                 onFocusRun={focusRun}
                 onRetry={(id) => void conversation.retry(id)}
                 onAction={(env, action, payload) => void onAction(env, action, payload)}
-                renderApproval={(id) => (
-                  <PanelApproval
-                    approvalId={id}
-                    approval={approvalsById.get(id)}
-                    session={session}
-                    onDecided={onDecided}
-                    onReview={review}
-                  />
-                )}
+                renderApproval={(id) => {
+                  // Decided (here or in Needs you): one line; still waiting: the card; else nothing
+                  const receipt = approvals.receipts.find((r) => r.key === id);
+                  if (receipt) {
+                    return (
+                      <p className="fp-turn-receipt">
+                        {verbWord(receipt.verb)} {clock(receipt.at)}
+                      </p>
+                    );
+                  }
+                  const approval = approvals.pending.find((a) => a.approval_id === id);
+                  return approval ? (
+                    <ApprovalCard
+                      approval={approval}
+                      now={Date.now()}
+                      allowedHosts={allowedHosts}
+                      onDecide={decideHere}
+                      onOpenRun={focusRun}
+                      anchor={false}
+                    />
+                  ) : null;
+                }}
               />
             )}
           </div>
