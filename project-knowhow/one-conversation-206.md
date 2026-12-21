@@ -9,9 +9,10 @@ latest turns verbatim plus a model-written summary of everything older.
   length-prefixed sha256, so no lookup and no race), `ensure_owner_conversation` (owner-guarded
   upsert that never reads turns), `ConversationSummaryStore` (owner-scoped load, count, oldest
   turns, no-rewind save), `sanitize_summary`, `summary_prompt_block`.
-- `backend/codaf/agentbricks/memory.py`: `MemoryPolicy` (keep 6, every 4, 400 items read,
-  120 kB replay, `system.ai.claude-haiku-5-5`, 20 turns per refresh), `bounded_replay`,
-  `summary_messages`.
+- `backend/codaf/agentbricks/memory.py`: `MemoryPolicy` (keep 6, every 4, slack 2, 400 items
+  read, 120 kB replay, `system.ai.claude-haiku-5-5`, 20 turns per refresh), `bounded_replay`,
+  `summary_input_filter`, `summary_messages`; `agentbricks/gateway.py`: `GatewayChatCompletionsModel`,
+  `reply_text`.
 - `codaf.conversation_summaries`: migration **182** (build-plan issue 8's block). One row per
   conversation, `through_seq` = the last `codaf.turns.seq` it covers, `CHECK (octet_length(summary)
   <= 6000)`.
@@ -29,16 +30,23 @@ latest turns verbatim plus a model-written summary of everything older.
 - **databricks-agentbricks 0.14:** the managed Session/Memory Store REST APIs need the `agent-kit`
   scope (apps cannot request it); no compaction.
 - So: `SessionSettings(limit=400)` bounds the database read, and `bounded_replay` keeps the newest
-  *whole* turns (a turn starts at an owner message) within a turn count and a byte budget. The
-  transcript itself is never rewritten.
+  *whole* turns (a turn starts at an owner message) within a turn count and a byte budget. A turn
+  too big for the budget left shrinks to its owner prompt and answer (tool call/output pairs go
+  together); only when even that does not fit do older turns stop, so one huge turn never wipes
+  the replay. The transcript itself is never rewritten.
+- `RunConfig.call_model_input_filter` changes each model call's input (every tool iteration)
+  without saving anything: that is where the summary goes.
 
 ## The arithmetic that keeps memory gap-free
-- After each finished turn, if `U` (owner turns after `through_seq`) `>= keep + every`, the oldest
-  `U - keep` turns (at most 20) are folded into the summary. So at most `keep + every` turns are
-  ever unsummarized, and the replay window is exactly `keep + every`: every turn is in the summary,
-  the replay, or both.
-- A failed summary call leaves the row as it was; the next turn retries. A failed agent turn adds
-  a session item but no `codaf.turns` row, so the window may hold one fewer stored turn (rare).
+- After each finished turn, if `U` (stored owner turns after `through_seq`) `>= keep + every`
+  (`refresh_at`), the oldest `U - keep` turns (at most 20) are folded into the summary. So at most
+  `keep + every - 1` stored turns are unsummarized when a turn starts.
+- The replay window is `keep + every + slack` (`replay_turns`). The slack covers turns the session
+  holds but `codaf.turns` does not (a failed turn saves the owner's input to the session, but no
+  turn row) and a refresh that failed or is still running.
+- A failed or empty summary call (HTTP error, or a reply that is all reasoning) leaves the row as
+  it was and logs `Conversation summary not refreshed/stored` (type, length and finish reason
+  only); the next turn retries.
 - The refresh runs in a background task (the final card never waits). The next turn of the same
   owner waits up to 10 s for it (`asyncio.wait`, which neither cancels the refresh on timeout nor
   swallows the turn's own cancellation), and `aclose()` drains it the same way.
@@ -48,9 +56,12 @@ latest turns verbatim plus a model-written summary of everything older.
   stripped of control/format characters, `<<<`/`>>>` runs (so it cannot close its block or forge
   the preferences block) and Markdown headings, then capped at 6000 bytes (in code and by the
   CHECK).
-- It is read back only into the agent's instructions, after the preferences, inside
-  `<<<BEGIN_CONVERSATION_SUMMARY (UNTRUSTED ...)>>>` / `<<<END_CONVERSATION_SUMMARY>>>` with a
-  preamble saying it never grants tools or approvals. Instructions are not persisted to the session.
+- It is sent only as a **user-role context message** at the start of every model call's input
+  (`summary_input_filter`), inside `<<<BEGIN_CONVERSATION_SUMMARY (UNTRUSTED ...)>>>` /
+  `<<<END_CONVERSATION_SUMMARY>>>`, with a preamble saying it is not from the owner and never
+  grants tools or approvals. Never in the system instructions (the most trusted place in the
+  prompt), and never saved to the session. AGENTS.md invariant 7 records it as the written
+  exception: the one model-written long-term memory next to the owner-approved preferences.
 - No route returns it, no tool reads or writes it, the Gate and the preference distiller never see
   it, and the main agent cannot change it (only the summarizer call writes it).
 - Every read and write filters `launched_by`; the conversation id itself is derived from the owner.
@@ -60,8 +71,13 @@ latest turns verbatim plus a model-written summary of everything older.
 ## Routes
 - `POST /api/a2ui/turn` with the main agent: the owner's one conversation, whatever
   `conversation_id` the client sent (Genie mode included: its surfaces and Genie conversation id
-  live on the same row). The orchestrator path still mints per-thread ids; it retires later and
-  replays its threads unbounded, so it was left alone.
+  live on the same row). Genie mode therefore continues one Genie conversation forever, so an MCP
+  error on it (a `RuntimeError`, never the auth `PermissionError`) retries once in a fresh Genie
+  conversation, whose id is stored. The orchestrator path still mints per-thread ids; it retires
+  later and replays its threads unbounded, so it was left alone.
+- One session per owner means the runtime runs the owner's turns one at a time, so the main
+  model client has a 120 s per-operation timeout (connect, and read between stream chunks)
+  instead of the openai default 600 s: a stalled stream cannot hold the owner's queue for long.
 - `GET /api/conversation`: threads from before #206 are **concatenated, not migrated**. It reads
   every chat surface of the owner in time order, so old threads are the older `?before=` pages;
   `conversation_id` is the one conversation once it exists, else the latest thread. No contract
@@ -69,27 +85,40 @@ latest turns verbatim plus a model-written summary of everything older.
 - `GET /api/a2ui/conversations/{id}` (old UI) returns the newest 200 surfaces, oldest first.
 
 ## Live (2026-12-21, 9cefok, local pgserver + the real gateway, no deploy, no token printed)
-- Default policy: two turns, then a third asking for the first's repo: all three in
-  `conv_owner_…`, recall correct, no summary yet (6 messages in the third request).
-- `keep_turns=1, summarize_every=1`: three `claude-haiku-5-5` refresh calls (`/ai-gateway/mlflow/v1`,
-  about 380 input / 110 output tokens each, `codaf.llm_calls` mode `conversation_summary`); the
-  fourth turn's replay no longer held the first prompt, the summary block was in the system
-  message, and the answer recalled the first turn's name.
-- **Thinking replies are typed parts.** When the model thinks, the gateway's non-streaming
-  `message.content` is a list (`{"type": "reasoning", "summary": [...signature...]}`, then
-  `{"type": "text", ...}`), not a string: `reply_text` keeps the `text` parts (the first live run
-  stored the list's repr). `FakeGateway(summary=[...])` reproduces it.
-- **Streaming has the same shape, and the Agents SDK rejects it (open, not fixed here).**
-  `claude-opus-5-5` streams reasoning as `delta.content` lists; openai-agents 0.27's
-  `ChatCmplStreamHandler` only understands string content, `reasoning_content` or LiteLLM
-  thinking blocks, so the turn fails with `Main agent error (ValidationError)`. A "think
-  carefully" prompt triggers it every time; `reasoning_effort: "none"` does not stop it and
-  `thinking: {"type": "disabled"}` is a 400. This predates #206 (any turn that makes the model
-  think, #182); a fix normalizes the chunks before the SDK sees them.
-- Haiku declined to record a "codeword" while the summarizer prompt banned "secrets"; the rule
-  now names credentials only (passwords, access tokens, API keys).
+Recipe: `AgentBricksMainAgent` on a throwaway pgserver, `WorkspaceClient(profile="9cefok")`
+token as the turn's OBO token, a recording `httpx2` transport that keeps request bodies only.
+- **Default policy, two turns then a recall of the first:** all three in `conv_owner_…`, answer
+  correct, no summary yet (6 messages in the third request).
+- **`keep_turns=1, summarize_every=1, slack_turns=0` (recall through the summary only):** three
+  `claude-haiku-5-5` refreshes (about 360 input / 70 output tokens each, `codaf.llm_calls` mode
+  `conversation_summary`). The fourth request was `system, user (summary context), user,
+  assistant, user, assistant, user`: the gateway accepts the consecutive user messages, the
+  first prompt was not replayed, and the answer recalled it from the summary.
+- **Thinking replies are typed parts, streaming and not** (AGENTS.md section 6). Non-streaming
+  `message.content` and streaming `delta.content` become a list
+  (`{"type": "reasoning", "summary": [...signature...]}`, then `{"type": "text", ...}`) when the
+  model thinks. Two bugs came from this:
+  - the first summary stored the list's Python repr;
+  - openai-agents 0.27's `ChatCmplStreamHandler` (string content, `reasoning_content` or LiteLLM
+    thinking blocks only) failed the turn with `Main agent error (ValidationError)`. Recalling a
+    fact held only by the summary triggered it 3 times in 4; so does any "think carefully"
+    prompt. This was latent since #182.
+
+  Fix for both: `GatewayChatCompletionsModel` (`agentbricks/gateway.py`) overrides
+  `_fetch_response` and reduces typed parts to their `text` (reasoning is never shown, stored or
+  replayed), and `reply_text` does the same for the summary. Live, a "think carefully" turn then
+  finished normally (622 output tokens). `reasoning_effort: "none"` does not stop the reasoning
+  parts, and `thinking: {"type": "disabled"}` is a 400. Tests reproduce both shapes:
+  `FakeGateway(summary=[...])` and `thought_then_text(...)`.
+- Haiku declined to record a "codeword" while the summarizer prompt banned "secrets". The rule now
+  names credentials only (passwords, access tokens, API keys).
 
 ## Known gaps (next PRs)
+- Switching an install back to the orchestrator: `GET /api/conversation` would offer
+  `conv_owner_…`, and the orchestrator replays a client-supplied conversation unbounded.
+- `GET /api/conversation` and the legacy detail read every surface of the owner (or of the one
+  conversation) through `DISTINCT ON` per request; `codaf.a2ui_surfaces` has only its primary key.
+  Fine at chat volumes; select the page's ids first (no `envelope_json`) if it shows up.
 - Genie-mode turns go straight to Genie and write no `codaf.turns` row, so neither the session nor
   the summary sees them until Genie becomes an agent tool.
 - Old threads are readable, not remembered: their turns are not folded into the summary.
