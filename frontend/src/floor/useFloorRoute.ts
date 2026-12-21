@@ -48,12 +48,17 @@ export function useFloorRoute(): FloorRouteState {
   const navigate = useCallback(
     (patch: Partial<FloorRoute>) => {
       // One path at a time: opening an overlay leaves a focused run, and focusing a run closes one
-      const next = {
+      const next: FloorRoute = {
         ...route,
         ...(patch.overlay ? { focusedRunId: null } : {}),
         ...(patch.focusedRunId ? { overlay: null } : {}),
+        // Going Home leaves the run and any overlay behind
+        ...(patch.home ? { focusedRunId: null, overlay: null } : {}),
         ...patch,
       };
+      // A filter, a grouping or a focused run is about the runs: they are on the Floor (#271)
+      if (!patch.home && (patch.focusedRunId || patch.repoFilter || patch.group)) delete next.home;
+      if (!next.home) delete next.home;
       if (patch.group) {
         try {
           window.localStorage.setItem(GROUP_STORAGE_KEY, patch.group);

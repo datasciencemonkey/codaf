@@ -33,7 +33,6 @@ describe("the Floor's hash", () => {
     const table: [string, string, boolean][] = [
       ["", "#floor", false],
       ["#", "#floor", false],
-      ["#home", "#floor", false],
       ["#launch", "#floor", false],
       ["#tracks", "#floor", false],
       ["#workspace", "#floor", true],
@@ -61,6 +60,21 @@ describe("the Floor's hash", () => {
   });
 });
 
+describe("Home's hash (#271)", () => {
+  it("opens Home at #home, keeps the query, and leaves the bare URL on the Floor", () => {
+    const home = parseFloorHash("#home?fake=prShipped");
+    expect(home.route).toMatchObject({ home: true, focusedRunId: null, overlay: null, fake: "prShipped" });
+    expect(home.canonical).toBe("#home?fake=prShipped");
+    // Home's overlays are the Floor's, over Home
+    expect(parseFloorHash("#home/connections").canonical).toBe("#home/connections");
+    // A run is only ever focused on the Floor
+    expect(parseFloorHash("#home/run/run_05").canonical).toBe("#floor/run/run_05");
+    // S9's default stands: the bare URL and the retired Launch still open the Floor
+    expect(parseFloorHash("").route.home).toBeUndefined();
+    expect(parseFloorHash("#launch").canonical).toBe("#floor");
+  });
+});
+
 describe("useFloorRoute", () => {
   afterEach(() => {
     window.history.replaceState(null, "", window.location.pathname);
@@ -81,5 +95,21 @@ describe("useFloorRoute", () => {
     act(() => result.current.navigate({ overlay: "connections" }));
     expect(window.location.hash).toBe("#floor/connections?group=repo");
     expect(result.current).toMatchObject({ overlay: "connections", focusedRunId: null, group: "repo" });
+  });
+
+  it("goes Home and back, and shows runs on the Floor whatever page asks (#271)", () => {
+    window.history.replaceState(null, "", "#floor/run/run_05?fake=prShipped");
+    const { result } = renderHook(() => useFloorRoute());
+    // Home leaves the focused run behind and keeps the fake
+    act(() => result.current.navigate({ home: true }));
+    expect(window.location.hash).toBe("#home?fake=prShipped");
+    act(() => result.current.navigate({ overlay: "agent" }));
+    expect(window.location.hash).toBe("#home/agent?fake=prShipped");
+    // Filtering, grouping or focusing a run is about the runs: it opens the Floor
+    act(() => result.current.navigate({ overlay: null, repoFilter: "acme/connector" }));
+    expect(window.location.hash).toBe("#floor?repo=acme%2Fconnector&fake=prShipped");
+    act(() => result.current.navigate({ home: true }));
+    act(() => result.current.navigate({ focusedRunId: "run_07" }));
+    expect(window.location.hash).toBe("#floor/run/run_07?repo=acme%2Fconnector&fake=prShipped");
   });
 });
