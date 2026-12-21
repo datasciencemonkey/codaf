@@ -380,3 +380,30 @@ async def test_the_owner_side_check_asks_omnigent_whose_session_it_is() -> None:
     assert request.headers["authorization"] == "Bearer tok-217"
     assert request.headers["x-databricks-org-id"] == WSID
     assert request.headers["x-databricks-omnigent-slice-key"] == "a" * 32
+
+
+async def test_a_result_that_lands_just_after_the_worker_exits_still_counts(
+    tmp_path: Path,
+) -> None:
+    # The Workspace API can show result.json a poll after the wrapper exited (FUSE): one
+    # "dead and no result" read is not yet a lost attempt
+    from test_sandbox_dispatcher_139 import _Agent, _dispatcher, _target
+
+    dispatcher, client, folder = _dispatcher()
+    client.add_exec_handler(_Agent(folder, result=None, alive=False))
+    reads = {"n": 0}
+    original = folder.read_file
+
+    async def late(path: str, *, max_bytes: int) -> bytes | None:
+        if path.endswith("/result.json"):
+            reads["n"] += 1
+            if reads["n"] == 2:
+                folder.files[path] = b'{"status": "ok", "exit_code": 0}'
+        return await original(path, max_bytes=max_bytes)
+
+    folder.read_file = late  # type: ignore[method-assign]
+    target = _target(dispatcher)
+    handle = await target.create(run_id=RUN, factory_id="f", base_sha=BASE)
+    await target.start(handle, run_bundle_dir=_bundle(tmp_path), repo_bundle_path=None,
+                       run_folder=tmp_path)
+    assert target.attempt is not None and target.attempt.state.value == "result_ready"

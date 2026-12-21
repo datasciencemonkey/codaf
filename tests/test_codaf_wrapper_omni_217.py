@@ -141,11 +141,17 @@ def _stub_omnigent(tmp_path: Path) -> tuple[Path, Path]:
     return stub, record
 
 
+API_ERROR = {"type": "assistant", "isApiErrorMessage": True, "message": {
+    "role": "assistant", "model": "<synthetic>",
+    "content": [{"type": "text", "text": "API Error: 401 token expired"}]}}
+
+
 def _claude(repo: Path, home: Path, *, approval: dict[str, object] | None = None,
-            run_folder: Path | None = None) -> Callable[[str], None]:
+            run_folder: Path | None = None, last: dict[str, Any] | None = None,
+            ) -> Callable[[str], None]:
     """The session's claude: commits a change and leaves its transcript where claude does."""
     def agent(text: str) -> None:
-        assert text.startswith("Do the ticket.")
+        assert "Do the ticket." in text
         (repo / "hello.txt").write_text("hi")
         _git(repo, "add", "hello.txt")
         _git(repo, "commit", "-q", "-m", "hello")
@@ -159,6 +165,7 @@ def _claude(repo: Path, home: Path, *, approval: dict[str, object] | None = None
             json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n"
             + json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
                 {"type": "text", "text": "Wrote hello.txt. done"}]}}) + "\n"
+            + (json.dumps(last) + "\n" if last else "")
         )
     return agent
 
@@ -376,3 +383,60 @@ def test_a_long_task_is_handed_over_as_a_file_not_pasted(
     [message] = seen
     task_file = tmp_path / "bundle" / "instructions.md"
     assert str(task_file) in message and len(message) < 1000
+
+
+def test_a_turn_that_ends_on_an_api_error_fails_instead_of_publishing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str]
+) -> None:
+    # The interactive claude prints the error and goes idle; claude -p would have exited 1
+    work, _ = repo
+    rc, run, _api, _record = _run(
+        tmp_path, monkeypatch, repo,
+        lambda rec: FakeOmnigent(rec, _claude(work, tmp_path / "home", last=API_ERROR)),
+    )
+    assert rc == 1
+    result = json.loads((run / "result.json").read_text())
+    assert (result["status"], result["failure_reason"]) == ("failed", "omni_turn_error")
+    assert not (run / "result.bundle").exists()
+
+
+def test_the_task_message_never_starts_with_a_tui_prefix() -> None:
+    # Compiled instructions start with "# CoDAF Run"; '#', '/' and '!' mean something at the
+    # start of claude's interactive input
+    for text in ("# CoDAF Run r1", "/clear", "!rm -rf x"):
+        message = codaf_wrapper.omni_task_message(text, Path("/w/instructions.md"))
+        assert message[0].isalpha() and text in message
+
+
+def test_the_session_claude_sweep_matches_binary_and_repo_only(tmp_path: Path) -> None:
+    proc, repo, other = tmp_path / "proc", tmp_path / "repo", tmp_path / "elsewhere"
+    repo.mkdir()
+    other.mkdir()
+    for pid, exe, cwd in (("11", codaf_wrapper.CLAUDE_BINARY, repo),
+                          ("12", codaf_wrapper.CLAUDE_BINARY, other),  # another claude
+                          ("13", sys.executable, repo)):
+        (proc / pid).mkdir(parents=True)
+        (proc / pid / "exe").symlink_to(exe)
+        (proc / pid / "cwd").symlink_to(cwd)
+    (proc / "self").mkdir()
+    assert codaf_wrapper.session_claude_pids(repo, proc_root=str(proc)) == [11]
+
+
+def test_the_sandbox_token_comes_from_the_default_profile_and_is_cached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = tmp_path / "calls"
+    cli = tmp_path / "databricks"
+    cli.write_text(
+        f"#!/bin/sh\necho \"$*\" >> {calls}\n"
+        "echo '{\"details\": {\"configuration\": {\"token\": {\"value\": \"tok-1\"}}}}'\n",
+        encoding="utf-8",
+    )
+    cli.chmod(0o755)
+    monkeypatch.setattr(codaf_wrapper, "DATABRICKS_CLI", str(cli))
+    monkeypatch.setattr(codaf_wrapper, "_token_cache", {})
+    assert codaf_wrapper._sandbox_token() == "tok-1"
+    assert codaf_wrapper._sandbox_token() == "tok-1"
+    assert calls.read_text().splitlines() == [
+        "auth describe --profile DEFAULT --sensitive --output json"
+    ]

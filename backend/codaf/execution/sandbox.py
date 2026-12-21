@@ -150,6 +150,8 @@ _SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 _REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _URL_PATH_RE = re.compile(r"^/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?(\.git)?$")
 _PID_RE = re.compile(r"^[1-9][0-9]{0,9}$")
+# Never let a token-shaped string from a Sandbox log reach the app log.
+_TOKEN_SHAPES = re.compile(r"eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]+|dapi[0-9a-f]{16,}|Bearer\s+\S+")
 _WIP_BRANCH_RE = re.compile(r"^codaf/[0-9]{1,9}-[A-Za-z0-9_-]{1,100}$")
 SESSION_SNAPSHOT_MAX_BYTES = 10 * 1024 * 1024  # the Workspace export cap
 SESSION_META_MAX_BYTES = 4096
@@ -795,6 +797,7 @@ class SandboxTarget:
         assert handle.sandbox_id is not None
         result_path = f"{run_folder}/result.json"
         errors = 0
+        dead_reads = 0
         while True:
             if self.omni:
                 await self._read_omni_session(run_folder)
@@ -805,11 +808,18 @@ class SandboxTarget:
                     if present:
                         self._mark(AttemptState.RESULT_READY)
                         return
-                    self._mark(AttemptState.LOST, "exited_without_result")
-                    raise SandboxRunError(
-                        "exited_without_result",
-                        "the worker stopped without writing result.json",
-                    )
+                    # The Workspace API can show the wrapper's last write a poll late (#217
+                    # live: one omni attempt was marked lost 43 s in), so read once more.
+                    dead_reads += 1
+                    if dead_reads >= 2:
+                        await self._log_launch_tail(handle)
+                        self._mark(AttemptState.LOST, "exited_without_result")
+                        raise SandboxRunError(
+                            "exited_without_result",
+                            "the worker stopped without writing result.json",
+                        )
+                else:
+                    dead_reads = 0
                 errors = 0
             except CredentialUnavailableError:
                 # Signed out mid-run: the agent keeps going on the Sandbox's own credential.
@@ -831,6 +841,22 @@ class SandboxTarget:
                     "timed_out", "the worker did not finish before the wall-clock limit"
                 )
             await self._sleep(self._poll_interval)
+
+    async def _log_launch_tail(self, handle: TargetHandle) -> None:
+        """Keep the end of a lost attempt's ``launch.log`` (the wrapper's own output) in the app
+        log: the Sandbox, and the log with it, is deleted next. Best effort, 4 KiB."""
+        assert handle.sandbox_id is not None
+        log = f"{WORK_ROOT}/{handle.run_id}/launch.log"
+        try:
+            res = await self._client.exec(
+                handle.sandbox_id, ("tail", "-c", "4096", log), timeout_seconds=15
+            )
+        except Exception as exc:  # noqa: BLE001 - diagnostics only
+            logger.warning("Lost attempt %s: launch.log unreadable (%s)", handle.run_id,
+                           type(exc).__name__)
+            return
+        tail = _TOKEN_SHAPES.sub("[redacted]", res.stdout or "")
+        logger.warning("Lost attempt %s: launch.log tail:\n%s", handle.run_id, tail)
 
     async def _read_omni_session(self, run_folder: str) -> None:
         """Record the session id the wrapper wrote to ``omni.json`` (once, for this host)."""

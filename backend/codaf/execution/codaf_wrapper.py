@@ -700,28 +700,30 @@ def _write_json(path: Path, obj: dict[str, Any]) -> None:
 def omni_task_message(instructions: str, instructions_path: Path) -> str:
     """The task as the first message: inline, or a pointer to the instructions file."""
     if len(instructions) <= OMNI_INLINE_TASK_MAX_CHARS:
-        return instructions + OMNI_TASK_FOOTER
+        # A plain first line: '#', '/' and '!' mean something at the start of claude's
+        # interactive input, and compiled instructions start with "# CoDAF Run".
+        return "Here is your task for this PartyFact run.\n\n" + instructions + OMNI_TASK_FOOTER
     return (
         f"Your task is in {instructions_path}. Read all of that file first, then do what it "
         "says." + OMNI_TASK_FOOTER
     )
 
 
-def session_claude_pids(repo_dir: Path) -> list[int]:
+def session_claude_pids(repo_dir: Path, proc_root: str = "/proc") -> list[int]:
     """This user's raw claude processes working in this run's repo, and nothing else: Omnigent
     starts runners in their own sessions and tmux keeps panes alive, so stopping the host does not
     reach them. Matching both the binary and the cwd never touches another claude."""
     me, repo = os.getuid(), os.path.realpath(repo_dir)
     pids = []
-    for entry in os.listdir("/proc"):
+    for entry in os.listdir(proc_root):
         if not entry.isdigit():
             continue
         try:
-            if os.stat(f"/proc/{entry}").st_uid != me:
+            if os.stat(f"{proc_root}/{entry}").st_uid != me:
                 continue
-            if os.readlink(f"/proc/{entry}/exe") != CLAUDE_BINARY:
+            if os.readlink(f"{proc_root}/{entry}/exe") != CLAUDE_BINARY:
                 continue
-            if os.readlink(f"/proc/{entry}/cwd") != repo:
+            if os.readlink(f"{proc_root}/{entry}/cwd") != repo:
                 continue
         except OSError:
             continue
@@ -836,6 +838,28 @@ def run_omni_session(
         stop_omni_host(host)
         stop_session_claude(repo_dir)
     return outcome
+
+
+def transcript_ends_in_api_error(events_path: Path) -> bool:
+    """The session's last assistant record is Claude's own API-error message (a synthetic one:
+    the gateway refused, rate-limited or failed). ``claude -p`` would have exited 1; the
+    interactive claude prints it and goes idle. Agent-written, but it can only fail a run."""
+    try:
+        with events_path.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - _SUMMARY_TAIL_BYTES))
+            tail = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return False
+    for line in reversed(tail.splitlines()):
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(record, dict) and record.get("type") == "assistant":
+            message = record.get("message") if isinstance(record.get("message"), dict) else {}
+            return record.get("isApiErrorMessage") is True or message.get("model") == "<synthetic>"
+    return False
 
 
 def copy_claude_transcript(repo_dir: Path, home: str, events_path: Path) -> bool:
@@ -1026,6 +1050,8 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None, omni: boo
             copy_claude_transcript(repo_dir, _real_home(), events_path)
         except OSError:
             pass
+        if exit_code == 0 and transcript_ends_in_api_error(events_path):
+            exit_code, failure_reason = 1, "omni_turn_error"
         if exit_code == 0 and (run_folder / "input_request.json").exists():
             exit_code = ASK_HUMAN_EXIT_CODE  # the agent asked; a session never exits 42
     else:
