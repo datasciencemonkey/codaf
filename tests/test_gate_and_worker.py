@@ -74,9 +74,10 @@ async def test_six_check_gate_enforces_toctou_deps_overlap_concurrency_spend_and
     )
     assert d3.allowed is False and d3.failed_check == "file_overlap"
 
-    # 4. Factory concurrency cap -> REJECTED at max_concurrency active!
-    d4 = gate.evaluate(base_ticket, base_ctx.model_copy(update={"active_factory_runs": 4}))
-    assert d4.allowed is False and d4.failed_check == "concurrency"
+    # 4. Factory or industry concurrency cap -> REJECTED at max_concurrency active!
+    for busy in ({"active_factory_runs": 4}, {"active_industry_runs": 10}):
+        d4 = gate.evaluate(base_ticket, base_ctx.model_copy(update=busy))
+        assert d4.allowed is False and d4.failed_check == "concurrency", busy
 
     # 5. Spend cap -> REJECTED!
     d5 = gate.evaluate(

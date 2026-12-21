@@ -121,6 +121,12 @@ async def test_enqueue_inserts_one_queued_run_and_is_idempotent_while_active(
     assert first.run_state == "queued"
     rows = await _run_rows(db_conn, 5)
     assert rows == [(first.run_id, "queued", 1, "sandbox", "HEAD", "owner-42", "t1")]
+    assert first.to_dict() == {
+        "status": "queued_for_gate",
+        "run_id": first.run_id,
+        "run_state": "queued",
+        "already_active": False,
+    }
 
     # Double-click / concurrent launch returns the SAME active run without duplicating
     await _set_state(db_conn, first.run_id, "running")
@@ -140,21 +146,6 @@ async def test_enqueue_inserts_one_queued_run_and_is_idempotent_while_active(
     )
     assert relaunch.queued is True and relaunch.run_id != first.run_id
     assert [r[2] for r in await _run_rows(db_conn, 5)] == [1, 2]
-
-
-async def test_enqueue_defaults_target_to_sandbox(db_conn: psycopg.AsyncConnection) -> None:
-    await _seed_factory(db_conn)
-    await _seed_ticket(db_conn, 6, approved=True)
-    res = await enqueue_approved_ticket_run(
-        db_conn, factory_id="f1", issue_number=6, launched_by="owner-42"
-    )
-    assert (await _run_rows(db_conn, 6))[0][3] == "sandbox"
-    assert res.to_dict() == {
-        "status": "queued_for_gate",
-        "run_id": res.run_id,
-        "run_state": "queued",
-        "already_active": False,
-    }
 
 
 def _tcp_client(
