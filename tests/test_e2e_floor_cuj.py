@@ -1045,6 +1045,16 @@ def test_floor_first_run_in_real_chrome(
 ) -> None:
     from playwright.sync_api import sync_playwright
 
+    import codaf.api.floorplan as floorplan
+
+    # The install's required tools are this test's to set, not the host's: CI runners have no
+    # `databricks` CLI, so the real probe would say "This install is missing databricks"
+    # (FirstRun.test.tsx covers that line). Every required tool is present here.
+    monkeypatch.setattr(
+        floorplan,
+        "inspect_installed_tools",
+        lambda: {"databricks": {"binary": "databricks", "required": True, "installed": True}},
+    )
     shots = _shots(tmp_path)
     seen = _Seen()
     _GITHUB.update(approved=False, polls=0)

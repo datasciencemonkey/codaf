@@ -123,6 +123,14 @@ Builds on S0 (`floorplan-s0-201.md`), S3's cards (`floorplan-s3-211.md`), S4's c
   its pages with `_PAST_FIRST_RUN` (an `_open_page(..., init=…)` script setting the done flag).
   `ConnectionsPopover.test.tsx` sets the same flag for its Next-line Connect test.
 
+- **A CUJ must not depend on the host's tools.** `ConnectionsView.missing_tools` comes from
+  `shutil.which` over the tool manifest (`databricks` is required). The Arca has the CLI; GitHub's
+  runner does not, so CI's view said "This install is missing databricks" and the CUJ's wait for
+  "Runs can start." timed out (it passed locally). The CUJ pins
+  `codaf.api.floorplan.inspect_installed_tools` with `monkeypatch`, the server runs in-process,
+  and `FirstRun.test.tsx` covers the missing-tool line. Reproduce CI with the full chrome suite at
+  `-n 4` and `/usr/local/bin` dropped from `PATH`.
+
 ## Guardrails sheet
 - Copy is Home's, word for word (`guardrailsText.ts`); S9 deletes `HomeSections.tsx`.
 - Opened for a run (`#floor/guardrails/<run_id>`), layers 2 and 3 say what that run's hooks and
@@ -138,7 +146,7 @@ Builds on S0 (`floorplan-s0-201.md`), S3's cards (`floorplan-s3-211.md`), S4's c
   (about 45 s of real time; the Floor's runs poll is 15 s).
 
 ## Tests
-- vitest: `firstRunStep.test.ts` (6), `FirstRun.test.tsx` (4), `GuardrailsSheet.test.tsx` (2),
+- vitest: `firstRunStep.test.ts` (6), `FirstRun.test.tsx` (5), `GuardrailsSheet.test.tsx` (2),
   `agentHandoff.test.tsx` (1), one FloorShell test (the sheet from a run), cases added to
   `nextLine.test.ts`, `useFloorRoute.test.ts`, `ApprovalCard.test.tsx`.
 - CUJ: `test_floor_first_run_in_real_chrome` (live backend, real secure-code IdP and mock GitHub

@@ -95,6 +95,16 @@ describe("FirstRun", () => {
     expect(screen.getByRole("region", { name: /Working/ })).toBeTruthy();
   });
 
+  it("fills Connect from the two sign-ins, and says which required tool the install is missing", async () => {
+    const api = connectedFirstRun();
+    api.fake.world.setup.tools.git.installed = false;
+    renderFloor(api);
+    await waitFor(() => expect(within(track()).getAllByRole("listitem")[0].textContent).toBe("01Connect, done"));
+    expect(
+      screen.getByText("Databricks and GitHub are connected. This install is missing git: ask whoever installed PartyFact.")
+    ).toBeTruthy();
+  });
+
   it("on a phone, hands off into the bottom sheet over an inert Floor", async () => {
     const phone = (query: string) =>
       ({ matches: query.includes("max-width: 640px"), media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList;
