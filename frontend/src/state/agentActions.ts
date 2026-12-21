@@ -24,7 +24,8 @@ export type AgentAction =
   | { type: "discard_skill"; addition: SkillAdditionView }
   | { type: "remove_skill"; skill: SkillView }
   | { type: "use_preference"; preference: PreferenceView }
-  | { type: "remove_preference"; preference: PreferenceView };
+  | { type: "remove_preference"; preference: PreferenceView }
+  | { type: "set_paused"; paused: boolean };
 
 export type AgentOutcome = { ok: true; said: string } | { ok: false; error: string };
 
@@ -94,7 +95,7 @@ export async function agentAct(api: PartyFactApi, csrf: string, action: AgentAct
       case "save_location":
         return fromSkills(await skills.saveCatalog(action.catalog.trim()), "Saved.", "Couldn't save the catalog. Try again.");
       case "check_skill":
-        return fromSkills(await skills.add(action.input), "Checked. Review every file below, then approve.", "That skill didn't pass the check.");
+        return fromSkills(await skills.add(action.input), "Checked. Review every file, then approve.", "That skill didn't pass the check.");
       case "approve_skill": {
         const check = await checkShownBundle(action.addition);
         if (check.kind === "mismatch") return { ok: false, error: MISMATCH };
@@ -130,6 +131,13 @@ export async function agentAct(api: PartyFactApi, csrf: string, action: AgentAct
           "Removed. The agent won't be told this again.",
           "Couldn't remove this. Try again."
         );
+      case "set_paused": {
+        const reply = await api.runs.setWorkerPaused(action.paused, csrf);
+        const verb = action.paused ? "pause" : "resume";
+        return reply.ok
+          ? { ok: true, said: action.paused ? "New runs are paused." : "New runs are on again." }
+          : { ok: false, error: `Couldn't ${verb} new runs. ${reply.error}` };
+      }
     }
   } catch {
     return { ok: false, error: UNREACHABLE };

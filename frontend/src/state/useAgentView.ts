@@ -13,7 +13,7 @@ const TURNING_ON_READ_MS = 2_000;
  * with the pinned tab, and every 2 s while the built-in skills turn on.
  */
 export interface AgentState extends ViewState<AgentView> {
-  /** "Pause new runs" (spec §2.7 Work): the legacy worker route, then a full refresh. */
+  /** "Pause new runs" from the Floor (the Next line, the palette): says how it went in a notice. */
   setPaused(paused: boolean): Promise<void>;
   /** One Agent sheet action (`agentActions.ts`), then the agent view reads again. Never rejects. */
   act(action: AgentAction): Promise<AgentOutcome>;
@@ -31,17 +31,6 @@ export function useAgentView(session: Session): AgentState {
   const { view, slice } = state;
 
   const reload = useCallback(async () => (await slice.load())(), [slice]);
-
-  const setPaused = useCallback(
-    async (paused: boolean) => {
-      if (!live || !csrfToken) return;
-      const reply = await api.runs.setWorkerPaused(paused, csrfToken);
-      if (reply.ok) notify(paused ? "New runs are paused." : "New runs are on again.");
-      else notify(`Couldn't ${paused ? "pause" : "resume"} new runs. ${reply.error}`, "err");
-      await refreshAll();
-    },
-    [api, live, csrfToken, notify, refreshAll]
-  );
 
   // A turn-on this tab started, or saw running, is watched until it ends on or off
   const watching = useRef(false);
@@ -73,6 +62,17 @@ export function useAgentView(session: Session): AgentState {
       return outcome;
     },
     [api, live, csrfToken, reload]
+  );
+
+  const setPaused = useCallback(
+    async (paused: boolean) => {
+      if (!live || !csrfToken) return;
+      const outcome = await act({ type: "set_paused", paused });
+      notify(outcome.ok ? outcome.said : outcome.error, outcome.ok ? "ok" : "err");
+      // The Next line reads the worker from this view; the rest of the Floor reads again too
+      await refreshAll();
+    },
+    [act, live, csrfToken, notify, refreshAll]
   );
 
   return { ...state, setPaused, act, turnOnFailed };

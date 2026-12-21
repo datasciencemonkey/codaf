@@ -71,7 +71,7 @@ describe("agentAct", () => {
     expect(await said({ type: "turn_on_builtin" })).toBe("Turning on built-in skills…");
     expect(await said({ type: "save_location", catalog: " main " })).toBe("Saved.");
     expect(await said({ type: "check_skill", input: { source: "git", url: "https://github.com/acme/skills/tree/main/lint-rules" } })).toBe(
-      "Checked. Review every file below, then approve."
+      "Checked. Review every file, then approve."
     );
     expect(await said({ type: "discard_skill", addition: review })).toBe("Discarded pr-conventions. Nothing was added.");
     expect(await said({ type: "remove_skill", skill: added })).toBe("Removed acme-style. Later runs won't have it.");
