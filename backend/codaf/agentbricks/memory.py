@@ -1,0 +1,91 @@
+"""Bounded model context for the owner's one long-running conversation (#206).
+
+The Agent Bricks session (``agentbricks.agent_messages``) keeps the whole transcript, but each
+turn replays only its latest turns; everything older lives in the rolling summary
+(``codaf.memory.conversation``). What the libraries offer, checked first (2026-12-21):
+
+* **openai-agents 0.27** has ``SessionSettings(limit=N)`` (the last N *items*, which can cut a
+  tool call from its output) and ``RunConfig.session_input_callback`` (reshape history before
+  the model call; only the new turn's items are persisted). Its compaction session
+  (``OpenAIResponsesCompactionSession``) needs OpenAI's Responses ``compact`` endpoint, which the
+  Unity Gateway chat-completions route the agent uses does not have.
+* **databricks-agentbricks 0.14** offers the managed Session/Memory Store REST APIs, which need
+  the ``agent-kit`` scope an app cannot request (``project-knowhow/agentbricks-main-agent-182.md``),
+  and no compaction.
+
+So the read is capped with ``SessionSettings`` and ``bounded_replay`` cuts it to whole turns.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from agents.memory import SessionSettings
+
+DEFAULT_SUMMARY_MODEL = "system.ai.claude-haiku-5-5"
+
+ReplayCallback = Callable[[list[Any], list[Any]], list[Any]]
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryPolicy:
+    """How much of the conversation the model sees verbatim, and when the summary refreshes.
+
+    After a refresh the newest ``keep_turns`` stay unsummarized; the next refresh runs once
+    ``summarize_every`` more turns have piled up, so at most ``keep_turns + summarize_every``
+    turns are ever unsummarized and the replay window (``replay_turns``) always covers them.
+    """
+
+    keep_turns: int = 6
+    summarize_every: int = 4
+    max_items: int = 400  # session items read per turn (bounds the database read)
+    max_replay_bytes: int = 120_000  # bytes bound tokens from above (byte-level BPE)
+    summary_model: str = DEFAULT_SUMMARY_MODEL
+    max_summary_batch: int = 20  # turns folded in per refresh (bounds the summary call)
+
+    @property
+    def replay_turns(self) -> int:
+        return self.keep_turns + self.summarize_every
+
+    def session_settings(self) -> SessionSettings:
+        return SessionSettings(limit=self.max_items)
+
+    def replay(self) -> ReplayCallback:
+        return bounded_replay(max_turns=self.replay_turns, max_bytes=self.max_replay_bytes)
+
+
+def _is_owner_message(item: Any) -> bool:
+    return (
+        isinstance(item, dict)
+        and item.get("role") == "user"
+        and item.get("type", "message") == "message"
+    )
+
+
+def bounded_replay(*, max_turns: int, max_bytes: int) -> ReplayCallback:
+    """A ``session_input_callback``: the newest whole turns of ``history`` within both limits.
+
+    A turn starts at an owner message, so a window that the item limit cut mid-turn never
+    replays an orphan tool output. Old turns are dropped whole, newest kept first. The returned
+    history items are the callback's own objects, so the SDK persists only the new input.
+    """
+
+    def _replay(history: list[Any], new_input: list[Any]) -> list[Any]:
+        starts = [i for i, item in enumerate(history) if _is_owner_message(item)]
+        starts = starts[-max_turns:] if max_turns > 0 else []
+        bounds = [*starts[1:], len(history)][: len(starts)]
+        kept: list[Any] = []
+        budget = max_bytes
+        for start, end in reversed(list(zip(starts, bounds, strict=True))):
+            turn = history[start:end]
+            size = len(json.dumps(turn, default=str).encode("utf-8"))
+            if size > budget:
+                break
+            kept[:0] = turn
+            budget -= size
+        return kept + list(new_input)
+
+    return _replay

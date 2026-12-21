@@ -59,6 +59,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from codaf.a2ui.engine import A2UIEngine, escape_markdown_html
 from codaf.agentbricks.asgi import InProcessResponse, asgi_request, iter_sse
+from codaf.agentbricks.memory import MemoryPolicy
 from codaf.agentbricks.store import build_runtime_store, owner_session, owner_session_id
 from codaf.agentbricks.tools import bridge_beta_tool, build_new_tools, build_skills_tools
 from codaf.db.pool import DbTarget, acquire_connection
@@ -174,6 +175,7 @@ class AgentBricksMainAgent:
         max_turns: int = 6,
         model_factory: ModelFactory | None = None,
         skills_transport: httpx.AsyncBaseTransport | None = None,
+        memory: MemoryPolicy | None = None,
     ) -> None:
         self._conn = conn
         self._orch = orchestrator
@@ -185,6 +187,7 @@ class AgentBricksMainAgent:
         self._max_turns = max_turns
         self._model_factory = model_factory
         self._skills_transport = skills_transport
+        self._memory = memory or MemoryPolicy()
         self._openai: openai.AsyncOpenAI | None = None
         self._admitted: dict[str, _TurnState] = {}
         self._stack: contextlib.AsyncExitStack | None = None
@@ -635,7 +638,13 @@ class AgentBricksMainAgent:
                 f"[mode={turn.mode}] {turn.prompt}",
                 session=session,
                 max_turns=self._max_turns,
-                run_config=RunConfig(tracing_disabled=True, trace_include_sensitive_data=False),
+                run_config=RunConfig(
+                    tracing_disabled=True,
+                    trace_include_sensitive_data=False,
+                    # #206: only the latest whole turns (older ones are in the summary)
+                    session_settings=self._memory.session_settings(),
+                    session_input_callback=self._memory.replay(),
+                ),
             )
             async for event in result.stream_events():
                 if event.type == "raw_response_event":

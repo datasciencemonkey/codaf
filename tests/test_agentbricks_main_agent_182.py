@@ -18,6 +18,7 @@ from tests.agentbricks_support import MODEL, FakeGateway, text, tool_call
 from codaf.a2ui.engine import A2UIEngine
 from codaf.agentbricks.agent import AgentBricksMainAgent
 from codaf.agentbricks.asgi import asgi_request
+from codaf.agentbricks.memory import MemoryPolicy
 from codaf.agentbricks.store import AGENTBRICKS_SCHEMA, build_engine, owner_session_id
 from codaf.db.repos import FactoryConfig, FactoryRepo
 from codaf.interfaces.main_agent import (
@@ -159,6 +160,24 @@ async def test_every_turn_continues_the_owners_one_conversation(
     assert await cur.fetchall() == [(conv_id,)]
     cur = await seeded.execute("SELECT session_id FROM agentbricks.agent_sessions")
     assert await cur.fetchall() == [(owner_session_id(OWNER),)]
+
+
+async def test_the_model_sees_only_the_latest_turns_however_long_the_conversation(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    """#206: replay is bounded to the last keep + every turns (older ones live in the summary)."""
+    gateway = FakeGateway([text("ok")])
+    agent = _agent(seeded, ab_engine, gateway, memory=MemoryPolicy(keep_turns=2, summarize_every=2))
+    try:
+        for n in range(8):
+            await _run(agent, _turn(f"turn number {n}"))
+    finally:
+        await agent.aclose()
+    # system + owner/agent pairs + the new prompt: flat once the four-turn window is full
+    assert [len(r["body"]["messages"]) for r in gateway.requests] == [2, 4, 6, 8, 10, 10, 10, 10]
+    last = gateway.requests[-1]["body"]["messages"]
+    owner_prompts = [m["content"] for m in last if m["role"] == "user"]
+    assert owner_prompts == [f"[mode=ask_genie] turn number {n}" for n in range(3, 8)]
 
 
 async def test_render_surface_builds_the_card_with_the_a2ui_engine(

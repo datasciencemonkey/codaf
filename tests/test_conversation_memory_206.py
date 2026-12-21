@@ -5,9 +5,12 @@ Real pgserver Postgres for the database cap (migration 182).
 
 from __future__ import annotations
 
+from typing import Any
+
 import psycopg
 import pytest
 
+from codaf.agentbricks.memory import bounded_replay
 from codaf.memory.conversation import (
     SUMMARY_BEGIN,
     SUMMARY_END,
@@ -32,6 +35,26 @@ def test_the_summary_block_cannot_be_broken_out_of_and_is_capped() -> None:
     assert inner.startswith("Owner wants acme/conn validated.")
     assert len(inner.encode("utf-8")) <= SUMMARY_MAX_BYTES
     assert summary_prompt_block("  <<< >>>  ") == ""
+
+
+def test_replay_drops_whole_old_turns_to_stay_inside_its_byte_budget() -> None:
+    def turn(n: int, size: int) -> list[dict[str, Any]]:
+        return [
+            {"role": "user", "content": f"prompt {n} " + "x" * size},
+            {"type": "function_call", "call_id": f"c{n}", "name": "list_factories"},
+            {"type": "function_call_output", "call_id": f"c{n}", "output": "[]"},
+            {"role": "assistant", "type": "message", "content": f"answer {n}"},
+        ]
+
+    # a window cut mid-turn starts with an orphan tool output, which must never be replayed
+    history = turn(0, 10)[2:] + turn(1, 10) + turn(2, 5000) + turn(3, 10) + turn(4, 10)
+    new = [{"role": "user", "content": "now"}]
+    replay = bounded_replay(max_turns=10, max_bytes=2000)
+
+    kept = replay(history, new)
+
+    assert kept == turn(3, 10) + turn(4, 10) + new
+    assert bounded_replay(max_turns=1, max_bytes=2000)(history, new) == turn(4, 10) + new
 
 
 async def test_the_database_caps_the_stored_summary(db_conn: psycopg.AsyncConnection) -> None:
