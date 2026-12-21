@@ -6,8 +6,9 @@ import json
 from typing import Any, Literal
 
 import psycopg
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
+from codaf.github.public_repo import owner_name
 from codaf.skills.partner import Track
 
 # #205: every run goes to a Sandbox. FactoryRepo.upsert_factory, the only writer of factory configs,
@@ -51,6 +52,13 @@ class FactoryConfig(BaseModel):
     # defaults to the repo owner and the TPS suffix is left out when unset.
     partner_name: str | None = Field(default=None, max_length=80)
     tps_ticket: str | None = Field(default=None, pattern=r"^TPS-[0-9]{1,8}$")
+
+    @field_validator("repo")
+    @classmethod
+    def _repo_as_owner_name(cls, repo: str) -> str:
+        """#282: a GitHub URL becomes ``owner/name`` on every write and on the worker's read (a
+        config saved before migration 185), since GitHub's REST paths and the views need it."""
+        return owner_name(repo)
 
 
 class FactoryRepo:
