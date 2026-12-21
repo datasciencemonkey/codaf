@@ -137,7 +137,8 @@ export function FloorShell() {
     onOpen: (n: FloorNotice) => {
       if ("run" in n.open) return navigate({ overlay: null, focusedRunId: n.open.run });
       const { card } = n.open;
-      navigate({ overlay: null, focusedRunId: null, archive: undefined });
+      // Needs you is on the Floor: from Home or the Archive page, go there first
+      navigate({ overlay: null, focusedRunId: null, archive: undefined, home: undefined });
       // After the closed overlay gives the Floor back
       window.setTimeout(() => reviewNeedsYou(card), 0);
     },
