@@ -80,6 +80,10 @@ the Archive (`floorplan-archive-266.md`) and `parent_run_id` (`backend-followups
   run with several cards is counted once; a card with no run of its own (a proposal) is counted
   on its own.
 - A Gate hold with no `needs_you` (another run on the same files, a spend cap) stays working.
+- **A busy reusable Sandbox (#290) is one more hold** (`reusable_sandbox`, "Waiting for Sandbox
+  pf-box-…: another run is using it, or it is still being set up."). #307's own caption from
+  `waiting_for_sandbox` went: `held_reason` carries it, and a Gate hold comes first, as the
+  backend orders them. The kept Sandbox link (`RunLinks`, `reusable`) is untouched.
 - **A hold's caption is a sentence**, so `.fp-track-caption` wraps, and `.fp-track` wraps it
   under the track when it cannot stand beside it. An ellipsis cut the instruction off.
 - The fake: `heldReasonOf` in `views.fake.ts` gives the install's holds from the world (GitHub,
