@@ -14,10 +14,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
+from tests.fake_sandbox import ExecCall, InMemorySandboxClient
 
 from codaf.execution.worker_bootstrap import preflight, preparer
 from codaf.execution.worker_bootstrap.settings import WorkerGuardSettings
-from codaf.interfaces.fake_sandbox import ExecCall, InMemorySandboxClient
 from codaf.interfaces.sandbox import ExecResult, SandboxSpec, SandboxState
 from codaf.interfaces.worker import (
     AGENT_BINARIES,

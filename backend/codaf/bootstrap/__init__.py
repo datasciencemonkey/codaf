@@ -1,1 +1,1 @@
-"""Pinned tool verification and dual-mode AgentSetupAdapter (zero-PAT + optional ug)."""
+"""Pinned tool manifest, checksum and CLI-version helpers, and the installed-tools probe."""

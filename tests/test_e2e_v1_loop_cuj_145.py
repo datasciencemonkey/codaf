@@ -29,13 +29,13 @@ import httpx
 import httpx2
 import psycopg
 import pytest
+from tests.fake_sandbox import ExecCall, InMemorySandboxClient
 
 from codaf.auth.secure_code import sign_in_for
 from codaf.config import load_settings
 from codaf.db.repos import FactoryConfig, FactoryRepo
 from codaf.execution.sandbox import SandboxDispatcher
 from codaf.interfaces.credentials import BrokerCredentialProvider
-from codaf.interfaces.fake_sandbox import ExecCall, InMemorySandboxClient
 from codaf.interfaces.sandbox import ExecResult
 from codaf.interfaces.worker import (
     AGENT_BINARIES,

@@ -3,7 +3,7 @@
 **Date:** 2026-12-18
 **Product spec this builds on:** `docs/superpowers/specs/2026-12-18-partyfact-design.md` (PR #135). Every product fact here comes from it; where the two disagree, the product spec wins.
 **Product truth for design work:** `PRODUCT.md` (repo root).
-**Rendered reference:** `docs/design/home-launch/reference.html` and the screenshots in `docs/design/home-launch/shots/`. **The reference is the visual authority.** Where this text and the reference disagree on how something looks, match the reference and raise the gap in your PR.
+**Rendered reference:** `docs/design/home-launch/reference.html` (generated and git-ignored: build it from `reference.src.html` with `build.py` there) and the screenshots in `docs/design/home-launch/shots/`. **The reference is the visual authority.** Where this text and the reference disagree on how something looks, match the reference and raise the gap in your PR.
 
 **Status conventions:** **Decided** (owner chose it on 2026-12-18; build as written), **Designer's call** (settled in this document; the owner may overturn it), **Open** (not settled; do not invent an answer).
 

@@ -93,6 +93,6 @@ and the pitfalls found while building them.
 
 ## Worktree setup
 - In a fresh worktree there is no `.venv`. `uv run --no-sync pytest` then creates an empty venv and
-  fails with `Failed to spawn: pytest`. Run
-  `UV_DEFAULT_INDEX=https://pypi-proxy.cloud.databricks.com/simple uv sync --python 3.11 --dev`
-  and then `git checkout -- uv.lock`.
+  fails with `Failed to spawn: pytest`. Install the locked set first with the `uv venv` +
+  `uv export --frozen` + `uv pip install` recipe in AGENTS.md §4 (never `uv sync`, which
+  rewrites `uv.lock` with proxy URLs).

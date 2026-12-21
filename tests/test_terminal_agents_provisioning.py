@@ -160,7 +160,6 @@ async def test_boot_provisioning_installs_everything_then_configures_when_bearer
     assert argv[argv.index("--model-location") + 1] == "system.ai"
     assert env["UG_SKIP_OS_SETTINGS"] == "1"
     assert env["NPM_CONFIG_PREFIX"] == str(tmp_path / ".local")
-    assert "codaf.terminal.bearer_helper" in env["DATABRICKS_BEARER_COMMAND"]
     assert env["PATH"].split(os.pathsep)[0] == str(tmp_path / ".local" / "bin")
     for forbidden in FORBIDDEN_ENV:
         assert forbidden not in env

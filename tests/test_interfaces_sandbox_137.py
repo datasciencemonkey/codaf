@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import pytest
+from tests.fake_sandbox import ExecCall, InMemorySandboxClient
 
 from codaf.interfaces.credentials import (
     BrokerCredentialProvider,
     CredentialKind,
     CredentialUnavailableError,
 )
-from codaf.interfaces.fake_sandbox import ExecCall, InMemorySandboxClient
 from codaf.interfaces.sandbox import (
     EXEC_SYNC_MAX_SECONDS,
     EXEC_SYNC_OUTPUT_LIMIT_BYTES,

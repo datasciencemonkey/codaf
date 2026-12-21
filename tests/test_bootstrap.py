@@ -1,4 +1,4 @@
-"""TDD tests for pinned tool checksum verification, CLI >= 1.31.0 floor, and AgentSetupAdapter."""
+"""TDD tests for pinned tool checksums, the CLI >= 1.31.0 floor, and /api/setup/status."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import httpx
 import pytest
 
 from codaf.app import create_main_app
-from codaf.bootstrap.adapter import AgentSetupAdapter, SetupMode
 from codaf.bootstrap.verifier import (
     MIN_DATABRICKS_CLI_VERSION,
     ChecksumMismatchError,
@@ -44,43 +43,6 @@ def test_tool_manifest_checksum_verification_and_cli_version_floor(tmp_path: Pat
         check_databricks_cli_version("Databricks CLI v1.30.9")
     with pytest.raises(VersionFloorError, match=MIN_DATABRICKS_CLI_VERSION):
         check_databricks_cli_version("Databricks CLI v0.229.0")
-
-
-async def test_agent_setup_adapter_supports_zero_pat_default_and_optional_ug_mode() -> None:
-    broker = FakeCredentialBroker(token="oauth-short-lived-tok")
-    adapter = AgentSetupAdapter(
-        broker=broker,
-        workspace_host="https://ws.cloud.databricks.com",
-    )
-
-    # 1. Zero-PAT default mode builds Unity Gateway config without any PAT
-    zero_pat_cfg = await adapter.build_harness_config(
-        mode=SetupMode.ZERO_PAT,
-        target="in_app",
-        mcp_services=["system.ai.genie_one_mcp", "main.ai.custom_mcp"],
-        api_key_helper_path="/run/codaf/api_key_helper.sh",
-    )
-    assert zero_pat_cfg["mode"] == "zero_pat"
-    assert zero_pat_cfg["apiKeyHelper"] == "/run/codaf/api_key_helper.sh"
-    assert "system.ai.genie_one_mcp" in zero_pat_cfg["mcp_services"]
-    assert "dapi" not in str(zero_pat_cfg)
-
-    sandbox_cfg = await adapter.build_harness_config(
-        mode=SetupMode.ZERO_PAT,
-        target="sandbox",
-        mcp_services=["system.ai.genie_one_mcp"],
-    )
-    assert sandbox_cfg["uses_sandbox_default_profile"] is True
-
-    # 2. Optional ug mode generates clean argv without shell interpolation
-    ug_argv = adapter.build_ug_configure_argv(
-        profile="codaf",
-        agents=["claude", "codex"],
-        mcp_services=["system.ai.genie_one_mcp"],
-    )
-    assert ug_argv[:4] == ["ug", "configure", "--profile", "codaf"]
-    assert "--agents" in ug_argv
-    assert "--mcp" in ug_argv
 
 
 async def test_setup_api_status_endpoint_and_readme_security_checklist() -> None:

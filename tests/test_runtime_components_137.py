@@ -10,6 +10,7 @@ from typing import Any
 
 import psycopg
 import pytest
+from tests.fake_sandbox import InMemorySandboxClient
 
 import codaf.runtime as runtime
 from codaf.auth.broker import DatabricksCredentialBroker
@@ -27,7 +28,6 @@ from codaf.interfaces.components import (
     ComponentContext,
     ComponentRegistry,
 )
-from codaf.interfaces.fake_sandbox import InMemorySandboxClient
 from codaf.protocols import FakeCredentialBroker
 from codaf.publisher.run_publisher import RunPublisher
 

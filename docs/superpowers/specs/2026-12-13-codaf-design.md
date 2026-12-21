@@ -104,7 +104,7 @@ Global auth states: `UNAUTHENTICATED` → `INTERACTIVE_OBO_ONLY` | `RUNNING` →
 - **DAB layout at repo root:** `databricks.yml` and `app.yaml` live at the **repo root** (Databricks Apps source root must contain `app.yaml` and `backend/`). `sync.include` explicitly includes `frontend/dist/**` (since `frontend/dist/` is gitignored), while `sync.exclude` excludes `extras/**`, `tests/**`, `frontend/src/**`, `frontend/node_modules/**`, `.venv/**`.
 - **Toolchain pins:** Python `>=3.11,<3.13` (matching verified `pgserver==0.1.4` cp311/cp312 x86_64 wheels; keep `pgserver` strictly in `[dependency-groups] dev`), Databricks CLI `>= 1.31.0`.
 - **Public lockfiles:** Never commit internal `pypi-proxy.cloud.databricks.com` or `npm-proxy.cloud.databricks.com` URLs into `uv.lock` or `package-lock.json` (pass internal mirrors strictly via `UV_DEFAULT_INDEX` / local `.npmrc` at install time; export hash-pinned `requirements.txt` if Databricks Apps runtime requires it per S9).
-- **`AgentSetupAdapter`:** Supports (1) **Zero-PAT Default** (broker OAuth token via ephemeral `apiKeyHelper` for `in_app`, or Sandbox built-in AI Gateway auto-config) and (2) **`ug` Mode** (`ug configure`/`mcp`/`skills`/`usage` when interactive OAuth or dev-variant Night Owl plugin is active).
+- **`AgentSetupAdapter`:** Supports (1) **Zero-PAT Default** (broker OAuth token via ephemeral `apiKeyHelper` for `in_app`, or Sandbox built-in AI Gateway auto-config) and (2) **`ug` Mode** (`ug configure`/`mcp`/`skills`/`usage` when interactive OAuth or dev-variant Night Owl plugin is active). *Removed in #200: nothing called it; the Browser Terminal configures `ug` itself (`codaf.terminal.ug_wiring`).*
 
 ---
 

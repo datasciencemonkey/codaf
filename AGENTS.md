@@ -43,7 +43,7 @@ backend/codaf/          # Python >=3.11,<3.13 FastAPI app, domain modules, CLI
   server.py             # Custom single-process dual-listener entrypoint (TCP + pre-bound Unix sock)
   api/                  # Auto-registered FastAPI routers (registry.py) + 6-route path_a_app.py
   auth/                 # Trust-boundary middleware (owner, JWKS, Origin, CSRF), install owner, secure-code sign-in, CredentialBroker, keyring
-  bootstrap/            # Pinned tool checksums, AgentSetupAdapter (zero-PAT + ug)
+  bootstrap/            # Pinned tool manifest + checksums, installed-tools probe (/api/setup/status)
   db/                   # Single-schema `codaf` migrations, LeaderLease (codaf.leader), psycopg repos
   execution/            # ExecutionTarget protocol, compiler, foreground wrapper, in_app, sandbox
   gate/                 # Deterministic TOCTOU-safe 6-check Gate
@@ -63,7 +63,7 @@ frontend/               # React + TypeScript + Vite + Vitest SPA (@a2ui/react, x
 skills/codaf/           # Packaged Path A Omnigent skill (SKILL.md)
 skills/partner/         # Vendored Partner AI Dev-Kit skills, pinned (VENDORED.md); per-track worker skills
 skills/databricks/      # Vendored Databricks agent skills, pinned (VENDORED.md); every worker gets them
-scripts/                # Tool provisioning, Phase 0 spikes, Marketplace build audit
+scripts/                # Phase 0 spikes, Marketplace build audit, lockfile rewriter
 project-knowhow/        # Durable Markdown learnings captured before EVERY PR (project harness)
 docs/superpowers/specs/ # Approved design specification(s)
 tests/                  # pytest suites (real pgserver==0.1.4 Postgres + bare git repos)
@@ -73,22 +73,26 @@ tests/                  # pytest suites (real pgserver==0.1.4 Postgres + bare gi
 
 ## 4. Local Dev & Verification Commands
 
-Pass internal Databricks proxies strictly via environment variables on this Arca — never write internal proxy URLs into committed lockfiles:
+Pass internal Databricks proxies only on the command line on this Arca — never write internal proxy URLs into committed lockfiles (`git diff --stat uv.lock` must be empty before every commit):
 
 ```bash
-# Backend deps & tests (Python 3.11 + uv + real pgserver Postgres)
-UV_DEFAULT_INDEX="https://pypi-proxy.cloud.databricks.com/simple" uv sync --python 3.11 --dev
-# Fast suite: pyproject addopts = -m "not chrome and not terminal" -n 4 (pytest-xdist); add -n 0 to debug serially
+# Backend deps (Python 3.11 + uv). Never `uv sync` here: with the proxy as index it re-resolves and
+# rewrites uv.lock with internal proxy URLs. Install the locked set into a venv instead, then use
+# `uv run --no-sync` for everything (a bare `uv run` syncs too):
+uv venv --python 3.11 --allow-existing .venv
+uv export --frozen --no-hashes --dev > .venv/codaf-req.txt
+uv pip install --index-url https://pypi-proxy.cloud.databricks.com/simple -r .venv/codaf-req.txt
+# Backend tests (real pgserver Postgres). Fast suite: pyproject addopts = -m "not chrome and not terminal" -n 4 (pytest-xdist); add -n 0 to debug serially
 uv run --no-sync pytest -q
 # Browser Terminal tests (off-by-default feature): backend test_terminal*.py + terminal Chrome CUJs
 CODAF_REQUIRE_CHROME=1 uv run --no-sync pytest -q -m terminal
 
 # Marketplace exclusion audit (must pass on every PR): the DAB-synced tree, then the git tree a listing ships
-uv run python scripts/audit_marketplace_build.py
-uv run python scripts/audit_marketplace_build.py --git-ref HEAD
+uv run --no-sync python scripts/audit_marketplace_build.py
+uv run --no-sync python scripts/audit_marketplace_build.py --git-ref HEAD
 
 # Backend lint
-uv run ruff check backend scripts tests
+uv run --no-sync ruff check backend scripts tests
 
 # Frontend deps, unit tests & production build
 cd frontend && npm ci && npm test -- --run && npm run build

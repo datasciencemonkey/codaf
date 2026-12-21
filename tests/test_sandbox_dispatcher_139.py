@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.fake_sandbox import ExecCall, InMemorySandboxClient
 
 from codaf.execution.base import ExecutionTarget
 from codaf.execution.sandbox import (
@@ -36,7 +37,6 @@ from codaf.interfaces.credentials import (
     CredentialUnavailableError,
     policy_for,
 )
-from codaf.interfaces.fake_sandbox import ExecCall, InMemorySandboxClient
 from codaf.interfaces.sandbox import (
     ExecResult,
     SandboxClientError,

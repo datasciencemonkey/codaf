@@ -9,6 +9,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
+from tests.fake_sandbox import InMemorySandboxClient
 
 from codaf.interfaces.components import (
     COMPONENT_PROVIDER_MODULES,
@@ -20,7 +21,6 @@ from codaf.interfaces.components import (
     ComponentRegistry,
     ComponentTypeError,
 )
-from codaf.interfaces.fake_sandbox import InMemorySandboxClient
 from codaf.protocols import FakeCredentialBroker
 
 

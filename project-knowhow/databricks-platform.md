@@ -9,7 +9,7 @@ Verified findings from live checks on Databricks CLI `v1.31.0`, `ug` `0.1.0+f312
 - `databricks auth login --host <url> --profile <p> --use-device-code` writes plaintext `~/.databricks/token-cache.json` and issues 1h access tokens with single-use rotating refresh tokens capped at 24h (non-extendable). CoDAF's `CredentialBroker` therefore runs OIDC device-code directly in Python via `httpx`, serializes refreshes in Postgres (`SELECT ... FOR UPDATE` + monotonic `version`), persists before use, and retains rotated tokens in memory if DB write transiently fails.
 
 ## Unity Gateway CLI (`ug`)
-- `ug configure --profile <p>` forces interactive OAuth unless `--use-pat` is also passed. Do not assume headless `ug configure` works without a PAT—keep `AgentSetupAdapter` supporting a zero-PAT default path alongside `ug` mode.
+- `ug configure --profile <p>` forces interactive OAuth unless `--use-pat` is also passed. Do not assume headless `ug configure` works without a PAT or an external bearer: the Browser Terminal runs it headless through `DATABRICKS_BEARER_COMMAND` (`codaf.terminal.ug_wiring`, see `terminal-ug-system-ai.md`).
 - `ug usage` reports total user dollars/budget only (no per-factory split). Use Unity Gateway user budgets as the hard cap (verify block vs alert in Spike S5/S6) and track per-factory spend as soft accounting.
 
 ## Genie One MCP & Marketplace
