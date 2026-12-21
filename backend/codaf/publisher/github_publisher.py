@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from codaf.db.repos import is_chat_issue
 from codaf.github.client import GitHubClient, SignedCommitRequiredError
 from codaf.github.errors import GitHubAPIError, GitHubRateLimitError, GitHubTransportError
 from codaf.github.vault import GitHubAuthError
@@ -102,12 +103,18 @@ class GitHubPublisher:
         if not self._github_connected():
             return _needs_human(GITHUB_NOT_CONNECTED_REASON)
 
+        # A chat ticket's number (#221) names no GitHub issue, so it closes none
+        trailer = (
+            f"CoDAF-Run: {run_id}"
+            if is_chat_issue(issue_number)
+            else f"Closes #{issue_number}\nCoDAF-Run: {run_id}"
+        )
         try:
             await self._gh.push_changes_via_git_data_api(
                 repo=repo,
                 base_sha=base_sha,
                 branch=head_branch,
-                commit_message=f"{pr_title}\n\nCloses #{issue_number}\nCoDAF-Run: {run_id}",
+                commit_message=f"{pr_title}\n\n{trailer}",
                 changes=checked.file_changes,
             )
             pr = await self._gh.ensure_pull_request(
@@ -115,7 +122,7 @@ class GitHubPublisher:
                 head_branch=head_branch,
                 base_branch=base_branch,
                 title=pr_title,
-                body=f"{pr_summary}\n\nCloses #{issue_number}\nCoDAF-Run: {run_id}\n",
+                body=f"{pr_summary}\n\n{trailer}\n",
             )
         except SignedCommitRequiredError as exc:
             return _needs_human(

@@ -7,6 +7,7 @@ Real embedded Postgres; ``httpx.MockTransport`` stands in for GitHub. No live ca
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -14,9 +15,16 @@ import psycopg
 import pytest
 
 from codaf.agentbricks.tools import dispatch_run
+from codaf.app import create_main_app
+from codaf.auth.middleware import issue_csrf_token
+from codaf.config import load_settings
 from codaf.db.repos import FactoryConfig, FactoryRepo, is_chat_issue
 from codaf.github.parser import compute_ticket_hash
 from codaf.github.public_repo import PublicRepo, lookup_public_repo, repo_slug
+from codaf.protocols import FakeCredentialBroker
+from test_worker_publish_145 import OWNER as PUB_OWNER
+from test_worker_publish_145 import REPO as PUB_REPO
+from test_worker_publish_145 import _committing_agent, _drive, _Rig, _worker
 
 REPO = "datasciencemonkey/partyfact-live-test"
 _ADVERT = (
@@ -90,6 +98,27 @@ async def _rows(db: psycopg.AsyncConnection, sql: str) -> list[tuple[Any, ...]]:
     return list(await cur.fetchall())
 
 
+def _app(db: psycopg.AsyncConnection) -> Any:
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": PUB_OWNER})
+    app = create_main_app(settings=settings, broker=FakeCredentialBroker())
+    app.state.db_conn = db
+    return app
+
+
+async def _call(app: Any, method: str, path: str, body: Any = None) -> Any:
+    csrf = issue_csrf_token(app.state.settings.csrf_secret, PUB_OWNER)
+    headers = {
+        "X-Forwarded-User": PUB_OWNER, "Origin": "http://localhost:8000", "X-CoDAF-CSRF": csrf
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("203.0.113.5", 44444)),
+        base_url="http://localhost:8000",
+    ) as client:
+        resp = await client.request(method, path, json=body, headers=headers)
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
 async def test_dispatch_run_proposes_one_unapproved_chat_ticket_on_the_repos_own_factory(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
@@ -161,3 +190,60 @@ async def test_dispatch_run_refuses_a_repo_it_cannot_find_and_records_nothing(
         await dispatch_run(db_conn, owner_user=OWNER, repo=REPO, intent="  ", lookup=_Lookup())
     for table in ("factories", "tickets", "intake"):
         assert await _rows(db_conn, f"SELECT * FROM codaf.{table}") == []  # noqa: S608
+
+
+# --- The proposal → approval → 6-check Gate path, with the run's own intent ---------------
+
+
+async def test_an_approved_chat_proposal_runs_its_own_intent_through_the_gate_to_a_pr(
+    pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Path
+) -> None:
+    rig = _Rig(tmp_path)
+    rig.agent = _committing_agent(rig)
+    res = await dispatch_run(
+        db_conn, owner_user=PUB_OWNER, repo=PUB_REPO, intent=INTENT, lookup=_Lookup("found", "main")
+    )
+    app = _app(db_conn)
+
+    # The owner reviews the run's own intent; a chat ticket links to no GitHub issue, and it is
+    # approvable only through its proposal (no stray Ticket Approval card).
+    [approval] = await _call(app, "GET", "/api/approvals")
+    [proposed] = approval["proposal"]["runs"]
+    assert (proposed["intent"], proposed["title"], proposed["issue_url"]) == (INTENT, INTENT, None)
+    queue = (await _call(app, "GET", "/api/attention"))["items"]
+    assert [i["kind"] for i in queue if i["kind"] in {"ticket", "proposed_run"}] == [
+        "proposed_run"
+    ]
+    body = {
+        "tickets": [
+            {
+                "issue_number": proposed["issue_number"],
+                "expected_body_hash": proposed["body_hash"],
+                "expected_paths": proposed["paths"],
+                "expected_depends_on": proposed["depends_on"],
+            }
+        ]
+    }
+    approved = await _call(app, "POST", f"/api/proposals/{res['intake_id']}/approve", body)
+    [launched] = approved["tickets"]
+    assert launched["launch_status"] == "queued_for_gate"
+    run_id = launched["run_id"]
+
+    worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
+    try:
+        await _drive(worker)  # the Gate passes it, the Sandbox runs, the PR opens
+    finally:
+        await worker.stop()
+    instructions = (tmp_path / "runs" / run_id / "bundle" / "instructions.md").read_text()
+    assert f"## Approved Ticket Specification\n{INTENT}" in instructions
+    pr = json.loads(rig.gh.bodies[f"/repos/{PUB_REPO}/pulls"])
+    assert pr["title"] == INTENT and "Closes #" not in pr["body"]
+    run = await _call(app, "GET", f"/api/floor/runs/{run_id}")
+    assert (run["state"], run["intent"]) == ("in_review", INTENT)
+
+    # A retry is the same run again: it keeps the intent it was approved with
+    await db_conn.execute("UPDATE codaf.runs SET state = 'failed' WHERE run_id = %s", (run_id,))
+    retried = await _call(app, "POST", f"/api/runs/{run_id}/retry")
+    assert await _rows(
+        db_conn, f"SELECT intent FROM codaf.runs WHERE run_id = '{retried['run_id']}'"  # noqa: S608
+    ) == [(INTENT,)]

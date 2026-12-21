@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from urllib.parse import quote, urlencode
 
+from codaf.db.repos import is_chat_issue
 from codaf.github.vault import DEFAULT_GITHUB_HOST
 
 _REPO_SEGMENT = re.compile(r"^(?!\.+$)[A-Za-z0-9_.-]+$")
@@ -41,8 +42,11 @@ def trusted_issue_url(
     *,
     host: str = DEFAULT_GITHUB_HOST,
 ) -> str | None:
-    """`https://{host}/{owner}/{name}/issues/{N}` for a validated `owner/name` repo, else None."""
-    if issue_number <= 0:
+    """`https://{host}/{owner}/{name}/issues/{N}` for a validated `owner/name` repo, else None.
+
+    None for a chat ticket (#221): its number names no GitHub issue.
+    """
+    if issue_number <= 0 or is_chat_issue(issue_number):
         return None
     base = _trusted_repo_base(repo, host)
     return None if base is None else f"{base}/issues/{int(issue_number)}"

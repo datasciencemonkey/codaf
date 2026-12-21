@@ -72,7 +72,7 @@ async def enqueue_approved_ticket_run(
     cur = await conn.execute(
         """
         SELECT t.approved_by, t.body_hash, t.approved_body_hash, t.team_id,
-               COALESCE(NULLIF(f.config->>'execution_target', ''), 'sandbox')
+               COALESCE(NULLIF(f.config->>'execution_target', ''), 'sandbox'), t.intent
         FROM codaf.tickets t
         LEFT JOIN codaf.factories f ON f.factory_id = t.factory_id
         WHERE t.factory_id = %s AND t.issue_number = %s
@@ -82,7 +82,7 @@ async def enqueue_approved_ticket_run(
     ticket = await cur.fetchone()
     if ticket is None:
         return LaunchResult(status="ticket_not_found")
-    approved_by, body_hash, approved_body_hash, team_id, target = ticket
+    approved_by, body_hash, approved_body_hash, team_id, target, intent = ticket
     if not approved_by or body_hash != approved_body_hash:
         return LaunchResult(status="needs_approval")
 
@@ -96,13 +96,13 @@ async def enqueue_approved_ticket_run(
         """
         INSERT INTO codaf.runs
           (run_id, team_id, launched_by, factory_id, issue_number,
-           attempt, target, base_sha, state)
+           attempt, target, base_sha, intent, state)
         VALUES (
             %s, %s, %s, %s, %s,
             (SELECT COALESCE(MAX(attempt), 0) + 1
              FROM codaf.runs
              WHERE factory_id = %s AND issue_number = %s),
-            %s, 'HEAD', 'queued'
+            %s, 'HEAD', %s, 'queued'
         )
         ON CONFLICT DO NOTHING
         RETURNING run_id
@@ -116,6 +116,7 @@ async def enqueue_approved_ticket_run(
             factory_id,
             issue_number,
             str(target),
+            intent,  # #221: the run keeps the ask it was approved with (a chat ticket's intent)
         ),
     )
     inserted = await ins.fetchone()
