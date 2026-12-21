@@ -408,9 +408,8 @@ button.fp-card-bay {
 /* ---------------------------------------------------------------- phone */
 
 @media (max-width: 640px) {
-  /* The repo and the ask wrap rather than lose their end */
+  /* The ask wraps under its repo rather than lose its end */
   .fp-card .fp-row-what {
-    flex-wrap: wrap;
     white-space: normal;
   }
 
@@ -443,7 +442,9 @@ button.fp-card-bay {
     ry: 26px;
   }
 
+  /* A 44 px target whose number still stands on the title's line */
   button.fp-card-bay {
     min-height: 44px;
+    margin: -12px 0;
   }
 }

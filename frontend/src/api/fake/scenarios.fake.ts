@@ -16,7 +16,7 @@ import type { FakeSandboxes } from "./sandboxes.fake";
 import type { FakeEarlier } from "./earlier.fake";
 
 /**
- * The Floorplan scenarios (spec §7.3; the GitHub-held two since #260, `archive` for #266), as today's route payloads. Every payload is typed
+ * The Floorplan scenarios (spec §7.3; the GitHub-held two since #260, `archive` for #266, `everySection` for #293), as today's route payloads. Every payload is typed
  * with `satisfies` against `../types`, so a shape change there breaks the build here first.
  */
 export const SCENARIOS = [
@@ -31,6 +31,7 @@ export const SCENARIOS = [
   "githubNotSetUp",
   "archive",
   "reuseSandbox",
+  "everySection",
 ] as const;
 
 export type ScenarioName = (typeof SCENARIOS)[number];
@@ -641,6 +642,33 @@ function githubHeld(now: number): World {
 }
 
 /**
+ * Every section at once (#293): `multiRepo`'s Needs you, Working and Shipped, plus a run that is
+ * publishing, one that has gone quiet (no event for three minutes), an attempt chain (a failed
+ * first try whose retry is working: one bay), and a cancelled run under Stopped.
+ */
+function everySection(now: number): World {
+  const w = multiRepo(now);
+  const publishing = seedRun(now, { n: 18, factory: SHARE, state: "publishing", title: "recipient token docs", ago: 5 * SEC });
+  const quiet = seedRun(now, { n: 17, factory: MCP, state: "running", title: "schema check on every tool", ago: 3 * MIN });
+  const chain = [2, 1].map((attempt) => ({
+    ...seedRun(now, {
+      n: 19,
+      factory: CONNECTOR,
+      state: attempt === 1 ? "failed" : "running",
+      title: "error codes",
+      ago: attempt === 1 ? 25 * MIN : 6 * SEC,
+      attempt,
+      summary: attempt === 1 ? "pytest failed: 1 test in test_errors.py" : undefined,
+    }),
+    run_id: `run_19conn${attempt}`,
+    // As live, each attempt is its own bay number
+    seq: 18 + attempt,
+  }));
+  const cancelled = seedRun(now, { n: 12, factory: SHARE, state: "cancelled", title: "share audit log", ago: 40 * MIN });
+  return { ...w, runs: [...chain, publishing, quiet, cancelled, ...w.runs] };
+}
+
+/**
  * The Archive (#266): eleven archived runs (a page of ten, then one older), among them a
  * two-attempt chain, and one whose delete the backend refuses because its Sandbox is not
  * deleted yet. On the Floor: a cancelled run that can be archived, and a failed attempt whose
@@ -784,5 +812,7 @@ export function seedWorld(name: ScenarioName, now: number): World {
       return archive(now);
     case "reuseSandbox":
       return reuseSandbox(now);
+    case "everySection":
+      return everySection(now);
   }
 }

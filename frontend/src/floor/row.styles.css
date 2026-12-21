@@ -20,11 +20,11 @@
   --row-line: 24px;
   position: relative;
   display: grid;
+  /* Under the head, the second line and the body take the next rows as they come, so a row with
+     neither has no empty row (and no gap) for them */
+  --row-under: 3 / -1;
   grid-template-columns: var(--row-num) var(--row-glyph) minmax(0, 1fr) auto;
-  grid-template-areas:
-    "num glyph what when"
-    ". . meta meta"
-    ". . body body";
+  grid-template-areas: "num glyph what when";
   align-items: start;
   column-gap: var(--space-3);
   row-gap: var(--space-1);
@@ -39,9 +39,7 @@
 .fp-row[data-density="line"] {
   --row-line: 20px;
   grid-template-columns: var(--row-num) var(--row-glyph) minmax(0, 1fr) auto 64px;
-  grid-template-areas:
-    "num glyph what meta when"
-    ". . body body body";
+  grid-template-areas: "num glyph what meta when";
   align-items: center;
   align-content: center;
   min-height: 44px;
@@ -88,7 +86,7 @@
 
 /* The second line: state or track, then links, then the actions at the far end */
 .fp-row-meta {
-  grid-area: meta;
+  grid-column: var(--row-under);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -99,6 +97,7 @@
 }
 
 .fp-row[data-density="line"] .fp-row-meta {
+  grid-area: meta;
   flex-wrap: nowrap;
   justify-content: flex-end;
   column-gap: var(--space-4);
@@ -138,7 +137,7 @@
 }
 
 .fp-row-body {
-  grid-area: body;
+  grid-column: var(--row-under);
   min-width: 0;
 }
 
@@ -159,10 +158,8 @@
 
 .fp-row[data-focused] {
   --row-line: 28px;
+  --row-under: 2 / -1;
   grid-template-columns: var(--row-num) auto minmax(0, 1fr) auto;
-  grid-template-areas:
-    "num glyph what when"
-    ". body body body";
 }
 
 /* The conveyor at twice its size stands beside the two lines of the title */
@@ -183,11 +180,9 @@
     --row-num: 24px;
     --row-glyph: 28px;
     --row-line: 20px;
+    --row-under: 2 / -1;
     grid-template-columns: var(--row-num) var(--row-glyph) minmax(0, 1fr) auto;
-    grid-template-areas:
-      "num glyph what when"
-      ". meta meta meta"
-      ". body body body";
+    grid-template-areas: "num glyph what when";
     align-items: start;
     column-gap: var(--space-2);
   }
@@ -196,8 +191,33 @@
     font-size: 13px;
   }
 
+  /* An open row has the room for two lines: the repo, then what it checks under it (Sketch D).
+     The separator is said, not drawn */
+  .fp-row[data-density="open"] :is(.fp-row-what, .fp-run-open) {
+    flex-wrap: wrap;
+  }
+
+  .fp-row[data-density="open"] .fp-run-repo {
+    flex: 0 0 100%;
+    max-width: none;
+  }
+
+  .fp-row[data-density="open"] .fp-run-sep {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .fp-row[data-density="open"] :is(.fp-run-what, .fp-card-title) {
+    max-width: 100%;
+  }
+
   .fp-row .fp-row-meta,
   .fp-row[data-density="line"] .fp-row-meta {
+    grid-area: auto;
+    grid-column: var(--row-under);
     flex-wrap: wrap;
     justify-content: flex-start;
     column-gap: var(--space-4);
@@ -217,9 +237,7 @@
   /* A card's ask and a focused bay's detail take the row's whole width */
   .fp-row.fp-card,
   .fp-row[data-focused] {
-    grid-template-areas:
-      "num glyph what when"
-      "body body body body";
+    --row-under: 1 / -1;
   }
 
   .fp-row[data-focused] {

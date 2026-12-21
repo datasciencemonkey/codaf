@@ -572,15 +572,26 @@
 }
 
 .fp-agent[data-size="dock"] .fp-turn-approvals .fp-row.fp-card {
-  grid-template-areas:
-    "num glyph what when"
-    "body body body body";
+  --row-under: 1 / -1;
   padding: var(--space-3);
 }
 
 .fp-agent[data-size="dock"] .fp-turn-approvals .fp-card .fp-row-what {
   flex-wrap: wrap;
   white-space: normal;
+}
+
+.fp-agent[data-size="dock"] .fp-turn-approvals .fp-card .fp-run-repo {
+  flex: 0 0 100%;
+  max-width: none;
+}
+
+.fp-agent[data-size="dock"] .fp-turn-approvals .fp-card .fp-run-sep {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 /* Once decided, one mono receipt line */

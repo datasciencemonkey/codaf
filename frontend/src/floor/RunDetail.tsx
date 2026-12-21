@@ -160,7 +160,7 @@ function Earlier({ runs, now, onOpen }: { runs: readonly RunView[]; now: number;
   if (runs.length === 0) return null;
   return (
     <div className="fp-detail-block fp-detail-earlier">
-      <span className="fp-label">Earlier attempts</span>
+      <span className="fp-label">Earlier tries</span>
       <ul className="fp-detail-attempts">
         {runs.map((r) => {
           const n = bayLabel(r.seq);

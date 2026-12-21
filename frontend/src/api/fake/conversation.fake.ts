@@ -121,6 +121,7 @@ export function seedConversation(name: ScenarioName, world: World): FakeConversa
       };
     case "needsApproval":
     case "multiRepo":
+    case "everySection":
       return {
         ...emptyConversation(),
         conversation_id: OWNER_CONVERSATION,
