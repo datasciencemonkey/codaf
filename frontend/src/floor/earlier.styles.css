@@ -17,6 +17,8 @@
 
 .fp-sheet-sections .fp-earlier-item {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-content: stretch;
   justify-items: start;
   gap: 2px;
   width: 100%;

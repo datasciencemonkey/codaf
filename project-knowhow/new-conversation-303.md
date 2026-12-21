@@ -85,3 +85,36 @@ thread list: there is still one current conversation, and starting a fresh one i
   `codaf.turns`. `AgentBricksMainAgent.stream_turn` alone persists no surface (the route's live
   sink does), so a test driving the agent directly must use `run_turn`, which persists the
   final card, or New conversation sees an empty conversation and does nothing.
+
+## Frontend (fe PR)
+- **One state for both places:** `state/useEarlierConversations.ts` (FloorShell calls it once)
+  holds `startNew()`, the list, the opened conversation and `started`, a counter of starts.
+  The agent panel reads its conversation again whenever `started` changes, and
+  `useConversation` already starts over when `conversation_id` changes. So a start from the
+  Agent sheet empties the panel behind it, with no event bus. The panel's own
+  `useConversation` isn't a live-sync slice, so `refreshAll` would not have reached it.
+- **The panel's menu** (`floor/AgentMenu.tsx`): a ⋯ "More" menu button. Its menu
+  ("Conversation") has New conversation… and Earlier conversations.
+  - Keyboard follows the plain menu-button rules.
+  - Escape calls `stopPropagation`, so it closes the menu without stepping the panel down.
+  - Earlier conversations opens the sheet. The sheet appears after an async `hashchange`, so
+    `focusWhenShown` retries for up to 30 frames before it focuses the section heading.
+- **The question** (`NewConversationAsk`, `floor/NewConversation.tsx`) sits under the panel
+  header, or in the sheet's Memory section, which now holds New conversation in place of
+  "Reset conversation memory" (`MemoryReset.tsx` deleted). The 409 becomes
+  `agentActions.STILL_REPLYING`, shown in the question's alert.
+  - The start button is ink, not Lava (it isn't the Floor's next action), and not `--err`
+    (nothing is lost).
+- **The read-only viewer** (`floor/EarlierConversations.tsx`):
+  - It reuses `TurnList` with `readOnly`, so a failed last turn offers no "Try again".
+  - A card action says "Earlier conversations are read-only…" instead of acting.
+  - `TurnApproval`, moved out of `AgentPanel.tsx` into its own file, gives the receipt or the
+    card.
+  - A run chip closes the sheet and focuses the bay.
+- **Contract regen pitfall:** `npm run api:gen` here also brought in #290's and #302's required
+  nullable fields (`AgentView.sandboxes`, `SandboxLink.reusable`, `RunView.held_reason`,
+  `waiting_for_sandbox`). `satisfies` breaks the build until the fakes fill them, so they are
+  `null` in the fakes; those slices fill them for real.
+  - In Playwright, `get_by_role(name=re.compile(re.escape(s)))` breaks on a `/` in `s` (the
+    selector parser reads it as the end of the regex). Use the plain-string name, which is a
+    substring match.

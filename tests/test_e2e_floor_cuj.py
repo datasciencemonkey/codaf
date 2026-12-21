@@ -2108,6 +2108,91 @@ _REVEALED = "() => document.querySelector('.fp-agent').style.clipPath === ''"
 _LANDED = "() => document.getAnimations().length === 0"
 
 
+def _check_new_conversation_303(browser: Any, origin: str, seen: _Seen, shots: Path) -> None:
+    """New conversation (#303), on the first session's conversation. The panel's More menu asks
+    first (Cancel keeps everything); starting one empties the panel, and the first session's
+    conversation is under Earlier conversations in Agent settings, read-only, its approval's
+    receipt and its run chip still there. The chip still shows the run."""
+    docked = f"{_PAST_FIRST_RUN}; window.localStorage.setItem('pf-agent-panel', 'dock')"
+    ask = f"validate {FIRST_REPO}: check the User-Agent"
+
+    def question(page: Any) -> Any:
+        panel = page.get_by_role("complementary", name="Agent")
+        panel.get_by_role("button", name="More", exact=True).click()
+        panel.get_by_role("menu", name="Conversation").get_by_role(
+            "menuitem", name="New conversation…"
+        ).click()
+        group = panel.get_by_role("group", name="Start a new conversation?")
+        group.wait_for()
+        cancel = group.get_by_role("button", name="Cancel", exact=True)
+        page.wait_for_function("() => document.activeElement?.textContent === 'Cancel'")
+        return group, cancel
+
+    # Asked, then stepped back: the conversation stays (every view and theme is shot)
+    for theme in THEMES:
+        for name, size in views(VIEWS).items():
+            ctx, page = _open_page(browser, origin, seen, size, theme, "/#floor", docked)
+            page.wait_for_function(_NEXT_SETTLED_JS)
+            panel = page.get_by_role("complementary", name="Agent")
+            panel.get_by_text(ask).first.wait_for()
+            _group, cancel = question(page)
+            page.wait_for_function(_LANDED)
+            page.screenshot(path=str(shots / f"303-ask-{name}-{theme}.png"))
+            cancel.click()
+            assert panel.get_by_role("group", name="Start a new conversation?").count() == 0
+            assert panel.get_by_text(ask).count() >= 1
+            seen.csp.extend(page.evaluate("window.__csp"))
+            ctx.close()
+
+    # Started: the panel starts over, and says so
+    ctx, page = _open_page(browser, origin, seen, VIEWS["1440x900"], "light", "/#floor", docked)
+    page.wait_for_function(_NEXT_SETTLED_JS)
+    panel = page.get_by_role("complementary", name="Agent")
+    group, _cancel = question(page)
+    group.get_by_role("button", name="Start new conversation", exact=True).click()
+    panel.get_by_text("What do you want validated?", exact=True).wait_for()
+    assert panel.get_by_text(ask).count() == 0
+    page.wait_for_function(
+        "() => document.querySelector('[data-testid=agent-live]')?.textContent"
+        " === 'New conversation started. The last one is under Earlier conversations.'"
+    )
+    seen.csp.extend(page.evaluate("window.__csp"))
+    ctx.close()
+
+    # The first session's conversation, read-only, in Agent settings
+    for theme in THEMES:
+        for name, size in views(VIEWS).items():
+            ctx, page = _open_page(
+                browser, origin, seen, size, theme, "/#floor/agent", _PAST_FIRST_RUN
+            )
+            sheet = page.get_by_role("dialog", name="Agent")
+            earlier = sheet.get_by_role("region", name=re.compile("^Earlier conversations"))
+            row = earlier.get_by_role("button", name=ask)
+            row.wait_for()
+            assert "messages" in row.inner_text() or "1 message" in row.inner_text()
+            row.scroll_into_view_if_needed()
+            page.wait_for_function(_LANDED)
+            page.screenshot(path=str(shots / f"303-earlier-{name}-{theme}.png"))
+            row.click()
+            earlier.get_by_role("heading", name=ask, exact=True).wait_for()
+            # Its approval's receipt (looked up by id) and the run it started still resolve
+            earlier.locator(".fp-turn-receipt", has_text="Approved").wait_for()
+            chip = earlier.get_by_role("button", name=re.compile("^Run"))
+            chip.first.wait_for()
+            assert earlier.get_by_role("textbox").count() == 0
+            assert earlier.get_by_role("button", name="Try again", exact=True).count() == 0
+            violations = page.evaluate(_FLOOR_VIOLATIONS_JS)
+            assert violations == [], f"Layout overflow in Earlier at {name}: {violations[:5]}"
+            page.wait_for_function(_LANDED)
+            page.screenshot(path=str(shots / f"303-earlier-open-{name}-{theme}.png"))
+            if theme == "light" and name == "1440x900":
+                chip.first.click()
+                page.wait_for_function("() => location.hash.startsWith('#floor/run/')")
+                page.get_by_role("dialog", name="Agent").wait_for(state="detached")
+            seen.csp.extend(page.evaluate("window.__csp"))
+            ctx.close()
+
+
 def _check_open_panel_291(browser: Any, origin: str, seen: _Seen, shots: Path) -> None:
     """The open agent panel (#291). Dock and Wide sit at the window's right edge (24 px) at any
     width; the sizes are one named control with the current one pressed, and Collapse to the
@@ -2213,8 +2298,9 @@ def test_floor_first_session_in_real_chrome(
     pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """connect -> ask -> approve -> watch (the Omni link once the session is real) -> step in ->
-    collect, the tutorial following the one run, then archive, restore and delete it (#266),
-    and the built-in skill pack's one switch (#269). Each step is shot at 2 viewports x 2 themes."""
+    collect, the tutorial following the one run, a New conversation that keeps the first one
+    read-only (#303), then archive, restore and delete it (#266), and the built-in skill pack's
+    one switch (#269). Each step is shot at 2 viewports x 2 themes."""
     from playwright.sync_api import expect, sync_playwright
 
     import codaf.api.floorplan as floorplan
@@ -2585,6 +2671,8 @@ def test_floor_first_session_in_real_chrome(
                     pg.screenshot(path=str(shots / f"271-home-hover-{name}-{theme}.png"))
                 seen.csp.extend(pg.evaluate("window.__csp"))
                 ctx.close()
+        # 9. A fresh start: New conversation, the first one read-only in Agent settings (#303)
+        _check_new_conversation_303(browser, origin, seen, shots)
         rows = _first_session_rows(pg_dsn)
         # 8. Put the loop away: archive, restore, archive and delete it (#266)
         _check_archive_266(browser, origin, seen, shots, pg_dsn, rig["github"].calls)
