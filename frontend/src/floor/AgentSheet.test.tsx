@@ -51,26 +51,55 @@ describe("AgentSheet", () => {
     expect(api.fake.world.agent.additions.find((a) => a.skill_name === "lint-rules")?.status).toBe("published");
   });
 
-  it("chooses where skills are stored from the built-in box, then turns the built-in skills on", async () => {
+  it("turns the built-in skills off and on again with one switch; every one follows and the sheet says so (#269)", async () => {
     const api = createFakeApi("runsInFlight");
-    Object.assign(api.fake.world.agent, { location: null, builtinOnAt: null });
     const sheet = await openSheet(api);
-    const turnOn = within(sheet).getByRole("button", { name: "Turn on built-in skills" }) as HTMLButtonElement;
-    expect(turnOn.disabled).toBe(true);
+    const pack = within(sheet).getByRole("switch", { name: "Built-in skills" });
+    // The rack has a slot per skill: the 57 built-ins, then one Unity Catalog skill that is off
+    const off = () => sheet.querySelectorAll(".fp-rack-slot[data-status=off]").length;
+    expect(off()).toBe(1);
 
-    fireEvent.click(within(sheet).getByRole("button", { name: "Choose where" }));
+    fireEvent.click(pack);
+    await waitFor(() => expect(pack.getAttribute("aria-checked")).toBe("false"));
+    expect(saidIn(sheet).textContent).toBe("Built-in skills are off. New runs and the agent in chat won't use them.");
+    expect(off()).toBe(58);
+    expect(api.fake.world.agent.builtinOn).toBe(false);
+
+    fireEvent.click(pack);
+    await waitFor(() => expect(pack.getAttribute("aria-checked")).toBe("true"));
+    expect(off()).toBe(1);
+    expect(api.fake.requests.filter((r) => r === "PUT /api/agent/builtin-skills")).toHaveLength(2);
+  });
+
+  it("shares the built-in skills to Unity Catalog from Advanced once a catalog is chosen, changing nothing they do", async () => {
+    const api = createFakeApi("runsInFlight");
+    Object.assign(api.fake.world.agent, { location: null });
+    const sheet = await openSheet(api);
+    const advanced = within(sheet).getByRole("region", { name: "Advanced" });
+    const share = within(advanced).getByRole("button", { name: "Share to Unity Catalog" }) as HTMLButtonElement;
+    expect(share.disabled).toBe(true);
+    expect(document.getElementById(share.getAttribute("aria-describedby")!)?.textContent).toContain("Choose where skills are stored first.");
+
+    fireEvent.click(within(advanced).getByRole("button", { name: "Choose where" }));
     const catalog = within(sheet).getByRole("textbox", { name: "Catalog" }) as HTMLInputElement;
     await waitFor(() => expect(document.activeElement).toBe(catalog));
     // Prefilled with the workspace's default catalog (`default_catalog`, #233): one press saves it
     expect(catalog.value).toBe("main");
     fireEvent.click(within(sheet).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(saidIn(sheet).textContent).toBe("Saved."));
-    expect(sheet.querySelector(".fp-where-value")?.textContent).toBe("main.partyfact_you");
+    await waitFor(() => expect(share.disabled).toBe(false));
 
-    await waitFor(() => expect(turnOn.disabled).toBe(false));
-    fireEvent.click(turnOn);
-    expect(await within(sheet).findByText("Turning on built-in skills…")).toBeTruthy();
+    fireEvent.click(share);
+    const said = advanced.querySelector(".fp-sheet-said") as HTMLElement;
+    await waitFor(() => expect(said.textContent).toBe("Sharing the built-in skills to Unity Catalog. It runs in the background."));
     expect(api.fake.requests).toContain("POST /api/skills/publish-vendored");
+    expect(within(sheet).getByRole("switch", { name: "Built-in skills" }).getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("reads out the install in Advanced: whether Sandboxes answer, and the injection judge's bands (#278)", async () => {
+    const sheet = await openSheet(createFakeApi("runsInFlight"));
+    const install = within(within(sheet).getByRole("region", { name: "Advanced" })).getByRole("list", { name: "This install" });
+    expect(install.textContent).toContain("SandboxesReachable · checked 2m ago");
+    expect(install.textContent).toContain("Injection judgeWarehouse found in each Sandbox · blocks at 0.9 and above, flags from 0.8");
   });
 
   it("shows the newest reviews and says how many more wait (pending_total)", async () => {

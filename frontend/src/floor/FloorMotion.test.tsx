@@ -64,7 +64,7 @@ function Column({ step, sheet = false }: { step: 0 | 1 | 2; sheet?: boolean }) {
       <ul>
         {step === 0 ? (
           <li data-flip="card:proposal:3" data-flip-kind="card">
-            Approve this run?
+            Start this run?
           </li>
         ) : (
           <li data-flip="card:proposal:3" data-flip-kind="receipt" data-verb="approved" data-launched="run_new">

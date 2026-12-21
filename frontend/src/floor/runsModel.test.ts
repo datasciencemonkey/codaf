@@ -52,6 +52,11 @@ describe("trackOf", () => {
     expect(caption(held())).toBe("Waiting for GitHub.");
   });
 
+  it("asks a queued run's owner to sign in again when the sign-in would end before the run could (#278, #269)", () => {
+    const held = fakeRunView({ state: "queued", stage: "queued", queue_position: 1, needs_you: { reason: "sign_in", approval_ids: [] } });
+    expect(trackOf(held, FAKE_NOW).caption).toBe("Sign in again so this run can finish");
+  });
+
   it("goes quiet after a minute with no event, only while working", () => {
     const quiet = trackOf(fakeRunView({ last_event_at: ago(150_000), event_count: 4 }), FAKE_NOW);
     expect([quiet.quiet, quiet.caption]).toEqual([true, "Working · quiet 2m"]);

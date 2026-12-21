@@ -121,7 +121,7 @@ describe("AgentPanel", () => {
   it("decides a proposed run with S4's native card, shared with Needs you, never through the reply's A2UI", async () => {
     const api = createFakeApi("needsApproval");
     await openFloor(api);
-    const card = within(panel()).getByRole("article", { name: /Approve this run\?/ });
+    const card = within(panel()).getByRole("article", { name: /Start this run\?/ });
     expect(within(card).getAllByText(/acme\/share/).length).toBeGreaterThan(0);
     // The same decision sits in Needs you; only that copy is the bays' jump target
     expect(document.querySelectorAll(`#${cardAnchorId("proposal:3")}`)).toHaveLength(1);
@@ -130,7 +130,7 @@ describe("AgentPanel", () => {
       expect(within(surface as HTMLElement).queryByRole("button", { name: /approve|deny/i })).toBeNull();
     }
 
-    await act(async () => void fireEvent.click(within(card).getByRole("button", { name: "Approve run" })));
+    await act(async () => void fireEvent.click(within(card).getByRole("button", { name: "Start run" })));
     expect(api.fake.requests).toContain("POST /api/proposals/3/approve");
     // Decided once, resolved in both places: a receipt under the turn, and gone from Needs you
     await waitFor(() => expect(within(panel()).getAllByText(/^Approved \d\d:\d\d$/)).toHaveLength(2));
@@ -141,8 +141,45 @@ describe("AgentPanel", () => {
     // A run the agent proposes in this chat gets its card at once, not at the next poll
     await say("validate acme/web: check the docs");
     await advance(api, 2500);
-    const raised = await waitFor(() => within(panel()).getByRole("article", { name: /Approve this run\?/ }));
+    const raised = await waitFor(() => within(panel()).getByRole("article", { name: /Start this run\?/ }));
     expect(within(raised).getAllByText(/acme\/web/).length).toBeGreaterThan(0);
+  });
+
+  it("says it is asking Genie One while Genie works, and keeps that line in the answer (#272, #269)", async () => {
+    const api = createFakeApi("runsInFlight");
+    await openFloor(api);
+    await say("how many partners validated a connector this quarter?");
+    await advance(api, 300);
+    const line = "I'm going to gather context from Genie before I answer your question.";
+    const turns = () => within(panel()).getAllByRole("listitem").filter((li) => li.dataset.kind === "agent");
+    await waitFor(() => expect(turns().at(-1)!.textContent).toContain(line));
+    expect(turns().at(-1)!.dataset.status).toBe("streaming");
+    await advance(api, 3000);
+    await waitFor(() => expect(turns().at(-1)!.dataset.status).toBe("done"));
+    expect(within(turns().at(-1)!).getAllByText(line)).toHaveLength(1);
+  });
+
+  it("says a retired action on an old card isn't available here, instead of doing nothing (#269)", async () => {
+    const api = createFakeApi("runsInFlight");
+    const old = api.fake.world.conversation.turns.find((t) => t.role === "agent")!;
+    // A card from before #274 removed `open_factory_form` from the catalog
+    old.surface = {
+      envelope_seq: 1,
+      surface_id: old.turn_id,
+      message: {
+        version: "1.0",
+        updateComponents: {
+          surfaceId: old.turn_id,
+          components: [
+            { id: "b", component: "Button", props: { label: "Set up the repo", onClick: { "@call": "invoke_codaf_action", action: "open_factory_form" } } },
+          ],
+        },
+      },
+    } as typeof old.surface;
+    await openFloor(api);
+    await act(async () => void fireEvent.click(within(panel()).getByRole("button", { name: "Set up the repo" })));
+    expect(screen.getByText("That action isn't available here.")).toBeTruthy();
+    expect(api.fake.requests).not.toContain("POST /api/a2ui/event");
   });
 
   it("keeps each turn's decision as its receipt across a reload: from the view's 24 h, or looked up by id", async () => {

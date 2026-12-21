@@ -13,9 +13,6 @@ import { fakeBundleSha256, fakeSha256Hex } from "./sha256.fake";
  */
 
 export const SIGN_IN_FIRST = "Sign in with a code first.";
-export const CHOOSE_LOCATION_FIRST = "Choose where skills are stored first.";
-/** How long turning on the built-in skills takes on the fake clock. */
-export const FAKE_TURN_ON_MS = 3000;
 const PENDING_REVIEWS = 10;
 /** `skills/bundle.py` `MAX_ARCHIVE_BYTES`, sent as `AgentView.max_upload_bytes` (#233). */
 export const FAKE_MAX_UPLOAD_BYTES = 700 * 1024;
@@ -35,12 +32,17 @@ export interface FakeAddition extends SkillAddition {
 
 export interface AgentFixture {
   location: { catalog: string; schema: string } | null;
-  /** Why the last built-in turn-on failed (`skills_settings.vendored_detail`), while they are off. */
-  builtinFailedReason?: string | null;
   /** Listing the owner's schema fails (`SkillsLocation.list_failed_reason`). */
   listFails?: boolean;
-  /** On from this fake-clock time (turning on before it); null while off. */
-  builtinOnAt: number | null;
+  /** The Sandboxes API refused the owner's sign-in on its last call (`install.sandboxes`, #278). */
+  sandboxesRefused?: boolean;
+  /**
+   * The built-in pack's owner switch (`codaf.builtin_skills_settings`, #280): on by default (no
+   * row), off once the owner turns it off.
+   */
+  builtinOn: boolean;
+  /** The owner shared the built-in skills to their UC schema (publish-vendored, #264). */
+  builtinShared?: boolean;
   /** Skills in the owner's schema that PartyFact did not add. */
   ucSkills: Array<{ name: string; description: string; finalized: boolean }>;
   additions: FakeAddition[];
@@ -127,14 +129,14 @@ function pending(seed: FakeAddition | string): FakeAddition {
 
 /** The Agent sheet's starting state for a scenario. */
 export function agentFixture(seed: AgentSeed, now: number): AgentFixture {
-  if (seed === "signed_out") return { location: null, builtinOnAt: null, ucSkills: [], additions: [] };
+  if (seed === "signed_out") return { location: null, builtinOn: true, ucSkills: [], additions: [] };
   const style = published(
     addition(1, "git", "https://github.com/acme/skills/tree/main/acme-style", [["SKILL.md", md("acme-style", "Our PR conventions", "Squash merge; conventional titles.")]], now - 86_400_000),
     "main"
   );
   const base: AgentFixture = {
     location: { catalog: "main", schema: SCHEMA },
-    builtinOnAt: now - 86_400_000,
+    builtinOn: true,
     ucSkills: [
       { name: "uc-lineage", description: "Reads table lineage before it changes a pipeline", finalized: true },
       { name: "draft-notes", description: "Release notes in the partner format", finalized: false },
@@ -145,7 +147,7 @@ export function agentFixture(seed: AgentSeed, now: number): AgentFixture {
   const review = pending(
     addition(2, "upload", "pr-conventions.zip", [["SKILL.md", HOSTILE_MD], ["references/checklist.md", CHECKLIST]], now - 120_000)
   );
-  if (seed === "review") return { ...base, builtinOnAt: null, additions: [style, review] };
+  if (seed === "review") return { ...base, additions: [style, review] };
   // errors: a skill that failed to publish, and a review with an image the sheet cannot show
   const broken = { ...pending(addition(3, "uc", "main.shared.release-bot", [["SKILL.md", md("release-bot", "Drafts release notes", "Draft them.")]], now - 3_600_000)), status: "failed" as const, failure_reason: "Publish failed (ConnectError)" };
   const withImage = pending(
@@ -153,19 +155,15 @@ export function agentFixture(seed: AgentSeed, now: number): AgentFixture {
   );
   return {
     ...base,
-    builtinOnAt: null,
-    builtinFailedReason: "UcSkillsError: create skill databricks-jobs in main.partyfact_you failed (HTTP 403, PERMISSION_DENIED)",
     listFails: true,
+    sandboxesRefused: true,
     additions: [style, broken, withImage],
   };
 }
 
 const signedIn = (world: World) => world.secureCode.state === "signed_in";
 
-function builtinState(fx: AgentFixture, now: number): "off" | "turning_on" | "on" {
-  if (fx.builtinOnAt === null) return "off";
-  return now < fx.builtinOnAt ? "turning_on" : "on";
-}
+const builtinState = (fx: AgentFixture): "off" | "on" => (fx.builtinOn ? "on" : "off");
 
 const BUILTIN_IDS = new Set(BUILTIN_SKILLS.map(([id]) => id));
 
@@ -183,11 +181,28 @@ function preferenceView(world: World, p: PreferenceItem): PreferenceView {
   };
 }
 
+/** The pf-judge bands every run enforces (`files.INJECTION_*_THRESHOLD`). */
+const JUDGE = { warehouse_id: null, block_threshold: 0.9, flag_threshold: 0.8 } as const;
+
+/**
+ * `AgentView.install` (#278), as `floorplan._install` reads it: the Sandboxes API's last answer
+ * on the owner's sign-in (never called signed out) and the injection judge's settings.
+ */
+function installReadout(world: World): AgentView["install"] {
+  const checked = new Date(world.now - 2 * 60_000).toISOString();
+  const sandboxes: NonNullable<AgentView["install"]>["sandboxes"] = !signedIn(world)
+    ? { state: "needs_sign_in", checked_at: null, error: null }
+    : world.agent.sandboxesRefused
+      ? { state: "unreachable", checked_at: checked, error: "PermissionDenied" }
+      : { state: "reachable", checked_at: checked, error: null };
+  return { sandboxes, injection_judge: { ...JUDGE } };
+}
+
 /** `GET /api/agent`, composed as `floorplan.agent` composes it. */
 export function agentView(world: World): AgentView {
   const fx = world.agent;
   const canRead = signedIn(world);
-  const state = builtinState(fx, world.now);
+  const state = builtinState(fx);
   const on = state === "on";
   const addedNames = new Set(fx.additions.flatMap((a) => (a.published_name ? [a.published_name] : [])));
   const where = fx.location ? `${fx.location.catalog}.${fx.location.schema}` : null;
@@ -220,7 +235,6 @@ export function agentView(world: World): AgentView {
       can_remove: a.status === "published",
     });
   }
-  const blocked = !canRead ? SIGN_IN_FIRST : !fx.location ? CHOOSE_LOCATION_FIRST : null;
   const pendingAll = fx.additions.filter((a) => a.status === "pending");
   const reviews: SkillAdditionView[] = pendingAll
     .slice(0, PENDING_REVIEWS)
@@ -243,15 +257,16 @@ export function agentView(world: World): AgentView {
   return {
     agent: { ready: true, not_ready_reason: null, model: null },
     skills,
+    // As `floorplan.agent` (#264, #280): nothing blocks the pack and no turn-on can fail. While
+    // off, `state` says so and the PUT turns it back on; `can_turn_on` stays the old share's, false
     builtin: {
       state,
       count: BUILTIN_SKILLS.length,
-      can_turn_on: blocked === null && state === "off",
-      blocked_reason: state === "off" ? blocked : null,
+      can_turn_on: false,
+      blocked_reason: null,
       destination: where,
-      failed_reason: state === "off" ? (fx.builtinFailedReason ?? null) : null,
-      // As live (#280): the pack's owner switch can turn it off while it is on (no UI yet, #269)
-      can_turn_off: state === "on",
+      failed_reason: null,
+      can_turn_off: on,
     },
     skills_location: {
       catalog: fx.location?.catalog ?? null,
@@ -274,13 +289,13 @@ export function agentView(world: World): AgentView {
           : new Date(world.now - world.worker.heartbeat_age_seconds * 1000).toISOString(),
     },
     preferences: world.preferences.map((p) => preferenceView(world, p)),
+    install: installReadout(world),
   } satisfies AgentView;
 }
 
 /** `GET /api/skills` (the workstation's Skills view), from the same state. */
 export function skillsPage(world: World): SkillsPage {
   const fx = world.agent;
-  const state = builtinState(fx, world.now);
   const where = fx.location ? `${fx.location.catalog}.${fx.location.schema}` : null;
   return {
     signed_in: signedIn(world),
@@ -288,9 +303,9 @@ export function skillsPage(world: World): SkillsPage {
     settings: fx.location,
     default_catalog: fx.location ? null : DEFAULT_CATALOG,
     vendored: {
-      status: state === "on" ? "published" : null,
-      detail: state === "on" ? `${BUILTIN_SKILLS.length} published, 0 unchanged` : null,
-      running: state === "turning_on",
+      status: fx.builtinShared ? "published" : null,
+      detail: fx.builtinShared ? `${BUILTIN_SKILLS.length} published, 0 unchanged` : null,
+      running: false,
       progress: null,
     },
     published:
@@ -346,8 +361,6 @@ export function agentRoutes(world: World): AgentRoute[] {
         if (!signedIn(world)) return signInRequired();
         const catalog = String(body.catalog ?? "");
         if (!CATALOG.test(catalog)) return fail(422, "invalid_catalog", "Use a Unity Catalog catalog name (letters, digits, _)");
-        // As `store.save_settings`: a different catalog turns the built-in skills off again
-        if (fx().location?.catalog !== catalog) fx().builtinOnAt = null;
         fx().location = { catalog, schema: SCHEMA };
         return ok({ settings: fx().location });
       },
@@ -358,9 +371,21 @@ export function agentRoutes(world: World): AgentRoute[] {
       () => {
         if (!signedIn(world)) return signInRequired();
         if (!fx().location) return fail(409, "no_catalog", "Choose a catalog first");
-        if (builtinState(fx(), world.now) === "turning_on") return fail(409, "already_running", "The bundled skills are already being published");
-        fx().builtinOnAt = world.now + FAKE_TURN_ON_MS;
+        // A copy for other Skills MCP clients: it no longer changes `builtin.state` (#264)
+        fx().builtinShared = true;
         return { status: 202, body: { status: "started" } };
+      },
+    ],
+    [
+      "PUT",
+      /^\/api\/agent\/builtin-skills$/,
+      (_m, body) => {
+        // As `api/builtin_skills.py` (#280): a StrictBool and nothing else, or 422; no sign-in
+        if (typeof body.enabled !== "boolean" || Object.keys(body).length !== 1) {
+          return { status: 422, body: { detail: [{ loc: ["body", "enabled"], msg: "Input should be a valid boolean" }] } };
+        }
+        fx().builtinOn = body.enabled;
+        return ok({ enabled: body.enabled });
       },
     ],
     [

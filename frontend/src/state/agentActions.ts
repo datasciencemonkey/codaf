@@ -18,7 +18,10 @@ import type { PreferenceView, SkillAdditionView, SkillView } from "../api/views"
  */
 
 export type AgentAction =
-  | { type: "turn_on_builtin" }
+  /** The built-in pack's one switch (#280): every built-in skill on or off at once. */
+  | { type: "set_builtin_skills"; enabled: boolean }
+  /** Advanced: copy the built-in skills to Unity Catalog for other tools; changes nothing here. */
+  | { type: "share_builtin" }
   | { type: "save_location"; catalog: string }
   | { type: "check_skill"; input: SkillInput }
   | { type: "approve_skill"; addition: SkillAdditionView }
@@ -104,8 +107,22 @@ export async function agentAct(api: PartyFactApi, csrf: string, action: AgentAct
   const skills = skillsClient(api.skills(() => csrf));
   try {
     switch (action.type) {
-      case "turn_on_builtin":
-        return fromSkills(await skills.publishBundled(), "Turning on built-in skills…", "Couldn't turn on built-in skills. Try again.");
+      case "set_builtin_skills": {
+        const word = action.enabled ? "on" : "off";
+        return fromSkills(
+          await skills.setBuiltinSkills(action.enabled),
+          action.enabled
+            ? "Built-in skills are on. New runs and the agent in chat use them."
+            : "Built-in skills are off. New runs and the agent in chat won't use them.",
+          `Couldn't turn built-in skills ${word}. Try again.`
+        );
+      }
+      case "share_builtin":
+        return fromSkills(
+          await skills.shareBundled(),
+          "Sharing the built-in skills to Unity Catalog. It runs in the background.",
+          "Couldn't share the built-in skills. Try again."
+        );
       case "save_location":
         return fromSkills(await skills.saveCatalog(action.catalog.trim()), "Saved.", "Couldn't save the catalog. Try again.");
       case "check_skill":

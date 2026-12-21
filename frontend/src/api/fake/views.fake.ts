@@ -84,6 +84,19 @@ function evidenceOf(results: unknown): EvidencePackView | null {
   } satisfies EvidencePackView;
 }
 
+/** A run's wall clock (`FactoryConfig.wall_clock_limit_minutes`' default), in seconds. */
+const WALL_CLOCK_S = 240 * 60;
+
+/**
+ * Gate #6, the auth runway: the worker starts no queued run while the secure-code sign-in is gone,
+ * or ends sooner than a run could finish (`floorplan._short_runway`, #278).
+ */
+export function signInHolds(world: World): boolean {
+  const sc = world.secureCode;
+  if (sc.state !== "signed_in") return true;
+  return sc.renewsUntil !== null && sc.renewsUntil - world.now / 1000 < WALL_CLOCK_S;
+}
+
 function needsYouOf(world: World, run: FakeRun): RunView["needs_you"] {
   const asks = world.attention.filter((i) => i.run_id === run.run_id);
   const pending = asks.flatMap((i) => (i.approvals ?? []).filter((c) => c.status === "pending"));
@@ -99,6 +112,8 @@ function needsYouOf(world: World, run: FakeRun): RunView["needs_you"] {
   );
   // As live (#258): the worker starts no queued run while GitHub is not connected
   if (!retried && run.state === "queued" && !world.github.login) return { reason: "connect_github", approval_ids: [] };
+  // As live (#272, #278): Gate #6 holds it signed out, or with less sign-in left than its wall clock
+  if (!retried && run.state === "queued" && signInHolds(world)) return { reason: "sign_in", approval_ids: [] };
   if (!retried && (run.state === "failed" || run.state === "needs_human")) return { reason: "stopped", approval_ids: [] };
   return null;
 }
@@ -166,6 +181,7 @@ export function runView(world: World, run: FakeRun): RunView {
     archived_at: run.archived_at ?? null,
     can_archive: !archived && chain.every((r) => ARCHIVABLE.has(r.state)),
     chain_run_ids: chain.map((r) => r.run_id),
+    parent_run_id: run.parent_run_id ?? null,
   } satisfies RunView;
 }
 

@@ -138,7 +138,7 @@ describe("FirstRun", () => {
     renderFloor(api);
     const strip = await screen.findByRole("region", { name: "First run" });
     fireEvent.click(await within(strip).findByRole("button", { name: "Show me" }));
-    expect(document.activeElement?.textContent).toContain("Approve this run?");
+    expect(document.activeElement?.textContent).toContain("Start this run?");
   });
 
   it("fills Connect from the two sign-ins, and says which required tool the install is missing", async () => {

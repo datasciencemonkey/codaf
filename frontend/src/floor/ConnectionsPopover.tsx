@@ -54,6 +54,21 @@ function backgroundLine(bg: DatabricksSide["background"], now: Date): string {
 
 const data = (text: string) => <span className="fp-data">{text}</span>;
 
+/**
+ * Who the owner is, in words that agree with the dot and the button (#269): "Signed in" only
+ * while the background sign-in is on. Otherwise it names the workspace account the app knows
+ * them by, as a fact about now (the code sign-in itself is not checked against it).
+ */
+function identityLine(state: DatabricksSide["background"]["state"], who: string): ReactNode {
+  if (state === "on") return <>Signed in as {data(who)}</>;
+  const lead = state === "unavailable" ? "" : state === "expired" ? "Not signed in. " : "Not signed in yet. ";
+  return (
+    <>
+      {lead}Your workspace account: {data(who)}.
+    </>
+  );
+}
+
 /** The Databricks card's props; FirstRun's Connect station draws the same two cards inline (S6). */
 export function databricksCard(
   view: ConnectionsView,
@@ -63,7 +78,7 @@ export function databricksCard(
 ): DeviceCodeCardProps {
   const state = d.background.state;
   const lines: ReactNode[] = [
-    <>Signed in as {data(view.owner.display_name ?? view.owner.user_name)}</>,
+    identityLine(state, view.owner.display_name ?? view.owner.user_name),
     backgroundLine(d.background, now),
   ];
   if (view.missing_tools.length > 0) {

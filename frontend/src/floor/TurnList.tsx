@@ -1,9 +1,10 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { A2UISurface, type A2UIEnvelope } from "../a2ui/A2UISurface";
+import { A2UISurface, type A2UIComponentNode, type A2UIEnvelope } from "../a2ui/A2UISurface";
 import { envelopeOf } from "../api/conversation";
 import type { RunView, TurnView } from "../api/types";
 import { formatElapsed } from "./agentPanelModel";
 import { bayNumber } from "./floorModel";
+import "./turn.styles.css";
 
 /**
  * The conversation in the agent panel (Floorplan spec §2.5): the owner's words and the agent's
@@ -31,6 +32,8 @@ export interface TurnListProps {
   onFocusRun(runId: string): void;
   onRetry(turnId: string): void;
   onAction(envelope: A2UIEnvelope, action: string, payload: Record<string, unknown>): void;
+  /** A reply's control named an action the catalog doesn't allow (a retired one, #269). */
+  onUnavailable?(action: string): void;
   /** The native card for an approval a turn raised. */
   renderApproval(approvalId: string): ReactNode;
   /** The most turns mounted at once (more only while the owner reads back). */
@@ -66,6 +69,24 @@ function withoutEcho(envelope: A2UIEnvelope, echo: string | null): A2UIEnvelope 
   return { ...envelope, message: { ...envelope.message, updateComponents: { ...envelope.message.updateComponents!, components } } };
 }
 
+/**
+ * PartyFact's own line before a Genie One answer (`agentbricks/prompt.py` `GENIE_PREAMBLE`,
+ * #272): the backend, not the model, puts it first in the turn's progress cards and its final
+ * card. Genie's own card, which stands in for the reply between the two, does not carry it.
+ */
+export const GENIE_PREAMBLE = "I'm going to gather context from Genie before I answer your question.";
+
+/** The first block of words in a card, depth first: where PartyFact puts its own line. */
+function firstWords(nodes: readonly A2UIComponentNode[], depth = 0): string | null {
+  if (depth > 12) return null;
+  for (const n of nodes) {
+    if ((n.component === "Markdown" || n.component === "Text") && typeof n.props?.text === "string") return n.props.text;
+    const inner = firstWords(n.children ?? [], depth + 1);
+    if (inner !== null) return inner;
+  }
+  return null;
+}
+
 function AgentGlyph() {
   return (
     <svg className="fp-turn-glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
@@ -93,16 +114,28 @@ function AgentTurn({
   const envelope = served ? withoutEcho(served, echo) : null;
   const streaming = turn.status === "streaming";
   const started = Date.parse(turn.started_at ?? turn.created_at);
+  // Once the turn has said it is asking Genie One, the line stays in the turn (#269), above a
+  // card that doesn't say it (Genie's own), and once only when the card does (the final one)
+  // (only from a card's leading block, never from words inside a reply)
+  const saysGenie =
+    envelope !== null && (firstWords(envelope.message.updateComponents?.components ?? []) ?? "").startsWith(GENIE_PREAMBLE);
+  const [askedGenie, setAskedGenie] = useState(false);
+  useEffect(() => {
+    if (saysGenie) setAskedGenie(true);
+  }, [saysGenie]);
+  const keepGenieLine = askedGenie && !saysGenie && envelope !== null;
   return (
     <li className="fp-turn" data-kind="agent" data-status={turn.status}>
       <AgentGlyph />
       <div className="fp-turn-body">
+        {keepGenieLine && <p className="fp-turn-lead">{GENIE_PREAMBLE}</p>}
         {envelope ? (
           <div className="fp-turn-surface" data-streaming={streaming || undefined}>
             <A2UISurface
               envelope={envelope}
               workspaceHost={props.workspaceHost}
               onAction={(action, payload) => props.onAction(served!, action, payload)}
+              onUnavailable={props.onUnavailable}
             />
             {streaming && <span className="fp-caret" aria-hidden="true" />}
           </div>
@@ -138,12 +171,18 @@ function AgentTurn({
         {turn.run_ids.length > 0 && (
           <p className="fp-turn-runs">
             {turn.run_ids.map((id) => {
-              const bay = bayNumber(props.runs.find((r) => r.run_id === id)?.seq);
+              const run = props.runs.find((r) => r.run_id === id);
+              const bay = bayNumber(run?.seq);
+              // Started from this turn but held for the secure-code sign-in (#272): it can't start yet
+              const signIn = run?.state === "queued" && run.needs_you?.reason === "sign_in";
               return (
-                <button key={id} type="button" className="fp-run-chip" onClick={() => props.onFocusRun(id)}>
-                  {bay ? `Run ${bay}` : "Run"}
-                  <span aria-hidden="true"> ↗</span>
-                </button>
+                <Fragment key={id}>
+                  <button type="button" className="fp-run-chip" onClick={() => props.onFocusRun(id)}>
+                    {bay ? `Run ${bay}` : "Run"}
+                    <span aria-hidden="true"> ↗</span>
+                  </button>
+                  {signIn && <span className="fp-turn-run-note">Sign in to start</span>}
+                </Fragment>
               );
             })}
           </p>

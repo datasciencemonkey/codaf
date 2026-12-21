@@ -5,6 +5,7 @@ import { AgentText } from "./ApprovalCard";
 import { ConfirmButton } from "./ConfirmButton";
 import {
   BUILTIN_NOTE,
+  BUILTIN_OFF_NOTE,
   BUILTIN_PART_LABEL,
   GROUP_LABEL,
   STATUS_WORD,
@@ -29,7 +30,7 @@ export function SkillMark({ status }: { status: SkillView["status"] }) {
 
 /**
  * The rack: one slot per skill, in list order, grouped by source. A slot fills when its skill
- * comes into use, in a left-to-right sweep when many do at once (built-ins turned on). It is a
+ * comes into use, in a left-to-right sweep when many do at once (the built-in pack on). It is a
  * picture of the legend under it, so assistive tech reads the legend.
  */
 function Rack({ skills }: { skills: readonly SkillView[] }) {
@@ -155,79 +156,53 @@ function Rows({
   );
 }
 
-function BuiltinBox({
+/**
+ * The built-in pack's one switch (#280, owner: the whole pack or none). On by default; it turns
+ * off while the view says it can (`can_turn_off`) and back on from `state` alone: `can_turn_on`
+ * is the old share-to-UC turn-on's, always false (project-knowhow/builtin-skills-pack-280.md).
+ */
+function BuiltinSwitch({
   builtin,
-  failed,
-  error,
   busy,
-  onTurnOn,
-  onChooseLocation,
-  onSignIn,
+  error,
+  onSet,
 }: {
   builtin: AgentView["builtin"];
-  failed: boolean;
-  error: string | null;
   busy: boolean;
-  onTurnOn(): void;
-  onChooseLocation(): void;
-  onSignIn?: () => void;
+  error: string | null;
+  onSet(enabled: boolean): void;
 }) {
-  const reasonId = useId();
-  const turning = builtin.state === "turning_on";
-  const where = builtin.destination;
-  const reason = builtin.blocked_reason;
+  const labelId = useId();
+  const noteId = useId();
+  const on = builtin.state === "on";
+  const can = on ? builtin.can_turn_off === true : builtin.state === "off";
   return (
-    <div className="fp-builtin" data-state={builtin.state}>
-      <p className="fp-builtin-lead" aria-live="polite">
-        {turning ? "Turning on built-in skills…" : "Built-in skills are off."}
-      </p>
-      <p className="fp-builtin-what">
-        Turning them on adds {builtin.count} skills to{" "}
-        {where ? <span className="fp-data">{where}</span> : "your skills schema"} in your workspace, so the agent in chat can read
-        them.
-      </p>
-      <div className="fp-builtin-act">
+    <>
+      <div className="fp-switch-row">
+        <span id={labelId}>Built-in skills</span>
         <button
           type="button"
-          className="fp-builtin-btn"
-          disabled={!builtin.can_turn_on || busy || turning}
-          aria-busy={turning || busy || undefined}
-          aria-describedby={reason ? reasonId : undefined}
-          onClick={onTurnOn}
+          role="switch"
+          aria-checked={on}
+          aria-labelledby={labelId}
+          aria-describedby={noteId}
+          aria-busy={busy || undefined}
+          disabled={busy || !can}
+          className="fp-switch"
+          onClick={() => onSet(!on)}
         >
-          Turn on built-in skills
+          <span className="fp-switch-knob" aria-hidden="true" />
         </button>
-        {reason && (
-          <p className="fp-builtin-why" id={reasonId}>
-            {reason}{" "}
-            {reason.startsWith("Choose") ? (
-              <button type="button" className="fp-text-btn" onClick={onChooseLocation}>
-                Choose where
-              </button>
-            ) : (
-              onSignIn && (
-                <button type="button" className="fp-text-btn" onClick={onSignIn}>
-                  Sign in
-                </button>
-              )
-            )}
-          </p>
-        )}
       </div>
-      {(error || failed || builtin.failed_reason) && (
-        // An alert only for what just happened here; a failure the view keeps is not news. The
-        // view's reason is the last turn-on's, so it never sits under a different error
-        <p className="fp-sheet-error" role={error || failed ? "alert" : undefined}>
-          {error ?? "Couldn't turn on built-in skills. Try again."}
-          {!error && builtin.failed_reason && (
-            <span className="fp-builtin-reason">
-              {"Last attempt: "}
-              <AgentText text={builtin.failed_reason} />
-            </span>
-          )}
+      <p className="fp-muted fp-skill-note" id={noteId}>
+        {on ? BUILTIN_NOTE : BUILTIN_OFF_NOTE}
+      </p>
+      {error && (
+        <p className="fp-sheet-error" role="alert">
+          {error}
         </p>
       )}
-    </div>
+    </>
   );
 }
 
@@ -236,29 +211,25 @@ const GROUPS: SkillGroupKey[] = ["builtin", "unity_catalog", "added"];
 /**
  * Every skill the agent has, grouped by source, each with its status (spec §2.7): what the
  * owner asked for when they couldn't tell which skills were used. Built-in skills are listed
- * even while off, with the one-click turn-on above them.
+ * on or off, under the pack's one switch; each row reads In use or Off with the pack.
  */
 export function SkillList({
   view,
-  turnOnFailed,
-  turnOnError,
-  turningOn,
+  packBusy,
+  packError,
   removing,
-  onTurnOn,
+  onSetPack,
   onRemove,
-  onChooseLocation,
-  onSignIn,
   onReload,
 }: {
   view: AgentView;
-  turnOnFailed: boolean;
-  turnOnError: string | null;
-  turningOn: boolean;
+  /** The pack's switch is being written. */
+  packBusy: boolean;
+  /** Why the last switch failed, beside it. */
+  packError: string | null;
   removing: string | null;
-  onTurnOn(): void;
+  onSetPack(enabled: boolean): void;
   onRemove(skill: SkillView): void;
-  onChooseLocation(): void;
-  onSignIn?: () => void;
   /** Read the agent view again (after Unity Catalog couldn't be read). */
   onReload(): Promise<void>;
 }) {
@@ -278,17 +249,6 @@ export function SkillList({
 
   return (
     <div className="fp-skills">
-      {view.builtin.state !== "on" && (
-        <BuiltinBox
-          builtin={view.builtin}
-          failed={turnOnFailed}
-          error={turnOnError}
-          busy={turningOn}
-          onTurnOn={onTurnOn}
-          onChooseLocation={onChooseLocation}
-          onSignIn={onSignIn}
-        />
-      )}
       {GROUPS.map((group) => {
         const skills = view.skills.filter((s) => groupOf(s) === group);
         const headId = `floor-skills-${group}`;
@@ -302,7 +262,7 @@ export function SkillList({
             </h4>
             {group === "builtin" ? (
               <>
-                <p className="fp-muted fp-skill-note">{BUILTIN_NOTE}</p>
+                <BuiltinSwitch builtin={view.builtin} busy={packBusy} error={packError} onSet={onSetPack} />
                 {(["builtin_databricks", "builtin_partner"] as const).map((part) => {
                   const rows = skills.filter((s) => s.source === part);
                   return (

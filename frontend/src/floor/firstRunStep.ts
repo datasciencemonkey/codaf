@@ -111,7 +111,7 @@ function lineFor(
     case "ask":
       return "Ask the agent to validate a repo.";
     case "approve":
-      if (proposal) return "Approve the run the agent drafted.";
+      if (proposal) return "Start the run the agent drafted.";
       return drafting ? "The agent is drafting a run." : "Name a repo for the agent to validate.";
     case "watch":
       return "Your first run is starting.";

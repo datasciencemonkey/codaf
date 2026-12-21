@@ -34,7 +34,7 @@ describe("NeedsYou", () => {
       "Allow this change?",
       "Allow this command?",
       "Allow this command?",
-      "Approve this run?",
+      "Start this run?",
       "The agent asks:",
     ]);
     expect(titles().slice(5)).toEqual(["Run stopped", "Review flagged content"]);

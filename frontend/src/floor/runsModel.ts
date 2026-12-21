@@ -136,6 +136,10 @@ export function trackOf(run: TrackInput, now: number, github?: GitHubState | nul
   if (run.state === "queued" && run.needs_you?.reason === "connect_github") {
     // The worker starts no Sandbox until GitHub is connected: every run ends in a pull request
     caption = `Waiting for GitHub${tries}.${githubHint(github)}`;
+  } else if (run.state === "queued" && run.needs_you?.reason === "sign_in") {
+    // Gate #6 holds it: the secure-code sign-in is gone, or ends before the run's wall clock
+    // would (#272, #278). Signing in again (the Next line, Connections) lets it start
+    caption = `Sign in again so this run can finish${tries}`;
   } else {
     caption += tries;
   }

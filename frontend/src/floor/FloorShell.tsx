@@ -307,6 +307,7 @@ export function FloorShell() {
                   now={now}
                   allowedHosts={allowedHosts}
                   github={connections.view?.github.state ?? null}
+                  runsFailed={runs.error !== null}
                 />
               )}
             </>

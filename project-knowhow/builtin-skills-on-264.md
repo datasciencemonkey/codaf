@@ -79,6 +79,8 @@ and published the 57 into it.
   tests in `test_skills_api_187.py` / `test_skills_publish_187.py`.
 
 ## Frontend follow-ups (fe lane)
+**Done in #269** (`fe-followups-269.md`): the box and its strings are gone, the note is rewritten, the fake starts on, and the share is an Advanced item. 
+
 - `SkillList` hides `BuiltinBox` whenever `state === "on"`, so with this backend the "Built-in
   skills are off." / "Turning them on adds N skills to …" box, the "Turn on built-in skills"
   button, its blocked reasons ("Sign in with a code first.", "Choose where skills are stored

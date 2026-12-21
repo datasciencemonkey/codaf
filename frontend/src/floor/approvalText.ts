@@ -6,7 +6,8 @@ import type { ReceiptVerb } from "../state/approvalDecisions";
  */
 
 export const TITLES: Record<ApprovalView["kind"], string> = {
-  run_proposal: "Approve this run?",
+  // "Start", as the agent asks it ("Ready to start…?", #272): pressing it is the approval
+  run_proposal: "Start this run?",
   command: "Allow this command?",
   tool_write: "Allow this change?",
   question: "The agent asks:",

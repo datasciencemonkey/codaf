@@ -53,6 +53,24 @@ describe("Floor runs surface", () => {
     expect(api.fake.requests.filter((r) => r === `STREAM /api/floor/runs/${older.dataset.runId}/stream`)).toHaveLength(1);
   });
 
+  it("says the runs couldn't be read, never that there are none, and Try again reads them (#269)", async () => {
+    const api = createFakeApi("errors");
+    renderFloor(api);
+    const working = await screen.findByRole("region", { name: /^Working/ });
+    await waitFor(() => expect(working.textContent).toContain("Couldn't read the runs."));
+    const shipped = region(/^Shipped/);
+    expect(shipped.textContent).toContain("Couldn't read the runs.");
+    expect(document.body.textContent).not.toMatch(/Nothing is running|Pull requests land here/);
+    // Unread is not none: no count while an empty list can't be read
+    expect(working.querySelector(".fp-count")?.textContent).toBe("–");
+    expect(shipped.querySelector(".fp-count")?.textContent).toBe("–");
+
+    delete api.fake.world.failures["GET /api/floor"];
+    await act(async () => fireEvent.click(within(working).getByRole("button", { name: "Try again" })));
+    await waitFor(() => expect(within(working).getByRole("button", { name: "acme/connector · check the User-Agent" })).toBeTruthy());
+    expect(working.textContent).not.toContain("Couldn't read the runs.");
+  });
+
   it("focuses a bay in place through the hash; Escape closes it; a deep link opens it", async () => {
     const api = createFakeApi("runsInFlight");
     const { unmount } = renderFloor(api);

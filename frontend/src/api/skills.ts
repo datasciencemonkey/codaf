@@ -1,8 +1,8 @@
 import { enc, mutatingHeaders, record, type Http } from "./http";
 
 /**
- * The main agent's skills (#187, PartyFact spec §10): the owner's UC schema, the bundled-skills
- * publish and add-skill approvals. The contract folds them into `AgentView` (Floorplan §7.2).
+ * The main agent's skills (#187, PartyFact spec §10): the owner's UC schema, the built-in pack's
+ * switch (#280), sharing the bundled skills to UC and add-skill approvals. The contract folds them into `AgentView` (Floorplan §7.2).
  *
  * `SkillsApi` is the narrow transport the Skills screen is given (tests pass a stub of it);
  * `skillsClient` names every route on top of it, so no screen spells a URL.
@@ -78,7 +78,13 @@ export interface SkillsClient {
   addition(additionId: string): Promise<SkillAdditionDetail | null>;
   decide(addition: SkillAdditionRef, action: SkillDecision): Promise<SkillsOutcome>;
   saveCatalog(catalog: string): Promise<SkillsOutcome>;
-  publishBundled(): Promise<SkillsOutcome>;
+  /**
+   * `POST /api/skills/publish-vendored`: copy the built-in skills into the owner's UC schema for
+   * other Skills MCP clients (#264). Optional: it turns nothing on or off.
+   */
+  shareBundled(): Promise<SkillsOutcome>;
+  /** `PUT /api/agent/builtin-skills` (#280): the whole built-in pack on or off, for chat and new runs. */
+  setBuiltinSkills(enabled: boolean): Promise<SkillsOutcome>;
   add(input: SkillInput): Promise<SkillsOutcome>;
 }
 
@@ -161,7 +167,8 @@ export function skillsClient(api: SkillsApi): SkillsClient {
       );
     },
     saveCatalog: (catalog) => outcome(api.send("PUT", "/api/skills/settings", { catalog })),
-    publishBundled: () => outcome(api.send("POST", "/api/skills/publish-vendored")),
+    shareBundled: () => outcome(api.send("POST", "/api/skills/publish-vendored")),
+    setBuiltinSkills: (enabled) => outcome(api.send("PUT", "/api/agent/builtin-skills", { enabled })),
     add: (input) => outcome(api.send("POST", "/api/skills/additions", input)),
   };
 }

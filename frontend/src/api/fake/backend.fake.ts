@@ -12,7 +12,7 @@ import { askOwner, firstSessionScript, holdForOwner } from "./firstSession.fake"
 import { FAKE_CODE_TTL, FAKE_CODES, seedWorld, type FakeRun, type ScenarioName, type World } from "./scenarios.fake";
 import { agentRoutes, agentView } from "./agent.fake";
 import { archiveRoutes } from "./archive.fake";
-import { approvalLookup, approvalsView, connectionsView, runsView, runView } from "./views.fake";
+import { approvalLookup, approvalsView, connectionsView, runsView, runView, signInHolds } from "./views.fake";
 
 /**
  * An in-memory PartyFact backend behind the `Transport` seam (Floorplan spec §7.3, #201).
@@ -144,10 +144,18 @@ export function createFakeBackend(
     }
   }
 
-  function queueRun(factoryId: string, issueNumber: number, title: string, attempt = 1): FakeRun {
+  /**
+   * The next bay number, as live (`floorplan` numbers every run of the install in launch order,
+   * #269): one past the highest, so an install's first run is bay 1, not its issue number.
+   */
+  const nextBay = () => Math.max(0, ...world.runs.map((r) => r.seq ?? r.issue_number)) + 1;
+
+  function queueRun(factoryId: string, issueNumber: number, title: string, attempt = 1, parent: FakeRun | null = null): FakeRun {
     const elapsed = world.now - world.start;
     const run: FakeRun = {
       run_id: nextId("run"),
+      seq: nextBay(),
+      parent_run_id: parent?.run_id ?? null,
       factory_id: factoryId,
       issue_number: issueNumber,
       attempt,
@@ -248,7 +256,7 @@ export function createFakeBackend(
         const run = findRun(m[1]);
         if (!run) return notFound;
         dropAttention((i) => i.run_id === run.run_id);
-        const next = queueRun(run.factory_id, run.issue_number, run.title ?? "", run.attempt + 1);
+        const next = queueRun(run.factory_id, run.issue_number, run.title ?? "", run.attempt + 1, run);
         return ok({ run_id: next.run_id, attempt: next.attempt });
       },
     ],
@@ -525,7 +533,7 @@ export function createFakeBackend(
         run.state = "done";
         run.script = [];
         endStreams(run);
-        queueRun(run.factory_id, run.issue_number, run.title ?? "", run.attempt + 1);
+        queueRun(run.factory_id, run.issue_number, run.title ?? "", run.attempt + 1, run);
       }
       for (const turn of stepConversation(world)) {
         for (const es of streams) if (es.url === `/api/a2ui/stream/${turn.turn_id}`) es.emit("turn", JSON.stringify(turn));
@@ -534,8 +542,9 @@ export function createFakeBackend(
         if (holdForOwner(world, run, elapsed)) continue;
         while (run.script.length > 0 && run.script[0].at <= elapsed) {
           const step = run.script.shift()!;
-          // As the live worker: paused, or no GitHub to publish to (#258), nothing queued starts
-          if ((world.worker.paused || !world.github.login) && run.state === "queued") {
+          // As the live worker: paused, no GitHub to publish to (#258), or no sign-in to last the
+          // run (Gate #6, #272), nothing queued starts
+          if ((world.worker.paused || !world.github.login || signInHolds(world)) && run.state === "queued") {
             run.script.unshift(step);
             break;
           }

@@ -83,6 +83,8 @@ Sandboxes and judge readout), `github-gate-258.md` and #272's signed-out hold
   route halves of `test_setup_status_163.py` / `test_bootstrap.py`.
 
 ## Frontend follow-ups (fe lane)
+**Done in #269** (`fe-followups-269.md`): `api:gen`, the queued `sign_in` caption and the Advanced install readout; the attempt chain is #293's. 
+
 - `npm run api:gen` for `parent_run_id`, `install` and the three new schemas.
 - `runsModel.trackOf`: a queued run with `needs_you.reason === "sign_in"` still reads "Queued ·
   1st in line". Caption it "Sign in again so this run can finish" (the owner's words), and let

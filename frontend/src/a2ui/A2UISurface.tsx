@@ -431,9 +431,14 @@ interface Props {
   envelope: A2UIEnvelope;
   workspaceHost: string;
   onAction?: (action: string, payload: Record<string, unknown>) => void;
+  /**
+   * A control asked for an action the catalog does not allow: a privileged one, or one retired
+   * since the card was made (#269). It is never sent; the host says it isn't available.
+   */
+  onUnavailable?: (action: string) => void;
 }
 
-export function A2UISurface({ envelope, workspaceHost, onAction }: Props) {
+export function A2UISurface({ envelope, workspaceHost, onAction, onUnavailable }: Props) {
   const components = envelope.message.updateComponents?.components ?? [];
   const dataModel = envelope.message.updateDataModel ?? {};
   const [formValues, setFormValues] = useState<Record<string, string | boolean>>({});
@@ -657,6 +662,8 @@ export function A2UISurface({ envelope, workspaceHost, onAction }: Props) {
               e.preventDefault();
               if (submitAction && ALLOWED_CATALOG_ACTIONS.has(submitAction)) {
                 onAction?.(submitAction, { ...formValues });
+              } else if (submitAction) {
+                onUnavailable?.(submitAction);
               }
             }}
           >
@@ -727,12 +734,18 @@ export function A2UISurface({ envelope, workspaceHost, onAction }: Props) {
             const url = String(onClickSpec.url ?? "");
             if (isAllowedOpenUrl(url, workspaceHost)) {
               window.open(url, "_blank", "noopener,noreferrer");
+            } else {
+              onUnavailable?.("openUrl");
             }
-          } else if (onClickSpec["@call"] === "invoke_codaf_action") {
+          } else if (onClickSpec["@call"] !== "invoke_codaf_action") {
+            onUnavailable?.(String(onClickSpec["@call"] ?? ""));
+          } else {
             const act = String(onClickSpec.action ?? "");
             if (ALLOWED_CATALOG_ACTIONS.has(act)) {
               const basePayload = (onClickSpec.payload as Record<string, unknown>) ?? {};
               onAction?.(act, { ...formValues, ...basePayload });
+            } else {
+              onUnavailable?.(act);
             }
           }
         };

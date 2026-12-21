@@ -142,73 +142,7 @@
   fill: var(--stop);
 }
 
-/* ---------------------------------------------------------------- built-in box */
-
-/* The one callout in the sheet, drawn like an approval card: Surface, Rule, ink crop marks */
-.fp-builtin {
-  position: relative;
-  display: grid;
-  gap: var(--space-2);
-  padding: var(--space-4);
-  background: var(--surface);
-  border: 1px solid var(--rule);
-}
-
-.fp-builtin::before,
-.fp-builtin::after {
-  content: "";
-  position: absolute;
-  width: 10px;
-  height: 10px;
-  border: 0 solid var(--ink);
-  pointer-events: none;
-}
-
-.fp-builtin::before {
-  top: -1px;
-  left: -1px;
-  border-top-width: 1px;
-  border-left-width: 1px;
-}
-
-.fp-builtin::after {
-  right: -1px;
-  bottom: -1px;
-  border-right-width: 1px;
-  border-bottom-width: 1px;
-}
-
-.fp-builtin-lead {
-  margin: 0;
-  font-size: 15px;
-  line-height: 24px;
-  font-weight: 500;
-}
-
-.fp-builtin-what {
-  margin: 0;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--ink-secondary);
-  overflow-wrap: anywhere;
-}
-
-.fp-builtin-act {
-  display: grid;
-  justify-items: start;
-  gap: var(--space-1);
-  margin-top: var(--space-1);
-}
-
-.fp-builtin-why {
-  margin: 0;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--ink-secondary);
-}
-
 /* Ink fill, never Lava: Lava is the Next line's alone */
-.fp-sheet-sections .fp-builtin-btn,
 .fp-sheet-sections .fp-review-approve,
 .fp-sheet-sections .fp-add-check {
   min-height: 32px;
@@ -224,7 +158,8 @@
 .fp-sheet-sections .fp-review-discard,
 .fp-sheet-sections .fp-where-save,
 .fp-sheet-sections .fp-add-open,
-.fp-sheet-sections .fp-pref-use {
+.fp-sheet-sections .fp-pref-use,
+.fp-sheet-sections .fp-share-btn {
   min-height: 32px;
   padding: 0 var(--space-3);
   white-space: nowrap;
@@ -982,7 +917,7 @@ summary.fp-review-row:focus-visible {
     min-height: 44px;
   }
 
-  .fp-sheet-sections .fp-builtin-btn,
+  .fp-sheet-sections .fp-share-btn,
   .fp-sheet-sections .fp-review-approve,
   .fp-sheet-sections .fp-review-discard,
   .fp-sheet-sections .fp-add-check,
@@ -1061,20 +996,70 @@ summary.fp-review-row:focus-visible {
   }
 }
 
-/* Why the last turn-on failed, as the server recorded it (#233): app-written, shown under the line */
-.fp-builtin-reason {
-  display: block;
-  margin-top: 2px;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--ink-muted);
-  overflow-wrap: anywhere;
-}
 
 /* More reviews wait than the view shows (`pending_total`, #233) */
 .fp-reviews-more {
   margin: 0;
   font-size: 13px;
   line-height: 20px;
+}
+
+/* ---------------------------------------------------------------- advanced (#269) */
+
+/* The install readout (#278): a label column and a value, one row each */
+.fp-install {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fp-install-row {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr);
+  gap: var(--space-3);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.fp-install-label {
+  color: var(--ink-muted);
+}
+
+.fp-install-value {
+  overflow-wrap: anywhere;
+}
+
+.fp-share {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.fp-share-title {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+}
+
+.fp-share-act {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+}
+
+.fp-share-why {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+}
+
+@media (max-width: 640px) {
+  .fp-install-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
 }
