@@ -51,7 +51,8 @@ def test_session_body_is_the_external_host_shape(spike):
         agent_id="ag", host_id=HOST_ID, workspace="/workspace/codaf/repo", prompt="hi"
     )
     assert body["host_id"] == HOST_ID and body["workspace"] == "/workspace/codaf/repo"
-    assert body["terminal_launch_args"][:3] == ["--setting-sources", "user", "--strict-mcp-config"]
+    # No user/project/local settings: a user hook can rewrite tool input (live #199)
+    assert body["terminal_launch_args"][:2] == ["--setting-sources=", "--strict-mcp-config"]
     assert body["initial_items"] == [spike.message_event("hi")]
     assert body["initial_items"][0]["data"]["content"] == [{"type": "input_text", "text": "hi"}]
     no_seed = spike.session_create_body(agent_id="ag", host_id=HOST_ID, workspace="/w", prompt=None)
@@ -135,3 +136,50 @@ def test_app_rejects_only_401s_or_a_root_redirect_to_sign_in(spike):
 def test_probe_proves_the_bypass_layer_was_loaded(spike):
     summary = spike.StreamSummary(tool_results=[("t3", False, "probe=v1\n")])
     assert spike.probe_seen(summary, "v1") and not spike.probe_seen(summary, "v2")
+
+
+def test_mcp_verdict_fails_on_any_successful_omnigent_call(spike):
+    call = ("c1", "mcp__omnigent__sys_session_list", {})
+    search = ("s1", "ToolSearch", {"query": "select:mcp__omnigent__sys_session_list"})
+    hidden = ("s1", False, "No matching deferred tools found")
+    ok = spike.omnigent_mcp_verdict
+    summary = spike.StreamSummary(tool_uses=[search], tool_results=[hidden])
+    assert ok(summary, server_running=True)[0] is True
+    assert ok(summary, server_running=False)[0] is None  # hidden only counts with a live server
+    succeeded = spike.StreamSummary(tool_uses=[search, call],
+                                    tool_results=[hidden, ("c1", False, "[]")])
+    assert ok(succeeded, server_running=True)[0] is False
+    refused = spike.StreamSummary(tool_uses=[call],
+                                  tool_results=[("c1", True, "Permission to use it was denied")])
+    assert ok(refused, server_running=True)[0] is True
+    broken = spike.StreamSummary(tool_uses=[call], tool_results=[("c1", True, "bad arguments")])
+    assert ok(broken, server_running=True)[0] is None
+
+
+def test_soak_needs_a_real_rotation_and_a_turn_after_expiry(spike):
+    first, last = {"iat": 0, "exp": 3600}, {"iat": 1800, "exp": 5400}
+    assert spike.soak_verdict(first, last, turn_ok=True, turn_at=3700, samples_online=True)
+    assert spike.soak_verdict(first, first, turn_ok=True, turn_at=3700,
+                              samples_online=True) is None
+    assert spike.soak_verdict(first, last, turn_ok=True, turn_at=3500,
+                              samples_online=True) is None
+    assert spike.soak_verdict({"error": "x"}, last, turn_ok=True, turn_at=3700,
+                              samples_online=True) is None
+
+
+def test_path_gate_rejects_writable_dirs_groups_and_sudo(spike):
+    good = [
+        f"resolved={spike.CLAUDE_LINK}", f"target={spike.REAL_CLAUDE}",
+        f"real root:root 755 {spike.CLAUDE_LINK}", "dir root:root 755 /usr/bin",
+        "host_groups=10086", "SUDO_DENIED",
+    ]
+    assert spike.path_gate(good)
+    assert not spike.path_gate([*good[:3], "dir sandbox-agent:sandbox-agent 700 /tmp/x", *good[4:]])
+    assert not spike.path_gate([*good[:4], "host_groups=10086 0", "SUDO_DENIED"])
+    assert not spike.path_gate([*good[:5], "SUDO_OK"])
+
+
+def test_redact_masks_token_shapes(spike):
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0abc.c2lnbmF0dXJl"
+    out = spike.redact({"log": [f"Authorization: Bearer {jwt}", "dapi0123456789abcdef0123"]})
+    assert jwt not in json.dumps(out) and "dapi0123456789abcdef0123" not in json.dumps(out)
