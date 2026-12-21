@@ -411,37 +411,27 @@ class AgentBricksMainAgent:
             yield _done("auth_required", detail)
             return
 
-        async with acquire_connection(self._conn) as db:
-            pref_ctx, pref_ids = await PreferenceStore(db).format_prompt_context_with_ids(
-                owner=turn.owner_user, factory_id=turn.factory_id
-            )
-        if pref_ids:
-            emit_security_audit(
-                "main_agent_preferences_injected",
-                actor=turn.owner_user,
-                details={
-                    "conversation_id": conv_id,
-                    "factory_id": turn.factory_id,
-                    "pref_ids": pref_ids,
-                },
-            )
-        # #206: the rolling summary of older turns, untrusted, only as a delimited context message
-        await self._await_refresh(turn.owner_user)
-        summary = await ConversationSummaryStore(self._conn).load(
-            owner=turn.owner_user, conversation_id=conv_id
+        # #272: only a message whose signals disagree asks ai_decide (2-4 s), as the owner, and
+        # alongside the loads below; its answer is one fixed sentence, a failure is no answer
+        route_task = (
+            asyncio.create_task(self._router.decide(turn.prompt, token=token))
+            if self._router is not None and is_ambiguous(turn.prompt)
+            else None
         )
-        summary_ctx = summary_prompt_block(summary.text)
-        if summary_ctx:
-            emit_security_audit(
-                "main_agent_summary_injected",
-                actor=turn.owner_user,
-                details={"conversation_id": conv_id, "through_seq": summary.through_seq},
-            )
-        # #272: only a message whose signals disagree asks ai_decide (2-3 s), as the owner; its
-        # answer is one fixed sentence, and a failure leaves the route to the agent
+        try:
+            pref_ctx, summary_ctx = await self._turn_context(turn, conv_id)
+        except BaseException:
+            if route_task is not None:
+                route_task.cancel()
+            raise
         route_ctx = ""
-        if self._router is not None and is_ambiguous(turn.prompt):
-            route_ctx = route_hint(await self._router.decide(turn.prompt, token=token))
+        if route_task is not None:
+            if not route_task.done():
+                yield _surface(
+                    self._progress(turn, AGENT_TITLE, "Reading your message…", []),
+                    ephemeral=True,
+                )
+            route_ctx = route_hint(await route_task)
         instructions = (
             MAIN_AGENT_SYSTEM_PROMPT
             + (f"\n\n{pref_ctx}" if pref_ctx else "")
@@ -544,7 +534,8 @@ class AgentBricksMainAgent:
 
         final_text = str(output.get("text") or "").strip() or COMPLETED_FALLBACK_TEXT
         if outcome == "truncated":
-            env = self._alert(turn, outcome, TRUNCATED_DETAIL, body_markdown=final_text)
+            body = f"{GENIE_PREAMBLE}\n\n{final_text}" if state.genie_asked else final_text
+            env = self._alert(turn, outcome, TRUNCATED_DETAIL, body_markdown=body)
         else:
             env = await self._final_envelope(state, final_text)
         # Re-read the last seq now: the runtime serializes a conversation's turns, so a turn that
@@ -572,6 +563,36 @@ class AgentBricksMainAgent:
         self._schedule_refresh(state)
         yield _surface(env, final=True)
         yield _done(outcome, final_text, user_turn_id)
+
+    async def _turn_context(self, turn: MainAgentTurn, conv_id: str) -> tuple[str, str]:
+        """The owner's preference block and the #206 summary block (both audited when sent)."""
+        async with acquire_connection(self._conn) as db:
+            pref_ctx, pref_ids = await PreferenceStore(db).format_prompt_context_with_ids(
+                owner=turn.owner_user, factory_id=turn.factory_id
+            )
+        if pref_ids:
+            emit_security_audit(
+                "main_agent_preferences_injected",
+                actor=turn.owner_user,
+                details={
+                    "conversation_id": conv_id,
+                    "factory_id": turn.factory_id,
+                    "pref_ids": pref_ids,
+                },
+            )
+        # #206: the rolling summary of older turns, untrusted, only as a delimited context message
+        await self._await_refresh(turn.owner_user)
+        summary = await ConversationSummaryStore(self._conn).load(
+            owner=turn.owner_user, conversation_id=conv_id
+        )
+        summary_ctx = summary_prompt_block(summary.text)
+        if summary_ctx:
+            emit_security_audit(
+                "main_agent_summary_injected",
+                actor=turn.owner_user,
+                details={"conversation_id": conv_id, "through_seq": summary.through_seq},
+            )
+        return pref_ctx, summary_ctx
 
     # --- Rolling conversation summary (#206) -----------------------------------------------------
 
@@ -791,7 +812,8 @@ class AgentBricksMainAgent:
                 self._a2ui,
                 title=AGENT_TITLE,
                 mode=turn.mode,
-                blocks=[
+                blocks=([_preamble_block()] if state.genie_asked else [])
+                + [
                     {
                         "id": "answer-md",
                         "component": "Markdown",

@@ -58,10 +58,14 @@ runs" instead. Genie One answers that question.
 
 ## ai_decide as the tie-breaker (`agentbricks/routing.py`)
 - Chosen: a **server-side pre-check**, not an agent tool. `route_signals` (regexes: business
-  nouns and "how many"/"who"; coding verbs and repo references; PartyFact nouns) runs on every
-  turn for free; only when two or more kinds show up does the turn call `ai_decide` (2–4.5 s
-  live). A repo reference counts as a run signal and is removed before the other two are read
-  ("owner/partyfact-test" is not a PartyFact question).
+  nouns and "how many"/"who"; coding verbs; PartyFact nouns) runs on every turn for free; only
+  when two or more kinds show up does the turn call `ai_decide` (2–4.5 s live). It runs
+  alongside the preference and summary loads, with a "Reading your message…" progress card.
+- Keep the signals narrow, since each tie costs a call (review, #272): an `owner/name` repo
+  reference (a letter on both sides, so `12/21` is a date; not inside a URL path) **settles it
+  as a run**, whatever else the message says ("fix the docs in acme/site"); generic verbs ("add",
+  "write") are not run signals. Signals never route by themselves: with no tie the model decides
+  alone.
 - **Live contract (9cefok, 2026-12-21):** `choice` needs `criteria` as an **object** mapping 1 to
   255 option names to descriptions (a string or null is `AI_FUNCTION_COMPILATION_ERROR`). The
   answer is `{"choice": "genie", "confidence": 0.89, "probabilities": {...}, "type": "choice"}`.
@@ -71,14 +75,18 @@ runs" instead. Genie One answers that question.
   capped at 4000 characters; the SQL holds only the fixed questions. Statement wait 10 s, `CANCEL`
   on timeout, 12 s overall. A non-200, an error, an unknown route or a confidence under 0.5 is no
   decision, and the agent picks the route itself (the turn is never blocked). Logs carry type
-  names only.
+  names only. A failed call (non-200, timeout, error) skips ai_decide for 60 s and forgets a
+  discovered warehouse (it may be gone). A malformed `CODAF_JUDGE_WAREHOUSE_ID` logs and falls
+  back to discovery instead of failing the boot. The questions are a SQL literal (as pf-judge;
+  `ai_decide` wants a constant), so an import guard refuses non-ASCII or backslashes in them.
 - The answer goes into that turn's **instructions** as one fixed sentence (`route_hint`, a route
   from the enum plus a number), never into the session.
 - Warehouse: `CODAF_JUDGE_WAREHOUSE_ID` (the workers' pf-judge setting), else the first
   serverless PRO warehouse the owner can use (RUNNING first), cached; none found is retried
   after 5 minutes. It runs with the turn's token (OBO, else the secure-code session), so no app
   resource binding is needed. **Unverified live under an app OBO token** (the `sql` scope is in
-  `user_api_scopes`); the probes used the SDK profile.
+  `user_api_scopes`); the probes used the SDK profile. Discovery prefers a RUNNING warehouse; a
+  stopped serverless one wakes on the call.
 
 ## After the owner presses Start
 - `approve_proposal` queues the run in the approval transaction and wakes the worker; the loop
@@ -107,3 +115,9 @@ runs" instead. Genie One answers that question.
   and refused; the calendar, validate, runs and skills replies used retired screen names; the
   data and people answers came from Genie but with no preamble. After the fix, all 13 pass.
 - With xdist, `-s` does not show a passing test's prints; `-rA` does.
+- **Never print a Genie reply in an eval** (review, #272): it carries the token user's calendar,
+  mail, people and resources, and this public repo's Actions logs are world-readable. The eval
+  records tools, counts and booleans only. The CI job runs in the `live-evals` environment
+  (give it required reviewers in the repo settings) with a 30-minute timeout.
+- The skills tools' stale `not_configured` note ("the owner picks a catalog in the Skills
+  view") is gone with #264: built-ins need no catalog, and the note now names the Agent sheet.

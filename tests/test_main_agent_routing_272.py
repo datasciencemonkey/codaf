@@ -8,6 +8,7 @@ with it.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -32,7 +33,9 @@ TOKEN = "tok-272-secret"
     ("text", "signals"),
     [
         ("Can you go figure out what's on my calendar today?", {"genie"}),
-        ("validate datasciencemonkey/partyfact-live-test: add a farewell test", {"run"}),
+        # A repo reference settles it, whatever else the message mentions
+        ("validate datasciencemonkey/partyfact-live-test: add tests for the data loader", {"run"}),
+        ("What is on my calendar 12/21?", {"genie"}),  # a date is no repo
         ("How did my last few runs go?", {"partyfact"}),
         ("How many partners validated a connector this quarter?", {"genie", "run"}),
         ("Thanks!", set()),
@@ -124,7 +127,10 @@ async def test_the_router_asks_ai_decide_on_the_first_serverless_pro_warehouse()
             ]
         },
     )
-    router = AiDecideRouter(workspace_host=HOST, transport=httpx.MockTransport(ws))
+    # A malformed setting never stops the app booting: it discovers instead
+    router = AiDecideRouter(
+        workspace_host=HOST, warehouse_id="not a warehouse!", transport=httpx.MockTransport(ws)
+    )
     for _ in range(2):
         assert await router.decide("how many partners validated?", token=TOKEN) == RouteDecision(
             "genie", 0.9
@@ -137,19 +143,27 @@ async def test_the_router_asks_ai_decide_on_the_first_serverless_pro_warehouse()
     assert ws.requests[1].headers["authorization"] == f"Bearer {TOKEN}"
 
 
-@pytest.mark.parametrize(
-    "failure", [403, httpx.ConnectTimeout("slow")], ids=["denied", "timeout"]
-)
-async def test_the_router_never_blocks_the_turn(
+@pytest.mark.parametrize("failure", [403, httpx.ConnectTimeout("x"), "hang"])
+async def test_the_router_never_blocks_the_turn_and_backs_off(
     failure: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A failed or slow ai_decide means no tie-break: the agent picks the route itself."""
+    """A failed or hung ai_decide means no tie-break (the agent picks the route itself), and
+    the next turns don't pay for the same failure again."""
     ws = _Workspace(statement=failure)
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        if failure == "hang" and request.url.path == "/api/2.0/sql/statements":
+            ws.requests.append(request)
+            await asyncio.sleep(3600)
+        return ws(request)
+
     router = AiDecideRouter(
-        workspace_host=HOST, warehouse_id="wh1", transport=httpx.MockTransport(ws)
+        workspace_host=HOST, warehouse_id="wh1", transport=httpx.MockTransport(_handler),
+        timeout_seconds=0.2,
     )
     assert await router.decide("did my last validation run pass?", token=TOKEN) is None
-    assert TOKEN not in caplog.text
+    assert await router.decide("did my last validation run pass?", token=TOKEN) is None
+    assert len(ws.requests) == 1 and TOKEN not in caplog.text
 
 
 class _Genie:

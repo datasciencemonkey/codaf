@@ -128,6 +128,10 @@ jobs:
     # Genie One MCP, ai_decide) on a throwaway pgserver, as the token's user; no token printed.
     if: github.event_name == 'workflow_dispatch' && inputs.run_live_evals == true
     runs-on: ubuntu-latest
+    # Give this environment required reviewers in the repo settings: the token is broad, and
+    # any write collaborator can dispatch any branch
+    environment: live-evals
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -141,4 +145,5 @@ jobs:
           DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
           # ai_decide's serverless PRO warehouse; unset, the eval discovers one
           CODAF_JUDGE_WAREHOUSE_ID: ${{ vars.CODAF_JUDGE_WAREHOUSE_ID }}
-        run: uv run pytest tests/evals -v -rA -s -n 4
+        # -rA prints each case's record (tools, counts, booleans), never a reply
+        run: uv run pytest tests/evals -v -rA -n 4

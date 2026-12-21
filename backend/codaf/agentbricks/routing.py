@@ -44,14 +44,15 @@ _GENIE_SIGNALS = re.compile(
     re.IGNORECASE,
 )
 _RUN_SIGNALS = re.compile(
-    r"\b(validat\w*|fix(?:es|ed|ing)?|implement\w*|refactor\w*|add(?:s|ed|ing)?|build\w*"
-    r"|write|rewrite|tests?|bump|upgrade|migrat\w*|commit\w*|repo(?:s|sitory)?|branch(?:es)?"
-    r"|pull requests?)\b",
+    r"\b(validat\w*|fix(?:es|ed|ing)?|implement\w*|refactor\w*|build\w*|tests?|bump"
+    r"|upgrade|migrat\w*|commit\w*|repo(?:s|sitory)?|branch(?:es)?|pull requests?)\b",
     re.IGNORECASE,
 )
-# A repo reference is a run signal, and its name is no topic ("owner/partyfact-test")
+# owner/name with a letter on both sides ("12/21" is a date) and not inside a URL path
 _REPO_REF = re.compile(
-    r"(?:https?://)?(?:www\.)?github\.com/\S*|\b[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}"
+    r"github\.com/\S+"
+    r"|(?<![/\w.-])(?=[\w-]*[A-Za-z])[A-Za-z0-9][A-Za-z0-9-]{0,38}"
+    r"/(?=[\w.-]*[A-Za-z])[A-Za-z0-9._-]{1,100}(?![/\w])"
 )
 _PARTYFACT_SIGNALS = re.compile(
     r"\b(runs?|proposals?|needs you|sandbox(?:es)?|skills?|evidence|partyfact|the floor"
@@ -61,10 +62,15 @@ _PARTYFACT_SIGNALS = re.compile(
 
 
 def route_signals(text: str) -> frozenset[Route]:
-    """Every kind the message shows a signal of. Two or more: ask ``ai_decide``."""
-    rest = _REPO_REF.sub(" ", text or "")
+    """Every kind the message shows a signal of. Two or more: ask ``ai_decide``.
+
+    A repo reference (``owner/name``) settles it: a message naming a repo is no tie to break,
+    whatever else it mentions ("fix the docs in acme/site"), so the agent decides alone."""
+    if _REPO_REF.search(text or ""):
+        return frozenset({"run"})
+    rest = text or ""
     found: set[Route] = set()
-    if rest != (text or "") or _RUN_SIGNALS.search(rest):
+    if _RUN_SIGNALS.search(rest):
         found.add("run")
     if _GENIE_SIGNALS.search(rest):
         found.add("genie")
@@ -101,9 +107,13 @@ _QUESTIONS = {
         "criteria": ROUTE_CRITERIA,
     }
 }
-AI_DECIDE_SQL = (
-    "SELECT ai_decide(:message, '" + json.dumps(_QUESTIONS).replace("'", "''") + "') AS r"
-)
+_QUESTIONS_JSON = json.dumps(_QUESTIONS)
+# The questions are a SQL string literal (ai_decide takes them as a constant, as in pf-judge):
+# only quotes are doubled, so a backslash, a newline or non-ASCII text would change them.
+if not _QUESTIONS_JSON.isascii() or "\\" in _QUESTIONS_JSON:  # pragma: no cover - drift guard
+    raise RuntimeError("ai_decide questions must be plain ASCII without escapes")
+AI_DECIDE_SQL = "SELECT ai_decide(:message, '" + _QUESTIONS_JSON.replace("'", "''") + "') AS r"
+FAILURE_BACKOFF_SECONDS = 60.0  # after a failed call the next turns decide alone for a while
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +179,17 @@ def route_hint(decision: RouteDecision | None) -> str:
     )
 
 
+def _valid_or_none(warehouse_id: str | None) -> str | None:
+    """A malformed setting must not stop the app booting: log it and discover instead."""
+    if not warehouse_id:
+        return None
+    try:
+        return validate_warehouse_id(warehouse_id)
+    except ValueError:
+        logger.warning("CODAF_JUDGE_WAREHOUSE_ID is not a warehouse id; discovering one instead")
+        return None
+
+
 class AiDecideRouter:
     """Asks ``ai_decide`` which route an ambiguous message takes, as the owner. Never raises."""
 
@@ -181,13 +202,16 @@ class AiDecideRouter:
         timeout_seconds: float = DECIDE_TIMEOUT_SECONDS,
     ) -> None:
         self._host = workspace_host.rstrip("/")
-        self._warehouse = validate_warehouse_id(warehouse_id) if warehouse_id else None
+        self._configured = _valid_or_none(warehouse_id)
+        self._warehouse = self._configured
         self._transport = transport
         self._timeout = timeout_seconds
-        self._no_warehouse_until = 0.0
+        self._skip_until = 0.0  # no warehouse found, or a failed call: decide alone until then
 
     async def decide(self, text: str, *, token: str) -> RouteDecision | None:
         started = time.monotonic()
+        if started < self._skip_until:
+            return None
         try:
             async with asyncio.timeout(self._timeout):
                 async with httpx.AsyncClient(
@@ -204,10 +228,12 @@ class AiDecideRouter:
                     )
                     if resp.status_code != 200:
                         logger.warning("ai_decide route not settled (HTTP %s)", resp.status_code)
+                        self._failed()
                         return None
                     decision = parse_ai_decide(resp.json())
         except Exception as exc:  # a type name only: an error text can echo the request
             logger.warning("ai_decide route not settled (%s)", type(exc).__name__)
+            self._failed()
             return None
         logger.info(
             "ai_decide route: %s (%.2f, %.1f s)",
@@ -217,12 +243,15 @@ class AiDecideRouter:
         )
         return decision
 
+    def _failed(self) -> None:
+        """Back off, and forget a discovered warehouse (it may be gone or no longer allowed)."""
+        self._skip_until = time.monotonic() + FAILURE_BACKOFF_SECONDS
+        self._warehouse = self._configured
+
     async def _warehouse_id(self, client: httpx.AsyncClient) -> str | None:
         """The configured warehouse, else the first serverless PRO one (RUNNING first), cached."""
         if self._warehouse is not None:
             return self._warehouse
-        if time.monotonic() < self._no_warehouse_until:
-            return None
         resp = await client.get(f"{self._host}/api/2.0/sql/warehouses")
         listed = resp.json().get("warehouses") if resp.status_code == 200 else None
         found = [
@@ -231,7 +260,7 @@ class AiDecideRouter:
         ]
         found.sort(key=lambda w: w.get("state") != "RUNNING")
         if not found:
-            self._no_warehouse_until = time.monotonic() + _NO_WAREHOUSE_RETRY_SECONDS
+            self._skip_until = time.monotonic() + _NO_WAREHOUSE_RETRY_SECONDS
             logger.warning("ai_decide route not settled (no serverless PRO warehouse)")
             return None
         self._warehouse = validate_warehouse_id(str(found[0].get("id") or ""))

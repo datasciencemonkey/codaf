@@ -162,17 +162,28 @@ async def test_the_agent_routes_each_kind_of_message(
          if e.kind == MainAgentEventKind.SURFACE and e.payload.get("final")]
     )
     reply = str(done.get("text") or "")
-    record = {"case": case.case_id, "tools": tools, "ai_decide": _Counting.calls, "reply": reply}
-    print(json.dumps(record)[:1500])  # the eval's evidence (no token: none reaches the reply)
+    # The evidence, never the reply itself: Genie answers carry the token user's calendar, mail,
+    # people and resources, and the CI log of this public repo is world-readable.
+    record = {
+        "case": case.case_id,
+        "outcome": done.get("outcome"),
+        "tools": tools,
+        "ai_decide": _Counting.calls,
+        "reply_chars": len(reply),
+        "stale_words": [w for w in STALE_WORDS if w in reply],
+        "preamble": streamed.startswith(GENIE_PREAMBLE),
+        "genie_card": "Genie One" in final,
+        "confirm": "Ready to start" in reply,
+    }
+    print(json.dumps(record))
 
-    assert done.get("outcome") == "ok", record
-    assert not [w for w in STALE_WORDS if w in reply], record
+    assert record["outcome"] == "ok" and not record["stale_words"], record
     assert _Counting.calls == (1 if case.borderline else 0), record
     if case.kind == GENIE:
         assert tools and tools[0] == "genie_ask", record
-        assert streamed.startswith(GENIE_PREAMBLE) and "Genie One" in final, record
+        assert record["preamble"] and record["genie_card"], record
     elif case.kind == RUN:
         assert tools.count("dispatch_run") == 1 and "genie_ask" not in tools, record
-        assert "Ready to start" in reply, record
+        assert record["confirm"], record
     else:
         assert "genie_ask" not in tools and PARTYFACT_TOOLS & set(tools), record
