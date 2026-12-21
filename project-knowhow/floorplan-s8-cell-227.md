@@ -71,6 +71,21 @@ The focused bay's three.js Cell (Floorplan spec §4.3). Builds on S1's SVG Cell
 - `--rule` is `rgba(…)`: the palette reader parses hex and rgb()/rgba() and mixes alpha over
   `--canvas` (three's `Color.setStyle` warns on an alpha it ignores).
 
+## Found in review (#227)
+- **A fallback must not replay.** The SVG pulse layer keyed by the pulse count remounted (and
+  played) whenever the renderer dropped back to SVG. It now plays only a pulse that arrived while
+  the SVG was the picture (`svgPulse`), cleared when the scene takes over.
+- **Hiding at rest must not mark the scene dirty.** `setVisible(false)` set `dirty` always, so
+  every return to the tab or the viewport drew one frame (12 draws). Now only a scene left
+  mid-motion redraws; a change made while hidden marks itself through `request()`.
+- **A failed chunk is not a lost context.** The `.catch` called `loseContext()` with the loss
+  listener still attached, which scheduled two rebuilds (two more contexts, two more failed
+  imports). Remove the listener first. `home/eventDisplay/EventDisplay.tsx` has the same pattern
+  and was left alone (an old file this slice must not edit).
+- The live count can fall; the pulse mark falls with it. Compare a new progress with the tween's
+  target. Re-apply the size on a pixel-ratio change (`matchMedia("(resolution: …dppx)")`).
+  Forced colors keeps the SVG. Memoise a `useSyncExternalStore` subscribe per query.
+
 ## Measured (headless Chrome, SwiftShader, 2026-12-21)
 - At rest after the dolly and after a pulse: **0 GL draw calls and 0 `requestAnimationFrame`
   requests** in 1.5 s windows (the CUJ asserts both). The dolly is ~400 draws (12–15 per frame);
