@@ -67,6 +67,12 @@ CODEX_RULES_PATH = "/etc/codex/rules/partyfact.rules"  # Unverified on Codex 0.1
 PARTYFACT_BIN_DIR = f"{PARTYFACT_ROOT}/bin"
 CLAUDE_LAUNCHER_PATH = f"{PARTYFACT_BIN_DIR}/claude"
 OMNI_HOST_PATH = f"{PARTYFACT_BIN_DIR}:/usr/local/bin:/usr/bin:/bin"  # every entry root-owned
+# #239: headless claude loads no user settings (`--setting-sources=`), and so no skills from
+# ~/.claude/skills either. The preparer exposes that dir as this plugin (`skills` is a symlink to
+# it), which claude loads with `--plugin-dir`; its skills are named `partyfact-skills:<name>`.
+SKILLS_PLUGIN_HOME_RELATIVE = ".partyfact/skills-plugin"
+SKILLS_PLUGIN_NAME = "partyfact-skills"
+CLAUDE_SKILLS_PLUGIN_DIR = f"/home/{WORKER_USER}/{SKILLS_PLUGIN_HOME_RELATIVE}"
 
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
 _USER_RE = re.compile(r"^[A-Za-z0-9@._+-]{1,255}$")

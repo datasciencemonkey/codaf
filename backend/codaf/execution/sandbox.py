@@ -91,6 +91,7 @@ from codaf.interfaces.sandbox import (
 )
 from codaf.interfaces.worker import (
     AGENT_BINARIES,
+    CLAUDE_SKILLS_PLUGIN_DIR,
     WORKER_USER,
     AgentHarness,
     HardeningFailedError,
@@ -338,9 +339,12 @@ def agent_argv(prepared: PreparedWorker, prompt: str) -> list[str]:
         "--output-format",
         "stream-json",
         "--verbose",
-        # #239: managed settings only, no repo .mcp.json (codaf_wrapper.CLAUDE_ISOLATION_ARGS)
+        # #239: managed settings only, no repo .mcp.json (codaf_wrapper.CLAUDE_ISOLATION_ARGS),
+        # and the worker skills as the preparer's plugin
         "--setting-sources=",
         "--strict-mcp-config",
+        "--plugin-dir",
+        CLAUDE_SKILLS_PLUGIN_DIR,
         "--permission-mode",
         "bypassPermissions",
     ]

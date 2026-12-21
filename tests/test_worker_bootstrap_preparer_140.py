@@ -23,6 +23,7 @@ from codaf.interfaces.worker import (
     AGENT_BINARIES,
     BOOTSTRAP_SCRIPT_PATH,
     REQUIRED_PREFLIGHT_CHECKS,
+    SKILLS_PLUGIN_HOME_RELATIVE,
     AgentHarness,
     HardeningFailedError,
     PreflightCheckName,
@@ -428,6 +429,11 @@ def test_skills_script_unpacks_into_both_dirs_and_lists_hashes(tmp_path: Path) -
     for d in (".claude/skills", ".agents/skills"):
         assert (tmp_path / d / "u2m/SKILL.md").read_bytes() == archive.files["u2m/SKILL.md"]
     preparer.check_skills_listing(out, archive)  # raises on any mismatch
+    # #239: claude runs with --setting-sources= (no user skills), so it loads them as a plugin
+    plugin = tmp_path / SKILLS_PLUGIN_HOME_RELATIVE
+    assert (plugin / "skills").readlink() == tmp_path / ".claude/skills"
+    manifest = json.loads((plugin / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
+    assert manifest["name"] == "partyfact-skills"
 
 
 def test_verify_script_reports_owner_mode_and_hash(tmp_path: Path) -> None:

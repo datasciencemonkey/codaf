@@ -50,6 +50,7 @@ CLAUDE_BINARY = "/usr/local/libexec/claude"
 CODEX_BINARY = "/usr/local/libexec/codex-package/bin/codex"
 CODEX_DEFAULT_MODEL = "system.ai.gpt-5-6-sol"
 CODEX_HOME_DIRNAME = ".pfx"  # $HOME/.pfx, never under /tmp
+CLAUDE_SKILLS_PLUGIN_DIR = "/home/sandbox-agent/.partyfact/skills-plugin"  # #239
 INSTALLED_MANIFEST = "/opt/partyfact/installed.sha256"
 HARDENING_FILES = (
     "/opt/partyfact/bootstrap.done",
@@ -138,6 +139,8 @@ def build_harness_argv(manifest: dict[str, Any], instructions_text: str) -> list
         "stream-json",
         "--verbose",
         *CLAUDE_ISOLATION_ARGS,
+        "--plugin-dir",
+        CLAUDE_SKILLS_PLUGIN_DIR,  # the worker skills, which --setting-sources= does not load
         "--permission-mode",
         "bypassPermissions",
     ]
@@ -448,7 +451,8 @@ DATABRICKS_CLI = "/usr/local/bin/databricks"
 OMNI_FILE = "omni.json"
 OMNI_HOST_LOG = "omni-host.log"
 CLAUDE_NATIVE_HARNESS = "claude-native"
-# CLAUDE_ISOLATION_ARGS as headless. Claude runs interactively in Omnigent's tmux, so a question
+# CLAUDE_ISOLATION_ARGS as headless (but no --plugin-dir yet: Omnigent passes its own, and the
+# worker skills in a session are unverified, #239). Claude runs in Omnigent's tmux, so a question
 # dialog would park the turn: no AskUserQuestion (one token, so the list option cannot swallow
 # what Omnigent appends).
 OMNI_LAUNCH_ARGS = (

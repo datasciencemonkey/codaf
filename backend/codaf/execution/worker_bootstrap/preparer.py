@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import json
 import logging
 import posixpath
 import re
@@ -55,6 +56,8 @@ from codaf.interfaces.worker import (
     AGENT_BINARIES,
     BOOTSTRAP_SCRIPT_PATH,
     BOOTSTRAP_SENTINEL_PATH,
+    SKILLS_PLUGIN_HOME_RELATIVE,
+    SKILLS_PLUGIN_NAME,
     AgentHarness,
     HardeningFailedError,
     PreflightCheck,
@@ -96,7 +99,13 @@ WRITE_USER_SH = (
 )
 # As sandbox-agent: $1 sha256, $2 staged tar, then the skill names. Each skill dir is replaced
 # whole (so an image's same-named skill cannot leave stale files), then every file is hashed.
+# The plugin dir (#239) is recreated each time: a manifest plus `skills` -> ~/.claude/skills.
 SKILL_DIRS = (".claude/skills", ".agents/skills")
+_SKILLS_PLUGIN_MANIFEST = json.dumps(
+    {"name": SKILLS_PLUGIN_NAME, "version": "1.0.0",
+     "description": "PartyFact worker skills (~/.claude/skills)"},
+    separators=(",", ":"),
+)
 SKILLS_SH = (
     'set -eu; umask 022; sum=$1; tar_path=$2; shift 2; '
     'printf "%s  %s\\n" "$sum" "$tar_path" | sha256sum -c --status; '
@@ -104,6 +113,9 @@ SKILLS_SH = (
     'for s in "$@"; do rm -rf -- "${d:?}/$s"; done; '
     'tar -x -z -f "$tar_path" -C "$d" --no-same-owner --no-same-permissions; done; '
     'rm -f -- "$tar_path"; '
+    f'p="$HOME/{SKILLS_PLUGIN_HOME_RELATIVE}"; rm -rf -- "$p"; mkdir -p "$p/.claude-plugin"; '
+    f"printf '%s' '{_SKILLS_PLUGIN_MANIFEST}' > \"$p/.claude-plugin/plugin.json\"; "
+    'ln -s "$HOME/.claude/skills" "$p/skills"; '
     'for d in "$HOME/.claude/skills" "$HOME/.agents/skills"; do echo "DIR $d"; '
     '(cd "$d" && find "$@" -type f -exec sha256sum {} +); done'
 )
