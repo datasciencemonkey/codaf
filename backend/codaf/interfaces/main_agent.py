@@ -82,6 +82,7 @@ class MainAgentTurn:
     owner_user: str
     prompt: str
     mode: str
+    # Agent Bricks ignores it (#206): every turn joins the owner's one conversation.
     conversation_id: str | None = None
     factory_id: str | None = None
     team_id: str = "default"

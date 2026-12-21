@@ -12,7 +12,10 @@ PartyFact spec §5.1 (#182). One turn is one Agent Bricks **invocation**:
    Claude model through Unity Gateway's OpenAI-compatible route (``/ai-gateway/mlflow/v1``) with
    the per-turn OBO token, the session transcript in ``agentbricks`` keyed by owner, and only the
    §5.1 tools (``codaf.agentbricks.tools``). It emits ``delta``/``tool_call``/``tool_result``
-   events and returns a token-free result.
+   events and returns a token-free result. Since #206 the owner has one conversation: the model
+   sees only its latest turns (``codaf.agentbricks.memory``) plus the rolling Lakebase summary of
+   the older ones (``codaf.memory.conversation``), which a cheap gateway call refreshes in the
+   background after a turn.
 4. The adapter turns those events into the same A2UI envelopes the orchestrator produced (progress
    cards, ``render_surface`` cards, then one final card), so ``POST /api/a2ui/turn`` and its SSE
    envelope are unchanged for the UI.
