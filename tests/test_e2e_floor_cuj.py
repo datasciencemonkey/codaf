@@ -1932,11 +1932,14 @@ def _check_floating_composer_265(browser: Any, origin: str, seen: _Seen, shots: 
         ctx.close()
 
 
-# The conveyor (#293): the belts drawn on rows, the belts switched on, and what really animates
+# The conveyor (#293): the belts drawn on rows, the belts switched on, and what really animates.
+# A row's working belt is seven animations (its tread, five rollers and the work piece); the
+# Working header's small one is its tread alone.
 _BELTS_JS = """() => ({
   rows: document.querySelectorAll('.fp-row .fp-belt').length,
   live: document.querySelectorAll('.fp-belt[data-live]').length,
-  running: document.getAnimations().filter((a) => a.animationName === 'fp-belt-run').length,
+  running: document.getAnimations()
+    .filter((a) => (a.animationName || '').startsWith('fp-belt-')).length,
 })"""
 _NO_BELT_LIVE = "() => document.querySelector('.fp-belt[data-live]') === null"
 
@@ -2499,7 +2502,7 @@ def test_floor_first_session_in_real_chrome(
         # The run really works, so its glyph is the conveyor and its belt runs, with the Working
         # header's small one (#293). Under reduced motion both are a still frame: nothing animates
         bay.locator(".fp-row-glyph .fp-belt[data-live]").wait_for()
-        assert page.evaluate(_BELTS_JS) == {"rows": 1, "live": 2, "running": 2}
+        assert page.evaluate(_BELTS_JS) == {"rows": 1, "live": 2, "running": 8}
         page.emulate_media(reduced_motion="reduce")
         page.wait_for_function(_NO_BELT_LIVE)
         assert page.evaluate(_BELTS_JS) == {"rows": 1, "live": 0, "running": 0}

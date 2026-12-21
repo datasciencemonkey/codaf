@@ -161,7 +161,7 @@ export function RunRow({ section, run, now, allowedHosts, focused, showRepo, git
       data-focused={focused || undefined}
       onClick={rowClick(run.run_id, focused, onFocus)}
       number={<RowNumber seq={row.seq} />}
-      glyph={<RowGlyph glyph={row.glyph} agent={run.agent} size={focused ? "bay" : "row"} />}
+      glyph={<RowGlyph glyph={row.glyph} agent={run.agent} size={focused ? "bay" : "row"} seq={row.seq} />}
       what={<BayOpen run={run} row={row} focused={focused} detailId={detailId} onFocus={onFocus} />}
       when={focused ? <BayStatus run={run} now={now} onFocus={onFocus} /> : <RowTime time={row.time} now={now} />}
       state={

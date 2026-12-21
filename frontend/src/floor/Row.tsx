@@ -79,11 +79,22 @@ export function RowNumber({ seq }: { seq: number | null }) {
 }
 
 /** The status glyph: the conveyor, a state mark, or the check or cross of a decision made. */
-export function RowGlyph({ glyph, agent, size }: { glyph: RowModel["glyph"]; agent?: RunView["agent"]; size?: "row" | "bay" }) {
+export function RowGlyph({
+  glyph,
+  agent,
+  size,
+  seq,
+}: {
+  glyph: RowModel["glyph"];
+  agent?: RunView["agent"];
+  size?: "row" | "bay";
+  /** The bay number: it sets the conveyor's phase, so belts in a list do not move in step. */
+  seq?: number | null;
+}) {
   switch (glyph.kind) {
     case "belt":
       // Decoration: a working row's track says the same in words
-      return <Conveyor belt={glyph.belt} agent={agent ?? "claude"} size={size} />;
+      return <Conveyor belt={glyph.belt} agent={agent ?? "claude"} size={size} offset={seq ?? 0} />;
     case "mark":
       return <StateMark mark={glyph.mark} word={glyph.word} showWord={false} />;
     case "decision":

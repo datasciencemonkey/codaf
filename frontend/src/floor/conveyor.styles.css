@@ -3,8 +3,9 @@
  * plan's grammar: a hairline belt on two rollers, five stops, and the work piece in the agent's
  * colour. Navy and Oat carry the machine; the agent's colour is the work piece alone; no Lava.
  *
- * One animation, the tread, and only under `data-live` (a working run, a visible tab, motion
- * allowed): at rest, hidden or reduced there is no animation at all, so no frame is drawn.
+ * Everything on it moves while the run works (the tread, the rollers, the work piece), and
+ * only under `data-live` (a working run, a visible tab, motion allowed): at rest, hidden or
+ * reduced there is no animation at all, so no frame is drawn.
  */
 
 .fp-belt {
@@ -25,7 +26,7 @@
 .fp-belt-tread {
   stroke: currentColor;
   stroke-width: 1.5;
-  stroke-dasharray: 5 1;
+  stroke-dasharray: 4 2;
 }
 
 .fp-belt[data-size="bay"] .fp-belt-tread {
@@ -43,28 +44,42 @@
   }
 }
 
-/* The five stations, as stops inside the belt: reached in ink, to come as a rule */
-.fp-belt-stop {
+/* The five stations, as the belt's rollers: a ring and a spoke. Reached in ink, to come as a
+   rule. They turn at the belt's own speed (a roller of radius 2 goes round once in 17 beats
+   while the tread runs one link in 8) */
+.fp-belt-roller {
   stroke: var(--rule-strong);
   stroke-width: 1;
 }
 
-.fp-belt-stop[data-reached] {
-  fill: currentColor;
-  stroke: none;
+.fp-belt-roller[data-reached] {
+  stroke: currentColor;
 }
 
-.fp-belt[data-size="bay"] .fp-belt-stop {
+.fp-belt[data-size="bay"] .fp-belt-roller {
   stroke-width: 0.5;
 }
 
-/* The work piece: the agent's colour, as every mark of a run in flight is. It rides to the next
-   stop once, when the run reaches it */
+.fp-belt[data-live] .fp-belt-roller {
+  animation: fp-belt-turn calc(var(--beat) * 17) linear infinite;
+}
+
+@keyframes fp-belt-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* The stop the run has reached: the work piece's place moves there once, when the run does */
+.fp-belt-at {
+  transition: transform var(--dur-3) var(--ease-out);
+}
+
+/* The work piece: the agent's colour, as every mark of a run in flight is */
 .fp-belt-piece {
   fill: var(--ink-secondary);
   stroke: var(--ink-secondary);
   stroke-width: 1;
-  transition: transform var(--dur-3) var(--ease-out);
 }
 
 .fp-belt[data-size="bay"] .fp-belt-piece {
@@ -79,6 +94,41 @@
 .fp-belt[data-agent="codex"] .fp-belt-piece {
   fill: var(--agent-codex);
   stroke: var(--agent-codex);
+}
+
+/* While the run works the piece is held at its stop, then let go: it rides the belt towards
+   the next stop at the tread's speed (one link, 8 beats) and a new one takes its place. Each
+   bay starts on its own phase (--belt-phase, from its number), so a list of belts never moves
+   in step */
+.fp-belt[data-live] .fp-belt-piece {
+  animation: fp-belt-ride calc(var(--beat) * 16) linear var(--belt-phase, 0ms) infinite;
+}
+
+@keyframes fp-belt-ride {
+  0% {
+    opacity: 0;
+    transform: translateX(0);
+  }
+
+  10% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+
+  50% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+
+  90% {
+    opacity: 1;
+    transform: translateX(4.8px);
+  }
+
+  100% {
+    opacity: 0;
+    transform: translateX(6px);
+  }
 }
 
 /* Quiet: the belt stands still, muted, and the work piece goes hollow, as the track's mark does */
@@ -101,7 +151,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .fp-belt[data-live] .fp-belt-tread {
+  .fp-belt[data-live] :is(.fp-belt-tread, .fp-belt-roller, .fp-belt-piece) {
     animation: none;
   }
 }

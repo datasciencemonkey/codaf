@@ -36,8 +36,14 @@ describe("Conveyor", () => {
     setReducedMotion(false);
     const { container, rerender } = render(<Conveyor belt={{ station: 2, moving: true }} agent="claude" />);
     expect(live(container)).toBe(true);
-    expect(container.querySelector<SVGElement>(".fp-belt-piece")?.style.transform).toBe("translateX(12px)");
-    expect(container.querySelectorAll(".fp-belt-stop[data-reached]")).toHaveLength(3);
+    expect(container.querySelector<SVGElement>(".fp-belt-at")?.style.transform).toBe("translateX(12px)");
+    expect(container.querySelectorAll(".fp-belt-roller")).toHaveLength(5);
+    expect(container.querySelectorAll(".fp-belt-roller[data-reached]")).toHaveLength(3);
+    // Each bay's work piece rides on its own phase, so a list of belts never moves in step
+    const phase = () => container.querySelector<SVGElement>(".fp-belt")?.style.getPropertyValue("--belt-phase");
+    const first = phase();
+    rerender(<Conveyor belt={{ station: 2, moving: true }} agent="claude" offset={7} />);
+    expect([first, phase()]).toEqual(["0ms", "-756ms"]);
 
     // A quiet run keeps its belt, halted
     rerender(<Conveyor belt={{ station: 2, moving: false }} agent="claude" />);

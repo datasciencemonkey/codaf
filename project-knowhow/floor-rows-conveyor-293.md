@@ -75,18 +75,32 @@ the Archive (`floorplan-archive-266.md`) and `parent_run_id` (`backend-followups
 - **The belts hold while PartyFact can't be reached** (`unreachable`, the shell's own flag): the
   view on screen is the last good read, and the Floor's clock only moves on a render, so a belt
   could otherwise run for a minute or more on a run nobody can vouch for.
-- **One animation**: `stroke-dashoffset` on the tread path, one link (6 units) per 560 ms, linear.
-  `pathLength` is set to a multiple of the link (84 for the row, 42 for the header's belt), so the
-  dashes close on themselves with no seam where the path starts.
+- **Three kinds of animation, all CSS on the SVG** (the owner, on #299: the first version moved
+  only the tread and read as static):
+  - the tread: `stroke-dashoffset` on the belt path, one link (6 units) per 560 ms, linear.
+    `pathLength` is a multiple of the link (84 for the row, 42 for the header's belt), so the
+    dashes close on themselves with no seam where the path starts;
+  - the five rollers: each `<g>` (a ring and a spoke) turns about its own centre, set as an
+    inline `transform-origin` in user units (`"20px 15px"`), once in 1,190 ms: the belt's own
+    speed for a radius of 2;
+  - the work piece: held at its stop for half its 1,120 ms cycle, then it rides one stop's pitch
+    at the tread's speed and fades as a new piece fades in. Its stop is a parent `<g>` with the
+    station's `translateX` (a transition, once per station change), so the ride's own `transform`
+    never fights it.
+- **Each bay rides on its own phase**: a negative `animation-delay` from the bay number
+  (`--belt-phase`), or every belt in a list moves in step. To freeze frames for a filmstrip, set
+  each animation's `currentTime` to `t + delay + k * duration` (a negative `currentTime` is the
+  "before" phase and draws nothing of the animation).
 - **Do not use `vector-effect: non-scaling-stroke` with a dashed, `pathLength`-normalised path**:
   the dashes are then measured in screen space. The bay size halves the stroke width instead.
-- **Measured (headless Chrome 156, the `everySection` fake):** five moving belts are five
-  `fp-belt-run` animations and 0 page `requestAnimationFrame` calls; a Floor with nothing working
+- **Measured (headless Chrome 156, the `everySection` fake):** four moving bays and the header's
+  belt are 29 animations (5 treads, 20 rollers, 4 pieces) and 0 page `requestAnimationFrame`
+  calls; a Floor with nothing working
   has 0 belts and 0 animations; under reduced motion 6 belts, 0 live, 0 animations.
 - **The CUJ's `_at_rest` still holds** where it is used: none of those pages has a working run.
   A page with one has exactly its belts' animations (`_BELTS_JS`).
 - The first-session CUJ checks it on the live backend: at "watch" the bay's belt and the header's
-  run (2 animations), reduced motion leaves none, and once the run waits on the owner no belt is
+  run (8 animations), reduced motion leaves none, and once the run waits on the owner no belt is
   drawn at all.
 
 ## Rive was weighed and not used (2026-12-21)
@@ -100,8 +114,8 @@ The owner offered the Rive CLI. Evidence, on `@rive-app/canvas-lite` 2.60.0 (the
   `connect-src 'self'` blocks both. `RuntimeLoader.setWasmUrl` would self-host it.
 - **Size.** `rive.js` 132 kB gzip plus `rive.wasm` 385 kB gzip (the full `@rive-app/canvas` is
   166 kB plus 1,008 kB). This whole change (the conveyor, the one row and the attempt chain) is
-  +1.9 kB gzip of JS in the lazy Floor chunk (85.14 to 87.07 kB), its CSS and the entry chunk
-  unchanged, with no dependency.
+  +2.1 kB gzip of JS in the lazy Floor chunk (85.14 to 87.20 kB) and +0.1 kB of CSS, the entry
+  chunk unchanged, with no dependency.
 - **The file.** The runtime's README: a `.riv` that ships needs a Rive account, and free exports
   play a Rive splash screen.
 - It draws to a canvas, so the Floor's tokens and both themes would have to be passed in.

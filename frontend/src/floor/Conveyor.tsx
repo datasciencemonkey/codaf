@@ -9,10 +9,13 @@ import "./conveyor.styles.css";
  * stations), and the work piece, a square in the agent's colour, held at the stop the run has
  * reached. The same square lands in Shipped as the shipped mark.
  *
- * Motion is one CSS animation on the belt's tread, switched on by `data-live` alone: the belt
- * model says the run is working and not quiet, the tab is visible, and motion is allowed. With
- * no `data-live` there is no animation and no frame. The work piece slides to the next stop
- * once, when the run's station changes. No script runs per frame.
+ * While the run works, everything on it moves (the owner, on #299: "so you can actually see
+ * things moving"): the tread's links travel the loop, the five rollers turn with it, and the
+ * work piece is held at its stop, then rides the belt towards the next one and a new piece takes
+ * its place. All of it is CSS on the SVG, switched on by `data-live` alone: the belt model says
+ * the run is working and not quiet, the tab is visible, and motion is allowed. With no
+ * `data-live` there is no animation and no frame. The piece's stop itself moves once, when the
+ * run's station changes. No script runs per frame.
  */
 
 const REDUCED = "(prefers-reduced-motion: reduce)";
@@ -42,16 +45,24 @@ const BELT = "M5 11H35A4 4 0 0 1 35 19H5A4 4 0 0 1 5 11Z";
 const STOPS = [0, 1, 2, 3, 4];
 /** One stop to the next, in the picture's units. */
 const PITCH = 6;
+/** A roller's radius: five of them fill the loop, a hairline apart. */
+const ROLLER = 2;
+/** The work piece's cycle (16 beats, the ride keyframes), and how far apart two bays' pieces start. */
+const RIDE_MS = 1120;
+const PHASE_MS = 428;
 
 export function Conveyor({
   belt,
   agent,
   size = "row",
+  offset = 0,
 }: {
   belt: BeltModel;
   agent: RunView["agent"];
   /** `bay`: twice the size, in the focused bay's head. */
   size?: "row" | "bay";
+  /** The bay's number: each bay's piece rides on its own phase, so a list never moves in step. */
+  offset?: number;
 }) {
   const live = useBeltLive(belt.moving);
   return (
@@ -65,14 +76,26 @@ export function Conveyor({
       fill="none"
       aria-hidden="true"
       focusable="false"
+      style={{ ["--belt-phase" as string]: `${-((offset * PHASE_MS) % RIDE_MS) || 0}ms` }}
     >
       {/* The tread: links that travel the loop, the carrying run to the right. 84 is the loop's
           length to the unit, so fourteen links close on themselves with no seam */}
       <path className="fp-belt-tread" d={BELT} pathLength={84} />
-      {STOPS.map((i) => (
-        <circle key={i} className="fp-belt-stop" data-reached={i <= belt.station || undefined} cx={8 + i * PITCH} cy={15} r={1.4} />
-      ))}
-      <rect className="fp-belt-piece" x={4.75} y={3.25} width={6.5} height={6.5} style={{ transform: `translateX(${belt.station * PITCH}px)` }} />
+      {/* The five stops are the belt's rollers: a ring and a spoke each, turning about its own
+          centre. Those the run has reached are drawn in ink */}
+      {STOPS.map((i) => {
+        const cx = 8 + i * PITCH;
+        return (
+          <g key={i} className="fp-belt-roller" data-reached={i <= belt.station || undefined} style={{ transformOrigin: `${cx}px 15px` }}>
+            <circle cx={cx} cy={15} r={ROLLER} />
+            <line x1={cx - ROLLER} y1={15} x2={cx + ROLLER} y2={15} />
+          </g>
+        );
+      })}
+      {/* The stop the run has reached; the piece on it rides on towards the next (CSS) */}
+      <g className="fp-belt-at" style={{ transform: `translateX(${belt.station * PITCH}px)` }}>
+        <rect className="fp-belt-piece" x={4.75} y={3.25} width={6.5} height={6.5} />
+      </g>
     </svg>
   );
 }
