@@ -176,6 +176,11 @@ class SandboxSpec:
             raise ValueError("only reusable (and spike) Sandboxes have persistence on")
         if self.sandbox_id is not None and not _SANDBOX_ID_RE.match(self.sandbox_id):
             raise ValueError(f"sandbox_id must be [a-z][a-z0-9-]*[a-z0-9]: {self.sandbox_id!r}")
+        # A reusable Sandbox's id is its name, so delete() can refuse it by id alone
+        if reusable and self.sandbox_id != self.name:
+            raise ValueError("a reusable Sandbox's sandbox_id is its name")
+        if not reusable and is_reusable_sandbox_name(self.sandbox_id or ""):
+            raise ValueError("only a reusable Sandbox has a pf-box- sandbox_id")
         if isinstance(self.idle_timeout_seconds, bool) or not isinstance(
             self.idle_timeout_seconds, int
         ):
@@ -197,6 +202,9 @@ class SandboxInfo:
     idle_timeout_seconds: int
     created_at: float
     created_with: CredentialKind | None = None
+    # #290: the platform's update_time. It changes on every stop and start (verified live), and
+    # nothing inside the Sandbox, root included, can change it
+    updated_at: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

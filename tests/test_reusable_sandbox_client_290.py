@@ -38,6 +38,12 @@ def test_only_reusable_names_persist_and_they_always_do() -> None:
     with pytest.raises(ValueError, match="sandbox_id"):
         SandboxSpec(name=BOX, idle_timeout_seconds=60, persistence_enabled=True,
                     sandbox_id="Bad_ID")
+    # The id is the name, so delete() can refuse it by id alone; no other Sandbox takes one
+    with pytest.raises(ValueError, match="sandbox_id is its name"):
+        SandboxSpec(name=BOX, idle_timeout_seconds=60, persistence_enabled=True,
+                    sandbox_id="pf-box-ffffffffff")
+    with pytest.raises(ValueError, match="only a reusable"):
+        SandboxSpec(name="pf-run-r1", idle_timeout_seconds=60, sandbox_id=BOX)
     # A live spike may make a persistent Sandbox too (deleted in its finally)
     SandboxSpec(name="pf-spike-290-x", idle_timeout_seconds=60, persistence_enabled=True)
 

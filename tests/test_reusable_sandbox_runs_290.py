@@ -9,6 +9,7 @@ stop, a stall, a restart's recovery, the reaper) is pinned to leave it in place.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from typing import Any
 
 import psycopg
@@ -24,6 +25,7 @@ from tests.test_worker_sandbox_dispatch_139 import (
 )
 
 from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
+from codaf.db.pool import acquire_connection as worker_conn
 from codaf.db.repos import FactoryConfig, FactoryRepo, RunEventRepo
 from codaf.execution import approvals, reusable
 from codaf.execution import sandbox as sandbox_mod
@@ -41,7 +43,7 @@ from codaf.worker.loop import FactoryWorker
 BOX = "pf-box-0a1b2c3d4e"
 BASE = "b" * 40
 HARDENING = Hardening("att-box1", "box-0a1b2c3d4e", f"/Workspace/Users/{OWNER}/.partyfact/runs/"
-                      "box-0a1b2c3d4e", "abcdef0123456789", "f" * 64)
+                      "box-0a1b2c3d4e", "abcdef0123456789", "f" * 64, "b" * 36)
 
 
 class _ReusePrepare:
@@ -58,13 +60,11 @@ class _ReusePrepare:
         self.calls.append("new")
         return _prepared(attempt)
 
-    async def harden(self, client: Any, attempt: WorkerAttempt, *, reused: bool = False) -> (
-        Hardening
-    ):
-        self.calls.append(f"harden:{reused}")
+    async def harden(self, client: Any, attempt: WorkerAttempt) -> Hardening:
+        self.calls.append("harden")
         self.hardened.append(attempt)
         return Hardening(attempt.attempt_id, attempt.run_id, attempt.run_folder,
-                         "abcdef0123456789", "e" * 64)
+                         "abcdef0123456789", "e" * 64, "c" * 36)
 
     async def check_reused(self, client: Any, attempt: WorkerAttempt, hardening: Hardening) -> str:
         self.calls.append("check")
@@ -113,16 +113,17 @@ async def _seed(db: psycopg.AsyncConnection, *issues: int) -> None:
 
 
 async def _reuse(db: psycopg.AsyncConnection, rig: _Rig, *, status: str = "ready") -> None:
-    """The owner's reusable Sandbox, recorded and selected."""
-    await rig.client.create(SandboxSpec(name=BOX, idle_timeout_seconds=600,
-                                        persistence_enabled=True, sandbox_id=BOX))
+    """The owner's reusable Sandbox, recorded (on the boot it was hardened on) and selected."""
+    info = await rig.client.create(SandboxSpec(name=BOX, idle_timeout_seconds=600,
+                                               persistence_enabled=True, sandbox_id=BOX))
+    hardening = dataclasses.replace(HARDENING, platform_updated_at=info.updated_at)
     await db.execute(
         """
         INSERT INTO codaf.reusable_sandboxes
           (sandbox_id, owner_user, team_id, launched_by, status, hardening)
         VALUES (%s, %s, 't1', %s, %s, %s::jsonb)
         """,
-        (BOX, OWNER, OWNER, status, HARDENING.to_json() if status == "ready" else None),
+        (BOX, OWNER, OWNER, status, hardening.to_json() if status == "ready" else None),
     )
     await reusable.set_setting(db, owner=OWNER, team_id="t1", mode="reuse", sandbox_id=BOX)
 
@@ -169,6 +170,15 @@ async def test_runs_reuse_the_owners_sandbox_one_at_a_time_and_it_is_kept(
         assert (await _run(db_conn, "run_8"))[2] == BOX
         await _settle(worker)
         await worker.tick()
+
+        # A run still being cancelled holds it too: its reset must not hit the next run
+        box = await reusable.get_box_by_id(db_conn, BOX)
+        assert box is not None
+        async with worker_conn(db_conn) as db:
+            worker._cancelling_boxes["run_x"] = BOX
+            assert await worker._box_busy(db, box)
+            worker._cancelling_boxes.clear()
+            assert not await worker._box_busy(db, box)
 
         attempts = await _attempts(db_conn)
         assert [a["run_id"] for a in attempts] == ["run_7", "run_8"]
@@ -274,6 +284,7 @@ async def test_restart_recovery_and_the_reaper_never_delete_a_reusable_sandbox(
         assert (await _run(db_conn, "run_7"))[0] == "failed"
         [attempt] = await _attempts(db_conn)
         assert (attempt["state"], attempt["failure_reason"]) == ("lost", "app_restarted")
+        assert _resets(rig) == ["end"]  # what the crash left running in it is ended now
         t = await new.tick()  # the first tick reaps
         assert t["reaped_sandboxes"] == [] and deleted == []
     finally:
@@ -281,16 +292,20 @@ async def test_restart_recovery_and_the_reaper_never_delete_a_reusable_sandbox(
     _kept(rig, await _attempts(db_conn))
 
 
-@pytest.mark.parametrize("how", ["stopped", "drifted"])
-async def test_a_restart_gets_the_sandbox_hardened_again_before_the_run(
+@pytest.mark.parametrize("how", ["stopped", "restarted", "drifted"])
+async def test_a_stopped_restarted_or_older_sandbox_is_retired_never_started_or_hardened(
     how: str, pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any
 ) -> None:
     await _seed(db_conn, 7)
-    prepare = _ReusePrepare(state="missing" if how == "stopped" else "drifted")
+    prepare = _ReusePrepare(state="drifted" if how == "drifted" else "intact")
     rig = _Rig(prepare=prepare, result={"status": "failed", "exit_code": 1})
     await _reuse(db_conn, rig)
-    if how == "stopped":  # idled out: a stop keeps the home, the next run starts it
+    if how in {"stopped", "restarted"}:  # idled out or stopped (any run's agent can stop it)
         await rig.client.stop(BOX)
+    if how == "restarted":  # and started again (the owner going in, or an agent's exec)
+        await rig.client.start(BOX)
+    rig.client.stops.clear()
+    rig.client.starts.clear()
     worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
     try:
         await worker.tick()
@@ -298,13 +313,15 @@ async def test_a_restart_gets_the_sandbox_hardened_again_before_the_run(
         await worker.tick()
     finally:
         await worker.stop()
-    assert rig.client.starts == [BOX]
-    assert rig.client.stops == [BOX]  # stopped by the idle timeout, or to drop the old version
-    [shared] = prepare.hardened
-    assert shared.shared_sandbox and shared.run_id == "box-0a1b2c3d4e"
-    assert prepare.calls == ["check", "harden:True", f"prepare:{shared.attempt_id}"]
-    status, _, stored = await _box_row(db_conn)
-    assert status == "ready" and Hardening.from_json(stored).attempt_id == shared.attempt_id
+    state, summary, _, _ = await _run(db_conn, "run_7")
+    reason = {"stopped": reusable.RETIRED_STOPPED, "restarted": reusable.RETIRED_RESTARTED,
+              "drifted": reusable.RETIRED_DRIFTED}[how]
+    assert state == "needs_human" and reason in summary
+    status, why, _ = await _box_row(db_conn)
+    assert (status, why) == ("retired", reason)
+    assert await reusable.get_setting(db_conn, OWNER) == ("new_each_run", None)
+    assert (rig.client.starts, rig.client.stops, prepare.hardened) == ([], [], [])
+    assert "prepare:att-box1" not in prepare.calls
     _kept(rig, await _attempts(db_conn))
 
 
@@ -326,12 +343,13 @@ async def test_changed_guardrails_or_a_vanished_sandbox_take_it_off_the_setting(
         await worker.stop()
     state, summary, _, _ = await _run(db_conn, "run_7")
     status, reason, _ = await _box_row(db_conn)
-    assert state == "failed" and status == "failed"
+    assert state == "failed"
     assert await reusable.get_setting(db_conn, OWNER) == ("new_each_run", None)
     if how == "gone":
-        assert "no longer exists" in summary and "deleted outside PartyFact" in reason
+        assert "no longer exists" in summary and status == "retired"
+        assert reason == reusable.GONE
         return
-    assert summary.startswith("hardening_failed")
+    assert status == "failed" and summary.startswith("hardening_failed")
     assert "guardrails could not be confirmed" in reason
     _kept(rig, await _attempts(db_conn))
 
@@ -359,19 +377,22 @@ async def test_an_attempt_with_approved_commands_gets_a_new_sandbox(
     assert sandbox_name == "pf-run-run_7" and prepare.calls == ["new"]
 
 
-@pytest.mark.parametrize("ok", [True, False])
+@pytest.mark.parametrize("case", ["ok", "hardening_failed", "interrupted"])
 async def test_the_worker_creates_and_hardens_a_reusable_sandbox_once(
-    ok: bool, pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any
+    case: str, pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any
 ) -> None:
     prepare = _ReusePrepare()
     rig = _Rig(prepare=prepare)
-    if not ok:
+    if case == "hardening_failed":
         async def broken(*_a: Any, **_k: Any) -> Hardening:
             raise HardeningFailedError("att-x", (), "sudo still allowed")
 
         prepare.harden = broken  # type: ignore[method-assign]
     created = await reusable.create_box(db_conn, owner=OWNER, team_id="t1")
     assert created is not None
+    if case == "interrupted":  # an app restart cut an earlier try off after the create
+        await rig.client.create(SandboxSpec(name=created.name, idle_timeout_seconds=60,
+                                            persistence_enabled=True, sandbox_id=created.name))
     await reusable.set_setting(db_conn, owner=OWNER, team_id="t1", mode="reuse",
                                sandbox_id=created.sandbox_id)
     worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
@@ -386,10 +407,13 @@ async def test_the_worker_creates_and_hardens_a_reusable_sandbox_once(
     assert info.sandbox_id == created.sandbox_id and info.state is SandboxState.RUNNING
     box = await reusable.get_box_by_id(db_conn, created.sandbox_id)
     assert box is not None
-    if ok:
+    if case == "ok":
         assert box.status == "ready" and box.hardening is not None
-        assert prepare.calls == ["harden:False"]
+        assert box.hardening.platform_updated_at == info.updated_at
+        assert prepare.calls == ["harden"]
         assert await reusable.get_setting(db_conn, OWNER) == ("reuse", created.sandbox_id)
-    else:
-        assert box.status == "failed" and "sudo still allowed" in (box.status_reason or "")
-        assert await reusable.get_setting(db_conn, OWNER) == ("new_each_run", None)
+        return
+    expected = "sudo still allowed" if case == "hardening_failed" else "cut off"
+    assert box.status == "failed" and expected in (box.status_reason or "")
+    assert await reusable.get_setting(db_conn, OWNER) == ("new_each_run", None)
+    assert rig.client.deleted_reusable == []

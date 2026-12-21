@@ -329,6 +329,7 @@ class SdkSandboxClient:
         created_at = (
             created.ToDatetime(tzinfo=UTC).timestamp() if created is not None else time.time()
         )
+        updated = getattr(sandbox, "update_time", None)
         return SandboxInfo(
             sandbox_id=str(sandbox.name or "").removeprefix("sandboxes/"),
             name=str(sandbox.display_name or ""),
@@ -336,6 +337,7 @@ class SdkSandboxClient:
             idle_timeout_seconds=idle,
             created_at=created_at,
             created_with=self._provider.kind,
+            updated_at=updated.ToJsonString() if updated is not None else None,
         )
 
     async def _require_running(self, sandbox_id: str) -> None:

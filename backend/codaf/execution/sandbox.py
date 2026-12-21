@@ -37,13 +37,15 @@ to go idle.
 6. **delete** (``cleanup``): idempotent.
 
 **Reusable Sandboxes** (#290, ``use_reusable``): the run goes to the owner's ``pf-box-*``
-Sandbox instead of a new one. Nothing is created and nothing is ever deleted: a stopped one is
-started again, its one hardening is checked (``check_reused``), and hardened again when a
-restart reset it (or a PartyFact upgrade changed it: then stopped and started first), and the
-run is prepared without root (``prepare_reused``). Each run has its own work dir, kept. Every
-cleanup path (failure, timeout, cancel, the worker's stop, the reconcile) only ends the
-attempt: it ends every process of the run, its Omni host included, and clears Python's user
-site, so the next boot starts clean.
+Sandbox instead of a new one. Nothing is created, nothing is ever started and nothing is ever
+deleted. It must be running, on the same boot as its one hardening (the platform's update_time
+and the kernel's boot id, both unchanged) and hardened by this PartyFact (``check_reused``);
+otherwise it is retired and the run fails with a plain reason. A restart gives the image's sudo
+back while earlier runs' files are still in its home, and any run's agent holds a token that
+can stop one, so a restarted one is never hardened again. The run is prepared without root
+(``prepare_reused``). Each run has its own work dir, kept. Every cleanup path (failure,
+timeout, cancel, the worker's stop, the reconcile) only ends the attempt: it ends every process
+of the run, its Omni host included, and clears Python's user site.
 
 Private-repo bundles (§8) and signed-out OBO runs (§6.4) are deferred past v1.
 """
@@ -51,6 +53,7 @@ Private-repo bundles (§8) and signed-out OBO runs (§6.4) are deferred past v1.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import os
@@ -62,10 +65,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, NoReturn, TypeVar
 from urllib.parse import urlsplit
 
-from codaf.execution import approvals, omni
+from codaf.execution import approvals, omni, reusable
 from codaf.execution.artifacts import (
     MAX_EVENTS_TOTAL_BYTES,
     MAX_INPUT_REQUEST_BYTES,
@@ -209,10 +212,10 @@ fi
 git -C "$work" -c core.hooksPath=/dev/null checkout --quiet -b "$branch" "$start" \\
   || fail checkout_failed 4
 if [ "$mode" = omni ]; then
-  CODAF_RUN_FOLDER=$run_folder exec python3 "$wrapper" --omni --manifest "$manifest" \\
+  CODAF_RUN_FOLDER=$run_folder exec python3 -I "$wrapper" --omni --manifest "$manifest" \\
     --work-dir "$work"
 fi
-CODAF_RUN_FOLDER=$run_folder exec python3 "$wrapper" --manifest "$manifest" --work-dir "$work"
+CODAF_RUN_FOLDER=$run_folder exec python3 -I "$wrapper" --manifest "$manifest" --work-dir "$work"
 """
 
 _WRAPPER_PATH = Path(__file__).resolve().with_name("codaf_wrapper.py")
@@ -232,10 +235,6 @@ UG_POLL_SH = 'cat "$1" 2>/dev/null || echo PENDING'
 UG_LEFT_SH = "pgrep -a -u \"$(id -u)\" -f '(^|/)[u]g( |$)|(^|/)[u]code( |$)'"
 UG_UPGRADE_TIMEOUT_SECONDS = 240.0
 UG_POLL_SECONDS = 3.0
-# #290: a reusable Sandbox someone deleted outside PartyFact; the setting then falls back
-GONE_REASON = "It no longer exists: it was deleted outside PartyFact"
-# #290: how often a reused Sandbox's state is read while it stops or starts (a stop took 50 s)
-REUSED_STATE_POLL_SECONDS = 3.0
 # #253: how often the app asks whether the attempt's Omnigent host is online (5-10 s after it
 # starts, #199). The wait has no clock of its own: the clone runs before the host starts, and
 # the wrapper's handoff timeout, counted from the host start, ends a wait that never succeeds.
@@ -283,7 +282,7 @@ def shared_attempt(box: ReusableBox, *, workspace_host: str, owner_workspace_use
         attempt_id=f"att-{secrets.token_hex(6)}",
         sandbox_id=box.sandbox_id,
         harness=AgentHarness.CLAUDE,
-        workspace_host=workspace_host,
+        workspace_host=workspace_host.rstrip("/"),  # as the target's, or every check drifts
         run_folder=run_folder_path(owner_workspace_user, box.hardening_run_id),
         shared_sandbox=True,
     )
@@ -520,11 +519,10 @@ class SandboxTarget:
         self._resume: approvals.ResumePlan | None = None
         self._on_change: Callable[[], None] | None = None
         self.attempt: SandboxAttemptRecord | None = None
-        # #290: the owner's reusable Sandbox this attempt runs in (None: a new one), a new
-        # hardening this attempt gave it after a restart, and why it failed closed
+        # #290: the owner's reusable Sandbox this attempt runs in (None: a new one), and the
+        # (status, reason) it leaves runs with when this attempt found it unusable
         self._box: ReusableBox | None = None
-        self.box_hardening: Hardening | None = None
-        self.box_failure: str | None = None
+        self.box_retire: tuple[str, str] | None = None
         # Omnigent sessions run claude-native only, and the session link needs the `?o=` id.
         self._workspace_id = workspace_id
         self._omni_sessions = omni_sessions
@@ -634,7 +632,7 @@ class SandboxTarget:
         except CredentialUnavailableError as exc:
             raise SecureCodeSignInRequiredError(exc.reason) from exc
         if info is None:
-            self.box_failure = GONE_REASON
+            self.box_retire = (reusable.STATUS_RETIRED, reusable.GONE)
             raise SandboxRunError(
                 "reusable_sandbox_gone",
                 f"Sandbox {self._box.name} no longer exists (it was deleted outside PartyFact). "
@@ -818,84 +816,40 @@ class SandboxTarget:
         box, prep = self._box, self._prepare
         assert box is not None and box.hardening is not None and handle.sandbox_id is not None
         check = getattr(prep, "check_reused", None)
-        harden = getattr(prep, "harden", None)
         prepare = getattr(prep, "prepare_reused", None)
-        if not (callable(check) and callable(harden) and callable(prepare)):
+        if not (callable(check) and callable(prepare)):
             raise SandboxRunError(
                 "reuse_unsupported", "this install's hardening cannot check a reused Sandbox"
             )
-        sid = handle.sandbox_id
-        await self._ensure_running(sid, box.name)
         hardening = box.hardening
+        info = await self._client.get(handle.sandbox_id)
+        if info is None:
+            self._retire(reusable.STATUS_RETIRED, reusable.GONE)
+        elif info.state is not SandboxState.RUNNING:
+            self._retire(reusable.STATUS_RETIRED, reusable.RETIRED_STOPPED)  # never started
+        elif not hardening.platform_updated_at or info.updated_at != hardening.platform_updated_at:
+            self._retire(reusable.STATUS_RETIRED, reusable.RETIRED_RESTARTED)
         try:
             state = await check(self._client, attempt, hardening)
+            if state == "restarted":
+                self._retire(reusable.STATUS_RETIRED, reusable.RETIRED_RESTARTED)
+            elif state != "intact":
+                self._retire(reusable.STATUS_RETIRED, reusable.RETIRED_DRIFTED)
+            return await prepare(self._client, attempt, hardening)
         except HardeningFailedError as exc:
-            self.box_failure = (
-                f"Its guardrails could not be confirmed before run {attempt.run_id} "
-                f"({exc.detail or 'hardening_failed'}), so PartyFact no longer runs in it"
-            )
-            self._changed()
+            if not isinstance(exc.__cause__, SandboxClientError):  # not a Sandbox API hiccup
+                self.box_retire = (
+                    reusable.STATUS_FAILED,
+                    f"Its guardrails could not be confirmed before run {attempt.run_id} "
+                    f"({exc.detail or 'hardening_failed'}), so PartyFact no longer runs in it",
+                )
+                self._changed()
             raise
-        if state == "drifted":
-            # Another PartyFact version hardened it and sudo is gone: only a restart (which
-            # resets everything but the home) lets the current guardrails be installed.
-            await self._client.stop(sid)
-            await self._wait_state(sid, SandboxState.STOPPED)
-            await self._client.start(sid)
-            state = "missing"
-        if state == "missing":
-            # Sudo is back: first end whatever an earlier run left running and clear what a
-            # later process loads on its own (and refuse a setuid leftover), before anything
-            # here runs with sudo (`ug upgrade` does)
-            reset = await self._client.exec(sid, reused_reset_argv("start"), timeout_seconds=40)
-            if reset.exit_code != 0 or "PF_FAIL" in reset.stdout:
-                raise HardeningFailedError(
-                    attempt.attempt_id, (), f"reset before hardening again: {reset.stdout[:200]}"
-                )
-            if self.omni:
-                await ug_upgrade(
-                    self._client, sid, sleep=self._sleep, monotonic=self._monotonic
-                )
-            hardening = await harden(
-                self._client,
-                shared_attempt(
-                    box, workspace_host=self._host, owner_workspace_user=self._owner
-                ),
-                reused=True,
-            )
-            self.box_hardening = hardening
-            self._changed()
-        return await prepare(self._client, attempt, hardening)
 
-    async def _ensure_running(self, sandbox_id: str, name: str) -> None:
-        """A stopped reusable Sandbox is started again (its home kept; #290)."""
-        info = await self._client.get(sandbox_id)
-        if info is None:
-            self.box_failure = GONE_REASON
-            self._changed()
-            raise SandboxRunError("reusable_sandbox_gone", f"Sandbox {name} no longer exists")
-        if info.state is SandboxState.RUNNING:
-            return
-        if info.state is SandboxState.FAILED:
-            raise SandboxRunError(
-                "reusable_sandbox_failed", f"Sandbox {name} is in a failed state and cannot start"
-            )
-        if info.state is SandboxState.STOPPING:
-            await self._wait_state(sandbox_id, SandboxState.STOPPED)
-        if info.state is SandboxState.PROVISIONING:
-            await self._wait_state(sandbox_id, SandboxState.RUNNING)
-            return
-        await self._client.start(sandbox_id)
-
-    async def _wait_state(self, sandbox_id: str, want: SandboxState) -> None:
-        """Poll until the Sandbox is ``want``; the attempt budget (``_bounded``) ends a hang."""
-        while True:
-            info = await self._client.get(sandbox_id)
-            if info is None:
-                raise SandboxRunError("reusable_sandbox_gone", f"Sandbox {sandbox_id} is gone")
-            if info.state is want:
-                return
-            await self._sleep(REUSED_STATE_POLL_SECONDS)
+    def _retire(self, status: str, reason: str) -> NoReturn:
+        self.box_retire = (status, reason)
+        self._changed()
+        raise SandboxRunError("reusable_sandbox_retired", reason)
 
     async def _ug_upgrade(self, sandbox_id: str) -> None:
         """``ug upgrade`` as ``sandbox-agent``, before the hardening removes ``sudo`` (#199)."""
@@ -1307,8 +1261,10 @@ class SandboxDispatcher:
         """#290: create the owner's reusable ``box`` (persistence on, under its recorded id) and
         run the same root bootstrap and hardening as a run Sandbox, once.
 
-        Secure-code only, like every run. A retry (the app restarted mid-way) finds the Sandbox
-        under its recorded id and hardens it again; nothing here ever deletes it.
+        Secure-code only, like every run. A Sandbox already under that id means an earlier try
+        was cut off (an app restart), and nothing then proves what ran in it: that fails, and the
+        owner deletes it. The boot it was hardened on is recorded (the platform's update_time,
+        read last; the kernel's boot id), so a restart is seen before any later run.
         """
         if self.credentials.kind is not CredentialKind.SECURE_CODE:
             raise SecureCodeSignInRequiredError(f"credential is {self.credentials.kind.value}")
@@ -1322,18 +1278,19 @@ class SandboxDispatcher:
             )
         sid = box.sandbox_id
         try:
-            existing = await self.client.get(sid)
-            if existing is None:
-                await self.client.create(
-                    SandboxSpec(
-                        name=box.name,
-                        idle_timeout_seconds=REUSABLE_IDLE_TIMEOUT_SECONDS,
-                        persistence_enabled=True,
-                        sandbox_id=sid,
-                    )
+            if await self.client.get(sid) is not None:
+                raise SandboxRunError(
+                    "creation_interrupted",
+                    "creating it was cut off (the app restarted). Delete it and create another",
                 )
-            elif existing.state is not SandboxState.RUNNING:
-                await self.client.start(sid)
+            await self.client.create(
+                SandboxSpec(
+                    name=box.name,
+                    idle_timeout_seconds=REUSABLE_IDLE_TIMEOUT_SECONDS,
+                    persistence_enabled=True,
+                    sandbox_id=sid,
+                )
+            )
         except CredentialUnavailableError as exc:
             raise SecureCodeSignInRequiredError(exc.reason) from exc
         if self.worker_mode == "omni":
@@ -1343,7 +1300,11 @@ class SandboxDispatcher:
             workspace_host=self.workspace_host,
             owner_workspace_user=self.owner_workspace_user,
         )
-        return await harden(self.client, attempt, reused=existing is not None)
+        hardening = await harden(self.client, attempt)
+        info = await self.client.get(sid)
+        if info is None or info.state is not SandboxState.RUNNING or not info.updated_at:
+            raise SandboxRunError("reusable_sandbox_stopped", "it stopped while it was hardened")
+        return dataclasses.replace(hardening, platform_updated_at=info.updated_at)
 
     async def reap(self, recorded_sandbox_ids: Iterable[str]) -> ReapResult:
         """Delete orphaned run Sandboxes among ``recorded_sandbox_ids``, and nothing else.

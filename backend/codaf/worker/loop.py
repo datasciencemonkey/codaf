@@ -51,6 +51,7 @@ from codaf.execution.sandbox import (
 )
 from codaf.gate.evaluator import GateContext, GateEvaluator, TicketGateInput
 from codaf.github.errors import GitHubAPIError, GitHubRateLimitError
+from codaf.interfaces.sandbox import SandboxState
 from codaf.interfaces.worker import HardeningFailedError, WorkerHardeningUnavailableError
 from codaf.memory.preferences import PreferenceStore
 from codaf.protocols import CredentialBroker, LeaderLease
@@ -230,8 +231,10 @@ class FactoryWorker:
         self._dispatching: str | None = None
         # Runs cancel_active_run took out of _active and is still tearing down
         self._cancelling: set[str] = set()
-        # #290: reusable Sandboxes being created and hardened, by id
+        # #290: reusable Sandboxes being created and hardened, by id; and the reusable Sandbox
+        # of each run cancel_active_run is still ending (its reset must not hit the next run)
         self._box_tasks: dict[str, asyncio.Task[None]] = {}
+        self._cancelling_boxes: dict[str, str] = {}
 
     def wake(self) -> None:
         """Immediately wake the worker loop after intake, approval, or input events."""
@@ -243,6 +246,9 @@ class FactoryWorker:
         if active is None:
             return False
         self._cancelling.add(run_id)  # still busy (#266) until the attempt's last write
+        sandbox_id = getattr(active.handle, "sandbox_id", None)
+        if sandbox_id and getattr(active.target, "reusable_box", None) is not None:
+            self._cancelling_boxes[run_id] = sandbox_id
         try:
             active.task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -252,6 +258,7 @@ class FactoryWorker:
             await self._record_attempt(active.target, active=active)
         finally:
             self._cancelling.discard(run_id)
+            self._cancelling_boxes.pop(run_id, None)
         return True
 
     def busy_run_ids(self) -> frozenset[str]:
@@ -281,10 +288,35 @@ class FactoryWorker:
         self._epoch = await self._lease.acquire(lock_key, holder=self.worker_id)
         self._interrupted_pending = True
         try:
-            await self._fail_interrupted_runs()
+            failed = await self._fail_interrupted_runs()
         except Exception:  # tick() tries again before it dispatches anything
             logger.exception("Could not fail the runs a restart interrupted; retrying next tick")
+        else:
+            await self._end_interrupted_in_reused(failed)
         return self._epoch
+
+    async def _end_interrupted_in_reused(self, run_ids: list[str]) -> None:
+        """#290: a crash left these runs' processes running in a reusable Sandbox (the reaper
+        never deletes one): end them now, best effort, rather than at the next run in it."""
+        client = getattr(self._target_resolver, "client", None)
+        if not run_ids or client is None:
+            return
+        try:
+            async with acquire_connection(self._conn) as db:
+                cur = await db.execute(
+                    "SELECT DISTINCT sandbox_id FROM codaf.sandbox_attempts "
+                    "WHERE reusable AND run_id = ANY(%s::text[])",
+                    (run_ids,),
+                )
+                boxes = [str(r[0]) for r in await cur.fetchall()]
+            for sandbox_id in boxes:
+                info = await client.get(sandbox_id)
+                if info is not None and info.state is SandboxState.RUNNING:  # never start one
+                    await client.exec(sandbox_id, reusable.reused_reset_argv("end"),
+                                      timeout_seconds=30)
+        except Exception as exc:  # noqa: BLE001 - the next run's prepare ends them too
+            logger.warning("Could not end interrupted runs in reusable Sandboxes (%s)",
+                           type(exc).__name__)
 
     async def _fail_interrupted_runs(self) -> list[str]:
         """#267: fail (fenced) every run a previous worker left in flight, and its attempts.
@@ -842,28 +874,48 @@ class FactoryWorker:
                 branch = f"codaf/{int(issue_num)}-{run_id}"
 
                 # Fenced CAS: queued -> dispatched
-                cas_cur = await db.execute(
-                    """
-                    UPDATE codaf.runs r
-                    SET state = 'dispatched',
-                        fencing_epoch = %s,
-                        run_folder = %s,
-                        base_sha = %s,
-                        summary = CASE
-                            WHEN r.summary LIKE 'Waiting to pin the base commit%%' THEN NULL
-                            ELSE r.summary
-                        END,
-                        last_event_at = NOW()
-                    FROM codaf.leader l
-                    WHERE r.run_id = %s
-                      AND r.state = 'queued'
-                      AND l.id = 1
-                      AND l.epoch = %s
-                    RETURNING r.run_id
-                    """,
-                    (self._epoch, str(run_folder), base_sha, run_id, self._epoch),
-                )
-                if await cas_cur.fetchone() is None:
+                async with db.transaction():
+                    claimed: str | None = None
+                    if box is not None and box.status == reusable.STATUS_READY:
+                        # #290: the run names its reusable Sandbox from the CAS on, under the
+                        # Sandbox row's lock, so the owner's Stop or Delete (which take the same
+                        # lock and then look for a run in it) never lands under a starting run.
+                        # Stopped or deleted meanwhile: the setting fell back, a new Sandbox.
+                        lock = await db.execute(
+                            """
+                            SELECT sandbox_id FROM codaf.reusable_sandboxes
+                            WHERE sandbox_id = %s AND status = 'ready' FOR UPDATE
+                            """,
+                            (box.sandbox_id,),
+                        )
+                        if await lock.fetchone() is not None:
+                            claimed = box.sandbox_id
+                        else:
+                            box = None
+                    cas_cur = await db.execute(
+                        """
+                        UPDATE codaf.runs r
+                        SET state = 'dispatched',
+                            fencing_epoch = %s,
+                            run_folder = %s,
+                            base_sha = %s,
+                            sandbox_id = COALESCE(%s, r.sandbox_id),
+                            summary = CASE
+                                WHEN r.summary LIKE 'Waiting to pin the base commit%%' THEN NULL
+                                ELSE r.summary
+                            END,
+                            last_event_at = NOW()
+                        FROM codaf.leader l
+                        WHERE r.run_id = %s
+                          AND r.state = 'queued'
+                          AND l.id = 1
+                          AND l.epoch = %s
+                        RETURNING r.run_id
+                        """,
+                        (self._epoch, str(run_folder), base_sha, claimed, run_id, self._epoch),
+                    )
+                    cas_ok = await cas_cur.fetchone() is not None
+                if not cas_ok:
                     continue
                 self._dispatching = run_id
 
@@ -954,13 +1006,9 @@ class FactoryWorker:
             except Exception as exc:
                 # Signed out, no prepare_worker, an unsupported repo or a create error: the
                 # launch fails cleanly with the reason; nothing is left running.
-                failure = getattr(target, "box_failure", None)
-                gone = getattr(target, "reusable_box", None)
-                if isinstance(failure, str) and isinstance(gone, reusable.ReusableBox):
-                    # #290: deleted outside PartyFact; later runs get a new Sandbox
-                    async with acquire_connection(self._conn) as db:
-                        await self._update_box(db, gone.sandbox_id, status=reusable.STATUS_FAILED,
-                                               hardening=None, reason=failure)
+                # #290: a reusable Sandbox deleted outside PartyFact is retired
+                async with acquire_connection(self._conn) as db:
+                    await self._record_box_changes(db, target)
                 await self._fenced_transition(
                     run_id,
                     expected="dispatched",
@@ -1049,6 +1097,8 @@ class FactoryWorker:
         if box.status != reusable.STATUS_READY:
             return False  # failed or deleted: the setting fell back, runs get a new Sandbox
         if any(a.handle.sandbox_id == box.sandbox_id for a in self._active.values()):
+            return True
+        if box.sandbox_id in self._cancelling_boxes.values():
             return True
         return await reusable.in_use_by(db, box.sandbox_id) is not None
 
@@ -1313,23 +1363,17 @@ class FactoryWorker:
         return cur.rowcount == 1
 
     async def _record_box_changes(self, db: Any, target: ExecutionTarget) -> None:
-        """#290: a new hardening an attempt gave its reusable Sandbox, or why it failed closed
-        (the setting then falls back to a new Sandbox for each run). Fenced; written once."""
+        """#290: the attempt found its reusable Sandbox unusable (stopped, restarted, another
+        PartyFact version, gone, or its guardrails changed): retire it, fenced, once. The
+        setting then falls back to a new Sandbox for each run."""
         box = getattr(target, "reusable_box", None)
-        if not isinstance(box, reusable.ReusableBox):
+        retire = getattr(target, "box_retire", None)
+        if not isinstance(box, reusable.ReusableBox) or not isinstance(retire, tuple):
             return
-        hardening = getattr(target, "box_hardening", None)
-        if isinstance(hardening, reusable.Hardening) and hardening != box.hardening:
-            await self._update_box(db, box.sandbox_id, status=reusable.STATUS_READY,
-                                   hardening=hardening, reason=None)
-            t: Any = target
-            t.box_hardening = None
-        failure = getattr(target, "box_failure", None)
-        if isinstance(failure, str):
-            await self._update_box(db, box.sandbox_id, status=reusable.STATUS_FAILED,
-                                   hardening=None, reason=failure)
-            t = target
-            t.box_failure = None
+        status, reason = retire
+        await self._update_box(db, box.sandbox_id, status=status, hardening=None, reason=reason)
+        t: Any = target
+        t.box_retire = None
 
     async def _update_box(
         self,
@@ -1364,7 +1408,7 @@ class FactoryWorker:
             ),
         )
         changed = await cur.fetchone() is not None
-        if changed and status == reusable.STATUS_FAILED:
+        if changed and status != reusable.STATUS_READY:
             await reusable.fall_back_from(db, sandbox_id)
         return changed
 

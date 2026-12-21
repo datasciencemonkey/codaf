@@ -116,9 +116,15 @@ async def test_stop_and_delete_wait_for_the_run_and_touch_only_the_owners_own(
     await db_conn.execute("UPDATE codaf.runs SET state = 'done' WHERE run_id = 'run-a'")
     stopped = await _post(app, f"/api/sandboxes/{BOX}/stop")
     assert stopped.status_code == 200, stopped.text
-    assert stopped.json()["sandboxes"][0]["state"] == "stopped"
+    [box] = stopped.json()["sandboxes"]
+    # Kept for the owner to look at, retired for runs (a restart gives back root in it)
+    assert (box["state"], box["status"], box["can_select"]) == ("stopped", "retired", False)
+    assert box["status_reason"] == reusable.RETIRED_BY_OWNER
+    assert stopped.json()["mode"] == "new_each_run"
     assert client.stops == [BOX]
     assert [c.argv[-2:] for c in client.exec_calls] == [("pf-reset", "end")]
+    resp = await _put(app, "/api/sandboxes/setting", {"mode": "reuse", "sandbox_name": BOX})
+    assert resp.status_code == 409 and "no longer runs in it" in resp.json()["detail"]
 
     # Only an id PartyFact recorded as the owner's: an unrecorded pf-box is not touched
     await client.create(SandboxSpec(name="pf-box-1111111111", idle_timeout_seconds=60,

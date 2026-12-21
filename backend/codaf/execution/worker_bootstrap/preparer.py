@@ -25,13 +25,14 @@
    as ``sandbox-agent``. Claude launches no longer read theirs (``--setting-sources=``, #239);
    the managed drop-in carries the same gateway env and ``apiKeyHelper``.
 
-**Reusable Sandboxes (#290).** ``harden`` runs only steps 1-6, once, when PartyFact creates one
-(and again after a restart: a restart keeps only the home and gives the image's sudo back).
-Before each run in it, ``check_reused`` says whether that hardening is intact, gone (sudo is
-back) or from another PartyFact version, and ``prepare_reused`` checks it again, runs the
-preflight, ends every process an earlier run left, clears what a later process would load on
-its own (Python's user site, Codex's global instructions, the skill dirs), and then does steps
-7-8 for the run.
+**Reusable Sandboxes (#290).** ``harden`` runs only steps 1-6, once, when PartyFact creates one,
+and records the kernel's boot id. Before each run in it, ``check_reused`` says whether that
+hardening is intact, restarted (a restart keeps only the home and gives the image's sudo back)
+or from another PartyFact version, and ``prepare_reused`` checks it again, runs the preflight,
+ends every process an earlier run left, clears what a later process would load on its own
+(Python's user site, Codex's global instructions, the skill dirs), refuses a home with a file
+only root could have made, and then does steps 7-8 for the run. A reusable Sandbox is never
+hardened twice: one that restarted is retired.
 
 Exactly two commands ever run as root, both with fixed argv: the install step and the start
 step. The skills step runs after the privilege drop and the preflight, so it cannot run as
@@ -83,7 +84,8 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 EXEC_TIMEOUT_SECONDS = 30
-ReusedState = Literal["intact", "missing", "drifted"]
+ReusedState = Literal["intact", "restarted", "drifted"]
+BOOT_ID_ARGV = ("/bin/cat", "/proc/sys/kernel/random/boot_id")
 
 INSTALL_SH = (
     'set -e; install -D -o root -g root -m 0700 "$2" "$3"; rm -f "$2"; '
@@ -247,21 +249,14 @@ class SandboxWorkerPreparer:
 
     # --- reusable Sandboxes (#290) ------------------------------------------------------------
 
-    async def harden(
-        self, sandbox_client: SandboxClient, attempt: WorkerAttempt, *, reused: bool = False
-    ) -> Hardening:
-        """Steps 1-6 only, for a reusable Sandbox's own bootstrap ``attempt`` (``shared_sandbox``).
-
-        ``reused``: the Sandbox already hosted runs and restarted (its home kept, sudo back), so
-        everything an earlier run left running is ended and cleared first.
-        """
+    async def harden(self, sandbox_client: SandboxClient, attempt: WorkerAttempt) -> Hardening:
+        """Steps 1-6 only, once, for a reusable Sandbox's own bootstrap ``attempt``
+        (``shared_sandbox``, no approvals), on the Sandbox PartyFact just created."""
         if not attempt.shared_sandbox or attempt.approved_commands:
             raise ValueError("a reusable Sandbox's bootstrap is shared and has no approvals")
         checks: list[PreflightCheck] = []
 
         async def steps() -> Hardening:
-            if reused:
-                await self._reset_reused(sandbox_client, attempt, "start")
             warehouse_id, plan = await self._root(sandbox_client, attempt, checks)
             return Hardening(
                 attempt_id=attempt.attempt_id,
@@ -269,6 +264,7 @@ class SandboxWorkerPreparer:
                 run_folder=attempt.run_folder,
                 warehouse_id=warehouse_id,
                 manifest_sha256=_manifest_sha256(plan),
+                boot_id=await self._boot_id(sandbox_client, attempt),
             )
 
         return await self._mapped(attempt, checks, steps())
@@ -278,23 +274,26 @@ class SandboxWorkerPreparer:
     ) -> ReusedState:
         """Before a run in a reused Sandbox: is its one hardening still in place?
 
-        ``intact``: every installed file matches what this PartyFact would install. ``missing``:
-        the image's sudo is back (a restart reset everything but the home), so it can be hardened
-        again. ``drifted``: it holds another PartyFact version's hardening and sudo is gone, so
-        only a restart lets it be hardened again. Anything else (files changed, sudo gone) fails
-        closed with ``HardeningFailedError``.
+        ``intact``: same boot, and every installed file matches what this PartyFact installs.
+        ``restarted``: another boot, or the image's sudo is back. ``drifted``: this PartyFact
+        (or its settings) would install something else. Both retire the Sandbox. Anything
+        else (files changed, sudo gone) fails closed with ``HardeningFailedError``.
         """
         own = self._shared_attempt(attempt, hardening)
 
         async def state() -> ReusedState:
+            if not hardening.boot_id or await self._boot_id(sandbox_client, own) != (
+                hardening.boot_id
+            ):
+                return "restarted"
+            if self._drifted(own, hardening):
+                return "drifted"
             plan = self._plan(own, hardening.warehouse_id)
-            if _manifest_sha256(plan) != hardening.manifest_sha256:
-                return "missing" if await self._sudo_works(sandbox_client, own) else "drifted"
             try:
                 await self._verify_installed(sandbox_client, own, plan)
             except HardeningFailedError:
                 if await self._sudo_works(sandbox_client, own):
-                    return "missing"
+                    return "restarted"
                 self._fail(attempt, "its guardrails are missing or were changed, and sudo is gone")
             return "intact"
 
@@ -312,9 +311,11 @@ class SandboxWorkerPreparer:
         checks: list[PreflightCheck] = []
 
         async def steps() -> None:
-            plan = self._plan(own, hardening.warehouse_id)
-            if _manifest_sha256(plan) != hardening.manifest_sha256:
+            if await self._boot_id(sandbox_client, own) != hardening.boot_id:
+                self._fail(attempt, "it restarted since it was hardened")
+            if self._drifted(own, hardening):
                 self._fail(attempt, "its guardrails are from another PartyFact version")
+            plan = self._plan(own, hardening.warehouse_id)
             await self._verify_installed(sandbox_client, own, plan)
             checks.extend(await run_preflight(sandbox_client, attempt.sandbox_id))
             ensure_preflight_passed(attempt, tuple(checks))
@@ -339,6 +340,20 @@ class SandboxWorkerPreparer:
             run_folder=hardening.run_folder,
             shared_sandbox=True,
         )
+
+    def _drifted(self, own: WorkerAttempt, hardening: Hardening) -> bool:
+        """This PartyFact, with its settings now, would install other root files."""
+        if self.settings.warehouse_id and self.settings.warehouse_id != hardening.warehouse_id:
+            return True
+        return _manifest_sha256(self._plan(own, hardening.warehouse_id)) != (
+            hardening.manifest_sha256
+        )
+
+    async def _boot_id(self, client: SandboxClient, attempt: WorkerAttempt) -> str:
+        out = (await self._exec(client, attempt, BOOT_ID_ARGV, "boot id")).strip()
+        if not re.fullmatch(r"[0-9a-f-]{36}", out):
+            self._fail(attempt, "unexpected boot id")
+        return out
 
     async def _sudo_works(self, client: SandboxClient, attempt: WorkerAttempt) -> bool:
         res = await client.exec(attempt.sandbox_id, SUDO_ARGV, timeout_seconds=EXEC_TIMEOUT_SECONDS)

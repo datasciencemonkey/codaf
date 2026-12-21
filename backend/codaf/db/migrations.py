@@ -532,7 +532,7 @@ MIGRATION_V153_SQL: tuple[str, ...] = (
         launched_by TEXT NOT NULL,
         factory_id TEXT,
         status TEXT NOT NULL DEFAULT 'creating'
-            CHECK (status IN ('creating', 'ready', 'failed', 'deleted')),
+            CHECK (status IN ('creating', 'ready', 'failed', 'retired', 'deleted')),
         status_reason TEXT CHECK (char_length(status_reason) <= 500),
         hardening JSONB,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),

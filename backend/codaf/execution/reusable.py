@@ -7,10 +7,14 @@ Sandbox is then created with, so ownership always comes from this row and never 
 alone. Sandboxes PartyFact did not create are never listed here, so never touched.
 
 Lifecycle of a record: ``creating`` (the worker creates it with persistence on and runs the
-root bootstrap and hardening once), then ``ready`` or ``failed``; ``deleted`` once the owner
-deletes it (the row stays: it is the audit record). No PartyFact path deletes a reusable
-Sandbox by itself (``SandboxClient.delete`` refuses its id). A deleted or failed Sandbox that
-the setting points at sends the setting back to ``new_each_run``.
+root bootstrap and hardening once), then ``ready`` or ``failed``; ``retired`` once it stopped or
+restarted, or another PartyFact version hardened it: a restart gives the image's sudo back while
+earlier runs' files are still in its home, and any run's agent holds a token that can stop one
+(#290 security review), so PartyFact never hardens one again and never runs in it again. The
+owner can still go in. ``deleted`` once the owner deletes it (the row stays: it is the audit
+record). No PartyFact path deletes a reusable Sandbox by itself (``SandboxClient.delete``
+refuses its id). A setting that points at one that is no longer ready falls back to
+``new_each_run``.
 
 Runs in a reused Sandbox go one at a time: a queued run waits while another run of the owner
 is dispatched, running or publishing in it, or while it is being created.
@@ -31,6 +35,7 @@ MODE_REUSE: Mode = "reuse"
 STATUS_CREATING = "creating"
 STATUS_READY = "ready"
 STATUS_FAILED = "failed"
+STATUS_RETIRED = "retired"
 STATUS_DELETED = "deleted"
 # The states a run holds its Sandbox in (the worker's in-flight states, loop._IN_FLIGHT_STATES)
 BUSY_RUN_STATES = ("dispatched", "running", "publishing")
@@ -40,21 +45,47 @@ MAX_REUSABLE_SANDBOXES = 3
 # keeps its home, and the next run starts it again (#290).
 REUSABLE_IDLE_TIMEOUT_SECONDS = 4 * 3600
 REASON_MAX_CHARS = 500
+_GO_IN = " It keeps its files for you to look at; delete it when you're done, and create another"
+RETIRED_STOPPED = (
+    "It stopped (idle, its 24-hour limit, or a Stop), and a restart gives back root access in it"
+    " while earlier runs' files are still there, so PartyFact no longer runs in it." + _GO_IN
+)
+RETIRED_RESTARTED = (
+    "It restarted since PartyFact hardened it, which gives back root access in it, so PartyFact"
+    " no longer runs in it." + _GO_IN
+)
+RETIRED_DRIFTED = (
+    "PartyFact's guardrails changed since it was hardened, and they can only be installed in a"
+    " new Sandbox, so PartyFact no longer runs in it." + _GO_IN
+)
+RETIRED_BY_OWNER = "You stopped it, so PartyFact no longer runs in it." + _GO_IN
+GONE = "It no longer exists: it was deleted outside PartyFact"
 
 # #290, as sandbox-agent in a reused Sandbox. kill(-1) ends every other process of the uid
-# (never the caller; root's are out of reach), so nothing an earlier run left keeps running, and
-# no process started before a (re)hardening keeps the groups it removed. Then it clears what a
-# later process loads on its own: Python's user site, on the persisted home and read by every
-# python that is not -I (the image's boot-time `ug configure` too, which after a restart runs
-# while sudo is back), and Codex's global instructions. "$1" = start also empties the skill dirs
-# (the run's are unpacked next) and refuses a setuid or setgid file under the home.
+# (never the caller; root's are out of reach), so nothing an earlier run left keeps running.
+# Then it clears what a later process loads on its own: Python's user site (on the persisted
+# home, read by every python that is not -I) and Codex's global instructions, and fails closed
+# when it cannot (an earlier run could have locked them with chmod). "$1" = start also empties
+# the skill dirs (the run's are unpacked next), drops the setuid and setgid bits of the agent's
+# own files (harmless, but nothing needs them) and refuses any file under the home that is not
+# the agent's (lost+found aside): only something that ran as root makes one. Every failure
+# prints PF_FAIL; only a clean pass prints PF_OK.
 REUSED_RESET_SH = (
     'kill -KILL -1 2>/dev/null; '
-    'rm -rf -- "$HOME"/.local/lib/python3* "$HOME"/.pfx/AGENTS.md "$HOME"/.pfx/AGENTS.override.md; '
+    'clear() { for p in "$@"; do if [ -e "$p" ] || [ -L "$p" ]; then '
+    'chmod -R u+rwX -- "$p" 2>/dev/null; rm -rf -- "$p"; '
+    'if [ -e "$p" ] || [ -L "$p" ]; then echo "PF_FAIL could not clear $p"; exit 0; fi; '
+    'fi; done; }; '
+    'clear "$HOME"/.local/lib/python3* "$HOME/.pfx/AGENTS.md" "$HOME/.pfx/AGENTS.override.md"; '
     '[ "$1" = start ] || { echo PF_OK; exit 0; }; '
-    'rm -rf -- "$HOME/.claude/skills" "$HOME/.agents/skills"; '
-    'f=$(find "$HOME" -xdev -type f -perm /6000 -print -quit 2>/dev/null); '
-    'if [ -n "$f" ]; then echo "PF_FAIL setuid or setgid file under the home"; else echo PF_OK; fi'
+    'clear "$HOME/.claude/skills" "$HOME/.agents/skills"; '
+    'find "$HOME" -xdev -path "$HOME/lost+found" -prune -o -user "$(id -u)" -perm /6000 '
+    '-exec chmod ug-s {} + 2>/dev/null; '
+    'f=$(find "$HOME" -xdev -path "$HOME/lost+found" -prune -o '
+    '\\( ! -user "$(id -u)" -o -perm /6000 \\) -print -quit 2>&1) '
+    '|| { echo "PF_FAIL could not check the home"; exit 0; }; '
+    'if [ -n "$f" ]; then echo "PF_FAIL a file under the home is not the agent\'s"; '
+    'else echo PF_OK; fi'
 )
 
 
@@ -82,6 +113,11 @@ class Hardening:
     run_folder: str
     warehouse_id: str
     manifest_sha256: str
+    # How a restart is told apart (each changes on every stop and start, verified live): the
+    # kernel's boot id read inside, and the platform's update_time, which nothing inside the
+    # Sandbox (root included) can change
+    boot_id: str = ""
+    platform_updated_at: str = ""
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), sort_keys=True)
@@ -94,7 +130,7 @@ class Hardening:
         try:
             return cls(**{k: str(data[k]) for k in cls.__slots__})  # type: ignore[attr-defined]
         except KeyError:
-            return None
+            return None  # an older record: it cannot be checked, so it is never used
 
 
 @dataclass(frozen=True, slots=True)
@@ -252,6 +288,19 @@ async def fall_back_from(conn: Any, sandbox_id: str) -> None:
     )
 
 
+async def retire(conn: Any, *, sandbox_id: str, reason: str) -> None:
+    """The owner stopped a ready one: PartyFact no longer runs in it; the setting falls back."""
+    await fall_back_from(conn, sandbox_id)
+    await conn.execute(
+        """
+        UPDATE codaf.reusable_sandboxes
+        SET status = 'retired', status_reason = %s, updated_at = NOW()
+        WHERE sandbox_id = %s AND status = 'ready'
+        """,
+        (short_reason(reason), sandbox_id),
+    )
+
+
 async def mark_deleted(conn: Any, *, sandbox_id: str, deleted_by: str) -> None:
     """The owner deleted it: the row stays as the audit record; the setting falls back."""
     await fall_back_from(conn, sandbox_id)
@@ -270,7 +319,8 @@ async def reuse_box_for(conn: Any, owner: str) -> ReusableBox | None:
     mode, sandbox_id = await get_setting(conn, owner)
     if mode != MODE_REUSE or sandbox_id is None:
         return None
-    return await get_box_by_id(conn, sandbox_id)
+    box = await get_box_by_id(conn, sandbox_id)
+    return box if box is not None and box.owner_user == owner else None
 
 
 async def waiting_for(conn: Any) -> dict[str, str]:

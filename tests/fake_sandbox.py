@@ -76,6 +76,7 @@ class InMemorySandboxClient:
         self._provider = credential_provider
         self._clock = clock
         self._ids = itertools.count(1)
+        self._ticks = itertools.count(1)  # the platform's update_time: changes on stop and start
         self._sandboxes: dict[str, _FakeSandbox] = {}
         self._handlers: list[ExecHandler] = []
         self.exec_calls: list[ExecCall] = []
@@ -143,6 +144,7 @@ class InMemorySandboxClient:
             idle_timeout_seconds=spec.idle_timeout_seconds,
             created_at=self._clock(),
             created_with=self._provider.kind if self._provider is not None else None,
+            updated_at=f"t{next(self._ticks)}",
         )
         self._sandboxes[sandbox_id] = _FakeSandbox(info=info)
         return info
@@ -232,7 +234,7 @@ class InMemorySandboxClient:
         uploaded files under ``/home/``; exec handlers model the rest (root reset, sudo back)."""
         await self._authorize()
         box = self._live(sandbox_id)
-        box.info = replace(box.info, state=SandboxState.STOPPED)
+        box.info = replace(box.info, state=SandboxState.STOPPED, updated_at=f"t{next(self._ticks)}")
         self.stops.append(sandbox_id)
 
     async def start(self, sandbox_id: str) -> SandboxInfo:
@@ -240,7 +242,8 @@ class InMemorySandboxClient:
         box = self._live(sandbox_id)
         if box.info.state is not SandboxState.RUNNING:
             box.files = {p: f for p, f in box.files.items() if p.startswith("/home/")}
-            box.info = replace(box.info, state=SandboxState.RUNNING)
+            box.info = replace(box.info, state=SandboxState.RUNNING,
+                               updated_at=f"t{next(self._ticks)}")
             self.starts.append(sandbox_id)
         return box.info
 
