@@ -70,6 +70,8 @@ DEFAULT_RUN_RETENTION_DAYS = 14
 PR_CHECK_INTERVAL_SECONDS = 300.0
 PR_CHECK_BATCH = 20
 PR_CHECK_TIMEOUT_SECONDS = 10.0  # one slow GitHub answer ends the pass, not the worker tick
+# An evidence pack's background task is named after its run (busy_run_ids reads it back)
+EVIDENCE_TASK_PREFIX = "codaf-evidence-"
 _REPO_SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 TargetResolver = Callable[[str, dict[str, Any]], ExecutionTarget | None]
@@ -218,6 +220,10 @@ class FactoryWorker:
         self._evidence_tasks: set[asyncio.Task[None]] = set()
         # #267: start_leader's recovery of the runs a previous worker left has not succeeded yet
         self._interrupted_pending = False
+        # The queued run dispatch_queued_runs is moving to a Sandbox, until it is in _active
+        self._dispatching: str | None = None
+        # Runs cancel_active_run took out of _active and is still tearing down
+        self._cancelling: set[str] = set()
 
     def wake(self) -> None:
         """Immediately wake the worker loop after intake, approval, or input events."""
@@ -228,13 +234,28 @@ class FactoryWorker:
         active = self._active.pop(run_id, None)
         if active is None:
             return False
-        active.task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, Exception):
-            await active.task
-        with contextlib.suppress(Exception):
-            await active.target.cancel(active.handle)
-        await self._record_attempt(active.target, active=active)
+        self._cancelling.add(run_id)  # still busy (#266) until the attempt's last write
+        try:
+            active.task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await active.task
+            with contextlib.suppress(Exception):
+                await active.target.cancel(active.handle)
+            await self._record_attempt(active.target, active=active)
+        finally:
+            self._cancelling.discard(run_id)
         return True
+
+    def busy_run_ids(self) -> frozenset[str]:
+        """Runs this worker may still write to (#266): being dispatched, executing, being
+        cancelled, or building an evidence pack. Deleting a run waits until it is none of these."""
+        building = {
+            t.get_name().removeprefix(EVIDENCE_TASK_PREFIX)
+            for t in self._evidence_tasks
+            if not t.done()
+        }
+        dispatching = {self._dispatching} if self._dispatching else set()
+        return frozenset({*self._active, *self._cancelling, *building, *dispatching})
 
     @property
     def fencing_epoch(self) -> int:
@@ -644,6 +665,7 @@ class FactoryWorker:
 
     async def dispatch_queued_runs(self) -> list[str]:
         """Evaluate the 6-check Gate on queued runs and launch approved executions."""
+        self._dispatching = None
         if not await self._require_live_lease() or self._target_resolver is None:
             return []
         dispatched: list[str] = []
@@ -671,6 +693,7 @@ class FactoryWorker:
         for (
             run_id, _team_id, owner, factory_id, issue_num, _target_name, base_sha, run_intent
         ) in queued_rows:
+            self._dispatching = None
             if not await self._require_live_lease():
                 break
             async with acquire_connection(self._conn) as db:
@@ -734,18 +757,7 @@ class FactoryWorker:
                 )
                 active_paths = [list(pr[0] or []) for pr in await p_cur.fetchall()]
 
-                s_cur = await db.execute(
-                    """
-                    SELECT
-                      COALESCE(SUM(usd_spent) FILTER (WHERE factory_id = %s), 0),
-                      COALESCE(SUM(usd_spent), 0)
-                    FROM codaf.runs
-                    WHERE started_at >= date_trunc('day', NOW())
-                    """,
-                    (factory_id,),
-                )
-                s_row = await s_cur.fetchone()
-                assert s_row is not None
+                s_row = await _todays_run_spend(db, factory_id)
                 # Also include non-run orchestrator LLM calls today in Gate #5 daily spend
                 llm_cur = await db.execute(
                     """
@@ -761,15 +773,7 @@ class FactoryWorker:
                 fac_llm_usd = float(llm_row[0] or 0.0) if llm_row else 0.0
                 ind_llm_usd = float(llm_row[1] or 0.0) if llm_row else 0.0
 
-                d_cur = await db.execute(
-                    """
-                    SELECT issue_number
-                    FROM codaf.runs
-                    WHERE factory_id = %s AND state = 'done'
-                    """,
-                    (factory_id,),
-                )
-                satisfied_deps = {int(dr[0]) for dr in await d_cur.fetchall()}
+                satisfied_deps = await _done_tickets(db, factory_id)
 
                 ttl = await self.broker.remaining_ttl_seconds()
                 ctx = GateContext(
@@ -845,6 +849,7 @@ class FactoryWorker:
                 )
                 if await cas_cur.fetchone() is None:
                     continue
+                self._dispatching = run_id
 
                 pref_ctx = await PreferenceStore(db).format_prompt_context(
                     owner=str(owner), factory_id=factory_id
@@ -997,6 +1002,7 @@ class FactoryWorker:
             )
             dispatched.append(run_id)
 
+        self._dispatching = None
         return dispatched
 
     async def reconcile_active_runs(self) -> list[dict[str, Any]]:
@@ -1465,17 +1471,21 @@ class FactoryWorker:
                     break
             if not await self._require_live_lease():
                 break
-            async with acquire_connection(self._conn) as db:
-                await db.execute(
+            # One transaction, and the event only for a row still there: a run the owner deleted
+            # meanwhile (#266) gets no event, and a delete waits for this run's row lock
+            async with acquire_connection(self._conn) as db, db.transaction():
+                cur = await db.execute(
                     """
                     UPDATE codaf.runs r
                     SET pr_state = COALESCE(%s, r.pr_state), pr_checked_at = NOW()
                     FROM codaf.leader l
                     WHERE r.run_id = %s AND l.id = 1 AND l.epoch = %s
+                    RETURNING r.run_id
                     """,
                     (state, run_id, self._epoch),
                 )
-                if state in {"merged", "closed"} and state != before:
+                updated = await cur.fetchone() is not None
+                if updated and state in {"merged", "closed"} and state != before:
                     await db.execute(
                         """
                         INSERT INTO codaf.events
@@ -1570,7 +1580,7 @@ class FactoryWorker:
                         origin_bare=origin_bare,
                         pr_url=outcome.pr_url,
                     ),
-                    name=f"codaf-evidence-{active.run_id}",
+                    name=f"{EVIDENCE_TASK_PREFIX}{active.run_id}",
                 )
                 self._evidence_tasks.add(task)
                 task.add_done_callback(self._evidence_tasks.discard)
@@ -1765,6 +1775,42 @@ def _failed_evidence(
         "pr_url": pr_url,
         "stored_in": None,
     }
+
+
+async def _todays_run_spend(db: Any, factory_id: str) -> tuple[float, float]:
+    """Gate #5: today's run spend, this factory's and every factory's. A run the owner deleted
+    still counts (``codaf.run_deletions``, #266), so a delete never lifts the daily cap."""
+    cur = await db.execute(
+        """
+        SELECT
+          COALESCE(SUM(usd_spent) FILTER (WHERE factory_id = %s), 0),
+          COALESCE(SUM(usd_spent), 0)
+        FROM (
+            SELECT factory_id, usd_spent, started_at FROM codaf.runs
+            UNION ALL
+            SELECT factory_id, usd_spent, started_at FROM codaf.run_deletions
+        ) spent
+        WHERE started_at >= date_trunc('day', NOW())
+        """,
+        (factory_id,),
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    return float(row[0]), float(row[1])
+
+
+async def _done_tickets(db: Any, factory_id: str) -> set[int]:
+    """The factory's tickets with a done run: the dependencies they satisfy. A deleted done run
+    still satisfies its dependents (#266)."""
+    cur = await db.execute(
+        """
+        SELECT issue_number FROM codaf.runs WHERE factory_id = %s AND state = 'done'
+        UNION
+        SELECT issue_number FROM codaf.run_deletions WHERE factory_id = %s AND state = 'done'
+        """,
+        (factory_id, factory_id),
+    )
+    return {int(r[0]) for r in await cur.fetchall()}
 
 
 async def _agent_summary(db: Any, run_id: str) -> str | None:

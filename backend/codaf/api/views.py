@@ -181,6 +181,7 @@ class RunView(View):
     Floor section, first match wins: **Needs you** when ``needs_you`` is not null; **Working**
     when ``state`` is queued, dispatched, running, publishing, awaiting_input or paused_auth;
     **Shipped** when ``state`` is in_review or done and ``pr`` is not null; else **Stopped**.
+    An archived run (``archived_at`` set) is in no section: only the Archive page lists it.
     """
 
     run_id: str
@@ -210,18 +211,46 @@ class RunView(View):
     evidence: EvidencePackView | None
     can_cancel: bool
     can_retry: bool
+    archived_at: str | None = Field(
+        description=(
+            "When the owner archived the run, together with its attempt chain (#266); null on"
+            " the Floor"
+        )
+    )
+    can_archive: bool | None = Field(
+        description=(
+            "POST /api/runs/{run_id}/archive accepts it now: not archived, and every run in"
+            " chain_run_ids is finished (shipped, stopped, cancelled or failed)"
+        )
+    )
+    chain_run_ids: list[str] | None = Field(
+        description=(
+            "The attempt chain: every run of this run's ticket (its retries and resumes), oldest"
+            " attempt first, this one included. Archive, restore and delete move them together"
+        )
+    )
 
 
 class RunsView(View):
     """Every unfinished and recently stopped run, plus the newest page of Shipped, newest first.
 
-    Stopped runs are capped at the newest 50. Shipped pages with ``?shipped_cursor=``.
+    Stopped runs are capped at the newest 50. Shipped pages with ``?shipped_cursor=``. Archived
+    runs are left out, repo counts too (``GET /api/floor/archive`` lists them).
     """
 
     runs: list[RunView]
     repos: list[RepoSummary]
     shipped_total: int
     shipped_cursor: str | None = Field(description="Pass as ?shipped_cursor= for the next page")
+    archived_total: int | None = Field(description="Every archived run, in every repo (#266)")
+
+
+class ArchivedRunsView(View):
+    """The Archive page (#266): every archived run, newest first. Pages with ``?cursor=``."""
+
+    runs: list[RunView]
+    total: int
+    cursor: str | None = Field(description="Pass as ?cursor= for the next page")
 
 
 class RunEventView(View):
@@ -622,6 +651,20 @@ class RetryReply(View):
     run_id: str
     parent_run_id: str
     attempt: int
+
+
+class RunArchiveReply(View):
+    """``POST /api/runs/{run_id}/archive`` and ``/restore`` (#266): the attempt chain moved."""
+
+    run_ids: list[str] = Field(description="The whole chain, oldest attempt first")
+    archived_at: str | None = Field(description="This run's archived_at now; null once restored")
+
+
+class RunDeleteReply(View):
+    """``DELETE /api/runs/{run_id}`` (#266): the chain deleted for good, the same on a repeat."""
+
+    run_ids: list[str] = Field(description="The whole chain, oldest attempt first")
+    deleted_at: str
 
 
 # --- Live event frames (shared/events.schema.json) -------------------------------------------

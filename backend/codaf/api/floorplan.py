@@ -2,6 +2,7 @@
 
 * ``GET /api/floor`` → ``RunsView`` (``?repo=owner/name``, ``?shipped_cursor=``)
 * ``GET /api/floor/runs/{run_id}`` → ``RunView``
+* ``GET /api/floor/archive`` → ``ArchivedRunsView`` (the archived runs, #266; ``?cursor=``)
 * ``GET /api/approvals`` → ``list[ApprovalView]`` (pending, plus the owner's recent decisions)
 * ``GET /api/approvals/{approval_id}`` → ``ApprovalView`` (pending, or the owner's decision)
 * ``GET /api/connections`` → ``ConnectionsView``
@@ -37,6 +38,7 @@ from codaf.api.attention import (
     latest_worker_heartbeat,
     proposal_issues,
 )
+from codaf.api.run_archive import ARCHIVABLE_STATES
 from codaf.api.runs import _run_results, _secure_code_signed_out
 from codaf.api.views import (
     AgentReadiness,
@@ -47,6 +49,7 @@ from codaf.api.views import (
     ApprovalQuestion,
     ApprovalToolWrite,
     ApprovalView,
+    ArchivedRunsView,
     BuiltinSkills,
     ConnectionsView,
     ConversationView,
@@ -94,6 +97,7 @@ from codaf.skills.uc import UcSkillsError
 router = APIRouter(tags=["floorplan"])
 
 SHIPPED_PAGE = 20
+ARCHIVE_PAGE = 50
 STOPPED_LIMIT = 50
 CONVERSATION_PAGE = 25
 # Pending skill additions shown in full (each up to 1 MiB of text) on one Agent sheet load
@@ -116,10 +120,12 @@ SIGN_IN_FIRST = "Sign in with a code first."
 AGENT_NOT_SET_UP = "The agent isn't set up on this install."
 SECURE_CODE_UNAVAILABLE = "Sign-in with a code isn't available on this app."
 # The bay number: the run's place in start order. One CTE, joined by every query that shows a
-# seq (``JOIN seqs s ON s.run_id = r.run_id``), so the Floor and Approvals always agree.
+# seq (``JOIN seqs s ON s.run_id = r.run_id``), so the Floor and Approvals always agree. Deleted
+# runs keep their places (#266), so no bay is renumbered by a delete.
 _SEQS = (
     "seqs AS (SELECT run_id, ROW_NUMBER() OVER (ORDER BY started_at, run_id) AS seq "
-    "FROM codaf.runs)"
+    "FROM (SELECT run_id, started_at FROM codaf.runs "
+    "UNION ALL SELECT run_id, started_at FROM codaf.run_deletions) placed)"
 )
 
 
@@ -149,7 +155,7 @@ _BASE_SQL = f"""
     SELECT r.run_id, r.state, r.target, r.harness, r.attempt, r.pr_url, r.pr_number, r.pr_state,
            r.summary, r.run_folder, r.started_at, r.ended_at, r.last_event_at,
            f.config ->> 'repo', COALESCE(r.intent, f.config ->> 'intent'), f.config ->> 'track',
-           t.title,
+           t.title, r.factory_id, r.issue_number, r.launched_by, r.archived_at,
            s.seq,
            NOT EXISTS (
                SELECT 1 FROM codaf.runs newer
@@ -182,7 +188,7 @@ _BASE_SQL = f"""
 _BASE_KEYS = (
     "run_id", "state", "target", "harness", "attempt", "pr_url", "pr_number", "pr_state",
     "summary", "run_folder", "started_at", "ended_at", "last_event_at", "repo", "intent",
-    "track", "title",
+    "track", "title", "factory_id", "issue_number", "launched_by", "archived_at",
     "seq", "latest", "sandbox_name", "sandbox_state", "sandbox_created_at", "launched_at",
     "result_at", "sandbox_ended_at", "deleted_at", "omni_host_id", "omni_session_id",
     "has_requests", "has_pending_requests", "answered",
@@ -205,6 +211,15 @@ _DETAIL_SQL = """
         ORDER BY e.event_id DESC LIMIT 1
     ) ep ON TRUE
     WHERE r.run_id = ANY(%s::text[])
+"""
+# #266: the attempt chain of each run shown (every run of its ticket), oldest attempt first
+_CHAIN_SQL = """
+    SELECT r.factory_id, r.issue_number, r.run_id, r.state, r.launched_by
+    FROM codaf.runs r
+    WHERE (r.factory_id, r.issue_number) IN (
+        SELECT factory_id, issue_number FROM codaf.runs WHERE run_id = ANY(%s::text[])
+    )
+    ORDER BY r.attempt, r.run_id
 """
 
 
@@ -341,6 +356,8 @@ def _run_view(
     queue_position: int | None,
     approval_ids: list[str],
     github_host: str,
+    owner: str,
+    chain: list[tuple[str, str, str]],
     workspace: tuple[str, str | None] = ("", None),
 ) -> RunView:
     newest_at, event_count, results_data, evidence_data = detail or (None, 0, None, None)
@@ -354,7 +371,9 @@ def _run_view(
         run_id=str(row["run_id"]),
         evidence=evidence_data,
     )
-    reason = _needs_you_reason(row, missing)
+    archived = row["archived_at"] is not None
+    # An archived run needs nothing from the owner; it is restored, not retried (#266)
+    reason = None if archived else _needs_you_reason(row, missing)
     last_event = max(
         (t for t in (row["last_event_at"], newest_at) if t is not None), default=None
     )
@@ -397,7 +416,13 @@ def _run_view(
             None if results["evidence"] is None else EvidencePackView(**results["evidence"])
         ),
         can_cancel=row["state"] in _ACTIVE,
-        can_retry=row["latest"] and row["state"] in _RETRYABLE,
+        can_retry=not archived and row["latest"] and row["state"] in _RETRYABLE,
+        archived_at=_iso(row["archived_at"]),
+        # As the archive route: every attempt of the chain the owner's, and finished
+        can_archive=not archived and all(
+            state in ARCHIVABLE_STATES and launched_by == owner for _, state, launched_by in chain
+        ),
+        chain_run_ids=[run_id for run_id, _, _ in chain],
     )
 
 
@@ -428,6 +453,12 @@ async def _run_views(
     ids = [str(r["run_id"]) for r in rows]
     cur = await conn.execute(_DETAIL_SQL, (ids,))
     details = {str(d[0]): tuple(d[1:]) for d in await cur.fetchall()}
+    cur = await conn.execute(_CHAIN_SQL, (ids,))
+    chains: dict[tuple[str, int], list[tuple[str, str, str]]] = {}
+    for factory_id, issue_number, run_id, state, launched_by in await cur.fetchall():
+        chains.setdefault((str(factory_id), int(issue_number)), []).append(
+            (str(run_id), str(state), str(launched_by))
+        )
     awaiting = [str(r["run_id"]) for r in rows if r["state"] == "awaiting_input"]
     approval_ids = await _run_approval_ids(conn, awaiting) if awaiting else {}
     missing = await _missing(request)
@@ -441,6 +472,11 @@ async def _run_views(
             queue_position=queue.get(str(r["run_id"])),
             approval_ids=approval_ids.get(str(r["run_id"]), []),
             github_host=host,
+            owner=_owner(request),
+            chain=chains.get(
+                (str(r["factory_id"]), int(r["issue_number"])),
+                [(str(r["run_id"]), str(r["state"]), str(r["launched_by"]))],
+            ),
             workspace=workspace,
         )
         for r in rows
@@ -498,7 +534,9 @@ async def floor(
         cur = await conn.execute(_BASE_SQL + " ORDER BY r.started_at DESC, r.run_id DESC")
         every = [dict(zip(_BASE_KEYS, row, strict=True)) for row in await cur.fetchall()]
         missing = await _missing(request)
-        rows = [r for r in every if repo is None or r["repo"] == repo]
+        # #266: archived runs are on the Archive page only, out of every count here
+        live = [r for r in every if r["archived_at"] is None]
+        rows = [r for r in live if repo is None or r["repo"] == repo]
         groups = {str(r["run_id"]): _group(r, missing) for r in rows}
         shipped = [r for r in rows if groups[str(r["run_id"])] == "shipped"]
         if shipped_cursor is not None:
@@ -515,9 +553,33 @@ async def floor(
     host = _github_host(request)
     return RunsView(
         runs=views,
-        repos=_repo_summaries(every, missing, host),
+        repos=_repo_summaries(live, missing, host),
         shipped_total=sum(1 for g in groups.values() if g == "shipped"),
         shipped_cursor=str(page[-1]["seq"]) if len(shipped) > SHIPPED_PAGE else None,
+        archived_total=len(every) - len(live),
+    )
+
+
+@router.get("/api/floor/archive", response_model=ArchivedRunsView)
+async def archived_runs(
+    request: Request, cursor: str | None = Query(default=None, max_length=12)
+) -> ArchivedRunsView:
+    """The Archive page (#266): archived runs by bay number, newest first."""
+    if cursor is not None and not _CURSOR.fullmatch(cursor):
+        raise HTTPException(status_code=422, detail="Invalid cursor")
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        cur = await conn.execute(
+            _BASE_SQL + " WHERE r.archived_at IS NOT NULL ORDER BY s.seq DESC"
+        )
+        every = [dict(zip(_BASE_KEYS, row, strict=True)) for row in await cur.fetchall()]
+        after = [r for r in every if cursor is None or int(r["seq"]) < int(cursor)]
+        page = after[:ARCHIVE_PAGE]
+        views = await _run_views(request, conn, page, {})
+    return ArchivedRunsView(
+        runs=views,
+        total=len(every),
+        cursor=str(page[-1]["seq"]) if len(after) > ARCHIVE_PAGE else None,
     )
 
 
