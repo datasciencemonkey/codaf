@@ -7,6 +7,9 @@
  * it where it was relative to them; a pill moved back into the corner is not a spot at all.
  *
  * Offsets are CSS `right` / `bottom` in px, the way the pill is placed (it grows upwards).
+ *
+ * The open panel (dock and wide, #291) moves the same way but only sideways (`lockY`): it keeps
+ * the height between the top bar and the bottom margin, and its corner is the right edge.
  */
 
 export interface Size {
@@ -37,6 +40,8 @@ export interface Room {
   margin: number;
   /** The top bar's height: the pill stays a margin under it. */
   bar: number;
+  /** Sideways only: `bottom` stays at the margin (the open panel spans the window's height). */
+  lockY?: boolean;
 }
 
 /** One arrow press moves it this far; with Shift, this far. */
@@ -56,7 +61,7 @@ export function clampOffsets(o: Offsets, room: Room): Offsets {
   const { viewport, box, margin, bar } = room;
   return {
     right: clampTo(o.right, margin, Math.max(margin, viewport.width - box.width - margin)),
-    bottom: clampTo(o.bottom, margin, Math.max(margin, viewport.height - box.height - bar - margin)),
+    bottom: room.lockY ? margin : clampTo(o.bottom, margin, Math.max(margin, viewport.height - box.height - bar - margin)),
   };
 }
 
