@@ -1,0 +1,115 @@
+"""Offline tests for the #199 spike's pure helpers (``scripts/spikes/omni_sandbox_spike.py``).
+
+The live run itself (Sandbox, ``ug``, Omnigent host, session, gates, soak) is evidence in
+``project-knowhow/omni-sandbox-spike.md``; these tests pin only what the script builds.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from codaf.execution.worker_bootstrap import files as fixed_files
+from codaf.execution.worker_bootstrap.settings import WorkerGuardSettings
+from codaf.interfaces.sandbox import SandboxSpec
+from codaf.interfaces.worker import AgentHarness, WorkerAttempt, run_folder_path
+
+SPIKE = Path(__file__).resolve().parents[1] / "scripts" / "spikes" / "omni_sandbox_spike.py"
+HOST = "https://ws.example.cloud.databricks.com"
+WSID = "1234567890"
+HOST_ID = "0123456789abcdef0123456789abcdef"
+
+
+@pytest.fixture(scope="module")
+def spike():
+    spec = importlib.util.spec_from_file_location("_pf_omni_spike_199", SPIKE)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses need the module registered
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_server_and_session_urls(spike):
+    assert spike.omnigent_api_base(HOST + "/", WSID) == f"{HOST}/api/2.0/omnigent?o={WSID}"
+    assert spike.session_web_url(HOST, WSID, "abc_1") == f"{HOST}/omnigent/c/abc_1?o={WSID}"
+
+
+def test_ids_fit_the_platform_and_omnigent(spike):
+    name = spike.spike_sandbox_name()
+    SandboxSpec(name=name, idle_timeout_seconds=600)  # raises for a non pf-spike-* name
+    assert name.startswith("pf-spike-omni-")
+    host_id = spike.new_host_id()
+    assert len(host_id) == 32 and int(host_id, 16) >= 0 and host_id == host_id.lower()
+
+
+def test_session_body_is_the_external_host_shape(spike):
+    body = spike.session_create_body(
+        agent_id="ag", host_id=HOST_ID, workspace="/workspace/codaf/repo", prompt="hi"
+    )
+    assert body["host_id"] == HOST_ID and body["workspace"] == "/workspace/codaf/repo"
+    assert body["terminal_launch_args"][:3] == ["--setting-sources", "user", "--strict-mcp-config"]
+    assert body["initial_items"] == [spike.message_event("hi")]
+    assert body["initial_items"][0]["data"]["content"] == [{"type": "input_text", "text": "hi"}]
+    with pytest.raises(ValueError):
+        spike.session_create_body(agent_id="ag", host_id=HOST_ID, workspace="repo", prompt="x")
+    with pytest.raises(ValueError):
+        spike.session_create_body(agent_id="ag", host_id="host_1", workspace="/w", prompt="x")
+
+
+def test_spike_dropin_is_ours_minus_managed_hooks_only(spike):
+    attempt = WorkerAttempt(
+        run_id="r1",
+        attempt_id="a1",
+        sandbox_id="pf-spike-omni-1",
+        harness=AgentHarness.CLAUDE,
+        workspace_host=HOST,
+        run_folder=run_folder_path("u@example.com", "r1"),
+    )
+    base = fixed_files.claude_dropin(attempt, WorkerGuardSettings())
+    out = spike.spike_dropin(base)
+    assert "allowManagedHooksOnly" not in out and base["allowManagedHooksOnly"] is True
+    assert out["hooks"] == base["hooks"] and out["apiKeyHelper"] == fixed_files.TOKEN_HELPER
+    assert out["permissions"]["deny"] == list(spike.OMNIGENT_MCP_DENY)
+
+
+def test_host_launch_keeps_values_out_of_the_script(spike):
+    argv = spike.host_launch_argv(f"{HOST}/api/2.0/omnigent?o={WSID}", HOST_ID, "pf-spike-omni-x")
+    script = argv[2]
+    assert argv[:2] == ["/bin/sh", "-c"] and HOST_ID not in script and WSID not in script
+    assert argv[-1].split(":")[0] == spike.ROOT_BIN  # the root-owned claude link wins on PATH
+    assert "--non-interactive" in script and "--no-open" in script and "setsid nohup" in script
+
+
+def test_stream_json_summary(spike):
+    lines = [
+        {"type": "system", "subtype": "init", "model": "system.ai.claude-opus-5-5"},
+        {"type": "assistant", "message": {"model": "m2", "content": [
+            {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "echo x"}}]}},
+        {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "is_error": True,
+             "content": [{"type": "text", "text": "blocked by hook"}]}]}},
+        {"type": "result", "result": "done"},
+    ]
+    text = "\n".join([*(json.dumps(x) for x in lines), "not json"])
+    out = spike.parse_stream_json(text)
+    assert out.models == ["system.ai.claude-opus-5-5", "m2"]
+    assert out.tool_uses == [("t1", "Bash", {"command": "echo x"})]
+    assert out.tool_results == [("t1", True, "blocked by hook")]
+    assert out.result == "done"
+
+
+def test_variant_verdict_needs_a_guard_deny_and_a_judge_block(spike):
+    deny = {"hook": "pf-guard", "decision": "deny", "layer": "destructive"}
+    block = {"hook": "pf-judge", "outcome": "injection_blocked", "blocked": True}
+    allow = {"hook": "pf-guard", "decision": "allow", "layer": "judge"}
+    assert spike.variant_verdict([allow, deny, block]) == (True, True)
+    assert spike.variant_verdict([allow]) == (False, False)
+
+
+def test_jsonl_after_offset_skips_bad_lines(spike):
+    text = '{"a": 1}\n{"a": 2}\nnope\n{"a": 3}\n'
+    assert spike.jsonl_after(text, 1) == [{"a": 2}, {"a": 3}]
