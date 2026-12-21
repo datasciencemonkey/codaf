@@ -19,6 +19,11 @@ list says so instead and a built-in name is refused; it stays reserved, so UC ne
 ``SkillsMcpClient`` refuses any remote tool outside ``READ_TOOLS``, so the agent can never reach
 the write helpers or another schema. The token is the turn's (OBO, or the broker fallback),
 held in memory only. Skill text is reference material, still untrusted content.
+
+``load_skill`` answers one page of the SKILL.md (#278): at most ``LOAD_PAGE_BYTES`` of
+JSON-escaped text, with ``next_offset`` to read on (null at the end), so a long one reaches the
+agent whole, a page per call, under the same tool cap. The Skills MCP's ``load_skill`` takes no
+offset, so a UC skill is paged the same way from the text it returns.
 """
 
 from __future__ import annotations
@@ -71,6 +76,9 @@ _FOUND = re.compile(r"Found (\d+) skill\(s\)")
 # The UC half of list_skills, as JSON-escaped bytes. The 57 built-in lines and the framing are
 # about 7.7 KiB, so with this the reply always fits the tool's 16 KiB cap and parses (#264).
 UC_LIST_MAX_BYTES = 7 * 1024
+# #278: one load_skill page, as JSON-escaped bytes. With the reply's other keys (the note, the
+# offsets, about 0.3 KiB) a page stays under the tool's 8 KiB cap, so it is never cut off.
+LOAD_PAGE_BYTES = 7 * 1024
 
 
 class SkillsMcpError(RuntimeError):
@@ -168,6 +176,34 @@ def _skill_id(value: Any) -> str:
     return value.strip().lower()
 
 
+def _offset(value: Any) -> int:
+    if value is None:
+        return 0
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("offset must be a whole number from 0: the next_offset of the page before")
+    return value
+
+
+def _page(text: str, offset: int, skill: str) -> dict[str, Any]:
+    """The page of ``text`` that starts at ``offset`` (characters): as much as fits
+    ``LOAD_PAGE_BYTES`` once JSON-escaped, ended after a line break when one falls in its second
+    half."""
+    total = len(text)
+    if offset and offset >= total:
+        return {"error": f"offset {offset} is past the end of {skill}'s SKILL.md "
+                         f"({total} characters)"}
+    end, size = offset, 0
+    while end < total:
+        size += len(json.dumps(text[end])) - 2  # the escaped character, without its quotes
+        if size > LOAD_PAGE_BYTES:
+            break
+        end += 1
+    if end < total and (cut := text.rfind("\n", offset, end)) >= offset + (end - offset) // 2:
+        end = cut + 1
+    return {"skill": text[offset:end], "offset": offset,
+            "next_offset": end if end < total else None, "total_chars": total}
+
+
 def _without_builtins(listed: str, schema: str) -> str:
     """The MCP's ``- <catalog>.<schema>.<id>: <description>`` list without the entries under a
     reserved built-in name (chat serves the built-in for that name).
@@ -222,8 +258,11 @@ async def skills_tool_call(
     if tool not in AGENT_SKILL_TOOLS:
         raise ValueError(f"unknown skills tool {tool}")
     name = paths = None
+    offset = 0
     if tool != "list_skills":
         name = _skill_id(args.get("name"))
+    if tool == "load_skill":
+        offset = _offset(args.get("offset"))
     if tool == "read_skill_files":
         raw = args.get("paths")
         if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_PATHS:
@@ -235,9 +274,13 @@ async def skills_tool_call(
             pack_on = await store.builtin_skills_enabled(db, owner_user)
         if not pack_on:
             return {"error": f"Built-in skill {found.skill_id} is off: {BUILTIN_OFF_NOTE}"}
-        result = await (
-            load_builtin(found) if paths is None else read_builtin_files(found, paths)
-        )
+        if paths is None:
+            result = await load_builtin(found)
+            if "error" not in result:
+                page = _page(result["skill"], offset, found.skill_id)
+                result = page if "error" in page else {**result, **page}
+        else:
+            result = await read_builtin_files(found, paths)
         return result if "error" in result else {**result, "note": UNTRUSTED_NOTE}
     if tool == "list_skills":
         # The built-ins first: a cap that ever cut the reply would cut the UC half
@@ -256,8 +299,8 @@ async def skills_tool_call(
     full = f"{catalog}.{schema}.{name}"
     try:
         if tool == "load_skill":
-            text = await client.call("load_skill", {"full_name": full})
-            return {"skill": text, "note": UNTRUSTED_NOTE}
+            page = _page(await client.call("load_skill", {"full_name": full}), offset, name)
+            return page if "error" in page else {**page, "note": UNTRUSTED_NOTE}
         text = await client.call("get_skill_files", {"full_name": full, "paths": paths})
         return {"files": text, "note": UNTRUSTED_NOTE}
     except SkillsMcpError as exc:

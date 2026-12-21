@@ -526,8 +526,17 @@ def build_skills_tools(
         ),
         _json_tool(
             "load_skill",
-            "Load one skill's SKILL.md. Use it when a skill's description matches the task.",
-            name_prop,
+            "Load one skill's SKILL.md. Use it when a skill's description matches the task. A"
+            " long one comes a page at a time: while next_offset is not null, call again with"
+            " that offset to read the rest.",
+            {
+                **name_prop,
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "The next_offset of the page before; leave it out to start.",
+                },
+            },
             ["name"],
             _tool("load_skill"),
             secrets,
