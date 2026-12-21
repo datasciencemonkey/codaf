@@ -293,7 +293,7 @@ export function approvalsView(world: World): ApprovalView[] {
             created_at: at,
             ...where,
             actions: [],
-            flag: { source: top?.tool ?? null, probability: top?.probability ?? null, blocked: top?.blocked ?? false },
+            flag: { source: top?.tool ?? null, probability: top?.probability ?? null, blocked: top?.blocked ?? false, results_event_id: null },
           }),
         ];
       }

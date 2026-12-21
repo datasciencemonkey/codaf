@@ -8,7 +8,7 @@ import { LearnedList } from "./LearnedList";
 
 const ZWSP = String.fromCodePoint(0x200b);
 const PREFS: PreferenceView[] = [
-  { preference_id: "p1", text: "Always run pytest -q before a PR", origin: "learned", origin_text: null, scope_repo: null, status: "active" },
+  { preference_id: "p1", text: "Always run pytest -q before a PR", origin: "learned", origin_text: null, scope_repo: null, status: "active", pref_key: "tests", scope: "all_repos" },
   {
     preference_id: "p2",
     text: `Use squash${ZWSP} merges`,
@@ -16,8 +16,10 @@ const PREFS: PreferenceView[] = [
     origin_text: "squash it, we always squash",
     scope_repo: "acme/connector",
     status: "suggested",
+    pref_key: "merge",
+    scope: "one_repo",
   },
-  { preference_id: "p3", text: "Rebase onto main", origin: "added_by_you", origin_text: null, scope_repo: null, status: "replaced" },
+  { preference_id: "p3", text: "Rebase onto main", origin: "added_by_you", origin_text: null, scope_repo: null, status: "replaced", pref_key: "rebase", scope: "all_repos" },
 ];
 
 describe("LearnedList", () => {

@@ -26,6 +26,9 @@ export type PreferenceView = Schemas["PreferenceView"];
 export type WorkerView = Schemas["WorkerView"];
 export type ConversationView = Schemas["ConversationView"];
 export type TurnView = Schemas["TurnView"];
+/** A run stream's frames (`GET /api/floor/runs/{id}/stream`, #220): `run_event` and `run_end`. */
+export type RunEventView = Schemas["RunEventView"];
+export type RunEndView = Schemas["RunEndView"];
 
 /** Every view read rejects with this one error; `message` is plain words the UI can show. */
 export class ApiError extends Error {

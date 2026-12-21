@@ -66,6 +66,9 @@ export function sha256Bytes(data: Uint8Array): Uint8Array {
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 
+/** Lowercase hex sha256 of the bytes (an image's `SkillFile.sha256`). */
+export const fakeSha256Hex = (data: Uint8Array) => hex(sha256Bytes(data));
+
 /**
  * The backend's bundle hash (`SkillBundle.sha256`, `backend/codaf/skills/bundle.py`): sha256 over
  * every `path + NUL + sha256(bytes)` in path order.

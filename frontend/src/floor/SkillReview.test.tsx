@@ -25,7 +25,7 @@ async function hostileReview(): Promise<SkillAdditionView> {
     { path: "SKILL.md", bytes: enc.encode(skill_md) },
     ...review.text_files.map((f) => ({ path: f.path, bytes: enc.encode(f.text) })),
   ];
-  return { ...review, skill_md, files: files.map((f) => ({ path: f.path, size: f.bytes.length })), bundle_sha256: fakeBundleSha256(files) };
+  return { ...review, skill_md, files: files.map((f) => ({ path: f.path, size: f.bytes.length, sha256: null })), bundle_sha256: fakeBundleSha256(files) };
 }
 
 /** IntersectionObserver for jsdom: a test says when a file's end comes into view. */

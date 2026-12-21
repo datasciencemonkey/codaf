@@ -6,7 +6,7 @@ import { AddSkill } from "./AddSkill";
 // Floorplan S5 (#223): "Add a skill" builds the check's input from an upload, a GitHub URL or a
 // catalog name; signed out it can't be opened and says why.
 
-const WRITABLE = { catalog: "main", schema: "partyfact_you", can_write: true, blocked_reason: null };
+const WRITABLE = { catalog: "main", schema: "partyfact_you", can_write: true, blocked_reason: null, default_catalog: null, list_failed_reason: null };
 const MD = "---\nname: lint-rules\ndescription: Our lint rules\n---\n\nRun ruff.\n";
 
 describe("AddSkill", () => {

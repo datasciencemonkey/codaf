@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:241a7a44aa5275ab1cb34bf8bdc197b22e74d3c28e61f16a098aaf02490b31fd
+// shared/openapi.json sha256:b5e257cc79d85db3d06bfde298bc17c9504c8f99371d89404a389e3de7582c8c
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -725,6 +725,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/runs/{run_id}/flags/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    run_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["DismissFlagsRequest"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            [key: string]: unknown;
+                        };
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/runs/{run_id}/cancel": {
         parameters: {
             query?: never;
@@ -1122,6 +1174,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/conversation/memory/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/factories": {
         parameters: {
             query?: never;
@@ -1187,6 +1272,52 @@ export interface paths {
                 };
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/floor/runs/{run_id}/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    run_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/event-stream": unknown;
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1309,6 +1440,52 @@ export interface paths {
                     };
                     content: {
                         "application/json": components["schemas"]["ApprovalView"][];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/approvals/{approval_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    approval_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApprovalView"];
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
                     };
                 };
             };
@@ -3228,6 +3405,16 @@ export interface components {
             worker: components["schemas"]["WorkerView"];
             /** Preferences */
             preferences: components["schemas"]["PreferenceView"][];
+            /**
+             * Pending Total
+             * @description Every pending addition; pending_skills shows the newest 10 (#233)
+             */
+            pending_total: number | null;
+            /**
+             * Max Upload Bytes
+             * @description The largest file an upload may send (a .zip; a lone SKILL.md is also held to 64 KiB) (#233)
+             */
+            max_upload_bytes: number | null;
         };
         /**
          * ApprovalCommand
@@ -3262,6 +3449,11 @@ export interface components {
             probability: number | null;
             /** Blocked */
             blocked: boolean;
+            /**
+             * Results Event Id
+             * @description The run results these flags come from. Dismissing echoes it back, so the dismissal binds to the flags shown (#220)
+             */
+            results_event_id: number | null;
         };
         /** ApprovalProposal */
         ApprovalProposal: {
@@ -3291,10 +3483,13 @@ export interface components {
             tool_name: string;
             /**
              * Arguments Preview
-             * @description Untrusted: the arguments as indented JSON
+             * @description Untrusted: the stored arguments object as indented JSON (Python `json.dumps(arguments, indent=2, sort_keys=True)`), so every character outside printable ASCII is a `\uXXXX` escape
              */
             arguments_preview: string;
-            /** Arguments Sha256 */
+            /**
+             * Arguments Sha256
+             * @description sha256 (lowercase hex) of the UTF-8 bytes of the canonical JSON of `{"arguments": A, "tool": tool_name}`, where A is `JSON.parse(arguments_preview)`: object keys sorted by code point at every level; no whitespace (separators `,` and `:`); `\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t` for those characters; every other character outside U+0020-U+007E as a lowercase `\uXXXX` escape (a UTF-16 surrogate pair above U+FFFF); numbers as Python's json module writes them (Python `json.dumps(obj, sort_keys=True, separators=(",", ":"))`). A browser re-derives it exactly when every number in arguments_preview is an integer within +/-(2^53 - 1) written without `.`, `e` or `E`; otherwise it can only echo it
+             */
             arguments_sha256: string;
             /**
              * Mcp Service
@@ -3307,7 +3502,9 @@ export interface components {
          * @description One decision the owner owes: a card in Needs you and under the agent turn that raised it.
          *
          *     Exactly one of ``proposal``, ``command``, ``tool_write``, ``question`` and ``flag`` is set,
-         *     matching ``kind``. ``actions`` lists only decisions a route accepts today.
+         *     matching ``kind``. ``actions`` lists only decisions a route accepts today. A decided one
+         *     (only ever the owner's own decision) has a ``status`` other than pending, ``decided_at``,
+         *     a ``receipt`` and no ``actions``.
          */
         ApprovalView: {
             /** Approval Id */
@@ -3354,7 +3551,7 @@ export interface components {
             flag: components["schemas"]["ApprovalFlag"] | null;
             /**
              * Receipt
-             * @description The one-line receipt after a decision
+             * @description The one-line receipt after a decision, without its time (decided_at): Approved, Allowed, Denied, Answered or Dismissed
              */
             receipt: string | null;
         };
@@ -3413,6 +3610,11 @@ export interface components {
              * @description catalog.schema they publish to
              */
             destination: string | null;
+            /**
+             * Failed Reason
+             * @description Why the last turn-on failed, while they are off; app-written (#233)
+             */
+            failed_reason: string | null;
         };
         /** ConnectionsView */
         ConnectionsView: {
@@ -3478,7 +3680,11 @@ export interface components {
             background: components["schemas"]["DatabricksBackground"];
             flow: components["schemas"]["DeviceFlowView"] | null;
         };
-        /** DeviceFlowView */
+        /**
+         * DeviceFlowView
+         * @description A sign-in in progress, so a reloaded page picks it back up: the opaque id the page polls
+         *     or confirms with, and what the owner reads. Never the device code or a token.
+         */
         DeviceFlowView: {
             /** Flow Id */
             flow_id: string;
@@ -3500,6 +3706,14 @@ export interface components {
         DevicePollRequest: {
             /** Flow Id */
             flow_id: string;
+        };
+        /**
+         * DismissFlagsRequest
+         * @description The results event whose flags the card showed (``ApprovalFlag.results_event_id``).
+         */
+        DismissFlagsRequest: {
+            /** Results Event Id */
+            results_event_id: number;
         };
         /** DraftTicketsRequest */
         DraftTicketsRequest: {
@@ -3723,7 +3937,7 @@ export interface components {
             origin_text: string | null;
             /**
              * Scope Repo
-             * @description null: all repos
+             * @description The repo of a one_repo preference; null: all repos, or a repo no longer known
              */
             scope_repo: string | null;
             /**
@@ -3731,6 +3945,16 @@ export interface components {
              * @enum {string}
              */
             status: "suggested" | "active" | "replaced";
+            /**
+             * Pref Key
+             * @description What the agent is told it as (`- [scope] pref_key: value`); using a preference replaces any in use with the same key (#233)
+             */
+            pref_key: string | null;
+            /**
+             * Scope
+             * @description one_repo with a null scope_repo: its repo is no longer known (#233)
+             */
+            scope: ("all_repos" | "one_repo") | null;
         };
         /** ProposalTicketApproval */
         ProposalTicketApproval: {
@@ -3790,7 +4014,7 @@ export interface components {
             number: number;
             /**
              * State
-             * @description null: the app does not track a PR after opening it yet
+             * @description What GitHub last said (closed: without merging); null until the app has asked. The worker asks every few minutes while GitHub is connected (#220)
              */
             state: ("open" | "merged" | "closed") | null;
         };
@@ -3842,6 +4066,44 @@ export interface components {
             shipped: number;
             /** Last Event At */
             last_event_at: string | null;
+        };
+        /** RunEndView */
+        RunEndView: {
+            /** Run Id */
+            run_id: string;
+            /**
+             * State
+             * @description null when the run no longer exists
+             */
+            state: ("queued" | "dispatched" | "running" | "publishing" | "awaiting_input" | "needs_human" | "paused_auth" | "in_review" | "done" | "failed" | "cancelled" | "closed_unmerged") | null;
+        };
+        /**
+         * RunEventView
+         * @description One line of a run's activity (live frame ``run_event``).
+         */
+        RunEventView: {
+            /**
+             * Seq
+             * @description The line's number in its source: the codaf.events id, or the events.jsonl line (the SSE id, `<id>` or `f:<line>`, is the unique key and the resume cursor)
+             */
+            seq: number;
+            /**
+             * At
+             * @description ISO 8601, or empty when the line carries no time
+             */
+            at: string;
+            /**
+             * Kind
+             * @description tool_call, tool_output, ...
+             */
+            kind: string;
+            /**
+             * Text
+             * @description Untrusted
+             */
+            text: string;
+            /** Guardrail */
+            guardrail: ("hook_denied" | "judge_blocked" | "judge_flagged") | null;
         };
         /** RunInputRequest */
         RunInputRequest: {
@@ -4056,6 +4318,11 @@ export interface components {
             path: string;
             /** Size */
             size: number;
+            /**
+             * Sha256
+             * @description sha256 (hex) of an image's stored bytes, so a review can re-hash a bundle with an image it cannot show (#233); null for a file shown as text, which the review hashes from that text
+             */
+            sha256: string | null;
         };
         /** SkillText */
         SkillText: {
@@ -4106,6 +4373,16 @@ export interface components {
             can_write: boolean;
             /** Blocked Reason */
             blocked_reason: string | null;
+            /**
+             * Default Catalog
+             * @description The workspace default catalog, to prefill the field while none is saved; null once one is saved, signed out, or when the workspace has none (#233)
+             */
+            default_catalog: string | null;
+            /**
+             * List Failed Reason
+             * @description Set when reading the skills in catalog.schema failed, so their absence is not "none"; null when they were read, or not tried (signed out: blocked_reason; no catalog saved) (#233)
+             */
+            list_failed_reason: string | null;
         };
         /** SuggestPreferenceRequest */
         SuggestPreferenceRequest: {
@@ -4142,6 +4419,7 @@ export interface components {
         TurnRequest: {
             /**
              * Mode
+             * @default plan_coding
              * @enum {string}
              */
             mode: "ask_genie" | "plan_coding";

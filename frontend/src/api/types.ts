@@ -20,6 +20,8 @@ export type {
   EvidencePackView,
   PreferenceView,
   RepoSummary,
+  RunEndView,
+  RunEventView,
   RunStage,
   RunState,
   RunsView,
@@ -197,20 +199,4 @@ export type TurnReply =
 export interface TerminalSessions {
   sessions: TerminalTab[];
   maxSessions: number | null;
-}
-
-/**
- * One line of a run's activity: the `run_event` frame's `data` in `shared/events.schema.json`
- * (#198, `RunEventView`). The live frames are not part of `openapi.json`, so they are written
- * out here. Until the backend emits these frames, `GET /api/runs/{id}/stream` sends today's
- * `codaf.events` rows, which `floor/runEvents.ts` reads into this shape (#209).
- */
-export interface RunEventView {
-  seq: number;
-  at: string;
-  /** `tool_call`, `tool_output`, … */
-  kind: string;
-  /** Untrusted: rendered as a text node only. */
-  text: string;
-  guardrail: "hook_denied" | "judge_blocked" | "judge_flagged" | null;
 }
