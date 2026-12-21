@@ -683,6 +683,8 @@ function errors(now: number): World {
   const w = runsInFlight(now);
   return {
     ...w,
+    // The cards borrowed from needsApproval name its repos: the factories come with them (#269)
+    factories: [CONNECTOR, MCP, SHARE],
     attention: needsApproval(now).attention.slice(0, 2),
     agent: agentFixture("errors", now),
     failures: {

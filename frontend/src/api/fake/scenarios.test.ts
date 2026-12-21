@@ -25,6 +25,18 @@ describe("the fake backend (Floorplan spec §7.3)", () => {
     }
   });
 
+  it("names each approval's repo from the scenario's own factories, never a placeholder (#269)", async () => {
+    for (const name of SCENARIOS) {
+      const api = createFakeApi(name, { now: NOW });
+      const repos = new Set(api.fake.world.factories.map((f) => f.config.repo));
+      for (const a of await api.views.listApprovals()) {
+        for (const repo of [a.repo, ...(a.proposal?.runs.map((r) => r.repo) ?? [])]) {
+          if (repo !== null) expect(repos.has(repo), `${name} ${a.approval_id}: ${repo}`).toBe(true);
+        }
+      }
+    }
+  });
+
   it("moves runsInFlight along when advanced: states change, the stream emits, a PR lands", async () => {
     const api = createFakeApi("runsInFlight", { now: NOW });
     const working = (await api.runs.list()).data!.find((r) => r.state === "running")!;
