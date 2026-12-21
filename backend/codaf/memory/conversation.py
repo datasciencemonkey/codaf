@@ -128,6 +128,36 @@ async def ensure_owner_conversation(
     return conversation_id
 
 
+async def load_genie_conversation(
+    conn: DbTarget, *, owner: str, conversation_id: str
+) -> str | None:
+    """The Genie One conversation the owner's one conversation continues (#206, #221)."""
+    async with acquire_connection(conn) as db:
+        cur = await db.execute(
+            """
+            SELECT genie_conversation_id FROM codaf.conversations
+            WHERE conversation_id = %s AND launched_by = %s
+            """,
+            (conversation_id, owner),
+        )
+        row = await cur.fetchone()
+    return str(row[0]) if row and row[0] else None
+
+
+async def save_genie_conversation(
+    conn: DbTarget, *, owner: str, conversation_id: str, genie_conversation_id: str
+) -> None:
+    async with acquire_connection(conn) as db:
+        await db.execute(
+            """
+            UPDATE codaf.conversations
+            SET genie_conversation_id = %s, updated_at = NOW()
+            WHERE conversation_id = %s AND launched_by = %s
+            """,
+            (genie_conversation_id, conversation_id, owner),
+        )
+
+
 class ConversationSummaryStore:
     """Owner-scoped reads and writes of ``codaf.conversation_summaries`` and ``codaf.turns``."""
 

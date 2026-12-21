@@ -1,11 +1,13 @@
 """MainAgent tools for the embedded Agent Bricks agent (#182, spec §5.1 table).
 
 * **Parity tools** (``render_surface``, ``draft_tickets``, ``list_factories``, ``query_runs``,
-  ``get_run``, ``list_sandboxes``, ``genie_ask``, ``invoke_mcp_tool``) are the orchestrator's own
+  ``get_run``, ``list_sandboxes``, ``invoke_mcp_tool``) are the orchestrator's own
   bounded tool closures, bridged unchanged into OpenAI Agents SDK ``FunctionTool``s: same names,
   same JSON schemas, same per-turn context (owner, OBO token, A2UI engine, read allowlist and
   write-approval queue). Parity is by construction; their rules are tested in
   ``tests/test_orchestrator*.py`` and ``tests/test_genie_and_a2ui.py``.
+* **Genie One** (#221): ``genie_ask`` is the agent's own tool (``build_genie_tool``), so the agent
+  routes data questions itself: no modes, and its turns land in ``codaf.turns``.
 * **New tools**: ``dispatch_run`` (#221: proposes one run on a public repo named in chat; never
   approves, launches, or changes an approved ticket or a factory config), ``run_status``
   (read-only), ``read_evidence`` (the stored evidence pack summary, #187), and the read-only
@@ -16,12 +18,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
 from agents import FunctionTool, RunContextWrapper
 
+from codaf.a2ui.engine import A2UIValidationError
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.db.repos import (
     CHAT_ISSUE_BASE,
@@ -33,10 +37,14 @@ from codaf.db.repos import (
     IntakeRepo,
 )
 from codaf.evidence.store import load_evidence_summary
+from codaf.genie.client import GenieAuthRequiredError, build_genie_a2ui_blocks, mcp_http_status
 from codaf.github.parser import compute_ticket_hash
 from codaf.github.public_repo import PublicRepo, lookup_public_repo, repo_slug
 from codaf.llm.orchestrator import cap_tool_result
+from codaf.memory.conversation import load_genie_conversation, save_genie_conversation
 from codaf.skills.mcp import skills_tool_call
+
+logger = logging.getLogger(__name__)
 
 DISPATCH_SOURCE = MAIN_AGENT_INTAKE_SOURCE
 
@@ -301,6 +309,113 @@ def _proposed(intake_id: int, slug: str, intent: str) -> dict[str, Any]:
             "Gate still decides when an approved run starts."
         ),
     }
+
+
+# The route's old direct Genie call waited this long; real Genie One answers take 10–60 s.
+GENIE_MAX_POLLS = 35
+GENIE_POLL_INTERVAL_SECONDS = 0.5
+# A continued Genie conversation that is gone or expired; anything else is never asked twice
+_STALE_GENIE_STATUSES = frozenset({400, 404, 410})
+_GENIE_NOTE = (
+    "PartyFact already shows this answer to the owner as a Genie One card (text, table, SQL): "
+    "reply with a short summary, never a copy of the table."
+)
+
+
+def build_genie_tool(
+    conn: DbTarget,
+    *,
+    genie: Any,
+    a2ui: Any,
+    owner_user: str,
+    team_id: str,
+    mode: str,
+    factory_id: str | None,
+    obo_token: str | None,
+    conversation_id: str,
+    emitted: list[dict[str, Any]],
+    secrets: tuple[str, ...] = (),
+) -> FunctionTool:
+    """#221: Genie One as the main agent's own tool (there are no modes any more).
+
+    Same OBO rule as the route's old direct call: ``obo_token`` is the request's, and the
+    client falls back to the secure-code session only when there is none. The owner's one
+    conversation continues one Genie conversation (its id on ``codaf.conversations``); a stale
+    one (400/404/410) is replaced once with a fresh one. Genie's answer becomes its usual card
+    (``build_genie_a2ui_blocks``) and goes back to the model as untrusted tool output.
+    """
+
+    async def _ask_once(question: str, genie_conversation: str | None) -> dict[str, Any]:
+        return await genie.ask_and_poll(
+            question=question,
+            team_id=team_id,
+            owner_user=owner_user,
+            factory_id=factory_id,
+            obo_token=obo_token,
+            conversation_id=genie_conversation,
+            max_polls=GENIE_MAX_POLLS,
+            poll_interval_seconds=GENIE_POLL_INTERVAL_SECONDS,
+        )
+
+    async def _ask(args: dict[str, Any]) -> dict[str, Any]:
+        question = str(args.get("question") or "").strip()
+        if not question:
+            raise ValueError("question is required")
+        if genie is None:
+            return {"status": "unavailable", "reason": "Genie One is not wired in this app"}
+        prior = await load_genie_conversation(
+            conn, owner=owner_user, conversation_id=conversation_id
+        )
+        try:
+            try:
+                res = await _ask_once(question, prior)
+            except RuntimeError as exc:
+                if not prior or mcp_http_status(exc) not in _STALE_GENIE_STATUSES:
+                    raise
+                logger.warning(
+                    "Genie conversation failed (HTTP %s); asking in a new one", mcp_http_status(exc)
+                )
+                res = await _ask_once(question, None)
+        except GenieAuthRequiredError:
+            return {"status": "auth_required", "detail": "Genie One needs a Databricks sign-in."}
+        except RuntimeError as exc:  # every MCP failure; capped, and redacted by _json_tool
+            return {
+                "status": "genie_error",
+                "http_status": mcp_http_status(exc),
+                "detail": str(exc)[:300],
+            }
+        except httpx.HTTPError as exc:
+            return {
+                "status": "genie_error",
+                "detail": f"Genie One unreachable ({type(exc).__name__})",
+            }
+        new_conversation = str(res.get("conversation_id") or "").strip()
+        if new_conversation and new_conversation != prior:
+            await save_genie_conversation(
+                conn,
+                owner=owner_user,
+                conversation_id=conversation_id,
+                genie_conversation_id=new_conversation,
+            )
+        try:
+            emitted.append(
+                a2ui.create_structured_surface(
+                    title="Genie One", mode=mode, blocks=build_genie_a2ui_blocks(res)
+                )
+            )
+        except A2UIValidationError:
+            logger.warning("Genie One card failed validation; the agent still gets the answer")
+        return {**res, "note": _GENIE_NOTE}
+
+    return _json_tool(
+        "genie_ask",
+        "Ask Databricks Genie One a read-only question about the owner's data or workspace "
+        "(tables, metrics, SQL). Follow-ups continue the same Genie conversation.",
+        {"question": {"type": "string", "description": "The data question, in plain words."}},
+        ["question"],
+        _ask,
+        secrets,
+    )
 
 
 async def run_status(conn: DbTarget, *, run_id: str) -> dict[str, Any]:
