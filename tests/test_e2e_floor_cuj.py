@@ -35,9 +35,10 @@ workstation, Home/Launch, secure-code and v1-loop CUJs into it (Floorplan spec Â
   route and SSE stream, the panel stretches to Wide over the dimmed, inert Floor without taking
   focus, the next (narrow) reply brings it back to the dock, and on a phone the pill opens into
   a bottom sheet.
-- The Agent sheet (S5, #223), signed in on an in-memory Unity Catalog (``FakeUc``): choose where
-  skills are stored, turn on the built-in skills (the 57 publish), add a SKILL.md upload, read
-  it as plain text and approve it (bound to ``bundle_sha256``), then pause new runs.
+- The Agent sheet (S5, #223), signed in on an in-memory Unity Catalog (``FakeUc``): the 57
+  built-in skills are in use before any catalog is chosen, and nothing of them is published
+  (#264); choose where skills are stored, add a SKILL.md upload, read it as plain text and
+  approve it (bound to ``bundle_sha256``), then pause new runs.
 - The first session (S6 #224, end to end since S9 #249), on an empty install: connect (both
   sign-ins inline on the tutorial's stage; a wrong confirmation code says the tries left) ->
   ask (the embedded Agent Bricks main agent drafts the run with the real ``dispatch_run``) ->
@@ -1357,20 +1358,16 @@ def test_floor_agent_sheet_in_real_chrome(
             sheet = page.get_by_role("dialog", name="Agent")
             said = sheet.locator(".fp-sheet-said").first
 
+            # #264: the built-in skills are in use before any catalog, with nothing to turn on
+            expect(sheet.locator(".fp-rack-slot[data-status=in_use]")).to_have_count(57)
+            expect(sheet.locator(".fp-rack-slot[data-status=off]")).to_have_count(0)
+            expect(sheet.get_by_role("button", name="Turn on built-in skills")).to_have_count(0)
+
             # Where skills are stored: open by default while unchosen; the schema is the owner's
-            turn_on = sheet.get_by_role("button", name="Turn on built-in skills")
-            expect(turn_on).to_be_disabled()
             sheet.get_by_role("textbox", name="Catalog").fill("main")
             sheet.get_by_role("button", name="Save", exact=True).click()
             expect(said).to_have_text("Saved.")
             expect(sheet.locator(".fp-where-value")).to_have_text("main.partyfact_owner_201")
-
-            # One click publishes the 57 built-in skills; the sheet reads again until they're on
-            turn_on.click()
-            expect(said).to_have_text(
-                "Built-in skills are on. The agent in chat can read them now.", timeout=30_000
-            )
-            expect(sheet.locator(".fp-rack-slot[data-status=off]")).to_have_count(0)
 
             # Add a skill: an upload, checked, then read as plain text and approved
             sheet.get_by_role("button", name="Add a skill").click()
@@ -1420,13 +1417,12 @@ def test_floor_agent_sheet_in_real_chrome(
 
         state = _skills_state(pg_dsn)
     reviewed = bundle_from_files([("SKILL.md", _LINT_MD)]).sha256
-    assert state["settings"] == ("main", "partyfact_owner_201", "published")
+    # Only the owner's added skill reached their catalog: the built-ins were never published
+    assert state["settings"] == ("main", "partyfact_owner_201", None)
     assert state["additions"] == [
         ("cuj-lint", "published", "main.partyfact_owner_201.cuj-lint", reviewed)
     ]
-    finalized = {name for name, row in uc.skills.items() if row.get("finalize_time")}
-    assert "main.partyfact_owner_201.cuj-lint" in finalized
-    assert len(finalized) == 58
+    assert set(uc.skills) == {"main.partyfact_owner_201.cuj-lint"}
     seen.assert_clean()
 
 
