@@ -1,8 +1,9 @@
 # Embedded Agent Bricks Main Agent (#182)
 
 `CODAF_MAIN_AGENT=agentbricks` runs chat turns through `codaf.agentbricks.agent.AgentBricksMainAgent`,
-an embedded Agent Bricks `DurableAgentServer` with the OpenAI Agents SDK. The default (and the
-Marketplace target) stays `orchestrator` (`llm/orchestrator.py`); the `dev` target opts in.
+an embedded Agent Bricks `DurableAgentServer` with the OpenAI Agents SDK. Since #257 it is the
+default on every target, Marketplace included (`agentbricks-only-257.md`); `orchestrator`
+(`llm/orchestrator.py`) remains only until it retires.
 
 ## Research findings (package source read 2026-12-19, never executed from the download dir)
 - **Package:** `databricks-agentbricks` **0.14.0** on PyPI (Databricks, `Requires-Python >=3.10`,
