@@ -22,7 +22,7 @@ from codaf.api.views import TurnView
 from codaf.db.pool import request_db_connection
 from codaf.genie.client import GenieAuthRequiredError, build_genie_a2ui_blocks, mcp_http_status
 from codaf.interfaces.main_agent import MainAgent, MainAgentEventKind, MainAgentTurn
-from codaf.memory.conversation import owner_conversation_id, turn_links
+from codaf.memory.conversation import current_conversation_id, owner_conversation_id, turn_links
 from codaf.memory.preferences import PreferenceError, PreferenceStore
 
 logger = logging.getLogger(__name__)
@@ -255,6 +255,24 @@ async def _drive_main_agent_turn(
     raise RuntimeError("main agent turn ended without DONE")
 
 
+def conversation_lock(app: Any) -> asyncio.Lock:
+    """#303: the turn route reads the current conversation and records its turn as in flight
+    under this lock, and New conversation checks for turns in flight and moves the pointer under
+    it, so a reply never lands in a conversation that already ended (one process, one owner)."""
+    lock: asyncio.Lock | None = getattr(app.state, "conversation_lock", None)
+    if lock is None:
+        lock = app.state.conversation_lock = asyncio.Lock()
+    return lock
+
+
+def main_agent_turns_in_flight(app: Any) -> set[str]:
+    """The surface ids of the main agent's turns still running (#303)."""
+    turns: set[str] | None = getattr(app.state, "main_agent_turns_in_flight", None)
+    if turns is None:
+        turns = app.state.main_agent_turns_in_flight = set()
+    return turns
+
+
 def _tracked_tasks(request: Request) -> set[asyncio.Task[Any]]:
     tasks: set[asyncio.Task[Any]] | None = getattr(request.app.state, "a2ui_turn_tasks", None)
     if tasks is None:
@@ -283,13 +301,19 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
         obo = request.headers.get("x-forwarded-access-token")
         surface_id = engine.begin_async_surface()
         # #206: with the main agent there are no threads. Every turn (Genie mode included)
-        # appends to the owner's one conversation, whatever id the client sent.
+        # appends to the owner's current conversation (#303), whatever id the client sent.
         client_conv = "" if main_agent is not None else (payload.conversation_id or "").strip()
-        conv_id = (
-            owner_conversation_id(owner)
-            if main_agent is not None
-            else client_conv or f"conv_{uuid.uuid4().hex[:12]}"
-        )
+        conv_id = client_conv or f"conv_{uuid.uuid4().hex[:12]}"
+        in_flight = main_agent_turns_in_flight(request.app)
+        if main_agent is not None:
+            async with conversation_lock(request.app):
+                async with request_db_connection(request, required=False) as c_conn:
+                    conv_id = (
+                        await current_conversation_id(c_conn, owner=owner)
+                        if c_conn is not None
+                        else owner_conversation_id(owner)
+                    )
+                in_flight.add(surface_id)
 
         async def _push_ephemeral(env: dict[str, Any]) -> None:
             engine.push_existing_envelope(surface_id, env)
@@ -495,6 +519,8 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
         task = asyncio.create_task(_run_background_turn(), name=f"codaf-a2ui-{surface_id}")
         tasks.add(task)
         task.add_done_callback(tasks.discard)
+        # Even a task cancelled before it ran is no longer in flight
+        task.add_done_callback(lambda _done: in_flight.discard(surface_id))
         return JSONResponse(
             status_code=202,
             content={

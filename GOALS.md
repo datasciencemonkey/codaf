@@ -31,7 +31,7 @@ Non-goals. These are decided:
 - a second main agent: Agent Bricks is the only one;
 - runs inside the app;
 - factories to register: repos come from chat;
-- chat threads: one conversation, with memory in Lakebase; the runs are the history;
+- a thread list: one current conversation, with memory in Lakebase, and the runs are the history; starting a fresh one is optional (New conversation), and earlier ones stay read-only;
 - per-skill switches: built-in skills are on by default, with one switch for the whole pack;
 - the browser terminal: hidden for now, to come back later.
 
