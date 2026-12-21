@@ -12,7 +12,7 @@ export function AgentSheet({ view, onTogglePause }: { view: AgentView | null; on
   const { builtin, worker } = view;
   const builtinLine =
     builtin.state === "on"
-      ? `Built-in skills are on (${builtin.count}).`
+      ? "Built-in skills are on."
       : builtin.state === "turning_on"
         ? "Turning on built-in skills…"
         : "Built-in skills are off.";
