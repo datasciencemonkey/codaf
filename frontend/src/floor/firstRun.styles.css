@@ -25,14 +25,6 @@
   }
 }
 
-/*
- * The agent panel's pill (S2, #210) has nothing to say before the first message, and a second
- * composer would split the one action: while the stage owns the composer, the pill stays out.
- */
-.fp-shell:has(.fp-first[data-mode="stage"]) .fp-agent[data-size="pill"] {
-  display: none;
-}
-
 /* ---------------------------------------------------------------- the stage */
 
 .fp-first[data-mode="stage"] {

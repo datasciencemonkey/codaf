@@ -1,4 +1,4 @@
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useRef } from "react";
 
 /**
  * The one seam between the first-run composer (S6, #224) and the agent panel (S2, #210), which
@@ -17,40 +17,25 @@ export interface AgentHandoff {
   from: DOMRect | null;
 }
 
-/** Resolves true once the message is sent (the backend accepted the turn). */
+/**
+ * Resolves true once the panel has the message: it is sent, or it sits in the panel with the
+ * panel's own error and "Try again". False when the panel could not take it at all.
+ */
 export type AgentReceiver = (handoff: AgentHandoff) => Promise<boolean>;
 
 let receiver: AgentReceiver | null = null;
-const listeners = new Set<() => void>();
-
-function setReceiver(next: AgentReceiver | null) {
-  receiver = next;
-  for (const listener of listeners) listener();
-}
 
 /** The agent panel: receive the first-run composer's message while mounted. */
-export function useAgentReceiver(receive: AgentReceiver | null): void {
+export function useAgentReceiver(receive: AgentReceiver): void {
   const latest = useRef(receive);
   latest.current = receive;
-  const enabled = receive !== null;
   useEffect(() => {
-    if (!enabled) return;
-    const mine: AgentReceiver = (handoff) => latest.current?.(handoff) ?? Promise.resolve(false);
-    setReceiver(mine);
+    const mine: AgentReceiver = (handoff) => latest.current(handoff);
+    receiver = mine;
     return () => {
-      if (receiver === mine) setReceiver(null);
+      if (receiver === mine) receiver = null;
     };
-  }, [enabled]);
-}
-
-function subscribe(onChange: () => void) {
-  listeners.add(onChange);
-  return () => listeners.delete(onChange);
-}
-
-/** Whether an agent panel is mounted to take the hand-off. */
-export function useAgentReceiverPresent(): boolean {
-  return useSyncExternalStore(subscribe, () => receiver !== null, () => false);
+  }, []);
 }
 
 /** Hand the owner's message to the agent panel; false when none is mounted or it wasn't sent. */

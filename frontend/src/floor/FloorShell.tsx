@@ -235,6 +235,7 @@ export function FloorShell() {
         allowedHosts={allowedHosts}
         agent={agent.view?.agent ?? null}
         agentDock={route.agentDock}
+        held={firstRun.holdsPanel}
         onFocusRun={(runId) => navigate({ focusedRunId: runId })}
         onOpenSettings={() => navigate({ overlay: "agent" })}
       />

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ApprovalView, ConnectionsView, RunsView } from "../api/types";
 import type { LiveSlice, Session } from "../state/useSession";
 import { useView } from "../state/useView";
-import { handOffToAgent, useAgentReceiverPresent } from "./agentHandoff";
+import { handOffToAgent } from "./agentHandoff";
 import { firstRunGate, firstRunStep, type FirstRunMemory, type FirstRunStep } from "./firstRunStep";
 
 /** Spec §2.9: once the tutorial ends or is skipped it never returns in this browser. */
@@ -39,11 +39,16 @@ export interface FirstRunState {
    */
   stage: boolean;
   step: FirstRunStep | null;
+  /**
+   * The agent panel waits: the stage owns the composer, or this browser may still be on its
+   * first run and the runs have not been read yet (so the panel never flashes in and out).
+   */
+  holdsPanel: boolean;
   /** The conversation read, bound into the session's refresh until the tutorial is over. */
   slices: readonly LiveSlice[];
   sending: boolean;
   sendError: string | null;
-  /** Send the owner's first message: to the agent panel when one is mounted. */
+  /** Hand the owner's first message to the agent panel, which sends it. */
   send(text: string, from: DOMRect | null): Promise<boolean>;
   /** "Skip the walkthrough": it ends for good. */
   skip(): void;
@@ -56,9 +61,9 @@ export interface FirstRunState {
  * already reads plus the owner's conversation (`GET /api/conversation`), which it reads only
  * until the tutorial is over.
  *
- * The first message goes through the agent panel (`agentHandoff.ts`) whenever one is mounted,
- * so there is one send path and one conversation. With no panel on the page it is sent through
- * the existing turn write (`api.conversation.sendTurn`), so the tutorial still works on its own.
+ * The first message is handed to the agent panel (`agentHandoff.ts`), which sends it through
+ * its own conversation: one send path, one conversation, and the panel keeps the reply (and its
+ * "Try again") from there on.
  */
 export function useFirstRun(
   session: Session,
@@ -68,7 +73,7 @@ export function useFirstRun(
     connections,
   }: { runs: RunsView | null; pending: readonly ApprovalView[]; connections: ConnectionsView | null }
 ): FirstRunState {
-  const { api, csrfToken, refreshAll } = session;
+  const { api } = session;
   const [memory, setMemory] = useState(readMemory);
   const conversation = useView(useCallback(() => api.views.getConversation(), [api]), { poll: true });
   const gate = firstRunGate(memory, runs);
@@ -108,7 +113,6 @@ export function useFirstRun(
     if (collected) remember("done");
   }, [collected]);
 
-  const present = useAgentReceiverPresent();
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const inFlight = useRef(false);
@@ -119,19 +123,8 @@ export function useFirstRun(
       setSending(true);
       setSendError(null);
       try {
-        let error: string | null = null;
-        if (present) {
-          if (!(await handOffToAgent({ text, from }))) error = SEND_FAILED;
-        } else {
-          const reply = await api.conversation.sendTurn(
-            { mode: "plan_coding", prompt: text, factory_id: null, conversation_id: null },
-            csrfToken
-          );
-          if (!reply.ok) error = reply.error || SEND_FAILED;
-          else void refreshAll();
-        }
-        if (error) {
-          setSendError(error);
+        if (!(await handOffToAgent({ text, from }))) {
+          setSendError(SEND_FAILED);
           return false;
         }
         // The backend accepted the turn: the composer has gone to the agent
@@ -146,7 +139,7 @@ export function useFirstRun(
         setSending(false);
       }
     },
-    [present, api, csrfToken, refreshAll, conversation.slice]
+    [conversation.slice]
   );
 
   const skip = useCallback(() => {
@@ -160,6 +153,7 @@ export function useFirstRun(
   return {
     active,
     stage: active && !asked && !handedOff,
+    holdsPanel: (active && !asked && !handedOff) || (gate === "wait" && memory !== "done"),
     step: active ? step : null,
     slices: memory === "done" ? [] : [conversation.slice],
     sending,
