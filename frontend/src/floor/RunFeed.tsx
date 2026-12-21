@@ -16,6 +16,7 @@ const STATUS: Record<RunEvents["status"], string> = {
   live: "Live",
   reconnecting: "Reconnecting…",
   ended: "Ended",
+  failed: "Couldn't connect",
 };
 
 const GUARD_WORD: Record<NonNullable<RunEventView["guardrail"]>, string> = {
@@ -28,13 +29,15 @@ const GUARD_WORD: Record<NonNullable<RunEventView["guardrail"]>, string> = {
 const FOLLOW_SLACK_PX = 24;
 
 export function RunFeed({ events, status }: RunEvents) {
-  const listRef = useRef<HTMLOListElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
   const following = useRef(true);
 
+  // Keyed on the newest event, not the count: at the 500-line cap the count stops changing
+  const newest = events.at(-1)?.key;
   useLayoutEffect(() => {
     const list = listRef.current;
     if (list && following.current) list.scrollTop = list.scrollHeight;
-  }, [events.length]);
+  }, [newest]);
 
   const onScroll = () => {
     const list = listRef.current;
@@ -42,10 +45,16 @@ export function RunFeed({ events, status }: RunEvents) {
   };
 
   const empty =
-    status === "connecting" ? "Connecting…" : status === "ended" ? "Nothing was recorded for this run." : "Nothing yet.";
+    status === "connecting"
+      ? "Connecting…"
+      : status === "ended"
+        ? "Nothing was recorded for this run."
+        : status === "failed"
+          ? "Couldn't connect to this run's activity."
+          : "Nothing yet.";
 
   return (
-    <section className="fp-feed" aria-label="Activity">
+    <section className="fp-feed">
       <div className="fp-feed-head">
         <span className="fp-label">Activity</span>
         <span className="fp-feed-status" data-status={status} role="status">
@@ -55,17 +64,19 @@ export function RunFeed({ events, status }: RunEvents) {
       {events.length === 0 ? (
         <p className="fp-feed-empty">{empty}</p>
       ) : (
-        <ol className="fp-feed-list" ref={listRef} onScroll={onScroll} role="log" aria-label="Activity" tabIndex={0}>
-          {events.map((e, i) => (
-            <li key={`${e.seq}:${i}`} className="fp-feed-row" data-guardrail={e.guardrail ?? undefined}>
-              <time className="fp-feed-time" dateTime={e.at || undefined}>
-                {clockTime(e.at, true) ?? ""}
-              </time>
-              <span className="fp-feed-kind">{e.guardrail ? GUARD_WORD[e.guardrail] : e.kind}</span>
-              <span className="fp-feed-text">{e.text}</span>
-            </li>
-          ))}
-        </ol>
+        <div className="fp-feed-list" ref={listRef} onScroll={onScroll} role="log" aria-label="Activity" tabIndex={0}>
+          <ol className="fp-feed-rows">
+            {events.map((e) => (
+              <li key={e.key} className="fp-feed-row" data-guardrail={e.guardrail ?? undefined}>
+                <time className="fp-feed-time" dateTime={e.at || undefined}>
+                  {clockTime(e.at, true) ?? ""}
+                </time>
+                <span className="fp-feed-kind">{e.guardrail ? GUARD_WORD[e.guardrail] : e.kind}</span>
+                <span className="fp-feed-text">{e.text}</span>
+              </li>
+            ))}
+          </ol>
+        </div>
       )}
     </section>
   );

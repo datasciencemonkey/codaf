@@ -314,8 +314,18 @@
   color: var(--warn);
 }
 
-.fp-feed-status:is([data-status="connecting"], [data-status="reconnecting"])::before {
+.fp-feed-status[data-status="failed"] {
+  color: var(--warn);
+}
+
+.fp-feed-status:is([data-status="connecting"], [data-status="reconnecting"], [data-status="failed"])::before {
   background: transparent;
+}
+
+.fp-feed-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 .fp-feed-list {
@@ -323,7 +333,6 @@
   padding: var(--space-1) 0;
   max-height: 216px;
   overflow-y: auto;
-  list-style: none;
   border-top: 1px solid var(--rule);
   font-family: var(--font-mono);
   font-size: 12px;
@@ -1113,6 +1122,16 @@
 
   .fp-feed-kind {
     display: none;
+  }
+
+  /* A guardrail line keeps its word on a phone (never colour alone): word, then text, under the time */
+  .fp-feed-row[data-guardrail] .fp-feed-kind {
+    display: block;
+    grid-column: 2;
+  }
+
+  .fp-feed-row[data-guardrail] .fp-feed-text {
+    grid-column: 2;
   }
 
   .fp-chip,

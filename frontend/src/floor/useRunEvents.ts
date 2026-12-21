@@ -9,12 +9,18 @@ import { readRunEvent } from "./runEvents";
  * run's stream through `api.runs.openStream` while `runId` is set and closes it when the bay is
  * unfocused. The run's end (`event: end`, or the contract's `run_end` frame) closes the stream
  * before the browser can reconnect. A dropped stream says "Reconnecting…" and reopens with a
- * backoff; the server replays from the start, and a payload already shown is skipped.
+ * backoff; the server replays from the start, and an event already shown is skipped by its SSE
+ * id (`<event_id>` for a row, `f:<n>` for an events.jsonl line), or by its payload where a
+ * stream has no ids. Five failures in a row with nothing received (a 404 or a 401 looks the
+ * same to an EventSource) stop the retries: "Couldn't connect".
  */
-export type FeedStatus = "connecting" | "live" | "reconnecting" | "ended";
+export type FeedStatus = "connecting" | "live" | "reconnecting" | "ended" | "failed";
+
+/** An event with the key it keeps for as long as it is on screen. */
+export type FeedEvent = RunEventView & { key: string };
 
 export interface RunEvents {
-  events: RunEventView[];
+  events: FeedEvent[];
   status: FeedStatus;
   /** The state the stream ended with; null until it ends (or when the run is gone). */
   endState: RunState | null;
@@ -22,7 +28,8 @@ export interface RunEvents {
 
 /** The newest events kept on screen: the feed is a tail, not an archive. */
 const MAX_EVENTS = 500;
-const RETRY_MS = [1_000, 2_000, 4_000, 8_000, 15_000];
+/** The waits before each reopen; one more failure after the last gives up. */
+const RETRY_MS = [1_000, 2_000, 4_000, 8_000];
 
 const EMPTY: RunEvents = { events: [], status: "connecting", endState: null };
 
@@ -50,14 +57,21 @@ export function useRunEvents(runId: string | null): RunEvents {
     const update = (fn: (feed: RunEvents) => RunEvents) =>
       setState((prev) => (prev.runId === runId ? { runId, feed: fn(prev.feed) } : prev));
 
-    const add = (payloads: string[]) => {
-      const fresh = payloads.filter((p) => !seen.has(p));
-      if (!fresh.length) return update((f) => (f.status === "live" ? f : { ...f, status: "live" }));
-      fresh.forEach((p) => seen.add(p));
+    let count = 0;
+    /** Payloads with their SSE ids ("" when the stream sends none). */
+    const add = (frames: { data: string; id: string }[]) => {
+      const fresh: FeedEvent[] = [];
+      for (const { data, id } of frames) {
+        const seenKey = id ? `id:${id}` : `raw:${data}`;
+        if (seen.has(seenKey)) continue;
+        seen.add(seenKey);
+        count += 1;
+        fresh.push({ ...readRunEvent(data, count), key: id ? `id:${id}` : `n:${count}` });
+      }
       update((f) => ({
         ...f,
         status: "live",
-        events: [...f.events, ...fresh.map((p, i) => readRunEvent(p, f.events.length + i + 1))].slice(-MAX_EVENTS),
+        events: fresh.length ? [...f.events, ...fresh].slice(-MAX_EVENTS) : f.events,
       }));
     };
 
@@ -75,7 +89,7 @@ export function useRunEvents(runId: string | null): RunEvents {
         void api.runs.readTranscript(runId).then((reply) => {
           if (done || !reply.ok) return;
           const { lines, endState } = parseSseTranscript(reply.data ?? "");
-          add(lines);
+          add(lines.map((data) => ({ data, id: "" })));
           done = true;
           update((f) => ({ ...f, status: "ended", endState: endStateOf(endState) }));
         });
@@ -88,7 +102,8 @@ export function useRunEvents(runId: string | null): RunEvents {
       };
       source.addEventListener("run_event", (ev) => {
         failures = 0;
-        add([String((ev as MessageEvent).data ?? "")]);
+        const msg = ev as MessageEvent;
+        add([{ data: String(msg.data ?? ""), id: msg.lastEventId ?? "" }]);
       });
       for (const type of ["end", "run_end"]) {
         source.addEventListener(type, (ev) => end(String((ev as MessageEvent).data ?? "")));
@@ -96,9 +111,14 @@ export function useRunEvents(runId: string | null): RunEvents {
       source.onerror = () => {
         source.close();
         if (done) return;
-        update((f) => ({ ...f, status: "reconnecting" }));
-        retry = window.setTimeout(open, RETRY_MS[Math.min(failures, RETRY_MS.length - 1)]);
         failures += 1;
+        if (failures > RETRY_MS.length) {
+          done = true;
+          update((f) => ({ ...f, status: "failed" }));
+          return;
+        }
+        update((f) => ({ ...f, status: "reconnecting" }));
+        retry = window.setTimeout(open, RETRY_MS[failures - 1]);
       };
     };
 

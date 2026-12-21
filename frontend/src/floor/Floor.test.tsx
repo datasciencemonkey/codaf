@@ -60,7 +60,7 @@ describe("Floor runs surface", () => {
     fireEvent.click(within(region(/^Working/)).getByRole("button", { name: "acme/connector · check the User-Agent" }));
     expect(window.location.hash).toBe("#floor/run/run_08conn");
     const detail = screen.getByRole("region", { name: "Run 08" });
-    await waitFor(() => expect(within(detail).getByRole("log", { name: "Activity" }).children.length).toBe(3));
+    await waitFor(() => expect(within(detail).getByRole("log", { name: "Activity" }).querySelectorAll("li").length).toBe(3));
     fireEvent.keyDown(document, { key: "Escape" });
     expect(window.location.hash).toBe("#floor");
     expect(screen.queryByRole("region", { name: "Run 08" })).toBeNull();

@@ -71,7 +71,7 @@ describe("RunBay", () => {
     expect(within(detail).getByText("Sandbox pf-run-08 · running")).toBeTruthy();
     expect(within(detail).getByText("No Omni session")).toBeTruthy();
     await act(async () => {});
-    expect(within(detail).getByRole("log", { name: "Activity" }).children).toHaveLength(3);
+    expect(within(detail).getByRole("log", { name: "Activity" }).querySelectorAll("li")).toHaveLength(3);
 
     fireEvent.click(screen.getByRole("button", { name: "Close run 08" }));
     expect(onFocus).toHaveBeenCalledWith(null);
