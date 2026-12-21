@@ -15,10 +15,10 @@ export interface AttentionApi {
     expected: { body_hash: string; paths: string[] | null; depends_on: number[] | null },
     csrf: string
   ): Promise<Reply<TicketLaunch>>;
-  /** Every ticket of a main-agent proposal, all or none (#184). */
+  /** Every ticket of a main-agent proposal, all or none (#184), at what the owner read. */
   approveProposal(
     intakeId: number,
-    tickets: readonly ProposalTicket[],
+    tickets: readonly ProposalTicketBinding[],
     csrf: string
   ): Promise<Reply<ProposalLaunch>>;
   dismissProposal(intakeId: number, csrf: string): Promise<Reply<unknown>>;
@@ -31,6 +31,9 @@ export interface AttentionApi {
   ): Promise<Reply<unknown>>;
   rejectMcpWrite(approvalId: string, csrf: string): Promise<Reply<unknown>>;
 }
+
+/** What approving a proposal's ticket binds to: the legacy card's ticket or a `ProposedRun`. */
+export type ProposalTicketBinding = Pick<ProposalTicket, "issue_number" | "body_hash" | "paths" | "depends_on">;
 
 export function parseAttention(body: unknown): AttentionList {
   const b = record(body) ?? {};
