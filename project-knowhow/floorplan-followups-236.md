@@ -20,9 +20,18 @@ Seventeen small fe- items that make the Floor use backend fields that are now li
     are not news.
   - Under turns, `AgentPanel`'s `TurnApproval` looks up an id only after the list has loaded and
     has neither a receipt nor a pending card for it.
+- **A local receipt hides only the same approval** (`pending` compares the receipt's
+  `createdAt` with the view's `created_at`). A flag's id is `flag:<run_id>`, so newer flags on a
+  dismissed run come back under the same id with a later `created_at`. They must wait again, and
+  in Needs you a card under an id wins over a receipt of it. Found by the #236 review: hiding by
+  id kept the newer flags out of sight, and the old "Dismissed" receipt up, until a reload.
+- **Lookups.** A lookup that fails on the network or with a 5xx is asked again on the next list
+  read; a 404 is final. One GET goes out per old turn that names an approval, with no concurrency
+  cap. That is fine at a single owner's scale; look ids up lazily if histories grow.
 - **Dismiss.** `api.runs.dismissFlags(runId, results_event_id)` dismisses flagged content.
-  - A 409 means newer flags arrived: "Newer flagged content arrived since you looked. Review it,
-    then dismiss." The re-read shows the newer flags.
+  - `dismiss_judge_flags` answers 409 in two cases. "Already dismissed" (another tab, a lost
+    reply) counts as done. Any other 409 means newer flags arrived: "Newer flagged content
+    arrived since you looked. Review it, then dismiss." The re-read shows the newer flags.
   - Flagged content sorts last in Needs you by `kind`. Sorting by `actions.length === 0` broke
     once flags gained `["dismiss"]`.
 - **Agent sheet.**
