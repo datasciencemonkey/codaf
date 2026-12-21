@@ -421,6 +421,16 @@ button.fp-card-bay {
     border-left: 0;
   }
 
+  /* With no side borders the crop marks stand on the screen's edges, not a pixel past them
+     (the page scrolled sideways by that pixel) */
+  .fp-cards .fp-row.fp-card::before {
+    left: 0;
+  }
+
+  .fp-cards .fp-row.fp-card::after {
+    right: 0;
+  }
+
   .fp-card-input {
     flex-basis: 100%;
     height: 44px;

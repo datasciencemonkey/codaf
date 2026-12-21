@@ -157,15 +157,21 @@ document.addEventListener('securitypolicyviolation', (e) => window.__csp.push(e.
 """
 
 # Nothing inside the Floor column or the top bar spills out of it, and the page never scrolls
-# sideways. [] means contained.
+# sideways. [] means contained. One thing overhangs on purpose (#293): a Needs you card's frame,
+# by its own padding (13 px; 16 px to the screen's edge on a phone), so that what is inside it
+# stands in the same columns as every row. What is inside a card is held to its frame.
 _FLOOR_VIOLATIONS_JS = """() => {
     const out = [];
     for (const box of document.querySelectorAll('.fp-bar, .fp-floor, .fp-home-col')) {
-        const b = box.getBoundingClientRect();
+        const column = box.getBoundingClientRect();
         for (const el of box.querySelectorAll('*')) {
             const r = el.getBoundingClientRect();
             if (r.width === 0 && r.height === 0) continue;
-            if (r.left < b.left - 1 || r.right > b.right + 1) {
+            const card = el.matches('.fp-cards .fp-card');
+            const frame = card ? null : el.closest('.fp-cards .fp-card');
+            const b = frame ? frame.getBoundingClientRect() : column;
+            const slack = card ? 17 : 1;
+            if (r.left < b.left - slack || r.right > b.right + slack) {
                 out.push(`${el.className?.baseVal ?? el.className ?? el.tagName} spills out of `
                     + `${box.className}: ${(el.textContent || '').trim().slice(0, 40)}`);
             }
@@ -1926,6 +1932,14 @@ def _check_floating_composer_265(browser: Any, origin: str, seen: _Seen, shots: 
         ctx.close()
 
 
+# The conveyor (#293): the belts drawn on rows, the belts switched on, and what really animates
+_BELTS_JS = """() => ({
+  rows: document.querySelectorAll('.fp-row .fp-belt').length,
+  live: document.querySelectorAll('.fp-belt[data-live]').length,
+  running: document.getAnimations().filter((a) => a.animationName === 'fp-belt-run').length,
+})"""
+_NO_BELT_LIVE = "() => document.querySelector('.fp-belt[data-live]') === null"
+
 _ARCHIVED_ROW = "section[data-section=archive] li.fp-archive-row"
 _ARCHIVE_CHAIN = re.compile(r"^Archive run \d+ and its other attempt$")
 _ARCHIVED_SAID = re.compile(r"^Run \d+ and its other attempt are in the Archive\.$")
@@ -2482,6 +2496,15 @@ def test_floor_first_session_in_real_chrome(
         # 4. Watch: the run works in its Sandbox. No Omni session yet: no link, never a dead one
         _until(page, _station_is("watch", "done"))
         assert bay.locator("[data-link=omni]").count() == 0
+        # The run really works, so its glyph is the conveyor and its belt runs, with the Working
+        # header's small one (#293). Under reduced motion both are a still frame: nothing animates
+        bay.locator(".fp-row-glyph .fp-belt[data-live]").wait_for()
+        assert page.evaluate(_BELTS_JS) == {"rows": 1, "live": 2, "running": 2}
+        page.emulate_media(reduced_motion="reduce")
+        page.wait_for_function(_NO_BELT_LIVE)
+        assert page.evaluate(_BELTS_JS) == {"rows": 1, "live": 0, "running": 0}
+        page.emulate_media(reduced_motion="no-preference")
+        bay.locator(".fp-row-glyph .fp-belt[data-live]").wait_for()
         matrix("3-working", _station_is("watch", "done"))
         _omni_registers(pg_dsn)
         omni = f"https://{WS}/omnigent/c/{OMNI_SESSION}?o={OMNI_WORKSPACE_ID}"
@@ -2512,6 +2535,11 @@ def test_floor_first_session_in_real_chrome(
         assert STEP_IN_WHY in ask.inner_text()
         assert ask.locator("a, img").count() == 0
         assert page.evaluate("() => window.__xss === undefined")
+        # The run waits on the owner, so no run is working: no conveyor is drawn, on the row or
+        # the Working header, and no animation is left (#293). Its glyph is the waiting ring
+        bay.locator(".fp-row-glyph .fp-mark[data-mark=waiting]").wait_for()
+        assert page.evaluate(_BELTS_JS) == {"rows": 0, "live": 0, "running": 0}
+        assert page.locator(".fp-belt").count() == 0
         matrix("5-step-in", _station_is("step_in", "current"))
         hold = ask.get_by_role("button", name="Hold to allow")
         hold.scroll_into_view_if_needed()
