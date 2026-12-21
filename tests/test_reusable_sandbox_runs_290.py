@@ -300,7 +300,7 @@ async def test_a_stopped_restarted_or_older_sandbox_is_retired_never_started_or_
     prepare = _ReusePrepare(state="drifted" if how == "drifted" else "intact")
     rig = _Rig(prepare=prepare, result={"status": "failed", "exit_code": 1})
     await _reuse(db_conn, rig)
-    if how in {"stopped", "restarted"}:  # idled out or stopped (any run's agent can stop it)
+    if how in {"stopped", "restarted"}:  # its 24 h cap, or a Stop (any run's agent can stop it)
         await rig.client.stop(BOX)
     if how == "restarted":  # and started again (the owner going in, or an agent's exec)
         await rig.client.start(BOX)
@@ -408,6 +408,7 @@ async def test_the_worker_creates_and_hardens_a_reusable_sandbox_once(
     box = await reusable.get_box_by_id(db_conn, created.sandbox_id)
     assert box is not None
     if case == "ok":
+        assert info.idle_timeout_seconds == 0  # never idle-stops (owner decision)
         assert box.status == "ready" and box.hardening is not None
         assert box.hardening.platform_updated_at == info.updated_at
         assert prepare.calls == ["harden"]

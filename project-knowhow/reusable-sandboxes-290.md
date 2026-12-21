@@ -68,8 +68,9 @@ Probe: `pf-spike-290-probe-*`, persistence on, deleted after.
   - `hardening` (JSONB) holds the bootstrap's attempt id, its pseudo run id `box-<hex>`, its run
     folder, the warehouse id, the sha256 of the install manifest it wrote, the kernel's boot id
     and the platform's `update_time`.
-  - An owner may have at most 3. They are created with persistence on and a 4 h idle timeout
-    (a stop is not a delete).
+  - An owner may have at most 3. They are created with persistence on and **no idle stop**
+    (owner decision: `inactivity_timeout` 0, accepted live as `"0s"`). One runs until the
+    platform's 24 h per-start cap or a Stop, and a stop is not a delete.
 - **`codaf.sandbox_settings`.** One row per owner (proxy id = `runs.launched_by`): `mode` is
   `new_each_run` or `reuse`, plus `sandbox_id`, enforced by a CHECK. A deleted or failed box
   sends the setting back to `new_each_run` (`fall_back_from`).
@@ -167,7 +168,7 @@ being created.
   and an earlier run can replace it. That breaks the judge in later runs, which then fail closed
   and deny.
 - **The token stays alive.** The box holds a token with the owner's full permissions (#238) for
-  as long as it runs, up to 4 h idle after each run and even after the owner signs out. PartyFact
+  as long as it runs, which is until its 24 h cap or a Stop (there is no idle stop), even after the owner signs out. PartyFact
   cannot stop or delete it while signed out: the owner can, from the workspace.
 - **The files may have changed.** Files the owner sees when going in may have been changed by
   later runs. The run folder and its published bundle are the record. Treat the terminal as
@@ -187,7 +188,7 @@ The `/tmp` harness drove the **real** `SandboxDispatcher.create_reusable`,
 
 | Step | Result |
 |---|---|
-| create and harden (ug upgrade, root bootstrap, boot id, update_time) | 21.7 s, RUNNING, persistence on, idle timeout 14400 s |
+| create and harden (ug upgrade, root bootstrap, boot id, update_time) | 21.7 s, RUNNING, persistence on (that run used a 4 h idle timeout; `0`, no idle stop, was then accepted live as `"0s"`) |
 | run 1, hello | `ok`, 42 s, its own Omni session, `hook_events.jsonl` in its own folder, Sandbox RUNNING after cleanup, no Omnigent process left |
 | run 2, hello | `ok`, 41 s, as above; `update_time` unchanged since the hardening |
 | Stop (22 s), then run 3 | refused in 0.8 s, `reusable_sandbox_retired` with the plain reason; the Sandbox stayed STOPPED (never started) and was not deleted |

@@ -39,15 +39,15 @@ STATUS_RETIRED = "retired"
 STATUS_DELETED = "deleted"
 # The states a run holds its Sandbox in (the worker's in-flight states, loop._IN_FLIGHT_STATES)
 BUSY_RUN_STATES = ("dispatched", "running", "publishing")
-# A few are plenty for one owner; each one runs (and costs) until it idles out
+# A few are plenty for one owner; each one runs (and costs) until its 24 h cap or a Stop
 MAX_REUSABLE_SANDBOXES = 3
-# Stopped after this long without a run or the owner in it. A stop is not a delete: persistence
-# keeps its home, and the next run starts it again (#290).
-REUSABLE_IDLE_TIMEOUT_SECONDS = 4 * 3600
+# Owner decision (2026-12-21): never idle-stop. 0 turns the platform's inactivity stop off
+# (accepted live, spec reads "0s"), so it runs until the platform's 24 h per-start cap or a Stop.
+REUSABLE_IDLE_TIMEOUT_SECONDS = 0
 REASON_MAX_CHARS = 500
 _GO_IN = " It keeps its files for you to look at; delete it when you're done, and create another"
 RETIRED_STOPPED = (
-    "It stopped (idle, its 24-hour limit, or a Stop), and a restart gives back root access in it"
+    "It stopped (its 24-hour limit, or a Stop), and a restart gives back root access in it"
     " while earlier runs' files are still there, so PartyFact no longer runs in it." + _GO_IN
 )
 RETIRED_RESTARTED = (

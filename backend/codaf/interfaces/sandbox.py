@@ -185,9 +185,11 @@ class SandboxSpec:
             self.idle_timeout_seconds, int
         ):
             raise TypeError("idle_timeout_seconds must be an int")
-        if not 0 < self.idle_timeout_seconds <= MAX_IDLE_TIMEOUT_SECONDS:
+        # 0 turns the platform's idle stop off (verified, #290): a persistent Sandbox only
+        low = 0 if self.persistence_enabled else 1
+        if not low <= self.idle_timeout_seconds <= MAX_IDLE_TIMEOUT_SECONDS:
             raise ValueError(
-                f"idle_timeout_seconds must be in (0, {MAX_IDLE_TIMEOUT_SECONDS}]: "
+                f"idle_timeout_seconds must be in [{low}, {MAX_IDLE_TIMEOUT_SECONDS}]: "
                 f"{self.idle_timeout_seconds}"
             )
 

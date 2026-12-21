@@ -12,6 +12,7 @@ from databricks.sdk.service import sandbox as sdk
 from tests.fake_sandbox import InMemorySandboxClient
 from tests.test_sandbox_sdk_client_139 import _client, _FakeSdkSandbox
 
+from codaf.execution.reusable import REUSABLE_IDLE_TIMEOUT_SECONDS
 from codaf.interfaces.sandbox import (
     SandboxClientError,
     SandboxProtectedError,
@@ -25,7 +26,8 @@ BOX = "pf-box-0a1b2c3d4e"
 
 def _box_spec(name: str = BOX) -> SandboxSpec:
     return SandboxSpec(
-        name=name, idle_timeout_seconds=3600, persistence_enabled=True, sandbox_id=name
+        name=name, idle_timeout_seconds=REUSABLE_IDLE_TIMEOUT_SECONDS, persistence_enabled=True,
+        sandbox_id=name,
     )
 
 
@@ -44,6 +46,9 @@ def test_only_reusable_names_persist_and_they_always_do() -> None:
                     sandbox_id="pf-box-ffffffffff")
     with pytest.raises(ValueError, match="only a reusable"):
         SandboxSpec(name="pf-run-r1", idle_timeout_seconds=60, sandbox_id=BOX)
+    # 0 turns the platform's idle stop off, for a persistent Sandbox only
+    with pytest.raises(ValueError, match="idle_timeout_seconds"):
+        SandboxSpec(name="pf-run-r1", idle_timeout_seconds=0)
     # A live spike may make a persistent Sandbox too (deleted in its finally)
     SandboxSpec(name="pf-spike-290-x", idle_timeout_seconds=60, persistence_enabled=True)
 
@@ -56,6 +61,10 @@ async def test_a_reusable_sandbox_is_created_persistent_under_the_recorded_id() 
     assert sandbox_id == BOX == info.sandbox_id
     assert body.spec is not None and body.spec.storage is not None
     assert body.spec.storage.persistence_enabled is True
+    # Owner decision: never idle-stop (0 disables it, verified live); the 24 h cap still applies
+    assert REUSABLE_IDLE_TIMEOUT_SECONDS == 0
+    assert body.spec.compute is not None and body.spec.compute.inactivity_timeout is not None
+    assert body.spec.compute.inactivity_timeout.seconds == 0
 
 
 async def test_a_reusable_create_that_never_runs_is_kept_for_the_owner_to_delete() -> None:
