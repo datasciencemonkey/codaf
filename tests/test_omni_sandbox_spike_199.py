@@ -128,3 +128,8 @@ def test_app_rejects_only_401s_or_a_root_redirect_to_sign_in(spike):
     assert not spike.app_rejects({"/api/health": ("200", "")})
     assert not spike.app_rejects({"/api/runs": ("302", login)})  # only the page root may redirect
     assert not spike.app_rejects({})
+
+
+def test_probe_proves_the_bypass_layer_was_loaded(spike):
+    summary = spike.StreamSummary(tool_results=[("t3", False, "probe=v1\n")])
+    assert spike.probe_seen(summary, "v1") and not spike.probe_seen(summary, "v2")
