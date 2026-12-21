@@ -107,7 +107,7 @@ command approval is a browser-side re-hash).
   motion drops the ping and the receipt's snap.
 
 ## Tests
-- vitest: `HoldButton.test.tsx` (5), `state/approvalDecisions.test.ts` (10),
+- vitest (27 new): `HoldButton.test.tsx` (5), `state/approvalDecisions.test.ts` (11),
   `ApprovalCard.test.tsx` (9: one per kind, the failure path, hostile text),
   `NeedsYou.test.tsx` (2). The `FloorShell` test lost the S0 waiting-row assertions.
 - "No approval control inside A2UISurface" is already covered by `A2UISurface.test.tsx`
