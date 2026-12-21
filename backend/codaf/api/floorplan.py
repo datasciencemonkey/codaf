@@ -21,6 +21,7 @@ Guarded like every route by ``TrustBoundaryMiddleware``; owner-scoped like their
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import Iterable
@@ -82,7 +83,11 @@ from codaf.api.views import (
     TurnView,
     WorkerView,
 )
-from codaf.auth.secure_code import SecureCodeError, sign_in_for
+from codaf.auth.secure_code import (
+    SecureCodeError,
+    secure_code_credential_provider,
+    sign_in_for,
+)
 from codaf.bootstrap.verifier import inspect_installed_tools
 from codaf.db.pool import request_db_connection
 from codaf.db.repos import MAIN_AGENT_INTAKE_SOURCE, MAX_PENDING_PROPOSALS, FactoryConfig
@@ -248,10 +253,13 @@ async def _missing(request: Request) -> _Missing:
 
 
 async def _auth_ttl_seconds(request: Request) -> int | None:
-    """The sign-in's seconds left as the worker's Gate #6 reads them: the same broker object
-    (``runtime`` gives the app and the worker one), so the Floor and the Gate agree."""
+    """The sign-in's seconds left as the worker's Gate #6 reads them: the secure-code provider
+    over the same broker object (``runtime`` gives the app and the worker one), so the Floor
+    and the Gate agree. None without the secure-code sign-in, as ``_secure_code_signed_out``
+    (there is nothing the owner could sign in to), or when it can't be read."""
     try:
-        return int(await request.app.state.broker.remaining_ttl_seconds())
+        provider = secure_code_credential_provider(getattr(request.app.state, "broker", None))
+        return None if provider is None else int(await provider.remaining_ttl_seconds())
     except Exception:  # no hold shown rather than a page that fails
         return None
 
@@ -264,9 +272,10 @@ def _short_runway(row: dict[str, Any], missing: _Missing) -> bool:
     wall-clock limit would (``FactoryConfig.wall_clock_limit_minutes``, 240 by default)."""
     if missing.auth_ttl_seconds is None:
         return False
-    try:
-        limit = int(row["wall_clock_limit_minutes"])
-    except (TypeError, ValueError):  # unset: the config's default, as the worker parses it
+    try:  # a whole number, as the worker's (lax) FactoryConfig parse takes it: 120 or 120.0
+        minutes = float(row["wall_clock_limit_minutes"])
+        limit = int(minutes) if minutes.is_integer() else _DEFAULT_WALL_CLOCK_MINUTES
+    except (TypeError, ValueError):  # unset: the config's default
         limit = _DEFAULT_WALL_CLOCK_MINUTES
     return missing.auth_ttl_seconds < limit * 60
 
@@ -485,8 +494,13 @@ async def _run_approval_ids(conn: Any, run_ids: list[str]) -> dict[str, list[str
 
 
 async def _run_views(
-    request: Request, conn: Any, rows: list[dict[str, Any]], queue: dict[str, int]
+    request: Request,
+    conn: Any,
+    rows: list[dict[str, Any]],
+    queue: dict[str, int],
+    missing: _Missing | None = None,
 ) -> list[RunView]:
+    """``missing``: the caller's own read, so its sections and these bays agree (``floor``)."""
     ids = [str(r["run_id"]) for r in rows]
     cur = await conn.execute(_DETAIL_SQL, (ids,))
     details = {str(d[0]): tuple(d[1:]) for d in await cur.fetchall()}
@@ -498,7 +512,8 @@ async def _run_views(
         )
     awaiting = [str(r["run_id"]) for r in rows if r["state"] == "awaiting_input"]
     approval_ids = await _run_approval_ids(conn, awaiting) if awaiting else {}
-    missing = await _missing(request)
+    if missing is None:
+        missing = await _missing(request)
     host = _github_host(request)
     workspace = _workspace(request)
     return [
@@ -586,7 +601,7 @@ async def floor(
             shown = [r for r in rows if str(r["run_id"]) in picked]
         else:
             shown = page
-        views = await _run_views(request, conn, shown, _queue_positions(every))
+        views = await _run_views(request, conn, shown, _queue_positions(every), missing)
     host = _github_host(request)
     return RunsView(
         runs=views,
@@ -1183,6 +1198,9 @@ async def _install(state: Any) -> InstallReadout | None:
 @router.get("/api/agent", response_model=AgentView)
 async def agent(request: Request) -> AgentView:
     owner = _owner(request)
+    # Started first: a cold Sandboxes cache waits for one probe (at most 4 s), which then overlaps
+    # the reads below instead of adding to them. ``_install`` never raises.
+    install = asyncio.ensure_future(_install(request.app.state))
     access = skills_access(request.app.state)
     signed_in = await access.signed_in()
     async with request_db_connection(request) as conn:
@@ -1321,7 +1339,7 @@ async def agent(request: Request) -> AgentView:
         ],
         pending_total=pending_total,
         max_upload_bytes=MAX_ARCHIVE_BYTES,
-        install=await _install(request.app.state),
+        install=await install,
     )
 
 

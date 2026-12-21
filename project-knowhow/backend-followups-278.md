@@ -49,6 +49,14 @@ Sandboxes and judge readout), `github-gate-258.md` and #272's signed-out hold
   (`f.config ->> 'wall_clock_limit_minutes'`, unset = the `FactoryConfig` default). A queued run
   whose runway is short gets the existing `sign_in` reason, as #272 did signed out: no contract
   change. A broker read that fails shows no hold rather than failing the page.
+- **Only with the secure-code sign-in** (review): the TTL is read through
+  `secure_code_credential_provider(broker)`, as `_secure_code_signed_out` is. An OBO-only broker
+  answers 0 seconds, so every queued run would say `sign_in` on a build where the secure-code
+  start route answers 503: a dead end.
+- `/api/floor` reads `_missing` once and passes it to `_run_views`, so the sections and the
+  bays never disagree at the threshold (and the credential row is read once, not twice).
+- The limit is read as a whole number, `120` or `120.0`, as the worker's lax `FactoryConfig`
+  parse takes it.
 - The secure-code device flow can start while signed in
   (`ConnectionsView.databricks.background` stays `on`, with `expires_at`), so signing in again
   is the fix.
@@ -59,8 +67,14 @@ Sandboxes and judge readout), `github-gate-258.md` and #272's signed-out hold
   `chain_run_ids`: delete takes the whole chain (#266).
 - `install` is `{sandboxes, injection_judge}` read by `api/setup.py`'s `sandbox_reachability`
   and `injection_judge`, which `/api/setup/status` now uses as well. `checked_at` is ISO 8601
-  here (the setup route keeps its float). The sheet's first read can wait up to 4 s for the
-  probe. A Sandboxes read that raises leaves `sandboxes` null rather than saying unreachable.
+  here (the setup route keeps its float). A Sandboxes read that raises leaves `sandboxes` null
+  rather than saying unreachable.
+- **`/api/agent` is polled** (`useAgentView` `poll: true`, mounted by the Floor shell), unlike
+  `/api/setup/status`. So: the first read after a restart waits for the one list probe (at most
+  4 s); `agent()` starts `_install` first so it overlaps the sheet's other reads. While the Floor
+  is open and no other SDK call is recent, one `GET /api/2.0/sandboxes?page_size=1` runs on the
+  owner's secure-code token about every 300 s (stale-while-revalidate, single-flight, never a
+  create).
   `install` is null only in a build with neither a Sandbox client nor a worker preparer (tests).
 - **`/api/setup/status` has no frontend caller.** `frontend/src/api/connections.ts`'s
   `setupStatus()` is defined but nothing calls it, since the Launch page went in S9. Removing a

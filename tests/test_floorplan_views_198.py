@@ -342,6 +342,7 @@ async def test_a_queued_run_waits_on_github_until_it_is_connected(
         ("UNAUTHENTICATED", 21600, None, "sign_in"),  # #272: signed out
         ("RUNNING", 3 * 3600, None, "sign_in"),  # #278: under the default 240-minute limit
         ("RUNNING", 3 * 3600, 120, None),  # the sign-in outlasts this factory's limit
+        ("RUNNING", 0, None, None),  # no secure-code sign-in on this build: nothing to sign in
     ],
 )
 async def test_a_queued_run_waits_on_the_secure_code_sign_in(
@@ -354,7 +355,9 @@ async def test_a_queued_run_waits_on_the_secure_code_sign_in(
     limit = {} if limit_minutes is None else {"wall_clock_limit_minutes": limit_minutes}
     await _factory(db_conn, **limit)
     await _run(db_conn, "run-q", state="queued")
-    app = _app(db_conn, _secure_code_broker(state, ttl))
+    broker = (_secure_code_broker(state, ttl) if ttl
+              else FakeCredentialBroker(state=state, remaining_ttl_seconds=0))
+    app = _app(db_conn, broker)
     app.state.github_vault = GitHubTokenVault(client_id="Iv1.test")
     app.state.github_vault.set_token_for_testing("gho_test_memory_only", scopes=("repo",))
 
