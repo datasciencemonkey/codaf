@@ -33,6 +33,14 @@ describe("Floor grouped and filtered by repo", () => {
     expect(chips()).toBeNull();
     single.unmount();
 
+    // A filter naming a repo that is not there hides every run: the bar stays, so All clears it
+    const gone = renderFloor(createFakeApi("runsInFlight"), "#floor?repo=other%2Fgone");
+    await settled();
+    expect(screen.getByRole("region", { name: /^Shipped/ }).querySelector(".fp-count")?.textContent).toBe("0");
+    fireEvent.click(within(chips()!).getByRole("button", { name: "All repos: 4 unfinished" }));
+    expect(window.location.hash).toBe("#floor");
+    gone.unmount();
+
     renderFloor(createFakeApi("multiRepo"));
     await settled();
     // Ordered by what needs the owner, then what is working; each counts its unfinished runs

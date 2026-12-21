@@ -23,6 +23,10 @@ export interface BayActions {
  * belongs. A cancel says nothing on success: the bay moves to Stopped and the live region says
  * it. A retry says that the run is queued, since the new attempt is a new bay.
  */
+const BARE_STATUS = /^Request failed \(HTTP \d+\)$/;
+const failed = (kind: "cancel" | "retry", run: RunView) =>
+  `Couldn't ${kind === "cancel" ? "cancel" : "retry"} run ${bayLabel(run.seq)}. Try again.`;
+
 export function useBayActions(session: Session): BayActions {
   const { api, csrfToken, notify, refreshAll } = session;
   const [busyRunId, setBusyRunId] = useState<string | null>(null);
@@ -32,11 +36,12 @@ export function useBayActions(session: Session): BayActions {
       setBusyRunId(run.run_id);
       try {
         const reply = kind === "cancel" ? await api.runs.cancel(run.run_id, csrfToken) : await api.runs.retry(run.run_id, csrfToken);
-        if (!reply.ok) return notify(reply.error, "err");
+        // The backend's own words when it has them; never a bare "Request failed (HTTP n)"
+        if (!reply.ok) return notify(BARE_STATUS.test(reply.error) ? failed(kind, run) : reply.error, "err");
         if (kind === "retry") notify(`Run ${bayLabel(run.seq)} is queued to try again.`);
         await refreshAll();
       } catch {
-        notify("Couldn't reach PartyFact. Try again.", "err");
+        notify(failed(kind, run), "err");
       } finally {
         setBusyRunId(null);
       }
@@ -115,11 +120,17 @@ export function useShippedHistory(): ShippedHistory {
 /**
  * The focused run when it is not one of the rows on screen (a stopped run waiting in Needs you,
  * an old shipped run, a deep link): read on its own with `getRun`, again on every refresh of the
- * Floor (`version`). `missing` when the run is gone.
+ * Floor (`version`). `missing` when the run is gone; `failed` when it could not be read.
  */
-export function useFocusedRun(runId: string | null, onScreen: boolean, version: unknown): { run: RunView | null; missing: boolean } {
+interface FocusedRun {
+  run: RunView | null;
+  missing: boolean;
+  failed: boolean;
+}
+
+export function useFocusedRun(runId: string | null, onScreen: boolean, version: unknown): FocusedRun {
   const api = useApi();
-  const [state, setState] = useState<{ id: string; run: RunView | null; missing: boolean } | null>(null);
+  const [state, setState] = useState<({ id: string } & FocusedRun) | null>(null);
   const wanted = runId && !onScreen ? runId : null;
 
   useEffect(() => {
@@ -127,15 +138,25 @@ export function useFocusedRun(runId: string | null, onScreen: boolean, version: 
     let live = true;
     api.views
       .getRun(wanted)
-      .then((run) => live && setState({ id: wanted, run, missing: false }))
-      .catch((err: { status?: number }) => live && setState((s) => ({ id: wanted, run: s?.id === wanted ? s.run : null, missing: err?.status === 404 })));
+      .then((run) => live && setState({ id: wanted, run, missing: false, failed: false }))
+      .catch(
+        (err: { status?: number }) =>
+          live &&
+          setState((s) => ({
+            id: wanted,
+            // A failed re-read keeps the run already on screen
+            run: s?.id === wanted ? s.run : null,
+            missing: err?.status === 404,
+            failed: err?.status !== 404,
+          }))
+      );
     return () => {
       live = false;
     };
   }, [api, wanted, version]);
 
-  if (!wanted || state?.id !== wanted) return { run: null, missing: false };
-  return { run: state.run, missing: state.missing };
+  if (!wanted || state?.id !== wanted) return { run: null, missing: false, failed: false };
+  return { run: state.run, missing: state.missing, failed: state.failed };
 }
 
 /* ---------------------------------------------------------------- the live region */

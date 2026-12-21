@@ -73,16 +73,26 @@ describe("Floor runs surface", () => {
 
   it("cancels a working run and says so; a run outside the sections still opens, and Try again queues it", async () => {
     const api = createFakeApi("needsApproval");
-    const { unmount } = renderFloor(createFakeApi("runsInFlight"));
+    const inFlight = createFakeApi("runsInFlight");
+    const { unmount } = renderFloor(inFlight);
     await settled();
     fireEvent.click(screen.getByRole("button", { name: "Cancel run 10" }));
     await waitFor(() => expect(screen.getByText("Run 10 was cancelled.")).toBeTruthy());
+    // A failure with no words of its own is said plainly, never as an HTTP status
+    inFlight.fake.world.failures["POST /api/runs/run_09conn/cancel"] = { status: 500, body: {} };
+    fireEvent.click(screen.getByRole("button", { name: "Cancel run 09" }));
+    await waitFor(() => expect(screen.getByText("Couldn't cancel run 09. Try again.")).toBeTruthy());
     const stopped = screen.getByText("Stopped").closest("details")!;
     expect(within(stopped).getByRole("button", { name: "acme/connector · pagination on list endpoints" })).toBeTruthy();
     unmount();
 
-    // Run 03 stopped and waits in Needs you; its own link still opens its bay
+    // Run 03 stopped and waits in Needs you; its own link still opens its bay, and says so when
+    // it cannot be read, until the next refresh reads it
+    api.fake.world.failures["GET /api/floor/runs/run_03mcp"] = { status: 503, body: { detail: "Not answering." } };
     renderFloor(api, "#floor/run/run_03mcp");
+    await screen.findByText("Couldn't load that run.");
+    delete api.fake.world.failures["GET /api/floor/runs/run_03mcp"];
+    fireEvent.focus(window);
     const detail = await screen.findByRole("region", { name: "Run 03" });
     expect(within(detail).getByText("pytest failed: 2 tests in test_oauth.py")).toBeTruthy();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again: run 03" })));

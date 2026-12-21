@@ -75,11 +75,12 @@ export function Floor({ session, view, working, shipped, stopped, route, now, al
   };
 
   const filtered = repoFilter ? repos.find((r) => r.repo === repoFilter) : null;
-  const shippedTotal = filtered ? filtered.shipped : (view?.shipped_total ?? 0);
+  const shippedTotal = repoFilter ? (filtered?.shipped ?? 0) : (view?.shipped_total ?? 0);
 
   return (
     <>
-      {repos.length >= 2 && (
+      {/* A filter always keeps its bar, so a repo that has gone can still be cleared with All */}
+      {(repos.length >= 2 || repoFilter) && (
         <RepoBar
           repos={repos}
           selected={repoFilter}
@@ -96,9 +97,9 @@ export function Floor({ session, view, working, shipped, stopped, route, now, al
               <OrphanBay run={orphan.run} ctx={ctx} />
             </ul>
           ) : (
-            orphan.missing && (
+            (orphan.missing || orphan.failed) && (
               <p className="fp-empty">
-                That run isn't here any more.{" "}
+                {orphan.missing ? "That run isn't here any more." : "Couldn't load that run."}{" "}
                 <button type="button" className="fp-text-btn" onClick={() => navigate({ focusedRunId: null })}>
                   Close
                 </button>
