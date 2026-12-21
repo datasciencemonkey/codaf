@@ -1,6 +1,6 @@
 /**
  * The Floor's motion (Floorplan spec §4, #228), on the workstation's GSAP runtime
- * (`gsapMotion.ts`: lazy `loadGsap()`, one revertible `gsap.context()` per region).
+ * (`gsapMotion.ts`: the lazy `loadGsap()` chunk, `motionEnabled()` for reduced motion).
  *
  * One clock and one curve: every duration is a number of 70 ms beats (`--dur-1` … `--dur-4`),
  * every tween eases on `--ease-out`, and `--ease-snap` is used for exactly two moments, approve
@@ -10,41 +10,19 @@
  * before React writes a commit (`readFloor`) and again just after, and `planMotion` turns the two
  * snapshots into what to play. Every entry in a plan names the real state change behind it: a run
  * moved, shipped, stopped or turned to the owner; a card was decided or arrived; a count changed.
- * `playPlan` plays one commit as one timeline that lands with no inline style left behind, and a
- * newer commit reverts it at once and starts from where things are on screen (interruptible).
- * `markCues` sets the cues that are colour or outline, not movement, so they stay under reduced
- * motion. Nothing loops, and an element is interactive where it lands from the first frame.
+ * `playPlan` plays one commit as one timeline that lands with no inline style left behind. A
+ * newer commit that moves anything takes over every block still in flight and flies it on from
+ * where it is on screen, on its own timing (interruptible, siblings in step); what it does not
+ * move (a snap, a ring, a sweep) lands as it was. `markCues` sets the cues that are colour or
+ * outline, not movement, so they stay under reduced motion. Nothing loops, and an element is
+ * interactive where it lands from the first frame.
  */
+import { BEAT_MS, DUR, EASE_OUT, EASE_SNAP } from "./curves";
 import type { Gsap } from "./gsapMotion";
 
-export const BEAT_MS = 70;
-
-/** `--dur-1` … `--dur-4`, in seconds (GSAP's unit): 2, 4, 6 and 10 beats. */
-export const DUR = { 1: 0.14, 2: 0.28, 3: 0.42, 4: 0.7 } as const;
+export { BEAT_MS, DUR, EASE_OUT, EASE_SNAP, cubicBezier } from "./curves";
 
 const BEAT = BEAT_MS / 1000;
-
-/** CSS's cubic-bezier(x1, y1, x2, y2) as an easing function of progress, for GSAP. */
-export function cubicBezier(x1: number, y1: number, x2: number, y2: number): (x: number) => number {
-  const at = (a: number, b: number, t: number) => 3 * (1 - t) ** 2 * t * a + 3 * (1 - t) * t * t * b + t ** 3;
-  return (x) => {
-    if (x <= 0 || x >= 1) return x <= 0 ? 0 : 1;
-    // x(t) is monotonic for 0 ≤ x1, x2 ≤ 1: bisect it
-    let lo = 0;
-    let hi = 1;
-    for (let i = 0; i < 30; i++) {
-      const t = (lo + hi) / 2;
-      if (at(x1, x2, t) < x) lo = t;
-      else hi = t;
-    }
-    return at(y1, y2, (lo + hi) / 2);
-  };
-}
-
-/** The one curve, `--ease-out`. */
-export const EASE_OUT = cubicBezier(0.16, 1, 0.3, 1);
-/** `--ease-snap`: one small overshoot, for approve and ship only. */
-export const EASE_SNAP = cubicBezier(0.34, 1.4, 0.64, 1);
 
 /** How long a run approved here keeps the card it came from, waiting for its bay to appear. */
 export const LAUNCH_TTL_MS = 10_000;

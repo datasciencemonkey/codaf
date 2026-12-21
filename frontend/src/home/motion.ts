@@ -27,7 +27,7 @@ import { useMotionScope } from "../motion/useMotion";
 import { OUTER_BAND } from "./eventDisplay/geometry";
 
 // The clock and the curve moved to the Floor's motion module (Floorplan spec §3.2, #228)
-import { BEAT_MS, EASE_OUT as PF_EASE } from "../motion/floorMotion";
+import { BEAT_MS, EASE_OUT as PF_EASE } from "../motion/curves";
 export { BEAT_MS, PF_EASE };
 
 /* ------------------------------------------------------------------ */
