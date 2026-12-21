@@ -188,10 +188,16 @@ class Tween {
     this.to = value;
   }
 
+  /** Where it is going (its value once settled). */
+  get target(): number {
+    return this.to;
+  }
+
   /** Ease to `to`; with `animate` false (hidden, or before the first frame), jump there. */
   play(to: number, duration: number, ease: (x: number) => number, now: number, animate: boolean, from = this.value): void {
     if (!animate) {
       this.value = to;
+      this.to = to;
       this.active = false;
       return;
     }
@@ -511,7 +517,7 @@ export function createCellScene(options: CellSceneOptions): CellSceneHandle {
     run.line.material = model.waiting ? lineDashed : lineSolid;
     coreLine.material = model.started ? coreRim : coreRimDashed;
     // A new stage grows (or, for a retry, shortens) the line: interruptible, from where it is
-    if (model.progress !== progress.value) progress.play(model.progress, DUR[3], EASE_OUT, now(), animating());
+    if (model.progress !== progress.target) progress.play(model.progress, DUR[3], EASE_OUT, now(), animating());
     applyColours();
     applyReach();
   }
@@ -711,7 +717,8 @@ export function createCellScene(options: CellSceneOptions): CellSceneHandle {
       request();
     },
     setSize(w, h) {
-      if (Math.round(w) === width && Math.round(h) === height) return;
+      const ratio = Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO);
+      if (Math.round(w) === width && Math.round(h) === height && ratio === renderer.getPixelRatio()) return;
       applySize(w, h);
       request();
     },
@@ -719,11 +726,14 @@ export function createCellScene(options: CellSceneOptions): CellSceneHandle {
       if (next === visible) return;
       visible = next;
       if (!next) {
+        // Left mid-motion, the canvas holds a stale frame: draw the end state on return. At rest
+        // it already shows it (a change made while hidden marks itself through request())
+        const wasMoving = frameId !== 0 || moving();
         if (frameId) cancelAnimationFrame(frameId);
         frameId = 0;
         lastTime = 0;
         settleAll();
-        dirty = true;
+        if (wasMoving) dirty = true;
       } else if (dirty) {
         request();
       }

@@ -39,7 +39,7 @@ vi.mock("./cellScene", () => ({ createCellScene: sceneModule.createCellScene }))
 
 let loseContext: ReturnType<typeof vi.fn>;
 let contextAvailable: boolean;
-let media: { reducedMotion: boolean; phone: boolean };
+let media: { reducedMotion: boolean; phone: boolean; forcedColors: boolean };
 let intersect: ((entries: { isIntersecting: boolean }[]) => void) | null;
 
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
@@ -64,11 +64,17 @@ describe("LiveCell", () => {
     sceneModule.createCellScene.mockClear();
     loseContext = vi.fn();
     contextAvailable = true;
-    media = { reducedMotion: false, phone: false };
+    media = { reducedMotion: false, phone: false, forcedColors: false };
     intersect = null;
     vi.stubGlobal("WebGL2RenderingContext", class {});
     vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: query.includes("reduced-motion") ? media.reducedMotion : query.includes("max-width") ? media.phone : false,
+      matches: query.includes("reduced-motion")
+        ? media.reducedMotion
+        : query.includes("max-width")
+          ? media.phone
+          : query.includes("forced-colors")
+            ? media.forcedColors
+            : false,
       addEventListener: () => {},
       removeEventListener: () => {},
     }));
@@ -155,10 +161,20 @@ describe("LiveCell", () => {
     expect(scene.pulse).toHaveBeenCalledTimes(2);
     act(() => vi.advanceTimersByTime(2000));
     expect(scene.pulse).toHaveBeenCalledTimes(2);
+    // The live count can fall (a poll overtakes streamed lines it does not count): the next
+    // real event still pulses
+    rerender(<LiveCell run={view} eventCount={6} />);
+    rerender(<LiveCell run={view} eventCount={7} />);
+    expect(scene.pulse).toHaveBeenCalledTimes(3);
   });
 
-  it("stays the SVG Cell under reduced motion, on a phone and without WebGL2; there a fresh event still pulses the SVG, unless motion is reduced", async () => {
-    for (const setup of [() => (media.reducedMotion = true), () => (media.phone = true), () => (contextAvailable = false)]) {
+  it("stays the SVG Cell under reduced motion, on a phone, in forced colors and without WebGL2; there a fresh event still pulses the SVG, unless motion is reduced", async () => {
+    for (const setup of [
+      () => (media.reducedMotion = true),
+      () => (media.phone = true),
+      () => (media.forcedColors = true),
+      () => (contextAvailable = false),
+    ]) {
       setup();
       const { rerender, unmount } = render(<LiveCell run={run()} eventCount={3} />);
       await sceneLoaded();
@@ -167,24 +183,28 @@ describe("LiveCell", () => {
       rerender(<LiveCell run={run()} eventCount={4} />);
       expect(box().querySelectorAll(".fp-cell-pulse")).toHaveLength(media.reducedMotion ? 0 : 1);
       unmount();
-      media = { reducedMotion: false, phone: false };
+      media = { reducedMotion: false, phone: false, forcedColors: false };
       contextAvailable = true;
     }
     expect(sceneModule.createCellScene).not.toHaveBeenCalled();
   });
 
-  it("drops to the SVG at once when the context is lost, then rebuilds on a fresh canvas", async () => {
+  it("drops to the SVG at once when the context is lost, without replaying the scene's pulse, then rebuilds on a fresh canvas", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-    render(<LiveCell run={run()} eventCount={3} />);
+    const { rerender } = render(<LiveCell run={run()} eventCount={3} />);
     await sceneLoaded();
     const [first] = sceneModule.scenes;
     firstFrame(first);
+    rerender(<LiveCell run={run()} eventCount={4} />);
+    expect(first.pulse).toHaveBeenCalledTimes(1);
     act(() => {
       box().querySelector("canvas")!.dispatchEvent(new Event("webglcontextlost"));
     });
     expect(box().dataset.renderer).toBe("svg");
     expect(first.dispose).toHaveBeenCalledTimes(1);
     expect(box().querySelector("canvas")).toBeNull();
+    // The event was already shown by the scene: the SVG does not play it again
+    expect(box().querySelector(".fp-cell-pulse")).toBeNull();
 
     act(() => vi.advanceTimersByTime(1500));
     await sceneLoaded();

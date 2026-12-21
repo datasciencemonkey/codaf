@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from "react";
 import { flushSync } from "react-dom";
 import { CellGlyph } from "../floor/CellGlyph";
 import { REDUCED_MOTION_QUERY } from "../motion/gsapMotion";
@@ -11,6 +11,8 @@ import "../floor/cell.styles.css";
 const SIZE = 200;
 /** On a phone the Cell is the SVG picture (spec §4.3); the Floor's phone breakpoint. */
 const PHONE_QUERY = "(max-width: 640px)";
+/** High-contrast modes recolour the SVG; the canvas would keep the brand palette. */
+const FORCED_COLORS_QUERY = "(forced-colors: active)";
 /** The glint's length along the line, in view units (the WebGL scene's too). */
 const GLINT = 7;
 /** At most one pulse per this long; a burst inside it ends in one more pulse (spec §4.3). */
@@ -74,21 +76,28 @@ const canRenderWebGL = () =>
   typeof window !== "undefined" && typeof window.matchMedia === "function" && typeof WebGL2RenderingContext !== "undefined";
 
 function useMedia(query: string): boolean {
-  return useSyncExternalStore(
-    (onChange) => {
+  // Stable per query, so a re-render (the bay's clock ticks every second) never resubscribes
+  const subscribe = useCallback(
+    (onChange: () => void) => {
       if (typeof window.matchMedia !== "function") return () => undefined;
       const list = window.matchMedia(query);
       list.addEventListener("change", onChange);
       return () => list.removeEventListener("change", onChange);
     },
+    [query],
+  );
+  return useSyncExternalStore(
+    subscribe,
     () => typeof window.matchMedia === "function" && window.matchMedia(query).matches,
     () => false,
   );
 }
 
 /**
- * One pulse per real run event this Cell saw arrive, never for the count it opened with (the
- * stream's replay): the first at once, then at most one per 500 ms, a burst ending in one more.
+ * One pulse per rise of the live count after the Cell opened (never for the count it opened
+ * with): the first at once, then at most one per 500 ms, a burst ending in one more. The count
+ * can fall (a poll moves `last_event_at` past streamed lines it does not count); the mark falls
+ * with it, so the next real event still pulses.
  */
 function usePulse(count: number): number {
   const seen = useRef(count);
@@ -96,7 +105,10 @@ function usePulse(count: number): number {
   const timer = useRef<number | null>(null);
   const [pulse, setPulse] = useState(0);
   useEffect(() => {
-    if (count <= seen.current) return;
+    if (count <= seen.current) {
+      seen.current = count;
+      return;
+    }
     seen.current = count;
     if (timer.current !== null) return;
     const fire = () => {
@@ -147,7 +159,11 @@ export function LiveCell({ run, eventCount }: { run: CellRun; eventCount: number
   const [sceneEpoch, setSceneEpoch] = useState(0);
   const reducedMotion = useMedia(REDUCED_MOTION_QUERY);
   const phone = useMedia(PHONE_QUERY);
+  const forcedColors = useMedia(FORCED_COLORS_QUERY);
   const pulse = usePulse(eventCount);
+  // The pulse the SVG may play: only one that arrived while it was the picture, so falling back
+  // from WebGL never replays an event the scene already showed
+  const [svgPulse, setSvgPulse] = useState(0);
 
   useLayoutEffect(() => {
     modelRef.current = model;
@@ -155,13 +171,15 @@ export function LiveCell({ run, eventCount }: { run: CellRun; eventCount: number
   }, [model]);
 
   useEffect(() => {
-    if (pulse > 0) sceneRef.current?.pulse();
+    if (pulse === 0) return;
+    if (sceneRef.current) sceneRef.current.pulse();
+    else setSvgPulse(pulse);
   }, [pulse]);
 
   useEffect(() => {
     const box = boxRef.current;
     const svg = box?.querySelector<SVGSVGElement>("svg.fp-cell");
-    if (!box || !svg || reducedMotion || phone || !canRenderWebGL()) return;
+    if (!box || !svg || reducedMotion || phone || forcedColors || !canRenderWebGL()) return;
 
     let teardown: (() => void) | null = null;
     const mount = (): (() => void) | null => {
@@ -209,6 +227,17 @@ export function LiveCell({ run, eventCount }: { run: CellRun; eventCount: number
             });
       const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => scene?.setSize(box.clientWidth, box.clientHeight));
       const themeObserver = new MutationObserver(() => scene?.setPalette(readPalette(box)));
+      // Zoom, or a move to another screen, changes the pixel ratio without resizing the box
+      let ratio: MediaQueryList | null = null;
+      const onRatio = () => {
+        scene?.setSize(box.clientWidth, box.clientHeight);
+        watchRatio();
+      };
+      const watchRatio = () => {
+        ratio?.removeEventListener("change", onRatio);
+        ratio = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+        ratio.addEventListener("change", onRatio);
+      };
 
       canvas.addEventListener("webglcontextlost", onContextLost);
       box.insertBefore(canvas, svg);
@@ -226,7 +255,11 @@ export function LiveCell({ run, eventCount }: { run: CellRun; eventCount: number
             dolly: !modelRef.current.finished && sceneEpoch === 0,
             // Synchronous, so the canvas's first frame and the SVG giving way land in one paint
             onFirstFrame: () => {
-              if (!cancelled) flushSync(() => setRenderer("webgl"));
+              if (cancelled) return;
+              flushSync(() => {
+                setRenderer("webgl");
+                setSvgPulse(0);
+              });
             },
             onPulse: (playing) => {
               if (playing) box.dataset.pulse = "playing";
@@ -238,9 +271,12 @@ export function LiveCell({ run, eventCount }: { run: CellRun; eventCount: number
           document.addEventListener("visibilitychange", updateVisible);
           visibility?.observe(box);
           resize?.observe(box);
+          watchRatio();
         })
         .catch(() => {
-          // The chunk failed to load or initialise: keep the SVG and free the context
+          // The chunk failed to load or initialise: keep the SVG and free the context. Not a
+          // loss to recover from, so the listener goes first (a rebuild would only fail again)
+          canvas.removeEventListener("webglcontextlost", onContextLost);
           release();
           context.getExtension("WEBGL_lose_context")?.loseContext();
           canvas.remove();
@@ -255,6 +291,7 @@ export function LiveCell({ run, eventCount }: { run: CellRun; eventCount: number
         themeObserver.disconnect();
         visibility?.disconnect();
         resize?.disconnect();
+        ratio?.removeEventListener("change", onRatio);
         document.removeEventListener("visibilitychange", updateVisible);
         canvas.removeEventListener("webglcontextlost", onContextLost);
         if (scene) release();
@@ -283,7 +320,7 @@ export function LiveCell({ run, eventCount }: { run: CellRun; eventCount: number
       teardown?.();
       setRenderer("svg");
     };
-  }, [reducedMotion, phone, sceneEpoch]);
+  }, [reducedMotion, phone, forcedColors, sceneEpoch]);
 
   // The camera follows a mouse a few degrees on a live run; touch and finished runs keep still
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
@@ -293,7 +330,7 @@ export function LiveCell({ run, eventCount }: { run: CellRun; eventCount: number
     sceneRef.current?.setPointer(((event.clientX - rect.left) / el.clientWidth) * 2 - 1, ((event.clientY - rect.top) / el.clientHeight) * 2 - 1);
   };
 
-  const path = renderer === "svg" && pulse > 0 && !reducedMotion ? layoutCell(model).path : null;
+  const path = renderer === "svg" && svgPulse > 0 && svgPulse === pulse && !reducedMotion ? layoutCell(model).path : null;
   // The glint runs from the core's edge to the head: one dash, slid along in user units
   const start = lineLength(model.rho, CORE);
   const dash = path ? Math.max(0.5, Math.min(GLINT, path.length - start)) : 0;
