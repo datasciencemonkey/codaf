@@ -451,11 +451,11 @@
   background: var(--rule);
 }
 
+/* The section head's hairline is the top edge; rows close with their own */
 .fp-rows {
   margin: 0;
   padding: 0;
   list-style: none;
-  border-top: 1px solid var(--rule);
 }
 
 .fp-row {
@@ -569,7 +569,6 @@
 .fp-empty {
   margin: 0;
   padding: var(--space-3) 0;
-  border-top: 1px solid var(--rule);
   border-bottom: 1px solid var(--rule);
   font-size: 13px;
   line-height: 20px;
@@ -628,6 +627,7 @@
 
 .fp-stopped[open] > .fp-rows {
   margin-top: var(--space-1);
+  border-top: 1px solid var(--rule);
 }
 
 .fp-chevron {
@@ -679,9 +679,10 @@
   color: var(--ink-muted);
 }
 
-/* "Your turn" is the one use of Lava that is not a button */
+/* At rest a run waiting for the owner is the ring shape in ink: Lava stays on the one next
+   action. --turn is for the moment a run turns to the owner (the S4/S7 "your turn" ping). */
 .fp-mark[data-mark="waiting"] {
-  color: var(--turn);
+  color: var(--ink);
 }
 
 .fp-mark[data-mark="stopped"] {
@@ -714,6 +715,11 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
   color: var(--ink);
+}
+
+/* The panel takes focus so Tab starts inside the dialog; it is not a control, so no ring */
+.fp-overlay-panel:focus,
+.fp-overlay-panel:focus-visible {
   outline: none;
 }
 
@@ -778,11 +784,16 @@
 
 .fp-conn-status {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-2);
   margin: 0;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* The dot sits on the first line's centre (24 px line, 8 px dot) */
+.fp-conn-status .fp-conn-dot {
+  margin-top: 8px;
 }
 
 .fp-conn-foot {
@@ -934,6 +945,7 @@
 
   .fp-conn {
     height: 44px;
+    --fp-btn-border: transparent;
   }
 
   .fp-icon-btn {
@@ -948,9 +960,9 @@
   .fp-next {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas:
-      "label action"
-      "text text";
-    row-gap: var(--space-2);
+      "label label"
+      "text action";
+    row-gap: var(--space-1);
     min-height: 0;
   }
 
