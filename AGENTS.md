@@ -5,10 +5,12 @@ This is the **single canonical instruction file** for every coding agent and hum
 ---
 
 ## 1. What This Repo Is
+**Read [`GOALS.md`](GOALS.md) first: it says what the project is for.** This file says how to build it.
+
 **CoDAF (CoDA Factory)** is an Arca-like, long-running personal AI workstation running as a single-user **Databricks App** packaged via a root **Databricks Asset Bundle (DAB)** for eventual **Databricks Marketplace** distribution.
 
 - **Architecture specs:** `docs/superpowers/specs/2026-12-18-partyfact-design.md` (**PartyFact v1 — authoritative; wins on conflict**) and `docs/superpowers/specs/2026-12-13-codaf-design.md` (CoDAF v4 — still authoritative where PartyFact is silent). Where an invariant below conflicts with PartyFact, follow PartyFact and the issue you are working on.
-- **Project harness learnings:** `project-knowhow/` — **read `project-knowhow/README.md` before starting any issue**, and add durable learnings there before cutting any PR.
+- **Project harness learnings:** `project-knowhow/` — **read `GOALS.md`, then `project-knowhow/README.md`, before starting any issue**, and add durable learnings there before cutting any PR.
 - **Reference app:** `databrickslabs/coding-agents-databricks-apps` (CoDA).
 
 ---
@@ -65,6 +67,7 @@ skills/codaf/           # Packaged Path A Omnigent skill (SKILL.md)
 skills/partner/         # Vendored Partner AI Dev-Kit skills, pinned (VENDORED.md); per-track worker skills
 skills/databricks/      # Vendored Databricks agent skills, pinned (VENDORED.md); every worker gets them
 scripts/                # Phase 0 spikes, Marketplace build audit, lockfile rewriter, contract export + compat check, lane check
+GOALS.md                # What the project is for: goal, tenets, non-goals, current priority (read first)
 project-knowhow/        # Durable Markdown learnings captured before EVERY PR (project harness)
 docs/superpowers/specs/ # Approved design specification(s)
 tests/                  # pytest suites (real pgserver==0.1.4 Postgres + bare git repos)
