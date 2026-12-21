@@ -2126,9 +2126,9 @@ def test_floor_first_session_in_real_chrome(
     pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """connect -> ask -> approve -> watch (the Omni link once the session is real) -> step in ->
-    collect, the tutorial following the one run, then archive, restore and delete it (#266).
-    Each step is shot at 2 viewports x 2 themes."""
-    from playwright.sync_api import sync_playwright
+    collect, the tutorial following the one run, then archive, restore and delete it (#266),
+    and the built-in skill pack's one switch (#269). Each step is shot at 2 viewports x 2 themes."""
+    from playwright.sync_api import expect, sync_playwright
 
     import codaf.api.floorplan as floorplan
     import codaf.runtime as runtime
@@ -2376,6 +2376,31 @@ def test_floor_first_session_in_real_chrome(
         page.reload(wait_until="networkidle")
         page.wait_for_function(_NEXT_SETTLED_JS)
         assert page.locator("section.fp-first").count() == 0
+        seen.csp.extend(page.evaluate("window.__csp"))
+
+        # The built-in skill pack (#280, #269): one switch at the top of Built in, on by default.
+        # Off, every built-in skill reads Off (chat and new runs); it turns on again from its state
+        page.evaluate("location.hash = '#floor/agent'")
+        sheet = page.get_by_role("dialog", name="Agent")
+        builtin = sheet.get_by_role("group", name=re.compile("^Built in"))
+        pack = builtin.get_by_role("switch", name="Built-in skills")
+        expect(pack).to_have_attribute("aria-checked", "true")
+        assert sheet.get_by_role("button", name="Turn on built-in skills").count() == 0
+        with page.expect_response(lambda r: r.request.method == "PUT") as put:
+            pack.click()
+        assert (put.value.url.endswith("/api/agent/builtin-skills"), put.value.status) == (True, 200)
+        expect(pack).to_have_attribute("aria-checked", "false")
+        expect(builtin.locator(".fp-skill-row[data-status=off]")).to_have_count(6)
+        expect(builtin).to_contain_text("Off: new runs and the agent in chat won't use built-in skills.")
+        expect(sheet.locator(".fp-sheet-said").first).to_have_text(
+            "Built-in skills are off. New runs and the agent in chat won't use them."
+        )
+        page.screenshot(path=str(shots / "269-pack-off-1440x900-light.png"))
+        pack.click()
+        expect(pack).to_have_attribute("aria-checked", "true")
+        expect(builtin.locator(".fp-skill-row[data-status=in_use]")).to_have_count(6)
+        page.keyboard.press("Escape")
+        sheet.wait_for(state="detached")
         seen.csp.extend(page.evaluate("window.__csp"))
 
         # Home (#271): the brand opens it. It says what the Floor says, from the same reads,
