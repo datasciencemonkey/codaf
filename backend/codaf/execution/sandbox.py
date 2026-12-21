@@ -841,6 +841,14 @@ class SandboxTarget:
             await self._client.start(sid)
             state = "missing"
         if state == "missing":
+            # Sudo is back: first end whatever an earlier run left running and clear what a
+            # later process loads on its own (and refuse a setuid leftover), before anything
+            # here runs with sudo (`ug upgrade` does)
+            reset = await self._client.exec(sid, reused_reset_argv("start"), timeout_seconds=40)
+            if reset.exit_code != 0 or "PF_FAIL" in reset.stdout:
+                raise HardeningFailedError(
+                    attempt.attempt_id, (), f"reset before hardening again: {reset.stdout[:200]}"
+                )
             if self.omni:
                 await ug_upgrade(
                     self._client, sid, sleep=self._sleep, monotonic=self._monotonic

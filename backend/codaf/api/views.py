@@ -73,6 +73,12 @@ class SandboxLink(View):
     state: Literal["starting", "running", "ended", "deleted"]
     url: str | None = Field(description="null until the Sandbox UI link format is known")
     deleted_at: str | None
+    reusable: bool | None = Field(
+        description=(
+            "true: the owner's reusable Sandbox (#290). It is kept after the run, so the link"
+            " stays live (state ended, deleted_at null) until the owner deletes it"
+        )
+    )
 
 
 class OmniSessionLink(View):
@@ -233,6 +239,13 @@ class RunView(View):
         description=(
             "The attempt this run retried or resumed, one of chain_run_ids (#278); null on a"
             " ticket's first attempt and on a relaunch of the same ticket"
+        )
+    )
+    waiting_for_sandbox: str | None = Field(
+        description=(
+            "A queued run waits for this reusable Sandbox (#290): another run is using it (runs"
+            " share it one at a time), or it is still being created. Show \"Waiting for Sandbox"
+            " <name>\"; null otherwise"
         )
     )
 
@@ -641,6 +654,57 @@ class InstallReadout(View):
     )
 
 
+class ReusableSandboxView(View):
+    """One reusable Sandbox PartyFact created and hardened for the owner (#290).
+
+    Only Sandboxes PartyFact recorded as created are ever listed: no other Sandbox in the
+    workspace is shown or touched. Runs in it share it one at a time and can see earlier runs'
+    files. A deleted one is not listed.
+    """
+
+    name: str
+    status: Literal["creating", "ready", "failed"] = Field(
+        description="creating: being created and hardened (about a minute); runs wait for it"
+    )
+    status_reason: str | None = Field(description="Why it failed, in plain words; app-written")
+    state: Literal["running", "stopping", "stopped", "starting", "gone"] | None = Field(
+        description=(
+            "What the Sandboxes API says now. stopped: it idled out or was stopped, and the next"
+            " run starts it again (its files are kept). gone: deleted outside PartyFact. null:"
+            " not asked (signed out, or the call failed)"
+        )
+    )
+    created_at: str
+    in_use_by_run_id: str | None = Field(description="The run using it now")
+    selected: bool = Field(description="The setting sends runs here")
+    can_select: bool = Field(
+        description="PUT /api/sandboxes/setting with mode reuse and this name accepts it"
+    )
+    can_stop: bool = Field(
+        description="POST /api/sandboxes/{name}/stop accepts it: running and no run using it"
+    )
+    can_delete: bool = Field(
+        description=(
+            "DELETE /api/sandboxes/{name} accepts it: no run is using it and it is not being"
+            " created. Deleting removes its files"
+        )
+    )
+
+
+class SandboxSettingsView(View):
+    """The global Sandbox setting (#290): a new Sandbox for each run (the default), or reuse one.
+
+    Every mutating reply (``PUT /api/sandboxes/setting``, ``POST /api/sandboxes``, ``POST
+    /api/sandboxes/{name}/stop``, ``DELETE /api/sandboxes/{name}``) is this view.
+    """
+
+    mode: Literal["new_each_run", "reuse"]
+    sandbox_name: str | None = Field(description="The reusable Sandbox runs go to; null: new")
+    sandboxes: list[ReusableSandboxView]
+    can_create: bool = Field(description="POST /api/sandboxes accepts it now")
+    create_blocked_reason: str | None = Field(description="Why not, in plain words")
+
+
 class AgentView(View):
     agent: AgentReadiness
     skills: list[SkillView]
@@ -662,6 +726,9 @@ class AgentView(View):
         description=(
             "Sandboxes and the injection judge (#278); null when this build has neither"
         )
+    )
+    sandboxes: SandboxSettingsView | None = Field(
+        description="The Sandbox setting and the owner's reusable Sandboxes (#290)"
     )
 
 

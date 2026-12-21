@@ -41,6 +41,7 @@ from codaf.api.attention import (
 )
 from codaf.api.run_archive import ARCHIVABLE_STATES
 from codaf.api.runs import _run_results, _secure_code_signed_out
+from codaf.api.sandboxes import settings_view
 from codaf.api.setup import injection_judge, sandbox_reachability
 from codaf.api.views import (
     AgentReadiness,
@@ -91,7 +92,7 @@ from codaf.auth.secure_code import (
 from codaf.bootstrap.verifier import inspect_installed_tools
 from codaf.db.pool import request_db_connection
 from codaf.db.repos import MAIN_AGENT_INTAKE_SOURCE, MAX_PENDING_PROPOSALS, FactoryConfig
-from codaf.execution import approvals, omni
+from codaf.execution import approvals, omni, reusable
 from codaf.execution.artifacts import safe_read_input_question
 from codaf.github.links import _trusted_repo_base, trusted_issue_url
 from codaf.github.vault import DEFAULT_GITHUB_HOST
@@ -172,7 +173,9 @@ _BASE_SQL = f"""
                  AND newer.attempt > r.attempt
            ),
            a.sandbox_name, a.state, a.created_at, a.launched_at, a.result_at, a.ended_at,
-           a.deleted_at, a.omni_host_id, a.omni_session_id,
+           -- #290: a reusable Sandbox is deleted only by its owner (its record says when)
+           CASE WHEN a.reusable THEN b.deleted_at ELSE a.deleted_at END,
+           a.omni_host_id, a.omni_session_id, a.reusable,
            EXISTS (SELECT 1 FROM codaf.run_approval_requests q WHERE q.run_id = r.run_id),
            EXISTS (
                SELECT 1 FROM codaf.run_approval_requests q
@@ -189,11 +192,12 @@ _BASE_SQL = f"""
     LEFT JOIN codaf.tickets t
       ON t.factory_id = r.factory_id AND t.issue_number = r.issue_number
     LEFT JOIN LATERAL (
-        SELECT sandbox_name, state, created_at, launched_at, result_at, ended_at, deleted_at,
-               omni_host_id, omni_session_id
+        SELECT sandbox_id, sandbox_name, state, created_at, launched_at, result_at, ended_at,
+               deleted_at, omni_host_id, omni_session_id, reusable
         FROM codaf.sandbox_attempts sa WHERE sa.run_id = r.run_id
         ORDER BY sa.created_at DESC LIMIT 1
     ) a ON TRUE
+    LEFT JOIN codaf.reusable_sandboxes b ON b.sandbox_id = a.sandbox_id
 """  # noqa: S608 (the f-string only splices the constant _SEQS)
 _BASE_KEYS = (
     "run_id", "state", "target", "harness", "attempt", "pr_url", "pr_number", "pr_state",
@@ -201,7 +205,7 @@ _BASE_KEYS = (
     "track", "title", "factory_id", "issue_number", "launched_by", "archived_at",
     "seq", "latest", "sandbox_name", "sandbox_state", "sandbox_created_at", "launched_at",
     "result_at", "sandbox_ended_at", "deleted_at", "omni_host_id", "omni_session_id",
-    "has_requests", "has_pending_requests", "answered", "wall_clock_limit_minutes",
+    "reusable", "has_requests", "has_pending_requests", "answered", "wall_clock_limit_minutes",
     "parent_run_id",
 )
 _DETAIL_SQL = """
@@ -352,7 +356,8 @@ def _sandbox(row: dict[str, Any]) -> SandboxLink | None:
     else:
         state = "running"
     return SandboxLink(
-        name=str(row["sandbox_name"]), state=state, url=None, deleted_at=_iso(row["deleted_at"])
+        name=str(row["sandbox_name"]), state=state, url=None, deleted_at=_iso(row["deleted_at"]),
+        reusable=bool(row["reusable"]),
     )
 
 
@@ -404,6 +409,7 @@ def _run_view(
     owner: str,
     chain: list[tuple[str, str, str]],
     workspace: tuple[str, str | None] = ("", None),
+    waiting_for: dict[str, str] | None = None,
 ) -> RunView:
     newest_at, event_count, results_data, evidence_data = detail or (None, 0, None, None)
     results = _run_results(
@@ -469,6 +475,10 @@ def _run_view(
         ),
         chain_run_ids=[run_id for run_id, _, _ in chain],
         parent_run_id=row["parent_run_id"],
+        # #290: the owner's reusable Sandbox is busy (one run at a time) or still being made
+        waiting_for_sandbox=(
+            (waiting_for or {}).get(str(row["launched_by"])) if row["state"] == "queued" else None
+        ),
     )
 
 
@@ -516,6 +526,7 @@ async def _run_views(
         missing = await _missing(request)
     host = _github_host(request)
     workspace = _workspace(request)
+    waiting = await reusable.waiting_for(conn) if any(r["state"] == "queued" for r in rows) else {}
     return [
         _run_view(
             r,
@@ -530,6 +541,7 @@ async def _run_views(
                 [(str(r["run_id"]), str(r["state"]), str(r["launched_by"]))],
             ),
             workspace=workspace,
+            waiting_for=waiting,
         )
         for r in rows
     ]
@@ -1218,6 +1230,7 @@ async def agent(request: Request) -> AgentView:
         cur = await conn.execute("SELECT factory_id, config ->> 'repo' FROM codaf.factories")
         repos = {str(r[0]): r[1] for r in await cur.fetchall()}
         heartbeat = await latest_worker_heartbeat(conn)
+        sandboxes = await settings_view(request, conn, owner)  # #290
     published, list_failed = (
         await _published_skills(access, settings) if signed_in else ([], None)
     )
@@ -1340,6 +1353,7 @@ async def agent(request: Request) -> AgentView:
         pending_total=pending_total,
         max_upload_bytes=MAX_ARCHIVE_BYTES,
         install=await install,
+        sandboxes=sandboxes,
     )
 
 
