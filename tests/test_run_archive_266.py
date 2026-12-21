@@ -22,7 +22,7 @@ from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
 from codaf.evidence.tree import EvidenceTreeError
 from codaf.execution.sandbox import SandboxTarget
 from codaf.protocols import FakeCredentialBroker
-from codaf.worker.loop import FactoryWorker
+from codaf.worker.loop import FactoryWorker, _done_tickets, _todays_run_spend
 from test_floorplan_views_198 import (
     BASE_URL,
     OWNER,
@@ -339,3 +339,23 @@ async def test_a_pr_check_records_nothing_for_a_run_deleted_while_github_answere
 
     cur = await db_conn.execute("SELECT count(*) FROM codaf.events")
     assert await cur.fetchone() == (0,)
+
+
+async def test_a_delete_changes_neither_todays_spend_nor_the_tickets_a_done_run_satisfied(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    await _factory(db_conn)
+    await _factory(db_conn, "f2", "acme/other")
+    await _run(db_conn, "run-done", state="done", issue_number=5)
+    await _run(db_conn, "run-f2", state="failed", factory_id="f2", issue_number=9)
+    await db_conn.execute("UPDATE codaf.runs SET usd_spent = 1.25 WHERE run_id = 'run-done'")
+    await db_conn.execute("UPDATE codaf.runs SET usd_spent = 0.5 WHERE run_id = 'run-f2'")
+    before = (await _todays_run_spend(db_conn, "f1"), await _done_tickets(db_conn, "f1"))
+    app = _app(db_conn)
+    for run_id in ("run-done", "run-f2"):
+        assert (await _post(app, f"/api/runs/{run_id}/archive")).status_code == 200
+        assert (await _delete(app, f"/api/runs/{run_id}")).status_code == 200
+
+    after = (await _todays_run_spend(db_conn, "f1"), await _done_tickets(db_conn, "f1"))
+
+    assert before == after == ((1.25, 1.75), {5})

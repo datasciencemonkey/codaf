@@ -751,18 +751,7 @@ class FactoryWorker:
                 )
                 active_paths = [list(pr[0] or []) for pr in await p_cur.fetchall()]
 
-                s_cur = await db.execute(
-                    """
-                    SELECT
-                      COALESCE(SUM(usd_spent) FILTER (WHERE factory_id = %s), 0),
-                      COALESCE(SUM(usd_spent), 0)
-                    FROM codaf.runs
-                    WHERE started_at >= date_trunc('day', NOW())
-                    """,
-                    (factory_id,),
-                )
-                s_row = await s_cur.fetchone()
-                assert s_row is not None
+                s_row = await _todays_run_spend(db, factory_id)
                 # Also include non-run orchestrator LLM calls today in Gate #5 daily spend
                 llm_cur = await db.execute(
                     """
@@ -778,15 +767,7 @@ class FactoryWorker:
                 fac_llm_usd = float(llm_row[0] or 0.0) if llm_row else 0.0
                 ind_llm_usd = float(llm_row[1] or 0.0) if llm_row else 0.0
 
-                d_cur = await db.execute(
-                    """
-                    SELECT issue_number
-                    FROM codaf.runs
-                    WHERE factory_id = %s AND state = 'done'
-                    """,
-                    (factory_id,),
-                )
-                satisfied_deps = {int(dr[0]) for dr in await d_cur.fetchall()}
+                satisfied_deps = await _done_tickets(db, factory_id)
 
                 ttl = await self.broker.remaining_ttl_seconds()
                 ctx = GateContext(
@@ -1788,6 +1769,42 @@ def _failed_evidence(
         "pr_url": pr_url,
         "stored_in": None,
     }
+
+
+async def _todays_run_spend(db: Any, factory_id: str) -> tuple[float, float]:
+    """Gate #5: today's run spend, this factory's and every factory's. A run the owner deleted
+    still counts (``codaf.run_deletions``, #266), so a delete never lifts the daily cap."""
+    cur = await db.execute(
+        """
+        SELECT
+          COALESCE(SUM(usd_spent) FILTER (WHERE factory_id = %s), 0),
+          COALESCE(SUM(usd_spent), 0)
+        FROM (
+            SELECT factory_id, usd_spent, started_at FROM codaf.runs
+            UNION ALL
+            SELECT factory_id, usd_spent, started_at FROM codaf.run_deletions
+        ) spent
+        WHERE started_at >= date_trunc('day', NOW())
+        """,
+        (factory_id,),
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    return float(row[0]), float(row[1])
+
+
+async def _done_tickets(db: Any, factory_id: str) -> set[int]:
+    """The factory's tickets with a done run: the dependencies they satisfy. A deleted done run
+    still satisfies its dependents (#266)."""
+    cur = await db.execute(
+        """
+        SELECT issue_number FROM codaf.runs WHERE factory_id = %s AND state = 'done'
+        UNION
+        SELECT issue_number FROM codaf.run_deletions WHERE factory_id = %s AND state = 'done'
+        """,
+        (factory_id, factory_id),
+    )
+    return {int(r[0]) for r in await cur.fetchall()}
 
 
 async def _agent_summary(db: Any, run_id: str) -> str | None:
