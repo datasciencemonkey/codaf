@@ -196,6 +196,7 @@ export function AgentSheet({ agent, onSignIn }: { agent: AgentState; onSignIn?: 
 
         <AddSkill
           location={loc}
+          maxUploadBytes={view.max_upload_bytes}
           busy={busy.has("add")}
           error={errors["add"] ?? null}
           onCheck={async (input) => {

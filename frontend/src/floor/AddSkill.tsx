@@ -6,8 +6,11 @@ import { SOURCE_KIND_LABEL, size } from "./agentSheetText";
 
 type Source = SkillInput["source"];
 
-/** The backend's upload cap (`skills/bundle.py` `MAX_ARCHIVE_BYTES`; the body cap is 1 MiB). */
-const MAX_UPLOAD = 700 * 1024;
+/**
+ * The upload cap when the view does not say (a backend before #233): `skills/bundle.py`
+ * `MAX_ARCHIVE_BYTES`. The view's `max_upload_bytes` wins.
+ */
+const DEFAULT_MAX_UPLOAD = 700 * 1024;
 
 const SOURCES: Source[] = ["upload", "git", "uc"];
 
@@ -31,11 +34,14 @@ async function fileBase64(file: File): Promise<string> {
  */
 export function AddSkill({
   location,
+  maxUploadBytes,
   busy,
   error,
   onCheck,
 }: {
   location: AgentView["skills_location"];
+  /** `AgentView.max_upload_bytes`: the largest file an upload may send. */
+  maxUploadBytes: number | null;
   busy: boolean;
   error: string | null;
   /** Resolves true when the check passed (the review is then listed). */
@@ -75,7 +81,8 @@ export function AddSkill({
     let input: SkillInput;
     if (source === "upload") {
       if (!file) return;
-      if (file.size > MAX_UPLOAD) return setProblem(`Uploads can be at most ${size(MAX_UPLOAD)}.`);
+      const cap = maxUploadBytes ?? DEFAULT_MAX_UPLOAD;
+      if (file.size > cap) return setProblem(`Uploads can be at most ${size(cap)}.`);
       input = { source, filename: file.name, content_base64: await fileBase64(file) };
     } else if (source === "git") {
       input = { source, url: url.trim() };
