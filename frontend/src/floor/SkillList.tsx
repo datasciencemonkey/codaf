@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type { AgentView, SkillView } from "../api/types";
 import { CloseIcon } from "../components/Icons";
 import { AgentText } from "./ApprovalCard";
@@ -214,9 +214,17 @@ function BuiltinBox({
           </p>
         )}
       </div>
-      {(error || failed) && (
-        <p className="fp-sheet-error" role="alert">
+      {(error || failed || builtin.failed_reason) && (
+        // An alert only for what just happened here; a failure the view keeps is not news. The
+        // view's reason is the last turn-on's, so it never sits under a different error
+        <p className="fp-sheet-error" role={error || failed ? "alert" : undefined}>
           {error ?? "Couldn't turn on built-in skills. Try again."}
+          {!error && builtin.failed_reason && (
+            <span className="fp-builtin-reason">
+              {"Last attempt: "}
+              <AgentText text={builtin.failed_reason} />
+            </span>
+          )}
         </p>
       )}
     </div>
@@ -240,6 +248,7 @@ export function SkillList({
   onRemove,
   onChooseLocation,
   onSignIn,
+  onReload,
 }: {
   view: AgentView;
   turnOnFailed: boolean;
@@ -250,13 +259,22 @@ export function SkillList({
   onRemove(skill: SkillView): void;
   onChooseLocation(): void;
   onSignIn?: () => void;
+  /** Read the agent view again (after Unity Catalog couldn't be read). */
+  onReload(): Promise<void>;
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
+  const ucHead = useRef<HTMLHeadingElement>(null);
+  // The button leaves once the read works: focus goes to the group it read
+  const readAgain = () => void onReload().then(() => ucHead.current?.focus());
   const toggle = (key: string) => setExpanded((open) => (open === key ? null : key));
   const loc = view.skills_location;
-  // No Unity Catalog skills means "none" only when the catalog could be read; added skills are
-  // PartyFact's own records, listed signed in or not
-  const unread = !loc.can_write ? "Sign in with a code to list your skills." : !loc.catalog ? "Save the catalog to list your skills." : null;
+  // No Unity Catalog skills means "none" only when the catalog could be read (#233: a failed read
+  // has its own reason); added skills are PartyFact's own records, listed signed in or not
+  const unread = !loc.can_write
+    ? "Sign in with a code to list your skills."
+    : !loc.catalog
+      ? "Save the catalog to list your skills."
+      : loc.list_failed_reason;
 
   return (
     <div className="fp-skills">
@@ -276,7 +294,7 @@ export function SkillList({
         const headId = `floor-skills-${group}`;
         return (
           <div className="fp-skill-group" role="group" aria-labelledby={headId} key={group}>
-            <h4 className="fp-skill-group-head" id={headId}>
+            <h4 className="fp-skill-group-head" id={headId} tabIndex={-1} ref={group === "unity_catalog" ? ucHead : undefined}>
               <span className="fp-label">{GROUP_LABEL[group]}</span>
               <span className="fp-skill-group-rule" aria-hidden="true" />
               {/* Unread is not none: the count is a dash until the catalog can be read */}
@@ -305,8 +323,21 @@ export function SkillList({
                   );
                 })}
               </>
+            ) : group === "unity_catalog" && unread ? (
+              <p className="fp-muted fp-skill-empty">
+                <AgentText text={unread} />
+                {loc.list_failed_reason && unread === loc.list_failed_reason && (
+                  <>
+                    {" "}
+                    {/* The reason already says "Try again.": the button says what it does */}
+                    <button type="button" className="fp-text-btn" onClick={readAgain}>
+                      Read again
+                    </button>
+                  </>
+                )}
+              </p>
             ) : skills.length === 0 ? (
-              <p className="fp-muted fp-skill-empty">{(group === "unity_catalog" && unread) || "No skills yet."}</p>
+              <p className="fp-muted fp-skill-empty">No skills yet.</p>
             ) : (
               <Rows
                 skills={skills}

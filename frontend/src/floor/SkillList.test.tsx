@@ -14,7 +14,7 @@ const NOW = Date.parse("2026-12-21T14:00:00Z");
 const agentOf = (scenario: ScenarioName) => createFakeApi(scenario, { now: NOW }).views.getAgent();
 
 function renderList(view: AgentView, props: Partial<Parameters<typeof SkillList>[0]> = {}) {
-  const handlers = { onTurnOn: vi.fn(), onRemove: vi.fn(), onChooseLocation: vi.fn(), onSignIn: vi.fn() };
+  const handlers = { onTurnOn: vi.fn(), onRemove: vi.fn(), onChooseLocation: vi.fn(), onSignIn: vi.fn(), onReload: vi.fn(async () => {}) };
   render(<SkillList view={view} turnOnFailed={false} turnOnError={null} turningOn={false} removing={null} {...handlers} {...props} />);
   return handlers;
 }
@@ -107,9 +107,33 @@ describe("SkillList", () => {
       { turnOnFailed: true },
       () => expect(screen.getByRole("alert").textContent).toBe("Couldn't turn on built-in skills. Try again."),
     ],
+    [
+      "failed before this page: the reason the view keeps (#233), after a reload too",
+      "errors",
+      () => {},
+      {},
+      () => {
+        const box = screen.getByText("Built-in skills are off.").closest(".fp-builtin") as HTMLElement;
+        expect(box.querySelector(".fp-sheet-error")?.textContent).toBe(
+          "Couldn't turn on built-in skills. Try again.Last attempt: UcSkillsError: create skill databricks-jobs in main.partyfact_you failed (HTTP 403, PERMISSION_DENIED)"
+        );
+        // Not news on a page that just opened: no alert
+        expect(screen.queryByRole("alert")).toBeNull();
+      },
+    ],
   ])("built-in skills %s", async (_name, scenario, change, props, check) => {
     const view = await agentOf(scenario);
     change(view);
     check(renderList(view, props));
+  });
+
+  it("says Unity Catalog couldn't be read, never that there are none, and offers to read again", async () => {
+    const { onReload } = renderList(await agentOf("errors"));
+    const uc = group(/From Unity Catalog/);
+    expect(uc.querySelector(".fp-count")?.textContent).toBe("–");
+    expect(uc.textContent).toContain("Couldn't read the skills in main.partyfact_you. Try again.");
+    expect(uc.textContent).not.toContain("No skills yet.");
+    fireEvent.click(within(uc).getByRole("button", { name: "Read again" }));
+    expect(onReload).toHaveBeenCalledTimes(1);
   });
 });

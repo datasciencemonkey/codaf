@@ -96,12 +96,15 @@ export function useFirstRun(
     if (showing && loadState === "ready") void slice.load().then((commit) => commit());
   }, [showing, loadState, slice]);
 
-  // An empty install starts the tutorial here; an install that already had runs never sees it
+  // An empty install starts the tutorial here; an install that already had runs never sees it.
+  // Only ever from nothing: this effect can run after the owner already skipped (React runs a
+  // render's effects in a later task once the render was slow, and the Skip button was on
+  // screen in between), and a stale "started" must never bring the tutorial back
   useEffect(() => {
-    if (memory !== null) return;
-    if (gate === "show") remember("started");
-    if (gate === "hide") remember("done");
-    if (gate !== "wait") setMemory(gate === "show" ? "started" : "done");
+    if (memory !== null || gate === "wait") return;
+    const next = gate === "show" ? "started" : "done";
+    if (readMemory() === null) remember(next);
+    setMemory((now) => now ?? next);
   }, [gate, memory]);
 
   const [steppedIn, setSteppedIn] = useState(false);

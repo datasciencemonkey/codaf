@@ -59,6 +59,7 @@ function stateLine(
   check: BundleCheck | null,
   unread: number,
   total: number,
+  images: number,
   blocked: string | null
 ): { text: string; tone: "ok" | "warn" | "err" | "muted" } {
   if (blocked) return { text: blocked, tone: "muted" };
@@ -74,6 +75,13 @@ function stateLine(
     const n = check.paths.length;
     return {
       text: `${n === 1 ? "1 image isn't" : `${n} images aren't`} shown here. Approve only if you trust where this skill came from.`,
+      tone: "warn",
+    };
+  }
+  if (images > 0) {
+    // The hash binds the image's bytes, but the owner has not seen them
+    return {
+      text: `${images === 1 ? "1 image isn't" : `${images} images aren't`} shown here, but ${images === 1 ? "it matches" : "they match"} what you would approve. Approve only if you trust where this skill came from.`,
       tone: "warn",
     };
   }
@@ -131,7 +139,7 @@ export function SkillReview({
   const unread = texts.filter((f) => !read.has(f.path)).length;
   const hidden = texts.reduce((n, f) => n + hiddenCount(revealFile(textOf(f.path) ?? "")), 0);
   const total = addition.files.reduce((n, f) => n + f.size, 0);
-  const state = stateLine(check, unread, texts.length, blocked);
+  const state = stateLine(check, unread, texts.length, addition.files.length - texts.length, blocked);
   const approvable = !blocked && !busy && unread === 0 && (check?.kind === "verified" || check?.kind === "unshown");
 
   return (

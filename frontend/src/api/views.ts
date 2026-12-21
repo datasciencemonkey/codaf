@@ -2,7 +2,7 @@ import { enc, record, type Http } from "./http";
 import type { components } from "./schema";
 
 /**
- * The Floorplan contract (#198, Floorplan spec §7.1–7.2): the six read-only view routes, typed
+ * The Floorplan contract (#198, Floorplan spec §7.1–7.2): the read-only view routes, typed
  * from `schema.ts`, which `npm run api:gen` generates from `shared/openapi.json`. The Floor reads
  * only these; the old workstation keeps its legacy routes. Writes still go through the legacy
  * write routes in `runs.ts`, `attention.ts`, `connections.ts` and `skills.ts` until the contract
@@ -26,6 +26,9 @@ export type PreferenceView = Schemas["PreferenceView"];
 export type WorkerView = Schemas["WorkerView"];
 export type ConversationView = Schemas["ConversationView"];
 export type TurnView = Schemas["TurnView"];
+/** A run stream's frames (`GET /api/floor/runs/{id}/stream`, #220): `run_event` and `run_end`. */
+export type RunEventView = Schemas["RunEventView"];
+export type RunEndView = Schemas["RunEndView"];
 
 /** Every view read rejects with this one error; `message` is plain words the UI can show. */
 export class ApiError extends Error {
@@ -49,14 +52,22 @@ export interface ViewsApi {
   listRuns(q?: { repo?: string; shippedCursor?: string }): Promise<RunsView>;
   /** `GET /api/floor/runs/{id}`. */
   getRun(runId: string): Promise<RunView>;
-  /** `GET /api/approvals`. */
+  /** `GET /api/approvals`: every pending decision, plus the owner's own of the last 24 h (#220). */
   listApprovals(): Promise<ApprovalView[]>;
+  /** `GET /api/approvals/{id}`: one approval, pending or decided by the owner at any time (#220). */
+  getApproval(approvalId: string): Promise<ApprovalView>;
   /** `GET /api/connections`. */
   getConnections(): Promise<ConnectionsView>;
   /** `GET /api/agent`. */
   getAgent(): Promise<AgentView>;
   /** `GET /api/conversation`: the owner's conversation, newest page; `before` pages back. */
   getConversation(q?: { before?: string }): Promise<ConversationView>;
+  /**
+   * `GET /api/floor/runs/{id}/stream` (#220): `run_event` frames (`RunEventView`, SSE id
+   * `<event_id>` or `f:<line>`), then one `run_end` (`RunEndView`; `state` null for a run that
+   * no longer exists). Null where the browser has no EventSource.
+   */
+  openRunStream(runId: string): EventSource | null;
 }
 
 const UNREACHABLE = "Couldn't reach PartyFact. Try again.";
@@ -91,8 +102,10 @@ export function createViewsApi(http: Http): ViewsApi {
       view(`/api/floor${query({ repo: q.repo, shipped_cursor: q.shippedCursor })}`),
     getRun: (runId) => view(`/api/floor/runs/${enc(runId)}`),
     listApprovals: () => view("/api/approvals"),
+    getApproval: (approvalId) => view(`/api/approvals/${enc(approvalId)}`),
     getConnections: () => view("/api/connections"),
     getAgent: () => view("/api/agent"),
     getConversation: (q = {}) => view(`/api/conversation${query({ before: q.before })}`),
+    openRunStream: (runId) => http.stream(`/api/floor/runs/${enc(runId)}/stream`),
   };
 }

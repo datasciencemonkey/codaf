@@ -50,7 +50,7 @@ describe("Floor runs surface", () => {
     await act(async () => {});
     expect(document.querySelectorAll(`[data-run-id="${older.dataset.runId}"]`)).toHaveLength(1);
     expect(document.querySelectorAll(".fp-detail")).toHaveLength(1);
-    expect(api.fake.requests.filter((r) => r === `STREAM /api/runs/${older.dataset.runId}/stream`)).toHaveLength(1);
+    expect(api.fake.requests.filter((r) => r === `STREAM /api/floor/runs/${older.dataset.runId}/stream`)).toHaveLength(1);
   });
 
   it("focuses a bay in place through the hash; Escape closes it; a deep link opens it", async () => {

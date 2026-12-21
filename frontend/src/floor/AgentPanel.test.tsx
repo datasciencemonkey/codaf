@@ -21,6 +21,15 @@ const composer = () => screen.getByRole("textbox", { name: "Message to the agent
 const stage = () => document.querySelector(".fp-stage") as HTMLElement;
 const advance = (api: FakeApi, ms: number) => act(() => api.fake.advance(ms));
 
+/**
+ * Open the Floor and wait for every first read on a state, not a timer: the fake answers in
+ * microtasks, and an async act returns only once React has no work left. A first test in a cold
+ * file used to time out at waitFor's 1 s while the Floor was still rendering.
+ */
+async function openFloor(api: FakeApi) {
+  await act(async () => void renderFloor(api));
+}
+
 async function say(text: string) {
   fireEvent.change(composer(), { target: { value: text } });
   await act(async () => void fireEvent.keyDown(composer(), { key: "Enter" }));
@@ -34,8 +43,8 @@ describe("AgentPanel", () => {
 
   it("docks beside the Floor, streams a reply, and stretches over it for a wide table without moving focus", async () => {
     const api = createFakeApi("runsInFlight");
-    renderFloor(api);
-    await waitFor(() => expect(within(panel()).getByText(/Two more runs are on the line/)).toBeTruthy());
+    await openFloor(api);
+    expect(within(panel()).getByText(/Two more runs are on the line/)).toBeTruthy();
     expect(panel().dataset.size).toBe("dock");
     // The run chips under a reply focus that bay
     fireEvent.click(within(panel()).getByRole("button", { name: "Run 08" }));
@@ -62,8 +71,8 @@ describe("AgentPanel", () => {
 
   it("closes to the pill and opens again from the keyboard; a manual resize turns automatic stretching off", async () => {
     const api = createFakeApi("runsInFlight");
-    renderFloor(api);
-    await waitFor(() => expect(within(panel()).getByText(/Two more runs are on the line/)).toBeTruthy());
+    await openFloor(api);
+    expect(within(panel()).getByText(/Two more runs are on the line/)).toBeTruthy();
 
     fireEvent.keyDown(window, { key: "j", metaKey: true });
     expect(panel().dataset.size).toBe("pill");
@@ -100,8 +109,8 @@ describe("AgentPanel", () => {
 
   it("decides a proposed run with S4's native card, shared with Needs you, never through the reply's A2UI", async () => {
     const api = createFakeApi("needsApproval");
-    renderFloor(api);
-    const card = await waitFor(() => within(panel()).getByRole("article", { name: /Approve this run\?/ }));
+    await openFloor(api);
+    const card = within(panel()).getByRole("article", { name: /Approve this run\?/ });
     expect(within(card).getAllByText(/acme\/share/).length).toBeGreaterThan(0);
     // The same decision sits in Needs you; only that copy is the bays' jump target
     expect(document.querySelectorAll(`#${cardAnchorId("proposal:3")}`)).toHaveLength(1);
@@ -113,7 +122,7 @@ describe("AgentPanel", () => {
     await act(async () => void fireEvent.click(within(card).getByRole("button", { name: "Approve run" })));
     expect(api.fake.requests).toContain("POST /api/proposals/3/approve");
     // Decided once, resolved in both places: a receipt under the turn, and gone from Needs you
-    await waitFor(() => expect(within(panel()).getByText(/^Approved \d\d:\d\d$/)).toBeTruthy());
+    await waitFor(() => expect(within(panel()).getAllByText(/^Approved \d\d:\d\d$/)).toHaveLength(2));
     expect(stage().querySelector('[data-kind="run_proposal"]')).toBeNull();
     // The run it started is named on the turn
     await waitFor(() => expect(within(panel()).getByRole("button", { name: /^Run \d+$/ })).toBeTruthy());
@@ -125,10 +134,25 @@ describe("AgentPanel", () => {
     expect(within(raised).getAllByText(/acme\/web/).length).toBeGreaterThan(0);
   });
 
+  it("keeps each turn's decision as its receipt across a reload: from the view's 24 h, or looked up by id", async () => {
+    const api = createFakeApi("needsApproval");
+    const w = api.fake.world;
+    // Decided three days ago: past the view's 24 h, so only `GET /api/approvals/{id}` knows it
+    const old = { ...w.decisions[0], approval_id: "proposal:1", decided_at: new Date(w.now - 72 * 3_600_000).toISOString() };
+    w.decisions.unshift(old);
+    w.conversation.turns.find((t) => t.turn_id === "surf_f2b")!.approval_ids = ["proposal:1", "proposal:2"];
+    await openFloor(api);
+
+    const turn = screen.getByText("One run for", { exact: false }).closest("li")!;
+    await waitFor(() => expect(within(turn).getAllByText(/^Approved \d\d:\d\d$/)).toHaveLength(2));
+    expect(within(turn).queryByRole("article")).toBeNull();
+    // Looked up once, and only the one the list no longer carries
+    expect(api.fake.requests.filter((r) => r.startsWith("GET /api/approvals/"))).toEqual(["GET /api/approvals/proposal%3A1"]);
+  });
+
   it("does not stretch over the Floor while the owner is working on it", async () => {
     const api = createFakeApi("runsInFlight");
-    renderFloor(api);
-    await waitFor(() => expect(within(panel()).getByText(/Two more runs are on the line/)).toBeTruthy());
+    await openFloor(api);
     await say("compare the runs as a table");
     const onFloor = stage().querySelector("button, a") as HTMLElement;
     onFloor.focus();

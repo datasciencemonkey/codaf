@@ -3,7 +3,7 @@ import type { PreferenceItem } from "../types";
 import type { AgentView, PreferenceView, SkillAdditionView, SkillView } from "../views";
 import { BUILTIN_SKILLS } from "./builtinSkills.fake";
 import type { World } from "./scenarios.fake";
-import { fakeBundleSha256 } from "./sha256.fake";
+import { fakeBundleSha256, fakeSha256Hex } from "./sha256.fake";
 
 /**
  * The Agent sheet's half of the fake backend (Floorplan S5, #223): what `GET /api/agent`
@@ -17,6 +17,10 @@ export const CHOOSE_LOCATION_FIRST = "Choose where skills are stored first.";
 /** How long turning on the built-in skills takes on the fake clock. */
 export const FAKE_TURN_ON_MS = 3000;
 const PENDING_REVIEWS = 10;
+/** `skills/bundle.py` `MAX_ARCHIVE_BYTES`, sent as `AgentView.max_upload_bytes` (#233). */
+export const FAKE_MAX_UPLOAD_BYTES = 700 * 1024;
+/** The workspace default catalog (`default_namespace_ws`). */
+const DEFAULT_CATALOG = "main";
 const SCHEMA = "partyfact_you";
 const CATALOG = /^[A-Za-z0-9_]+$/;
 const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -25,10 +29,16 @@ const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0
 /** An added skill as the fake keeps it: the legacy row plus each file's text (null: an image). */
 export interface FakeAddition extends SkillAddition {
   texts: Record<string, string | null>;
+  /** Each image's sha256 (hex), as `get_addition` sends it while pending (#233). */
+  imageSha256: Record<string, string>;
 }
 
 export interface AgentFixture {
   location: { catalog: string; schema: string } | null;
+  /** Why the last built-in turn-on failed (`skills_settings.vendored_detail`), while they are off. */
+  builtinFailedReason?: string | null;
+  /** Listing the owner's schema fails (`SkillsLocation.list_failed_reason`). */
+  listFails?: boolean;
   /** On from this fake-clock time (turning on before it); null while off. */
   builtinOnAt: number | null;
   /** Skills in the owner's schema that PartyFact did not add. */
@@ -71,6 +81,7 @@ function addition(
     published_name: null,
     created_at: new Date(at).toISOString(),
     texts: Object.fromEntries(files.map(([p, c]) => [p, typeof c === "string" ? c : null])),
+    imageSha256: Object.fromEntries(files.flatMap(([p, c]) => (typeof c === "string" ? [] : [[p, fakeSha256Hex(c)]]))),
   };
 }
 
@@ -140,7 +151,13 @@ export function agentFixture(seed: AgentSeed, now: number): AgentFixture {
   const withImage = pending(
     addition(4, "upload", "brand-kit.zip", [["SKILL.md", md("brand-kit", "Partner logos and colours", "Use assets/logo.png on every page.")], ["assets/logo.png", PNG]], now - 60_000)
   );
-  return { ...base, builtinOnAt: null, additions: [style, broken, withImage] };
+  return {
+    ...base,
+    builtinOnAt: null,
+    builtinFailedReason: "UcSkillsError: create skill databricks-jobs in main.partyfact_you failed (HTTP 403, PERMISSION_DENIED)",
+    listFails: true,
+    additions: [style, broken, withImage],
+  };
 }
 
 const signedIn = (world: World) => world.secureCode.state === "signed_in";
@@ -161,6 +178,8 @@ function preferenceView(world: World, p: PreferenceItem): PreferenceView {
     origin_text: p.raw_signal,
     scope_repo: p.scope === "factory" ? (typeof repo === "string" ? repo : null) : null,
     status: p.status === "active" ? "active" : p.status === "quarantined" ? "suggested" : "replaced",
+    pref_key: p.pref_key,
+    scope: p.scope === "factory" ? "one_repo" : "all_repos",
   };
 }
 
@@ -181,7 +200,8 @@ export function agentView(world: World): AgentView {
     status_reason: null,
     can_remove: false,
   }));
-  if (canRead && where) {
+  const listFailed = canRead && where !== null && fx.listFails === true;
+  if (canRead && where && !listFailed) {
     for (const s of [...fx.ucSkills].sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const full = `${where}.${s.name}`;
       if (BUILTIN_IDS.has(s.name) || addedNames.has(full)) continue;
@@ -201,8 +221,8 @@ export function agentView(world: World): AgentView {
     });
   }
   const blocked = !canRead ? SIGN_IN_FIRST : !fx.location ? CHOOSE_LOCATION_FIRST : null;
-  const reviews: SkillAdditionView[] = fx.additions
-    .filter((a) => a.status === "pending")
+  const pendingAll = fx.additions.filter((a) => a.status === "pending");
+  const reviews: SkillAdditionView[] = pendingAll
     .slice(0, PENDING_REVIEWS)
     .map((a) => ({
       addition_id: a.addition_id,
@@ -210,7 +230,7 @@ export function agentView(world: World): AgentView {
       description: a.description,
       source_kind: a.source_kind,
       source_ref: a.source_ref,
-      files: a.files,
+      files: a.files.map((f) => ({ path: f.path, size: f.size, sha256: a.imageSha256[f.path] ?? null })),
       skill_md: a.texts["SKILL.md"] ?? "",
       text_files: Object.entries(a.texts)
         .filter((e): e is [string, string] => e[0] !== "SKILL.md" && e[1] !== null)
@@ -229,14 +249,20 @@ export function agentView(world: World): AgentView {
       can_turn_on: blocked === null && state === "off",
       blocked_reason: state === "off" ? blocked : null,
       destination: where,
+      failed_reason: state === "off" ? (fx.builtinFailedReason ?? null) : null,
     },
     skills_location: {
       catalog: fx.location?.catalog ?? null,
       schema: fx.location?.schema ?? null,
       can_write: canRead,
       blocked_reason: canRead ? null : SIGN_IN_FIRST,
+      // As `floorplan.agent`: read only signed in with no catalog saved
+      default_catalog: canRead && !fx.location ? DEFAULT_CATALOG : null,
+      list_failed_reason: listFailed ? `Couldn't read the skills in ${where}. Try again.` : null,
     },
     pending_skills: reviews,
+    pending_total: pendingAll.length,
+    max_upload_bytes: FAKE_MAX_UPLOAD_BYTES,
     worker: {
       paused: world.worker.paused,
       online: world.worker.online,
@@ -258,7 +284,7 @@ export function skillsPage(world: World): SkillsPage {
     signed_in: signedIn(world),
     read_only_reason: signedIn(world) ? null : "Sign in with secure code to add skills",
     settings: fx.location,
-    default_catalog: fx.location ? null : "main",
+    default_catalog: fx.location ? null : DEFAULT_CATALOG,
     vendored: {
       status: state === "on" ? "published" : null,
       detail: state === "on" ? `${BUILTIN_SKILLS.length} published, 0 unchanged` : null,
@@ -270,8 +296,8 @@ export function skillsPage(world: World): SkillsPage {
         ? fx.ucSkills.map((s) => ({ full_name: `${where}.${s.name}`, bundle_name: s.name, description: s.description, finalized: s.finalized }))
         : null,
     published_error: null,
-    additions: fx.additions.map(({ texts, ...row }) => row),
-    limits: { max_upload_bytes: 700 * 1024, max_files: 200 },
+    additions: fx.additions.map(({ texts, imageSha256, ...row }) => row),
+    limits: { max_upload_bytes: FAKE_MAX_UPLOAD_BYTES, max_files: 200 },
   };
 }
 
@@ -346,7 +372,7 @@ export function agentRoutes(world: World): AgentRoute[] {
           return fail(422, "invalid_skill", `${made.skill_name} is a bundled PartyFact skill; rename yours`);
         }
         fx().additions.push(made);
-        const { texts, ...row } = made;
+        const { texts, imageSha256, ...row } = made;
         return { status: 201, body: { addition: row } };
       },
     ],

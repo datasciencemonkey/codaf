@@ -5,15 +5,16 @@ import type { PreferenceView, SkillAdditionView, SkillView } from "../api/views"
 
 /**
  * The Agent sheet's writes (Floorplan spec §2.7, #223): each action is one call on the existing
- * `skills` or `preferences` write module, and its outcome comes back in plain words. Nothing here
- * rejects.
+ * `skills`, `preferences`, `runs` or `conversation` write module, and its outcome comes back in
+ * plain words. Nothing here rejects.
  *
  * Approving an added skill is bound to what the sheet showed (#187). The approval echoes the
  * view's `bundle_sha256`, which the route checks against the stored bytes, re-validated. Before
  * sending it, the browser hashes the files it showed the same way the backend does
  * (`SkillBundle.sha256`: sha256 over every `path NUL sha256(bytes)` in path order) and sends
- * nothing if they differ. Images are listed by name only, so a bundle with an image cannot be
- * re-hashed here: its approval rests on the server's hash alone, and the sheet says so.
+ * nothing if they differ. Images are not shown, so the view sends each one's sha256 (#233,
+ * `SkillFile.sha256`, from the stored bytes) and the browser folds that in; a backend that sends
+ * none leaves the approval on the server's hash alone, and the sheet says so.
  */
 
 export type AgentAction =
@@ -25,14 +26,15 @@ export type AgentAction =
   | { type: "remove_skill"; skill: SkillView }
   | { type: "use_preference"; preference: PreferenceView }
   | { type: "remove_preference"; preference: PreferenceView }
-  | { type: "set_paused"; paused: boolean };
+  | { type: "set_paused"; paused: boolean }
+  | { type: "reset_memory" };
 
 export type AgentOutcome = { ok: true; said: string } | { ok: false; error: string };
 
 /** What the browser could prove about a review before approving it. */
 export type BundleCheck =
   | { kind: "verified" }
-  /** Images the sheet cannot show: only the server's hash binds them. */
+  /** Images the sheet cannot show and has no hash for: only the server's hash binds them. */
   | { kind: "unshown"; paths: string[] }
   | { kind: "mismatch" }
   | { kind: "no_crypto" };
@@ -48,7 +50,16 @@ async function digest(bytes: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayB
   return new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", bytes));
 }
 
-/** Hash the files shown as plain text and compare with the hash the approval will carry. */
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+function hexBytes(hex: string): Uint8Array<ArrayBuffer> {
+  return Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
+}
+
+/**
+ * Hash what the sheet showed (every text file, and each image's sha256 from the view) the way
+ * `SkillBundle.sha256` does, and compare with the hash the approval will carry.
+ */
 export async function checkShownBundle(addition: SkillAdditionView): Promise<BundleCheck> {
   const shown = new Map<string, string>([[SKILL_MD, addition.skill_md]]);
   for (const f of addition.text_files) {
@@ -57,17 +68,20 @@ export async function checkShownBundle(addition: SkillAdditionView): Promise<Bun
   }
   const listed = new Set(addition.files.map((f) => f.path));
   if ([...shown.keys()].some((path) => !listed.has(path))) return { kind: "mismatch" };
-  const unshown = addition.files.map((f) => f.path).filter((path) => !shown.has(path));
+  const unshown = addition.files.filter((f) => !shown.has(f.path));
   // A file that is neither shown nor an image is one the owner was never shown
-  if (unshown.some((path) => !IMAGE.test(path))) return { kind: "mismatch" };
+  if (unshown.some((f) => !IMAGE.test(f.path))) return { kind: "mismatch" };
   if (!globalThis.crypto?.subtle) return { kind: "no_crypto" };
-  if (unshown.length > 0) return { kind: "unshown", paths: unshown };
+  if (unshown.some((f) => f.sha256 !== null && !SHA256_HEX.test(f.sha256))) return { kind: "mismatch" };
+  if (unshown.some((f) => f.sha256 === null)) return { kind: "unshown", paths: unshown.map((f) => f.path) };
 
   const enc = new TextEncoder();
+  const fileHashes = new Map<string, Uint8Array<ArrayBuffer>>(unshown.map((f) => [f.path, hexBytes(f.sha256!)]));
+  for (const [path, text] of shown) fileHashes.set(path, await digest(enc.encode(text)));
   const parts: Uint8Array<ArrayBuffer>[] = [];
   // Paths are ASCII (`bundle.check_path`), so code-unit order is the backend's `sorted()`
-  for (const path of [...shown.keys()].sort()) {
-    parts.push(enc.encode(path), new Uint8Array([0]), await digest(enc.encode(shown.get(path)!)));
+  for (const path of [...fileHashes.keys()].sort()) {
+    parts.push(enc.encode(path), new Uint8Array([0]), fileHashes.get(path)!);
   }
   const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
   let at = 0;
@@ -130,6 +144,12 @@ export async function agentAct(api: PartyFactApi, csrf: string, action: AgentAct
           await api.preferences.remove(action.preference.preference_id, csrf),
           "Removed. The agent won't be told this again.",
           "Couldn't remove this. Try again."
+        );
+      case "reset_memory":
+        return fromReply(
+          await api.conversation.resetMemory(csrf),
+          "Memory reset. Your runs and the conversation are unchanged.",
+          "Couldn't reset the memory. Try again."
         );
       case "set_paused": {
         const reply = await api.runs.setWorkerPaused(action.paused, csrf);

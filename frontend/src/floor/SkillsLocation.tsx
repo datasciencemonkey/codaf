@@ -4,7 +4,7 @@ import { AgentText } from "./ApprovalCard";
 
 /**
  * "Where skills are stored" (spec §2.7, §6.8), behind a disclosure: the catalog PartyFact makes
- * the owner's schema in. Open and the field's ref are the parent's, so the built-in box's
+ * the owner's schema in, prefilled with the workspace's default catalog until one is saved. Open and the field's ref are the parent's, so the built-in box's
  * "Choose where" can open it and put focus in the field.
  */
 export function SkillsLocation({
@@ -26,7 +26,10 @@ export function SkillsLocation({
 }) {
   const fieldId = useId();
   const reasonId = useId();
-  const [draft, setDraft] = useState(location.catalog ?? "");
+  // Until the owner types, the field shows the saved catalog, else the workspace default
+  // (`default_catalog`, #233), which may arrive on a later read (after signing in)
+  const [typed, setTyped] = useState<string | null>(null);
+  const draft = typed ?? location.catalog ?? location.default_catalog ?? "";
   const where = location.catalog && location.schema ? `${location.catalog}.${location.schema}` : null;
 
   const trimmed = draft.trim();
@@ -67,7 +70,7 @@ export function SkillsLocation({
             autoComplete="off"
             disabled={!location.can_write}
             aria-describedby={location.can_write ? undefined : reasonId}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => setTyped(e.target.value)}
           />
           <button
             type="submit"

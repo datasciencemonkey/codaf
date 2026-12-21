@@ -46,10 +46,20 @@ describe("agentAct", () => {
     expect(additionOf(api, review.addition_id).status).toBe("pending");
   });
 
-  it("binds a bundle with an image it cannot show to the server's hash, and names the image", async () => {
+  it("verifies a bundle with an image it cannot show through the image's sha256 in the view", async () => {
     const api = createFakeApi("errors", { now: NOW });
     const review = await firstReview(api);
-    expect(await checkShownBundle(review)).toEqual({ kind: "unshown", paths: ["assets/logo.png"] });
+    expect(await checkShownBundle(review)).toEqual({ kind: "verified" });
+    const withImage = (sha256: string | null) => ({
+      ...review,
+      files: review.files.map((f) => (f.path === "assets/logo.png" ? { ...f, sha256 } : f)),
+    });
+    // Another image than the one the hash names; or a backend that sends no per-file hash (#233)
+    expect(await checkShownBundle(withImage("0".repeat(64)))).toEqual({ kind: "mismatch" });
+    expect(await checkShownBundle(withImage(null))).toEqual({ kind: "unshown", paths: ["assets/logo.png"] });
+    // A malformed hash is a mismatch even beside an image that has none
+    const odd = withImage(null);
+    expect(await checkShownBundle({ ...odd, files: [...odd.files, { path: "assets/b.png", size: 3, sha256: "not-a-hash" }] })).toEqual({ kind: "mismatch" });
 
     expect((await agentAct(api, CSRF, { type: "approve_skill", addition: review })).ok).toBe(true);
     expect(additionOf(api, review.addition_id).status).toBe("published");
@@ -77,6 +87,7 @@ describe("agentAct", () => {
     expect(await said({ type: "remove_skill", skill: added })).toBe("Removed acme-style. Later runs won't have it.");
     expect(await said({ type: "use_preference", preference: suggested })).toBe("The agent uses this from now on.");
     expect(await said({ type: "remove_preference", preference: active })).toBe("Removed. The agent won't be told this again.");
+    expect(await said({ type: "reset_memory" })).toBe("Memory reset. Your runs and the conversation are unchanged.");
 
     expect(api.fake.requests.filter((r) => !r.startsWith("GET"))).toEqual([
       "POST /api/skills/publish-vendored",
@@ -86,6 +97,7 @@ describe("agentAct", () => {
       `POST /api/skills/additions/${added.skill_id}/remove`,
       `POST /api/preferences/${suggested.preference_id}/activate`,
       `DELETE /api/preferences/${active.preference_id}`,
+      "POST /api/conversation/memory/reset",
     ]);
   });
 

@@ -10,12 +10,14 @@ import "./needsYou.styles.css";
 
 /**
  * Needs you (Floorplan spec §2.3, §2.8, #212): the owner's turn. The decisions come first, oldest
- * first; then runs that stopped and can be tried again; then flagged content, which asks for
- * nothing yet. A card the owner decides collapses in place to a one-line receipt ("Allowed 14:02
+ * first; then runs that stopped and can be tried again; then flagged content to review and
+ * dismiss. A card the owner decides collapses in place to a one-line receipt ("Allowed 14:02
  * · git push --force origin main"), focus moves onto it, and a live region says it.
  *
- * Hidden when there is nothing to show. A receipt stays while the server still lists what it
- * decided, and for ten minutes after.
+ * Hidden when there is nothing to show. A receipt stays for ten minutes after the decision, and
+ * longer while the server still lists the approval as pending. The view carries the owner's
+ * decisions (#220), so a receipt survives a reload, and a card decided in another tab collapses
+ * into its receipt on the next read.
  */
 
 const RECEIPT_MS = 10 * 60_000;
@@ -115,32 +117,44 @@ export function NeedsYou({ approvals, stoppedRuns, now, allowedHosts, onOpenRun 
     [decide]
   );
 
-  // Say each new receipt once, in words (the live region exists before it changes)
-  const newest = approvals.receipts[0];
+  // Say each new receipt once, in words (the live region exists before it changes): this tab's,
+  // and one decided elsewhere. Those already decided at the first read are not news
+  const { receipts: mine, decided: elsewhere } = approvals;
+  const allReceipts = [...mine, ...elsewhere];
+  const announced = useRef<Set<string> | null>(null);
+  const loaded = approvals.view !== null;
   useEffect(() => {
+    if (!loaded) return;
+    const known = announced.current;
+    const fresh = [...mine, ...elsewhere].filter((r) => !known?.has(r.key));
+    announced.current = new Set([...(known ?? []), ...fresh.map((r) => r.key)]);
+    const newest = known && fresh.sort((a, b) => b.at - a.at)[0];
     if (newest) setSaid(`${verbWord(newest.verb)}${newest.subject ? `: ${newest.subject}` : ""}`);
-  }, [newest]);
+  }, [loaded, mine, elsewhere]);
 
   const decided = new Set(approvals.receipts.map((r) => r.key));
+  const cards = approvals.pending.filter((a) => KNOWN_KINDS.has(a.kind));
+  // A card under an id wins over a receipt of that id (newer flags on a run whose flags were
+  // dismissed); otherwise a receipt holds while the server still lists what it decided
+  const carded = new Set(cards.map((a) => a.approval_id));
   const listed = new Set([
     ...(approvals.view ?? []).filter((a) => a.status === "pending").map((a) => a.approval_id),
     ...stoppedRuns.map((r) => `stopped:${r.run_id}`),
   ]);
-  const cards = approvals.pending.filter((a) => KNOWN_KINDS.has(a.kind));
   const stopped = stoppedRuns.filter((r) => !decided.has(`stopped:${r.run_id}`));
   const entries: Entry[] = [
     ...cards.map((a): Entry => ({
       key: a.approval_id,
-      // Flagged content asks for nothing yet: it goes last
-      group: a.actions.length === 0 ? 2 : 0,
+      // Flagged content is reviewed, never waited on: it goes last
+      group: a.kind === "flagged_content" ? 2 : 0,
       at: a.created_at,
       card: "approval",
       approval: a,
     })),
     ...stopped.map((r): Entry => ({ key: `stopped:${r.run_id}`, group: 1, at: r.ended_at ?? r.created_at, card: "stopped", run: r })),
-    ...approvals.receipts
-      .filter((r) => listed.has(r.key) || now - r.at < RECEIPT_MS)
-      .map((r): Entry => ({ key: r.key, group: r.key.startsWith("stopped:") ? 1 : 0, at: r.createdAt, card: "receipt", receipt: r })),
+    ...allReceipts
+      .filter((r) => !carded.has(r.key) && (listed.has(r.key) || now - r.at < RECEIPT_MS))
+      .map((r): Entry => ({ key: r.key, group: r.key.startsWith("stopped:") ? 1 : r.key.startsWith("flag:") ? 2 : 0, at: r.createdAt, card: "receipt", receipt: r })),
   ].sort((a, b) => a.group - b.group || Date.parse(a.at) - Date.parse(b.at));
 
   const items = entries.map((e) =>

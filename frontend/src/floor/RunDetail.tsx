@@ -6,7 +6,7 @@ import { judgeScore, parseEvidence, type EvidencePackData } from "../runs/RunRes
 import { AgentText } from "./ApprovalCard";
 import { guardrailsHashFor } from "./floorRoute";
 import { RunFeed } from "./RunFeed";
-import { OutLink, RunLinks, safeUrl } from "./RunLinks";
+import { OutLink, PrState, RunLinks, safeUrl } from "./RunLinks";
 import { AGENT_LABEL, bayLabel, guardrailWords } from "./runsModel";
 import { StationTrack } from "./StationTrack";
 import { useRunEvents } from "./useRunEvents";
@@ -97,7 +97,10 @@ function Outcome({ run, allowedHosts }: { run: RunView; allowedHosts: readonly s
       {run.pr && (
         <div className="fp-detail-block">
           <span className="fp-label">Pull request</span>
-          <p className="fp-detail-text">{pr ? <OutLink href={pr}>{`PR #${run.pr.number}`}</OutLink> : `PR #${run.pr.number}`}</p>
+          <p className="fp-detail-text fp-detail-pr">
+            {pr ? <OutLink href={pr}>{`PR #${run.pr.number}`}</OutLink> : `PR #${run.pr.number}`}
+            <PrState pr={run.pr} long />
+          </p>
         </div>
       )}
       {pack && <Evidence run={run} pack={pack} />}

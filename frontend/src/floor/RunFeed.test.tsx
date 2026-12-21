@@ -5,9 +5,10 @@ import { createFakeApi, type FakeApi } from "../api/fake";
 import { RunFeed } from "./RunFeed";
 import { useRunEvents } from "./useRunEvents";
 
-// Floorplan S1 (#209): a focused bay's activity, live from `api.runs.openStream`. The backlog
-// arrives first, then each new event as it happens; the run's end closes the stream; a dropped
-// stream says "Reconnecting…" and reopens, and the replayed backlog adds nothing twice.
+// Floorplan S1 (#209): a focused bay's activity, live from the contract's run stream
+// (`/api/floor/runs/{id}/stream`, #220: `run_event` frames, then `run_end`). The backlog arrives
+// first, then each new event as it happens; the run's end closes the stream; a dropped stream
+// says "Reconnecting…" and reopens, and the replayed backlog adds nothing twice.
 
 /** An EventSource whose events carry SSE ids, as the real stream's do (`id: <event_id>` / `f:<n>`). */
 class StubSource {
@@ -58,6 +59,7 @@ describe("RunFeed", () => {
     renderFeed(api);
     expect(status()).toBe("Connecting…");
     await act(async () => {});
+    expect(api.fake.requests).toContain("STREAM /api/floor/runs/run_08conn/stream");
     expect(rows()).toEqual(["Sandbox pf-run-8 started", "$ git clone --depth 1 acme/connector", "Cloned; reading the repository"]);
     expect(status()).toBe("Live");
     expect(within(screen.getByRole("log", { name: "Activity" })).getAllByRole("listitem")).toHaveLength(3);
@@ -71,18 +73,28 @@ describe("RunFeed", () => {
     expect(status()).toBe("Ended");
   });
 
+  it("ends cleanly for a run that no longer exists", async () => {
+    // The stream answers `run_end` with no state: an EventSource can't see a 404, it only retries
+    renderFeed(createFakeApi("runsInFlight"), "run_gone");
+    await act(async () => {});
+    expect([status(), rows()]).toEqual(["Ended", []]);
+    expect(screen.getByText("Nothing was recorded for this run.")).toBeTruthy();
+  });
+
   it("reconnects without repeating itself, keeps distinct lines that read the same, and gives up on a dead stream", async () => {
     vi.useFakeTimers();
     const api = createFakeApi("runsInFlight");
     const opened: StubSource[] = [];
-    api.runs.openStream = () => {
+    api.views.openRunStream = () => {
       const source = new StubSource();
       opened.push(source);
       return source as unknown as EventSource;
     };
     const { rerenderWith } = renderFeed(api);
-    const line = JSON.stringify({ type: "heartbeat", at: "2026-12-21T14:00:00Z", text: "still here" });
-    const row = JSON.stringify({ event_id: 7, at: "2026-12-21T14:00:01Z", type: "tool_call", data: { command: "pytest -q" } });
+    const frame = (seq: number, kind: string, text: string) =>
+      JSON.stringify({ seq, at: "2026-12-21T14:00:00Z", kind, text, guardrail: null });
+    const line = frame(1, "heartbeat", "still here");
+    const row = frame(7, "tool_call", "$ pytest -q");
     // Two events.jsonl lines that read the same are two events: the SSE id tells them apart
     await act(async () => {
       opened[0].emit("run_event", line, "f:1");

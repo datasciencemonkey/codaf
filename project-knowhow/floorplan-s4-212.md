@@ -64,6 +64,7 @@ command approval is a browser-side re-hash).
   scan reads `\bfp-[a-z0-9-]+` and counts it as an unstyled class.
 
 ## Receipts
+- Since #236 receipts also come from the view's decided items and a lookup by id (`floorplan-followups-236.md`).
 - `/api/approvals` listed pending items only. The receipt is kept in `useApprovals` state, and
   only after a successful write reply. Since #220 the list also carries the owner's decisions of
   the last 24 h (status, `decided_at`, `receipt`), `GET /api/approvals/{approval_id}` looks one up,

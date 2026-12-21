@@ -34,6 +34,24 @@ export function OutLink({ href, children, className = "fp-run-link" }: { href: s
   );
 }
 
+/**
+ * What GitHub last said about a run's pull request (`PullRequestView.state`, #220), once it is
+ * final: merged, or closed without merging. Open, or not asked yet (null), says nothing: the
+ * PR link already says it was opened. Shape and word, never colour alone.
+ */
+export function PrState({ pr, long = false }: { pr: RunView["pr"]; long?: boolean }) {
+  const state = pr?.state;
+  if (state !== "merged" && state !== "closed") return null;
+  return (
+    <span className="fp-pr-state" data-pr-state={state}>
+      <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true" focusable="false">
+        {state === "merged" ? <path d="M2 5.5 4 7.5 8 2.5" /> : <path d="M2.5 2.5 7.5 7.5M7.5 2.5 2.5 7.5" />}
+      </svg>
+      {state === "merged" ? "Merged" : long ? "Closed without merging" : "Closed"}
+    </span>
+  );
+}
+
 function Plain({ children, kind }: { children: ReactNode; kind: string }) {
   return (
     <span className="fp-run-link-text" data-link={kind}>

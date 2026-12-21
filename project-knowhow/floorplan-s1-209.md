@@ -43,7 +43,7 @@ The Floor's runs (spec §2.3, §4.2 #3–#7, #12–#14, #22, §4.3 static Cell).
 - `RunEventView` is in `shared/events.schema.json` but not `openapi.json`, so `schema.ts` has no
   type for it: it is written out in `api/types.ts`. Since #220 both run views are in
   `openapi.json` components and the contract frames come from `/api/floor/runs/{id}/stream`
-  (`floorplan-asks-220.md`); `useRunEvents` still opens the legacy path below.
+  (`floorplan-asks-220.md`); since #236 `useRunEvents` opens that path (`floorplan-followups-236.md`), and the legacy path below is the workstation's.
 - `GET /api/runs/{id}/stream` still sends `codaf.events` rows (`{event_id, at, source, type,
   data}`), raw `events.jsonl` lines, and `event: end` with `{run_id, state}` (`state: "missing"`
   for a deleted run). `readRunEvent` passes a contract frame through and reads the rest with the

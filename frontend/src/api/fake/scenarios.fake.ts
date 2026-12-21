@@ -1,4 +1,5 @@
 import type {
+  ApprovalView,
   AttentionItem,
   ConversationDetail,
   ConversationSummary,
@@ -47,6 +48,8 @@ export interface FakeRun extends RunSummary {
   /** `run_event` payloads so far, oldest first. */
   events: string[];
   script: RunStep[];
+  /** What GitHub last said about the run's PR (`PullRequestView.state`); unset: not asked yet. */
+  pr_state?: "open" | "merged" | "closed";
 }
 
 export interface World {
@@ -85,6 +88,15 @@ export interface World {
   dropStreams: boolean;
   /** Runs whose question the owner answered: they wait for the worker's next step, as live. */
   answered: string[];
+  /**
+   * The owner's decisions, as `GET /api/approvals` lists them for 24 h and
+   * `GET /api/approvals/{id}` finds them at any time (#220): decided views, newest last.
+   */
+  decisions: ApprovalView[];
+  /** Each flagged run's newest `run_results` event id: a dismissal must echo it (#220). */
+  flagEvents: Record<string, number>;
+  /** How many times the owner reset the agent's conversation memory. */
+  memoryResets: number;
   seq: number;
   /** Runs queued here follow the first session's script (the `firstRun` scenario, S6). */
   firstSession?: boolean;
@@ -147,6 +159,7 @@ interface RunSeed {
   ago: number;
   attempt?: number;
   pr?: number;
+  pr_state?: FakeRun["pr_state"];
   results?: unknown;
   summary?: string;
   script?: RunStep[];
@@ -173,6 +186,7 @@ function seedRun(now: number, s: RunSeed): FakeRun {
       ev(at, "tool_output", "Cloned; reading the repository"),
     ],
     script: s.script ?? [],
+    ...(s.pr_state ? { pr_state: s.pr_state } : {}),
   } satisfies FakeRun;
 }
 
@@ -250,6 +264,9 @@ function baseWorld(now: number): World {
     failures: {},
     dropStreams: false,
     answered: [],
+    decisions: [],
+    flagEvents: {},
+    memoryResets: 0,
     seq: 100,
   };
 }
@@ -305,6 +322,8 @@ function shipped(now: number, from: number, count: number, factories: FactorySum
       title: SHIPPED_TITLES[i % SHIPPED_TITLES.length],
       ago: (i + 1) * 5 * HOUR,
       pr: 40 - i,
+      // The worker has asked GitHub about the older ones: most merged, one closed unmerged
+      pr_state: i === 0 ? undefined : i === 2 ? "closed" : i % 2 === 1 ? "merged" : "open",
       results: shippedResults(`Opened PR #${40 - i} with the evidence pack`, overall),
     });
   });
@@ -462,7 +481,62 @@ function needsApproval(now: number): World {
       summary: stopped.summary ?? undefined,
     },
   ];
-  return { ...w, factories: [CONNECTOR, MCP, SHARE], runs: [blocked, question, flagged, stopped], attention, agent: agentFixture("review", now) };
+  return {
+    ...w,
+    factories: [CONNECTOR, MCP, SHARE],
+    runs: [blocked, question, flagged, stopped],
+    attention,
+    agent: agentFixture("review", now),
+    flagEvents: { [flagged.run_id]: 4204 },
+    // Approved in another tab four minutes ago: after a reload it is still a receipt
+    decisions: [decidedProposal(now, 2, 4 * MIN, SHARE, { issue_number: 10, title: "recipient token refresh" })],
+  };
+}
+
+/** A run proposal the owner approved `ago` ms before `now`, as the decided list shows it. */
+export function decidedProposal(
+  now: number,
+  intakeId: number,
+  ago: number,
+  f: FactorySummary,
+  run: { issue_number: number; title: string }
+): ApprovalView {
+  const at = new Date(now - ago).toISOString();
+  return {
+    approval_id: `proposal:${intakeId}`,
+    kind: "run_proposal",
+    status: "approved",
+    created_at: new Date(now - ago - MIN).toISOString(),
+    decided_at: at,
+    run_id: null,
+    seq: null,
+    repo: f.config.repo,
+    actions: [],
+    requires_hold: false,
+    agent_text: "The agent wants to start one run",
+    proposal: {
+      runs: [
+        {
+          repo: f.config.repo,
+          intent: run.title,
+          agent: f.config.harness === "codex" ? "codex" : "claude",
+          title: run.title,
+          issue_number: run.issue_number,
+          body_hash: `sha256:${run.issue_number}`,
+          paths: [],
+          depends_on: [],
+          est_usd: 0.9,
+          issue_url: `https://github.com/${f.config.repo}/issues/${run.issue_number}`,
+        },
+      ],
+      unknown_issues: [],
+    },
+    command: null,
+    tool_write: null,
+    question: null,
+    flag: null,
+    receipt: "Approved",
+  };
 }
 
 function prShipped(now: number): World {

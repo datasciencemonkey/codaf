@@ -1,19 +1,28 @@
-import type { RunEventView } from "../api/types";
-import { formatTranscriptLine } from "../components/RunsPanel";
+import type { RunEventView, RunState } from "../api/types";
 
 /**
- * One `run_event` payload as a `RunEventView` (Floorplan S1, #209). A frame already in the
- * contract's shape (`shared/events.schema.json`) passes through; today's `codaf.events` rows
- * (`{event_id, at, source, type, data}`) and `events.jsonl` lines are read with the
- * workstation's transcript reader, so the two screens say the same thing. `position` stands in
- * for `seq` when a line has no id. Every string stays a string: the feed renders text nodes only.
+ * The contract run stream's frames (`GET /api/floor/runs/{id}/stream`, #220;
+ * `shared/events.schema.json`), read as untrusted input (Floorplan S1, #209). A `run_event`
+ * frame passes through as a `RunEventView`; anything else is shown exactly as received, with
+ * `position` standing in for `seq`. Every string stays a string: the feed renders text nodes only.
  */
 
 const GUARDRAILS = new Set(["hook_denied", "judge_blocked", "judge_flagged"]);
-const TIME_KEYS = ["at", "ts", "timestamp", "time"] as const;
+const RUN_STATES: ReadonlySet<string> = new Set<RunState>([
+  "queued", "dispatched", "running", "publishing", "awaiting_input", "needs_human", "paused_auth",
+  "in_review", "done", "failed", "cancelled", "closed_unmerged",
+]);
 
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
+
+function parse(payload: string): unknown {
+  try {
+    return JSON.parse(payload);
+  } catch {
+    return null;
+  }
+}
 
 function isFrame(v: Json): boolean {
   return (
@@ -26,29 +35,22 @@ function isFrame(v: Json): boolean {
 }
 
 export function readRunEvent(payload: string, position: number): RunEventView {
-  let parsed: unknown = null;
-  try {
-    parsed = JSON.parse(payload);
-  } catch {
-    // Not JSON: shown exactly as received, below
-  }
+  const parsed = parse(payload);
   if (isObject(parsed) && isFrame(parsed)) {
     return {
       seq: parsed.seq as number,
       at: parsed.at as string,
       kind: parsed.kind as string,
       text: parsed.text as string,
-      guardrail: (parsed.guardrail ?? null) as RunEventView["guardrail"],
+      guardrail: parsed.guardrail as RunEventView["guardrail"],
     };
   }
-  const row = formatTranscriptLine(payload);
-  const obj = isObject(parsed) ? parsed : {};
-  const at = TIME_KEYS.map((k) => obj[k]).find((v): v is string => typeof v === "string") ?? "";
-  return {
-    seq: typeof obj.event_id === "number" ? obj.event_id : position,
-    at,
-    kind: row.type ?? "line",
-    text: row.text,
-    guardrail: null,
-  };
+  return { seq: position, at: "", kind: "line", text: payload, guardrail: null };
+}
+
+/** A `run_end` frame's state; null for a run that no longer exists, or a state this build does not know. */
+export function readRunEnd(payload: string): RunState | null {
+  const parsed = parse(payload);
+  const state = isObject(parsed) ? parsed.state : null;
+  return typeof state === "string" && RUN_STATES.has(state) ? (state as RunState) : null;
 }

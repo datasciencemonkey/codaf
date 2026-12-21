@@ -8,13 +8,6 @@ import type {
   TurnView,
 } from "./types";
 
-/**
- * The mode every Floor turn is sent in. The Floor has no mode toggle (spec §2.5, §6.3): the
- * agent decides what a message is. Until Genie becomes the agent's tool on the backend, a turn
- * still has to name a mode, and plan_coding is the one that reaches the agent.
- */
-export const FLOOR_TURN_MODE: PromptMode = "plan_coding";
-
 /** An agent panel turn the backend accepted: the agent turn its reply lands on. */
 export interface SentTurn {
   /** The reply's `TurnView.turn_id` (its A2UI surface); `streamTurn` follows it. */
@@ -103,10 +96,17 @@ export interface ConversationApi {
     csrf: string
   ): Promise<Reply<unknown>>;
   /**
-   * The owner's message to their one conversation (`POST /api/a2ui/turn`, always
-   * `FLOOR_TURN_MODE`, never a factory). A reply that is neither a 202 nor a card is an error.
+   * The owner's message to their one conversation (`POST /api/a2ui/turn`, never a factory). It
+   * names no mode: the Floor has no mode toggle (spec §2.5, §6.3), the agent decides what a
+   * message is, and `TurnRequest.mode` is optional since #243. A reply that is neither a 202 nor
+   * a card is an error.
    */
   sendOwnerTurn(text: string, conversationId: string | null, csrf: string): Promise<Reply<SentTurn>>;
+  /**
+   * `POST /api/conversation/memory/reset` → 204 (#220): clears the agent's rolling summary of the
+   * owner's conversation. Runs, the stored turns and the agent's latest replayed turns stay.
+   */
+  resetMemory(csrf: string): Promise<Reply<unknown>>;
   /**
    * Follows one agent turn as `TurnView` updates until it ends; returns the unsubscribe.
    * Today's backend streams `a2ui` envelopes then `end`; the contract's `turn` frame (a whole
@@ -133,9 +133,9 @@ export function createConversationApi(http: Http): ConversationApi {
         action,
         payload,
       }),
+    resetMemory: (csrf) => http.write("POST", "/api/conversation/memory/reset", csrf),
     async sendOwnerTurn(text, conversationId, csrf) {
       const reply = await http.write("POST", "/api/a2ui/turn", csrf, {
-        mode: FLOOR_TURN_MODE,
         prompt: text,
         factory_id: null,
         conversation_id: conversationId,

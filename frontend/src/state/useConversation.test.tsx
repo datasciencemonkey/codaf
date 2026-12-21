@@ -9,13 +9,15 @@ import { useLiveSync, useSession } from "./useSession";
 // Floorplan S2 (#210): the agent panel's one conversation on the in-memory fake. Turns only as
 // TurnView; the owner's words show at once and the reply streams in until it is done.
 
-function mount(api: FakeApi) {
+function mount(api: FakeApi, onRender?: (state: ReturnType<typeof useConversation>) => void) {
   const wrapper = ({ children }: { children: ReactNode }) => <ApiProvider api={api}>{children}</ApiProvider>;
   return renderHook(
     () => {
       const session = useSession({ live: true });
       useLiveSync(session, []);
-      return useConversation(session);
+      const state = useConversation(session);
+      onRender?.(state);
+      return state;
     },
     { wrapper }
   );
@@ -26,8 +28,12 @@ const advance = (api: FakeApi, ms: number) => act(() => api.fake.advance(ms));
 describe("useConversation", () => {
   it("loads the newest page, then older pages oldest first, never doubling a turn", async () => {
     const api = createFakeApi("prShipped");
-    const { result } = mount(api);
+    // Never "loaded" without the page's turns: the panel would show its empty state for a frame
+    // (and take the history's newest reply for a fresh one)
+    const loadedEmpty: number[] = [];
+    const { result } = mount(api, (s) => s.loaded && s.turns.length === 0 && loadedEmpty.push(1));
     await waitFor(() => expect(result.current.loaded).toBe(true));
+    expect(loadedEmpty).toHaveLength(0);
     expect(result.current.turns).toHaveLength(50);
     expect(result.current.hasOlder).toBe(true);
 
