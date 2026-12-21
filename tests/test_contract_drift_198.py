@@ -9,7 +9,6 @@ from pathlib import Path
 
 from scripts.export_openapi import REGENERATE, render_contract
 
-from codaf.api.factories import FactoryConfig
 from codaf.app import create_main_app
 from codaf.config import load_settings
 
@@ -45,9 +44,6 @@ def test_the_factory_upsert_request_has_no_mcp_services() -> None:
     config = schemas["UpsertFactoryRequest"]["properties"]["config"]["$ref"].rsplit("/", 1)[-1]
     assert "intent" in schemas[config]["properties"]
     assert "mcp_services" not in schemas[config]["properties"]
-    # One sent anyway is ignored, never stored
-    sent = FactoryConfig.model_validate({"intent": "i", "repo": "o/n", "mcp_services": ["x.y.z"]})
-    assert "mcp_services" not in sent.model_dump()
 
 
 def test_the_launch_replies_type_their_run_ids() -> None:

@@ -21,9 +21,8 @@ router = APIRouter(prefix="/api/factories", tags=["factories"])
 class FactoryConfig(StoredFactoryConfig):
     """Versioned factory configuration a client sends (workers load no factory MCP services)."""
 
-    mcp_services: SkipJsonSchema[list[str]] = Field(
-        default_factory=lambda: ["system.ai.genie_one_mcp"], exclude=True
-    )
+    # Any value: an unknown key to a client, so never a 422; nothing reads it here
+    mcp_services: SkipJsonSchema[Any] = Field(default=None, exclude=True)
 
 
 class UpsertFactoryRequest(BaseModel):

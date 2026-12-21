@@ -186,9 +186,10 @@ The models live in `api/views.py`, under "Launch replies". The Floor's bay spawn
   may not edit. `api/factories.py` now subclasses it under the same class name, so the component
   stays `FactoryConfig` (pydantic names the component after the class, and the stored model is
   referenced by no route, so there is no collision), and overrides the field as
-  `mcp_services: SkipJsonSchema[list[str]] = Field(default_factory=..., exclude=True)`. The
-  property leaves `shared/openapi.json`, a value a client still sends is parsed and dropped from
-  `model_dump()` (so never stored), and readers keep the stored model's default.
+  `mcp_services: SkipJsonSchema[Any] = Field(default=None, exclude=True)`. The property leaves
+  `shared/openapi.json`; a value a client still sends (any type: to the client it is now an
+  unknown key, so a 422 would be wrong) is dropped from `model_dump()`, so never stored, and
+  readers keep the stored model's default.
 - The class docstring is the component's `description` in the contract: keep implementation
   notes in a comment above the class.
 - `scripts/check_contract_compat.py` reports the removal as breaking (expected: that is why it

@@ -142,8 +142,8 @@ Builds on S0 (`floorplan-s0-201.md`) and S6 (`floorplan-s6-224.md`).
   or `dispatch_run` on the orchestrator, or orchestrator tickets as `run_proposal` approvals.
 - Desktop notifications: the Floor never wired `useAttentionNotifications` (spec §2.10: fed by
   approvals, toggle in the Agent sheet's Work section). An owner who opted in gets no pings.
-- `open_factory_form` / `sync_factory_issues` are still in `shared/a2ui-catalog.json`; the panel
-  says "That action isn't available here." (contract lane, with the backend parity test).
+- ~~`open_factory_form` / `sync_factory_issues` are still in `shared/a2ui-catalog.json`.~~ Removed
+  by #257's contract PR (the hand-off stopped emitting the sync button in its PR B).
 - Text that still points at retired screens, all outside `frontend/`: `PRODUCT.md`'s workstation
   views; `codaf_wrapper.py`'s "Approve or reject each one in the Attention Queue";
   `plan_handoff.py`'s "Sync issues into Attention Queue" button; `skills/codaf/SKILL.md`'s
