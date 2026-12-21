@@ -15,6 +15,9 @@ and drives headless Chrome:
 - ``#floor?fake=runsInFlight`` stays on the live API in a production build: the in-memory fake
   never ships.
 - ``#workspace`` still opens the old workstation, unchanged (D7).
+- Needs you (S4, #212): on seeded approvals, approve a run, hold to allow a command, answer a
+  question and deny a command; each card collapses to its receipt and the database holds the
+  decision, bound to what the card showed. It boots its own server through ``_live_floor``.
 
 Later slices (S1 to S6) extend this file; S9 folds it into the rewritten CUJs.
 """
@@ -22,8 +25,12 @@ Later slices (S1 to S6) extend this file; S9 folds it into the rewritten CUJs.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import os
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -334,3 +341,260 @@ def test_floor_preview_shell_in_real_chrome(
     assert console_errors == []
     assert csp == []
     assert foreign_requests == []
+
+
+# --- The shared live server and page helpers (the S4 CUJ uses them; S9 folds the rest in) ----
+
+
+@contextmanager
+def _live_floor(pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """The built SPA on a live ``DualListenerServer`` (real CSP, real Postgres): its origin."""
+    import codaf.runtime as runtime
+
+    monkeypatch.setattr(runtime, "COMPONENTS", runtime.build_component_registry())
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    port = _free_port()
+    origin = f"http://127.0.0.1:{port}"
+    started = threading.Event()
+    holder: dict[str, Any] = {}
+
+    with serve_http(SecureCodeIdP()) as ws:
+
+        async def _serve() -> None:
+            async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as prep:
+                await prep.execute("DROP SCHEMA IF EXISTS codaf CASCADE")
+            settings = load_settings(
+                {
+                    "CODAF_DEV_MODE": "true",
+                    "CODAF_OWNER_USER": "owner-201",
+                    "CODAF_APP_HOST": f"127.0.0.1:{port}",
+                    "CODAF_ALLOWED_ORIGINS": origin,
+                    "CODAF_PORT": str(port),
+                    "CODAF_PATH_A_SOCKET": str(tmp_path / "sock" / "a.sock"),
+                    "CODAF_ENABLE_TERMINAL": "false",
+                }
+            )
+            async with bootstrap_runtime(
+                settings, dsn=pg_dsn, workspace_host=ws, cred_key="v1:cuj-201-key"
+            ) as rt:
+                srv = DualListenerServer(settings=settings, broker=rt.broker)
+                rt.attach_to(srv.main_app, srv.path_a_app)
+                srv.main_app.state.frontend_dist_dir = REPO / "frontend" / "dist"
+                holder.update(loop=asyncio.get_running_loop(), srv=srv)
+                task = asyncio.create_task(srv.serve())
+                await asyncio.wait_for(srv.ready.wait(), timeout=5.0)
+                started.set()
+                await task
+
+        thread = threading.Thread(target=lambda: asyncio.run(_serve()), daemon=True)
+        thread.start()
+        assert started.wait(timeout=20.0)
+        try:
+            yield origin
+        finally:
+            srv = holder.get("srv")
+            if srv is not None:
+                holder["loop"].call_soon_threadsafe(srv.request_shutdown)
+            thread.join(timeout=15.0)
+
+
+def _shots(tmp_path: Path) -> Path:
+    shots = Path(os.environ.get("CODAF_CUJ_SCREENSHOT_DIR", str(tmp_path / "shots")))
+    shots.mkdir(parents=True, exist_ok=True)
+    return shots
+
+
+class _Seen:
+    """What every page logged: console and page errors, CSP violations, foreign requests."""
+
+    def __init__(self) -> None:
+        self.console: list[str] = []
+        self.page: list[str] = []
+        self.csp: list[str] = []
+        self.foreign: list[str] = []
+
+    def assert_clean(self) -> None:
+        assert self.page == []
+        assert self.console == []
+        assert self.csp == []
+        assert self.foreign == []
+
+
+def _open_page(
+    browser: Any, origin: str, seen: _Seen, size: tuple[int, int], theme: str, path: str
+) -> tuple[Any, Any]:
+    ctx = browser.new_context(viewport={"width": size[0], "height": size[1]})
+    ctx.add_init_script(f"window.localStorage.setItem('codaf-theme', '{theme}')")
+    ctx.add_init_script(_CSP_PROBE)
+    page = ctx.new_page()
+    page.on("console", lambda m: seen.console.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: seen.page.append(str(e)))
+    page.on(
+        "request",
+        lambda r: (
+            None
+            if r.url.startswith(origin) or r.url.startswith("data:")
+            else seen.foreign.append(r.url)
+        ),
+    )
+    page.goto(origin + path, wait_until="networkidle")
+    return ctx, page
+
+
+# --- Needs you (S4, #212) ---------------------------------------------------------------------
+
+OWNER = "owner-201"
+ALLOWABLE = "rm -rf /tmp/pf-cuj-212-scratch"
+NEVER = "databricks apps delete pf-cuj-212"
+
+
+def _seed_needs_you(pg_dsn: str) -> None:
+    """One of each decision a route accepts today: a proposal, two blocked calls, a question."""
+    with psycopg.connect(pg_dsn, autocommit=True) as db:
+        cfg = {"intent": "validate partner/widget", "repo": "partner/widget", "harness": "claude"}
+        db.execute(
+            "INSERT INTO codaf.factories (factory_id, team_id, launched_by, owner, name, config)"
+            " VALUES ('f212', 't1', %s, %s, 'widget', %s::jsonb)",
+            (OWNER, OWNER, json.dumps(cfg)),
+        )
+        db.execute(
+            "INSERT INTO codaf.tickets (factory_id, issue_number, team_id, launched_by, title,"
+            " body_hash, paths) VALUES ('f212', 3, 't1', %s, 'check the OAuth scopes', 'h3',"
+            " '{src/}')",
+            (OWNER,),
+        )
+        db.execute(
+            "INSERT INTO codaf.intake (team_id, launched_by, factory_id, source, body, created_at)"
+            " VALUES ('t1', %s, 'f212', 'main_agent', '{\"action\": \"launch\", \"issues\": [3]}',"
+            " NOW() - interval '3 minutes')",
+            (OWNER,),
+        )
+        for run_id, issue, summary in (
+            ("run-212-cmd", 1, None),
+            ("run-212-ask", 2, "Which OAuth scope should the test use?"),
+        ):
+            db.execute(
+                "INSERT INTO codaf.runs (run_id, team_id, launched_by, factory_id, issue_number,"
+                " attempt, target, harness, state, summary, started_at, last_event_at)"
+                " VALUES (%s, 't1', %s, 'f212', %s, 1, 'sandbox', 'claude', 'awaiting_input', %s,"
+                " NOW() - interval '2 minutes', NOW() - interval '1 minute')",
+                (run_id, OWNER, issue, summary),
+            )
+        for command, approvable, reason in (
+            (ALLOWABLE, True, None),
+            (NEVER, False, "Never approvable: PartyFact self-protection (Databricks apps CLI)."),
+        ):
+            db.execute(
+                "INSERT INTO codaf.run_approval_requests (run_id, team_id, launched_by, factory_id,"
+                " tool, command, command_sha256, reason, approvable, not_approvable_reason)"
+                " VALUES ('run-212-cmd', 't1', %s, 'f212', 'Bash', %s, %s, 'clean up the scratch"
+                " dir', %s, %s)",
+                (OWNER, command, hashlib.sha256(command.encode()).hexdigest(), approvable, reason),
+            )
+
+
+def _decided(pg_dsn: str) -> dict[str, Any]:
+    with psycopg.connect(pg_dsn, autocommit=True) as db:
+        intake = db.execute("SELECT state FROM codaf.intake").fetchone()
+        ticket_run = db.execute(
+            "SELECT state FROM codaf.runs WHERE factory_id = 'f212' AND issue_number = 3"
+        ).fetchone()
+        calls = dict(
+            db.execute(
+                "SELECT command, status || ':' || COALESCE(decision_note, '')"
+                " FROM codaf.run_approval_requests"
+            ).fetchall()
+        )
+        answers = [r[0] for r in db.execute("SELECT body FROM codaf.messages").fetchall()]
+    return {
+        "intake": intake[0] if intake else None,
+        "ticket_run": ticket_run[0] if ticket_run else None,
+        "calls": calls,
+        "answers": answers,
+    }
+
+
+def test_floor_needs_you_decisions_in_real_chrome(
+    pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from playwright.sync_api import sync_playwright
+
+    shots = _shots(tmp_path)
+    with _live_floor(pg_dsn, tmp_path, monkeypatch) as origin:
+        _seed_needs_you(pg_dsn)
+        seen = _Seen()
+        with sync_playwright() as p:
+            browser = p.chromium.launch(
+                executable_path=CHROME_PATH, headless=True, args=["--no-sandbox"]
+            )
+            for theme in THEMES:
+                for name, size in views(VIEWS).items():
+                    ctx, page = _open_page(browser, origin, seen, size, theme, "/#floor")
+                    needs = page.locator("section[data-section=needs]")
+                    needs.wait_for()
+                    assert needs.locator("article.fp-card").count() == 4, name
+                    assert page.locator(".fp-next-action").count() <= 1, name
+                    violations = page.evaluate(_FLOOR_VIOLATIONS_JS)
+                    assert violations == [], f"Layout overflow in {name}: {violations[:5]}"
+                    shot = shots / f"212-needs-{name}-{theme}.png"
+                    page.screenshot(path=str(shot), full_page=True)
+                    seen.csp.extend(page.evaluate("window.__csp"))
+                    ctx.close()
+
+            ctx, page = _open_page(browser, origin, seen, VIEWS["1440x900"], "light", "/#floor")
+            needs = page.locator("section[data-section=needs]")
+            needs.wait_for()
+
+            def receipt(verb: str) -> str:
+                row = needs.locator("li.fp-receipt", has_text=verb)
+                row.wait_for()
+                return row.inner_text()
+
+            # Approve a run: every ticket at the hash, paths and dependencies on the card
+            needs.get_by_role("article", name="Approve this run?").get_by_role(
+                "button", name="Approve run"
+            ).click()
+            assert "check the OAuth scopes" in receipt("Approved")
+
+            # Hold to allow: the ring closes over 600 ms under a held pointer
+            hold = needs.get_by_role("button", name="Hold to allow")
+            hold.scroll_into_view_if_needed()
+            box = hold.bounding_box()
+            assert box is not None
+            page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+            page.mouse.down()
+            page.wait_for_timeout(300)
+            assert hold.get_attribute("data-holding") == "true"
+            page.wait_for_timeout(500)
+            page.mouse.up()
+            assert ALLOWABLE in receipt("Allowed")
+
+            # Answer the question, in plain text
+            ask = needs.get_by_role("article", name="The agent asks:")
+            ask.get_by_role("textbox", name="Your answer").fill("read:catalog only")
+            ask.get_by_role("button", name="Send").click()
+            assert "read:catalog only" in receipt("Answered")
+
+            # Deny the command that can never be allowed, with a note for the agent
+            never = needs.get_by_role("article", name="Allow this command?")
+            assert "it would change PartyFact itself" in never.inner_text()
+            assert never.get_by_role("button", name="Hold to allow").count() == 0
+            never.get_by_role("textbox", name="Note for the agent (optional)").fill("not this one")
+            never.get_by_role("button", name="Deny").click()
+            assert NEVER in receipt("Denied")
+            shot = shots / "212-needs-decided-1440x900-light.png"
+            page.screenshot(path=str(shot), full_page=True)
+            assert needs.locator("article.fp-card").count() == 0
+            seen.csp.extend(page.evaluate("window.__csp"))
+            ctx.close()
+            browser.close()
+
+        decided = _decided(pg_dsn)
+    assert decided["intake"] == "approved"
+    assert decided["ticket_run"] == "queued"
+    assert decided["calls"] == {ALLOWABLE: "approved:", NEVER: "rejected:not this one"}
+    assert decided["answers"] == ["read:catalog only"]
+    seen.assert_clean()
+
