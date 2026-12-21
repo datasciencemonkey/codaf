@@ -1182,3 +1182,40 @@
     animation: none;
   }
 }
+
+/* What GitHub last said about a shipped run's pull request (#220): merged, or closed without
+   merging. A glyph and a word; closed reads quieter than merged */
+.fp-pr-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.fp-pr-state svg {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.fp-pr-state[data-pr-state="merged"] svg {
+  color: var(--ok);
+}
+
+.fp-pr-state[data-pr-state="closed"] {
+  color: var(--ink-muted);
+}
+
+.fp-detail-pr {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-4);
+}

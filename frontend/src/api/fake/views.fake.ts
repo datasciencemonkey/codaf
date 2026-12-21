@@ -134,7 +134,7 @@ export function runView(world: World, run: FakeRun): RunView {
     sandbox,
     omni_session: null,
     trace_url: null,
-    pr: pr && run.pr_url ? { url: run.pr_url, number: Number(pr[1]), state: null } : null,
+    pr: pr && run.pr_url ? { url: run.pr_url, number: Number(pr[1]), state: run.pr_state ?? null } : null,
     needs_you: needsYouOf(world, run),
     outcome: { summary: run.summary ?? null, reason: null },
     guardrails: {

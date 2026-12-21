@@ -3,15 +3,15 @@ import type { RunView } from "../api/types";
 import { parseEvidence } from "../runs/RunResults";
 import { BayAction, BayNumber, BayOpen, BayWhen, rowClick, useBayFocus, type BayProps } from "./RunBay";
 import { RunDetail } from "./RunDetail";
-import { OutLink, safeUrl } from "./RunLinks";
+import { OutLink, PrState, safeUrl } from "./RunLinks";
 import { bayLabel, trackOf } from "./runsModel";
 import { StateMark } from "./StateMark";
 import "./runs.styles.css";
 
 /**
  * The ledger (Floorplan spec §2.3): one line per finished run. A shipped run shows its pull
- * request, its evidence pack (a download, only when it is this run's own evidence route) and
- * the pack's verdict; a stopped one says where it stopped and offers Try again. Expanded, both
+ * request (and, once GitHub says so, merged or closed), its evidence pack (a download, only when
+ * it is this run's own evidence route) and the pack's verdict; a stopped one says where it stopped and offers Try again. Expanded, both
  * open the same `RunDetail` as a working bay: the finished Cell, the outcome and the activity.
  */
 
@@ -49,6 +49,7 @@ function LedgerRow({ run, now, allowedHosts, focused, showRepo, onFocus, onCance
       <BayOpen run={run} showRepo={showRepo} focused={focused} detailId={detailId} onFocus={onFocus} />
       <span className="fp-run-out">
         {kind === "shipped" && run.pr && (pr ? <OutLink href={pr}>{`PR #${run.pr.number}`}</OutLink> : <span>{`PR #${run.pr.number}`}</span>)}
+        {kind === "shipped" && <PrState pr={run.pr} />}
         {kind === "shipped" && pack?.zip_url && (
           <a className="fp-run-link" href={pack.zip_url} download aria-label={`Evidence pack for run ${bayLabel(run.seq)} (download)`}>
             Evidence

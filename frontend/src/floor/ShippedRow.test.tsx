@@ -74,8 +74,18 @@ describe("ShippedRow", () => {
     container.remove();
 
     // A download that is not this run's own evidence route is dropped, never linked
-    row(shippedRun({ evidence: pack({ zip_url: "https://evil.example/pack.zip" }) }));
+    const dropped = row(shippedRun({ evidence: pack({ zip_url: "https://evil.example/pack.zip" }) }));
     expect(screen.queryByRole("link", { name: /Evidence pack/ })).toBeNull();
+    // GitHub's word on the PR (#220): said only once it is final, merged or closed
+    expect(dropped.container.querySelector(".fp-pr-state")).toBeNull();
+    dropped.container.remove();
+    const pull = { url: "https://github.com/acme/connector/pull/41", number: 41 };
+    const merged = row(shippedRun({ pr: { ...pull, state: "merged" } }));
+    expect(merged.container.querySelector(".fp-run-out .fp-pr-state")?.textContent).toBe("Merged");
+    merged.container.remove();
+    const closed = row(shippedRun({ pr: { ...pull, state: "closed" } }), { focused: true });
+    expect(within(screen.getByRole("region", { name: "Run 04" })).getByText("Closed without merging")).toBeTruthy();
+    closed.container.remove();
   });
 
   it("expanded, shows the finished Cell, the outcome, the evidence facts and files, and the activity", async () => {

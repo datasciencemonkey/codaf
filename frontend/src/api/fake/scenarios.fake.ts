@@ -47,6 +47,8 @@ export interface FakeRun extends RunSummary {
   /** `run_event` payloads so far, oldest first. */
   events: string[];
   script: RunStep[];
+  /** What GitHub last said about the run's PR (`PullRequestView.state`); unset: not asked yet. */
+  pr_state?: "open" | "merged" | "closed";
 }
 
 export interface World {
@@ -147,6 +149,7 @@ interface RunSeed {
   ago: number;
   attempt?: number;
   pr?: number;
+  pr_state?: FakeRun["pr_state"];
   results?: unknown;
   summary?: string;
   script?: RunStep[];
@@ -173,6 +176,7 @@ function seedRun(now: number, s: RunSeed): FakeRun {
       ev(at, "tool_output", "Cloned; reading the repository"),
     ],
     script: s.script ?? [],
+    ...(s.pr_state ? { pr_state: s.pr_state } : {}),
   } satisfies FakeRun;
 }
 
@@ -305,6 +309,8 @@ function shipped(now: number, from: number, count: number, factories: FactorySum
       title: SHIPPED_TITLES[i % SHIPPED_TITLES.length],
       ago: (i + 1) * 5 * HOUR,
       pr: 40 - i,
+      // The worker has asked GitHub about the older ones: most merged, one closed unmerged
+      pr_state: i === 0 ? undefined : i === 2 ? "closed" : i % 2 === 1 ? "merged" : "open",
       results: shippedResults(`Opened PR #${40 - i} with the evidence pack`, overall),
     });
   });
