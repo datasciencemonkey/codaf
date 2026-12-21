@@ -76,6 +76,8 @@ describe("SkillReview", () => {
 
     // A file counts as read once its end has been in view, not when it opens
     expect(screen.getByText("references/checklist.md").closest("summary")?.textContent).toContain("6 lines · 64 bytes");
+    // A long path wraps after a slash on a phone, never mid-name (#260)
+    expect(screen.getByText("references/checklist.md").innerHTML).toBe("references/<wbr>checklist.md");
     await waitFor(() => expect(screen.getByText(/^Read 0 of 2 files/)).toBeTruthy());
     SeenObserver.see("SKILL.md");
     const checklist = screen.getByText("references/checklist.md").closest("details")!;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type Ref } from "react";
+import { Fragment, useCallback, useEffect, useId, useRef, useState, type Ref } from "react";
 import type { SkillAdditionView } from "../api/types";
 import { checkShownBundle, type BundleCheck } from "../state/agentActions";
 import { AgentText } from "./ApprovalCard";
@@ -12,6 +12,24 @@ function ReadMark({ read }: { read: boolean }) {
       <circle cx="8" cy="8" r="6.25" />
       {read && <path d="M5.2 8.2 7.1 10l3.7-4" />}
     </svg>
+  );
+}
+
+/**
+ * A file's path, plain text with hidden characters revealed, that wraps only after a slash
+ * (`assets/` then `logo.png`): on a phone a long name broke mid-word (#260).
+ */
+function ReviewPath({ path }: { path: string }) {
+  const parts = path.split(/(?<=\/)/);
+  return (
+    <span className="fp-review-path">
+      {parts.map((part, i) => (
+        <Fragment key={i}>
+          <AgentText text={part} />
+          {i < parts.length - 1 && <wbr />}
+        </Fragment>
+      ))}
+    </span>
   );
 }
 
@@ -168,9 +186,7 @@ export function SkillReview({
                   <svg className="fp-read-mark" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
                     <rect x="2.5" y="2.5" width="11" height="11" strokeDasharray="2 2" />
                   </svg>
-                  <span className="fp-review-path">
-                    <AgentText text={f.path} />
-                  </span>
+                  <ReviewPath path={f.path} />
                   <span className="fp-review-size">image, not shown · {size(f.size)}</span>
                 </span>
               </li>
@@ -186,9 +202,7 @@ export function SkillReview({
               >
                 <summary className="fp-review-row">
                   <ReadMark read={read.has(f.path)} />
-                  <span className="fp-review-path">
-                    <AgentText text={f.path} />
-                  </span>
+                  <ReviewPath path={f.path} />
                   <span className="fp-review-size">{textSize(text)}</span>
                   <svg className="fp-chevron" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true">
                     <path d="M3.5 2.5 6 5 3.5 7.5" fill="none" stroke="currentColor" strokeWidth="1.25" />
