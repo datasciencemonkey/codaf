@@ -35,6 +35,33 @@ export function envelopeOf(value: unknown): A2UIEnvelope | null {
   return env as unknown as A2UIEnvelope;
 }
 
+const TURN_STATUSES: readonly string[] = ["streaming", "done", "error"];
+const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+const isText = (v: unknown): v is string | null => v === null || typeof v === "string";
+
+/**
+ * The fields a streamed `turn` frame may change, each checked: the frame is untrusted. A frame
+ * never renames the turn, makes it the owner's, or puts words in the owner's mouth.
+ */
+function turnUpdate(frame: Record<string, unknown>): Partial<TurnView> {
+  const update: Partial<TurnView> = {};
+  if (typeof frame.status === "string" && TURN_STATUSES.includes(frame.status)) {
+    update.status = frame.status as TurnView["status"];
+  }
+  for (const key of ["activity", "error", "started_at"] as const) {
+    if (key in frame && isText(frame[key])) update[key] = frame[key];
+  }
+  for (const key of ["approval_ids", "run_ids"] as const) {
+    if (isStrings(frame[key])) update[key] = frame[key];
+  }
+  if (frame.surface === null) update.surface = null;
+  else if (envelopeOf(frame.surface)) update.surface = frame.surface as TurnView["surface"];
+  return update;
+}
+
+/** Errors the browser may reconnect through (with Last-Event-ID) before the stream counts as dropped. */
+const RECONNECTS = 2;
+
 function sentTurn(body: unknown): SentTurn | null {
   const b = record(body);
   if (typeof b?.surface_id === "string" && typeof b.stream_url === "string") {
@@ -82,9 +109,10 @@ export interface ConversationApi {
   sendOwnerTurn(text: string, conversationId: string | null, csrf: string): Promise<Reply<SentTurn>>;
   /**
    * Follows one agent turn as `TurnView` updates until it ends; returns the unsubscribe.
-   * Today's backend streams `a2ui` envelopes then `end`; the contract's `turn` frame (the whole
-   * `TurnView`, shared/events.schema.json) is passed through as it is. `end(true)` means the
-   * stream dropped before the turn finished.
+   * Today's backend streams `a2ui` envelopes then `end`; the contract's `turn` frame (a whole
+   * `TurnView`, shared/events.schema.json) gives the fields a reply may change, each checked.
+   * `end(true)` means the stream dropped before the turn finished (after the browser's own
+   * reconnects).
    */
   streamTurn(turnId: string, on: (update: Partial<TurnView>) => void, end: (dropped: boolean) => void): () => void;
 }
@@ -144,17 +172,24 @@ export function createConversationApi(http: Http): ConversationApi {
         on({ surface: env as unknown as TurnView["surface"], status: "streaming" });
       });
       es.addEventListener("turn", (e) => {
-        const turn = record(parse(e));
-        if (!open || !turn) return;
-        on(turn as Partial<TurnView>);
-        if (turn.status === "done" || turn.status === "error") finish(false);
+        const frame = record(parse(e));
+        if (!open || !frame) return;
+        const update = turnUpdate(frame);
+        on(update);
+        if (update.status === "done" || update.status === "error") finish(false);
       });
       es.addEventListener("end", () => {
         if (!open) return;
         on({ status: "done" });
         finish(false);
       });
-      es.onerror = () => finish(true);
+      // While the browser is reconnecting (CONNECTING) the backend resumes from Last-Event-ID;
+      // a closed stream, or one that keeps failing, has dropped
+      let errors = 0;
+      es.onerror = () => {
+        errors += 1;
+        if (es.readyState !== 0 || errors > RECONNECTS) finish(true);
+      };
       return () => {
         open = false;
         es.close();

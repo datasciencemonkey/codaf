@@ -92,19 +92,31 @@ describe("conversation api: the agent panel's turns", () => {
     expect(ends).toEqual([false]);
     expect(legacy.closed).toBe(true);
 
-    // The contract's own frame carries the whole turn: the step label, the runs, the approvals
+    // The contract's own frame carries the turn: the step label, the runs, the approvals. It is
+    // untrusted too: only the fields a reply may change, each of the right type, get through
     updates.length = 0;
     api.streamTurn("surf_2", (u) => updates.push(u), (dropped) => ends.push(dropped));
-    const frame = { turn_id: "surf_2", status: "streaming", activity: "Asking Genie", run_ids: [] } as Partial<TurnView>;
-    streams[1].emit("turn", frame);
-    streams[1].emit("turn", { ...frame, status: "done", activity: null });
-    expect(updates).toEqual([frame, { ...frame, status: "done", activity: null }]);
+    streams[1].emit("turn", {
+      turn_id: "other", role: "owner", text: "spoofed", status: "streaming", activity: "Asking Genie",
+      approval_ids: null, run_ids: ["run_1", 5], started_at: "2026-12-21T15:00:00Z",
+    });
+    streams[1].emit("turn", { status: "done", activity: null, run_ids: ["run_1"], surface: { not: "an envelope" } });
+    expect(updates).toEqual([
+      { status: "streaming", activity: "Asking Genie", started_at: "2026-12-21T15:00:00Z" },
+      { status: "done", activity: null, run_ids: ["run_1"] },
+    ]);
     expect(ends).toEqual([false, false]);
 
+    // A blip the browser is reconnecting from (Last-Event-ID resumes it) is not yet a drop
     const stop = api.streamTurn("surf_3", () => {}, (dropped) => ends.push(dropped));
-    streams[2].onerror?.(new Event("error"));
+    const flaky = streams[2] as StubStream & { readyState: number };
+    flaky.readyState = 0;
+    flaky.onerror?.(new Event("error"));
+    flaky.onerror?.(new Event("error"));
+    expect(ends).toEqual([false, false]);
+    flaky.onerror?.(new Event("error"));
     expect(ends).toEqual([false, false, true]);
     stop();
-    expect(streams[2].closed).toBe(true);
+    expect(flaky.closed).toBe(true);
   });
 });
