@@ -22,8 +22,8 @@ Builds on S0 (`floorplan-s0-201.md`) and S6 (`floorplan-s6-224.md`).
   |---|---|---|
   | entry JS `index-*.js` | 449.16 kB / 138.43 gzip | 226.75 kB / 70.81 gzip |
   | entry CSS | 86.77 / 17.34 | 25.55 / 5.56 |
-  | Floor JS `FloorRoot-*.js` | 174.76 / 55.75 | 221.02 / 70.92 (A2UI, state and api code the old entry carried) |
-  | Floor CSS | 83.57 / 13.84 | 85.81 / 14.53 (the detector's sheet) |
+  | Floor JS `FloorRoot-*.js` | 174.76 / 55.75 | 226.60 / 72.45 (A2UI, state and api code the old entry carried; #255's follow-ups) |
+  | Floor CSS | 83.57 / 13.84 | 87.70 / 14.84 (the detector's sheet; #255) |
   | `xterm` (332.63 kB), `addon-fit`, `eventScene` | built | gone (nothing mounts them) |
 
 - **The `main.test.tsx` probe.** It imports the real entry with `fetch` stubbed to a promise that
@@ -46,7 +46,8 @@ Builds on S0 (`floorplan-s0-201.md`) and S6 (`floorplan-s6-224.md`).
   `revealNotice`, `pulseStatus`, the nav pill) and hooks, 11 unused icons, `countUrgentAttention`,
   `isTrack`, `failOn5xx`, and the palette's "Open the workstation" command (it would have
   redirected to the Floor: a dead command).
-- **Moved:** the run text helpers to `floor/runText.ts`; `formatRenewsUntil` to
+- **Moved:** `formatRelativeTime` to `floor/runText.ts` (the transcript readers beside it went
+  when #255 put the focused bay on the contract run stream); `formatRenewsUntil` to
   `floor/connectionsText.ts`; the legacy wire types (`AttentionItem`, `PreferenceItem`,
   `SetupStatusData`, …) into `api/types.ts`; `parseEvidence`/`judgeScore` to `runs/evidence.ts`;
   `theme.ts`/`tracks.ts` to `floor/`; `home/eventDisplay/` to `cell/eventDisplay/`;
