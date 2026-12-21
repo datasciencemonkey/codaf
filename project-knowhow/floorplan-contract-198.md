@@ -156,3 +156,24 @@ The worked example of the order in AGENTS.md §5 rule 11: contract first, then t
 - **Pick a default, not `| None`.** A nullable `anyOf` is a type change (breaking too), and
   `None` would hit `codaf.conversations.mode TEXT NOT NULL` on the legacy orchestrator path;
   the default keeps every server-side reader a plain string.
+
+## Typing a reply that was an open object (#246)
+`POST /api/proposals/{intake_id}/approve` and `POST /api/runs/{run_id}/retry` now carry
+`response_model=ProposalApprovedReply` (with `tickets: LaunchedTicket[]`) and `RetryReply`.
+The models live in `api/views.py`, under "Launch replies". The Floor's bay spawn reads
+`tickets[].run_id` and `run_id`, so the compat check now guards them.
+- **The body is unchanged, but the check says breaking.** The 200 schema goes from
+  `{"type": "object", "additionalProperties": true}` to a `$ref`: `type` and
+  `additionalProperties` are removed and `$ref` is added. This is the documented "a
+  `response_model` on a route that returned `{}`" case, so it takes a `contract-` PR. The new
+  component schemas themselves are additive.
+- **The response is validated after the transaction has committed.** FastAPI checks the
+  returned dict against `response_model` after the handler returns, and both handlers commit
+  inside it. A model stricter than the data would therefore turn an approval or retry that
+  already happened into a 500, and the client would retry something already done. So:
+  - `run_state` stays `str | None`;
+  - `launch_status` imports the worker's own `LaunchStatus` Literal rather than repeating it.
+- **The idempotent replay goes through the same model.** The cached `response_json` has the
+  same keys, and `extra="forbid"` holds, because the stored dict is the one the model was
+  built from.
+
