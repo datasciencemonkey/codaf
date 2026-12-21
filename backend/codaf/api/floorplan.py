@@ -24,7 +24,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -71,6 +71,7 @@ from codaf.api.views import (
     ProposedRun,
     PullRequestLink,
     RepoSummary,
+    RunHold,
     RunOutcome,
     RunsView,
     RunView,
@@ -94,6 +95,7 @@ from codaf.db.pool import request_db_connection
 from codaf.db.repos import MAIN_AGENT_INTAKE_SOURCE, MAX_PENDING_PROPOSALS, FactoryConfig
 from codaf.execution import approvals, omni, reusable
 from codaf.execution.artifacts import safe_read_input_question
+from codaf.gate.holds import GateHold, auth_runway_hold
 from codaf.github.links import _trusted_repo_base, trusted_issue_url
 from codaf.github.vault import DEFAULT_GITHUB_HOST
 from codaf.memory.conversation import TurnLinks, owner_conversation_id, turn_links
@@ -245,14 +247,17 @@ class _Missing(NamedTuple):
     github: bool  # #258: the worker starts no queued run until GitHub is connected
     # #278: what Gate #6 compares with a queued run's wall-clock limit; None when unreadable
     auth_ttl_seconds: int | None
+    github_set_up: bool = True  # #302: a GitHub client id, so the owner can connect it
 
 
 async def _missing(request: Request) -> _Missing:
     vault = getattr(request.app.state, "github_vault", None)
-    github = vault is None or not vault.status().get("authenticated")
+    status = vault.status() if vault is not None else {}
     return _Missing(
-        sign_in=await _secure_code_signed_out(request), github=github,
+        sign_in=await _secure_code_signed_out(request),
+        github=not status.get("authenticated"),
         auth_ttl_seconds=await _auth_ttl_seconds(request),
+        github_set_up=bool(status.get("configured")),
     )
 
 
@@ -271,17 +276,22 @@ async def _auth_ttl_seconds(request: Request) -> int | None:
 _DEFAULT_WALL_CLOCK_MINUTES = int(FactoryConfig.model_fields["wall_clock_limit_minutes"].default)
 
 
-def _short_runway(row: dict[str, Any], missing: _Missing) -> bool:
-    """Gate #6 (auth runway) holds this queued run: the sign-in ends before the run's
-    wall-clock limit would (``FactoryConfig.wall_clock_limit_minutes``, 240 by default)."""
-    if missing.auth_ttl_seconds is None:
-        return False
+def _wall_clock_limit_seconds(row: dict[str, Any]) -> int:
+    """The run's ``FactoryConfig.wall_clock_limit_minutes`` (240 by default), in seconds."""
     try:  # a whole number, as the worker's (lax) FactoryConfig parse takes it: 120 or 120.0
         minutes = float(row["wall_clock_limit_minutes"])
         limit = int(minutes) if minutes.is_integer() else _DEFAULT_WALL_CLOCK_MINUTES
     except (TypeError, ValueError):  # unset: the config's default
         limit = _DEFAULT_WALL_CLOCK_MINUTES
-    return missing.auth_ttl_seconds < limit * 60
+    return limit * 60
+
+
+def _short_runway(row: dict[str, Any], missing: _Missing) -> bool:
+    """Gate #6 (auth runway) holds this queued run: the sign-in ends before the run's
+    wall-clock limit would."""
+    if missing.auth_ttl_seconds is None:
+        return False
+    return missing.auth_ttl_seconds < _wall_clock_limit_seconds(row)
 
 
 def _sign_in_required(row: dict[str, Any], signed_out: bool) -> bool:
@@ -311,6 +321,52 @@ def _needs_you_reason(row: dict[str, Any], missing: _Missing) -> str | None:
     if row["state"] == "paused_auth" or _sign_in_required(row, signed_out):
         return "sign_in"
     return "stopped" if row["state"] in _STOPPED_NEEDS_YOU else None
+
+
+class _WorkerHolds(NamedTuple):
+    """What the worker last held queued runs on (``FactoryWorker.holds``), read once per
+    request; empty without a worker (tests and rigs)."""
+
+    holds: Mapping[str, GateHold]
+    paused: bool
+
+
+def _worker_holds(request: Request) -> _WorkerHolds:
+    worker = getattr(request.app.state, "worker", None)
+    holds = getattr(worker, "holds", None)
+    return _WorkerHolds(
+        holds=holds() if callable(holds) else {}, paused=getattr(worker, "paused", False) is True
+    )
+
+
+def _held_reason(row: dict[str, Any], missing: _Missing, worker: _WorkerHolds) -> RunHold | None:
+    """#302: why the worker has not started this queued run. The install's holds come first
+    and are read now, as ``needs_you`` is (so the two agree, and a hold clears the moment the
+    owner connects or signs in); then the Gate's ticket checks from the worker's last pass."""
+    if row["state"] != "queued" or not row["latest"] or row["archived_at"] is not None:
+        return None
+    if missing.github:
+        if not missing.github_set_up:
+            return RunHold(
+                check="connect_github",
+                caption="GitHub isn't set up on this app, so this run can't start.",
+            )
+        return RunHold(
+            check="connect_github",
+            caption="Connect GitHub so this run can start: every run ends in a pull request.",
+        )
+    limit = _wall_clock_limit_seconds(row)
+    if missing.sign_in or _short_runway(row, missing):
+        hold = auth_runway_hold(0 if missing.sign_in else int(missing.auth_ttl_seconds or 0), limit)
+        return RunHold(check="auth_runway", caption=hold.caption)
+    if worker.paused:
+        return RunHold(
+            check="paused", caption="Runs are paused, so this one waits. Resume runs to start it."
+        )
+    held = worker.holds.get(str(row["run_id"]))
+    if held is None or held.check == "auth_runway":  # the sign-in is read above, not a tick ago
+        return None
+    return RunHold.model_validate({"check": held.check, "caption": held.caption})
 
 
 def _group(row: dict[str, Any], missing: _Missing) -> str:
@@ -408,6 +464,7 @@ def _run_view(
     github_host: str,
     owner: str,
     chain: list[tuple[str, str, str]],
+    worker: _WorkerHolds,
     workspace: tuple[str, str | None] = ("", None),
     waiting_for: dict[str, str] | None = None,
 ) -> RunView:
@@ -455,6 +512,7 @@ def _run_view(
             if reason is None
             else NeedsYou(reason=reason, approval_ids=approval_ids if reason == "approval" else [])
         ),
+        held_reason=_held_reason(row, missing, worker),
         outcome=RunOutcome(summary=results["summary"], reason=results["reason"]),
         guardrails=Guardrails(
             hook_denials_total=results["hook_denials_total"],
@@ -527,6 +585,7 @@ async def _run_views(
     host = _github_host(request)
     workspace = _workspace(request)
     waiting = await reusable.waiting_for(conn) if any(r["state"] == "queued" for r in rows) else {}
+    worker = _worker_holds(request)
     return [
         _run_view(
             r,
@@ -542,6 +601,7 @@ async def _run_views(
             ),
             workspace=workspace,
             waiting_for=waiting,
+            worker=worker,
         )
         for r in rows
     ]
