@@ -25,7 +25,6 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from functools import lru_cache
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -87,9 +86,8 @@ from codaf.github.vault import DEFAULT_GITHUB_HOST
 from codaf.memory.conversation import TurnLinks, owner_conversation_id, turn_links
 from codaf.memory.preferences import PreferenceStore
 from codaf.skills import store
-from codaf.skills.bundle import MAX_ARCHIVE_BYTES, parse_frontmatter
-from codaf.skills.databricks import ALL_DATABRICKS_SKILLS, DATABRICKS_SKILLS_ROOT
-from codaf.skills.partner import ALL_PARTNER_SKILLS, PARTNER_SKILLS_ROOT
+from codaf.skills.builtin import builtin_names, builtin_skills
+from codaf.skills.bundle import MAX_ARCHIVE_BYTES
 from codaf.skills.service import skills_access
 from codaf.skills.uc import UcSkillsError
 
@@ -115,7 +113,6 @@ _TRACKS = frozenset({"connected_isv", "mcpm", "built_on", "delta_sharing"})
 _PR_NUMBER = re.compile(r"/pull/([0-9]{1,9})$")
 _CURSOR = re.compile(r"^[0-9]{1,12}$")
 SIGN_IN_FIRST = "Sign in with a code first."
-CHOOSE_LOCATION_FIRST = "Choose where skills are stored first."
 AGENT_NOT_SET_UP = "The agent isn't set up on this install."
 SECURE_CODE_UNAVAILABLE = "Sign-in with a code isn't available on this app."
 # The bay number: the run's place in start order. One CTE, joined by every query that shows a
@@ -1031,20 +1028,6 @@ async def connections(request: Request) -> ConnectionsView:
 # --- Agent -----------------------------------------------------------------------------------
 
 
-@lru_cache(maxsize=1)
-def _builtin_skills() -> tuple[tuple[str, str, str, str], ...]:
-    """``(skill_id, name, description, source)`` of every vendored skill, from its SKILL.md."""
-    out = []
-    for root, skills, source in (
-        (DATABRICKS_SKILLS_ROOT, ALL_DATABRICKS_SKILLS, "builtin_databricks"),
-        (PARTNER_SKILLS_ROOT, ALL_PARTNER_SKILLS, "builtin_partner"),
-    ):
-        for skill in skills:
-            name, description = parse_frontmatter((root / skill / "SKILL.md").read_text())
-            out.append((skill, name, description, source))
-    return tuple(out)
-
-
 _PREF_ORIGIN = {"llm_suggested": "suggested_in_chat", "human_prefer": "added_by_you"}
 _PREF_STATUS = {"quarantined": "suggested", "active": "active"}
 
@@ -1098,21 +1081,21 @@ async def agent(request: Request) -> AgentView:
         await _default_catalog(access) if signed_in and settings is None else None
     )
 
-    task = getattr(request.app.state, "skills_publish_task", None)
-    running = task is not None and hasattr(task, "done") and not task.done()
-    builtin_on = settings is not None and settings["vendored_status"] == "published"
-    builtin_state = "turning_on" if running else ("on" if builtin_on else "off")
-    builtin = _builtin_skills()
-    builtin_ids = {s[0] for s in builtin}
+    # #264: the chat agent reads every built-in skill from the app bundle (runs get the
+    # Databricks ones, and the Partner ones their track needs), so they are in use with no
+    # catalog and no publish. Their names are reserved: a UC
+    # skill under one (folder or SKILL.md name) is never what chat loads, so it is not listed.
+    builtin = builtin_skills()
+    reserved = builtin_names()
     added_names = {a["published_name"] for a in additions if a["published_name"]}
     skills = [
-        SkillView(skill_id=skill_id, name=name, description=description, source=source,
-                  status="in_use" if builtin_on else "off", status_reason=None, can_remove=False)
-        for skill_id, name, description, source in builtin
+        SkillView(skill_id=s.skill_id, name=s.name, description=s.description, source=s.source,
+                  status="in_use", status_reason=None, can_remove=False)
+        for s in builtin
     ]
     for row in sorted(published, key=lambda r: str(r.get("name") or "")):
         full = str(row.get("name") or "").removeprefix("skills/")
-        if not full or full.rsplit(".", 1)[-1] in builtin_ids or full in added_names:
+        if not full or full.rsplit(".", 1)[-1] in reserved or full in added_names:
             continue
         skills.append(
             SkillView(
@@ -1139,12 +1122,6 @@ async def agent(request: Request) -> AgentView:
                 can_remove=a["status"] == "published",
             )
         )
-    if not signed_in:
-        blocked: str | None = SIGN_IN_FIRST
-    elif settings is None:
-        blocked = CHOOSE_LOCATION_FIRST
-    else:
-        blocked = None
     worker = getattr(request.app.state, "worker", None)
     main_agent = getattr(request.app.state, "main_agent", None)
     ready = main_agent is not None
@@ -1156,17 +1133,15 @@ async def agent(request: Request) -> AgentView:
             model=model if isinstance(model := getattr(main_agent, "model", None), str) else None,
         ),
         skills=skills,
+        # On by default (#264): nothing to turn on, nothing blocks it and no turn-on can fail.
+        # Sharing them to UC (POST /api/skills/publish-vendored) is optional and changes nothing
         builtin=BuiltinSkills(
-            state=builtin_state,
+            state="on",
             count=len(builtin),
-            can_turn_on=blocked is None and builtin_state == "off",
-            blocked_reason=blocked if builtin_state == "off" else None,
+            can_turn_on=False,
+            blocked_reason=None,
             destination=f"{settings['catalog']}.{settings['schema']}" if settings else None,
-            failed_reason=(
-                settings["vendored_detail"]
-                if builtin_state == "off" and settings and settings["vendored_status"] == "failed"
-                else None
-            ),
+            failed_reason=None,
         ),
         skills_location=SkillsLocation(
             catalog=settings["catalog"] if settings else None,

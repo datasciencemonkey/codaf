@@ -50,6 +50,8 @@ Builds on `floorplan-s0-201.md` (api boundary, fakes), `floorplan-s4-212.md` (`r
 - No Web Crypto means no approval here, in S4's words.
 
 ## The known gap, said plainly
+**Closed by #264:** chat reads the built-ins from the app bundle, so the view says `on` and
+`in_use` from the start (`builtin-skills-on-264.md`, with the copy below to drop).
 `floorplan.agent` marks a built-in skill `in_use` only when the vendored publish is `published`.
 Workers load built-ins regardless (`skills/archive.py`: the Databricks skills always, and the
 Partner skills by track). The Built in group therefore always carries this note: "Runs get these

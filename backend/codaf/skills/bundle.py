@@ -20,7 +20,8 @@ runs it, imports it or renders it. The checks:
   agentskills.io ``name`` and a nonblank ``description`` without hidden characters.
 
 Text files may be scripts (``.py``, ``.sh``): PartyFact never runs them. The main agent only
-reads skills through the Skills MCP, and the owner approves every added skill.
+reads added skills through the Skills MCP (and the built-in ones from the app bundle, #264), and
+the owner approves every added skill.
 """
 
 from __future__ import annotations

@@ -789,9 +789,11 @@ async def test_connections_carry_both_sign_ins_in_progress_but_never_their_devic
 # --- GET /api/agent --------------------------------------------------------------------------
 
 
-async def test_agent_signed_out_lists_builtin_skills_off_and_the_worker(
+async def test_agent_signed_out_lists_builtin_skills_in_use_and_the_worker(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
+    """#264: chat reads the built-in skills from the app bundle, so they are on with no sign-in,
+    no catalog and no publish."""
     await db_conn.execute(
         """
         INSERT INTO codaf.preferences
@@ -815,10 +817,10 @@ async def test_agent_signed_out_lists_builtin_skills_off_and_the_worker(
     assert view["agent"]["ready"] is False and view["agent"]["not_ready_reason"]
     builtin = [s for s in view["skills"] if s["source"].startswith("builtin_")]
     assert len(builtin) == view["builtin"]["count"] == len(vendored_bundles())
-    assert {s["status"] for s in builtin} == {"off"}
-    assert view["builtin"] == {"state": "off", "count": len(builtin), "can_turn_on": False,
-                               "blocked_reason": "Sign in with a code first.",
-                               "destination": None, "failed_reason": None}
+    assert {s["status"] for s in builtin} == {"in_use"}
+    assert view["builtin"] == {"state": "on", "count": len(builtin), "can_turn_on": False,
+                               "blocked_reason": None, "destination": None,
+                               "failed_reason": None}
     assert view["skills_location"] == {"catalog": None, "schema": None, "can_write": False,
                                        "blocked_reason": "Sign in with a code first.",
                                        "default_catalog": None, "list_failed_reason": None}
@@ -845,6 +847,11 @@ async def test_agent_signed_in_lists_uc_added_and_pending_skills(
         "name": f"skills/{schema}.uc-lineage", "bundle_name": "uc-lineage",
         "description": "Reads table lineage", "finalize_time": "2026-12-20T00:00:00Z",
     }
+    # #264: a built-in's SKILL.md name is reserved too (chat serves u2m for it), so not listed
+    fake.skills[f"{schema}.databricks-isv-u2m"] = {
+        "name": f"skills/{schema}.databricks-isv-u2m", "bundle_name": "databricks-isv-u2m",
+        "description": "Shadow", "finalize_time": "2026-12-20T00:00:00Z",
+    }
     await store.save_settings(db_conn, owner=OWNER, team_id="t1", catalog="main",
                               schema="partyfact_owner")
     pending = await store.create_addition(
@@ -862,7 +869,6 @@ async def test_agent_signed_in_lists_uc_added_and_pending_skills(
     assert uc == [{"skill_id": f"{schema}.uc-lineage", "name": "uc-lineage",
                    "description": "Reads table lineage", "source": "unity_catalog",
                    "status": "in_use", "status_reason": None, "can_remove": False}]
-    assert view["builtin"]["can_turn_on"] is True
     assert view["builtin"]["destination"] == schema
     [review] = view["pending_skills"]
     assert review["addition_id"] == pending["addition_id"] and review["status"] == "pending"
@@ -887,10 +893,11 @@ async def test_agent_prefills_the_workspace_default_catalog_until_one_is_saved(
     assert (location["catalog"], location["default_catalog"]) == ("dev", None)
 
 
-async def test_agent_says_why_built_in_skills_failed_and_when_uc_could_not_be_read(
+async def test_agent_keeps_built_in_skills_on_and_says_when_uc_could_not_be_read(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
-    """#233: a failed read is not "no skills"; a schema not created yet is."""
+    """#233: a failed read is not "no skills"; a schema not created yet is. #264: a failed or
+    running share of the built-ins to UC changes nothing, because chat reads the bundle."""
     fake = FakeUc()
     fake.schemas.add("main.partyfact_owner")
     fake.fail[("GET", "/api/2.1/unity-catalog/skills")] = 500
@@ -902,10 +909,11 @@ async def test_agent_says_why_built_in_skills_failed_and_when_uc_could_not_be_re
     app.state.skills_access = SkillsAccess(
         provider=_Provider(True), workspace_host="https://ws", transport=fake.transport()
     )
+    app.state.skills_publish_task = type("Running", (), {"done": lambda self: False})()
 
     view = await _json(app, "/api/agent")
 
-    assert (view["builtin"]["state"], view["builtin"]["failed_reason"]) == ("off", detail)
+    assert (view["builtin"]["state"], view["builtin"]["failed_reason"]) == ("on", None)
     assert view["skills_location"]["list_failed_reason"] == (
         "Couldn't read the skills in main.partyfact_owner. Try again.")
     fake.fail.clear()

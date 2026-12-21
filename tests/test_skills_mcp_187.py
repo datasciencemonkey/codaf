@@ -50,7 +50,7 @@ async def test_skills_tools_list_load_and_read_through_the_mcp(
 ) -> None:
     fake = await _published(db_conn)
     listed = await _call(db_conn, fake, "list_skills", {})
-    assert "main.partyfact_owner_42.pf-hello" in listed["skills"]
+    assert "main.partyfact_owner_42.pf-hello" in listed["unity_catalog"]["skills"]
     loaded = await _call(db_conn, fake, "load_skill", {"name": "pf-hello"})
     assert "Say hello." in loaded["skill"]
     files = await _call(db_conn, fake, "read_skill_files",
@@ -64,11 +64,13 @@ async def test_skills_tools_list_load_and_read_through_the_mcp(
 
 async def test_skills_tools_need_a_schema_and_safe_names(db_conn: psycopg.AsyncConnection) -> None:
     fake = FakeUc(token=TURN_TOKEN)
-    assert (await _call(db_conn, fake, "list_skills", {}))["status"] == "not_configured"
+    listed = await _call(db_conn, fake, "list_skills", {})
+    assert listed["unity_catalog"]["status"] == "not_configured"
     assert fake.calls == []
     fake = await _published(db_conn)
     for args in ({"name": "../x"}, {"name": "other.schema.skill"},
-                 {"name": "pf-hello", "paths": ["../../etc/passwd"]}):
+                 {"name": "pf-hello", "paths": ["../../etc/passwd"]},
+                 {"name": "databricks-core", "paths": ["../databricks-apps/SKILL.md"]}):
         tool = "read_skill_files" if "paths" in args else "load_skill"
         with pytest.raises(ValueError):
             await _call(db_conn, fake, tool, args)
