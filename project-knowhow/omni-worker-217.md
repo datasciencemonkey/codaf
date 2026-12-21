@@ -262,6 +262,24 @@ picking the agent by name; stray claude processes during the tail; `report.json`
 claude turn is that short); `background_work_running` (a background shell outliving the turn)
 is not waited for.
 
+## PR1b review round 2 ("approve with reservations", no blocking)
+Fixed: an idle session after an API error counted as success (now `omni_turn_error`, from the
+transcript's last assistant record: `isApiErrorMessage` or model `<synthetic>`); compiled
+instructions starting with `#` pasted into claude's input (the message now starts with a plain
+sentence); one "dead, no result" read marking an attempt lost (now two, and the lost attempt's
+`launch.log` tail goes to the app log); the process sweep and the token parsing untested.
+Accepted, for the Director:
+- **A decoy session.** The agent holds the owner's identity (the Sandbox token) and knows its
+  host id, so it could create a second session on its own host and write that id to
+  `omni.json` before the app's first read. The verifier only proves the session is on this
+  run's host. The link would then show a session in the same Sandbox that the agent made.
+  Omnigent has no "sessions of this host" listing we could pin to the first one.
+- **The agent registry.** The wrapper runs whichever agent is named `claude-native-ui`; that
+  registry belongs to the owner identity the agent holds, so a hostile run could change it for
+  later omni runs. This is the spike's REST residual (#199 recommendation 4: the agent can
+  drive the owner's Omnigent over REST), which has no tracking issue yet; file one before omni
+  leaves the dev target.
+
 ## Pitfalls (PR1b)
 - A process sweep by binary alone (`/proc/*/exe == /usr/local/libexec/claude`) would also hit
   the developer's own Claude Code sessions when a test runs it on the Arca (auto mode refused
