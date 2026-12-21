@@ -7,9 +7,9 @@ waits to be killed) and an in-process fake of the workspace Omnigent API behind 
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
-import http.client
 import subprocess
 import sys
 import urllib.error

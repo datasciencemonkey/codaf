@@ -82,9 +82,21 @@ class _TimedPrepare(_Prepare):
         return await super().__call__(client, attempt)
 
 
+class _Verifier:
+    """The owner-side check that a session belongs to this attempt's host."""
+
+    def __init__(self, answer: bool | None = True) -> None:
+        self.answer = answer
+        self.calls: list[tuple[str, str]] = []
+
+    async def __call__(self, host_id: str, session_id: str) -> bool | None:
+        self.calls.append((host_id, session_id))
+        return self.answer
+
+
 async def _attempt(
     tmp_path: Path, *, mode: str = "omni", workspace_id: str | None = WSID,
-    harness: str = "claude", omni_file: Any = None,
+    harness: str = "claude", omni_file: Any = None, verifier: Any = None,
 ) -> tuple[SandboxTarget, _OmniAgent, list[str]]:
     provider = BrokerCredentialProvider(FakeCredentialBroker(token="tok-217"))
     client = InMemorySandboxClient(credential_provider=provider)
@@ -96,6 +108,7 @@ async def _attempt(
         client=client, credentials=provider, prepare_worker=_TimedPrepare(timeline),
         run_folder_reader=folder, workspace_host=HOST, owner_workspace_user=OWNER,
         poll_interval_seconds=0, sleep=_no_sleep, worker_mode=mode, workspace_id=workspace_id,
+        omni_verifier=verifier or _Verifier(),
     )
     target = dispatcher("sandbox", {"config": {**FACTORY["config"], "harness": harness}})
     assert isinstance(target, SandboxTarget)
@@ -127,17 +140,21 @@ async def test_omni_upgrades_ug_before_the_hardening_and_hands_the_wrapper_its_h
 
 
 @pytest.mark.parametrize(
-    ("omni_file", "expected"),
+    ("omni_file", "verified", "expected"),
     [
-        (_session_file(), SESSION),
-        (_session_file(host="0" * 32), None),  # another host's session is never this run's link
-        (_session_file(session="../c/1"), None),
+        (_session_file(), True, SESSION),
+        (_session_file(host="0" * 32), True, None),  # the file names another host
+        (_session_file(session="../c/1"), True, None),
+        (_session_file(session=f"{SESSION}\n"), True, None),  # passes `$`, fails the DB CHECK
+        # The agent knows the host id and can rewrite the file: the owner's Omnigent API has the
+        # last word on whose session it is
+        (_session_file(), False, None),
     ],
 )
 async def test_the_session_id_comes_from_the_run_folder_only_for_this_attempts_host(
-    tmp_path: Path, omni_file: Any, expected: str | None
+    tmp_path: Path, omni_file: Any, verified: bool, expected: str | None
 ) -> None:
-    target, _, _ = await _attempt(tmp_path, omni_file=omni_file)
+    target, _, _ = await _attempt(tmp_path, omni_file=omni_file, verifier=_Verifier(verified))
     assert target.attempt is not None and target.attempt.omni_session_id == expected
 
 
@@ -223,6 +240,7 @@ async def test_the_worker_records_the_attempts_omni_ids_while_it_runs(
         client=rig.client, credentials=rig.provider, prepare_worker=rig.prepare,
         run_folder_reader=rig.folder, workspace_host=HOST, owner_workspace_user=OWNER,
         poll_interval_seconds=0, sleep=_yield, worker_mode="omni", workspace_id=WSID,
+        omni_verifier=_Verifier(),
     )
 
     def sandbox(call: ExecCall) -> ExecResult | None:
@@ -293,3 +311,72 @@ async def test_the_floor_links_each_runs_omni_session_built_from_its_ids(db_conn
     over = runs["run-over"]["omni_session"]
     assert (over["state"], over["url"]) == ("ended", url)  # the link outlives the Sandbox
     assert over["ended_at"] is not None
+
+
+@pytest.mark.parametrize(
+    ("ug_poll", "left", "reason"),
+    [
+        (ExecResult(0, "PENDING\n", ""), "", "ug_upgrade_timeout"),
+        (None, "", "ug_upgrade_failed"),
+        # A ug or ucode process still alive would keep sudo's groups past the hardening
+        (ExecResult(0, "0\n", ""), "4711 /usr/local/bin/ucode daemon\n", "ug_upgrade_lingering"),
+    ],
+)
+async def test_an_unfinished_or_broken_ug_upgrade_fails_the_attempt_before_hardening(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ug_poll: ExecResult | None, left: str,
+    reason: str,
+) -> None:
+    from codaf.execution import sandbox as sandbox_mod
+    from codaf.interfaces.sandbox import SandboxClientError
+
+    monkeypatch.setattr(sandbox_mod, "UG_UPGRADE_TIMEOUT_SECONDS", 0.0)
+    provider = BrokerCredentialProvider(FakeCredentialBroker(token="tok-217"))
+    client = InMemorySandboxClient(credential_provider=provider)
+
+    def ug(call: ExecCall) -> ExecResult | None:
+        if "pf-ug-poll" in call.argv:
+            if ug_poll is None:
+                raise SandboxClientError("exec failed")
+            return ug_poll
+        if "pf-ug-left" in call.argv:
+            return ExecResult(0 if left else 1, left, "")
+        return None
+
+    client.add_exec_handler(ug)
+    prepare = _Prepare()
+    dispatcher = SandboxDispatcher(
+        client=client, credentials=provider, prepare_worker=prepare, run_folder_reader=_RunFolder(),
+        workspace_host=HOST, owner_workspace_user=OWNER, poll_interval_seconds=0,
+        sleep=_no_sleep, worker_mode="omni", workspace_id=WSID, omni_verifier=_Verifier(),
+    )
+    target = dispatcher("sandbox", FACTORY)
+    assert isinstance(target, SandboxTarget)
+    handle = await target.create(run_id=RUN, factory_id="f", base_sha=BASE)
+    with pytest.raises(Exception, match="ug upgrade"):
+        await target.start(handle, run_bundle_dir=_bundle(tmp_path), repo_bundle_path=None,
+                           run_folder=tmp_path / "r")
+    assert target.attempt is not None and target.attempt.failure_reason == reason
+    assert prepare.calls == [] and client.list_all() == []
+
+
+async def test_the_owner_side_check_asks_omnigent_whose_session_it_is() -> None:
+    import httpx
+
+    from codaf.execution.omni import OmniSessionVerifier
+
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        owner = "a" * 32 if request.url.path.endswith(f"/{SESSION}") else "b" * 32
+        return httpx.Response(200, json={"id": SESSION, "host_id": owner})
+
+    provider = BrokerCredentialProvider(FakeCredentialBroker(token="tok-217"))
+    verify = OmniSessionVerifier(HOST, WSID, provider, transport=httpx.MockTransport(handler))
+    assert await verify("a" * 32, SESSION) is True
+    assert await verify("c" * 32, SESSION) is False
+    request = seen[0]
+    assert str(request.url) == f"{HOST}/api/2.0/omnigent/v1/sessions/{SESSION}"
+    assert request.headers["authorization"] == "Bearer tok-217"
+    assert request.headers["x-databricks-org-id"] == WSID
+    assert request.headers["x-databricks-omnigent-slice-key"] == "a" * 32

@@ -206,6 +206,9 @@ UG_UPGRADE_SH = (
     ">/dev/null 2>&1 </dev/null &"
 )
 UG_POLL_SH = 'cat "$1" 2>/dev/null || echo PENDING'
+# After it exits, nothing of ug may be left running: a child keeps sudo's groups past the
+# hardening's group removal (only later execs lose them). [u]g keeps pgrep off its own shell.
+UG_LEFT_SH = "pgrep -a -u \"$(id -u)\" -f '(^|/)[u]g( |$)|(^|/)[u]code( |$)'"
 UG_UPGRADE_TIMEOUT_SECONDS = 240.0
 UG_POLL_SECONDS = 3.0
 
@@ -408,6 +411,7 @@ class SandboxTarget:
         monotonic: Callable[[], float] = time.monotonic,
         worker_mode: str = "headless",
         workspace_id: str | None = None,
+        omni_verifier: Callable[[str, str], Awaitable[bool | None]] | None = None,
     ) -> None:
         self._client = client
         self._credentials = credentials
@@ -432,16 +436,19 @@ class SandboxTarget:
         self.attempt: SandboxAttemptRecord | None = None
         # Omnigent sessions run claude-native only, and the session link needs the `?o=` id.
         self._workspace_id = workspace_id
+        self._omni_verifier = omni_verifier
+        self._omni_rejected: set[str] = set()
         self.omni = (
             worker_mode == "omni"
             and self._harness is AgentHarness.CLAUDE
             and isinstance(workspace_id, str)
-            and omni.WORKSPACE_ID_RE.match(workspace_id) is not None
+            and omni.WORKSPACE_ID_RE.fullmatch(workspace_id) is not None
+            and omni_verifier is not None
         )
         if worker_mode == "omni" and not self.omni:
             logger.warning(
-                "CODAF_WORKER_MODE=omni needs the claude harness and a workspace id; this run "
-                "runs headless"
+                "CODAF_WORKER_MODE=omni needs the claude harness, a workspace id and a session "
+                "check; this run runs headless"
             )
 
     def set_resume(self, plan: approvals.ResumePlan) -> None:
@@ -576,6 +583,10 @@ class SandboxTarget:
                     self._mark(AttemptState.FAILED, exc.failure_reason)
                     await self._cleanup_quietly(handle)
                 raise
+            except Exception as exc:  # an exec error: the Sandbox never got to the hardening
+                self._mark(AttemptState.FAILED, "ug_upgrade_failed")
+                await self._cleanup_quietly(handle)
+                raise SandboxRunError("ug_upgrade_failed", f"ug upgrade failed: {exc}") from exc
         try:
             prepared = await self._bounded(
                 handle, "prepare_worker", self._prepare(self._client, attempt)
@@ -630,6 +641,11 @@ class SandboxTarget:
             if out and out != "PENDING":
                 if out != "0":
                     logger.warning("ug upgrade exited %s; the run goes on", out[:16])
+                left = await self._client.exec(
+                    sandbox_id, ("sh", "-c", UG_LEFT_SH, "pf-ug-left"), timeout_seconds=30
+                )
+                if left.stdout.strip():
+                    raise SandboxRunError("ug_upgrade_lingering", "ug upgrade left a process")
                 return
             if self._monotonic() >= until:
                 raise SandboxRunError("ug_upgrade_timeout", "ug upgrade did not finish")
@@ -827,7 +843,14 @@ class SandboxTarget:
             )
         except (CredentialUnavailableError, SandboxClientError):
             return  # the link is a convenience: the next poll tries again
-        record.omni_session_id = omni.session_id_from_omni_file(raw, record.omni_host_id)
+        candidate = omni.session_id_from_omni_file(raw, record.omni_host_id)
+        if candidate is None or candidate in self._omni_rejected or self._omni_verifier is None:
+            return
+        verdict = await self._omni_verifier(record.omni_host_id, candidate)
+        if verdict:
+            record.omni_session_id = candidate
+        elif verdict is False:
+            self._omni_rejected.add(candidate)
 
     async def poll(self, handle: TargetHandle) -> TargetStatus:
         # The start task does the remote polling; the worker only asks whether it is still busy.
@@ -924,11 +947,16 @@ class SandboxDispatcher:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         worker_mode: str = "headless",
         workspace_id: str | None = None,
+        omni_verifier: Callable[[str, str], Awaitable[bool | None]] | None = None,
     ) -> None:
         self.client = client
         self.credentials = credentials
         self.worker_mode = worker_mode
         self.workspace_id = workspace_id
+        # #217: the owner's side of an Omnigent session id (default: the Omnigent REST API)
+        if omni_verifier is None and worker_mode == "omni" and workspace_id:
+            omni_verifier = omni.OmniSessionVerifier(workspace_host, workspace_id, credentials)
+        self.omni_verifier = omni_verifier
         self.prepare_worker = prepare_worker
         self.run_folder_reader = run_folder_reader
         self.workspace_host = workspace_host
@@ -962,6 +990,7 @@ class SandboxDispatcher:
             sleep=self._sleep,
             worker_mode=self.worker_mode,
             workspace_id=self.workspace_id,
+            omni_verifier=self.omni_verifier,
         )
 
     async def reap(self, recorded_sandbox_ids: Iterable[str]) -> ReapResult:
