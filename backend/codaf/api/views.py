@@ -294,6 +294,12 @@ class ApprovalFlag(View):
     source: str | None = Field(description="The tool whose output was flagged")
     probability: float | None
     blocked: bool
+    results_event_id: int | None = Field(
+        description=(
+            "The run results these flags come from. Dismissing echoes it back, so the"
+            " dismissal binds to the flags shown (#220)"
+        )
+    )
 
 
 ApprovalKind = Literal["run_proposal", "command", "tool_write", "question", "flagged_content"]

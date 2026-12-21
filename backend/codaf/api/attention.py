@@ -155,6 +155,12 @@ class RejectCommandRequest(BaseModel):
     note: str = Field(default="", max_length=approvals.MAX_NOTE_CHARS)
 
 
+class DismissFlagsRequest(BaseModel):
+    """The results event whose flags the card showed (``ApprovalFlag.results_event_id``)."""
+
+    results_event_id: int
+
+
 class ApproveMcpWriteRequest(BaseModel):
     expected_args_sha256: str = Field(min_length=1)
     # The service shown on the card (#184). Required: there is no default service
@@ -1020,11 +1026,14 @@ async def reject_mcp_write(approval_id: str, request: Request) -> dict[str, Any]
 
 
 @router.post("/api/runs/{run_id}/flags/dismiss")
-async def dismiss_judge_flags(run_id: str, request: Request) -> dict[str, Any]:
+async def dismiss_judge_flags(
+    run_id: str, payload: DismissFlagsRequest, request: Request
+) -> dict[str, Any]:
     """Dismiss a run's flagged-content card (#220), so it stops waiting in Needs you.
 
-    Bound to the newest worker-recorded results event the card shows: the flags stay in the
-    run's results, and a newer results event with flags waits again.
+    Bound to the results event the card showed, which must still be the run's newest
+    worker-recorded one: a newer one is a 409, so flags the owner never saw are never
+    dismissed. The flags stay in the run's results.
     """
     owner = str(request.scope["state"]["owner_user"])
     async with request_db_connection(request) as conn:
@@ -1044,6 +1053,11 @@ async def dismiss_judge_flags(run_id: str, request: Request) -> dict[str, Any]:
             if row is None or not judge_flags_and_totals(row[3])[0]:
                 raise HTTPException(status_code=404, detail="No flagged content to dismiss")
             event_id, team_id, factory_id = int(row[0]), str(row[1]), str(row[2])
+            if event_id != payload.results_event_id:
+                raise HTTPException(
+                    status_code=409,
+                    detail="The flags changed since you reviewed them: refresh and look again",
+                )
             cur = await conn.execute(
                 """
                 INSERT INTO codaf.judge_flag_dismissals

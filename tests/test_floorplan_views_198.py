@@ -53,7 +53,7 @@ async def _get(app: Any, path: str) -> httpx.Response:
         return await client.get(path, headers={"X-Forwarded-User": OWNER})
 
 
-async def _post(app: Any, path: str) -> httpx.Response:
+async def _post(app: Any, path: str, body: Any = None) -> httpx.Response:
     headers = {
         "X-Forwarded-User": OWNER,
         "Origin": BASE_URL,
@@ -62,7 +62,7 @@ async def _post(app: Any, path: str) -> httpx.Response:
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app, client=("203.0.113.5", 44444)), base_url=BASE_URL
     ) as client:
-        return await client.post(path, headers=headers)
+        return await client.post(path, headers=headers, json=body)
 
 
 async def _json(app: Any, path: str) -> Any:
@@ -517,8 +517,9 @@ async def test_approvals_unify_every_pending_kind(db_conn: psycopg.AsyncConnecti
     write = items["tool_write:mcp_1"]["tool_write"]
     assert (write["tool_name"], write["arguments_sha256"]) == ("create_ticket", "sha-1")
     assert json.loads(write["arguments_preview"]) == {"title": "x"}
-    assert items["flag:run-flag"]["flag"] == {"source": "WebFetch", "probability": 0.93,
-                                              "blocked": True}
+    flag = items["flag:run-flag"]["flag"]
+    assert {k: flag[k] for k in ("source", "probability", "blocked")} == {
+        "source": "WebFetch", "probability": 0.93, "blocked": True}
     assert all(a["status"] == "pending" and a["receipt"] is None for a in items.values())
 
 
@@ -638,18 +639,24 @@ async def test_dismissing_flagged_content_stops_it_waiting_until_new_flags_arriv
     app = _app(db_conn)
     [flag] = await _json(app, "/api/approvals")
     assert (flag["approval_id"], flag["actions"]) == ("flag:run-flag", ["dismiss"])
+    shown = {"results_event_id": flag["flag"]["results_event_id"]}
 
-    dismissed = await _post(app, "/api/runs/run-flag/flags/dismiss")
+    dismissed = await _post(app, "/api/runs/run-flag/flags/dismiss", shown)
 
     assert dismissed.json() == {"run_id": "run-flag", "status": "dismissed"}
     assert [a for a in await _json(app, "/api/approvals") if a["status"] == "pending"] == []
-    assert (await _post(app, "/api/runs/run-flag/flags/dismiss")).status_code == 409
-    assert (await _post(app, "/api/runs/run-clean/flags/dismiss")).status_code == 404
-    # The flags stay in the run's results, and a newer results event with flags waits again
+    assert (await _post(app, "/api/runs/run-flag/flags/dismiss", shown)).status_code == 409
+    clean = await _post(app, "/api/runs/run-clean/flags/dismiss", {"results_event_id": 1})
+    assert clean.status_code == 404
+    # The flags stay in the run's results, and a newer results event with flags waits again:
+    # the dismissal named the event the card showed, so it cannot dismiss the new one
     run = await _json(app, "/api/floor/runs/run-flag")
     assert run["guardrails"]["judge_blocked_total"] == 1
     await _event(db_conn, "run-flag", "run_folder", "run_results", flags)
     assert [a["status"] for a in await _json(app, "/api/approvals")] == ["pending"]
+    stale = await _post(app, "/api/runs/run-flag/flags/dismiss", shown)
+    assert (stale.status_code, stale.json()["detail"]) == (
+        409, "The flags changed since you reviewed them: refresh and look again")
 
 
 # --- GET /api/connections --------------------------------------------------------------------

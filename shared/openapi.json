@@ -683,6 +683,16 @@
             }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DismissFlagsRequest"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -2853,6 +2863,18 @@
           "blocked": {
             "type": "boolean",
             "title": "Blocked"
+          },
+          "results_event_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Results Event Id",
+            "description": "The run results these flags come from. Dismissing echoes it back, so the dismissal binds to the flags shown (#220)"
           }
         },
         "additionalProperties": false,
@@ -2860,7 +2882,8 @@
         "required": [
           "source",
           "probability",
-          "blocked"
+          "blocked",
+          "results_event_id"
         ],
         "title": "ApprovalFlag"
       },
@@ -3569,6 +3592,20 @@
           "flow_id"
         ],
         "title": "DevicePollRequest"
+      },
+      "DismissFlagsRequest": {
+        "properties": {
+          "results_event_id": {
+            "type": "integer",
+            "title": "Results Event Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "results_event_id"
+        ],
+        "title": "DismissFlagsRequest",
+        "description": "The results event whose flags the card showed (``ApprovalFlag.results_event_id``)."
       },
       "DraftTicketsRequest": {
         "properties": {

@@ -790,7 +790,7 @@ async def _flag_approvals(_request: Request, conn: Any, scope: _Scope) -> list[A
         f"""
         WITH {_SEQS}
         SELECT latest.run_id, latest.at, latest.data, s.seq, f.config ->> 'repo',
-               d.dismissed_at
+               d.dismissed_at, latest.event_id
         FROM (
             SELECT DISTINCT ON (e.run_id) e.run_id, e.event_id, e.at, e.data
             FROM codaf.events e
@@ -815,7 +815,7 @@ async def _flag_approvals(_request: Request, conn: Any, scope: _Scope) -> list[A
     )
     out = []
     pending = 0
-    for run_id, at, data, seq, repo, dismissed_at in await cur.fetchall():
+    for run_id, at, data, seq, repo, dismissed_at, event_id in await cur.fetchall():
         flags, _total, _blocked = judge_flags_and_totals(data)
         if not flags:
             continue
@@ -837,7 +837,10 @@ async def _flag_approvals(_request: Request, conn: Any, scope: _Scope) -> list[A
                 seq=int(seq),
                 repo=repo,
                 flag=ApprovalFlag(
-                    source=top["tool"], probability=top["probability"], blocked=top["blocked"]
+                    source=top["tool"],
+                    probability=top["probability"],
+                    blocked=top["blocked"],
+                    results_event_id=int(event_id),
                 ),
             )
         )

@@ -77,12 +77,25 @@
         "blocked": {
           "title": "Blocked",
           "type": "boolean"
+        },
+        "results_event_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The run results these flags come from. Dismissing echoes it back, so the dismissal binds to the flags shown (#220)",
+          "title": "Results Event Id"
         }
       },
       "required": [
         "source",
         "probability",
-        "blocked"
+        "blocked",
+        "results_event_id"
       ],
       "title": "ApprovalFlag",
       "type": "object"
