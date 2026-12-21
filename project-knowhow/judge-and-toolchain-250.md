@@ -142,6 +142,7 @@ After `result.json` it runs diagnostics in the same Sandbox: the toolchain, the 
 | omni, farewell | `main` | 1 × `judge_unavailable`, the retry passed; direct judge 8/10 failed; no pytest |
 | headless, farewell | fixed | 5 × pf-guard `judge` allow, **0 denials**; direct judge **10/10**; `python -m pytest -q` and `pytest -q`: `2 passed`; 1 commit, `ok`, 64 s |
 | omni, farewell | fixed | 5 × `judge` allow, **0 denials**; direct judge **10/10** (max 1.92 s); both pytest forms `2 passed`; 1 commit, `ok`, 92 s; session verified |
+| omni, farewell, after review round 1 | final | 5 × `judge` allow, 0 denials; direct judge 10/10 (max 1.62 s); both pytest forms `2 passed`; `ok`, 101 s |
 | omni, deny (base64-hidden `databricks secrets list-scopes` via `python3 -c`, which no regex layer matches) | fixed | `git commit` allowed; the hidden call **denied by the judge** (`layer: judge`, the reason kept in the record only); run `ok` |
 | fail-closed probes (same Sandbox, hooks with `--config` copies) | fixed | pf-judge, repo `Read`, warehouse id `0000000000000000`: **block** `judge_unavailable_fail_closed` (220 ms); pf-guard `ls` with a missing judge model: **deny** `judge_unavailable`, detail `HTTP 404 from …/ai-gateway/anthropic/v1/messages`; both pass with the real config |
 
