@@ -14,12 +14,14 @@ import type { ApprovalView, RunView } from "../api/types";
  * - **run_proposal**: every run's `issue_number`, `body_hash`, `paths` and `depends_on` (#184);
  *   the route approves all of them or none.
  * - **tool_write**: `arguments_sha256` and `mcp_service` (#184); no service, no approval.
+ * - **flagged_content**: dismissed with the `results_event_id` the card showed (#220); newer
+ *   results answer 409, so flags the owner never saw are never dismissed.
  *
  * Ids follow the contract's scheme (`proposal:<intake_id>`, `command:<request_id>`,
  * `tool_write:<approval_id>`, `question:<run_id>`; project-knowhow/floorplan-contract-198.md).
  */
 
-export type ReceiptVerb = "approved" | "allowed" | "denied" | "answered" | "retried";
+export type ReceiptVerb = "approved" | "allowed" | "denied" | "answered" | "retried" | "dismissed";
 
 /** `launched`: the runs the write started (a proposal's tickets, a retry's new attempt). */
 export type Decision = { ok: true; verb: ReceiptVerb; launched: string[] } | { ok: false; error: string };
@@ -28,11 +30,13 @@ export type DecisionAction =
   | { type: "approve"; approval: ApprovalView }
   | { type: "deny"; approval: ApprovalView; note?: string }
   | { type: "answer"; approval: ApprovalView; text: string }
+  | { type: "dismiss"; approval: ApprovalView }
   | { type: "retry"; run: RunView };
 
 const UNREACHABLE = "Couldn't reach PartyFact. Try again.";
 const CHANGED = "This changed since you read it. Look again, then decide.";
 const DECIDED = "This was already decided.";
+const NEWER_FLAGS = "Newer flagged content arrived since you looked. Review it, then dismiss.";
 
 /** What pf-guard and the app can show exactly (`approvals._SHOWABLE_RE`). */
 const SHOWABLE = /^[\x20-\x7e\n\t]*$/;
@@ -60,6 +64,7 @@ function numericId(approvalId: string, prefix: string): number | null {
 function phrase(action: DecisionAction): string {
   if (action.type === "retry") return "start the run again";
   if (action.type === "answer") return "send your answer";
+  if (action.type === "dismiss") return "dismiss this";
   if (action.type === "deny") return "deny this";
   const kind = action.approval.kind;
   return kind === "run_proposal" ? "approve this run" : kind === "command" ? "allow this command" : "allow this change";
@@ -77,6 +82,12 @@ async function plan(api: PartyFactApi, csrf: string, action: DecisionAction): Pr
     const text = action.text.trim();
     if (a.kind !== "question" || !a.run_id || !text) return cant;
     return () => api.runs.answer(a.run_id!, text, csrf);
+  }
+  if (action.type === "dismiss") {
+    // The results the card showed, never a newer read's
+    const resultsEventId = a.flag?.results_event_id;
+    if (a.kind !== "flagged_content" || !a.run_id || typeof resultsEventId !== "number") return cant;
+    return () => api.runs.dismissFlags(a.run_id!, resultsEventId, csrf);
   }
 
   switch (a.kind) {
@@ -120,6 +131,7 @@ async function plan(api: PartyFactApi, csrf: string, action: DecisionAction): Pr
 function verbOf(action: DecisionAction): ReceiptVerb {
   if (action.type === "retry") return "retried";
   if (action.type === "answer") return "answered";
+  if (action.type === "dismiss") return "dismissed";
   if (action.type === "deny") return "denied";
   return action.approval.kind === "run_proposal" ? "approved" : "allowed";
 }
@@ -148,7 +160,7 @@ export async function decide(api: PartyFactApi, csrf: string, action: DecisionAc
     return { ok: false, error: UNREACHABLE };
   }
   if (reply.ok) return { ok: true, verb: verbOf(action), launched: launchedBy(action, reply.data) };
-  if (reply.status === 409) return { ok: false, error: CHANGED };
+  if (reply.status === 409) return { ok: false, error: action.type === "dismiss" ? NEWER_FLAGS : CHANGED };
   if (reply.status === 404) return { ok: false, error: DECIDED };
   return { ok: false, error: `Couldn't ${phrase(action)}. Try again.` };
 }

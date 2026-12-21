@@ -1,5 +1,5 @@
 import type { Transport } from "../http";
-import type { AttentionItem } from "../types";
+import type { ApprovalView, AttentionItem } from "../types";
 import {
   agentTurn,
   conversationPage,
@@ -11,7 +11,7 @@ import {
 import { askOwner, firstSessionScript, holdForOwner } from "./firstSession.fake";
 import { FAKE_CODE_TTL, FAKE_CODES, seedWorld, type FakeRun, type ScenarioName, type World } from "./scenarios.fake";
 import { agentRoutes, agentView } from "./agent.fake";
-import { approvalsView, connectionsView, runsView, runView } from "./views.fake";
+import { approvalLookup, approvalsView, connectionsView, runsView, runView } from "./views.fake";
 
 /**
  * An in-memory PartyFact backend behind the `Transport` seam (Floorplan spec §7.3, #201).
@@ -111,6 +111,19 @@ export function createFakeBackend(
     world.attention = world.attention.filter((item) => !pred(item));
   };
 
+  /**
+   * Run a write that decides `approvalId`; when it succeeds, keep the view the owner decided as
+   * the decided list shows it (#220): its status, `decided_at`, the receipt and no actions.
+   */
+  function deciding(approvalId: string, status: ApprovalView["status"], receipt: string, write: () => Answer): Answer {
+    const shown = approvalLookup(world, approvalId);
+    const reply = write();
+    if (shown && shown.status === "pending" && reply.status < 300) {
+      world.decisions.push({ ...shown, status, decided_at: iso(), actions: [], requires_hold: false, receipt });
+    }
+    return reply;
+  }
+
   function runEvent(run: FakeRun, event: { type: string; text?: string; command?: string }) {
     const line = JSON.stringify({ ...event, at: iso() });
     run.events.push(line);
@@ -167,6 +180,14 @@ export function createFakeBackend(
       },
     ],
     ["GET", /^\/api\/approvals$/, () => ok(approvalsView(world))],
+    [
+      "GET",
+      /^\/api\/approvals\/([^/]+)$/,
+      (m) => {
+        const found = approvalLookup(world, decodeURIComponent(m[1]));
+        return found ? ok(found) : { status: 404, body: { detail: "Approval not found" } };
+      },
+    ],
     ["GET", /^\/api\/connections$/, () => ok(connectionsView(world))],
     ["GET", /^\/api\/agent$/, () => ok(agentView(world))],
     ["GET", /^\/api\/conversation$/, (_m, _b, q) => ok(conversationPage(world, q.get("before")))],
@@ -237,10 +258,12 @@ export function createFakeBackend(
         const run = findRun(m[1]);
         if (!run || run.state !== "awaiting_input") return { status: 404, body: { detail: "Run not awaiting input" } };
         if (world.answered.includes(run.run_id)) return { status: 409, body: { detail: "Run input has already been answered" } };
-        // As live: the run stays awaiting_input, still listed, until the worker's next pass
-        world.answered.push(run.run_id);
-        runEvent(run, { type: "owner_answer", text: "Answer received" });
-        return ok({ run_id: run.run_id, recorded: true });
+        return deciding(`question:${run.run_id}`, "answered", "Answered", () => {
+          // As live: the run stays awaiting_input until the worker's next pass; its question is answered
+          world.answered.push(run.run_id);
+          runEvent(run, { type: "owner_answer", text: "Answer received" });
+          return ok({ run_id: run.run_id, recorded: true });
+        });
       },
     ],
     [
@@ -251,8 +274,11 @@ export function createFakeBackend(
         const call = item?.approvals?.find((c) => c.request_id === Number(m[2]));
         if (!item || !call) return notFound;
         if (call.status !== "pending") return { status: 409, body: { detail: "Already decided." } };
-        call.status = m[3] === "approve" ? "approved" : "rejected";
-        return ok();
+        const approve = m[3] === "approve";
+        return deciding(`command:${call.request_id}`, approve ? "approved" : "denied", approve ? "Allowed" : "Denied", () => {
+          call.status = approve ? "approved" : "rejected";
+          return ok();
+        });
       },
     ],
     [
@@ -273,17 +299,50 @@ export function createFakeBackend(
       (m) => {
         const item = world.attention.find((i) => i.kind === "proposed_run" && i.intake_id === Number(m[1]));
         if (!item) return { status: 409, body: { detail: "Already decided." } };
-        dropAttention((i) => i === item);
-        const tickets = (item.tickets ?? []).map((t) => ({
-          issue_number: t.issue_number,
-          run_id: queueRun(item.factory_id ?? "", t.issue_number, t.title).run_id,
-        }));
-        linkProposalRuns(world, `proposal:${m[1]}`, tickets.map((t) => t.run_id));
-        return ok({ tickets });
+        return deciding(`proposal:${m[1]}`, "approved", "Approved", () => {
+          dropAttention((i) => i === item);
+          const tickets = (item.tickets ?? []).map((t) => ({
+            issue_number: t.issue_number,
+            run_id: queueRun(item.factory_id ?? "", t.issue_number, t.title).run_id,
+          }));
+          linkProposalRuns(world, `proposal:${m[1]}`, tickets.map((t) => t.run_id));
+          return ok({ tickets });
+        });
       },
     ],
-    ["POST", /^\/api\/proposals\/(\d+)\/dismiss$/, (m) => (dropAttention((i) => i.intake_id === Number(m[1])), ok())],
-    ["POST", /^\/api\/mcp-approvals\/([^/]+)\/(approve|reject)$/, (m) => (dropAttention((i) => i.approval_id === decodeURIComponent(m[1])), ok())],
+    [
+      "POST",
+      /^\/api\/proposals\/(\d+)\/dismiss$/,
+      (m) => deciding(`proposal:${m[1]}`, "denied", "Denied", () => (dropAttention((i) => i.intake_id === Number(m[1])), ok())),
+    ],
+    [
+      "POST",
+      /^\/api\/mcp-approvals\/([^/]+)\/(approve|reject)$/,
+      (m) =>
+        deciding(
+          `tool_write:${decodeURIComponent(m[1])}`,
+          m[2] === "approve" ? "approved" : "denied",
+          m[2] === "approve" ? "Allowed" : "Denied",
+          () => (dropAttention((i) => i.approval_id === decodeURIComponent(m[1])), ok())
+        ),
+    ],
+    [
+      "POST",
+      /^\/api\/runs\/([^/]+)\/flags\/dismiss$/,
+      (m, body) => {
+        // As `attention.dismiss_judge_flags` (#220): bound to the results event the card showed
+        const runId = decodeURIComponent(m[1]);
+        const item = world.attention.find((i) => i.kind === "injection" && i.run_id === runId);
+        if (!item) return { status: 404, body: { detail: "No flagged content to dismiss" } };
+        if (body.results_event_id !== world.flagEvents[runId]) {
+          return { status: 409, body: { detail: "The flags changed since you reviewed them: refresh and look again" } };
+        }
+        return deciding(`flag:${runId}`, "dismissed", "Dismissed", () => {
+          dropAttention((i) => i === item);
+          return ok({ run_id: runId, status: "dismissed" });
+        });
+      },
+    ],
     [
       "POST",
       /^\/api\/github\/auth\/start$/,

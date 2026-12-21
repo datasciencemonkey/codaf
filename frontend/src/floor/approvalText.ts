@@ -21,6 +21,7 @@ const VERBS: Record<ReceiptVerb, string> = {
   denied: "Denied",
   answered: "Answered",
   retried: "Tried again",
+  dismissed: "Dismissed",
 };
 
 export const verbWord = (verb: ReceiptVerb) => VERBS[verb];

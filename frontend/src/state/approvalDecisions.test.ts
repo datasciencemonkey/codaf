@@ -130,6 +130,27 @@ describe("decide", () => {
     ]);
   });
 
+  it("dismisses flagged content bound to the results it showed; newer flags are a 409 in plain words", async () => {
+    const { api, sent, csrf, approval, fake } = rig();
+    const flagged = fake.world.runs.find((r) => fake.world.flagEvents[r.run_id])!;
+    const card = await approval(`flag:${flagged.run_id}`);
+    // Newer results arrived after the card was drawn: nothing the owner never saw is dismissed
+    fake.world.flagEvents[flagged.run_id] = 4207;
+    expect(await decide(api, csrf, { type: "dismiss", approval: card })).toEqual({
+      ok: false,
+      error: "Newer flagged content arrived since you looked. Review it, then dismiss.",
+    });
+    expect(await decide(api, csrf, { type: "dismiss", approval: await approval(card.approval_id) })).toEqual({
+      ok: true,
+      verb: "dismissed",
+      launched: [],
+    });
+    expect(sent).toEqual([
+      { method: "POST", path: `/api/runs/${flagged.run_id}/flags/dismiss`, body: { results_event_id: 4204 } },
+      { method: "POST", path: `/api/runs/${flagged.run_id}/flags/dismiss`, body: { results_event_id: 4207 } },
+    ]);
+  });
+
   it("tries a stopped run again, naming the new attempt's run", async () => {
     const { api, sent, csrf, fake } = rig();
     const stopped = (await api.views.listRuns()).runs.find((r) => r.needs_you?.reason === "stopped")!;

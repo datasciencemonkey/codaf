@@ -122,7 +122,7 @@ describe("AgentPanel", () => {
     await act(async () => void fireEvent.click(within(card).getByRole("button", { name: "Approve run" })));
     expect(api.fake.requests).toContain("POST /api/proposals/3/approve");
     // Decided once, resolved in both places: a receipt under the turn, and gone from Needs you
-    await waitFor(() => expect(within(panel()).getByText(/^Approved \d\d:\d\d$/)).toBeTruthy());
+    await waitFor(() => expect(within(panel()).getAllByText(/^Approved \d\d:\d\d$/)).toHaveLength(2));
     expect(stage().querySelector('[data-kind="run_proposal"]')).toBeNull();
     // The run it started is named on the turn
     await waitFor(() => expect(within(panel()).getByRole("button", { name: /^Run \d+$/ })).toBeTruthy());
@@ -132,6 +132,22 @@ describe("AgentPanel", () => {
     await advance(api, 2500);
     const raised = await waitFor(() => within(panel()).getByRole("article", { name: /Approve this run\?/ }));
     expect(within(raised).getAllByText(/acme\/web/).length).toBeGreaterThan(0);
+  });
+
+  it("keeps each turn's decision as its receipt across a reload: from the view's 24 h, or looked up by id", async () => {
+    const api = createFakeApi("needsApproval");
+    const w = api.fake.world;
+    // Decided three days ago: past the view's 24 h, so only `GET /api/approvals/{id}` knows it
+    const old = { ...w.decisions[0], approval_id: "proposal:1", decided_at: new Date(w.now - 72 * 3_600_000).toISOString() };
+    w.decisions.unshift(old);
+    w.conversation.turns.find((t) => t.turn_id === "surf_f2b")!.approval_ids = ["proposal:1", "proposal:2"];
+    await openFloor(api);
+
+    const turn = screen.getByText("One run for", { exact: false }).closest("li")!;
+    await waitFor(() => expect(within(turn).getAllByText(/^Approved \d\d:\d\d$/)).toHaveLength(2));
+    expect(within(turn).queryByRole("article")).toBeNull();
+    // Looked up once, and only the one the list no longer carries
+    expect(api.fake.requests.filter((r) => r.startsWith("GET /api/approvals/"))).toEqual(["GET /api/approvals/proposal%3A1"]);
   });
 
   it("does not stretch over the Floor while the owner is working on it", async () => {

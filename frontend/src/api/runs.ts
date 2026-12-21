@@ -16,6 +16,11 @@ export interface RunsApi {
     csrf: string
   ): Promise<Reply<unknown>>;
   rejectBlockedCall(runId: string, requestId: number, note: string, csrf: string): Promise<Reply<unknown>>;
+  /**
+   * Dismiss a run's flagged content (#220), bound to the results event the card showed
+   * (`ApprovalFlag.results_event_id`): a newer one answers 409.
+   */
+  dismissFlags(runId: string, resultsEventId: number, csrf: string): Promise<Reply<unknown>>;
   /** The live `run_event` stream, or null where the browser has no EventSource. */
   openStream(runId: string): EventSource | null;
   /** The whole stream as text: the fallback when there is no EventSource. */
@@ -53,6 +58,8 @@ export function createRunsApi(http: Http): RunsApi {
       }),
     rejectBlockedCall: (runId, requestId, note, csrf) =>
       http.write("POST", `${runPath(runId)}/approvals/${requestId}/reject`, csrf, { note }),
+    dismissFlags: (runId, resultsEventId, csrf) =>
+      http.write("POST", `${runPath(runId)}/flags/dismiss`, csrf, { results_event_id: resultsEventId }),
     openStream: (runId) => http.stream(`${runPath(runId)}/stream`),
     async readTranscript(runId) {
       const resp = await http.transport.fetch(`${runPath(runId)}/stream`);

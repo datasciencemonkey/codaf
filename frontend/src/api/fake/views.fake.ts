@@ -78,7 +78,7 @@ function needsYouOf(world: World, run: FakeRun): RunView["needs_you"] {
   const pending = asks.flatMap((i) => (i.approvals ?? []).filter((c) => c.status === "pending"));
   if (pending.length) return { reason: "approval", approval_ids: pending.map((c) => `command:${c.request_id}`) };
   // As live: a run with blocked calls asks no question; once all are decided it waits to resume
-  if (asks.some((i) => i.kind === "awaiting_input" && !(i.approvals ?? []).length)) {
+  if (!world.answered.includes(run.run_id) && asks.some((i) => i.kind === "awaiting_input" && !(i.approvals ?? []).length)) {
     return { reason: "approval", approval_ids: [`question:${run.run_id}`] };
   }
   if (run.state === "paused_auth") return { reason: "sign_in", approval_ids: [] };
@@ -183,8 +183,31 @@ export function runsView(world: World, q: URLSearchParams): RunsView {
   } satisfies RunsView;
 }
 
-/** `GET /api/approvals`: every pending decision, in the contract's id scheme. */
+/** How long the list keeps the owner's decisions, and how many (`floorplan.DECIDED_*`). */
+const DECIDED_WINDOW_MS = 24 * 3_600_000;
+const DECIDED_LIMIT = 50;
+
+/**
+ * `GET /api/approvals`: every pending decision, in the contract's id scheme, plus the owner's
+ * own decisions of the last 24 h (newest 50) with their receipts (#220).
+ */
 export function approvalsView(world: World): ApprovalView[] {
+  const decided = world.decisions
+    .filter((a) => world.now - Date.parse(a.decided_at ?? "") < DECIDED_WINDOW_MS)
+    .slice(-DECIDED_LIMIT);
+  return [...pendingApprovals(world), ...decided];
+}
+
+/** `GET /api/approvals/{id}`: pending, or the owner's decision at any time; null is a 404. */
+export function approvalLookup(world: World, approvalId: string): ApprovalView | null {
+  return (
+    pendingApprovals(world).find((a) => a.approval_id === approvalId) ??
+    [...world.decisions].reverse().find((a) => a.approval_id === approvalId) ??
+    null
+  );
+}
+
+function pendingApprovals(world: World): ApprovalView[] {
   const base = (over: Partial<ApprovalView> & Pick<ApprovalView, "approval_id" | "kind">): ApprovalView => ({
     status: "pending",
     created_at: iso(world.now - 60_000),
@@ -239,6 +262,8 @@ export function approvalsView(world: World): ApprovalView[] {
         // Every blocked call decided: the run waits to resume, there is no question to answer
         if ((item.approvals ?? []).length > 0 && calls.length === 0) return [];
         if (calls.length === 0) {
+          // As live since #220: an answered question is decided, no longer pending
+          if (world.answered.includes(item.run_id ?? "")) return [];
           return [
             base({
               approval_id: `question:${item.run_id}`,
@@ -292,8 +317,13 @@ export function approvalsView(world: World): ApprovalView[] {
             kind: "flagged_content",
             created_at: at,
             ...where,
-            actions: [],
-            flag: { source: top?.tool ?? null, probability: top?.probability ?? null, blocked: top?.blocked ?? false, results_event_id: null },
+            actions: ["dismiss"],
+            flag: {
+              source: top?.tool ?? null,
+              probability: top?.probability ?? null,
+              blocked: top?.blocked ?? false,
+              results_event_id: world.flagEvents[item.run_id ?? ""] ?? null,
+            },
           }),
         ];
       }

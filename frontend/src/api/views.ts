@@ -52,8 +52,10 @@ export interface ViewsApi {
   listRuns(q?: { repo?: string; shippedCursor?: string }): Promise<RunsView>;
   /** `GET /api/floor/runs/{id}`. */
   getRun(runId: string): Promise<RunView>;
-  /** `GET /api/approvals`. */
+  /** `GET /api/approvals`: every pending decision, plus the owner's own of the last 24 h (#220). */
   listApprovals(): Promise<ApprovalView[]>;
+  /** `GET /api/approvals/{id}`: one approval, pending or decided by the owner at any time (#220). */
+  getApproval(approvalId: string): Promise<ApprovalView>;
   /** `GET /api/connections`. */
   getConnections(): Promise<ConnectionsView>;
   /** `GET /api/agent`. */
@@ -100,6 +102,7 @@ export function createViewsApi(http: Http): ViewsApi {
       view(`/api/floor${query({ repo: q.repo, shipped_cursor: q.shippedCursor })}`),
     getRun: (runId) => view(`/api/floor/runs/${enc(runId)}`),
     listApprovals: () => view("/api/approvals"),
+    getApproval: (approvalId) => view(`/api/approvals/${enc(approvalId)}`),
     getConnections: () => view("/api/connections"),
     getAgent: () => view("/api/agent"),
     getConversation: (q = {}) => view(`/api/conversation${query({ before: q.before })}`),

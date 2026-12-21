@@ -281,6 +281,15 @@ function Decisions({
   const can = new Set(approval.actions);
   const deny = can.has("deny");
   let allow: ReactNode = null;
+  // Flagged content asks for no decision, only that the owner has looked: Dismiss, bound to the
+  // results the card shows (a newer read re-renders the card first)
+  if (can.has("dismiss") && approval.kind === "flagged_content" && typeof approval.flag?.results_event_id === "number") {
+    allow = (
+      <button type="button" className="fp-card-secondary" disabled={busy !== null} onClick={() => void run({ type: "dismiss", approval })}>
+        {busy === "dismiss" ? "Dismissing…" : "Dismiss"}
+      </button>
+    );
+  }
   if (can.has("approve")) {
     const approve = () => void run({ type: "approve", approval });
     if (approval.kind === "run_proposal" && (approval.proposal?.runs.length ?? 0) > 0) {

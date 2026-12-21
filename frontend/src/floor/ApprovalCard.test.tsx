@@ -101,17 +101,20 @@ describe("ApprovalCard", () => {
     await waitFor(() => expect(onDecide).toHaveBeenCalledWith({ type: "answer", approval: question, text: "read:catalog" }));
   });
 
-  it("reports flagged content with no decision to make, and links to its run", () => {
+  it("reports flagged content, links to its run, and dismisses exactly the flags it showed", async () => {
     const flag = kind("flagged_content");
-    const { card, onOpenRun } = renderCard(flag);
+    const { card, onOpenRun, onDecide } = renderCard(flag, { ok: true, verb: "dismissed", launched: [] });
     expect(within(card()).getByRole("heading").textContent).toBe("Review flagged content");
     expect(card().textContent).toContain("Content from WebFetch was blocked (score 0.97).");
     expect(within(card()).queryByText("Agent-written text")).toBeNull();
 
     const open = within(card()).getByRole("button", { name: "Open run 04" });
-    expect(within(card()).getAllByRole("button")).toEqual([open]);
+    const dismiss = within(card()).getByRole("button", { name: "Dismiss" });
+    expect(within(card()).getAllByRole("button")).toEqual([open, dismiss]);
     fireEvent.click(open);
     expect(onOpenRun).toHaveBeenCalledWith(flag.run_id);
+    fireEvent.click(dismiss);
+    await waitFor(() => expect(onDecide).toHaveBeenCalledWith({ type: "dismiss", approval: flag }));
     // What the judge is, and what it does not catch: the Guardrails sheet for this run (S6)
     expect(within(card()).getByRole("link", { name: "What the guardrails catch" }).getAttribute("href")).toBe(
       `#floor/guardrails/${flag.run_id}`

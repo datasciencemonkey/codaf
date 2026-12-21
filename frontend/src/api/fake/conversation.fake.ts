@@ -121,13 +121,25 @@ export function seedConversation(name: ScenarioName, world: World): FakeConversa
       return {
         ...emptyConversation(),
         conversation_id: OWNER_CONVERSATION,
-        turns: turnPair(
-          "surf_f3",
-          now - 2 * MIN,
-          "validate acme/share: validate the share",
-          [md("a", "I'd start one run in a Sandbox for **acme/share**: validate the share end to end. Approve it and it goes on the line.")],
-          { approval_ids: ["proposal:3"] }
-        ),
+        turns: [
+          // Decided minutes ago (`needsApproval`'s decisions): under its turn, the receipt
+          ...(name === "needsApproval"
+            ? turnPair(
+                "surf_f2b",
+                now - 6 * MIN,
+                "validate acme/share: the recipient token refresh",
+                [md("a", "One run for **acme/share**: the recipient token refresh.")],
+                { approval_ids: ["proposal:2"] }
+              )
+            : []),
+          ...turnPair(
+            "surf_f3",
+            now - 2 * MIN,
+            "validate acme/share: validate the share",
+            [md("a", "I'd start one run in a Sandbox for **acme/share**: validate the share end to end. Approve it and it goes on the line.")],
+            { approval_ids: ["proposal:3"] }
+          ),
+        ],
       };
     case "prShipped":
       // A long history: more than one page, so scrolling up loads older turns
