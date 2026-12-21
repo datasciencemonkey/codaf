@@ -263,7 +263,7 @@ export function AgentPanel({
     const to = foot.getBoundingClientRect();
     if (!to.width) return;
     scope.play((gsap) => {
-      gsap.from(foot, { x: from.left - to.left, y: from.top - to.top, duration: 0.42, ease: "expo.out", clearProps: "transform" });
+      gsap.from(foot, { x: from.left - to.left, y: from.top - to.top, duration: DUR[3], ease: EASE_OUT, clearProps: "transform" });
     });
   }, [open, held, scope]);
 
