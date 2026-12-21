@@ -71,7 +71,8 @@ the updated install-set, mode, drop-in, guard-config and preflight assertions in
   - **Shell commands** that *name* one of them are refused (a shell can write a file in endless
     ways), over pf-guard's folded variants, so `~/.cla''ude` still matches. After `.claude/` an
     **allowlist** passes (`skills/`, `commands/`, `agents/`, `projects/`, `plans/`, `todos/`):
-    skills still run by absolute path and a repo's `.claude/commands` can be committed. Anything
+    skills still run by absolute path, `ls ~/.claude/skills` works and a repo's `.claude/commands`
+    can be committed. Anything
     else counts (`~/.claude/`, `~/.claude/.`, `~/.claude/$(printf settings).json`), as do
     `~/.claude` itself, a glob, `$` or a backtick in a `.claude/` word, and a glob inside any dot
     name (`~/.cl*/…`, `~/.omni*`). A dot name counts only where a path starts (start, space,

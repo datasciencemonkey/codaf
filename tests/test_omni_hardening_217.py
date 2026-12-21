@@ -124,6 +124,7 @@ def test_shell_commands_on_user_config_paths_are_denied(
     "command",
     [
         "python3 ~/.claude/skills/pdf-generation/scripts/pdf_generator.py convert a.md",
+        "ls /home/sandbox-agent/.claude/skills | head -3",
         "git add .claude/commands/review.md && git commit -qm review",
         "curl -s https://docs.claude.com/en/docs/claude-code",
         "ANTHROPIC_MODEL=system.ai.claude-opus-5-5 env",

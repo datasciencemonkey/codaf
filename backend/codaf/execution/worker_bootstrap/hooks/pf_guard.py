@@ -153,7 +153,7 @@ _USER_CONFIG_NAME = re.compile(r"(?:^|/)(?:\.claude/settings[^/]*\.json|\.mcp\.j
 # ``docs.claude.com``, ``*.pfx`` and ``.profile('DEFAULT')`` (Databricks Connect) pass.
 _AT = r"(?:^|(?<=[\s/~=:'\"]))\."
 _END = r"(?![\w.(-])"
-_CLAUDE_SUBDIRS_OK = r"(?:skills|commands|agents|projects|plans|todos)/"
+_CLAUDE_SUBDIRS_OK = r"(?:skills|commands|agents|projects|plans|todos)(?=$|[/\s'\";|&)])"
 _USER_CONFIG_MENTION = re.compile(
     _AT + r"(?:omnigent|ucode|local/bin|pfx|codex|config/git|bashrc|bash_aliases|bash_profile"
     r"|bash_login|profile|zshrc|zprofile|zshenv|tmux\.conf|gitconfig)" + _END
