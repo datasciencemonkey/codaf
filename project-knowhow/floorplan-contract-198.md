@@ -53,7 +53,7 @@ Field lists come from the Floorplan spec §7.2 ("The view models: exact fields t
 - Approval ids: `proposal:<intake_id>`, `command:<request_id>`, `tool_write:<approval_id>`,
   `question:<run_id>`, `flag:<run_id>`. `actions` lists only decisions an existing route
   accepts: a proposal naming a deleted ticket, a non-approvable command and a pre-#184 MCP write
-  get `["deny"]`; flagged content gets `[]` (no dismiss route yet).
+  get `["deny"]`; flagged content gets `["dismiss"]` since #220 (`floorplan-asks-220.md`).
 - Decisions bind to what was shown, so the views carry what the approve routes need, beyond
   the spec where it lacks them: `ProposedRun` has `issue_number`, `body_hash`, `paths`,
   `depends_on` (plus `est_usd`, `issue_url`) and `ApprovalProposal.unknown_issues`;
@@ -65,9 +65,8 @@ Field lists come from the Floorplan spec §7.2 ("The view models: exact fields t
 - `AgentView.agent.model` (the issue asked for it) reads only a public `model` attribute of the
   main agent; none has one yet, so it is null.
 - Always null for now: `sandbox.url`, `omni_session`, `trace_url`, `owner.display_name`,
-  both device `flow`s (pending flows are private to the sign-in services), turn `activity` and
-  `error`. Never `pending` for Databricks or GitHub for the same reason. `approval_ids` and
-  `run_ids` on turns are empty lists.
+  turn `activity` and `error`. `approval_ids` and `run_ids` on turns are empty lists. The device
+  `flow`s are filled since #220 (`floorplan-asks-220.md`); Databricks is still never `pending`.
 
 ## Pitfalls
 - An ISO timestamp in a query string loses its `+` (decoded as a space). Opaque cursors must

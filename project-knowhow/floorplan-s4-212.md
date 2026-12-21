@@ -35,8 +35,8 @@ command approval is a browser-side re-hash).
   `arguments_preview`. The server's hash is `canonical_tool_hash`, sha256 over
   `json.dumps({"tool", "arguments"}, sort_keys, separators=(",", ":"))`, and the preview is
   `json.dumps(args, indent=2, sort_keys)` after a JSONB round trip. Re-deriving one from the other
-  in JS is exact only while both formats stay as they are, and the contract documents neither.
-  This is a contract ask (see the PR).
+  in JS is exact only while both formats stay as they are. #220 documents both in the contract
+  (`ApprovalToolWrite`), including when a browser re-hash can be exact (`floorplan-asks-220.md`).
 - **The HoldButton is keyed by `command_sha256`.** A hold or an armed "Confirm allow" on one text
   can never confirm a different one: a new text remounts the button.
 - **bundle_sha256** (a skill addition) is not an `ApprovalView`: it belongs to the Agent sheet
@@ -64,8 +64,10 @@ command approval is a browser-side re-hash).
   scan reads `\bfp-[a-z0-9-]+` and counts it as an unstyled class.
 
 ## Receipts
-- `/api/approvals` lists pending items only. The receipt is kept in `useApprovals` state, and
-  only after a successful write reply.
+- `/api/approvals` listed pending items only. The receipt is kept in `useApprovals` state, and
+  only after a successful write reply. Since #220 the list also carries the owner's decisions of
+  the last 24 h (status, `decided_at`, `receipt`), `GET /api/approvals/{approval_id}` looks one up,
+  and an answered question is no longer pending (`floorplan-asks-220.md`).
 - **An answered question stays listed.** `_question_approvals` lists every `awaiting_input` run
   with no request rows, and the run stays `awaiting_input` until the worker's
   `resume_answered_runs`. A second answer gets 409 "already answered". So a receipt also keeps its

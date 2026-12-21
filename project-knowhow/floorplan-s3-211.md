@@ -11,9 +11,9 @@ plain-words helpers in `floor/connectionsText.ts`.
   owner closed the popover to go approve. `useConnectionFlows(session, connections)` takes the
   `useConnectionsView` state and returns both sides plus the actions; S6's inline first-run cards
   can reuse it and `DeviceCodeCard` as they are.
-- **Flows are local first, then the view's.** Today the backend sends `databricks.flow` and
-  `github.flow` as null (pending flows are private to the sign-in services), so a flow is the one
-  this page started. A flow the view reports is adopted (and polled) unless the owner cancelled it
+- **Flows are local first, then the view's.** The backend sends `databricks.flow` and
+  `github.flow` since #220 (`floorplan-asks-220.md`); before that they were null, so a flow was
+  the one this page started. A flow the view reports is adopted (and polled) unless the owner cancelled it
   or it ended here: a `dismissed` set of flow ids, or the view's stale pending flow comes back.
 - **Writes are the existing modules.** GitHub: `api.connections.startGitHubLogin/pollGitHubLogin/
   logoutGitHub` (CSRF from the session). Databricks: `api.connections.secureCode` (it reads
@@ -34,7 +34,7 @@ plain-words helpers in `floor/connectionsText.ts`.
   the flow, in plain words (`githubPollProblem`).
 - **"Already authenticated" is success.** Once the vault holds a token, every poll answers 400
   "GitHub session is already authenticated; clear it first" (`vault.py`), and `/auth/start` never
-  checks first. A lost "authenticated" reply, a cancel racing the winning poll, or a connection
+  checked first (since #220 it answers 409 "GitHub is already connected." instead). A lost "authenticated" reply, a cancel racing the winning poll, or a connection
   made in another tab would otherwise strand the owner behind "Start again" until a reload. The
   hook treats it as connected, and any flow that ends with a problem re-reads the Connections view
   (that slice has no `poll`; only `refreshAll` reloads it otherwise). Found by the #211 review.
