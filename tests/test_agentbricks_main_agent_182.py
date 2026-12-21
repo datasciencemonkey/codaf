@@ -302,6 +302,28 @@ async def test_render_surface_builds_the_card_with_the_a2ui_engine(
     assert [c["component"] for c in root["children"]] == ["Metric", "Table", "Markdown"]
 
 
+async def test_a_reply_card_never_repeats_the_owners_prompt_as_its_title(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    """#220: the model often titles its card with the prompt; the reply leaves that title out."""
+    blocks = [{"component": "Markdown", "props": {"text": "One factory is live."}}]
+    prompt = "Which factories are active?"
+    gateway = FakeGateway(
+        [
+            tool_call("render_surface", {"title": f" {prompt.upper()}", "blocks_json":
+                                         json.dumps(blocks)}),
+            text("Done."),
+        ]
+    )
+    agent = _agent(seeded, ab_engine, gateway)
+    try:
+        events = await _run(agent, _turn(prompt))
+    finally:
+        await agent.aclose()
+    root = _final(events)["message"]["updateComponents"]["components"][0]
+    assert root["component"] == "Card" and "title" not in root["props"]
+
+
 async def test_preferences_are_injected_with_the_quarantine_rules(
     seeded: psycopg.AsyncConnection, ab_engine: Any
 ) -> None:

@@ -212,6 +212,10 @@ _OUTCOME_TITLES = {
 ModelFactory = Callable[[str], Model]
 
 
+def _same_words(a: str, b: str) -> bool:
+    return " ".join(a.split()).casefold() == " ".join(b.split()).casefold()
+
+
 def strip_markdown_images(text: str) -> str:
     """Model text may contain ``![..](..)``, which the A2UI validator rejects (images are off);
     escaping the bang keeps the turn alive and still renders no image."""
@@ -735,9 +739,11 @@ class AgentBricksMainAgent:
             last = state.emitted[-1]
             roots = (last.get("message") or {}).get("updateComponents", {}).get("components", [])
             default_title = "CoDAF Planner" if turn.mode == "plan_coding" else "CoDAF Assistant"
-            card_title = (
+            card_title: str | None = (
                 str((roots[0].get("props") or {}).get("title") or "").strip() if roots else ""
             ) or default_title
+            if _same_words(card_title, turn.prompt):
+                card_title = None  # #220: the owner's own words are not a title
             children = [
                 c
                 for c in (list(roots[0].get("children") or []) if roots else [])
@@ -845,6 +851,7 @@ class AgentBricksMainAgent:
             owner_user=turn.owner_user,
             secrets=secrets,
             repo_lookup=self._repo_lookup,
+            turn_id=turn.turn_id,
         )
         tools += build_skills_tools(
             self._conn,

@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from codaf.db.pool import DbTarget, acquire_connection
+from codaf.db.repos import MAIN_AGENT_INTAKE_SOURCE
 
 # The summary's hard cap in UTF-8 bytes (bytes bound cl100k tokens from above, see
 # ``memory.preferences.estimate_tokens``). Migration 182 enforces the same cap with a CHECK.
@@ -130,6 +131,41 @@ async def ensure_owner_conversation(
             (conversation_id, team_id, owner, factory_id, mode, title[:160]),
         )
     return conversation_id
+
+
+@dataclass(frozen=True, slots=True)
+class TurnLinks:
+    """What an agent turn started (#220): ``TurnView.approval_ids`` and ``run_ids``."""
+
+    approval_ids: tuple[str, ...] = ()
+    run_ids: tuple[str, ...] = ()
+
+
+async def turn_links(
+    conn: DbTarget, *, owner: str, turn_ids: list[str]
+) -> dict[str, TurnLinks]:
+    """The proposals each of ``turn_ids`` raised (``proposal:<intake_id>``, pending or decided)
+    and the runs their approval queued, owner-scoped. Turns that raised none are absent."""
+    if not turn_ids:
+        return {}
+    async with acquire_connection(conn) as db:
+        cur = await db.execute(
+            """
+            SELECT turn_id, intake_id, COALESCE(run_ids, '{}') FROM codaf.intake
+            WHERE launched_by = %s AND source = %s AND turn_id = ANY(%s::text[])
+            ORDER BY intake_id
+            """,
+            (owner, MAIN_AGENT_INTAKE_SOURCE, turn_ids),
+        )
+        rows = await cur.fetchall()
+    links: dict[str, TurnLinks] = {}
+    for turn_id, intake_id, run_ids in rows:
+        found = links.get(str(turn_id), TurnLinks())
+        links[str(turn_id)] = TurnLinks(
+            (*found.approval_ids, f"proposal:{int(intake_id)}"),
+            (*found.run_ids, *(str(r) for r in run_ids)),
+        )
+    return links
 
 
 async def load_genie_conversation(

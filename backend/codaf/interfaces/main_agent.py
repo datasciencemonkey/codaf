@@ -92,6 +92,8 @@ class MainAgentTurn:
     obo_token: str | None = field(default=None, repr=False)
     idempotency_key: str | None = None
     principal: str = OWNER_BROWSER
+    # #220: the agent turn's id (its A2UI surface), so a run it proposes links back to it
+    turn_id: str | None = None
 
     def __post_init__(self) -> None:
         if self.principal != OWNER_BROWSER:

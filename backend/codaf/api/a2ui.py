@@ -18,11 +18,12 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from codaf.a2ui.engine import ALLOWED_ACTIONS, A2UIEngine, A2UIValidationError
+from codaf.a2ui.engine import ALLOWED_ACTIONS, A2UIEngine, A2UISurfaceState, A2UIValidationError
+from codaf.api.views import TurnView
 from codaf.db.pool import request_db_connection
 from codaf.genie.client import GenieAuthRequiredError, build_genie_a2ui_blocks, mcp_http_status
 from codaf.interfaces.main_agent import MainAgent, MainAgentEventKind, MainAgentTurn
-from codaf.memory.conversation import owner_conversation_id
+from codaf.memory.conversation import owner_conversation_id, turn_links
 from codaf.memory.preferences import PreferenceDistiller, PreferenceError, PreferenceStore
 
 logger = logging.getLogger(__name__)
@@ -31,6 +32,48 @@ router = APIRouter(prefix="/api/a2ui", tags=["a2ui"])
 # #206: the owner's one conversation grows forever; the legacy detail returns its newest turns
 # (GET /api/conversation pages through all of them).
 LEGACY_DETAIL_SURFACES = 200
+
+# #220: the contract's `turn` frame (shared/events.schema.json) says what the agent is doing in
+# plain words (the Floor shows "<activity> · 0:07", else "Thinking"), one label per tool. The
+# legacy progress cards keep their own labels for the old UI.
+TURN_ACTIVITY: dict[str, str] = {
+    "list_factories": "Checking your repos",
+    "list_sandboxes": "Checking Sandboxes",
+    "query_runs": "Checking runs",
+    "get_run": "Reading a run",
+    "run_status": "Checking a run",
+    "genie_ask": "Asking Genie",
+    "invoke_mcp_tool": "Using a workspace tool",
+    "draft_tickets": "Planning the work",
+    "render_surface": "Laying out the answer",
+    "dispatch_run": "Proposing a run",
+    "read_evidence": "Reading the evidence",
+    "validate_pwaf": "Checking the evidence",
+    "list_skills": "Checking skills",
+    "load_skill": "Reading a skill",
+    "read_skill_files": "Reading a skill",
+}
+# A failed turn's `error`, in plain words: never upstream text, a status code or a card
+TURN_FAILED = "Couldn't finish that reply. Try again."
+_OUTCOME_ERRORS = {
+    "auth_required": "The agent couldn't sign in to its model. Reload the page, then try again.",
+    "rate_limited": "The agent is busy right now. Try again in a minute.",
+    "iteration_cap": "That took the agent too many steps. Try a smaller ask.",
+    "interrupted": "That reply was interrupted. Try again.",
+}
+
+
+def plain_turn_error(exc: Exception | None = None, *, outcome: str | None = None) -> str:
+    """The `turn` frame's error for a turn that raised ``exc`` or ended with ``outcome``."""
+    if outcome is not None:
+        return _OUTCOME_ERRORS.get(outcome, TURN_FAILED)
+    if isinstance(exc, GenieAuthRequiredError):
+        return "Genie needs you to sign in again. Then try again."
+    if isinstance(exc, httpx.TimeoutException):
+        return "The agent took too long to answer. Try again."
+    if isinstance(exc, httpx.TransportError):
+        return "Couldn't reach the agent. Try again."
+    return TURN_FAILED
 
 
 def _safe_turn_error_message(exc: Exception, mode: str) -> str:
@@ -185,15 +228,21 @@ async def _drive_main_agent_turn(
     *,
     push_live: Any,
     push_ephemeral: Any,
+    on_activity: Any = None,
 ) -> dict[str, Any]:
     """Feed a MainAgent turn into the live surface: the same envelopes the orchestrator sent.
 
     Progress cards are ephemeral; ``render_surface`` cards and the final card are persisted.
+    ``on_activity`` gets each tool's plain-words step, and None once the agent thinks again.
     Returns the DONE payload; an ERROR event raises so the route shows its safe error card.
     """
     # aclosing: a sink failure still closes the turn's stream (and its in-process requests).
     async with contextlib.aclosing(main_agent.stream_turn(turn)) as events:
         async for event in events:
+            if on_activity is not None and event.kind == MainAgentEventKind.TOOL_CALL:
+                on_activity(TURN_ACTIVITY.get(str(event.payload.get("name") or "")))
+            elif on_activity is not None and event.kind == MainAgentEventKind.TOOL_RESULT:
+                on_activity(None)
             if event.kind == MainAgentEventKind.SURFACE:
                 sink = push_ephemeral if event.payload.get("ephemeral") else push_live
                 await sink(dict(event.payload["envelope"]))
@@ -345,10 +394,17 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                             principal=str(
                                 request.scope["state"].get("principal") or "owner_browser"
                             ),
+                            turn_id=surface_id,
                         ),
                         push_live=_push_live,
                         push_ephemeral=_push_ephemeral,
+                        on_activity=lambda label: engine.set_activity(surface_id, label),
                     )
+                    if done.get("outcome") not in (None, "ok"):
+                        # The agent already sent its alert card (the old UI shows it)
+                        await engine.record_turn_error(
+                            surface_id, plain_turn_error(outcome=str(done.get("outcome")))
+                        )
                     await _maybe_distill(done.get("user_turn_id"))
                 elif payload.mode == "ask_genie" and genie_client is not None:
                     # The legacy orchestrator's direct Genie One call (no Claude round-trip)
@@ -370,6 +426,7 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                         prog_env["conversation_id"] = conv_id
                         await _push_ephemeral(prog_env)
 
+                    engine.set_activity(surface_id, TURN_ACTIVITY["genie_ask"])
                     genie_res = await genie_client.ask_and_poll(
                         question=payload.prompt,
                         team_id="default",
@@ -474,6 +531,8 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                         surface_id,
                         exc_info=True,
                     )
+                with contextlib.suppress(Exception):  # logged above; the stream still ends
+                    await engine.record_turn_error(surface_id, plain_turn_error(exc))
             finally:
                 engine.complete_surface(surface_id)
 
@@ -507,9 +566,40 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
     return envelope
 
 
+def _turn_frame(
+    surf: A2UISurfaceState, status: str, approval_ids: tuple[str, ...] = (),
+    run_ids: tuple[str, ...] = (),
+) -> str:
+    """The contract's ``turn`` frame for the agent turn on ``surf`` (no ``id:``, so the resume
+    cursor stays the last envelope's seq). A failed turn carries its error, not a card."""
+    started = surf.started_at.isoformat()
+    view = TurnView(
+        turn_id=surf.surface_id,
+        role="agent",
+        created_at=started,
+        text=None,
+        surface=None if status == "error" or not surf.envelopes else dict(surf.envelopes[-1]),
+        status=status,  # type: ignore[arg-type]
+        activity=surf.activity if status == "streaming" else None,
+        started_at=started,
+        error=surf.error if status == "error" else None,
+        approval_ids=list(approval_ids),
+        run_ids=list(run_ids),
+    )
+    payload = json.dumps(view.model_dump(mode="json"), separators=(",", ":"), ensure_ascii=True)
+    return f"event: turn\ndata: {payload}\n\n"
+
+
 @router.get("/stream/{surface_id}")
 async def stream_a2ui_surface(surface_id: str, request: Request) -> StreamingResponse:
-    """Live SSE-only A2UI v1.0 stream with Last-Event-ID resume, <= 15s keepalives & end."""
+    """Live SSE-only A2UI v1.0 stream with Last-Event-ID resume, <= 15s keepalives & end.
+
+    #220: beside the legacy ``a2ui`` envelopes and ``end`` (the old UI reads them), the
+    contract's ``turn`` frames: one when the stream opens and whenever the agent's step changes,
+    then a last one (``done``, or ``error`` in plain words, with the proposals the turn raised
+    and the runs they started) just before ``end``.
+    """
+    owner = str(request.scope["state"]["owner_user"])
     engine = _get_engine(request)
     surf = await engine.get_surface_async(surface_id)
     if surf is None:
@@ -525,8 +615,16 @@ async def stream_a2ui_surface(surface_id: str, request: Request) -> StreamingRes
         15.0, max(0.02, float(getattr(request.app.state, "sse_heartbeat_interval", 15.0)))
     )
 
+    async def _links() -> tuple[tuple[str, ...], tuple[str, ...]]:
+        async with request_db_connection(request, required=False) as conn:
+            if conn is None:
+                return (), ()
+            found = (await turn_links(conn, owner=owner, turn_ids=[surface_id])).get(surface_id)
+        return (found.approval_ids, found.run_ids) if found else ((), ())
+
     async def _gen() -> AsyncIterator[str]:
         sent_seq = start_after
+        sent_activity: tuple[str | None] | None = None
         last_hb = time.monotonic()
         yield ": keepalive\n\n"
 
@@ -546,9 +644,15 @@ async def stream_a2ui_surface(surface_id: str, request: Request) -> StreamingRes
                 yield f"id: {seq}\nevent: a2ui\ndata: {payload}\n\n"
 
             if is_done:
+                approval_ids, run_ids = await _links()
+                status = "error" if surf.error else "done"
+                yield _turn_frame(surf, status, approval_ids, run_ids)
                 end_data = json.dumps({"surface_id": surface_id}, ensure_ascii=True)
                 yield f"event: end\ndata: {end_data}\n\n"
                 return
+            if sent_activity != (surf.activity,):
+                sent_activity = (surf.activity,)
+                yield _turn_frame(surf, "streaming")
 
             try:
                 await asyncio.wait_for(surf.updated.wait(), timeout=heartbeat_interval)

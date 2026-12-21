@@ -84,7 +84,7 @@ from codaf.execution import approvals, omni
 from codaf.execution.artifacts import safe_read_input_question
 from codaf.github.links import _trusted_repo_base, trusted_issue_url
 from codaf.github.vault import DEFAULT_GITHUB_HOST
-from codaf.memory.conversation import owner_conversation_id
+from codaf.memory.conversation import TurnLinks, owner_conversation_id, turn_links
 from codaf.memory.preferences import PreferenceStore
 from codaf.skills import store
 from codaf.skills.bundle import MAX_ARCHIVE_BYTES, parse_frontmatter
@@ -1266,7 +1266,7 @@ async def conversation(
                 ORDER BY t.first_at DESC, t.surface_id DESC
                 LIMIT %s
             )
-            SELECT p.surface_id, a.prompt, a.envelope_json, p.first_at
+            SELECT p.surface_id, a.prompt, a.envelope_json, p.first_at, a.turn_error
             FROM page p
             JOIN codaf.a2ui_surfaces a
               ON a.surface_id = p.surface_id AND a.envelope_seq = p.last_seq
@@ -1281,28 +1281,40 @@ async def conversation(
             ),
         )
         rows = await cur.fetchall()
-    page = list(reversed(rows[:CONVERSATION_PAGE]))
+        page = list(reversed(rows[:CONVERSATION_PAGE]))
+        links = await turn_links(conn, owner=owner, turn_ids=[str(r[0]) for r in page])
     engine = getattr(request.app.state, "a2ui_engine", None)
     turns: list[TurnView] = []
     in_flight: str | None = None
-    for surface_id, prompt, envelope, first_at in page:
+    for surface_id, prompt, envelope, first_at, turn_error in page:
         live = engine.get_surface(str(surface_id)) if engine is not None else None
         streaming = live is not None and not live.completed
         if streaming:
             in_flight = str(surface_id)
-        common = {"created_at": first_at.isoformat(), "activity": None, "error": None,
-                  "approval_ids": [], "run_ids": []}
+        # #220: what the turn proposed and started; a failed turn says why, not with a card
+        link = links.get(str(surface_id), TurnLinks())
+        failed = turn_error is not None and not streaming
+        created = first_at.isoformat()
         turns.append(TurnView(turn_id=f"{surface_id}:owner", role="owner", text=prompt or "",
-                              surface=None, status="done", started_at=None, **common))
+                              surface=None, status="done", activity=None, started_at=None,
+                              error=None, approval_ids=[], run_ids=[], created_at=created))
         turns.append(
             TurnView(
                 turn_id=str(surface_id),
                 role="agent",
+                created_at=created,
                 text=None,
-                surface=envelope if isinstance(envelope, dict) else json.loads(envelope),
-                status="streaming" if streaming else "done",
-                started_at=first_at.isoformat(),
-                **common,
+                surface=(
+                    None
+                    if failed
+                    else envelope if isinstance(envelope, dict) else json.loads(envelope)
+                ),
+                status="streaming" if streaming else "error" if failed else "done",
+                activity=live.activity if streaming and live is not None else None,
+                started_at=created,
+                error=turn_error if failed else None,
+                approval_ids=list(link.approval_ids),
+                run_ids=list(link.run_ids),
             )
         )
     oldest = page[0] if page else None

@@ -8,16 +8,28 @@ contract run stream) and 18 (merged and closed PRs). Real app, real pgserver Pos
 from __future__ import annotations
 
 import json
+from typing import Any
 
+import httpx
 import psycopg
-from test_floorplan_views_198 import OWNER, _app, _post
+from tests.agentbricks_support import MODEL, FakeGateway, text, tool_call
 
+from codaf.a2ui.engine import A2UIEngine
+from codaf.agentbricks.agent import AgentBricksMainAgent
+from codaf.agentbricks.store import AGENTBRICKS_SCHEMA, build_engine
+from codaf.api.a2ui import TURN_ACTIVITY
+from codaf.api.views import TurnView
+from codaf.auth.middleware import issue_csrf_token
 from codaf.db.migrations import VERSIONED_MIGRATIONS
+from codaf.github.public_repo import PublicRepo
+from codaf.interfaces.main_agent import MAIN_AGENT_TOOLS
+from codaf.llm.orchestrator import AnthropicOrchestrator
 from codaf.memory.conversation import (
     ConversationSummaryStore,
     ensure_owner_conversation,
     summary_prompt_block,
 )
+from test_floorplan_views_198 import BASE_URL, OWNER, _app, _post
 
 # --- Migration 184 ---------------------------------------------------------------------------
 
@@ -87,3 +99,129 @@ async def test_resetting_memory_empties_the_summary_and_never_folds_older_turns_
         owner=OWNER, team_id="default", factory_id=None, conversation_id=convs[OWNER],
         summary="the old memory", through_seq=10, model="m",
     )
+
+
+# --- Items 10 and 11: the turn stream's contract frames -------------------------------------
+
+WS = "https://ws.cloud.databricks.com"
+
+
+async def _found(slug: str) -> PublicRepo:
+    return PublicRepo("found", slug, "main")
+
+
+async def _agent_app(
+    db: psycopg.AsyncConnection, pg_dsn: str, gateway: FakeGateway
+) -> tuple[Any, AgentBricksMainAgent, dict[str, str]]:
+    await db.execute(f"DROP SCHEMA IF EXISTS {AGENTBRICKS_SCHEMA} CASCADE")
+    app = _app(db)
+    engine = A2UIEngine(workspace_host="localhost:8000", db=db)
+    orch = AnthropicOrchestrator(conn=db, workspace_host=WS, a2ui_engine=engine)
+    agent = AgentBricksMainAgent(
+        conn=db, orchestrator=orch, a2ui_engine=engine, workspace_host=WS,
+        engine=build_engine(pg_dsn), model=MODEL, transport=gateway.transport,
+        repo_lookup=_found,
+    )
+    app.state.a2ui_engine, app.state.orchestrator, app.state.main_agent = engine, orch, agent
+    headers = {
+        "X-Forwarded-User": OWNER,
+        "X-Forwarded-Access-Token": "obo-220",
+        "Origin": BASE_URL,
+        "X-CoDAF-CSRF": issue_csrf_token(app.state.settings.csrf_secret, OWNER),
+    }
+    return app, agent, headers
+
+
+def _frames(stream: str) -> list[tuple[str, Any]]:
+    """``(event, data)`` of every SSE event (comments skipped)."""
+    out = []
+    for block in stream.split("\n\n"):
+        lines = [line for line in block.split("\n") if line and not line.startswith(":")]
+        if lines:
+            fields = dict(line.split(": ", 1) for line in lines)
+            out.append((fields["event"], json.loads(fields["data"])))
+    return out
+
+
+async def _turn(client: httpx.AsyncClient, headers: dict[str, str], prompt: str) -> list[Any]:
+    accepted = await client.post(
+        "/api/a2ui/turn", json={"mode": "plan_coding", "prompt": prompt}, headers=headers
+    )
+    assert accepted.status_code == 202, accepted.text
+    async with client.stream("GET", accepted.json()["stream_url"], headers=headers) as sse:
+        return _frames("".join([chunk async for chunk in sse.aiter_text()]))
+
+
+def _client(app: Any) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("203.0.113.5", 44444)),
+        base_url=BASE_URL, timeout=15.0,
+    )
+
+
+async def test_a_turn_streams_its_steps_then_ends_done_with_the_proposal_it_raised(
+    db_conn: psycopg.AsyncConnection, pg_dsn: str
+) -> None:
+    ask = {"repo": "acme/conn", "intent": "add farewell(name) with a test"}
+    gateway = FakeGateway([tool_call("dispatch_run", ask), text("Proposed for your approval.")])
+    app, agent, headers = await _agent_app(db_conn, pg_dsn, gateway)
+    try:
+        async with _client(app) as client:
+            frames = await _turn(client, headers, "validate acme/conn: add farewell(name)")
+            [proposal] = [a for a in (await client.get("/api/approvals", headers=headers)).json()
+                          if a["kind"] == "run_proposal"]
+            [ticket] = proposal["proposal"]["runs"]
+            approved = await client.post(
+                f"/api/proposals/{proposal['approval_id'].split(':')[1]}/approve",
+                json={"tickets": [{
+                    "issue_number": ticket["issue_number"],
+                    "expected_body_hash": ticket["body_hash"],
+                    "expected_paths": ticket["paths"],
+                    "expected_depends_on": ticket["depends_on"],
+                }]},
+                headers=headers,
+            )
+            assert approved.status_code == 200, approved.text
+            [run_id] = [t["run_id"] for t in approved.json()["tickets"]]
+            conversation = (await client.get("/api/conversation", headers=headers)).json()
+    finally:
+        await agent.aclose()
+
+    turns = [TurnView.model_validate(data) for event, data in frames if event == "turn"]
+    # The legacy frames stay for the old UI; the contract's turn frames come alongside
+    assert [event for event, _ in frames][-2:] == ["turn", "end"]
+    assert "a2ui" in {event for event, _ in frames}
+    assert {t.status for t in turns[:-1]} == {"streaming"}
+    assert "Proposing a run" in [t.activity for t in turns]  # plain words while it works
+    done = turns[-1]
+    assert (done.status, done.activity, done.error) == ("done", None, None)
+    assert done.approval_ids == [proposal["approval_id"]] and done.run_ids == []
+    assert done.surface == [data for event, data in frames if event == "a2ui"][-1]
+    assert TURN_ACTIVITY.keys() == MAIN_AGENT_TOOLS  # every tool has its step label
+    # After the owner approved it, the conversation names the run the proposal started
+    agent_turn = conversation["turns"][-1]
+    assert agent_turn["turn_id"] == done.turn_id
+    assert agent_turn["approval_ids"] == [proposal["approval_id"]]
+    assert agent_turn["run_ids"] == [run_id]
+
+
+async def test_a_failed_turn_ends_with_its_error_in_plain_words_and_reads_back_as_one(
+    db_conn: psycopg.AsyncConnection, pg_dsn: str
+) -> None:
+    gateway = FakeGateway([text("unused")], status=429)
+    app, agent, headers = await _agent_app(db_conn, pg_dsn, gateway)
+    try:
+        async with _client(app) as client:
+            frames = await _turn(client, headers, "Which runs shipped?")
+            conversation = (await client.get("/api/conversation", headers=headers)).json()
+    finally:
+        await agent.aclose()
+
+    busy = "The agent is busy right now. Try again in a minute."
+    last = TurnView.model_validate([data for event, data in frames if event == "turn"][-1])
+    # The old UI still gets its alert card; the turn frame says what happened, not a card
+    assert "Rate Limited" in json.dumps([data for event, data in frames if event == "a2ui"])
+    assert (last.status, last.error, last.surface) == ("error", busy, None)
+    agent_turn = conversation["turns"][-1]
+    assert (agent_turn["status"], agent_turn["error"], agent_turn["surface"]) == (
+        "error", busy, None)

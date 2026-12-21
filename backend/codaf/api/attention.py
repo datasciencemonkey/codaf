@@ -751,12 +751,13 @@ async def approve_proposal(
                         "already_active": res["already_active"],
                     }
                 )
+            # #220: the runs it queued, for the run chips under the turn that proposed it
             await conn.execute(
                 """
-                UPDATE codaf.intake SET state = 'approved', resolved_at = NOW()
+                UPDATE codaf.intake SET state = 'approved', resolved_at = NOW(), run_ids = %s
                 WHERE intake_id = %s
                 """,
-                (intake_id,),
+                ([t["run_id"] for t in launched if t["run_id"]], intake_id),
             )
             await conn.execute(
                 """
