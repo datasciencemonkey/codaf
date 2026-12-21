@@ -108,12 +108,12 @@ export function ShippedList({
 }
 
 /** Failed runs the owner has seen, cancelled runs and closed pull requests, folded at the bottom. */
-export function StoppedList({ runs, ctx }: { runs: RunView[]; ctx: ListContext }) {
+export function StoppedList({ runs, ctx, flip }: { runs: RunView[]; ctx: ListContext; flip?: string }) {
   const holdsFocus = runs.some((r) => r.run_id === ctx.focusedRunId);
   const [open, setOpen] = useState(holdsFocus);
   if (runs.length === 0) return null;
   return (
-    <details className="fp-stopped" open={open || holdsFocus} onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <details className="fp-stopped" data-flip={flip} open={open || holdsFocus} onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary className="fp-stopped-head">
         <svg className="fp-chevron" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true">
           <path d="M3.5 2.5 6 5 3.5 7.5" fill="none" stroke="currentColor" strokeWidth="1.25" />

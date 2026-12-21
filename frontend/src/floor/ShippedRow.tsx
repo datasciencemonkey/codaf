@@ -36,6 +36,8 @@ function LedgerRow({ run, now, allowedHosts, focused, showRepo, onFocus, onCance
       ref={rowRef}
       className="fp-row fp-run fp-run-ledger"
       data-run-id={run.run_id}
+      data-flip={`run:${run.run_id}`}
+      data-flip-kind={kind}
       data-state={run.state}
       data-agent={run.agent}
       data-focused={focused || undefined}
@@ -62,6 +64,8 @@ function LedgerRow({ run, now, allowedHosts, focused, showRepo, onFocus, onCance
       </span>
       <BayWhen run={run} now={now} focused={focused} at={run.ended_at ?? run.last_event_at} onFocus={onFocus} />
       {focused && <RunDetail id={detailId} ref={detailRef} run={run} now={now} allowedHosts={allowedHosts} action={action} />}
+      {/* The ship's one Lava hairline (§4.2 #12): invisible at rest, swept once when the run lands */}
+      {kind === "shipped" && <span className="fp-ship-sweep" aria-hidden="true" />}
     </li>
   );
 }

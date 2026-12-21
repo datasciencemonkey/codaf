@@ -70,6 +70,8 @@ export function MarkShape({ mark }: { mark: MarkKind }) {
         <>
           <circle cx="8" cy="8" r="5.25" />
           <circle cx="8" cy="8" r="2.25" />
+          {/* The your-turn ping (§4.2 #8): invisible at rest; the motion pass rings it once */}
+          <circle cx="8" cy="8" r="5.25" className="fp-mark-ping" />
         </>
       );
     case "shipped":

@@ -27,6 +27,8 @@ export interface Receipt {
   agentWritten: boolean;
   /** Keeps the receipt where its card was. */
   createdAt: string;
+  /** The runs the decision started (their bays arrive from the card, §4.2 #2). */
+  launched: string[];
 }
 
 export interface ApprovalsState extends ViewState<ApprovalView[]> {
@@ -38,11 +40,11 @@ export interface ApprovalsState extends ViewState<ApprovalView[]> {
   decide(action: DecisionAction): Promise<Decision>;
 }
 
-function receiptOf(action: DecisionAction, verb: ReceiptVerb, at: number): Receipt {
+function receiptOf(action: DecisionAction, verb: ReceiptVerb, at: number, launched: string[]): Receipt {
   if (action.type === "retry") {
     const run = action.run;
     const subject = run.title ?? run.intent;
-    return { key: `stopped:${run.run_id}`, verb, at, seq: run.seq, subject, agentWritten: true, createdAt: run.ended_at ?? run.created_at };
+    return { key: `stopped:${run.run_id}`, verb, at, seq: run.seq, subject, agentWritten: true, createdAt: run.ended_at ?? run.created_at, launched };
   }
   const a = action.approval;
   const subject =
@@ -55,7 +57,7 @@ function receiptOf(action: DecisionAction, verb: ReceiptVerb, at: number): Recei
           : a.kind === "tool_write"
             ? (a.tool_write?.tool_name ?? "")
             : "";
-  return { key: a.approval_id, verb, at, seq: a.seq, subject, agentWritten: action.type !== "answer", createdAt: a.created_at };
+  return { key: a.approval_id, verb, at, seq: a.seq, subject, agentWritten: action.type !== "answer", createdAt: a.created_at, launched };
 }
 
 export function useApprovals(session: Session): ApprovalsState {
@@ -74,7 +76,7 @@ export function useApprovals(session: Session): ApprovalsState {
     async (action: DecisionAction): Promise<Decision> => {
       const result = await decide(api, live ? csrfToken : "", action);
       if (result.ok) {
-        const receipt = receiptOf(action, result.verb, Date.now());
+        const receipt = receiptOf(action, result.verb, Date.now(), result.launched);
         setReceipts((prev) => [receipt, ...prev.filter((r) => r.key !== receipt.key)]);
       }
       // Decided, changed under the owner or already gone: every view reads again

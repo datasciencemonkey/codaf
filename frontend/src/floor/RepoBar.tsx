@@ -35,7 +35,9 @@ function Chip({ repo, pressed, onSelect }: { repo: RepoSummary; pressed: boolean
     >
       {repo.needs_you > 0 && <WaitingDot />}
       <span className="fp-chip-name">{repo.repo}</span>
-      <span className="fp-chip-count">{n}</span>
+      <span className="fp-chip-count" data-tick={`chip:${repo.repo}`}>
+        {n}
+      </span>
     </button>
   );
 }
@@ -104,11 +106,13 @@ export function RepoBar({
   const { visible, overflow } = repoChips(repos, selected);
   const total = repos.reduce((n, r) => n + unfinished(r), 0);
   return (
-    <div className="fp-repobar">
+    <div className="fp-repobar" data-flip="repobar">
       <div className="fp-chips" role="group" aria-label="Show runs for">
         <button type="button" className="fp-chip" aria-pressed={selected === null} aria-label={`All repos: ${total} unfinished`} onClick={() => onSelect(null)}>
           <span className="fp-chip-name">All</span>
-          <span className="fp-chip-count">{total}</span>
+          <span className="fp-chip-count" data-tick="chip:">
+            {total}
+          </span>
         </button>
         {visible.map((r) => (
           <Chip key={r.repo} repo={r} pressed={selected === r.repo} onSelect={onSelect} />

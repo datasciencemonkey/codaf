@@ -150,6 +150,9 @@ export function RunBay({ run, now, allowedHosts, focused, showRepo, onFocus, onC
       ref={rowRef}
       className="fp-row fp-run fp-run-bay"
       data-run-id={run.run_id}
+      data-flip={`run:${run.run_id}`}
+      data-flip-kind="bay"
+      data-needs={run.needs_you?.reason}
       data-state={run.state}
       data-agent={run.agent}
       data-focused={focused || undefined}

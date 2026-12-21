@@ -43,7 +43,7 @@ describe("decide", () => {
     const { api, sent, csrf, approval, fake } = rig();
     const card = await approval("command:1");
 
-    expect(await decide(api, csrf, { type: "approve", approval: card })).toEqual({ ok: true, verb: "allowed" });
+    expect(await decide(api, csrf, { type: "approve", approval: card })).toEqual({ ok: true, verb: "allowed", launched: [] });
 
     const runId = fake.world.runs[0].run_id;
     expect(sent).toEqual([
@@ -68,11 +68,15 @@ describe("decide", () => {
     expect(sent).toEqual([]);
   });
 
-  it("approves a proposal at the hash, paths and dependencies of every run on the card", async () => {
-    const { api, sent, csrf, approval } = rig();
+  it("approves a proposal at the hash, paths and dependencies of every run on the card, naming the runs it launched", async () => {
+    const { api, sent, csrf, approval, fake } = rig();
     const card = await approval("proposal:3");
+    const before = new Set(fake.world.runs.map((r) => r.run_id));
 
-    expect(await decide(api, csrf, { type: "approve", approval: card })).toEqual({ ok: true, verb: "approved" });
+    const result = await decide(api, csrf, { type: "approve", approval: card });
+    const launched = fake.world.runs.filter((r) => !before.has(r.run_id)).map((r) => r.run_id);
+    expect(launched).toHaveLength(1);
+    expect(result).toEqual({ ok: true, verb: "approved", launched });
     expect(sent).toEqual([
       {
         method: "POST",
@@ -88,7 +92,7 @@ describe("decide", () => {
     const { api, sent, csrf, approval } = rig();
     const card = await approval("tool_write:mcp_9");
 
-    expect(await decide(api, csrf, { type: "approve", approval: card })).toEqual({ ok: true, verb: "allowed" });
+    expect(await decide(api, csrf, { type: "approve", approval: card })).toEqual({ ok: true, verb: "allowed", launched: [] });
     expect(sent).toEqual([
       {
         method: "POST",
@@ -102,7 +106,7 @@ describe("decide", () => {
     const { api, sent, csrf, approval, fake } = rig();
     for (const id of ["command:2", "proposal:3", "tool_write:mcp_9"]) {
       const result = await decide(api, csrf, { type: "deny", approval: await approval(id), note: "  use a branch  " });
-      expect(result).toEqual({ ok: true, verb: "denied" });
+      expect(result).toEqual({ ok: true, verb: "denied", launched: [] });
     }
     const runId = fake.world.runs[0].run_id;
     expect(sent.map((s) => [s.path, s.body])).toEqual([
@@ -119,19 +123,21 @@ describe("decide", () => {
     expect(await decide(api, csrf, { type: "answer", approval: card, text: " read:catalog \n" })).toEqual({
       ok: true,
       verb: "answered",
+      launched: [],
     });
     expect(sent).toEqual([
       { method: "POST", path: `/api/runs/${fake.world.runs[1].run_id}/input`, body: { answer: "read:catalog" } },
     ]);
   });
 
-  it("tries a stopped run again", async () => {
+  it("tries a stopped run again, naming the new attempt's run", async () => {
     const { api, sent, csrf, fake } = rig();
     const stopped = (await api.views.listRuns()).runs.find((r) => r.needs_you?.reason === "stopped")!;
 
-    expect(await decide(api, csrf, { type: "retry", run: stopped })).toEqual({ ok: true, verb: "retried" });
+    const result = await decide(api, csrf, { type: "retry", run: stopped });
     expect(sent).toEqual([{ method: "POST", path: `/api/runs/${stopped.run_id}/retry`, body: undefined }]);
     expect(fake.world.runs[0].attempt).toBe(2);
+    expect(result).toEqual({ ok: true, verb: "retried", launched: [fake.world.runs[0].run_id] });
   });
 
   it.each([

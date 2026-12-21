@@ -516,7 +516,8 @@
   opacity: 0.6;
 }
 
-/* A stop: an amber 2 px edge just outside the column, beside the amber mark (§4.2 #13) */
+/* A stop: an amber 2 px edge just outside the column, beside the amber mark (§4.2 #13). It
+   fades in only when the run has just stopped (motion.styles.css), never on a page load */
 .fp-run[data-state="failed"]::before {
   content: "";
   position: absolute;
@@ -525,7 +526,6 @@
   left: calc(-1 * var(--space-3));
   width: 2px;
   background: var(--stop);
-  animation: fp-fade var(--dur-2) var(--ease-out) 1;
 }
 
 /* ---------------------------------------------------------------- the ledger (Shipped, Stopped) */
@@ -1177,7 +1177,6 @@
   .fp-track-tick,
   .fp-run-link-slot[data-arrived] .fp-run-link,
   .fp-run-link-slot[data-arrived] .fp-out,
-  .fp-run[data-state="failed"]::before,
   .fp-detail,
   .fp-lane-body {
     animation: none;

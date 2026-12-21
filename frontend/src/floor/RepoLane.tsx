@@ -24,7 +24,7 @@ export function RepoLane({ lane, ctx, history }: { lane: Lane; ctx: Omit<ListCon
   const href = safeUrl(repo.repo_url, ctx.allowedHosts);
   const inLane = { ...ctx, showRepo: false };
   return (
-    <section className="fp-lane" data-lane={repo.repo} aria-labelledby={headId}>
+    <section className="fp-lane" data-lane={repo.repo} data-flip={`lane:${repo.repo}`} data-flip-kind="section" aria-labelledby={headId}>
       <h2 className="fp-lane-head" id={headId}>
         <button type="button" className="fp-lane-toggle" aria-expanded={open} aria-controls={bodyId} onClick={() => setCollapsed(open)}>
           <svg className="fp-chevron" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true">

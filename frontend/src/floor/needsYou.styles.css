@@ -403,34 +403,10 @@ button.fp-card-bay {
   transition: color var(--dur-2) var(--ease-out);
 }
 
-/* A card that just arrived: its mark turns Lava and pings once; at rest it is ink again */
+/* A card that just arrived: its mark is Lava for 2 s, then ink again. Its one ring ping is the
+   motion pass's (motion.styles.css, FloorMotion) */
 .fp-card[data-fresh] .fp-card-head .fp-mark {
   color: var(--turn);
-}
-
-.fp-card[data-fresh] .fp-card-head .fp-mark::after {
-  content: "";
-  position: absolute;
-  top: calc(50% - 8px);
-  left: 0;
-  width: 16px;
-  height: 16px;
-  border: 1.5px solid var(--turn);
-  border-radius: 50%;
-  opacity: 0;
-  animation: fp-turn-ping var(--dur-4) var(--ease-out) 1;
-  pointer-events: none;
-}
-
-@keyframes fp-turn-ping {
-  from {
-    opacity: 0.9;
-    transform: scale(1);
-  }
-  to {
-    opacity: 0;
-    transform: scale(2.25);
-  }
 }
 
 /* ---------------------------------------------------------------- receipts */
@@ -447,11 +423,6 @@ button.fp-card-bay {
   line-height: 20px;
   color: var(--ink-secondary);
   white-space: nowrap;
-  animation: fp-receipt-snap var(--dur-1) var(--ease-snap) 1;
-}
-
-.fp-receipt[data-verb="denied"] {
-  animation: fp-receipt-settle var(--dur-2) var(--ease-out) 1;
 }
 
 .fp-receipt:focus-visible {
@@ -494,24 +465,6 @@ button.fp-card-bay {
   text-overflow: ellipsis;
   font-family: var(--font-mono);
   color: var(--ink-secondary);
-}
-
-@keyframes fp-receipt-snap {
-  from {
-    transform: scale(0.97);
-  }
-  to {
-    transform: scale(1);
-  }
-}
-
-@keyframes fp-receipt-settle {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
 }
 
 /* ---------------------------------------------------------------- phone */
@@ -560,16 +513,5 @@ button.fp-card-bay {
 
   .fp-receipt {
     padding: var(--space-2) var(--space-3);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .fp-receipt,
-  .fp-receipt[data-verb="denied"] {
-    animation: none;
-  }
-
-  .fp-card[data-fresh] .fp-card-head .fp-mark::after {
-    display: none;
   }
 }

@@ -56,4 +56,18 @@ describe("RunLinks", () => {
     const a = screen.getByRole("link", { name: "Sandbox (opens in a new tab)" });
     expect([a.getAttribute("target"), a.getAttribute("rel")]).toEqual(["_blank", "noopener noreferrer"]);
   });
+
+  it("draws a link in when the run's URL turns real, not when the allowed hosts arrive (§4.2 #6)", () => {
+    const sandbox = (url: string | null) => ({ name: "pf-run-08", state: "running" as const, url, deleted_at: null });
+    const slot = (c: HTMLElement) => c.querySelector("[data-link=sandbox]")!;
+    // Hosts load after the bay: the link was already real, so it just appears
+    const late = render(<RunLinks sandbox={sandbox(SB)} omniSession={null} traceUrl={null} allowedHosts={[]} />);
+    late.rerender(<RunLinks sandbox={sandbox(SB)} omniSession={null} traceUrl={null} allowedHosts={HOSTS} />);
+    expect(slot(late.container).hasAttribute("data-arrived")).toBe(false);
+    late.unmount();
+    // The Sandbox's URL arrives: its underline draws in
+    const arrives = render(<RunLinks sandbox={sandbox(null)} omniSession={null} traceUrl={null} allowedHosts={HOSTS} />);
+    arrives.rerender(<RunLinks sandbox={sandbox(SB)} omniSession={null} traceUrl={null} allowedHosts={HOSTS} />);
+    expect(slot(arrives.container).hasAttribute("data-arrived")).toBe(true);
+  });
 });

@@ -100,15 +100,28 @@ export interface FloorRead {
   counters: Map<string, HTMLElement>;
 }
 
-/** Reads the Floor's blocks and counts; their rects only when `measure` (one layout read). */
-export function readFloor(root: Element, measure: boolean): FloorRead {
+/**
+ * Reads the Floor's blocks and counts, with their rects unless `measure` is null (one layout
+ * read). "visual" is where things are on screen, part-way through a flight included; "layout" is
+ * where they sit, read with every in-flight transform lifted for the read (and put back before
+ * anything paints).
+ */
+export function readFloor(root: Element, measure: "visual" | "layout" | null): FloorRead {
   const sx = window.scrollX;
   const sy = window.scrollY;
+  const lifted: [HTMLElement | SVGElement, string][] = [];
+  if (measure === "layout") {
+    for (const el of owners.keys()) {
+      if (!(el instanceof HTMLElement || el instanceof SVGElement) || !el.style.transform) continue;
+      lifted.push([el, el.style.transform]);
+      el.style.transform = "none";
+    }
+  }
   const nodes = new Map<string, FlipNode>();
   const blocks = new Map<string, HTMLElement>();
   for (const el of Array.from(root.querySelectorAll<HTMLElement>("[data-flip]"))) {
     const d = el.dataset;
-    const r = measure ? el.getBoundingClientRect() : null;
+    const r = measure !== null ? el.getBoundingClientRect() : null;
     const up = el.parentElement?.closest<HTMLElement>("[data-flip]");
     nodes.set(d.flip!, {
       key: d.flip!,
@@ -122,6 +135,7 @@ export function readFloor(root: Element, measure: boolean): FloorRead {
     });
     blocks.set(d.flip!, el);
   }
+  for (const [el, transform] of lifted) el.style.transform = transform;
   const counts = new Map<string, number>();
   const counters = new Map<string, HTMLElement>();
   for (const el of Array.from(root.querySelectorAll<HTMLElement>("[data-tick]"))) {
@@ -287,26 +301,53 @@ function ghostFrame(tl: ReturnType<Gsap["timeline"]>, from: Box, to: Box, at: nu
 }
 
 /**
- * Plays one commit's plan as one timeline. When it lands, every inline style it wrote is cleared
- * and every ghost frame removed; the returned cleanup does the same when a newer commit (or an
- * unmount) reverts it first.
+ * Which commit's timeline is moving an element. A newer commit takes over only the elements it
+ * moves (killing their tweens, then starting from where they are on screen); everything else keeps
+ * landing on the older timeline, so a refresh right after a decision never cuts its collapse short.
  */
-export function playPlan(gsap: Gsap, plan: MotionPlan, read: FloorRead): () => void {
+const owners = new Map<Element, symbol>();
+
+/** True while any commit's timeline is still moving something. */
+export const motionInFlight = () => owners.size > 0;
+
+export interface Played {
+  /** Lands the timeline at once (a hidden tab: nothing is queued, the end state shows). */
+  finish(): void;
+  /** Stops it where it is and clears what it wrote (an unmount). */
+  stop(): void;
+}
+
+/**
+ * Plays one commit's plan as one timeline. When it lands, every inline style it wrote is cleared
+ * and every ghost frame removed. `onDone` runs once, however it ends. Null: nothing to play.
+ */
+export function playPlan(gsap: Gsap, plan: MotionPlan, read: FloorRead, onDone: () => void = () => {}): Played | null {
   const { blocks, counters, snapshot } = read;
   const view = snapshot.viewport;
+  const token = Symbol("commit");
   const touched = new Set<Element>();
   const ghosts: Element[] = [];
   const flying: HTMLElement[] = [];
+  let done = false;
   const settle = () => {
-    if (touched.size) gsap.set(Array.from(touched), { clearProps: "transform,opacity,clipPath" });
+    if (done) return;
+    done = true;
+    const mine = Array.from(touched).filter((el) => owners.get(el) === token);
+    if (mine.length) gsap.set(mine, { clearProps: "transform,opacity,clipPath" });
+    for (const el of mine) owners.delete(el);
     for (const g of ghosts) g.remove();
-    for (const el of flying) delete el.dataset.flying;
-    ghosts.length = 0;
+    for (const el of flying) if (owners.get(el) === undefined) delete el.dataset.flying;
+    onDone();
   };
   const tl = gsap.timeline({ onComplete: settle });
   const fromTo = (el: Element | null | undefined, from: object, to: object, at: number) => {
     if (!el) return;
-    touched.add(el);
+    if (!touched.has(el)) {
+      // Interruptible: the newer state takes this element over from wherever it is
+      if (owners.has(el)) gsap.killTweensOf(el);
+      owners.set(el, token);
+      touched.add(el);
+    }
     tl.fromTo(el, from, to, at);
   };
   const shipping = new Set(plan.ships.map((s) => s.key));
@@ -366,29 +407,38 @@ export function playPlan(gsap: Gsap, plan: MotionPlan, read: FloorRead): () => v
 
   if (tl.getChildren().length === 0) {
     tl.kill();
-    settle();
+    return null;
   }
-  return () => {
-    tl.kill();
-    settle();
+  return {
+    finish: () => {
+      if (!done) tl.progress(1);
+      settle();
+    },
+    stop: () => {
+      tl.kill();
+      settle();
+    },
   };
 }
 
 /**
  * The cues that are not movement, so they stay under reduced motion (§4.1 #8): a spawned bay's
  * outline when it did not travel from its card, a bay's Lava turn colour, a stop's edge. Each is
- * a data attribute the Floor's sheets draw, removed again on a timer. Returns the timers.
+ * a data attribute the Floor's sheets draw, taken off again `later`.
  */
-export function markCues(plan: MotionPlan, blocks: ReadonlyMap<string, HTMLElement>, travelled: boolean): number[] {
-  const timers: number[] = [];
+export function markCues(
+  plan: MotionPlan,
+  blocks: ReadonlyMap<string, HTMLElement>,
+  travelled: boolean,
+  later: (fn: () => void, ms: number) => void
+): void {
   const flag = (key: string, attr: string, ms: number) => {
     const el = blocks.get(key);
     if (!el) return;
     el.setAttribute(attr, "");
-    timers.push(window.setTimeout(() => el.removeAttribute(attr), ms));
+    later(() => el.removeAttribute(attr), ms);
   };
   for (const s of plan.spawns) if (!travelled || !s.from) flag(s.key, "data-spawned", SPAWN_OUTLINE_MS);
   for (const key of plan.turns) if (runIdOf(key) !== null) flag(key, "data-turn", TURN_MS);
   for (const key of plan.stops) flag(key, "data-just-stopped", DUR[2] * 1000 + 40);
-  return timers;
 }
