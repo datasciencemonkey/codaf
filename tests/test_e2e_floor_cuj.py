@@ -2017,6 +2017,8 @@ _OPEN_JS = """() => {
             spot: localStorage.getItem('pf-agent-panel-spot')};
 }"""
 _REVEALED = "() => document.querySelector('.fp-agent').style.clipPath === ''"
+# Every transition has landed (a size's ink fill, the Floor's dim), so a shot shows the state
+_LANDED = "() => document.getAnimations().length === 0"
 
 
 def _check_open_panel_291(browser: Any, origin: str, seen: _Seen, shots: Path) -> None:
@@ -2037,12 +2039,14 @@ def _check_open_panel_291(browser: Any, origin: str, seen: _Seen, shots: Path) -
                 "dock", 24, 24, 400
             ), (name, dock)
             assert (dock["pressed"], dock["fits"]) == (["Dock"], True), dock
+            page.wait_for_function(_LANDED)
             page.screenshot(path=str(shots / f"291-dock-{name}-{theme}.png"))
             panel.get_by_role("button", name="Wide").click()
             page.wait_for_function(_SIZE_IS.format("wide"))
             page.wait_for_function(_REVEALED)
             wide = page.evaluate(_OPEN_JS)
             assert (wide["right"], wide["width"], wide["pressed"]) == (24, 760, ["Wide"]), wide
+            page.wait_for_function(_LANDED)
             page.screenshot(path=str(shots / f"291-wide-{name}-{theme}.png"))
 
             # By the header, sideways only: it keeps the window's height, and is kept
@@ -2057,11 +2061,13 @@ def _check_open_panel_291(browser: Any, origin: str, seen: _Seen, shots: Path) -
             assert abs(moved["right"] - 324) <= 1, moved
             assert (moved["top"], moved["bottom"]) == (wide["top"], 24), moved
             assert moved["spot"] is not None, moved
+            page.wait_for_function(_LANDED)
             page.screenshot(path=str(shots / f"291-wide-dragged-{name}-{theme}.png"))
             panel.get_by_role("button", name="Dock").click()
             page.wait_for_function(_SIZE_IS.format("dock"))
             dragged = page.evaluate(_OPEN_JS)
             assert (dragged["right"], dragged["fits"]) == (moved["right"], True), dragged
+            page.wait_for_function(_LANDED)
             page.screenshot(path=str(shots / f"291-dock-dragged-{name}-{theme}.png"))
             page.reload(wait_until="networkidle")
             page.wait_for_function(_NEXT_SETTLED_JS)
@@ -2106,6 +2112,7 @@ def _check_open_panel_291(browser: Any, origin: str, seen: _Seen, shots: Path) -
         assert panel.get_by_role("group", name="Panel size").count() == 0
         assert panel.get_by_role("button", name="Move the agent panel").count() == 0
         panel.get_by_role("button", name="Collapse to the composer").wait_for()
+        page.wait_for_function(_LANDED)
         page.screenshot(path=str(shots / f"291-sheet-390x844-{theme}.png"))
         seen.csp.extend(page.evaluate("window.__csp"))
         ctx.close()
