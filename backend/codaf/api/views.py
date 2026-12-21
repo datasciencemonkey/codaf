@@ -1,0 +1,523 @@
+"""Floorplan view models: the contract between the frontend and backend factories (#198).
+
+The fields follow the Floorplan spec's §7.2 ("The view models: exact fields the FE needs",
+``docs/superpowers/specs/2026-12-20-partyfact-floorplan-design.md``, committed by #201): names
+and meanings are binding, paths are the backend's choice. Fields beyond the spec exist only to
+bind an owner decision to what was shown (hashes, paths), or because the issue asked for them.
+``scripts/export_openapi.py`` writes them to ``shared/openapi.json`` (through the read-only
+routes in ``api/floorplan.py``) and the live frames below to ``shared/events.schema.json``; a
+drift test keeps both committed files equal to this module.
+
+Rules for every view:
+
+* Every field is required and always present. A value the backend does not have yet is
+  ``null`` (or an empty list), never invented: there is no Sandbox URL, Omni session or trace
+  link until that work lands.
+* Timestamps are ISO 8601 strings with a UTC offset.
+* "Untrusted" marks text an agent or a repository can write. Render it as text nodes only.
+* Unknown fields are rejected (``extra="forbid"``), so a view never leaks a column by accident.
+
+This module holds models only. It is owned by the contract lane (AGENTS.md, "Two factories, one
+contract"); the routes that fill these views live in ``api/floorplan.py``.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+
+
+class View(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+RunState = Literal[
+    "queued",
+    "dispatched",
+    "running",
+    "publishing",
+    "awaiting_input",
+    "needs_human",
+    "paused_auth",
+    "in_review",
+    "done",
+    "failed",
+    "cancelled",
+    "closed_unmerged",
+]
+Stage = Literal["queued", "sandbox", "working", "publishing", "shipped"]
+AgentName = Literal["claude", "codex"]
+Track = Literal["connected_isv", "mcpm", "built_on", "delta_sharing"]
+
+
+# --- Runs ------------------------------------------------------------------------------------
+
+
+class RepoSummary(View):
+    """One repo's chip and lane header. Counts cover every run, whatever the filter."""
+
+    repo: str = Field(description="owner/name")
+    repo_url: str | None = Field(description="https link to the repo; null if not owner/name")
+    needs_you: int
+    working: int
+    shipped: int
+    last_event_at: str | None
+
+
+class SandboxLink(View):
+    """``ended``: the attempt is over (failed, lost, timed out, cancelled) but not yet deleted."""
+
+    name: str
+    state: Literal["starting", "running", "ended", "deleted"]
+    url: str | None = Field(description="null until the Sandbox UI link format is known")
+    deleted_at: str | None
+
+
+class OmniSessionLink(View):
+    state: Literal["starting", "live", "ended"]
+    url: str | None
+    ended_at: str | None
+
+
+class PullRequestLink(View):
+    url: str
+    number: int
+    state: Literal["open", "merged", "closed"] | None = Field(
+        description="null: the app does not track a PR after opening it yet"
+    )
+
+
+class NeedsYou(View):
+    reason: Literal["approval", "stopped", "sign_in"]
+    approval_ids: list[str] = Field(description="ApprovalView.approval_id values for this run")
+
+
+class RunOutcome(View):
+    summary: str | None = Field(description="Untrusted: the agent's own report summary")
+    reason: str | None = Field(description="Why a stopped run stopped, as the worker saw it")
+
+
+class HookDenial(View):
+    """A pf-guard denial from the run's results (untrusted: read from the agent's hook log)."""
+
+    tool: str | None
+    layer: str | None
+    reason: str | None
+    command: str | None
+
+
+class JudgeFlag(View):
+    """A pf-judge flag. ``blocked``: the judge blocked the output; false: flagged, let through."""
+
+    tool: str | None
+    probability: float | None
+    blocked: bool
+
+
+class Guardrails(View):
+    hook_denials_total: int
+    judge_blocked_total: int
+    judge_flagged_total: int = Field(description="Flags that did not block")
+    hook_denials: list[HookDenial]
+    judge_flags: list[JudgeFlag]
+
+
+class PwafSummary(View):
+    PASS: int
+    FAIL: int
+    WARN: int
+    SKIP: int
+
+
+class Pwaf(View):
+    overall: Literal["PASS", "WARN", "FAIL"] | None
+    summary: PwafSummary
+
+
+class ScanHits(View):
+    found: bool
+    hits_total: int
+
+
+class EvidenceFileLink(View):
+    name: str
+    kind: str
+    size: int
+    url: str
+
+
+class EvidencePackView(View):
+    """The app-built evidence pack (``EvidencePackData`` in ``runs/RunResults.tsx``)."""
+
+    status: Literal["built", "failed"]
+    reason: str | None
+    title: str | None
+    track: str | None
+    programme: str | None
+    pr_url: str | None
+    pwaf: Pwaf
+    user_agent: ScanHits
+    url_scan: ScanHits
+    build_report: Literal["found", "missing"]
+    files: list[EvidenceFileLink]
+    zip_url: str | None
+    stored_in: str | None
+
+
+class RunView(View):
+    """One run (a bay on the Floor).
+
+    Floor section, first match wins: **Needs you** when ``needs_you`` is not null; **Working**
+    when ``state`` is queued, dispatched, running, publishing, awaiting_input or paused_auth;
+    **Shipped** when ``state`` is in_review or done and ``pr`` is not null; else **Stopped**.
+    """
+
+    run_id: str
+    seq: int = Field(description="The bay number: stable, rising per install")
+    repo: str = Field(description="owner/name")
+    repo_url: str | None
+    intent: str = Field(description="Untrusted: what the run should check")
+    title: str | None = Field(description="Untrusted: the run's ticket title, when it has one")
+    track: Track | None
+    agent: AgentName
+    state: RunState
+    stage: Stage = Field(description="The furthest station reached")
+    queue_position: int | None = Field(description="1 = next in line; null unless queued")
+    attempt: int
+    created_at: str
+    started_at: str | None = Field(description="When its Sandbox was created")
+    ended_at: str | None
+    last_event_at: str | None
+    event_count: int
+    sandbox: SandboxLink | None
+    omni_session: OmniSessionLink | None
+    trace_url: str | None
+    pr: PullRequestLink | None
+    needs_you: NeedsYou | None
+    outcome: RunOutcome
+    guardrails: Guardrails
+    evidence: EvidencePackView | None
+    can_cancel: bool
+    can_retry: bool
+
+
+class RunsView(View):
+    """Every unfinished and recently stopped run, plus the newest page of Shipped, newest first.
+
+    Stopped runs are capped at the newest 50. Shipped pages with ``?shipped_cursor=``.
+    """
+
+    runs: list[RunView]
+    repos: list[RepoSummary]
+    shipped_total: int
+    shipped_cursor: str | None = Field(description="Pass as ?shipped_cursor= for the next page")
+
+
+class RunEventView(View):
+    """One line of a run's activity (live frame ``run_event``)."""
+
+    seq: int
+    at: str
+    kind: str = Field(description="tool_call, tool_output, ...")
+    text: str = Field(description="Untrusted")
+    guardrail: Literal["hook_denied", "judge_blocked", "judge_flagged"] | None
+
+
+# --- Approvals -------------------------------------------------------------------------------
+
+
+class ProposedRun(View):
+    """One ticket of a proposal. Approving echoes ``issue_number``, ``body_hash``, ``paths``
+    and ``depends_on`` back, so the decision binds to the ticket as shown (#184)."""
+
+    repo: str
+    intent: str = Field(description="Untrusted")
+    agent: AgentName
+    title: str | None = Field(description="Untrusted")
+    issue_number: int
+    body_hash: str
+    paths: list[str]
+    depends_on: list[int]
+    est_usd: float
+    issue_url: str | None = Field(description="Built only from the factory's repo")
+
+
+class ApprovalProposal(View):
+    runs: list[ProposedRun]
+    unknown_issues: list[int] = Field(description="Named tickets that no longer exist")
+
+
+class ApprovalCommand(View):
+    """A blocked command. The browser re-hashes ``command`` and sends the sha256 to allow it."""
+
+    tool: str
+    command: str = Field(description="Untrusted")
+    command_sha256: str = Field(description="The app's own sha256 of command")
+    approvable: bool
+    not_approvable_reason: str | None
+
+
+class ApprovalToolWrite(View):
+    """A main-agent MCP write. Allowing it echoes ``arguments_sha256`` and ``mcp_service``
+    back, so the decision binds to exactly the arguments and service shown (#184)."""
+
+    tool_name: str
+    arguments_preview: str = Field(description="Untrusted: the arguments as indented JSON")
+    arguments_sha256: str
+    mcp_service: str | None = Field(description="null: queued before #184; it can only be denied")
+
+
+class ApprovalQuestion(View):
+    text: str = Field(description="Untrusted")
+
+
+class ApprovalFlag(View):
+    source: str | None = Field(description="The tool whose output was flagged")
+    probability: float | None
+    blocked: bool
+
+
+ApprovalKind = Literal["run_proposal", "command", "tool_write", "question", "flagged_content"]
+ApprovalAction = Literal["approve", "deny", "answer", "dismiss"]
+
+
+class ApprovalView(View):
+    """One decision the owner owes: a card in Needs you and under the agent turn that raised it.
+
+    Exactly one of ``proposal``, ``command``, ``tool_write``, ``question`` and ``flag`` is set,
+    matching ``kind``. ``actions`` lists only decisions a route accepts today.
+    """
+
+    approval_id: str
+    kind: ApprovalKind
+    status: Literal["pending", "approved", "denied", "answered", "dismissed", "expired"]
+    created_at: str
+    decided_at: str | None
+    run_id: str | None = Field(description="null for a proposal")
+    seq: int | None
+    repo: str | None
+    actions: list[ApprovalAction]
+    requires_hold: bool = Field(description="Allow with a hold-to-confirm button")
+    agent_text: str | None = Field(description="Untrusted: the agent's stated reason")
+    proposal: ApprovalProposal | None
+    command: ApprovalCommand | None
+    tool_write: ApprovalToolWrite | None
+    question: ApprovalQuestion | None
+    flag: ApprovalFlag | None
+    receipt: str | None = Field(description="The one-line receipt after a decision")
+
+
+# --- Connections -----------------------------------------------------------------------------
+
+
+class OwnerView(View):
+    user_name: str
+    display_name: str | None
+
+
+class DeviceFlowView(View):
+    flow_id: str
+    user_code: str
+    verification_uri: str
+    expires_at: str
+    step: Literal["show_code", "enter_confirmation", "waiting"]
+    error: str | None
+
+
+class DatabricksBackground(View):
+    """The secure-code ("background") sign-in that keeps runs going."""
+
+    state: Literal["off", "pending", "on", "expired", "unavailable"]
+    expires_at: str | None
+    unavailable_reason: str | None
+
+
+class DatabricksConnection(View):
+    background: DatabricksBackground
+    flow: DeviceFlowView | None
+
+
+class GitHubConnection(View):
+    state: Literal["not_set_up", "disconnected", "pending", "connected"]
+    login: str | None
+    flow: DeviceFlowView | None
+
+
+class ConnectionsView(View):
+    owner: OwnerView
+    workspace_host: str
+    allowed_link_hosts: list[str] = Field(description="Hosts the frontend may open links to")
+    dev_mode: bool
+    databricks: DatabricksConnection
+    github: GitHubConnection
+    missing_tools: list[str]
+    ready_for_runs: bool
+
+
+# --- Conversation ----------------------------------------------------------------------------
+
+
+class TurnView(View):
+    """One turn of the owner's conversation with the main agent (live frame ``turn``)."""
+
+    turn_id: str
+    role: Literal["owner", "agent"]
+    created_at: str
+    text: str | None = Field(description="The owner's message")
+    surface: dict[str, Any] | None = Field(
+        description="The agent's reply: an A2UI envelope (shared/a2ui-catalog.json)"
+    )
+    status: Literal["streaming", "done", "error"]
+    activity: str | None
+    started_at: str | None
+    error: str | None
+    approval_ids: list[str]
+    run_ids: list[str]
+
+
+class ConversationView(View):
+    conversation_id: str | None = Field(description="null until the owner's first message")
+    turns: list[TurnView] = Field(description="The newest page, oldest first")
+    older_cursor: str | None = Field(description="Pass as ?before= for the previous page")
+    in_flight_turn_id: str | None
+
+
+# --- Agent -----------------------------------------------------------------------------------
+
+
+class AgentReadiness(View):
+    ready: bool
+    not_ready_reason: str | None
+    model: str | None = Field(description="The main agent's model; null when unknown")
+
+
+class SkillView(View):
+    skill_id: str
+    name: str = Field(description="Untrusted when source is added")
+    description: str = Field(description="Untrusted when source is added")
+    source: Literal["builtin_databricks", "builtin_partner", "unity_catalog", "added"]
+    status: Literal["in_use", "off", "failed"]
+    status_reason: str | None
+    can_remove: bool
+
+
+class BuiltinSkills(View):
+    state: Literal["off", "turning_on", "on"]
+    count: int
+    can_turn_on: bool
+    blocked_reason: str | None
+    destination: str | None = Field(description="catalog.schema they publish to")
+
+
+class SkillsLocation(View):
+    catalog: str | None
+    schema_: str | None = Field(alias="schema")
+    can_write: bool
+    blocked_reason: str | None
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, serialize_by_alias=True)
+
+
+class SkillFile(View):
+    path: str
+    size: int
+
+
+class SkillText(View):
+    path: str
+    text: str = Field(description="Untrusted: shown as plain text")
+
+
+class SkillAdditionView(View):
+    addition_id: str
+    name: str = Field(description="Untrusted")
+    description: str = Field(description="Untrusted")
+    source_kind: Literal["upload", "git", "uc"]
+    source_ref: str
+    files: list[SkillFile]
+    skill_md: str = Field(description="Untrusted: shown as plain text")
+    text_files: list[SkillText] = Field(
+        description="Every other text file, so the owner reads all they approve (#187)"
+    )
+    bundle_sha256: str = Field(description="Approving echoes it back as expected_sha256")
+    status: Literal["pending", "failed"]
+    status_reason: str | None
+
+
+class WorkerView(View):
+    paused: bool
+    online: bool | None = Field(description="null until a worker has ever reported in")
+    last_seen_at: str | None
+
+
+class PreferenceView(View):
+    preference_id: str
+    text: str
+    origin: Literal["learned", "suggested_in_chat", "added_by_you"]
+    origin_text: str | None
+    scope_repo: str | None = Field(description="null: all repos")
+    status: Literal["suggested", "active", "replaced"]
+
+
+class AgentView(View):
+    agent: AgentReadiness
+    skills: list[SkillView]
+    builtin: BuiltinSkills
+    skills_location: SkillsLocation
+    pending_skills: list[SkillAdditionView]
+    worker: WorkerView
+    preferences: list[PreferenceView]
+
+
+# --- Live event frames (shared/events.schema.json) -------------------------------------------
+# Server-sent events: `event: <event>` then `data: <JSON of data>`; the `id:` line carries the
+# resume cursor (Last-Event-ID). These are the Floorplan streams' frames; the routes that emit
+# them are the backend lane's next step.
+
+
+class RunEndView(View):
+    run_id: str
+    state: RunState | None = Field(description="null when the run no longer exists")
+
+
+class RunEventFrame(View):
+    event: Literal["run_event"]
+    data: RunEventView
+
+
+class RunEndFrame(View):
+    event: Literal["run_end"]
+    data: RunEndView
+
+
+class TurnFrame(View):
+    event: Literal["turn"]
+    data: TurnView
+
+
+class ApprovalFrame(View):
+    event: Literal["approval"]
+    data: ApprovalView
+
+
+EventFrame = Annotated[
+    RunEventFrame | RunEndFrame | TurnFrame | ApprovalFrame, Field(discriminator="event")
+]
+
+EVENTS_SCHEMA_ID = "https://github.com/datasciencemonkey/codaf/shared/events.schema.json"
+
+
+def events_json_schema() -> dict[str, Any]:
+    """The JSON Schema of every live frame, as committed in ``shared/events.schema.json``."""
+    schema = TypeAdapter(EventFrame).json_schema(mode="serialization")
+    return {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": EVENTS_SCHEMA_ID,
+        "title": "PartyFact live event frames",
+        "description": (
+            "Generated from backend/codaf/api/views.py by scripts/export_openapi.py; do not edit."
+            " Each frame is one server-sent event: `event: <event>`, then `data: <JSON>`."
+        ),
+        **schema,
+    }

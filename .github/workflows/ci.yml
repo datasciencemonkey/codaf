@@ -17,6 +17,16 @@ permissions:
   contents: read
 
 jobs:
+  lane:
+    # #198: a factory PR branch (factory/code-a-f/{fe,be,contract}-issue-<N>-<slug>) stays in its
+    # lane. GITHUB_HEAD_REF is set on pull_request events only, so this is a no-op on main.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the diff needs origin/<base> and the merge base
+      - run: python3 scripts/check_lane.py
+
   backend:
     runs-on: ubuntu-latest
     steps:

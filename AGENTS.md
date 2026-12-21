@@ -37,7 +37,7 @@ Violating any of these is a build/review failure:
 ```text
 databricks.yml          # Root Databricks Asset Bundle (Labs/PE deploys; a Marketplace listing ships the git tag tree, so sync.exclude does not apply there)
 app.yaml                # Root Databricks App runtime config (codaf.server dual-listener)
-.github/workflows/ci.yml# CI: fast pytest (xdist), real-Chrome CUJs (chrome job), terminal tests (terminal job), ruff, Marketplace audit, vitest, frontend build
+.github/workflows/ci.yml# CI: lane check (lane job), fast pytest (xdist), real-Chrome CUJs (chrome job), terminal tests (terminal job), ruff, Marketplace audit, vitest, frontend build
 .github/workflows/release.yml # Release: full CI, commits frontend/dist on release/<version>, tag-tree audit, tag release-<version> (docs/INSTALL.md)
 backend/codaf/          # Python >=3.11,<3.13 FastAPI app, domain modules, CLI
   server.py             # Custom single-process dual-listener entrypoint (TCP + pre-bound Unix sock)
@@ -58,12 +58,12 @@ backend/codaf/          # Python >=3.11,<3.13 FastAPI app, domain modules, CLI
   evidence/             # Evidence pack: hostile-safe head tree, vendored validate_pwaf, track templates (#181)
   terminal/             # Deny-by-default PTY env builder, cgroup guard, WS PTY manager (off by default; OBO only)
   worker/               # Single-writer fenced advisory-locked background loop
-shared/                 # Canonical schemas (a2ui-catalog.json)
+shared/                 # The frontend/backend contract: a2ui-catalog.json; openapi.json + events.schema.json (generated, #198)
 frontend/               # React + TypeScript + Vite + Vitest SPA (@a2ui/react, xterm.js)
 skills/codaf/           # Packaged Path A Omnigent skill (SKILL.md)
 skills/partner/         # Vendored Partner AI Dev-Kit skills, pinned (VENDORED.md); per-track worker skills
 skills/databricks/      # Vendored Databricks agent skills, pinned (VENDORED.md); every worker gets them
-scripts/                # Phase 0 spikes, Marketplace build audit, lockfile rewriter
+scripts/                # Phase 0 spikes, Marketplace build audit, lockfile rewriter, contract export, lane check
 project-knowhow/        # Durable Markdown learnings captured before EVERY PR (project harness)
 docs/superpowers/specs/ # Approved design specification(s)
 tests/                  # pytest suites (real pgserver==0.1.4 Postgres + bare git repos)
@@ -94,6 +94,9 @@ uv run --no-sync python scripts/audit_marketplace_build.py --git-ref HEAD
 # Backend lint
 uv run --no-sync ruff check backend scripts tests
 
+# Regenerate the contract (shared/openapi.json + shared/events.schema.json) after a route or view change
+uv run --no-sync python scripts/export_openapi.py
+
 # Frontend deps, unit tests & production build
 cd frontend && npm ci && npm test -- --run && npm run build
 
@@ -111,7 +114,7 @@ databricks bundle validate
 
 ## 5. Engineering Workflow & PR Rules
 
-1. **Never commit or push directly to `main`.** Work in an isolated git worktree on branch `factory/code-a-f/issue-<N>-<slug>`.
+1. **Never commit or push directly to `main`.** Work in an isolated git worktree on branch `factory/code-a-f/issue-<N>-<slug>`, or `factory/code-a-f/{fe,be,contract}-issue-<N>-<slug>` for a factory lane (rule 11).
 2. **Strict TDD & Local Atomic Commits (Red → Green → Refactor → Commit):** Write the failing test first, observe it fail, implement minimal passing code, verify tests pass locally, and **immediately make a clean atomic local git commit** after every passing step/task so progress is never lost.
 3. **Real-Browser Playwright CUJ Verification Cycles:** Whenever adding or modifying user-facing flows, API wiring, SSE/WebSocket streams, or CSP/security UI, extend the existing real-Chrome CUJ for that flow (rule 10; `tests/test_e2e_*.py`, `@pytest.mark.chrome`) and run `CODAF_REQUIRE_CHROME=1 uv run --no-sync pytest -m chrome` against the live `DualListenerServer` + real `pgserver` Postgres 16.2 using pre-installed `/usr/bin/google-chrome` (see `project-knowhow/playwright-cuj-testing.md`). Fix any console error, CSP violation, or persistence bug in tight cycles until green.
 4. **Maintain `.gitignore` Continuously:** `.gitignore` is initialized in Issue #1 and MUST be adapted whenever a new issue introduces generated files, caches, or build artifacts.
@@ -121,6 +124,10 @@ databricks bundle validate
 8. **Ready PRs, No Auto-Merge:** Link `Closes #<N>` in every PR description; never auto-merge.
 9. **Live tests and spikes run in a background subagent; record findings here via PR.** Never block the main (Director) session on live code. Spike Sandboxes are prefixed (`pf-spike-*`), created with persistence off, and deleted in `try/finally`; never touch Sandboxes you did not create.
 10. **Testing discipline.** One behaviour, one test, at the lowest layer that proves it. Contract tests are replaced, not kept, when the implementation lands. Don't re-assert another file's rule; link to it. Parametrize only inputs that take different code paths. Real-Chrome CUJs are `@pytest.mark.chrome`, at most one per user flow, and extend an existing CUJ rather than adding a file. Browser Terminal tests (`test_terminal*.py`, `test_e2e_terminal_*.py`) are also `@pytest.mark.terminal` and run only with `-m terminal` (a chrome + terminal CUJ runs in the `terminal` CI job, not the `chrome` one). Run the screenshot matrix only for visual verification. Deleting a feature deletes its tests in the same PR. Any PR that adds more than 25 tests or 10 s of runtime states why in the PR body.
+11. **Two factories, one contract (#198).** The frontend and backend factories trade capability only through `shared/`.
+    - **The contract.** `shared/openapi.json` (every main-app route, with the Floorplan view models of `backend/codaf/api/views.py`) and `shared/events.schema.json` (the live event frames) are generated by `uv run --no-sync python scripts/export_openapi.py`; `tests/test_contract_drift_198.py` fails while they are stale. The frontend types itself from them. A view field the backend cannot fill yet is `null`, never invented.
+    - **The lanes.** A `fe-` branch touches only `frontend/**` and the UI CUJs `tests/test_e2e_*`. A `be-` branch never touches `frontend/**` or `shared/**`. A `contract-` branch owns `shared/**`, the view models and route signatures in `backend/codaf/api/` (the script allows all of `backend/codaf/api/**`, so a contract PR can add a route with its first composition), the export and lane scripts, plus `tests/**` and `.github/workflows/ci.yml` for their tests and wiring. Every lane may edit `docs/**`, `project-knowhow/**`, `AGENTS.md` and `.gitignore`. The CI `lane` job (`scripts/check_lane.py`) enforces this on PRs; it is a guardrail for factory branches, not a security boundary (a `be-` branch can still edit the script).
+    - **Changing the contract.** Anything that changes `shared/openapi.json` (a new, changed or deleted route, parameter, request body or view field) is a contract change, so it lands in a `contract-` PR before the `be-` PR that fills in its behaviour and the `fe-` PR that uses it. Handler bodies, docstrings and handler names are not in the contract (the export drops operation prose and ids).
 
 ---
 
