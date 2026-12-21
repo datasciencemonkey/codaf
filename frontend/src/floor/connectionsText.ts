@@ -107,7 +107,3 @@ export function spellCode(code: string): string {
   return code.split("").join(" ");
 }
 
-/** "Code expires at 14:32.", in the owner's local time. */
-export function expiryLine(flow: { expires_at: string }): string {
-  return `Code expires at ${formatClock(flow.expires_at)}.`;
-}

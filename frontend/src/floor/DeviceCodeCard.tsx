@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { DeviceFlowView } from "../api/views";
-import { expiryLine } from "./connectionsText";
+import { formatClock } from "./connectionsText";
 import "./connections.styles.css";
 
 /**
@@ -59,6 +59,11 @@ function verificationLink(uri: string, allowedHosts: readonly string[]): { href:
   } catch {
     return { href: null, shown: uri };
   }
+}
+
+/** An address that wraps after a "/" or a "." rather than mid-word (long workspace hosts). */
+function breakable(address: string): ReactNode[] {
+  return address.split(/(?<=[/.])/).flatMap((part, i) => (i === 0 ? [part] : [<wbr key={i} />, part]));
 }
 
 function OutArrow() {
@@ -163,7 +168,7 @@ function Steps({
               <p className="fp-dcc-say">Open this address on {site}:</p>
             )}
             <p className="fp-dcc-where" translate="no">
-              {link.shown}
+              {breakable(link.shown)}
             </p>
           </div>
         </li>
@@ -207,7 +212,13 @@ function Steps({
         )}
       </ol>
       <p className="fp-dcc-foot">
-        <span>{expiryLine(flow)}</span>
+        <span>
+          Code expires at{" "}
+          <time className="fp-data" dateTime={flow.expires_at}>
+            {formatClock(flow.expires_at)}
+          </time>
+          .
+        </span>
         <button type="button" className="fp-text-btn" onClick={onCancel}>
           Cancel
         </button>

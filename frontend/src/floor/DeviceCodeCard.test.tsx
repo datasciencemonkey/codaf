@@ -47,7 +47,7 @@ describe("DeviceCodeCard", () => {
     const steps = screen.getByRole("list", { name: "Connect GitHub" });
     expect(within(steps).getByText("C461-CF3C").className).toContain("fp-dcc-code");
     expect(within(steps).getByText("Waiting for you to approve on GitHub.")).toBeTruthy();
-    expect(screen.getByText(/^Code expires at \d\d:\d\d\.$/)).toBeTruthy();
+    expect(screen.getByText(/^Code expires at/).textContent).toMatch(/^Code expires at \d\d:\d\d\.$/);
 
     const copy = screen.getByRole("button", { name: "Copy the code C461-CF3C" });
     await act(async () => fireEvent.click(copy));

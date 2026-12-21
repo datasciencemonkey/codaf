@@ -161,7 +161,8 @@
   margin-top: var(--space-1);
 }
 
-.fp-dcc-btn {
+/* (0,2,0): this sheet loads before floor.css, whose (0,1,0) button reset would win a tie */
+.fp-shell .fp-dcc-btn {
   min-height: 32px;
   padding: 0 var(--space-3);
   white-space: nowrap;
@@ -389,10 +390,13 @@
   margin: 0;
   padding-top: var(--space-2);
   border-top: 1px solid var(--rule);
-  font-family: var(--font-mono);
   font-size: 13px;
   line-height: 20px;
   color: var(--ink-muted);
+}
+
+.fp-dcc-foot .fp-data {
+  color: var(--ink-secondary);
 }
 
 /* ---------------------------------------------------------------- phone */
@@ -440,7 +444,7 @@
     transform: scaleY(1);
   }
 
-  .fp-dcc-btn,
+  .fp-shell .fp-dcc-btn,
   .fp-dcc-open,
   .fp-dcc-input {
     min-height: 44px;
