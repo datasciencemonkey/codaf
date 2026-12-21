@@ -177,8 +177,9 @@ Facts observed live. Prefer these over docs when they disagree; re-verify if a v
   - On 9cefok, `w.get_workspace_id()` is **not** the `?o=` id.
   - claude-native `initial_items` are seed-only. Send the task with `POST /v1/sessions/<id>/events` once `runner_online` is true.
   - The session URL is `https://<ws>/omnigent/c/<id>?o=<wsid>`. There is no Sandbox UI link that can be confirmed.
-  - Set `OMNIGENT_CLAUDE_PATH` to the root claude link. Otherwise claude's PATH starts with an agent-writable `/tmp/omnigent-terminal-*/clipboard-bin`.
+  - Set `OMNIGENT_CLAUDE_PATH` to the root claude launcher (`/opt/partyfact/bin/claude`, #217). The pin picks the binary, but Omnigent still puts an agent-writable `/tmp/omnigent-terminal-*/clipboard-bin` first on claude's PATH (seen live with the pin set), so the launcher resets PATH to root-only dirs before it `exec`s the raw claude.
   - **Keep `allowManagedHooksOnly: true`.** Dropping it lets an agent-planted PreToolUse hook rewrite a call through `updatedInput` after pf-guard approved it. It works through `~/.claude/settings.json` (mid-session too; `--setting-sources=` closes that) and through Omnigent's reused, agent-writable per-runner `--plugin-dir` (`hooks/hooks.json`, after a claude relaunch; not closed by `--setting-sources=`).
   - With it kept, claude-native sessions still run (turns, running → idle, relaunch), but Omnigent records no chat items or usage: only the terminal view.
   - `permissions.deny: ["mcp__omnigent"]` hides the Omnigent MCP tools. The Sandbox token can still reach the Omnigent REST API.
-  - Details: `project-knowhow/omni-sandbox-spike.md`.
+  - **Real runs (verified 2026-12-21, #217):** the wrapper inside the Sandbox does everything on the Sandbox's own DEFAULT token: `POST /v1/sessions`, `/events` messages and the owner-only `stop_session`. No owner token enters the Sandbox. The owner's token confirms a session's `host_id` with `GET /v1/sessions/<id>`. A hello-world run (create, `ug upgrade`, hardening, host, session, turn, bundle, delete) takes 59–76 s. The session web URL answers a bearer client with 303 to `/login.html` (it needs a browser sign-in) and matches Omnigent's own `conversation_url`.
+  - Details: `project-knowhow/omni-sandbox-spike.md` and `project-knowhow/omni-worker-217.md`.
