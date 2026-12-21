@@ -2211,6 +2211,7 @@ def test_floor_first_session_in_real_chrome(
 
         # 7. Past the walkthrough, the composer floats (#265), on this install's shipped run
         _check_floating_composer_265(browser, origin, seen, shots)
+
         # Home on any screen, fresh from its URL; at rest nothing runs, a lit cell included
         for theme in THEMES:
             for name, size in views(VIEWS).items():
