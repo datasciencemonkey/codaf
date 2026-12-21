@@ -50,6 +50,8 @@ export const KEY_STEP_BIG = 64;
 
 /** localStorage key: the owner's spot for the pill, per browser. */
 export const SPOT_KEY = "pf-agent-pill-spot";
+/** localStorage key: the owner's spot for the open panel (dock and wide), per browser (#291). */
+export const PANEL_SPOT_KEY = "pf-agent-panel-spot";
 
 /** Spots beyond this many px are not a real window's: stored garbage. */
 const MAX_PX = 100_000;

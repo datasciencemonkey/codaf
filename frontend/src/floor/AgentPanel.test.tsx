@@ -84,8 +84,17 @@ describe("AgentPanel", () => {
     expect(panel().dataset.size).toBe("dock");
     expect(document.activeElement).toBe(composer());
 
-    fireEvent.click(within(panel()).getByRole("button", { name: "Make the panel wider" }));
+    // The sizes are named, the current one pressed (#291)
+    const sizes = () => within(panel()).getByRole("group", { name: "Panel size" });
+    const pressed = () =>
+      within(sizes())
+        .getAllByRole("button")
+        .filter((b) => b.getAttribute("aria-pressed") === "true")
+        .map((b) => b.textContent);
+    expect(pressed()).toEqual(["Dock"]);
+    fireEvent.click(within(sizes()).getByRole("button", { name: "Wide" }));
     expect(panel().dataset.size).toBe("wide");
+    expect(pressed()).toEqual(["Wide"]);
     fireEvent.keyDown(window, { key: ".", metaKey: true });
     expect(panel().dataset.size).toBe("full");
     // Full keeps one mark per active run beside it
@@ -96,8 +105,7 @@ describe("AgentPanel", () => {
       "Run 08, Working",
       "Run 07, Publishing",
     ]);
-    fireEvent.click(within(panel()).getByRole("button", { name: "Make the panel narrower" }));
-    fireEvent.click(within(panel()).getByRole("button", { name: "Make the panel narrower" }));
+    fireEvent.click(within(sizes()).getByRole("button", { name: "Dock" }));
     expect(panel().dataset.size).toBe("dock");
 
     // Resized by hand: a wide reply no longer stretches it
@@ -105,6 +113,9 @@ describe("AgentPanel", () => {
     await advance(api, 3000);
     await waitFor(() => expect(within(panel()).getByTestId("a2ui-table")).toBeTruthy());
     expect(panel().dataset.size).toBe("dock");
+    // The way back to the pill says so
+    fireEvent.click(within(panel()).getByRole("button", { name: "Collapse to the composer" }));
+    expect(panel().dataset.size).toBe("pill");
   });
 
   it("decides a proposed run with S4's native card, shared with Needs you, never through the reply's A2UI", async () => {
@@ -204,6 +215,45 @@ describe("AgentPanel", () => {
     expect(panel().dataset.size).toBe("dock");
     expect(at()).toEqual(["", ""]);
     expect(within(panel()).queryByRole("button", { name: "Move the agent composer" })).toBeNull();
+  });
+
+  // #291: the open panel moves too, by its header and sideways only
+  it("moves the open panel by its header's grip, apart from the pill; Full is the whole window; a double-click on the header or Reset position puts it back", async () => {
+    await openFloor(createFakeApi("runsInFlight"));
+    expect(panel().dataset.size).toBe("dock");
+    const at = () => [panel().style.right, panel().style.bottom];
+    // At the right edge, where the sheet puts it
+    expect(at()).toEqual(["", ""]);
+    const grip = within(panel()).getByRole("button", { name: "Move the agent panel" });
+    fireEvent.keyDown(grip, { key: "ArrowLeft", shiftKey: true });
+    fireEvent.keyDown(grip, { key: "ArrowUp", shiftKey: true });
+    expect(at()).toEqual(["88px", ""]);
+    expect(window.localStorage.getItem("pf-agent-panel-spot")).not.toBeNull();
+    expect(window.localStorage.getItem("pf-agent-pill-spot")).toBeNull();
+
+    // Wide keeps the spot; Full is the whole window, with nothing to move
+    const size = (name: string) => fireEvent.click(within(panel()).getByRole("button", { name }));
+    size("Wide");
+    expect(at()).toEqual(["88px", ""]);
+    size("Full");
+    expect(at()).toEqual(["", ""]);
+    expect(within(panel()).queryByRole("button", { name: "Move the agent panel" })).toBeNull();
+    size("Dock");
+    expect(at()).toEqual(["88px", ""]);
+
+    // A double-click on the header puts it back; on a header button, or the conversation, not
+    fireEvent.doubleClick(within(panel()).getByRole("button", { name: "Agent settings" }));
+    fireEvent.doubleClick(composer());
+    expect(at()).toEqual(["88px", ""]);
+    fireEvent.doubleClick(within(panel()).getByRole("heading", { name: "Agent" }));
+    expect(at()).toEqual(["", ""]);
+    expect(window.localStorage.getItem("pf-agent-panel-spot")).toBeNull();
+
+    const moved = within(panel()).getByRole("button", { name: "Move the agent panel" });
+    fireEvent.keyDown(moved, { key: "ArrowLeft" });
+    fireEvent.click(within(panel()).getByRole("button", { name: "Reset position" }));
+    expect(at()).toEqual(["", ""]);
+    expect(document.activeElement).toBe(moved);
   });
 
   it("clamps a remembered spot with the pill's own size once the first-run gate lets the panel appear", async () => {

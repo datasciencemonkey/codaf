@@ -29,21 +29,26 @@ import {
 const BAR_PX = 56;
 /** A press that moves less than this is a click, not a drag. */
 const DRAG_SLOP_PX = 4;
-/** The frame is the pill less its field and its buttons (the grip is part of the frame). */
-const NOT_FRAME = "textarea, input, a, .fp-composer, button:not(.fp-agent-grip)";
+/** Controls a drag never starts on (the grip is part of the frame). */
+const CONTROLS = "textarea, input, a, button:not(.fp-agent-grip)";
 
-function storedSpot(): Spot | null {
+/** The pill's frame: the pill less its field and its buttons. */
+export const pillFrame = (target: Element) => target.closest(`${CONTROLS}, .fp-composer`) === null;
+/** The open panel's frame: its header less its buttons (#291). */
+export const headFrame = (target: Element) => target.closest(".fp-agent-head") !== null && target.closest(CONTROLS) === null;
+
+function storedSpot(key: string): Spot | null {
   try {
-    return parseSpot(window.localStorage.getItem(SPOT_KEY));
+    return parseSpot(window.localStorage.getItem(key));
   } catch {
     return null;
   }
 }
 
-function keepSpot(spot: Spot | null) {
+function keepSpot(key: string, spot: Spot | null) {
   try {
-    if (spot) window.localStorage.setItem(SPOT_KEY, serializeSpot(spot));
-    else window.localStorage.removeItem(SPOT_KEY);
+    if (spot) window.localStorage.setItem(key, serializeSpot(spot));
+    else window.localStorage.removeItem(key);
   } catch {
     // Storage unavailable: it stays where it is for this visit
   }
@@ -55,10 +60,8 @@ function viewportNow(): Size {
   return { width: root.clientWidth || window.innerWidth, height: root.clientHeight || window.innerHeight };
 }
 
-const isFrame = (target: EventTarget) => target instanceof Element && target.closest(NOT_FRAME) === null;
-
 export interface ComposerSpot {
-  /** Inline `right` / `bottom` for a moved pill; none in the corner, where the sheet puts it. */
+  /** Inline `right` (and `bottom`) once moved; none in the corner, where the sheet puts it. */
   style: CSSProperties | undefined;
   /** The owner moved it (so "Reset position" shows). */
   moved: boolean;
@@ -77,23 +80,30 @@ export interface ComposerSpot {
 }
 
 /**
- * The floating pill (#265): where the owner moved it, kept per browser, clamped to the window as
- * it resizes. Only while `enabled` (the pill, not on a phone); otherwise the sheet places it.
- * Resets and arrow steps glide on the one curve (`scope.play`, so never under reduced motion);
- * a drag follows the pointer.
+ * The floating pill (#265) and the open panel (dock and wide, #291): where the owner moved it,
+ * kept per browser (`storageKey`), clamped to the window as it resizes. Only while `enabled`
+ * (not on a phone); otherwise the sheet places it. The open panel moves sideways only (`lockY`)
+ * and is dragged by its header (`isFrame`). Resets and arrow steps glide on the one curve
+ * (`scope.play`, so never under reduced motion); a drag follows the pointer.
  */
 export function useComposerSpot({
   panelRef,
   enabled,
   margin,
   scope,
+  storageKey = SPOT_KEY,
+  isFrame = pillFrame,
+  lockY = false,
 }: {
   panelRef: RefObject<HTMLElement | null>;
   enabled: boolean;
   margin: number;
   scope: MotionScope;
+  storageKey?: string;
+  isFrame?: (target: Element) => boolean;
+  lockY?: boolean;
 }): ComposerSpot {
-  const [spot, setSpot] = useState<Spot | null>(storedSpot);
+  const [spot, setSpot] = useState<Spot | null>(() => storedSpot(storageKey));
   const [drag, setDrag] = useState<Offsets | null>(null);
   const [viewport, setViewport] = useState<Size>(viewportNow);
   const [box, setBox] = useState<Size>({ width: 0, height: 0 });
@@ -123,7 +133,7 @@ export function useComposerSpot({
     };
   }, [enabled, panelRef]);
 
-  const room: Room = { viewport, box, margin, bar: BAR_PX };
+  const room: Room = { viewport, box, margin, bar: BAR_PX, lockY };
   const roomRef = useRef(room);
   roomRef.current = room;
   const offsets = drag ?? offsetsOf(spot, room);
@@ -150,9 +160,9 @@ export function useComposerSpot({
       if (glide !== null && el) glideFrom.current = { rect: el.getBoundingClientRect(), seconds: glide };
       const kept = next ? spotOf(next, roomRef.current) : null;
       setSpot(kept);
-      keepSpot(kept);
+      keepSpot(storageKey, kept);
     },
-    [panelRef]
+    [panelRef, storageKey]
   );
 
   const reset = useCallback(() => {
@@ -161,7 +171,7 @@ export function useComposerSpot({
   }, [place]);
 
   const onPointerDown = (e: ReactPointerEvent<HTMLElement>) => {
-    if (!enabled || e.button !== 0 || !isFrame(e.target)) return;
+    if (!enabled || e.button !== 0 || !(e.target instanceof Element) || !isFrame(e.target)) return;
     e.preventDefault();
     const el = e.currentTarget;
     const start = offsetsRef.current;
@@ -193,7 +203,7 @@ export function useComposerSpot({
   };
 
   const onDoubleClick = (e: ReactMouseEvent<HTMLElement>) => {
-    if (!enabled || !isFrame(e.target) || spot === null) return;
+    if (!enabled || !(e.target instanceof Element) || !isFrame(e.target) || spot === null) return;
     place(null, DUR[3]);
   };
 
@@ -207,7 +217,8 @@ export function useComposerSpot({
 
   const placed = enabled && (drag !== null || spot !== null);
   return {
-    style: placed ? { right: `${offsets.right}px`, bottom: `${offsets.bottom}px` } : undefined,
+    // Sideways only: the sheet keeps its top and bottom
+    style: placed ? (lockY ? { right: `${offsets.right}px` } : { right: `${offsets.right}px`, bottom: `${offsets.bottom}px` }) : undefined,
     moved: enabled && spot !== null,
     moving: enabled && drag !== null,
     frame: { onPointerDown, onDoubleClick },

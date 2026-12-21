@@ -3,20 +3,15 @@
  * styles.css :root. Pill, Dock, Wide and Full are `data-size` on `.fp-agent`; on a phone every
  * open size is one bottom sheet.
  *
- * The dock sits in the Floor's right gutter: the stage is a centred 720 + 48 + 400 px grid, so
- * the gutter's right edge is half the leftover width in from the viewport (`--fp-agent-right`,
- * a fixed element's % is the viewport less its scrollbar, as the stage's is).
- *
- * The pill is not in the gutter: it rests in the window's own bottom-right corner
- * (`--fp-pill-inset` from both edges), and the owner may move it (#265, `useComposerSpot.ts`
- * sets `right` / `bottom` inline; the margin there matches this inset).
+ * The dock and Wide sit at the window's own right edge (`--fp-agent-right`, 24 px; 16 px below
+ * 1180 px), not the Floor's gutter (#291): at 1180 px and up a 400 px dock there never reaches
+ * the 720 px Floor column. The pill rests in the window's bottom-right corner (`--fp-pill-inset`
+ * from both edges). The owner may move either (#265, #291): `useComposerSpot.ts` sets `right`
+ * (and the pill's `bottom`) inline; the margin there matches these insets.
  */
 
 .fp-agent {
-  --fp-agent-right: max(
-    var(--space-5),
-    calc((100% - var(--floor-w) - var(--space-7) - var(--agent-w-dock)) / 2)
-  );
+  --fp-agent-right: var(--space-5);
   --fp-pill-inset: var(--space-5);
   position: fixed;
   z-index: 15;
@@ -74,6 +69,16 @@
 .fp-agent[data-moving] * {
   cursor: grabbing;
   user-select: none;
+}
+
+/* The open panel moves by its header (#291); moved off the edge, it floats over the Floor */
+.fp-agent[data-movable] .fp-agent-head {
+  cursor: grab;
+  touch-action: none;
+}
+
+.fp-agent[data-placed] {
+  box-shadow: var(--shadow-lg);
 }
 
 /* Glass only where the panel lies over the Floor (§5.3): alpha 0.94 keeps every text token at 4.5:1 */
@@ -158,11 +163,14 @@
   display: flex;
   flex: none;
   align-items: center;
-  justify-content: space-between;
   gap: var(--space-2);
   height: 48px;
   padding: 0 var(--space-2) 0 var(--space-4);
   border-bottom: 1px solid var(--rule);
+}
+
+.fp-agent[data-movable] .fp-agent-head {
+  padding-left: var(--space-1);
 }
 
 .fp-agent-title {
@@ -175,7 +183,41 @@
 
 .fp-agent-tools {
   display: flex;
+  align-items: center;
   gap: 2px;
+  margin-left: auto;
+}
+
+/* The sizes, named (#291): one segmented control, the current size an ink fill */
+.fp-agent-sizes {
+  display: inline-flex;
+  margin-right: var(--space-1);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.fp-agent-size {
+  height: 26px;
+  padding: 0 var(--space-2);
+  border-radius: 0;
+  font-weight: 400;
+  --fp-btn-border: transparent;
+  --fp-btn-ink: var(--ink-secondary);
+  --fp-btn-bg-hover: var(--surface-subtle);
+  --fp-btn-ink-hover: var(--ink);
+}
+
+.fp-agent-size + .fp-agent-size {
+  box-shadow: inset 1px 0 0 var(--rule-strong);
+}
+
+.fp-agent-size[aria-pressed="true"] {
+  font-weight: 500;
+  --fp-btn-bg: var(--ink);
+  --fp-btn-ink: var(--canvas);
+  --fp-btn-bg-hover: var(--ink);
+  --fp-btn-ink-hover: var(--canvas);
 }
 
 .fp-agent-body {

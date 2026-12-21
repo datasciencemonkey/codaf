@@ -14,7 +14,7 @@ import {
 import { preferredWidth, type A2UIEnvelope } from "../a2ui/A2UISurface";
 import { envelopeOf } from "../api/conversation";
 import type { RunView } from "../api/types";
-import { CloseIcon, SlidersIcon } from "../components/Icons";
+import { SlidersIcon } from "../components/Icons";
 import { DUR, EASE_OUT } from "../motion/curves";
 import { loadGsap } from "../motion/gsapMotion";
 import { useMotionScope } from "../motion/useMotion";
@@ -39,7 +39,8 @@ import { WORKING_STATES, bayNumber } from "./floorModel";
 import { StateMark } from "./StateMark";
 import { runMark } from "./runsModel";
 import { TurnList } from "./TurnList";
-import { useComposerSpot } from "./useComposerSpot";
+import { PANEL_SPOT_KEY } from "./composerSpot";
+import { headFrame, useComposerSpot } from "./useComposerSpot";
 // The Floor's sheet first: this one builds on its button reset, so it must come after it
 import "./floor.css";
 import "./agentPanel.styles.css";
@@ -164,15 +165,18 @@ function widthOf(size: AgentSize, viewport: number): number {
   return 400;
 }
 
-function ExpandIcon({ wider: grow }: { wider: boolean }) {
+/** The open sizes, as the header's segmented control names them (#291). */
+const OPEN_SIZES: readonly { size: Exclude<AgentSize, "pill">; word: string; title: string }[] = [
+  { size: "dock", word: "Dock", title: "Dock: beside the Floor" },
+  { size: "wide", word: "Wide", title: "Wide: over the Floor (⌘. steps wider)" },
+  { size: "full", word: "Full", title: "Full: the whole window" },
+];
+
+/** An arrow down onto a bar: back to the composer (the pill). */
+function CollapseIcon() {
   return (
     <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
-      <path
-        d={grow ? "M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9" : "M13 3 9 7m0-3.5V7h3.5M3 13l4-4m0 3.5V9H3.5"}
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-      />
+      <path d="M8 2.5v7.5M4.75 6.75 8 10l3.25-3.25M3 13.25h10" fill="none" stroke="currentColor" strokeWidth="1.5" />
     </svg>
   );
 }
@@ -220,6 +224,18 @@ export function AgentPanel({
   const floats = size === "pill" && !phone && !held;
   const pill = useComposerSpot({ panelRef, enabled: floats, margin: roomy ? 24 : 16, scope });
   const gripHintId = useId();
+  // The open panel moves too, by its header, sideways (#291); Full stays the whole window
+  const movable = (size === "dock" || size === "wide") && !phone && !held;
+  const placed = useComposerSpot({
+    panelRef,
+    enabled: movable,
+    margin: roomy ? 24 : 16,
+    scope,
+    storageKey: PANEL_SPOT_KEY,
+    isFrame: headFrame,
+    lockY: true,
+  });
+  const headHintId = useId();
 
   // The first-run composer's message (S6, `agentHandoff.ts`): open to the dock and send it
   // through this one conversation; the composer flies in from where the centre one was (§4.2 #1)
@@ -503,11 +519,22 @@ export function AgentPanel({
         data-size={size}
         data-dragging={dragWidth !== null || undefined}
         data-floats={floats || undefined}
-        data-moving={pill.moving || undefined}
+        data-movable={movable || undefined}
+        data-placed={placed.moved || undefined}
+        data-moving={pill.moving || placed.moving || undefined}
         ref={panelRef}
-        style={dragWidth !== null ? ({ "--agent-drag-w": `${dragWidth}px` } as CSSProperties) : pill.style}
-        onPointerDown={pill.frame.onPointerDown}
-        onDoubleClick={pill.frame.onDoubleClick}
+        style={{
+          ...(floats ? pill.style : placed.style),
+          ...(dragWidth !== null ? ({ "--agent-drag-w": `${dragWidth}px` } as CSSProperties) : {}),
+        }}
+        onPointerDown={(e) => {
+          pill.frame.onPointerDown(e);
+          placed.frame.onPointerDown(e);
+        }}
+        onDoubleClick={(e) => {
+          pill.frame.onDoubleClick(e);
+          placed.frame.onDoubleClick(e);
+        }}
         onKeyDown={(e) => {
           if (e.key !== "Escape") return;
           if (COVERS.has(size)) resize("dock");
@@ -534,23 +561,54 @@ export function AgentPanel({
 
         {open ? (
           <header className="fp-agent-head">
+            {movable && (
+              <button
+                type="button"
+                ref={placed.gripRef}
+                className="fp-agent-grip"
+                aria-label="Move the agent panel"
+                aria-describedby={headHintId}
+                title="Drag the header to move it. Double-click it to put it back."
+                onKeyDown={placed.onGripKeyDown}
+              >
+                <GripIcon />
+              </button>
+            )}
+            {movable && (
+              <span className="fp-visually-hidden" id={headHintId}>
+                Left and right arrow keys move it; with Shift, further.
+              </span>
+            )}
             <h2 className="fp-agent-title">Agent</h2>
+            {placed.moved && (
+              <button type="button" className="fp-text-btn fp-agent-reset" onClick={placed.reset}>
+                Reset position
+              </button>
+            )}
             <div className="fp-agent-tools">
-              {!phone && size !== "full" && (
-                <button type="button" className="fp-icon-btn" aria-label="Make the panel wider" title="Wider (⌘.)" onClick={() => resize(wider(size))}>
-                  <ExpandIcon wider />
-                </button>
-              )}
-              {!phone && size !== "dock" && (
-                <button type="button" className="fp-icon-btn" aria-label="Make the panel narrower" title="Narrower" onClick={() => resize(narrower(size))}>
-                  <ExpandIcon wider={false} />
-                </button>
+              {!phone && (
+                <div className="fp-agent-sizes" role="group" aria-label="Panel size">
+                  {OPEN_SIZES.map((o) => (
+                    <button
+                      key={o.size}
+                      type="button"
+                      className="fp-agent-size"
+                      aria-pressed={size === o.size}
+                      title={o.title}
+                      onClick={() => {
+                        if (size !== o.size) resize(o.size);
+                      }}
+                    >
+                      {o.word}
+                    </button>
+                  ))}
+                </div>
               )}
               <button type="button" className="fp-icon-btn" aria-label="Agent settings" title="Agent settings" onClick={onOpenSettings}>
                 <SlidersIcon size={14} />
               </button>
-              <button type="button" className="fp-icon-btn" aria-label="Close the agent panel" title="Close (⌘J)" onClick={closeDown}>
-                <CloseIcon size={14} />
+              <button type="button" className="fp-icon-btn" aria-label="Collapse to the composer" title="Collapse to the composer (⌘J)" onClick={closeDown}>
+                <CollapseIcon />
               </button>
             </div>
           </header>
