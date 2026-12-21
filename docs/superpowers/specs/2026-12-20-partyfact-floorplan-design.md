@@ -120,15 +120,17 @@ One route. Everything else is a popover, a sheet or a panel over it.
 
 | Old hash | New destination |
 |---|---|
-| bare URL, Home section anchors, `#launch` | `#floor` |
+| bare URL, Home section anchors, `#launch` | `#floor` (`#home` since #301) |
 | `#workspace` | `#floor`, agent panel docked |
 | `#attention`, `#factories` | `#floor` |
 | `#settings` | `#floor/connections` |
 | `#skills`, `#settings/preferences` | `#floor/agent` |
 | `#terminal` | `#floor` (the terminal is unrouted; its code is kept) |
-| any unknown hash | `#floor` |
+| any unknown hash | `#floor` (`#home` since #301) |
 
-**Home (#271, after S9).** `#home` opens a Home page again, now in front of the Floor rather than a long scroll: the brand in the top bar links it and ⌘K has "Home". It shows the Floor's own Next line, counts and sign-ins on an interactive grid, with "Open the Floor" as its one Lava action and "Tell the agent what to validate" opening the composer. `#home/<overlay>` opens Connections, Agent or Guardrails over it; a run is only ever focused on the Floor. The bare URL still opens the Floor (the owner may flip that). See `frontend/DESIGN.md` (Home) and `project-knowhow/home-271.md`.
+**Home is the default (#301).** The owner flipped it: the bare URL opens `#home`, and so does every bare hash in the table that went to the default (the old Home's anchors, `#launch`, an unknown hash). Under `#floor` nothing changed: `#floor/launch` or `#floor/<unknown>` still opens the Floor, and the other rows keep their destinations. While the first-run walkthrough's stage is up, Home's one Lava reads "Start the walkthrough" and opens the Floor, where the stage is.
+
+**Home (#271, after S9).** `#home` opens a Home page again, now in front of the Floor rather than a long scroll: the brand in the top bar links it and ⌘K has "Home". It shows the Floor's own Next line, counts and sign-ins on an interactive grid, with "Open the Floor" as its one Lava action and "Tell the agent what to validate" opening the composer. `#home/<overlay>` opens Connections, Agent or Guardrails over it; a run is only ever focused on the Floor. The bare URL opens Home since #301 (above). See `frontend/DESIGN.md` (Home) and `project-knowhow/home-271.md`.
 
 ### 2.2 Home and Launch: merge, then drop the routes
 

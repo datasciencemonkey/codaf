@@ -134,8 +134,9 @@ describe("FloorShell", () => {
     vi.spyOn(window, "focus").mockImplementation(() => undefined);
     const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
     try {
+      // On Home, the bare URL's page (#301): where a tab left in the background most likely is
       const api = createFakeApi("runsInFlight");
-      renderFloor(api, "#floor/agent");
+      renderFloor(api, "#home/agent");
       const sheet = await screen.findByRole("dialog", { name: "Agent" });
       const notify = await within(sheet).findByRole("switch", { name: "Notify me" });
       expect(notify.getAttribute("aria-checked")).toBe("false");
@@ -150,13 +151,14 @@ describe("FloorShell", () => {
       await act(async () => window.dispatchEvent(new Event("focus")));
       await waitFor(() => expect(shown.map((n) => [n.title, n.body])).toEqual([["PartyFact · Run 08 needs you", "acme/connector: the agent asked you a question."]]));
 
-      // A click brings the owner to that card, with the sheet closed
+      // A click brings the owner to that card on the Floor, with the sheet closed
       hasFocus.mockReturnValue(true);
       await act(async () => {
         shown[0].onclick?.();
         await new Promise((r) => setTimeout(r, 0));
       });
       expect(screen.queryByRole("dialog", { name: "Agent" })).toBeNull();
+      expect(window.location.hash).toBe("#floor");
       await waitFor(() => expect(document.activeElement?.id).toBe("fp-card-question-run_08conn"));
     } finally {
       vi.unstubAllGlobals();

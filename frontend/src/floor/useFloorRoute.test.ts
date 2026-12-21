@@ -4,8 +4,9 @@ import { floorHash, parseFloorHash } from "./floorRoute";
 import { useFloorRoute } from "./useFloorRoute";
 
 // Floorplan spec §2.1: the Floor's paths and query, and the legacy redirect map. Since S9 (#249)
-// every URL opens the Floor, so the map applies to bare hashes (#settings → #floor/connections)
-// as it did under #floor (#floor/settings).
+// the map applies to bare hashes (#settings → #floor/connections) as it does under #floor
+// (#floor/settings). Since #301 the bare URL opens Home, and so does every bare hash that went
+// to the default (the retired Launch, the old Home's anchors, anything unknown).
 
 describe("the Floor's hash", () => {
   it("reads paths and the query, and writes them back the same way", () => {
@@ -29,12 +30,19 @@ describe("the Floor's hash", () => {
     expect(parseFloorHash("#floor").canonical).toBe("#floor");
   });
 
-  it("redirects every legacy hash, bare or under #floor, to its Floor destination (§2.1 table)", () => {
+  it("redirects every legacy hash, bare or under #floor, to its destination (§2.1 table)", () => {
     const table: [string, string, boolean][] = [
-      ["", "#floor", false],
-      ["#", "#floor", false],
-      ["#launch", "#floor", false],
-      ["#tracks", "#floor", false],
+      // The default is Home (#301): the bare URL, and every bare hash that went to the default
+      ["", "#home", false],
+      ["#", "#home", false],
+      ["#?fake=firstRun", "#home?fake=firstRun", false],
+      ["#launch", "#home", false],
+      ["#tracks", "#home", false],
+      ["#no-such-view", "#home", false],
+      // A name on Object.prototype is unknown too, not a table row
+      ["#constructor", "#home", false],
+      // A filter or a grouping is about the runs: it stays on the Floor (#271)
+      ["#?repo=acme%2Fconnector", "#floor?repo=acme%2Fconnector", false],
       ["#workspace", "#floor", true],
       ["#attention", "#floor", false],
       ["#factories", "#floor", false],
@@ -46,7 +54,9 @@ describe("the Floor's hash", () => {
       ["#preferences", "#floor/agent", false],
       ["#settings/preferences", "#floor/agent", false],
       ["#terminal", "#floor", false],
-      ["#no-such-view", "#floor", false],
+      // Under #floor nothing changed: the old defaults stay on the Floor
+      ["#floor/launch", "#floor", false],
+      ["#floor/no-such-view", "#floor", false],
       ["#floor/settings", "#floor/connections", false],
       ["#floor/workspace", "#floor", true],
       ["#floor/settings?fake=firstRun", "#floor/connections?fake=firstRun", false],
@@ -61,7 +71,7 @@ describe("the Floor's hash", () => {
 });
 
 describe("Home's hash (#271)", () => {
-  it("opens Home at #home, keeps the query, and leaves the bare URL on the Floor", () => {
+  it("opens Home at #home and keeps the query; a run is focused on the Floor", () => {
     const home = parseFloorHash("#home?fake=prShipped");
     expect(home.route).toMatchObject({ home: true, focusedRunId: null, overlay: null, fake: "prShipped" });
     expect(home.canonical).toBe("#home?fake=prShipped");
@@ -69,9 +79,6 @@ describe("Home's hash (#271)", () => {
     expect(parseFloorHash("#home/connections").canonical).toBe("#home/connections");
     // A run is only ever focused on the Floor
     expect(parseFloorHash("#home/run/run_05").canonical).toBe("#floor/run/run_05");
-    // S9's default stands: the bare URL and the retired Launch still open the Floor
-    expect(parseFloorHash("").route.home).toBeUndefined();
-    expect(parseFloorHash("#launch").canonical).toBe("#floor");
   });
 });
 

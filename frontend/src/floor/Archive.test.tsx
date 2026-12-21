@@ -176,8 +176,8 @@ describe("Archive", () => {
     await waitFor(() => expect(within(page).getAllByRole("listitem")).toHaveLength(9));
   });
 
-  it("opens from the command palette, and says when nothing is archived", async () => {
-    renderFloor(createFakeApi("runsInFlight"), "#floor");
+  it("opens from the command palette, says when nothing is archived, and the brand still goes Home", async () => {
+    const { container } = renderFloor(createFakeApi("runsInFlight"), "#floor");
     await settled();
     expect(screen.queryByRole("link", { name: /^Archive ·/ })).toBeNull();
     fireEvent.keyDown(window, { key: "k", metaKey: true });
@@ -185,5 +185,7 @@ describe("Archive", () => {
     const page = await archivePage();
     expect(window.location.hash).toBe("#floor/archive");
     expect(await within(page).findByText("Nothing is archived. Finished runs you archive wait here.")).toBeTruthy();
+    const bar = container.querySelector("header.fp-bar") as HTMLElement;
+    expect(within(bar).getByRole("link", { name: "PartyFact" }).getAttribute("href")).toBe("#home");
   });
 });

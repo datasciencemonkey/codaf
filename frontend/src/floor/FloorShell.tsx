@@ -137,7 +137,8 @@ export function FloorShell() {
     onOpen: (n: FloorNotice) => {
       if ("run" in n.open) return navigate({ overlay: null, focusedRunId: n.open.run });
       const { card } = n.open;
-      navigate({ overlay: null, focusedRunId: null, archive: undefined });
+      // Needs you is on the Floor: from Home or the Archive page, go there first
+      navigate({ overlay: null, focusedRunId: null, archive: undefined, home: undefined });
       // After the closed overlay gives the Floor back
       window.setTimeout(() => reviewNeedsYou(card), 0);
     },
@@ -163,7 +164,7 @@ export function FloorShell() {
 
   // Home (#271): the brand links it; its second action opens the agent's composer, which is on
   // the Floor's first-run stage while the tutorial holds the panel
-  const homeHref = floorHash({ ...route, home: true, focusedRunId: null, overlay: null });
+  const homeHref = floorHash({ ...route, home: true, focusedRunId: null, overlay: null, archive: undefined });
   const askAgent = () => {
     if (openAgentComposer()) return;
     navigate({ home: undefined });
@@ -237,6 +238,7 @@ export function FloorShell() {
             connections={summary}
             notice={session.notice}
             floorHref={floorHash({ ...route, home: undefined, overlay: null })}
+            walkthrough={firstRun.stage}
             onAction={act}
             onDismissNotice={session.dismissNotice}
             onOpenConnections={() => navigate({ overlay: "connections" })}

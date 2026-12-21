@@ -17,6 +17,8 @@ const byId = (id: string) => approvals.find((a) => a.approval_id === id)!;
 const kind = (k: ApprovalView["kind"]) => approvals.find((a) => a.kind === k)!;
 
 function renderCard(approval: ApprovalView, decision: Decision = { ok: true, verb: "allowed", launched: [] }) {
+  // The card is in the Floor's Needs you (the bare URL is Home since #301)
+  window.history.replaceState(null, "", "#floor");
   const onDecide = vi.fn<(a: DecisionAction) => Promise<Decision>>().mockResolvedValue(decision);
   const onOpenRun = vi.fn();
   const view = render(
