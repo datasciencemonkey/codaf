@@ -1,0 +1,1025 @@
+"""Auto-registered read-only routes that fill the Floorplan view models (#198).
+
+* ``GET /api/floor`` → ``RunsView`` (``?repo=owner/name``, ``?shipped_cursor=``)
+* ``GET /api/floor/runs/{run_id}`` → ``RunView``
+* ``GET /api/approvals`` → ``list[ApprovalView]``
+* ``GET /api/connections`` → ``ConnectionsView``
+* ``GET /api/agent`` → ``AgentView``
+* ``GET /api/conversation`` → ``ConversationView`` (the owner's latest conversation; ``?before=``)
+
+Thin compositions of the tables and services the legacy routes already read: the legacy routes
+and their JSON are unchanged, because the old UI still reads them. Untrusted run results are
+re-validated through the same helpers as ``/api/runs`` and ``/api/attention``. Values that do
+not exist yet are null, never invented: the Sandbox URL, the Omni session and the trace link
+(until the Omni work lands), and in-flight device flows (only their start calls return them).
+Guarded like every route by ``TrustBoundaryMiddleware``; owner-scoped like their siblings
+(conversations, skills and preferences filter on the owner, as their legacy routes do).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Query, Request
+
+from codaf.api.attention import (
+    INJECTION_RUN_LIMIT,
+    INJECTION_WINDOW,
+    judge_flags_and_totals,
+    latest_worker_heartbeat,
+    proposal_issues,
+)
+from codaf.api.runs import _run_results, _secure_code_signed_out
+from codaf.api.views import (
+    AgentReadiness,
+    AgentView,
+    ApprovalCommand,
+    ApprovalFlag,
+    ApprovalProposal,
+    ApprovalQuestion,
+    ApprovalToolWrite,
+    ApprovalView,
+    BuiltinSkills,
+    ConnectionsView,
+    ConversationView,
+    DatabricksBackground,
+    DatabricksConnection,
+    EvidencePackView,
+    GitHubConnection,
+    Guardrails,
+    NeedsYou,
+    OwnerView,
+    PreferenceView,
+    ProposedRun,
+    PullRequestLink,
+    RepoSummary,
+    RunOutcome,
+    RunsView,
+    RunView,
+    SandboxLink,
+    SkillAdditionView,
+    SkillFile,
+    SkillsLocation,
+    SkillView,
+    TurnView,
+    WorkerView,
+)
+from codaf.auth.secure_code import SecureCodeError, sign_in_for
+from codaf.bootstrap.verifier import inspect_installed_tools
+from codaf.db.pool import request_db_connection
+from codaf.db.repos import MAIN_AGENT_INTAKE_SOURCE, MAX_PENDING_PROPOSALS
+from codaf.execution import approvals
+from codaf.execution.artifacts import safe_read_input_question
+from codaf.github.links import _trusted_repo_base
+from codaf.github.vault import DEFAULT_GITHUB_HOST
+from codaf.memory.preferences import PreferenceStore
+from codaf.skills import store
+from codaf.skills.bundle import parse_frontmatter
+from codaf.skills.databricks import ALL_DATABRICKS_SKILLS, DATABRICKS_SKILLS_ROOT
+from codaf.skills.partner import ALL_PARTNER_SKILLS, PARTNER_SKILLS_ROOT
+from codaf.skills.service import skills_access
+
+router = APIRouter(tags=["floorplan"])
+
+SHIPPED_PAGE = 20
+STOPPED_LIMIT = 50
+CONVERSATION_PAGE = 25
+_ACTIVE = frozenset(
+    {"queued", "dispatched", "running", "publishing", "awaiting_input", "paused_auth"}
+)
+_WORKING = frozenset({"queued", "dispatched", "running", "publishing"})
+_SHIPPED = frozenset({"in_review", "done"})
+_RETRYABLE = frozenset({"needs_human", "failed"})
+_STOPPED_NEEDS_YOU = frozenset({"needs_human", "failed"})
+_NEEDS_SIGN_IN = frozenset({"dispatched", "running"})
+_TRACKS = frozenset({"connected_isv", "mcpm", "built_on", "delta_sharing"})
+_PR_NUMBER = re.compile(r"/pull/([0-9]{1,9})$")
+_CURSOR = re.compile(r"^[0-9]{1,12}$")
+SIGN_IN_FIRST = "Sign in with a code first."
+CHOOSE_LOCATION_FIRST = "Choose where skills are stored first."
+AGENT_NOT_SET_UP = "The agent isn't set up on this install."
+SECURE_CODE_UNAVAILABLE = "Sign-in with a code isn't available on this app."
+# The bay number: the run's place in start order, the same expression in every query
+_SEQ = (
+    "(SELECT COUNT(*) FROM codaf.runs o "
+    "WHERE (o.started_at, o.run_id) <= (r.started_at, r.run_id))"
+)
+
+
+def _iso(value: Any) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+def _owner(request: Request) -> str:
+    return str(request.scope["state"]["owner_user"])
+
+
+def _github_host(request: Request) -> str:
+    vault = getattr(request.app.state, "github_vault", None)
+    return str(getattr(vault, "host", None) or DEFAULT_GITHUB_HOST)
+
+
+def _repo_url(repo: str | None, host: str) -> str | None:
+    return _trusted_repo_base(repo, host)
+
+
+# --- Runs ------------------------------------------------------------------------------------
+# The base row of every run (runs + factory + ticket + newest Sandbox attempt), cheap enough to
+# read for all of them: it picks the Floor's runs and counts the repo chips. The events-derived
+# columns are read only for the runs shown.
+_BASE_SQL = f"""
+    SELECT r.run_id, r.state, r.target, r.harness, r.attempt, r.pr_url, r.pr_number, r.summary,
+           r.run_folder, r.started_at, r.ended_at, r.last_event_at,
+           f.config ->> 'repo', f.config ->> 'intent', f.config ->> 'track', t.title,
+           {_SEQ},
+           NOT EXISTS (
+               SELECT 1 FROM codaf.runs newer
+               WHERE newer.factory_id = r.factory_id AND newer.issue_number = r.issue_number
+                 AND newer.attempt > r.attempt
+           ),
+           a.sandbox_name, a.state, a.created_at, a.launched_at, a.result_at, a.deleted_at
+    FROM codaf.runs r
+    JOIN codaf.factories f ON f.factory_id = r.factory_id
+    LEFT JOIN codaf.tickets t
+      ON t.factory_id = r.factory_id AND t.issue_number = r.issue_number
+    LEFT JOIN LATERAL (
+        SELECT sandbox_name, state, created_at, launched_at, result_at, deleted_at
+        FROM codaf.sandbox_attempts sa WHERE sa.run_id = r.run_id
+        ORDER BY sa.created_at DESC LIMIT 1
+    ) a ON TRUE
+"""  # noqa: S608 (the f-string only splices the constant _SEQ)
+_BASE_KEYS = (
+    "run_id", "state", "target", "harness", "attempt", "pr_url", "pr_number", "summary",
+    "run_folder", "started_at", "ended_at", "last_event_at", "repo", "intent", "track", "title",
+    "seq", "latest", "sandbox_name", "sandbox_state", "sandbox_created_at", "launched_at",
+    "result_at", "deleted_at",
+)
+_DETAIL_SQL = """
+    SELECT r.run_id, ev.newest_at, COALESCE(ev.n, 0), rr.data, ep.data
+    FROM codaf.runs r
+    LEFT JOIN LATERAL (
+        SELECT MAX(e.at) AS newest_at, COUNT(*) FILTER (WHERE e.type <> 'evidence_files') AS n
+        FROM codaf.events e WHERE e.run_id = r.run_id
+    ) ev ON TRUE
+    LEFT JOIN LATERAL (
+        SELECT e.data FROM codaf.events e
+        WHERE e.run_id = r.run_id AND e.type = 'run_results' AND e.source = 'run_folder'
+        ORDER BY e.event_id DESC LIMIT 1
+    ) rr ON TRUE
+    LEFT JOIN LATERAL (
+        SELECT e.data FROM codaf.events e
+        WHERE e.run_id = r.run_id AND e.type = 'evidence_pack' AND e.source = 'worker'
+        ORDER BY e.event_id DESC LIMIT 1
+    ) ep ON TRUE
+    WHERE r.run_id = ANY(%s::text[])
+"""
+
+
+def _sign_in_required(row: dict[str, Any], signed_out: bool) -> bool:
+    # As /api/runs: a live Sandbox run cannot finish while the secure-code sign-in is gone
+    return signed_out and row["target"] == "sandbox" and row["state"] in _NEEDS_SIGN_IN
+
+
+def _needs_you_reason(row: dict[str, Any], signed_out: bool) -> str | None:
+    if not row["latest"]:
+        return None  # a newer attempt of the same ticket carries on
+    if row["state"] == "awaiting_input":
+        return "approval"
+    if row["state"] == "paused_auth" or _sign_in_required(row, signed_out):
+        return "sign_in"
+    return "stopped" if row["state"] in _STOPPED_NEEDS_YOU else None
+
+
+def _group(row: dict[str, Any], signed_out: bool) -> str:
+    """The Floor section, first match wins (``RunView``'s docstring)."""
+    if _needs_you_reason(row, signed_out) is not None:
+        return "needs_you"
+    if row["state"] in _WORKING:
+        return "working"
+    if row["state"] in _SHIPPED and row["pr_url"]:
+        return "shipped"
+    return "stopped"
+
+
+def _stage(row: dict[str, Any]) -> str:
+    state = row["state"]
+    if row["pr_url"]:
+        return "shipped"
+    if state == "publishing":
+        return "publishing"
+    if state in {"running", "awaiting_input"}:
+        return "working"
+    if state == "dispatched":
+        return "sandbox"
+    if state == "queued":
+        return "queued"
+    # A stopped run: the furthest its Sandbox attempt got
+    if row["result_at"] is not None:
+        return "publishing"
+    if row["launched_at"] is not None:
+        return "working"
+    return "sandbox" if row["sandbox_name"] is not None else "queued"
+
+
+def _sandbox(row: dict[str, Any]) -> SandboxLink | None:
+    if row["sandbox_name"] is None:
+        return None
+    if row["deleted_at"] is not None:
+        state = "deleted"
+    elif row["sandbox_state"] == "created":
+        state = "starting"
+    else:
+        state = "running"
+    return SandboxLink(
+        name=str(row["sandbox_name"]), state=state, url=None, deleted_at=_iso(row["deleted_at"])
+    )
+
+
+def _pr(row: dict[str, Any]) -> PullRequestLink | None:
+    url = row["pr_url"]
+    if not isinstance(url, str) or not url.startswith("https://"):
+        return None
+    number = row["pr_number"]
+    if number is None:
+        match = _PR_NUMBER.search(url)
+        if match is None:
+            return None
+        number = int(match.group(1))
+    state = {"closed_unmerged": "closed", "done": "merged"}.get(row["state"], "open")
+    return PullRequestLink(url=url, number=int(number), state=state)
+
+
+def _run_view(
+    row: dict[str, Any],
+    detail: tuple[Any, ...] | None,
+    *,
+    signed_out: bool,
+    queue_position: int | None,
+    approval_ids: list[str],
+    github_host: str,
+) -> RunView:
+    newest_at, event_count, results_data, evidence_data = detail or (None, 0, None, None)
+    results = _run_results(
+        state=str(row["state"]),
+        target=str(row["target"]),
+        worker_summary=row["summary"],
+        pr_url=row["pr_url"],
+        data=results_data,
+        signed_out=signed_out,
+        run_id=str(row["run_id"]),
+        evidence=evidence_data,
+    )
+    reason = _needs_you_reason(row, signed_out)
+    last_event = max(
+        (t for t in (row["last_event_at"], newest_at) if t is not None), default=None
+    )
+    return RunView(
+        run_id=row["run_id"],
+        seq=int(row["seq"]),
+        repo=row["repo"],
+        repo_url=_repo_url(row["repo"], github_host),
+        intent=row["intent"] or "",
+        title=row["title"],
+        track=row["track"] if row["track"] in _TRACKS else None,
+        agent=row["harness"],
+        state=row["state"],
+        stage=_stage(row),
+        queue_position=queue_position,
+        attempt=int(row["attempt"]),
+        created_at=row["started_at"].isoformat(),
+        started_at=_iso(row["sandbox_created_at"]),
+        ended_at=_iso(row["ended_at"]),
+        last_event_at=_iso(last_event),
+        event_count=int(event_count),
+        sandbox=_sandbox(row),
+        omni_session=None,
+        trace_url=None,
+        pr=_pr(row),
+        needs_you=(
+            None
+            if reason is None
+            else NeedsYou(reason=reason, approval_ids=approval_ids if reason == "approval" else [])
+        ),
+        outcome=RunOutcome(summary=results["summary"], reason=results["reason"]),
+        guardrails=Guardrails(
+            hook_denials_total=results["hook_denials_total"],
+            judge_blocked_total=results["judge_blocked_total"],
+            judge_flagged_total=results["judge_flags_total"] - results["judge_blocked_total"],
+            hook_denials=results["hook_denials"],
+            judge_flags=results["judge_flags"],
+        ),
+        evidence=(
+            None if results["evidence"] is None else EvidencePackView(**results["evidence"])
+        ),
+        can_cancel=row["state"] in _ACTIVE,
+        can_retry=row["latest"] and row["state"] in _RETRYABLE,
+    )
+
+
+async def _run_approval_ids(conn: Any, run_ids: list[str]) -> dict[str, list[str]]:
+    """The ``ApprovalView`` ids an awaiting run is waiting on: its pending blocked commands, or
+    its question when it has none (the same split as ``/api/approvals``)."""
+    cur = await conn.execute(
+        """
+        SELECT a.run_id, a.request_id, a.status
+        FROM codaf.run_approval_requests a
+        WHERE a.run_id = ANY(%s::text[])
+        ORDER BY a.request_id
+        """,
+        (run_ids,),
+    )
+    ids: dict[str, list[str]] = {}
+    for run_id, request_id, status in await cur.fetchall():
+        pending = ids.setdefault(str(run_id), [])
+        if status == "pending":
+            pending.append(f"command:{int(request_id)}")
+    return {r: ids.get(r, [f"question:{r}"]) for r in run_ids}
+
+
+async def _run_views(
+    request: Request, conn: Any, rows: list[dict[str, Any]], queue: dict[str, int]
+) -> list[RunView]:
+    ids = [str(r["run_id"]) for r in rows]
+    cur = await conn.execute(_DETAIL_SQL, (ids,))
+    details = {str(d[0]): tuple(d[1:]) for d in await cur.fetchall()}
+    awaiting = [str(r["run_id"]) for r in rows if r["state"] == "awaiting_input"]
+    approval_ids = await _run_approval_ids(conn, awaiting) if awaiting else {}
+    signed_out = await _secure_code_signed_out(request)
+    host = _github_host(request)
+    return [
+        _run_view(
+            r,
+            details.get(str(r["run_id"])),
+            signed_out=signed_out,
+            queue_position=queue.get(str(r["run_id"])),
+            approval_ids=approval_ids.get(str(r["run_id"]), []),
+            github_host=host,
+        )
+        for r in rows
+    ]
+
+
+def _queue_positions(rows: Iterable[dict[str, Any]]) -> dict[str, int]:
+    queued = sorted((r for r in rows if r["state"] == "queued"), key=lambda r: r["seq"])
+    return {str(r["run_id"]): i for i, r in enumerate(queued, start=1)}
+
+
+def _repo_summaries(
+    rows: list[dict[str, Any]], signed_out: bool, host: str
+) -> list[RepoSummary]:
+    by_repo: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        s = by_repo.setdefault(
+            r["repo"], {"needs_you": 0, "working": 0, "shipped": 0, "last_event_at": None}
+        )
+        group = _group(r, signed_out)
+        if group != "stopped":
+            s[group] += 1
+        if s["last_event_at"] is None or r["last_event_at"] > s["last_event_at"]:
+            s["last_event_at"] = r["last_event_at"]
+    # Chip order (spec §2.3): needs-you count, then working count, then latest activity
+    ordered = sorted(
+        by_repo.items(),
+        key=lambda kv: (
+            -kv[1]["needs_you"], -kv[1]["working"], -kv[1]["last_event_at"].timestamp()
+        ),
+    )
+    return [
+        RepoSummary(
+            repo=repo,
+            repo_url=_repo_url(repo, host),
+            needs_you=s["needs_you"],
+            working=s["working"],
+            shipped=s["shipped"],
+            last_event_at=_iso(s["last_event_at"]),
+        )
+        for repo, s in ordered
+    ]
+
+
+@router.get("/api/floor", response_model=RunsView)
+async def floor(
+    request: Request,
+    repo: str | None = Query(default=None, max_length=200),
+    shipped_cursor: str | None = Query(default=None, max_length=12),
+) -> RunsView:
+    if shipped_cursor is not None and not _CURSOR.fullmatch(shipped_cursor):
+        raise HTTPException(status_code=422, detail="Invalid shipped_cursor")
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        cur = await conn.execute(_BASE_SQL + " ORDER BY r.started_at DESC, r.run_id DESC")
+        every = [dict(zip(_BASE_KEYS, row, strict=True)) for row in await cur.fetchall()]
+        signed_out = await _secure_code_signed_out(request)
+        rows = [r for r in every if repo is None or r["repo"] == repo]
+        groups = {str(r["run_id"]): _group(r, signed_out) for r in rows}
+        shipped = [r for r in rows if groups[str(r["run_id"])] == "shipped"]
+        if shipped_cursor is not None:
+            shipped = [r for r in shipped if int(r["seq"]) < int(shipped_cursor)]
+        page = shipped[:SHIPPED_PAGE]
+        if shipped_cursor is None:
+            stopped = [r for r in rows if groups[str(r["run_id"])] == "stopped"][:STOPPED_LIMIT]
+            unfinished = [r for r in rows if groups[str(r["run_id"])] in {"needs_you", "working"}]
+            picked = {str(r["run_id"]) for r in (*unfinished, *stopped, *page)}
+            shown = [r for r in rows if str(r["run_id"]) in picked]
+        else:
+            shown = page
+        views = await _run_views(request, conn, shown, _queue_positions(every))
+    host = _github_host(request)
+    return RunsView(
+        runs=views,
+        repos=_repo_summaries(every, signed_out, host),
+        shipped_total=sum(1 for g in groups.values() if g == "shipped"),
+        shipped_cursor=str(page[-1]["seq"]) if len(shipped) > SHIPPED_PAGE else None,
+    )
+
+
+@router.get("/api/floor/runs/{run_id}", response_model=RunView)
+async def floor_run(run_id: str, request: Request) -> RunView:
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        cur = await conn.execute(_BASE_SQL + " WHERE r.run_id = %s", (run_id,))
+        row = await cur.fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        base = dict(zip(_BASE_KEYS, row, strict=True))
+        queue: dict[str, int] = {}
+        if base["state"] == "queued":
+            ahead = await conn.execute(
+                """
+                SELECT COUNT(*) FROM codaf.runs r
+                WHERE r.state = 'queued' AND (r.started_at, r.run_id) <= (%s, %s)
+                """,
+                (base["started_at"], run_id),
+            )
+            position = await ahead.fetchone()
+            queue = {run_id: int(position[0]) if position else 1}
+        [view] = await _run_views(request, conn, [base], queue)
+    return view
+
+
+# --- Approvals -------------------------------------------------------------------------------
+
+
+def _approval(
+    approval_id: str,
+    kind: str,
+    created_at: Any,
+    actions: list[str],
+    *,
+    run_id: str | None = None,
+    seq: int | None = None,
+    repo: str | None = None,
+    requires_hold: bool = False,
+    agent_text: str | None = None,
+    **payload: Any,
+) -> ApprovalView:
+    fields = {"proposal": None, "command": None, "tool_write": None, "question": None,
+              "flag": None, **payload}
+    return ApprovalView(
+        approval_id=approval_id,
+        kind=kind,
+        status="pending",
+        created_at=created_at.isoformat(),
+        decided_at=None,
+        run_id=run_id,
+        seq=seq,
+        repo=repo,
+        actions=actions,
+        requires_hold=requires_hold,
+        agent_text=agent_text,
+        receipt=None,
+        **fields,
+    )
+
+
+async def _proposal_approvals(conn: Any) -> list[ApprovalView]:
+    cur = await conn.execute(
+        """
+        SELECT i.intake_id, i.factory_id, i.body, i.created_at, f.config
+        FROM codaf.intake i
+        LEFT JOIN codaf.factories f ON f.factory_id = i.factory_id
+        WHERE i.source = %s AND i.state = 'queued'
+        ORDER BY i.intake_id DESC
+        LIMIT %s
+        """,
+        (MAIN_AGENT_INTAKE_SOURCE, MAX_PENDING_PROPOSALS),
+    )
+    rows = [
+        (int(r[0]), str(r[1]), issues, r[3], r[4] if isinstance(r[4], dict) else {})
+        for r in await cur.fetchall()
+        if (issues := proposal_issues(str(r[2]))) is not None
+    ]
+    if not rows:
+        return []
+    cur = await conn.execute(
+        """
+        SELECT factory_id, issue_number, title FROM codaf.tickets
+        WHERE factory_id = ANY(%s::text[]) AND issue_number = ANY(%s::int[])
+        """,
+        (sorted({r[1] for r in rows}), sorted({n for r in rows for n in r[2]})),
+    )
+    titles = {(str(t[0]), int(t[1])): t[2] for t in await cur.fetchall()}
+    out = []
+    for intake_id, factory_id, issues, created_at, config in rows:
+        repo = config.get("repo")
+        known = [n for n in issues if (factory_id, n) in titles]
+        out.append(
+            _approval(
+                f"proposal:{intake_id}",
+                "run_proposal",
+                created_at,
+                # The approve route needs every named ticket: a gone one leaves only Deny
+                ["approve", "deny"] if len(known) == len(issues) else ["deny"],
+                repo=repo,
+                proposal=ApprovalProposal(
+                    runs=[
+                        ProposedRun(
+                            repo=str(repo or ""),
+                            intent=str(config.get("intent") or ""),
+                            agent=config.get("harness") or "claude",
+                            title=titles[(factory_id, n)],
+                        )
+                        for n in known
+                    ]
+                ),
+            )
+        )
+    return out
+
+
+async def _command_approvals(conn: Any) -> list[ApprovalView]:
+    cur = await conn.execute(
+        f"""
+        SELECT a.request_id, a.run_id, a.tool, a.command, a.reason, a.approvable,
+               a.not_approvable_reason, a.created_at, {_SEQ}, f.config ->> 'repo'
+        FROM codaf.run_approval_requests a
+        JOIN codaf.runs r ON r.run_id = a.run_id
+        LEFT JOIN codaf.factories f ON f.factory_id = r.factory_id
+        WHERE a.status = 'pending' AND r.state = 'awaiting_input'
+        ORDER BY a.request_id
+        """  # noqa: S608
+    )
+    return [
+        _approval(
+            f"command:{int(row[0])}",
+            "command",
+            row[7],
+            ["approve", "deny"] if row[5] else ["deny"],
+            run_id=str(row[1]),
+            seq=int(row[8]),
+            repo=row[9],
+            requires_hold=bool(row[5]),
+            agent_text=row[4],
+            command=ApprovalCommand(
+                tool=str(row[2]),
+                command=str(row[3]),
+                # The app's own hash of the text, never one the agent supplied
+                command_sha256=approvals.command_sha256(str(row[3])),
+                approvable=bool(row[5]),
+                not_approvable_reason=row[6],
+            ),
+        )
+        for row in await cur.fetchall()
+    ]
+
+
+async def _question_approvals(request: Request, conn: Any) -> list[ApprovalView]:
+    cur = await conn.execute(
+        f"""
+        SELECT r.run_id, r.summary, r.run_folder, r.last_event_at, {_SEQ}, f.config ->> 'repo'
+        FROM codaf.runs r
+        LEFT JOIN codaf.factories f ON f.factory_id = r.factory_id
+        WHERE r.state = 'awaiting_input'
+          AND NOT EXISTS (SELECT 1 FROM codaf.run_approval_requests a WHERE a.run_id = r.run_id)
+        ORDER BY r.last_event_at DESC
+        """  # noqa: S608
+    )
+    allowed_root = getattr(request.app.state, "runs_root", None)
+    out = []
+    for run_id, summary, run_folder, last_event_at, seq, repo in await cur.fetchall():
+        question = (
+            safe_read_input_question(Path(run_folder), allowed_root=allowed_root)
+            if run_folder
+            else None
+        )
+        out.append(
+            _approval(
+                f"question:{run_id}",
+                "question",
+                last_event_at,
+                ["answer"],
+                run_id=str(run_id),
+                seq=int(seq),
+                repo=repo,
+                question=ApprovalQuestion(text=question or summary or ""),
+            )
+        )
+    return out
+
+
+async def _tool_write_approvals(conn: Any) -> list[ApprovalView]:
+    cur = await conn.execute(
+        """
+        SELECT m.approval_id, m.tool_name, m.args_json, m.args_sha256, m.mcp_service,
+               m.created_at, f.config ->> 'repo'
+        FROM codaf.mcp_write_approvals m
+        LEFT JOIN codaf.factories f ON f.factory_id = m.factory_id
+        WHERE m.status = 'pending'
+        ORDER BY m.created_at DESC
+        """
+    )
+    return [
+        _approval(
+            f"tool_write:{row[0]}",
+            "tool_write",
+            row[5],
+            ["approve", "deny"] if row[4] else ["deny"],
+            repo=row[6],
+            tool_write=ApprovalToolWrite(
+                tool_name=str(row[1]),
+                arguments_preview=json.dumps(row[2] or {}, indent=2, sort_keys=True),
+                arguments_sha256=str(row[3]),
+                mcp_service=row[4],
+            ),
+        )
+        for row in await cur.fetchall()
+    ]
+
+
+async def _flag_approvals(conn: Any) -> list[ApprovalView]:
+    # As the Attention Queue's `injection` cards (#157/#175): one per run, from the newest
+    # worker-recorded results event only. No route dismisses them yet, so no actions.
+    cur = await conn.execute(
+        f"""
+        SELECT latest.run_id, latest.at, latest.data, {_SEQ}, f.config ->> 'repo'
+        FROM (
+            SELECT DISTINCT ON (e.run_id) e.run_id, e.at, e.data
+            FROM codaf.events e
+            WHERE e.type = 'run_results' AND e.source = 'run_folder'
+              AND e.at > NOW() - %s::interval
+            ORDER BY e.run_id, e.event_id DESC
+        ) latest
+        JOIN codaf.runs r ON r.run_id = latest.run_id
+        LEFT JOIN codaf.factories f ON f.factory_id = r.factory_id
+        WHERE jsonb_typeof(latest.data -> 'judge_flags') = 'array'
+          AND latest.data -> 'judge_flags' <> '[]'::jsonb
+        ORDER BY latest.at DESC
+        LIMIT %s
+        """,  # noqa: S608
+        (INJECTION_WINDOW, INJECTION_RUN_LIMIT),
+    )
+    out = []
+    for run_id, at, data, seq, repo in await cur.fetchall():
+        flags, _total, _blocked = judge_flags_and_totals(data)
+        if not flags:
+            continue
+        top = min(flags, key=lambda f: (not f["blocked"], -(f["probability"] or -1)))
+        out.append(
+            _approval(
+                f"flag:{run_id}",
+                "flagged_content",
+                at,
+                [],
+                run_id=str(run_id),
+                seq=int(seq),
+                repo=repo,
+                flag=ApprovalFlag(
+                    source=top["tool"], probability=top["probability"], blocked=top["blocked"]
+                ),
+            )
+        )
+    return out
+
+
+@router.get("/api/approvals", response_model=list[ApprovalView])
+async def list_approvals(request: Request) -> list[ApprovalView]:
+    """Every pending decision, newest first."""
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        items = [
+            *await _proposal_approvals(conn),
+            *await _command_approvals(conn),
+            *await _question_approvals(request, conn),
+            *await _tool_write_approvals(conn),
+            *await _flag_approvals(conn),
+        ]
+    return sorted(items, key=lambda a: a.created_at, reverse=True)
+
+
+# --- Connections -----------------------------------------------------------------------------
+
+
+def _hostname(url: str) -> str:
+    return url.removeprefix("https://").removeprefix("http://").split("/", 1)[0]
+
+
+async def _background(service: Any) -> DatabricksBackground:
+    if service is None:
+        return DatabricksBackground(
+            state="unavailable", expires_at=None, unavailable_reason=SECURE_CODE_UNAVAILABLE
+        )
+    try:
+        status = await service.status()
+    except SecureCodeError as exc:
+        return DatabricksBackground(state="unavailable", expires_at=None,
+                                    unavailable_reason=exc.message)
+    if status["state"] == "signed_in":
+        expires = datetime.fromtimestamp(float(status["renews_until"]), UTC).isoformat()
+        return DatabricksBackground(state="on", expires_at=expires, unavailable_reason=None)
+    state = "expired" if status["state"] == "sign_in_again" else "off"
+    return DatabricksBackground(state=state, expires_at=None, unavailable_reason=None)
+
+
+@router.get("/api/connections", response_model=ConnectionsView)
+async def connections(request: Request) -> ConnectionsView:
+    settings = request.app.state.settings
+    bound = await request.app.state.install_owner.owner()
+    service = sign_in_for(request.app.state.broker)
+    workspace_host = _hostname(service.workspace_host) if service else settings.app_host
+    background = await _background(service)
+    vault = getattr(request.app.state, "github_vault", None)
+    gh = vault.status() if vault is not None else {}
+    if gh.get("authenticated"):
+        github_state = "connected"
+    elif gh.get("configured"):
+        github_state = "disconnected"
+    else:
+        github_state = "not_set_up"
+    missing = sorted(
+        name for name, tool in inspect_installed_tools().items()
+        if tool.get("required") and not tool.get("installed")
+    )
+    github_host = _hostname(_github_host(request))
+    return ConnectionsView(
+        owner=OwnerView(
+            user_name=bound.user_name if bound is not None else _owner(request), display_name=None
+        ),
+        workspace_host=workspace_host,
+        allowed_link_hosts=list(dict.fromkeys([github_host, workspace_host])),
+        dev_mode=bool(settings.dev_mode),
+        databricks=DatabricksConnection(background=background, flow=None),
+        github=GitHubConnection(state=github_state, login=gh.get("login"), flow=None),
+        missing_tools=missing,
+        ready_for_runs=(
+            background.state == "on" and github_state == "connected" and not missing
+        ),
+    )
+
+
+# --- Agent -----------------------------------------------------------------------------------
+
+
+@lru_cache(maxsize=1)
+def _builtin_skills() -> tuple[tuple[str, str, str, str], ...]:
+    """``(skill_id, name, description, source)`` of every vendored skill, from its SKILL.md."""
+    out = []
+    for root, skills, source in (
+        (DATABRICKS_SKILLS_ROOT, ALL_DATABRICKS_SKILLS, "builtin_databricks"),
+        (PARTNER_SKILLS_ROOT, ALL_PARTNER_SKILLS, "builtin_partner"),
+    ):
+        for skill in skills:
+            name, description = parse_frontmatter((root / skill / "SKILL.md").read_text())
+            out.append((skill, name, description, source))
+    return tuple(out)
+
+
+_PREF_ORIGIN = {"llm_suggested": "suggested_in_chat", "human_prefer": "added_by_you"}
+_PREF_STATUS = {"quarantined": "suggested", "active": "active"}
+
+
+async def _published_skills(access: Any, settings: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The UC schema's skills, or none when they can't be read (signed out, no schema yet)."""
+    if settings is None:
+        return []
+    try:
+        return await access.client().list_skills(settings["catalog"], settings["schema"])
+    except Exception:  # the Agent sheet still loads; the legacy Skills view shows the error
+        return []
+
+
+@router.get("/api/agent", response_model=AgentView)
+async def agent(request: Request) -> AgentView:
+    owner = _owner(request)
+    access = skills_access(request.app.state)
+    signed_in = await access.signed_in()
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        settings = await store.get_settings(conn, owner)
+        additions = await store.list_additions(conn, owner)
+        reviews = [
+            row
+            for a in additions
+            if a["status"] == "pending"
+            and (row := await store.get_addition(conn, owner, a["addition_id"])) is not None
+        ]
+        prefs = await PreferenceStore(conn).list_preferences(owner=owner)
+        cur = await conn.execute("SELECT factory_id, config ->> 'repo' FROM codaf.factories")
+        repos = {str(r[0]): r[1] for r in await cur.fetchall()}
+        heartbeat = await latest_worker_heartbeat(conn)
+    published = await _published_skills(access, settings) if signed_in else []
+
+    task = getattr(request.app.state, "skills_publish_task", None)
+    running = task is not None and hasattr(task, "done") and not task.done()
+    builtin_on = settings is not None and settings["vendored_status"] == "published"
+    builtin_state = "turning_on" if running else ("on" if builtin_on else "off")
+    builtin = _builtin_skills()
+    builtin_ids = {s[0] for s in builtin}
+    added_names = {a["published_name"] for a in additions if a["published_name"]}
+    skills = [
+        SkillView(skill_id=skill_id, name=name, description=description, source=source,
+                  status="in_use" if builtin_on else "off", status_reason=None, can_remove=False)
+        for skill_id, name, description, source in builtin
+    ]
+    for row in sorted(published, key=lambda r: str(r.get("name") or "")):
+        full = str(row.get("name") or "").removeprefix("skills/")
+        if not full or full.rsplit(".", 1)[-1] in builtin_ids or full in added_names:
+            continue
+        skills.append(
+            SkillView(
+                skill_id=full,
+                name=str(row.get("bundle_name") or full.rsplit(".", 1)[-1]),
+                description=str(row.get("description") or ""),
+                source="unity_catalog",
+                status="in_use" if row.get("finalize_time") else "off",
+                status_reason=None,
+                can_remove=False,
+            )
+        )
+    for a in additions:
+        if a["status"] not in {"published", "publishing", "failed"}:
+            continue
+        skills.append(
+            SkillView(
+                skill_id=a["addition_id"],
+                name=a["skill_name"],
+                description=a["description"],
+                source="added",
+                status={"published": "in_use", "failed": "failed"}.get(a["status"], "off"),
+                status_reason=a["failure_reason"] if a["status"] == "failed" else None,
+                can_remove=a["status"] == "published",
+            )
+        )
+    if not signed_in:
+        blocked: str | None = SIGN_IN_FIRST
+    elif settings is None:
+        blocked = CHOOSE_LOCATION_FIRST
+    else:
+        blocked = None
+    worker = getattr(request.app.state, "worker", None)
+    main_agent = getattr(request.app.state, "main_agent", None)
+    ready = main_agent is not None or getattr(request.app.state, "orchestrator", None) is not None
+    return AgentView(
+        agent=AgentReadiness(ready=ready, not_ready_reason=None if ready else AGENT_NOT_SET_UP),
+        skills=skills,
+        builtin=BuiltinSkills(
+            state=builtin_state,
+            count=len(builtin),
+            can_turn_on=blocked is None and builtin_state == "off",
+            blocked_reason=blocked if builtin_state == "off" else None,
+            destination=f"{settings['catalog']}.{settings['schema']}" if settings else None,
+        ),
+        skills_location=SkillsLocation(
+            catalog=settings["catalog"] if settings else None,
+            schema=settings["schema"] if settings else None,
+            can_write=signed_in,
+            blocked_reason=None if signed_in else SIGN_IN_FIRST,
+        ),
+        pending_skills=[
+            SkillAdditionView(
+                addition_id=r["addition_id"],
+                name=r["skill_name"],
+                description=r["description"],
+                source_kind=r["source_kind"],
+                source_ref=r["source_ref"],
+                files=[SkillFile(path=f["path"], size=int(f["size"])) for f in r["files"]],
+                skill_md=r.get("skill_md") or "",
+                status="pending",
+                status_reason=None,
+            )
+            for r in reviews
+        ],
+        worker=WorkerView(
+            paused=bool(getattr(worker, "paused", False)),
+            online=heartbeat.online if heartbeat else None,
+            last_seen_at=_iso(heartbeat.last_seen) if heartbeat else None,
+        ),
+        preferences=[
+            PreferenceView(
+                preference_id=str(p["pref_id"]),
+                text=str(p["value_text"]),
+                origin=_PREF_ORIGIN.get(str(p["source_type"]), "learned"),
+                origin_text=p["raw_signal"],
+                scope_repo=repos.get(str(p["factory_id"])) if p["scope"] == "factory" else None,
+                status=_PREF_STATUS.get(str(p["status"]), "replaced"),
+            )
+            for p in prefs
+        ],
+    )
+
+
+# --- Conversation ----------------------------------------------------------------------------
+
+
+# An older-turns cursor is URL-safe: `<first envelope time, epoch microseconds>~<surface id>`
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_TURN_CURSOR = re.compile(r"^([0-9]{1,17})~([A-Za-z0-9_-]{1,128})$")
+
+
+def _turn_cursor(first_at: datetime, surface_id: str) -> str:
+    return f"{(first_at - _EPOCH) // timedelta(microseconds=1)}~{surface_id}"
+
+
+def _parse_turn_cursor(before: str) -> tuple[datetime, str]:
+    match = _TURN_CURSOR.fullmatch(before)
+    if match is None:
+        raise HTTPException(status_code=422, detail="Invalid before cursor")
+    return _EPOCH + timedelta(microseconds=int(match.group(1))), match.group(2)
+
+
+@router.get("/api/conversation", response_model=ConversationView)
+async def conversation(
+    request: Request, before: str | None = Query(default=None, max_length=200)
+) -> ConversationView:
+    """The owner's latest conversation (one conversation per owner comes later): each A2UI
+    surface is the owner's prompt and the agent's newest envelope for it."""
+    cursor = _parse_turn_cursor(before) if before is not None else None
+    owner = _owner(request)
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        cur = await conn.execute(
+            """
+            SELECT conversation_id FROM codaf.conversations
+            WHERE launched_by = %s ORDER BY updated_at DESC, conversation_id DESC LIMIT 1
+            """,
+            (owner,),
+        )
+        row = await cur.fetchone()
+        if row is None:
+            return ConversationView(
+                conversation_id=None, turns=[], older_cursor=None, in_flight_turn_id=None
+            )
+        conversation_id = str(row[0])
+        cur = await conn.execute(
+            """
+            SELECT surface_id, prompt, envelope_json, first_at FROM (
+                SELECT DISTINCT ON (surface_id) surface_id, prompt, envelope_json,
+                       MIN(created_at) OVER (PARTITION BY surface_id) AS first_at
+                FROM codaf.a2ui_surfaces
+                WHERE conversation_id = %s AND launched_by = %s
+                ORDER BY surface_id, envelope_seq DESC
+            ) s
+            WHERE %s::timestamptz IS NULL OR (s.first_at, s.surface_id) < (%s::timestamptz, %s)
+            ORDER BY s.first_at DESC, s.surface_id DESC
+            LIMIT %s
+            """,
+            (
+                conversation_id,
+                owner,
+                cursor[0] if cursor else None,
+                cursor[0] if cursor else None,
+                cursor[1] if cursor else "",
+                CONVERSATION_PAGE + 1,
+            ),
+        )
+        rows = await cur.fetchall()
+    page = list(reversed(rows[:CONVERSATION_PAGE]))
+    engine = getattr(request.app.state, "a2ui_engine", None)
+    turns: list[TurnView] = []
+    in_flight: str | None = None
+    for surface_id, prompt, envelope, first_at in page:
+        live = engine.get_surface(str(surface_id)) if engine is not None else None
+        streaming = live is not None and not live.completed
+        if streaming:
+            in_flight = str(surface_id)
+        common = {"created_at": first_at.isoformat(), "activity": None, "error": None,
+                  "approval_ids": [], "run_ids": []}
+        turns.append(TurnView(turn_id=f"{surface_id}:owner", role="owner", text=prompt or "",
+                              surface=None, status="done", started_at=None, **common))
+        turns.append(
+            TurnView(
+                turn_id=str(surface_id),
+                role="agent",
+                text=None,
+                surface=envelope if isinstance(envelope, dict) else json.loads(envelope),
+                status="streaming" if streaming else "done",
+                started_at=first_at.isoformat(),
+                **common,
+            )
+        )
+    oldest = page[0] if page else None
+    return ConversationView(
+        conversation_id=conversation_id,
+        turns=turns,
+        older_cursor=(
+            _turn_cursor(oldest[3], str(oldest[0]))
+            if oldest is not None and len(rows) > CONVERSATION_PAGE
+            else None
+        ),
+        in_flight_turn_id=in_flight,
+    )
