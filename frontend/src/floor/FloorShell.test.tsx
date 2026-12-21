@@ -33,7 +33,8 @@ describe("FloorShell", () => {
     await waitFor(() => expect(nextLine().textContent).toContain("7 runs are waiting for you."));
 
     const bar = container.querySelector("header.fp-bar") as HTMLElement;
-    expect(within(bar).getByText("PartyFact")).toBeTruthy();
+    // The app's one screen names itself: heading navigation starts at the product (#249)
+    expect(within(bar).getByRole("heading", { level: 1, name: "PartyFact" })).toBeTruthy();
     expect(
       within(bar).getByRole("button", { name: "Connections: Databricks background sign-in on, GitHub connected" })
     ).toBeTruthy();

@@ -236,11 +236,14 @@
   justify-content: flex-end;
 }
 
+/* The page's h1 (the app's one screen names itself, #249): no heading margins or size */
 .fp-brand {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
+  margin: 0;
+  font: inherit;
 }
 
 .fp-brand-mark {

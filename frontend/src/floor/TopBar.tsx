@@ -65,10 +65,10 @@ export function TopBar({
   return (
     <header className="fp-bar">
       <div className="fp-bar-start">
-        <span className="fp-brand">
+        <h1 className="fp-brand">
           <PartyFactMark className="fp-brand-mark" />
           <span className="fp-brand-name">PartyFact</span>
-        </span>
+        </h1>
         {devMode && <span className="fp-tag fp-dev">Dev mode</span>}
       </div>
       <div className="fp-bar-mid">

@@ -20,14 +20,19 @@ Builds on S0 (`floorplan-s0-201.md`) and S6 (`floorplan-s6-224.md`).
 
   | chunk | before | after |
   |---|---|---|
-  | entry JS `index-*.js` | 449.16 kB / 138.43 gzip | 225.43 kB / 70.24 gzip |
-  | entry CSS | 86.77 / 17.34 | 25.33 / 5.52 |
-  | Floor JS `FloorRoot-*.js` | 174.76 / 55.75 | 221.59 / 71.14 (A2UI, state and api code the old entry carried) |
-  | Floor CSS | 83.57 / 13.84 | 85.79 / 14.53 (the detector's sheet) |
+  | entry JS `index-*.js` | 449.16 kB / 138.43 gzip | 226.75 kB / 70.81 gzip |
+  | entry CSS | 86.77 / 17.34 | 25.55 / 5.56 |
+  | Floor JS `FloorRoot-*.js` | 174.76 / 55.75 | 221.02 / 70.92 (A2UI, state and api code the old entry carried) |
+  | Floor CSS | 83.57 / 13.84 | 85.81 / 14.53 (the detector's sheet) |
   | `xterm` (332.63 kB), `addon-fit`, `eventScene` | built | gone (nothing mounts them) |
 
 - **The `main.test.tsx` probe.** It imports the real entry with `fetch` stubbed to a promise that
   never settles and waits for `.fp-shell`: the shell must draw before any read lands.
+- **Now that the chunk is the whole app,** `main.tsx` wraps it in `LoadBoundary` (a failed fetch
+  says "PartyFact didn't load" with a Reload button; a failed dynamic import stays failed for the
+  page's life, so retrying in place is pointless) and sets `data-theme` from `initialPageTheme()`
+  before rendering (Home used to, from the entry; without it a dark owner saw a light page until
+  the chunk mounted). The top bar's brand is the page's `h1`.
 
 ## What went, what stayed, where things moved
 - **Deleted** (each with its tests): `App.tsx` (16 `App.*` tests), `AttentionQueue`, `SetupPanel`,
@@ -116,10 +121,34 @@ Builds on S0 (`floorplan-s0-201.md`) and S6 (`floorplan-s6-224.md`).
   exists in `ci.yml`, which an `fe-` branch may not edit. The file is now a forwarding shim that
   collects the first-session CUJ only under that env var; delete both together.
 
+## Where S9 departs from spec §7.5
+- **Secure-code states in real Chrome:** only the wrong confirmation code (tries left) survives,
+  in the first session. Sign-out deleting the encrypted credential row, "not enabled", a start
+  error and the 24 h "sign in again" are covered by the backend's secure-code tests and by
+  `ConnectionsPopover`/`DeviceCodeCard`/`useConnectionFlows` vitest, not through Chrome.
+- **The v1 loop's evidence pack and judge marks:** the first session collects a PR only (its
+  `dispatch_run` factory has no track, so no pack is built). The Floor's pack and guardrail
+  rendering is vitest (`ShippedRow`, `RunDetail`, `runs/evidence`); the pack's build and download
+  routes are backend tests.
+
 ## Gaps left for follow-ups
+- **The Marketplace target can't start a run from the Floor.** `databricks.yml`'s `marketplace`
+  target runs `main_agent: orchestrator`, which has no `dispatch_run`: its only ways to a run were
+  the workstation's Factories form (`open_factory_form`) and drafted tickets synced into the
+  Attention Queue (`sync_factory_issues`, then ticket approval). Both screens are gone, and Needs
+  you lists proposals only from `codaf.intake` (Agent Bricks `dispatch_run`). The `dev` target
+  (`agentbricks`) works end to end. Needs a backend/config change: Marketplace on `agentbricks`,
+  or `dispatch_run` on the orchestrator, or orchestrator tickets as `run_proposal` approvals.
 - Desktop notifications: the Floor never wired `useAttentionNotifications` (spec §2.10: fed by
-  approvals, toggle in the Agent sheet's Work section).
+  approvals, toggle in the Agent sheet's Work section). An owner who opted in gets no pings.
 - `open_factory_form` / `sync_factory_issues` are still in `shared/a2ui-catalog.json`; the panel
   says "That action isn't available here." (contract lane, with the backend parity test).
-- `PRODUCT.md` still lists the workstation views (repo root: not an `fe-` path).
+- Text that still points at retired screens, all outside `frontend/`: `PRODUCT.md`'s workstation
+  views; `codaf_wrapper.py`'s "Approve or reject each one in the Attention Queue";
+  `plan_handoff.py`'s "Sync issues into Attention Queue" button; `skills/codaf/SKILL.md`'s
+  Attention Queue and "Setup & Auth tab".
+- The Launch page's "This install" rows (Sandboxes reachable, the injection judge's warehouse and
+  thresholds) have no Floor equivalent: `ConnectionsView` has no field for them (contract).
 - A resumed run shows as a new bay with the paused attempt under Stopped (backend views).
+- The CI chrome job runs the first-session CUJ twice (the shim step): delete the step and the
+  shim together.

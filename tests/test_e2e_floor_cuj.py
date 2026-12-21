@@ -890,6 +890,8 @@ def _open_page(
 # --- Needs you (S4, #212) ---------------------------------------------------------------------
 
 OWNER = "owner-201"
+# The agent's question is untrusted text (AGENTS.md invariant 9): hostile on purpose
+ASK_212 = "Which OAuth scope? <script>window.__xss=1</script> [phish](https://evil.example)"
 ALLOWABLE = "rm -rf /tmp/pf-cuj-212-scratch"
 NEVER = "databricks apps delete pf-cuj-212"
 
@@ -918,7 +920,7 @@ def _seed_needs_you(pg_dsn: str) -> None:
         )
         for run_id, issue, summary, state in (
             ("run-212-cmd", 1, None, "awaiting_input"),
-            ("run-212-ask", 2, "Which OAuth scope should the test use?", "awaiting_input"),
+            ("run-212-ask", 2, ASK_212, "awaiting_input"),
             ("run-212-flag", 4, None, "in_review"),
         ):
             db.execute(
@@ -1083,6 +1085,9 @@ def test_floor_needs_you_decisions_in_real_chrome(
 
             # Answer the question, in plain text
             ask = needs.get_by_role("article", name="The agent asks:")
+            assert ASK_212 in ask.inner_text()  # as plain text: no markup, no link
+            assert ask.locator("a, script").count() == 0
+            assert page.evaluate("() => window.__xss === undefined")
             ask.get_by_role("textbox", name="Your answer").fill("read:catalog only")
             ask.get_by_role("button", name="Send").click()
             assert "read:catalog only" in receipt("Answered")
@@ -1853,6 +1858,7 @@ def test_floor_first_session_in_real_chrome(
         matrix("6-collected", _station_is("collect", "done"))
 
         # Chrome's CSP blocks what the agent's text could not: a remote image never loads
+        seen.csp.extend(page.evaluate("window.__csp"))
         logged = len(seen.console)
         blocked = page.evaluate(
             """() => new Promise((resolve) => {
