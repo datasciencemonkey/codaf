@@ -117,6 +117,8 @@ const fromSandboxReply = (reply: Reply<unknown>, said: string, fallback: string)
     : { ok: false, error: (reply.status === 404 || reply.status === 409) && !reply.error.startsWith("Request failed") ? reply.error : fallback };
 
 export const NEW_CONVERSATION_SAID = "New conversation started. The last one is under Earlier conversations.";
+/** Nothing said yet: the backend changes nothing, and the Floor says so instead of "started". */
+export const ALREADY_FRESH = "This conversation has no messages yet, so it's already fresh.";
 /** The 409 (`api/conversation.py` `REPLY_IN_FLIGHT`), in the Floor's words. */
 export const STILL_REPLYING = "The agent is still replying. Start a new conversation once it has finished.";
 const NEW_CONVERSATION_FAILED = "Couldn't start a new conversation. Try again.";
@@ -128,6 +130,8 @@ const NEW_CONVERSATION_FAILED = "Couldn't start a new conversation. Try again.";
  */
 export async function newConversation(api: PartyFactApi, csrf: string): Promise<AgentOutcome> {
   try {
+    const before = await api.views.getConversation();
+    if (before.turns.length === 0 && before.in_flight_turn_id === null) return { ok: true, said: ALREADY_FRESH };
     const reply = await api.conversation.startNew(csrf);
     if (reply.ok) return { ok: true, said: NEW_CONVERSATION_SAID };
     return { ok: false, error: reply.status === 409 ? STILL_REPLYING : NEW_CONVERSATION_FAILED };

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createFakeApi, type FakeApi } from "../api/fake";
 import { REUSED_BOX, STOPPED_BOX } from "../api/fake/scenarios.fake";
 import type { SkillAdditionView } from "../api/views";
-import { agentAct, checkShownBundle, newConversation, NEW_CONVERSATION_SAID, STILL_REPLYING } from "./agentActions";
+import { agentAct, ALREADY_FRESH, checkShownBundle, newConversation, NEW_CONVERSATION_SAID, STILL_REPLYING } from "./agentActions";
 
 // Floorplan S5 (#223): every Agent sheet action is one write through the existing skills and
 // preferences modules, and approving a skill is bound to the very bundle the sheet showed.
@@ -152,6 +152,9 @@ describe("agentAct", () => {
     const api = createFakeApi("runsInFlight", { now: NOW });
     expect(await newConversation(api, CSRF)).toEqual({ ok: true, said: NEW_CONVERSATION_SAID });
     expect((await api.views.listEarlierConversations()).total).toBe(1);
+    // Nothing said in the new one yet: nothing is sent, and it says so
+    expect(await newConversation(api, CSRF)).toEqual({ ok: true, said: ALREADY_FRESH });
+    expect(api.fake.requests.filter((r) => r === "POST /api/conversation/new")).toHaveLength(1);
     await api.conversation.sendOwnerTurn("hello", null, CSRF);
     expect(await newConversation(api, CSRF)).toEqual({ ok: false, error: STILL_REPLYING });
   });

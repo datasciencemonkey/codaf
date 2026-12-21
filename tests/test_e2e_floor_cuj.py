@@ -1514,16 +1514,17 @@ def test_floor_agent_sheet_in_real_chrome(
             )
             page.screenshot(path=str(shots / "223-agent-done-1440x900-light.png"))
 
-            # Reset conversation memory (#236): asked first, saying only the summary goes
+            # New conversation (#303, in place of #236's memory reset): asked first; with nothing
+            # said yet it is already fresh, and says so (the first session CUJ starts one)
             memory = reloaded.get_by_role("region", name="Memory")
-            memory.get_by_role("button", name="Reset conversation memory…").click()
-            ask = memory.get_by_role("group", name="Reset the agent's memory of your conversation?")
-            expect(ask).to_contain_text("This clears only the agent's summary of older messages.")
+            memory.get_by_role("button", name="New conversation…").click()
+            ask = memory.get_by_role("group", name="Start a new conversation?")
+            expect(ask).to_contain_text("It stays under Earlier conversations in Agent settings")
             expect(ask.get_by_role("button", name="Cancel")).to_be_focused()
-            page.screenshot(path=str(shots / "236-memory-ask-1440x900-light.png"))
-            ask.get_by_role("button", name="Reset memory").click()
+            page.screenshot(path=str(shots / "303-sheet-ask-1440x900-light.png"))
+            ask.get_by_role("button", name="Start new conversation").click()
             expect(memory.locator(".fp-sheet-said")).to_have_text(
-                "Memory reset. Your runs and the conversation are unchanged."
+                "This conversation has no messages yet, so it's already fresh."
             )
             seen.csp.extend(page.evaluate("window.__csp"))
             ctx.close()
