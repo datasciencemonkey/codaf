@@ -30,7 +30,7 @@ class FactoryConfig(BaseModel):
     default_branch: str = Field(default="main", min_length=1)
     skills: list[str] = Field(default_factory=list)
     # #259: stored and returned, but no worker loads it (claude runs under --strict-mcp-config
-    # with no --mcp-config). Dropping the field is a contract change (a request schema).
+    # with no --mcp-config of ours). Dropping the field is a contract change (a request schema).
     mcp_services: list[str] = Field(
         default_factory=lambda: ["system.ai.genie_one_mcp"],
         description="Not used: workers load no factory MCP services (#259)",

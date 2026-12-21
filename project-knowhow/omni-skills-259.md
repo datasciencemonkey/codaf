@@ -27,6 +27,28 @@ argv.
   the flag names and the `--plugin-dir` values. Omnigent passes `--mcp-config` and `--settings`
   values that may carry credentials, so never print the raw argv.
 
+- **Accepted: the plugin dir is agent-writable, and in omni claude can start again.** #239
+  accepted `~/.pf-skills-plugin` being agent-writable because claude read it once, at its only
+  start. Omnigent can relaunch claude in the same Sandbox, for example after a runner reconnect
+  or when the owner types in the session. A relaunch reads an edited `plugin.json` or new plugin
+  parts. This matches the exposure of Omnigent's own per-runner `--plugin-dir`, which is also
+  agent-writable and reused (`omni-worker-217.md` M2). What such an edit can still change:
+  - **Hooks: nothing.** Plugin hooks stay off under `allowManagedHooksOnly`.
+  - **MCP servers: nothing.** `--strict-mcp-config` drops a plugin's `mcpServers`, verified
+    below; this closes #239's open item.
+  - **Only instructions:** skills, agents and commands.
+
+  The option not taken is to guard writes to the dir in pf-guard (write targets only, so skill
+  scripts still run by path).
+- **Live: `--strict-mcp-config` drops plugin MCP servers** (`pf-spike-259-mcp-*`, bare Sandbox,
+  persistence off, deleted).
+  - A plugin's `plugin.json` declared a stdio server that only touches a marker file.
+  - Raw claude was run as `claude -p … --output-format stream-json --verbose
+    --setting-sources= --plugin-dir <p>`.
+  - Without `--strict-mcp-config`: `system/init` listed `plugin:pf259probe:planted`
+    (`source: plugin`) and the marker appeared.
+  - With it: `mcp_servers: []` and no marker, while the plugin itself still loaded.
+
 ### Live check (9cefok, 2026-12-21, `pf-spike-259-*` Sandboxes, persistence off, both deleted)
 A `/tmp`-only harness (the #250 pattern) drove the real omni `SandboxTarget`,
 `SandboxWorkerPreparer`, wrapper, `WorkspaceRunFolderReader` and `OmniSessionVerifier`.

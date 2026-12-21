@@ -54,7 +54,7 @@ def _init_origin(tmp_path: Path) -> tuple[Path, str]:
     return bare, _git(work, "rev-parse", "HEAD")
 
 
-def test_compiled_bundle_carries_skills_paths_ask_protocol_and_http_mcp_config(
+def test_compiled_bundle_carries_skills_paths_and_ask_protocol(
     tmp_path: Path,
 ) -> None:
     bundle_dir = tmp_path / "bundle"
