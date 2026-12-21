@@ -20,5 +20,5 @@ Verified lessons captured during Cycle 6 (`#69`, `#70`, `#71`, `#72`, `#73`) aga
 
 ## Anti-Injection Preference Sanitization & Prompt Caching (`#72`, `#73`)
 - Normalize `value_text` via `unicodedata.normalize("NFKC", ...)` while rejecting newlines, control chars (`Cc`/`Cf`), bidi overrides (`U+202A`–`U+202E`, `U+2066`–`U+2069`), zero-width chars, and Markdown headings (`#`). Enforce `status == 'quarantined'` on `activate()`.
-- `PreferenceDistiller` reads ONLY stored `codaf.turns` where `role = 'user'` and `launched_by = owner_user`, requiring every extracted suggestion's `quote` to be an exact verbatim substring of the stored owner turn (`source_ref="turn:<id>"`).
+- (Deleted in #278: no caller after #273.) `PreferenceDistiller` read ONLY stored `codaf.turns` where `role = 'user'` and `launched_by = owner_user`, requiring every extracted suggestion's `quote` to be an exact verbatim substring of the stored owner turn (`source_ref="turn:<id>"`).
 - Split `system` into two blocks: Block 1 = static cacheable operational manual (`cache_control: {"type": "ephemeral"}`), Block 2 = dynamic delimited owner preferences (`<<<BEGIN_OWNER_STYLE_PREFERENCES ...>>>`) so changing preferences never busts the static prompt cache.

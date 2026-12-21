@@ -735,6 +735,16 @@ MIGRATION_V185_SQL: tuple[str, ...] = (
       AND config ->> 'repo' NOT LIKE '%..%'
     """,
 )
+MIGRATION_V186_SQL: tuple[str, ...] = (
+    # #278 item 3: FactoryConfig no longer has mcp_services (no worker loaded it, #259; the
+    # contract dropped it in #274). Drop the key from the rows saved before, so GET
+    # /api/factories stops returning it. Idempotent: a row without the key never matches again.
+    """
+    UPDATE codaf.factories
+    SET config = config - 'mcp_services', updated_at = NOW()
+    WHERE config ? 'mcp_services'
+    """,
+)
 
 # --- PartyFact build-plan issue 9 (partner skills, UC publish; #181/#187): versions 191–199 ----
 MIGRATION_V191_SQL: tuple[str, ...] = (
@@ -877,6 +887,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (183, "chat_ticket_and_run_intent", MIGRATION_V183_SQL),
     (184, "floor_turn_links_and_pr_state", MIGRATION_V184_SQL),
     (185, "factory_repo_owner_name", MIGRATION_V185_SQL),
+    (186, "factory_config_drop_mcp_services", MIGRATION_V186_SQL),
     (191, "skills_settings_and_additions", MIGRATION_V191_SQL),
     (192, "builtin_skills_pack", MIGRATION_V192_SQL),
 )

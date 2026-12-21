@@ -6,6 +6,9 @@ Code: `backend/codaf/execution/sandbox_sdk.py` (`SdkSandboxClient.reachability`)
 the readout in `Launch.tsx` and the `.pf-stage-launch` / `.pf-readout-launch` rules in `home.css`.
 
 ## `/api/setup/status` fields
+Since #278 `AgentView.install` carries `sandboxes` and `injection_judge` too, read by the same
+helpers (`api/setup.py` `sandbox_reachability`, `injection_judge`), with `checked_at` as ISO
+8601. The route has no frontend caller now (`backend-followups-278.md`).
 - `sandboxes`: `{state, checked_at, error}` or `null` (no SDK client in this build, e.g. tests that
   build the app without `bootstrap_runtime`). `state` is `reachable`, `unreachable` or
   `needs_sign_in`. `error` is the SDK error's **type name only** (`PermissionDenied`,

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -20,6 +21,7 @@ from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.auth.secure_code import SecureCodeSignIn
 from codaf.config import load_settings
+from codaf.execution.worker_bootstrap import SandboxWorkerPreparer, WorkerGuardSettings
 from codaf.genie.client import GenieOneClient
 from codaf.github.vault import GitHubTokenVault
 from codaf.memory.conversation import owner_conversation_id
@@ -30,6 +32,7 @@ from codaf.skills.publish import vendored_bundles
 from codaf.skills.service import SkillsAccess
 from secure_code_idp import SecureCodeIdP
 from skills_support import FakeUc
+from test_setup_status_163 import _Api, _client
 from test_skill_bundle_187 import GOOD_MD
 from test_skills_api_187 import _Provider
 
@@ -98,18 +101,19 @@ async def _run(
     pr_number: int | None = None,
     summary: str | None = None,
     minutes_ago: int = 0,
+    parent_run_id: str | None = None,
 ) -> None:
     await db.execute(
         """
         INSERT INTO codaf.runs
           (run_id, team_id, launched_by, factory_id, issue_number, attempt, target, harness,
-           state, pr_url, pr_number, summary, started_at, last_event_at)
+           state, pr_url, pr_number, summary, started_at, last_event_at, parent_run_id)
         VALUES (%s, 't1', %s, %s, %s, %s, 'sandbox', %s, %s, %s, %s, %s,
-                NOW() - make_interval(mins => %s), NOW() - make_interval(mins => %s))
+                NOW() - make_interval(mins => %s), NOW() - make_interval(mins => %s), %s)
         """,
         (
             run_id, OWNER, factory_id, issue_number, attempt, harness, state, pr_url,
-            pr_number, summary, minutes_ago, minutes_ago,
+            pr_number, summary, minutes_ago, minutes_ago, parent_run_id,
         ),
     )
 
@@ -261,8 +265,8 @@ def _by_id(view: dict[str, Any]) -> dict[str, dict[str, Any]]:
 # --- GET /api/floor --------------------------------------------------------------------------
 
 
-def _secure_code_broker(state: str) -> FakeCredentialBroker:
-    broker = FakeCredentialBroker(state=state)
+def _secure_code_broker(state: str, ttl: int = 21600) -> FakeCredentialBroker:
+    broker = FakeCredentialBroker(state=state, remaining_ttl_seconds=ttl)
     SecureCodeSignIn(workspace_host="https://ws.example", broker=broker)
     return broker
 
@@ -332,19 +336,33 @@ async def test_a_queued_run_waits_on_github_until_it_is_connected(
     assert (await _json(app, "/api/floor/runs/run-q"))["needs_you"] is None
 
 
+@pytest.mark.parametrize(
+    ("state", "ttl", "limit_minutes", "reason"),
+    [
+        ("UNAUTHENTICATED", 21600, None, "sign_in"),  # #272: signed out
+        ("RUNNING", 3 * 3600, None, "sign_in"),  # #278: under the default 240-minute limit
+        ("RUNNING", 3 * 3600, 120, None),  # the sign-in outlasts this factory's limit
+        ("RUNNING", 0, None, None),  # no secure-code sign-in on this build: nothing to sign in
+    ],
+)
 async def test_a_queued_run_waits_on_the_secure_code_sign_in(
-    db_conn: psycopg.AsyncConnection,
+    db_conn: psycopg.AsyncConnection, state: str, ttl: int, limit_minutes: int | None,
+    reason: str | None,
 ) -> None:
-    # #272: signed out, the worker's Gate #6 (auth runway) holds every queued run, so a run the
-    # owner just started would sit queued with no reason; Needs you says to sign in instead
-    await _factory(db_conn)
+    # The worker's Gate #6 (auth runway) holds a queued run while the sign-in has less time left
+    # than the run's wall-clock limit (none at all signed out), so a run the owner just started
+    # would sit queued with no reason; Needs you says to sign in again instead
+    limit = {} if limit_minutes is None else {"wall_clock_limit_minutes": limit_minutes}
+    await _factory(db_conn, **limit)
     await _run(db_conn, "run-q", state="queued")
-    app = _app(db_conn, _secure_code_broker("UNAUTHENTICATED"))
+    broker = (_secure_code_broker(state, ttl) if ttl
+              else FakeCredentialBroker(state=state, remaining_ttl_seconds=0))
+    app = _app(db_conn, broker)
     app.state.github_vault = GitHubTokenVault(client_id="Iv1.test")
     app.state.github_vault.set_token_for_testing("gho_test_memory_only", scopes=("repo",))
 
     run = await _json(app, "/api/floor/runs/run-q")
-    assert run["needs_you"] == {"reason": "sign_in", "approval_ids": []}
+    assert (run["needs_you"] or {}).get("reason") == reason
 
 
 async def test_floor_needs_you_names_the_runs_pending_approvals(
@@ -406,7 +424,8 @@ async def test_floor_stopped_run_shows_how_far_it_got_and_its_deleted_sandbox(
     await _attempt(db_conn, "run-a", state="failed", deleted=True)
     await _run(db_conn, "run-b", state="failed", issue_number=8)
     await _attempt(db_conn, "run-b", state="lost", launched=False)
-    await _run(db_conn, "run-b2", state="queued", issue_number=8, attempt=2)
+    await _run(db_conn, "run-b2", state="queued", issue_number=8, attempt=2,
+               parent_run_id="run-b")
 
     runs = _by_id(await _json(_app(db_conn), "/api/floor"))
 
@@ -420,6 +439,8 @@ async def test_floor_stopped_run_shows_how_far_it_got_and_its_deleted_sandbox(
     # Over but not yet reaped: the Sandbox is neither running nor deleted
     assert runs["run-b"]["sandbox"]["state"] == "ended"
     assert runs["run-b2"]["queue_position"] == 1 and runs["run-b2"]["stage"] == "queued"
+    # #278: the attempt it retried, so one bay can show the chain; a first attempt has none
+    assert (runs["run-b2"]["parent_run_id"], runs["run-b"]["parent_run_id"]) == ("run-b", None)
 
 
 async def test_floor_carries_guardrails_and_evidence_from_the_results(
@@ -890,6 +911,25 @@ async def test_agent_signed_in_lists_uc_added_and_pending_skills(
     assert review["skill_md"] == GOOD_MD.decode() and review["files"][0]["path"] == "SKILL.md"
     # Approving echoes the hash of exactly what was reviewed
     assert review["bundle_sha256"] == pending["bundle_sha256"] and review["text_files"] == []
+
+
+async def test_agent_carries_the_install_readout(db_conn: psycopg.AsyncConnection) -> None:
+    # #278 item 7: the Sandboxes and injection-judge rows of /api/setup/status (#163,
+    # test_setup_status_163.py has how each is read), on the Agent sheet
+    app = _app(db_conn)
+    app.state.skills_access = SkillsAccess(provider=_Provider(False), workspace_host="https://ws")
+    assert (await _json(app, "/api/agent"))["install"] is None  # a build with neither
+
+    app.state.sandbox_client = _client(_Api())
+    app.state.prepare_worker = SandboxWorkerPreparer(WorkerGuardSettings(warehouse_id="abc123"))
+    install = (await _json(app, "/api/agent"))["install"]
+
+    sandboxes = install["sandboxes"]
+    assert (sandboxes["state"], sandboxes["error"]) == ("reachable", None)
+    assert datetime.fromisoformat(sandboxes["checked_at"]).utcoffset() is not None
+    assert install["injection_judge"] == {
+        "warehouse_id": "abc123", "block_threshold": 0.9, "flag_threshold": 0.8,
+    }
 
 
 async def test_agent_prefills_the_workspace_default_catalog_until_one_is_saved(

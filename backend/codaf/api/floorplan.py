@@ -21,6 +21,7 @@ Guarded like every route by ``TrustBoundaryMiddleware``; owner-scoped like their
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import Iterable
@@ -40,6 +41,7 @@ from codaf.api.attention import (
 )
 from codaf.api.run_archive import ARCHIVABLE_STATES
 from codaf.api.runs import _run_results, _secure_code_signed_out
+from codaf.api.setup import injection_judge, sandbox_reachability
 from codaf.api.views import (
     AgentReadiness,
     AgentView,
@@ -59,6 +61,8 @@ from codaf.api.views import (
     EvidencePackView,
     GitHubConnection,
     Guardrails,
+    InjectionJudgeReadout,
+    InstallReadout,
     NeedsYou,
     OmniSessionLink,
     OwnerView,
@@ -69,6 +73,7 @@ from codaf.api.views import (
     RunOutcome,
     RunsView,
     RunView,
+    SandboxesReadout,
     SandboxLink,
     SkillAdditionView,
     SkillFile,
@@ -78,10 +83,14 @@ from codaf.api.views import (
     TurnView,
     WorkerView,
 )
-from codaf.auth.secure_code import SecureCodeError, sign_in_for
+from codaf.auth.secure_code import (
+    SecureCodeError,
+    secure_code_credential_provider,
+    sign_in_for,
+)
 from codaf.bootstrap.verifier import inspect_installed_tools
 from codaf.db.pool import request_db_connection
-from codaf.db.repos import MAIN_AGENT_INTAKE_SOURCE, MAX_PENDING_PROPOSALS
+from codaf.db.repos import MAIN_AGENT_INTAKE_SOURCE, MAX_PENDING_PROPOSALS, FactoryConfig
 from codaf.execution import approvals, omni
 from codaf.execution.artifacts import safe_read_input_question
 from codaf.github.links import _trusted_repo_base, trusted_issue_url
@@ -172,7 +181,8 @@ _BASE_SQL = f"""
            EXISTS (
                SELECT 1 FROM codaf.messages m
                WHERE m.run_id = r.run_id AND m.direction = 'owner_to_run'
-           )
+           ),
+           f.config ->> 'wall_clock_limit_minutes', r.parent_run_id
     FROM codaf.runs r
     JOIN seqs s ON s.run_id = r.run_id
     JOIN codaf.factories f ON f.factory_id = r.factory_id
@@ -191,7 +201,8 @@ _BASE_KEYS = (
     "track", "title", "factory_id", "issue_number", "launched_by", "archived_at",
     "seq", "latest", "sandbox_name", "sandbox_state", "sandbox_created_at", "launched_at",
     "result_at", "sandbox_ended_at", "deleted_at", "omni_host_id", "omni_session_id",
-    "has_requests", "has_pending_requests", "answered",
+    "has_requests", "has_pending_requests", "answered", "wall_clock_limit_minutes",
+    "parent_run_id",
 )
 _DETAIL_SQL = """
     SELECT r.run_id, ev.newest_at, COALESCE(ev.n, 0), rr.data, ep.data
@@ -228,12 +239,45 @@ class _Missing(NamedTuple):
 
     sign_in: bool  # the secure-code sign-in (``_secure_code_signed_out``)
     github: bool  # #258: the worker starts no queued run until GitHub is connected
+    # #278: what Gate #6 compares with a queued run's wall-clock limit; None when unreadable
+    auth_ttl_seconds: int | None
 
 
 async def _missing(request: Request) -> _Missing:
     vault = getattr(request.app.state, "github_vault", None)
     github = vault is None or not vault.status().get("authenticated")
-    return _Missing(sign_in=await _secure_code_signed_out(request), github=github)
+    return _Missing(
+        sign_in=await _secure_code_signed_out(request), github=github,
+        auth_ttl_seconds=await _auth_ttl_seconds(request),
+    )
+
+
+async def _auth_ttl_seconds(request: Request) -> int | None:
+    """The sign-in's seconds left as the worker's Gate #6 reads them: the secure-code provider
+    over the same broker object (``runtime`` gives the app and the worker one), so the Floor
+    and the Gate agree. None without the secure-code sign-in, as ``_secure_code_signed_out``
+    (there is nothing the owner could sign in to), or when it can't be read."""
+    try:
+        provider = secure_code_credential_provider(getattr(request.app.state, "broker", None))
+        return None if provider is None else int(await provider.remaining_ttl_seconds())
+    except Exception:  # no hold shown rather than a page that fails
+        return None
+
+
+_DEFAULT_WALL_CLOCK_MINUTES = int(FactoryConfig.model_fields["wall_clock_limit_minutes"].default)
+
+
+def _short_runway(row: dict[str, Any], missing: _Missing) -> bool:
+    """Gate #6 (auth runway) holds this queued run: the sign-in ends before the run's
+    wall-clock limit would (``FactoryConfig.wall_clock_limit_minutes``, 240 by default)."""
+    if missing.auth_ttl_seconds is None:
+        return False
+    try:  # a whole number, as the worker's (lax) FactoryConfig parse takes it: 120 or 120.0
+        minutes = float(row["wall_clock_limit_minutes"])
+        limit = int(minutes) if minutes.is_integer() else _DEFAULT_WALL_CLOCK_MINUTES
+    except (TypeError, ValueError):  # unset: the config's default
+        limit = _DEFAULT_WALL_CLOCK_MINUTES
+    return missing.auth_ttl_seconds < limit * 60
 
 
 def _sign_in_required(row: dict[str, Any], signed_out: bool) -> bool:
@@ -247,8 +291,9 @@ def _needs_you_reason(row: dict[str, Any], missing: _Missing) -> str | None:
     if row["state"] == "queued":
         if missing.github:
             return "connect_github"
-        # #272: signed out, Gate #6 (auth runway) holds every queued run without a word
-        return "sign_in" if missing.sign_in else None
+        # Gate #6 (auth runway) holds a queued run without a word: signed out (#272), or in the
+        # sign-in's last hours, once less is left than the run's wall-clock limit (#278)
+        return "sign_in" if missing.sign_in or _short_runway(row, missing) else None
     signed_out = missing.sign_in
     if row["state"] == "awaiting_input":
         if row["has_pending_requests"]:
@@ -423,6 +468,7 @@ def _run_view(
             state in ARCHIVABLE_STATES and launched_by == owner for _, state, launched_by in chain
         ),
         chain_run_ids=[run_id for run_id, _, _ in chain],
+        parent_run_id=row["parent_run_id"],
     )
 
 
@@ -448,8 +494,13 @@ async def _run_approval_ids(conn: Any, run_ids: list[str]) -> dict[str, list[str
 
 
 async def _run_views(
-    request: Request, conn: Any, rows: list[dict[str, Any]], queue: dict[str, int]
+    request: Request,
+    conn: Any,
+    rows: list[dict[str, Any]],
+    queue: dict[str, int],
+    missing: _Missing | None = None,
 ) -> list[RunView]:
+    """``missing``: the caller's own read, so its sections and these bays agree (``floor``)."""
     ids = [str(r["run_id"]) for r in rows]
     cur = await conn.execute(_DETAIL_SQL, (ids,))
     details = {str(d[0]): tuple(d[1:]) for d in await cur.fetchall()}
@@ -461,7 +512,8 @@ async def _run_views(
         )
     awaiting = [str(r["run_id"]) for r in rows if r["state"] == "awaiting_input"]
     approval_ids = await _run_approval_ids(conn, awaiting) if awaiting else {}
-    missing = await _missing(request)
+    if missing is None:
+        missing = await _missing(request)
     host = _github_host(request)
     workspace = _workspace(request)
     return [
@@ -549,7 +601,7 @@ async def floor(
             shown = [r for r in rows if str(r["run_id"]) in picked]
         else:
             shown = page
-        views = await _run_views(request, conn, shown, _queue_positions(every))
+        views = await _run_views(request, conn, shown, _queue_positions(every), missing)
     host = _github_host(request)
     return RunsView(
         runs=views,
@@ -1120,9 +1172,35 @@ async def _default_catalog(access: Any) -> str | None:
         return None
 
 
+async def _install(state: Any) -> InstallReadout | None:
+    """#278: ``/api/setup/status``'s Sandboxes and injection-judge rows (#163), read the same way
+    (the Sandboxes answer is cached; a first read waits for one list probe, at most 4 s)."""
+    try:
+        reach = await sandbox_reachability(state)
+    except Exception:  # the sheet still loads; null says the row is unknown, never "unreachable"
+        reach = None
+    judge = injection_judge(state)
+    if reach is None and judge is None:
+        return None
+    return InstallReadout(
+        sandboxes=None if reach is None else SandboxesReadout(
+            state=reach.state,
+            checked_at=(
+                None if reach.checked_at is None
+                else datetime.fromtimestamp(reach.checked_at, UTC).isoformat()
+            ),
+            error=reach.error,
+        ),
+        injection_judge=None if judge is None else InjectionJudgeReadout(**judge),
+    )
+
+
 @router.get("/api/agent", response_model=AgentView)
 async def agent(request: Request) -> AgentView:
     owner = _owner(request)
+    # Started first: a cold Sandboxes cache waits for one probe (at most 4 s), which then overlaps
+    # the reads below instead of adding to them. ``_install`` never raises.
+    install = asyncio.ensure_future(_install(request.app.state))
     access = skills_access(request.app.state)
     signed_in = await access.signed_in()
     async with request_db_connection(request) as conn:
@@ -1261,6 +1339,7 @@ async def agent(request: Request) -> AgentView:
         ],
         pending_total=pending_total,
         max_upload_bytes=MAX_ARCHIVE_BYTES,
+        install=await install,
     )
 
 

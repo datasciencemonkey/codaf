@@ -229,6 +229,12 @@ class RunView(View):
             " attempt first, this one included. Archive, restore and delete move them together"
         )
     )
+    parent_run_id: str | None = Field(
+        description=(
+            "The attempt this run retried or resumed, one of chain_run_ids (#278); null on a"
+            " ticket's first attempt and on a relaunch of the same ticket"
+        )
+    )
 
 
 class RunsView(View):
@@ -601,6 +607,40 @@ class PreferenceView(View):
     )
 
 
+class SandboxesReadout(View):
+    """Whether the Sandboxes API answers the owner's secure-code sign-in (#163): the last SDK
+    call's outcome, or one cached list probe (never a create)."""
+
+    state: Literal["reachable", "unreachable", "needs_sign_in"] = Field(
+        description="needs_sign_in: signed out, so nothing was called"
+    )
+    checked_at: str | None = Field(description="When the API last answered; null signed out")
+    error: str | None = Field(description="The SDK error's type name only, when unreachable")
+
+
+class InjectionJudgeReadout(View):
+    """What every run's pf-judge is configured with (config only, no warehouse call)."""
+
+    warehouse_id: str | None = Field(
+        description="null: the worker discovers a serverless PRO warehouse inside the Sandbox"
+    )
+    block_threshold: float = Field(description="A score at or above it blocks the output")
+    flag_threshold: float = Field(
+        description="A score at or above it, below block_threshold, flags but lets it through"
+    )
+
+
+class InstallReadout(View):
+    """The install's run prerequisites, as ``GET /api/setup/status`` reports them (#278)."""
+
+    sandboxes: SandboxesReadout | None = Field(
+        description="null: no Sandbox client in this build, or it could not be read"
+    )
+    injection_judge: InjectionJudgeReadout | None = Field(
+        description="null: no worker preparer in this build"
+    )
+
+
 class AgentView(View):
     agent: AgentReadiness
     skills: list[SkillView]
@@ -616,6 +656,11 @@ class AgentView(View):
         description=(
             "The largest file an upload may send (a .zip; a lone SKILL.md is also held to"
             " 64 KiB) (#233)"
+        )
+    )
+    install: InstallReadout | None = Field(
+        description=(
+            "Sandboxes and the injection judge (#278); null when this build has neither"
         )
     )
 

@@ -24,6 +24,13 @@ from test_skills_mcp_187 import OWNER, TURN_TOKEN, _call, _published
 SCHEMA = "main.partyfact_owner_42"
 
 
+def _assert_first_page(loaded: dict, skill_md: Path) -> None:
+    # A long SKILL.md comes a page at a time (#278, test_load_skill_paging_278.py)
+    text = skill_md.read_text()
+    assert loaded["skill"] and text.startswith(loaded["skill"])
+    assert loaded["total_chars"] == len(text)
+
+
 async def test_chat_reads_the_builtin_skills_with_no_catalog_and_no_uc_call(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
@@ -36,7 +43,7 @@ async def test_chat_reads_the_builtin_skills_with_no_catalog_and_no_uc_call(
     assert listed["unity_catalog"]["status"] == "not_configured"
     core = DATABRICKS_SKILLS_ROOT / "databricks-core"
     loaded = await _call(db_conn, fake, "load_skill", {"name": "databricks-core"})
-    assert loaded["skill"] == (core / "SKILL.md").read_text()
+    _assert_first_page(loaded, core / "SKILL.md")
     files = await _call(db_conn, fake, "read_skill_files", {
         "name": "databricks-core", "paths": ["databricks-cli-auth.md", "assets/databricks.png"],
     })
@@ -120,7 +127,7 @@ async def test_a_uc_skill_cannot_shadow_a_builtin_name(db_conn: psycopg.AsyncCon
     for name, folder in (("databricks-core", DATABRICKS_SKILLS_ROOT / "databricks-core"),
                          ("databricks-isv-u2m", PARTNER_SKILLS_ROOT / "u2m")):
         loaded = await _call(db_conn, fake, "load_skill", {"name": name})
-        assert loaded["skill"] == (folder / "SKILL.md").read_text()
+        _assert_first_page(loaded, folder / "SKILL.md")
     assert fake.calls == []
 
 
