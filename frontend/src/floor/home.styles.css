@@ -355,6 +355,11 @@
     line-height: 64px;
     letter-spacing: -0.03em;
   }
+
+  /* No gutter here: the resting pill lies over the strip, which runs on under it */
+  .fp-shell:has(> .fp-agent[data-size="pill"]) .fp-home-strip {
+    padding-bottom: 136px;
+  }
 }
 
 @media (max-width: 640px) {
@@ -396,13 +401,9 @@
     padding: 0 var(--space-4) var(--space-5);
   }
 
-  /* The resting pill lies along the bottom: the strip runs on under it instead of the canvas */
+  /* The Floor's room for the resting pill: on Home the strip's own (above) takes its place */
   .fp-shell:has(> .fp-agent[data-size="pill"]) > .fp-stage.fp-home {
     padding-bottom: 0;
-  }
-
-  .fp-shell:has(> .fp-agent[data-size="pill"]) .fp-home-strip {
-    padding-bottom: 136px;
   }
 
   .fp-home-next {
@@ -457,7 +458,17 @@
     border-top: 1px solid var(--rule);
   }
 
+  /* No room to hang the hover tint outside the column here */
   .fp-home-conns-btn {
     min-height: 44px;
+    margin-left: 0;
+    padding-inline: 0;
+  }
+}
+
+/* A short window keeps the strip in view: the plan gives up its margins first */
+@media (min-width: 641px) and (max-height: 820px) {
+  .fp-home-hero {
+    padding-block: var(--space-6);
   }
 }
