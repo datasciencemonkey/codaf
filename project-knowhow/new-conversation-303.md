@@ -111,10 +111,11 @@ thread list: there is still one current conversation, and starting a fresh one i
   - `TurnApproval`, moved out of `AgentPanel.tsx` into its own file, gives the receipt or the
     card.
   - A run chip closes the sheet and focuses the bay.
-- **Contract regen pitfall:** `npm run api:gen` here also brought in #290's and #302's required
-  nullable fields (`AgentView.sandboxes`, `SandboxLink.reusable`, `RunView.held_reason`,
-  `waiting_for_sandbox`). `satisfies` breaks the build until the fakes fill them, so they are
-  `null` in the fakes; those slices fill them for real.
+- **Contract regen pitfall:** `npm run api:gen` brings in every additive field the backend
+  has landed since the last fe- regen, not just this issue's. Here those were #290's and #302's
+  required nullable fields. `satisfies` breaks the build until the fakes fill them, so a slice
+  that regenerates first fills them with `null`, and on rebase it takes the slice's real
+  values (#307 landed while this PR was open).
   - In Playwright, `get_by_role(name=re.compile(re.escape(s)))` breaks on a `/` in `s` (the
     selector parser reads it as the end of the regex). Use the plain-string name, which is a
     substring match.
