@@ -29,18 +29,18 @@ function links(
 describe("RunLinks", () => {
   it("links the Sandbox only once its URL is real and allowed, and says its state otherwise", () => {
     expect(links(null)).toEqual({ text: "Sandbox not started yet", anchors: [] });
-    expect(links({ name: "pf-run-08", state: "starting", url: null, deleted_at: null })).toEqual({ text: "Sandbox starting…", anchors: [] });
-    expect(links({ name: "pf-run-08", state: "running", url: null, deleted_at: null })).toEqual({ text: "Sandbox running", anchors: [] });
-    expect(links({ name: "pf-run-08", state: "running", url: SB, deleted_at: null }).anchors).toEqual([["Sandbox", SB]]);
+    expect(links({ name: "pf-run-08", state: "starting", url: null, deleted_at: null, reusable: null })).toEqual({ text: "Sandbox starting…", anchors: [] });
+    expect(links({ name: "pf-run-08", state: "running", url: null, deleted_at: null, reusable: null })).toEqual({ text: "Sandbox running", anchors: [] });
+    expect(links({ name: "pf-run-08", state: "running", url: SB, deleted_at: null, reusable: null }).anchors).toEqual([["Sandbox", SB]]);
     // A host the contract does not allow, or plain http, is never a link
     for (const url of ["https://evil.example/sandboxes/x", "http://partner.cloud.databricks.com/x"]) {
-      expect(links({ name: "pf-run-08", state: "running", url, deleted_at: null })).toEqual({ text: "Sandbox running", anchors: [] });
+      expect(links({ name: "pf-run-08", state: "running", url, deleted_at: null, reusable: null })).toEqual({ text: "Sandbox running", anchors: [] });
     }
     const deletedAt = new Date(2026, 11, 21, 14, 2).toISOString();
-    expect(links({ name: "pf-run-08", state: "deleted", url: SB, deleted_at: deletedAt })).toEqual({ text: "Sandbox deleted 14:02", anchors: [] });
+    expect(links({ name: "pf-run-08", state: "deleted", url: SB, deleted_at: deletedAt, reusable: null })).toEqual({ text: "Sandbox deleted 14:02", anchors: [] });
     // The focused bay names the Sandbox
-    expect(links({ name: "pf-run-08", state: "running", url: SB, deleted_at: null }, { detail: true }).anchors).toEqual([["Sandbox pf-run-08", SB]]);
-    expect(links({ name: "pf-run-08", state: "ended", url: null, deleted_at: null }, { detail: true }).text).toBe("Sandbox pf-run-08 · endedNo Omni session");
+    expect(links({ name: "pf-run-08", state: "running", url: SB, deleted_at: null, reusable: null }, { detail: true }).anchors).toEqual([["Sandbox pf-run-08", SB]]);
+    expect(links({ name: "pf-run-08", state: "ended", url: null, deleted_at: null, reusable: null }, { detail: true }).text).toBe("Sandbox pf-run-08 · endedNo Omni session");
   });
 
   it("keeps a reusable Sandbox's link after the run, until the owner deletes it (#290)", () => {
@@ -54,7 +54,7 @@ describe("RunLinks", () => {
   });
 
   it("shows the Omni session and the trace only as far as they are real", () => {
-    const sandbox = { name: "pf-run-08", state: "running" as const, url: null, deleted_at: null };
+    const sandbox = { name: "pf-run-08", state: "running" as const, url: null, deleted_at: null, reusable: null };
     // A bay leaves a null session out; the focused bay says there is none
     expect(links(sandbox).text).toBe("Sandbox running");
     expect(links(sandbox, { detail: true }).text).toBe("Sandbox pf-run-08 · runningNo Omni session");

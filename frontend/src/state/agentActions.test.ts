@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createFakeApi, type FakeApi } from "../api/fake";
 import { REUSED_BOX, STOPPED_BOX } from "../api/fake/scenarios.fake";
 import type { SkillAdditionView } from "../api/views";
-import { agentAct, checkShownBundle } from "./agentActions";
+import { agentAct, checkShownBundle, newConversation, NEW_CONVERSATION_SAID, STILL_REPLYING } from "./agentActions";
 
 // Floorplan S5 (#223): every Agent sheet action is one write through the existing skills and
 // preferences modules, and approving a skill is bound to the very bundle the sheet showed.
@@ -124,7 +124,6 @@ describe("agentAct", () => {
     expect(await said({ type: "remove_skill", skill: added })).toBe("Removed acme-style. Later runs won't have it.");
     expect(await said({ type: "use_preference", preference: suggested })).toBe("The agent uses this from now on.");
     expect(await said({ type: "remove_preference", preference: active })).toBe("Removed. The agent won't be told this again.");
-    expect(await said({ type: "reset_memory" })).toBe("Memory reset. Your runs and the conversation are unchanged.");
 
     expect(api.fake.requests.filter((r) => !r.startsWith("GET"))).toEqual([
       "PUT /api/agent/builtin-skills",
@@ -136,7 +135,6 @@ describe("agentAct", () => {
       `POST /api/skills/additions/${added.skill_id}/remove`,
       `POST /api/preferences/${suggested.preference_id}/activate`,
       `DELETE /api/preferences/${active.preference_id}`,
-      "POST /api/conversation/memory/reset",
     ]);
   });
 
@@ -147,5 +145,14 @@ describe("agentAct", () => {
 
     const offline: FakeApi = { ...api, skills: () => ({ get: () => Promise.reject(new TypeError("Failed to fetch")), send: () => Promise.reject(new TypeError("Failed to fetch")) }) };
     expect(await agentAct(offline, CSRF, { type: "set_builtin_skills", enabled: false })).toEqual({ ok: false, error: "Couldn't reach PartyFact. Try again." });
+
+  });
+
+  it("starts a new conversation, and says so in plain words while the agent is still replying (#303)", async () => {
+    const api = createFakeApi("runsInFlight", { now: NOW });
+    expect(await newConversation(api, CSRF)).toEqual({ ok: true, said: NEW_CONVERSATION_SAID });
+    expect((await api.views.listEarlierConversations()).total).toBe(1);
+    await api.conversation.sendOwnerTurn("hello", null, CSRF);
+    expect(await newConversation(api, CSRF)).toEqual({ ok: false, error: STILL_REPLYING });
   });
 });

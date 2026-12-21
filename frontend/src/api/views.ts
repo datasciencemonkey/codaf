@@ -31,6 +31,9 @@ export type SkillAdditionView = Schemas["SkillAdditionView"];
 export type PreferenceView = Schemas["PreferenceView"];
 export type WorkerView = Schemas["WorkerView"];
 export type ConversationView = Schemas["ConversationView"];
+/** `GET /api/conversation/earlier` (#303): the conversations New conversation replaced, read-only. */
+export type EarlierConversationsView = Schemas["EarlierConversationsView"];
+export type EarlierConversationView = Schemas["EarlierConversationView"];
 export type TurnView = Schemas["TurnView"];
 /** A run stream's frames (`GET /api/floor/runs/{id}/stream`, #220): `run_event` and `run_end`. */
 export type RunEventView = Schemas["RunEventView"];
@@ -70,6 +73,10 @@ export interface ViewsApi {
   getAgent(): Promise<AgentView>;
   /** `GET /api/conversation`: the owner's conversation, newest page; `before` pages back. */
   getConversation(q?: { before?: string }): Promise<ConversationView>;
+  /** `GET /api/conversation/earlier` (#303): newest first, at most 50, and how many there are. */
+  listEarlierConversations(): Promise<EarlierConversationsView>;
+  /** `GET /api/conversation/earlier/{id}`: one earlier conversation's turns; `before` pages back. */
+  getEarlierConversation(conversationId: string, q?: { before?: string }): Promise<ConversationView>;
   /**
    * `GET /api/floor/runs/{id}/stream` (#220): `run_event` frames (`RunEventView`, SSE id
    * `<event_id>` or `f:<line>`), then one `run_end` (`RunEndView`; `state` null for a run that
@@ -115,6 +122,9 @@ export function createViewsApi(http: Http): ViewsApi {
     getConnections: () => view("/api/connections"),
     getAgent: () => view("/api/agent"),
     getConversation: (q = {}) => view(`/api/conversation${query({ before: q.before })}`),
+    listEarlierConversations: () => view("/api/conversation/earlier"),
+    getEarlierConversation: (conversationId, q = {}) =>
+      view(`/api/conversation/earlier/${enc(conversationId)}${query({ before: q.before })}`),
     openRunStream: (runId) => http.stream(`/api/floor/runs/${enc(runId)}/stream`),
   };
 }

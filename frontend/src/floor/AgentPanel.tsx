@@ -21,8 +21,10 @@ import { useMotionScope } from "../motion/useMotion";
 import type { Decision, DecisionAction } from "../state/approvalDecisions";
 import type { ApprovalsState } from "../state/useApprovals";
 import { useConversation } from "../state/useConversation";
+import type { EarlierConversationsState } from "../state/useEarlierConversations";
 import type { Session } from "../state/useSession";
 import { AgentComposer } from "./AgentComposer";
+import { AgentMenu, focusWhenShown } from "./AgentMenu";
 import { useAgentOpener, useAgentReceiver } from "./agentHandoff";
 import {
   initialSize,
@@ -33,11 +35,11 @@ import {
   wider,
   type AgentSize,
 } from "./agentPanelModel";
-import { ApprovalCard } from "./ApprovalCard";
-import { clock, verbWord } from "./approvalText";
 import { WORKING_STATES, bayNumber } from "./floorModel";
 import { StateMark } from "./StateMark";
 import { runMark } from "./runsModel";
+import { NewConversationAsk } from "./NewConversation";
+import { TurnApproval } from "./TurnApproval";
 import { TurnList } from "./TurnList";
 import { PANEL_SPOT_KEY } from "./composerSpot";
 import { headFrame, useComposerSpot } from "./useComposerSpot";
@@ -79,6 +81,8 @@ export interface AgentPanelProps {
   held?: boolean;
   onFocusRun(runId: string): void;
   onOpenSettings(): void;
+  /** New conversation (#303), shared with the Agent sheet: the panel reads again on each start. */
+  earlier: EarlierConversationsState;
 }
 
 const ROOMY = "(min-width: 1180px)";
@@ -102,54 +106,6 @@ function useMedia(query: string, fallback: boolean): boolean {
     () => (typeof window.matchMedia === "function" ? window.matchMedia(query).matches : fallback),
     () => fallback
   );
-}
-
-/**
- * A decision a turn raised (D6: a native card, never A2UI): its receipt once decided, here, in
- * another tab or before a reload ("Approved 14:02"); the card while it waits; else nothing. A
- * decision the approvals list no longer carries (over 24 h old) is looked up by id once the
- * list has been read.
- */
-function TurnApproval({
-  id,
-  approvals,
-  allowedHosts,
-  onDecide,
-  onOpenRun,
-}: {
-  id: string;
-  approvals: ApprovalsState;
-  allowedHosts: readonly string[];
-  onDecide: (action: DecisionAction) => Promise<Decision>;
-  onOpenRun: (runId: string) => void;
-}) {
-  const receipt = approvals.receiptFor(id);
-  const approval = receipt ? undefined : approvals.pending.find((a) => a.approval_id === id);
-  const listed = approvals.view?.some((a) => a.approval_id === id) ?? false;
-  const { lookUp } = approvals;
-  const unknown = approvals.view !== null && !receipt && !approval && !listed;
-  // Again on each read of the list, after a lookup that could not be read
-  const read = approvals.view;
-  useEffect(() => {
-    if (unknown) lookUp(id);
-  }, [unknown, lookUp, id, read]);
-  if (receipt) {
-    return (
-      <p className="fp-turn-receipt">
-        {verbWord(receipt.verb)} {clock(receipt.at)}
-      </p>
-    );
-  }
-  return approval ? (
-    <ApprovalCard
-      approval={approval}
-      now={Date.now()}
-      allowedHosts={allowedHosts}
-      onDecide={onDecide}
-      onOpenRun={onOpenRun}
-      anchor={false}
-    />
-  ) : null;
 }
 
 function storedSize(): string | null {
@@ -202,8 +158,17 @@ export function AgentPanel({
   held = false,
   onFocusRun,
   onOpenSettings,
+  earlier,
 }: AgentPanelProps) {
   const conversation = useConversation(session);
+  // #303: a new conversation started here or in the Agent sheet; the panel starts over on it
+  const { started } = earlier;
+  const reloadAfterStart = conversation.reload;
+  useEffect(() => {
+    if (started > 0) void reloadAfterStart();
+  }, [started, reloadAfterStart]);
+  const [asking, setAsking] = useState(false);
+  const [askError, setAskError] = useState<string | null>(null);
   const roomy = useMedia(ROOMY, true);
   const phone = useMedia(PHONE, false);
   const [state, dispatch] = useReducer(panelReducer, null, () => ({
@@ -626,6 +591,24 @@ export function AgentPanel({
                   ))}
                 </div>
               )}
+              <AgentMenu
+                items={[
+                  {
+                    label: "New conversation…",
+                    onSelect: () => {
+                      setAskError(null);
+                      setAsking(true);
+                    },
+                  },
+                  {
+                    label: "Earlier conversations",
+                    onSelect: () => {
+                      onOpenSettings();
+                      focusWhenShown("floor-agent-earlier");
+                    },
+                  },
+                ]}
+              />
               <button type="button" className="fp-icon-btn" aria-label="Agent settings" title="Agent settings" onClick={onOpenSettings}>
                 <SlidersIcon size={14} />
               </button>
@@ -671,6 +654,29 @@ export function AgentPanel({
               )}
             </div>
           )
+        )}
+
+        {open && asking && (
+          <div className="fp-agent-ask-new">
+            <NewConversationAsk
+              busy={earlier.starting}
+              error={askError}
+              onCancel={() => {
+                setAsking(false);
+                setAskError(null);
+                composerRef.current?.focus();
+              }}
+              onStart={() =>
+                void earlier.startNew().then((out) => {
+                  if (!out.ok) return setAskError(out.error);
+                  setAsking(false);
+                  setAnnounce(out.said);
+                  notify(out.said, "ok");
+                  composerRef.current?.focus();
+                })
+              }
+            />
+          </div>
         )}
 
         {open && (

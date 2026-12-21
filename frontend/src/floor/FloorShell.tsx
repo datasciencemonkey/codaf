@@ -9,6 +9,7 @@ import { useAgentView } from "../state/useAgentView";
 import { useApprovals } from "../state/useApprovals";
 import { useConnectionFlows } from "../state/useConnectionFlows";
 import { useConnectionsView } from "../state/useConnectionsView";
+import { useEarlierConversations } from "../state/useEarlierConversations";
 import { useRunsView } from "../state/useRunsView";
 import { useLiveSync, useSession } from "../state/useSession";
 import { AgentPanel } from "./AgentPanel";
@@ -54,6 +55,8 @@ export function FloorShell() {
   const connections = useConnectionsView(session);
   const flows = useConnectionFlows(session, connections);
   const agent = useAgentView(session);
+  // New conversation and Earlier conversations (#303): the panel's menu and the sheet share it
+  const earlier = useEarlierConversations(session);
   // The first-run tutorial (S6): it reads the conversation only until it is over
   const firstRun = useFirstRun(session, {
     runs: runs.view,
@@ -328,13 +331,26 @@ export function FloorShell() {
         held={firstRun.holdsPanel}
         onFocusRun={(runId) => navigate({ focusedRunId: runId })}
         onOpenSettings={() => navigate({ overlay: "agent" })}
+        earlier={earlier}
       />
 
       <Overlay open={route.overlay === "connections"} kind="popover" title="Connections" onClose={closeOverlay}>
         <ConnectionsPopover connections={connections} flows={flows} now={new Date(now)} />
       </Overlay>
       <Overlay open={route.overlay === "agent"} kind="sheet" title="Agent" onClose={closeOverlay}>
-        <AgentSheet agent={agent} notifications={notifications} onSignIn={() => act("sign_in")} />
+        <AgentSheet
+          agent={agent}
+          conversations={{
+            earlier,
+            runs: runs.view?.runs ?? [],
+            approvals,
+            allowedHosts,
+            workspaceHost: session.workspaceHost,
+            onFocusRun: (runId) => navigate({ overlay: null, focusedRunId: runId }),
+          }}
+          notifications={notifications}
+          onSignIn={() => act("sign_in")}
+        />
       </Overlay>
       <Overlay
         open={route.overlay === "guardrails"}

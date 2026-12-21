@@ -6,7 +6,8 @@ import { AddSkill } from "./AddSkill";
 import { InstallReadout, ShareBuiltin } from "./AgentAdvanced";
 import { AgentText } from "./ApprovalCard";
 import { LearnedList } from "./LearnedList";
-import { MemoryReset } from "./MemoryReset";
+import { EarlierConversations, type ConversationsContext } from "./EarlierConversations";
+import { NewConversation } from "./NewConversation";
 import { SkillList, SkillRack } from "./SkillList";
 import { SkillReview } from "./SkillReview";
 import { SkillsLocation } from "./SkillsLocation";
@@ -29,17 +30,22 @@ function SaidLine({ said, lineRef }: { said: Said; lineRef: React.Ref<HTMLParagr
  * The Agent sheet (Floorplan spec §2.7, #223), from `AgentView`: every skill the agent has by
  * source and whether it is in use, the built-in pack's one switch (#280), adding a skill through
  * a plain-text review, where skills are stored, the one Work switch, what the agent has learned,
- * resetting its memory of the conversation, where runs go (#290: a new Sandbox for each run, or
- * a reusable one), and Advanced (#269): the install readout and sharing the built-in skills to
- * Unity Catalog. Writes go through `useAgentView` (`agentActions.ts`); the
- * view is read again after each one, so the sheet always shows what the server holds.
+ * New conversation and Earlier conversations (#303; New conversation replaced "Reset conversation
+ * memory", which it covers), where runs go (#290: a new Sandbox for each run, or a reusable one),
+ * and Advanced (#269): the install readout and sharing the built-in skills to Unity Catalog.
+ * Writes go through `useAgentView` (`agentActions.ts`); the view is read again after each one, so
+ * the sheet always shows what the server holds. New conversation goes through
+ * `useEarlierConversations`, shared with the agent panel's menu.
  */
 export function AgentSheet({
   agent,
+  conversations,
   notifications,
   onSignIn,
 }: {
   agent: AgentState;
+  /** New conversation and Earlier conversations (#303). */
+  conversations: ConversationsContext;
   /** The desktop-notifications opt-in (spec §2.10); the sheet leaves it out without one. */
   notifications?: NotificationsSwitch;
   onSignIn?: () => void;
@@ -280,15 +286,26 @@ export function AgentSheet({
         <h3 className="fp-sheet-head" id="floor-agent-memory">
           <span className="fp-label">Memory</span>
         </h3>
-        <p className="fp-muted">The agent keeps a short summary of the older messages in your conversation, so it remembers them.</p>
+        <p className="fp-muted">
+          The agent remembers this conversation: its latest messages, and a short summary of older ones. Start a new
+          conversation when you want it to start fresh.
+        </p>
         <SaidLine said={memorySaid} lineRef={memoryLine} />
-        <MemoryReset
+        <NewConversation
           busy={busy.has("memory")}
           error={errors["memory"] ?? null}
-          onReset={() => doAct("memory", { type: "reset_memory" }, { say: setMemorySaid })}
+          onStart={() => perform("memory", conversations.earlier.startNew, { say: setMemorySaid })}
           onDone={() => memoryLine.current?.focus()}
           onCancel={() => setErrors(({ memory: _gone, ...rest }) => rest)}
         />
+      </section>
+
+      <section className="fp-sheet-section" aria-labelledby="floor-agent-earlier">
+        <h3 className="fp-sheet-head" id="floor-agent-earlier" tabIndex={-1}>
+          <span className="fp-label">Earlier conversations</span>
+          {conversations.earlier.list && <span className="fp-count">{conversations.earlier.list.total}</span>}
+        </h3>
+        <EarlierConversations context={conversations} />
       </section>
 
       <section className="fp-sheet-section" aria-labelledby="floor-agent-advanced">

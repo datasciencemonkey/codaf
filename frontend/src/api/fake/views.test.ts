@@ -86,6 +86,11 @@ describe("the fake's Floorplan views", () => {
         check(await api.views.getConnections(), schemas.ConnectionsView, `${at} ConnectionsView`, failures);
         check(await api.views.getAgent(), schemas.AgentView, `${at} AgentView`, failures);
         check(await api.views.getConversation(), schemas.ConversationView, `${at} ConversationView`, failures);
+        const earlier = await api.views.listEarlierConversations();
+        check(earlier, schemas.EarlierConversationsView, `${at} EarlierConversationsView`, failures);
+        for (const c of earlier.conversations) {
+          check(await api.views.getEarlierConversation(c.conversation_id), schemas.ConversationView, `${at} earlier ${c.conversation_id}`, failures);
+        }
       }
     }
     expect(failures).toEqual([]);

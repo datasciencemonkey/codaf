@@ -56,7 +56,7 @@ function card(surfaceId: string, seq: number, title: string, children: A2UICompo
 const md = (id: string, text: string): A2UIComponentNode => ({ id, component: "Markdown", props: { text } });
 const asSurface = (env: A2UIEnvelope) => env as unknown as TurnView["surface"];
 
-function turnPair(
+export function turnPair(
   surfaceId: string,
   at: number,
   prompt: string,

@@ -1,0 +1,92 @@
+/*
+ * Earlier conversations in the Agent sheet (#303): a ruled list (the owner's first message, its
+ * dates and how many messages), then one conversation's turns, read-only, in their own scroller.
+ */
+
+.fp-earlier-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--rule);
+}
+
+.fp-earlier-list > li {
+  border-bottom: 1px solid var(--rule);
+}
+
+.fp-sheet-sections .fp-earlier-item {
+  display: grid;
+  justify-items: start;
+  gap: 2px;
+  width: 100%;
+  min-height: 52px;
+  padding: var(--space-2) var(--space-1);
+  border-radius: 0;
+  text-align: left;
+  font-weight: 400;
+  --fp-btn-border: transparent;
+  --fp-btn-ink: var(--ink);
+  --fp-btn-bg-hover: var(--surface-subtle);
+  --fp-btn-ink-hover: var(--ink);
+}
+
+.fp-earlier-title {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.fp-earlier-meta {
+  color: var(--ink-secondary);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.fp-earlier-open {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.fp-sheet-sections .fp-earlier-back {
+  justify-self: start;
+}
+
+.fp-earlier-open-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.fp-earlier-open-title:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* The panel's turns, in a ruled box of their own: the sheet keeps scrolling around it */
+.fp-earlier-turns {
+  display: flex;
+  max-height: min(60vh, 560px);
+  border: 1px solid var(--rule);
+  background: var(--canvas);
+}
+
+.fp-earlier-turns .fp-turns-scroll {
+  padding: var(--space-3);
+}
+
+@media (max-width: 640px) {
+  .fp-sheet-sections .fp-earlier-item {
+    min-height: 56px;
+  }
+
+  .fp-earlier-turns {
+    max-height: 70vh;
+  }
+}

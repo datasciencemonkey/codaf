@@ -1,0 +1,70 @@
+/*
+ * New conversation (#303): the agent panel's menu, the question it opens in the panel, and the
+ * question's start button (in the panel and the Agent sheet). Plain and functional: ink, rules,
+ * no Lava (it is not the Floor's one next action).
+ */
+
+.fp-agent-menu-wrap {
+  position: relative;
+}
+
+.fp-agent-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 5;
+  display: grid;
+  min-width: 208px;
+  padding: var(--space-1) 0;
+  border: 1px solid var(--rule-strong);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+}
+
+.fp-agent-menu .fp-agent-menu-item {
+  justify-content: flex-start;
+  min-height: 36px;
+  padding: 0 var(--space-3);
+  border-radius: 0;
+  font-size: 13px;
+  font-weight: 400;
+  text-align: left;
+  white-space: nowrap;
+  --fp-btn-border: transparent;
+  --fp-btn-ink: var(--ink);
+  --fp-btn-bg-hover: var(--surface-subtle);
+  --fp-btn-ink-hover: var(--ink);
+}
+
+.fp-agent-menu .fp-agent-menu-item:focus-visible {
+  outline-offset: -3px;
+}
+
+/* The question, under the header, above the conversation it would file away */
+.fp-agent-ask-new {
+  flex: none;
+  padding: var(--space-3) var(--space-4) 0;
+}
+
+.fp-memory-actions .fp-new-conv-start {
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  white-space: nowrap;
+  font-weight: 500;
+  --fp-btn-border: var(--ink);
+  --fp-btn-ink: var(--ink);
+  --fp-btn-bg-hover: var(--surface-subtle);
+  --fp-btn-border-hover: var(--ink);
+  --fp-btn-ink-hover: var(--ink);
+}
+
+.fp-memory-actions .fp-new-conv-start[aria-disabled="true"] {
+  cursor: progress;
+}
+
+@media (max-width: 640px) {
+  .fp-agent-menu .fp-agent-menu-item,
+  .fp-memory-actions .fp-new-conv-start {
+    min-height: 44px;
+  }
+}
