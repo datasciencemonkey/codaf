@@ -238,7 +238,7 @@ async def test_a_failed_summary_call_keeps_the_turn_and_stores_nothing(
 ) -> None:
     gateway = FakeGateway([text("ok")], summary="  <<< >>>  ")
     if failure == "http_error":
-        gateway.summary_status = 503
+        gateway.summary_status = 400
     agent = _agent(seeded, ab_engine, gateway, memory=MemoryPolicy(keep_turns=1, summarize_every=1))
     try:
         outcomes = [(await _run(agent, _turn(p)))[-1].payload["outcome"] for p in ("a", "b")]
