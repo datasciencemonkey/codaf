@@ -85,8 +85,8 @@ _FLOOR_VIOLATIONS_JS = """() => {
 
 # Two repos (so the repo bar shows), one run at each kind of station, plus one shipped. No
 # worker runs in this harness, so the seeded states hold. Bay numbers follow start order:
-# run-ship 01, run-work 02, run-pub 03, run-queue 04. The secure-code sign-in is off, so the
-# running run keeps going but honestly cannot finish without it; the publishing one can.
+# run-ship 01, run-work 02, run-pub 03, run-queue 04. Whether the running run waits on the
+# secure-code sign-in is the backend's call (its provider); the bay must say what the view says.
 _SEED_209 = """
 INSERT INTO codaf.factories (factory_id, team_id, launched_by, owner, name, config) VALUES
   ('f-conn', 't1', 'owner-201', 'owner-201', 'conn',
@@ -138,7 +138,11 @@ def _check_runs_surface_209(open_page: Any, origin: str, shots: Path) -> list[st
             assert page.locator(".fp-run-bay").count() == 3, name
             assert page.locator(".fp-run-ledger").count() == 1, name
             work = page.locator("[data-run-id=run-work]")
-            assert "Working · sign in to finish" in work.inner_text()
+            view = page.evaluate("fetch('/api/floor').then((r) => r.json())")
+            needs = next(r for r in view["runs"] if r["run_id"] == "run-work")["needs_you"]
+            waits = needs is not None and needs["reason"] == "sign_in"
+            caption = "Working · sign in to finish" if waits else "Working · 2 events"
+            assert caption in work.inner_text(), name
             assert "Publishing" in page.locator("[data-run-id=run-pub]").inner_text()
             # No Sandbox URL from the backend yet: plain words, never a dead link
             assert "Sandbox running" in work.inner_text()
