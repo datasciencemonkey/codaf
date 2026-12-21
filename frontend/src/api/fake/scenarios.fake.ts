@@ -9,6 +9,7 @@ import type {
   RunSummary,
   SetupStatusData,
 } from "../types";
+import { emptyConversation, type FakeConversation } from "./conversation.fake";
 
 /**
  * The seven Floorplan scenarios (spec §7.3), as today's route payloads. Every payload is typed
@@ -69,6 +70,8 @@ export interface World {
   attention: AttentionItem[];
   conversations: ConversationSummary[];
   details: Record<string, ConversationDetail>;
+  /** The owner's one conversation, as `GET /api/conversation` pages it (`conversation.fake.ts`). */
+  conversation: FakeConversation;
   preferences: PreferenceItem[];
   skills: SkillsPage;
   setup: SetupStatusData;
@@ -238,6 +241,7 @@ function baseWorld(now: number): World {
     attention: [],
     conversations: [],
     details: {},
+    conversation: emptyConversation(),
     preferences: [],
     skills: SKILLS_SIGNED_OUT,
     setup: SETUP,

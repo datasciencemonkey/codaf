@@ -68,7 +68,8 @@ describe("FloorShell", () => {
     expect(window.location.hash).toBe("#floor");
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /^Agent/ }));
+    // The top bar's Agent control (the agent panel has its own "Agent settings")
+    fireEvent.click(screen.getByRole("button", { name: /^Agent$/ }));
     const sheet = screen.getByRole("dialog", { name: "Agent" });
     await waitFor(() => expect(within(sheet).getByText("Built-in skills are on.")).toBeTruthy());
     fireEvent.click(within(sheet).getByRole("switch", { name: "Pause new runs" }));

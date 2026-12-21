@@ -4,7 +4,9 @@ import {
   ALLOWED_CATALOG_COMPONENTS,
   A2UISurface,
   isAllowedOpenUrl,
+  preferredWidth,
   tableCellClass,
+  type A2UIComponentNode,
   type A2UIEnvelope,
 } from "./A2UISurface";
 
@@ -314,5 +316,37 @@ describe("Custom-Catalog A2UI v1.0 Renderer", () => {
       (td) => td.textContent
     );
     expect(tokens).toEqual(["ap-southeast-2", "eu-west-1"]);
+  });
+
+  // Floorplan S2 (#210, spec §2.5): the agent panel widens for a reply the 400 px dock can't hold
+  it("asks for the wide panel only for a >3-column table, a diff or code wider than the dock", () => {
+    const env = (...components: A2UIComponentNode[]): A2UIEnvelope => ({
+      envelope_seq: 1,
+      surface_id: "s",
+      message: { version: "1.0", updateComponents: { surfaceId: "s", components } },
+    });
+    const card = (...children: A2UIComponentNode[]) => env({ id: "c", component: "Card", children });
+    const table = (n: number) => ({ id: "t", component: "Table", props: { columns: Array.from({ length: n }, (_, i) => `c${i}`), rows: [] } });
+    const code = (line: string) => ({ id: "k", component: "CodeBlock", props: { code: `short\n${line}` } });
+    const md = (text: string) => ({ id: "m", component: "Markdown", props: { text } });
+
+    expect(preferredWidth(card({ id: "x", component: "Text", props: { text: "Done." } }))).toBe("dock");
+    expect(preferredWidth(card(table(3)))).toBe("dock");
+    expect(preferredWidth(card(table(4)))).toBe("wide");
+    expect(preferredWidth(env({ id: "d", component: "DiffPreview", props: { diff: "+a" } }))).toBe("wide");
+    expect(preferredWidth(card(code("x".repeat(40))))).toBe("dock");
+    expect(preferredWidth(card(code("x".repeat(41))))).toBe("wide");
+    // The main agent mostly answers in Markdown: its pipe tables and fences count the same
+    expect(preferredWidth(card(md("| a | b | c |\n| --- | --- | --- |\n| 1 | 2 | 3 |")))).toBe("dock");
+    expect(preferredWidth(card(md("| a | b | c | d |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 |")))).toBe("wide");
+    expect(preferredWidth(card(md("```\n" + "y".repeat(60) + "\n```")))).toBe("wide");
+    // The agent is told to prefer @path bindings into the data model: measure what renders
+    const bound: A2UIEnvelope = {
+      ...card({ id: "t", component: "Table", props: { columns: { "@path": "/t/columns" }, rows: { "@path": "/t/rows" } } }),
+    };
+    bound.message.updateDataModel = { t: { columns: ["a", "b", "c", "d", "e"], rows: {} } };
+    expect(preferredWidth(bound)).toBe("wide");
+    // A reply far longer than any screen is measured without spreading it onto the stack
+    expect(preferredWidth(card(code("x\n".repeat(200_000))))).toBe("dock");
   });
 });

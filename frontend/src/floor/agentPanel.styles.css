@@ -1,0 +1,615 @@
+/*
+ * The agent panel (Floorplan S2, #210; spec §2.5, §5). Every class is `fp-*`; tokens come from
+ * styles.css :root. Pill, Dock, Wide and Full are `data-size` on `.fp-agent`; on a phone every
+ * open size is one bottom sheet.
+ *
+ * The dock sits in the Floor's right gutter: the stage is a centred 720 + 48 + 400 px grid, so
+ * the gutter's right edge is half the leftover width in from the viewport (`--fp-agent-right`,
+ * a fixed element's % is the viewport less its scrollbar, as the stage's is).
+ */
+
+.fp-agent {
+  --fp-agent-right: max(
+    var(--space-5),
+    calc((100% - var(--floor-w) - var(--space-7) - var(--agent-w-dock)) / 2)
+  );
+  position: fixed;
+  z-index: 15;
+  top: calc(var(--bar-h) + var(--space-6));
+  right: var(--fp-agent-right);
+  bottom: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  width: var(--agent-drag-w, var(--agent-w-dock));
+  min-height: 0;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-lg);
+  color: var(--ink);
+}
+
+.fp-agent[data-size="wide"] {
+  width: var(--agent-drag-w, var(--agent-w-wide));
+  box-shadow: var(--shadow-lg);
+}
+
+.fp-agent[data-size="full"] {
+  top: var(--bar-h);
+  right: 0;
+  bottom: 0;
+  left: var(--agent-rail);
+  width: auto;
+  border-width: 0 0 0 1px;
+  border-radius: 0;
+}
+
+.fp-agent[data-size="full"][data-dragging] {
+  left: auto;
+  width: var(--agent-drag-w);
+}
+
+.fp-agent[data-size="pill"] {
+  top: auto;
+  width: 360px;
+  box-shadow: var(--shadow-lg);
+}
+
+/* Glass only where the panel lies over the Floor (§5.3): alpha 0.94 keeps every text token at 4.5:1 */
+@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  .fp-agent[data-size="wide"],
+  .fp-agent[data-size="full"],
+  .fp-agent-rail {
+    background: var(--panel-glass);
+    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.2);
+    backdrop-filter: blur(var(--glass-blur)) saturate(1.2);
+  }
+}
+
+/* The Floor under Wide and Full: dimmed and inert (set by the panel) */
+.fp-shell > .fp-stage {
+  transition: opacity var(--dur-2) var(--ease-out);
+}
+
+.fp-stage[data-agent-cover] {
+  opacity: 0.4;
+}
+
+/* ---------------------------------------------------------------- the rail beside Full */
+
+.fp-agent-rail {
+  position: fixed;
+  z-index: 15;
+  top: var(--bar-h);
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  width: var(--agent-rail);
+  padding: var(--space-4) var(--space-2);
+  overflow-y: auto;
+  background: var(--surface);
+  border-right: 1px solid var(--rule);
+}
+
+.fp-agent-rail-run {
+  justify-content: space-between;
+  height: 36px;
+  padding: 0 var(--space-2);
+  --fp-btn-bg-hover: var(--surface-subtle);
+}
+
+/* ---------------------------------------------------------------- frame */
+
+.fp-agent-edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -5px;
+  z-index: 1;
+  width: 10px;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.fp-agent-edge::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 4px;
+  width: 2px;
+  height: 32px;
+  border-radius: 1px;
+  background: var(--rule-strong);
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity var(--dur-1) var(--ease-out);
+}
+
+.fp-agent-edge:hover::after,
+.fp-agent-edge:focus-visible::after,
+.fp-agent[data-dragging] .fp-agent-edge::after {
+  opacity: 1;
+}
+
+.fp-agent-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  height: 48px;
+  padding: 0 var(--space-2) 0 var(--space-4);
+  border-bottom: 1px solid var(--rule);
+}
+
+.fp-agent-title {
+  margin: 0;
+  font-size: 15px;
+  line-height: 24px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+.fp-agent-tools {
+  display: flex;
+  gap: 2px;
+}
+
+.fp-agent-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.fp-agent-foot {
+  flex: none;
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border-top: 1px solid var(--rule);
+}
+
+.fp-agent[data-size="pill"] .fp-agent-foot {
+  padding: var(--space-2);
+  border-top: 0;
+}
+
+/* The pill's one line: the last reply, or the step the agent is on */
+.fp-agent-preview {
+  justify-content: flex-start;
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-3) var(--space-3) 0;
+  font-weight: 400;
+  text-align: left;
+  --fp-btn-ink: var(--ink-secondary);
+  --fp-btn-ink-hover: var(--ink);
+}
+
+.fp-agent-preview-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fp-agent-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  padding: var(--space-5) var(--space-4);
+}
+
+.fp-agent-empty p {
+  margin: 0;
+}
+
+.fp-agent-ask {
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+/* ---------------------------------------------------------------- the conversation */
+
+.fp-turns-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: var(--space-4);
+  overflow-y: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+}
+
+.fp-turns-earlier {
+  display: flex;
+  margin: 0 auto var(--space-4);
+}
+
+.fp-turns {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fp-turn {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  column-gap: var(--space-2);
+  min-width: 0;
+}
+
+/* Each exchange starts on a hairline, like a new line in a ledger */
+.fp-turn[data-kind="owner"]:not(:first-child):not(.fp-turn-day + .fp-turn) {
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--rule);
+}
+
+.fp-turn-day {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.fp-turn-day::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--rule);
+}
+
+.fp-turn-day .fp-label {
+  color: var(--ink-muted);
+}
+
+.fp-turn-who {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 24px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+.fp-turn-glyph {
+  flex: none;
+  margin-top: 4px;
+  color: var(--ink);
+}
+
+.fp-turn-text {
+  margin: 0;
+  font-size: 15px;
+  line-height: 24px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.fp-turn-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.fp-turn-wait {
+  margin: 0;
+  font-size: 13px;
+  line-height: 24px;
+  color: var(--ink-secondary);
+}
+
+.fp-turn-wait .fp-data {
+  color: var(--ink-muted);
+}
+
+.fp-turn-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--err);
+}
+
+/* The reply streams: a Lava caret under the newest chunk; each new block fades in once */
+.fp-turn-surface {
+  min-width: 0;
+}
+
+.fp-caret {
+  display: block;
+  width: 2px;
+  height: 18px;
+  margin-top: var(--space-1);
+  background: var(--accent);
+}
+
+@keyframes fp-chunk-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.fp-turn-surface[data-streaming] :is(.codaf-card-body > *, .codaf-markdown > *, .codaf-table tbody tr) {
+  animation: fp-chunk-in var(--dur-1) var(--ease-out) both;
+}
+
+.fp-turn-approvals {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.fp-turn-runs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.fp-run-chip {
+  height: 28px;
+  padding: 0 var(--space-3);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 400;
+  --fp-btn-border: var(--rule-strong);
+  --fp-btn-bg-hover: var(--surface-subtle);
+  --fp-btn-border-hover: var(--ink-muted);
+}
+
+/* The agent's A2UI reply, drawn in the Floor's hand: no card chrome, hairline tables */
+.fp-turn-surface .codaf-a2ui-surface {
+  gap: var(--space-2);
+  font-size: 15px;
+  line-height: 24px;
+}
+
+.fp-turn-surface .codaf-card {
+  overflow: visible;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.fp-turn-surface .codaf-card-head {
+  min-width: 0;
+  padding: 0 0 var(--space-1);
+  background: none;
+  border: 0;
+}
+
+.fp-turn-surface .codaf-card-head h3 {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 400;
+  color: var(--ink-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fp-turn-surface .codaf-card-body {
+  gap: var(--space-2);
+  padding: 0;
+}
+
+.fp-turn-surface .codaf-table-wrap,
+.fp-turn-surface .codaf-codeblock,
+.fp-turn-surface .codaf-diff {
+  border-radius: var(--radius);
+}
+
+.fp-turn-surface .codaf-table {
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.fp-turn-surface .codaf-table th {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  background: none;
+}
+
+.fp-turn-surface button {
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  --fp-btn-border: var(--rule-strong);
+  --fp-btn-bg-hover: var(--surface-subtle);
+}
+
+.fp-turn-surface .codaf-codeblock-bar button {
+  min-height: 24px;
+  padding: 0 var(--space-2);
+  --fp-btn-border: transparent;
+  --fp-btn-bg-hover: rgba(148, 163, 184, 0.16);
+}
+
+/* ---------------------------------------------------------------- a decision under a turn */
+
+/* The card is S4's ApprovalCard (needsYou.styles.css). In the 400 px dock it takes S4's own
+   phone layout: no indent past the bay and mark, the title on its own line, repo and time under
+   it. (0,3,0) here, as this sheet loads before needsYou.styles.css. */
+.fp-agent[data-size="dock"] .fp-turn-approvals .fp-card {
+  --fp-card-indent: 0px;
+  padding: var(--space-3);
+}
+
+.fp-agent[data-size="dock"] .fp-turn-approvals .fp-card-title {
+  flex-basis: calc(100% - 28px - 16px - 2 * var(--space-3));
+}
+
+.fp-agent[data-size="dock"] .fp-turn-approvals .fp-card-title + :is(.fp-card-repo, .fp-card-when) {
+  margin-left: calc(28px + 16px + 2 * var(--space-3));
+}
+
+/* Once decided, one mono receipt line */
+.fp-turn-receipt {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+}
+
+.fp-turn-receipt::before {
+  content: "✓ ";
+}
+
+/* ---------------------------------------------------------------- the composer */
+
+.fp-composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--space-1) var(--space-2);
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
+  background: var(--canvas);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  transition: border-color var(--dur-1) var(--ease-out);
+}
+
+.fp-composer-field {
+  display: block;
+  width: 100%;
+  min-height: 32px;
+  margin: 0;
+  padding: var(--space-1) 0;
+  font: inherit;
+  font-size: 15px;
+  line-height: 24px;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  resize: none;
+}
+
+.fp-composer-field::placeholder {
+  color: var(--ink-muted);
+  opacity: 1;
+}
+
+/* The box shows focus, so the field's own ring would double it */
+.fp-shell .fp-composer-field:focus-visible {
+  outline: none;
+}
+
+.fp-composer:has(.fp-composer-field:focus-visible) {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.fp-composer-send {
+  width: 32px;
+  height: 32px;
+  --fp-btn-bg: var(--ink);
+  --fp-btn-border: var(--ink);
+  --fp-btn-ink: var(--canvas);
+  --fp-btn-bg-hover: var(--ink-secondary);
+  --fp-btn-border-hover: var(--ink-secondary);
+}
+
+.fp-shell .fp-composer-send:disabled {
+  opacity: 1;
+  cursor: default;
+  --fp-btn-bg: transparent;
+  --fp-btn-border: var(--rule);
+  --fp-btn-ink: var(--ink-muted);
+}
+
+.fp-composer-reason {
+  grid-column: 1 / -1;
+  margin: 0 0 var(--space-1);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+}
+
+/* Full: the conversation keeps a reading measure in the middle of the room */
+.fp-agent[data-size="full"] :is(.fp-turns, .fp-turns-earlier, .fp-composer) {
+  max-width: 960px;
+  margin-right: auto;
+  margin-left: auto;
+}
+
+/* ---------------------------------------------------------------- breakpoints */
+
+/* No gutter: the dock overlays the Floor (§2.5) */
+@media (max-width: 1179px) {
+  .fp-agent {
+    --fp-agent-right: var(--space-4);
+    top: calc(var(--bar-h) + var(--space-4));
+    bottom: var(--space-4);
+    box-shadow: var(--shadow-lg);
+  }
+}
+
+/* Phone: the pill rests along the bottom; every open size is one bottom sheet */
+@media (max-width: 640px) {
+  .fp-agent,
+  .fp-agent[data-size="wide"],
+  .fp-agent[data-size="full"] {
+    top: calc(var(--bar-h) + var(--space-2));
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: auto;
+    border-width: 1px 0 0;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    box-shadow: var(--shadow-lg);
+  }
+
+  .fp-agent[data-size="pill"] {
+    top: auto;
+    right: var(--space-3);
+    bottom: calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
+    left: var(--space-3);
+    border-width: 1px;
+    border-radius: var(--radius-lg);
+  }
+
+  .fp-agent-head {
+    height: 52px;
+  }
+
+  /* 16 px keeps a phone from zooming into the field */
+  .fp-composer-field {
+    font-size: 16px;
+  }
+
+  .fp-composer-send {
+    width: 44px;
+    height: 44px;
+  }
+
+  .fp-run-chip {
+    min-height: 44px;
+  }
+
+  /* The last rows of the Floor clear the resting pill */
+  .fp-shell:has(> .fp-agent[data-size="pill"]) > .fp-stage {
+    padding-bottom: 160px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fp-turn-surface[data-streaming] :is(.codaf-card-body > *, .codaf-markdown > *, .codaf-table tbody tr) {
+    animation: none;
+  }
+}

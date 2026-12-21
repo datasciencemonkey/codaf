@@ -2,13 +2,11 @@ import type {
   AgentView,
   ApprovalView,
   ConnectionsView,
-  ConversationView,
   DeviceFlowView,
   EvidencePackView,
   RepoSummary,
   RunsView,
   RunView,
-  TurnView,
 } from "../views";
 import { FAKE_CODES, type FakeRun, type World } from "./scenarios.fake";
 
@@ -415,29 +413,3 @@ export function agentView(world: World): AgentView {
   } satisfies AgentView;
 }
 
-/** `GET /api/conversation`: the newest conversation, as owner and agent turns. */
-export function conversationView(world: World): ConversationView {
-  const latest = world.conversations[0];
-  const detail = latest ? world.details[latest.conversation_id] : undefined;
-  const at = latest?.updated_at ?? iso(world.now);
-  const turns = (detail?.turns ?? []).flatMap((t): TurnView[] => {
-    const common = { created_at: at, activity: null, started_at: null, error: null, approval_ids: [], run_ids: [] };
-    return [
-      { ...common, turn_id: `${t.surface_id}:owner`, role: "owner", text: t.prompt ?? "", surface: null, status: "done" },
-      {
-        ...common,
-        turn_id: t.surface_id,
-        role: "agent",
-        text: null,
-        surface: t.envelope as unknown as Record<string, unknown>,
-        status: "done",
-      },
-    ];
-  });
-  return {
-    conversation_id: latest?.conversation_id ?? null,
-    turns,
-    older_cursor: null,
-    in_flight_turn_id: null,
-  } satisfies ConversationView;
-}

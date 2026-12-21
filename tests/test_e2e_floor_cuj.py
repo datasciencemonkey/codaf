@@ -23,6 +23,12 @@ and drives headless Chrome:
   chips filtering the runs, repo lanes, and a focused bay whose activity arrives over the real
   ``/api/runs/<id>/stream`` SSE; Escape closes it.
 
+- The agent panel (S2, #210), on ``_live_floor`` with the orchestrator's model call mocked: a
+  message sent from the docked panel streams back a five-column table through the real turn
+  route and SSE stream, the panel stretches to Wide over the dimmed, inert Floor without taking
+  focus, the next (narrow) reply brings it back to the dock, and on a phone the pill opens into
+  a bottom sheet.
+
 Later slices (S1 to S6) extend this file; S9 folds it into the rewritten CUJs.
 """
 
@@ -39,11 +45,14 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import httpx2
 import psycopg
 import pytest
 
 from codaf.config import load_settings
 from codaf.github.vault import GitHubTokenVault
+from codaf.llm.orchestrator import DEFAULT_ORCHESTRATOR_MODEL
+from codaf.protocols import FakeCredentialBroker
 from codaf.runtime import bootstrap_runtime
 from codaf.server import DualListenerServer
 from cuj_matrix import THEMES, views
@@ -459,8 +468,13 @@ def test_floor_preview_shell_in_real_chrome(
 
 
 @contextmanager
-def _live_floor(pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
-    """The built SPA on a live ``DualListenerServer`` (real CSP, real Postgres): its origin."""
+def _live_floor(
+    pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **boot: Any
+) -> Iterator[str]:
+    """The built SPA on a live ``DualListenerServer`` (real CSP, real Postgres): its origin.
+
+    ``boot`` goes to ``bootstrap_runtime`` (the S2 CUJ mocks the orchestrator's model call).
+    """
     import codaf.runtime as runtime
 
     monkeypatch.setattr(runtime, "COMPONENTS", runtime.build_component_registry())
@@ -489,7 +503,7 @@ def _live_floor(pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
                 }
             )
             async with bootstrap_runtime(
-                settings, dsn=pg_dsn, workspace_host=ws, cred_key="v1:cuj-201-key"
+                settings, dsn=pg_dsn, workspace_host=ws, cred_key="v1:cuj-201-key", **boot
             ) as rt:
                 srv = DualListenerServer(settings=settings, broker=rt.broker)
                 rt.attach_to(srv.main_app, srv.path_a_app)
@@ -710,3 +724,133 @@ def test_floor_needs_you_decisions_in_real_chrome(
     assert decided["answers"] == ["read:catalog only"]
     seen.assert_clean()
 
+
+# --- The agent panel (S2, #210) ---------------------------------------------------------------
+# Every wait_for_function takes a function: an expression string is eval'd on the page's polls,
+# which the strict CSP (no 'unsafe-eval') rejects (project-knowhow/motion-152.md).
+
+_WIDE_REPLY = (
+    "Here is where every run stands.\n\n"
+    "| Run | Repo | What it checks | Agent | Evidence |\n"
+    "| --- | --- | --- | --- | --- |\n"
+    "| 08 | acme/connector | check the User-Agent | Claude Code | PASS |\n"
+    "| 07 | acme/connector | OAuth token refresh | Claude Code | PASS |\n"
+    "| 06 | acme/mcp-server | MCP tool schema | Codex | WARN |"
+)
+
+
+def _model_reply(request: httpx2.Request) -> httpx2.Response:
+    """The orchestrator's one model call per turn: a wide table first, then a short answer."""
+    body = json.loads(request.content.decode("utf-8"))
+    asked = json.dumps(body["messages"][-1])
+    text = _WIDE_REPLY if "compare" in asked else "Glad that helps. Tell me the next repo to check."
+    return httpx2.Response(
+        200,
+        json={
+            "id": "msg_cuj_210",
+            "type": "message",
+            "role": "assistant",
+            "model": DEFAULT_ORCHESTRATOR_MODEL,
+            "content": [{"type": "text", "text": text}],
+            "stop_reason": "end_turn",
+            "stop_sequence": None,
+            "usage": {"input_tokens": 50, "output_tokens": 40},
+        },
+    )
+
+
+_PANEL_JS = """() => {
+    const p = document.querySelector('.fp-agent').getBoundingClientRect();
+    const stage = document.querySelector('.fp-stage');
+    return {size: document.querySelector('.fp-agent').dataset.size, left: p.left, top: p.top,
+            width: Math.round(p.width), right: Math.round(window.innerWidth - p.right),
+            inert: stage.hasAttribute('inert'),
+            focus: document.activeElement?.getAttribute('aria-label') ?? null};
+}"""
+
+_SIZE_IS = "() => document.querySelector('.fp-agent').dataset.size === '{}'"
+
+
+def test_floor_agent_panel_in_real_chrome(
+    pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from playwright.sync_api import sync_playwright
+
+    shots = _shots(tmp_path)
+    seen = _Seen()
+    boot = {
+        "broker_override": FakeCredentialBroker(state="RUNNING", remaining_ttl_seconds=22000),
+        "orchestrator_transport": httpx2.MockTransport(_model_reply),
+    }
+
+    with (
+        _live_floor(pg_dsn, tmp_path, monkeypatch, **boot) as origin,
+        sync_playwright() as p,
+    ):
+        browser = p.chromium.launch(
+            executable_path=CHROME_PATH, headless=True, args=["--no-sandbox"]
+        )
+
+        def _say(page: Any, text: str) -> None:
+            box = page.get_by_role("textbox", name="Message to the agent")
+            box.fill(text)
+            box.press("Enter")
+
+        for theme in THEMES:
+            ctx, page = _open_page(browser, origin, seen, VIEWS["1440x900"], theme, "/#floor")
+            page.wait_for_function(_NEXT_SETTLED_JS)
+            panel = page.get_by_role("complementary", name="Agent")
+            # Loaded: the empty conversation, or the one an earlier theme pass left behind
+            page.wait_for_function("() => !!document.querySelector('.fp-agent-empty, .fp-turns')")
+            # Docked in the gutter: beside the 720 px Floor column, never over it
+            docked = page.evaluate(_PANEL_JS)
+            floor_right = page.evaluate(
+                "document.querySelector('.fp-floor').getBoundingClientRect().right"
+            )
+            assert (docked["size"], docked["width"], docked["inert"]) == ("dock", 400, False)
+            assert docked["left"] >= floor_right + 40, (docked, floor_right)
+
+            _say(page, "compare the runs on the floor")
+            page.wait_for_function(_SIZE_IS.format("wide"))
+            page.wait_for_function("() => !document.querySelector('.fp-caret')")
+            wide = page.evaluate(_PANEL_JS)
+            assert (wide["width"], wide["inert"], wide["focus"]) == (
+                760,
+                True,
+                "Message to the agent",
+            ), wide
+            assert wide["right"] == docked["right"], (wide, docked)
+            assert panel.locator(".codaf-table").last.locator("th").count() == 5
+            page.wait_for_timeout(500)  # the stretch's clip-path reveal has landed
+            page.screenshot(path=str(shots / f"210-agent-wide-1440x900-{theme}.png"))
+
+            # A later narrow reply brings it back to the dock
+            _say(page, "thanks")
+            page.wait_for_function(_SIZE_IS.format("dock"))
+            last = panel.locator(".fp-turn[data-kind=agent]").last.inner_text()
+            assert "Glad that helps." in last, last
+            assert page.evaluate(_PANEL_JS)["inert"] is False
+            page.screenshot(path=str(shots / f"210-agent-dock-1440x900-{theme}.png"))
+            seen.csp.extend(page.evaluate("window.__csp"))
+            ctx.close()
+
+            # Phone: the pill rests along the bottom, typing opens the bottom sheet
+            ctx, page = _open_page(browser, origin, seen, VIEWS["390x844"], theme, "/#floor")
+            page.wait_for_function(_NEXT_SETTLED_JS)
+            panel = page.get_by_role("complementary", name="Agent")
+            pill = page.evaluate(_PANEL_JS)
+            assert pill["size"] == "pill" and pill["top"] > 844 - 200, pill
+            page.get_by_role("textbox", name="Message to the agent").click()
+            page.keyboard.type("c")
+            page.wait_for_function(_SIZE_IS.format("dock"))
+            sheet = page.evaluate(_PANEL_JS)
+            assert (sheet["left"], sheet["width"], sheet["top"]) == (0, 390, 64), sheet
+            assert sheet["inert"] is True and sheet["focus"] == "Message to the agent", sheet
+            panel.locator(".codaf-table").last.wait_for()
+            assert page.evaluate("document.documentElement.scrollWidth <= 390")
+            page.screenshot(path=str(shots / f"210-agent-sheet-390x844-{theme}.png"))
+            seen.csp.extend(page.evaluate("window.__csp"))
+            ctx.close()
+        browser.close()
+
+    seen.assert_clean()

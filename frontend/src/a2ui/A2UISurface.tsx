@@ -319,6 +319,83 @@ function SafeMarkdown({ text, workspaceHost }: { text: string; workspaceHost: st
   );
 }
 
+/** How wide the agent panel should be to show a surface (Floorplan spec §2.5). */
+export type PreferredWidth = "dock" | "wide";
+
+/**
+ * Mono characters a code line may hold before it overflows the 400 px dock: about 310 px of
+ * code box (the dock less its padding, the reply's gutter and the box's own padding) at the
+ * code blocks' 12.5 px DM Mono (0.6 em, 7.5 px a character).
+ */
+export const DOCK_CODE_COLUMNS = 40;
+
+/** Whether any line of `text` is longer than `limit`: a loop, never a spread, so huge text is safe. */
+function hasLineLongerThan(text: string, limit: number): boolean {
+  let start = 0;
+  while (start <= text.length) {
+    const end = text.indexOf("\n", start);
+    const stop = end === -1 ? text.length : end;
+    if (stop - start > limit) return true;
+    if (end === -1) return false;
+    start = end + 1;
+  }
+  return false;
+}
+
+/** A Markdown text that holds a pipe table with more than three columns, or a wide fence. */
+function markdownIsWide(text: string): boolean {
+  const lines = text.split("\n");
+  let fence: string[] | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.trimStart().startsWith("```")) {
+      if (fence && fence.some((l) => l.length > DOCK_CODE_COLUMNS)) return true;
+      fence = fence ? null : [];
+      continue;
+    }
+    if (fence) fence.push(line);
+    else if (line.includes("|") && i + 1 < lines.length && isGfmSeparatorLine(lines[i + 1])) {
+      if (splitGfmTableRow(line).length > 3) return true;
+    }
+  }
+  return fence !== null && fence.some((l) => l.length > DOCK_CODE_COLUMNS);
+}
+
+/**
+ * The width a surface asks for: "wide" when it holds a table of more than three columns, a
+ * diff, or code wider than the dock; otherwise "dock". The agent panel stretches on it.
+ */
+export function preferredWidth(envelope: A2UIEnvelope): PreferredWidth {
+  const dataModel = envelope.message.updateDataModel ?? {};
+  const wide = (node: A2UIComponentNode, depth: number): boolean => {
+    if (depth > catalog.maxDepth) return false;
+    // Measure what renders: `{"@path": …}` props resolve against the data model, as below
+    const prop = (key: string) => resolveProp(node.props?.[key], dataModel);
+    switch (node.component) {
+      case "DiffPreview":
+        return true;
+      case "Table": {
+        const columns = prop("columns");
+        const rows = prop("rows");
+        if (Array.isArray(columns) && columns.length > 3) return true;
+        return Array.isArray(rows) && rows.some((r) => Array.isArray(r) && r.length > 3);
+      }
+      case "CodeBlock": {
+        const code = prop("code");
+        return typeof code === "string" && hasLineLongerThan(code, DOCK_CODE_COLUMNS);
+      }
+      case "Markdown": {
+        const text = prop("text");
+        return typeof text === "string" && markdownIsWide(text);
+      }
+      default:
+        return (node.children ?? []).some((c) => wide(c, depth + 1));
+    }
+  };
+  const components = envelope.message.updateComponents?.components ?? [];
+  return components.some((c) => wide(c, 1)) ? "wide" : "dock";
+}
+
 function CopyableCodeBlock({ code, language }: { code: string; language?: string }) {
   const [copied, setCopied] = useState(false);
 

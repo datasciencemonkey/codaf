@@ -1,7 +1,15 @@
 import type { Transport } from "../http";
-import type { A2UIEnvelope, AttentionItem } from "../types";
+import type { AttentionItem } from "../types";
+import {
+  agentTurn,
+  conversationPage,
+  linkProposalRuns,
+  seedConversation,
+  startTurn,
+  stepConversation,
+} from "./conversation.fake";
 import { FAKE_CODE_TTL, FAKE_CODES, seedWorld, type FakeRun, type ScenarioName, type World } from "./scenarios.fake";
-import { agentView, approvalsView, connectionsView, conversationView, runsView, runView } from "./views.fake";
+import { agentView, approvalsView, connectionsView, runsView, runView } from "./views.fake";
 
 /**
  * An in-memory PartyFact backend behind the `Transport` seam (Floorplan spec §7.3, #201).
@@ -78,6 +86,7 @@ export function createFakeBackend(
   { now = Date.now() }: { now?: number } = {}
 ): FakeBackend {
   const world = seedWorld(scenario, now);
+  world.conversation = seedConversation(scenario, world);
   const requests: string[] = [];
   const streams = new Set<FakeEventSource>();
   const iso = (offsetMs = 0) => new Date(world.now + offsetMs).toISOString();
@@ -125,32 +134,6 @@ export function createFakeBackend(
     return run;
   }
 
-  // A turn's reply streams a short card, then ends (a write: it does not wait for `advance`)
-  function replyToTurn(es: FakeEventSource, surfaceId: string, conversationId: string, prompt: string) {
-    const card = (seq: number, text: string): A2UIEnvelope => ({
-      envelope_seq: seq,
-      surface_id: surfaceId,
-      conversation_id: conversationId,
-      message: {
-        version: "1.0",
-        updateComponents: {
-          surfaceId,
-          components: [
-            { id: "root", component: "Card", props: { title: "Agent" }, children: [{ id: "t", component: "Text", props: { text } }] },
-          ],
-        },
-      },
-    });
-    const final = card(2, `I'd start one run in a Sandbox for this: ${prompt}`);
-    queueMicrotask(() => {
-      es.emit("a2ui", JSON.stringify(card(1, "Thinking…")));
-      es.emit("a2ui", JSON.stringify(final));
-      const detail = world.details[conversationId];
-      detail.turns = [...(detail.turns ?? []), { surface_id: surfaceId, mode: "plan_coding", prompt, envelope: final }];
-      es.emit("end", "{}");
-    });
-  }
-
   const routes: Route[] = [
     // The Floorplan views (#198)
     ["GET", /^\/api\/floor$/, (_m, _b, q) => ok(runsView(world, q))],
@@ -165,7 +148,7 @@ export function createFakeBackend(
     ["GET", /^\/api\/approvals$/, () => ok(approvalsView(world))],
     ["GET", /^\/api\/connections$/, () => ok(connectionsView(world))],
     ["GET", /^\/api\/agent$/, () => ok(agentView(world))],
-    ["GET", /^\/api\/conversation$/, () => ok(conversationView(world))],
+    ["GET", /^\/api\/conversation$/, (_m, _b, q) => ok(conversationPage(world, q.get("before")))],
 
     // The legacy routes the workstation reads and every write uses
     ["GET", /^\/api\/me$/, () => ok({ csrf_token: world.csrf, ...world.me })],
@@ -275,6 +258,7 @@ export function createFakeBackend(
           issue_number: t.issue_number,
           run_id: queueRun(item.factory_id ?? "", t.issue_number, t.title).run_id,
         }));
+        linkProposalRuns(world, `proposal:${m[1]}`, tickets.map((t) => t.run_id));
         return ok({ tickets });
       },
     ],
@@ -363,20 +347,8 @@ export function createFakeBackend(
       /^\/api\/auth\/secure-code\/sign-out$/,
       () => ((world.secureCode = { state: "signed_out", renewsUntil: null, flowId: null }), ok({ state: "signed_out", renews_until: null })),
     ],
-    [
-      "POST",
-      /^\/api\/a2ui\/turn$/,
-      (_m, body) => {
-        let conversationId = typeof body.conversation_id === "string" ? body.conversation_id : null;
-        if (!conversationId || !world.details[conversationId]) {
-          conversationId = nextId("conv");
-          world.details[conversationId] = { conversation_id: conversationId, mode: String(body.mode ?? "plan_coding"), turns: [] };
-          world.conversations.unshift({ conversation_id: conversationId, factory_id: null, mode: String(body.mode ?? "plan_coding"), title: String(body.prompt ?? "").slice(0, 60), updated_at: iso() });
-        }
-        const surfaceId = nextId("surf");
-        return { status: 202, body: { status: "accepted", conversation_id: conversationId, surface_id: surfaceId, stream_url: `/api/a2ui/turns/${surfaceId}/stream?c=${conversationId}&p=${encodeURIComponent(String(body.prompt ?? ""))}` } };
-      },
-    ],
+    // The owner's one conversation (#210): the reply streams in steps on `advance`
+    ["POST", /^\/api\/a2ui\/turn$/, (_m, body) => ({ status: 202, body: { status: "accepted", ...startTurn(world, String(body.prompt ?? "")) } })],
     ["POST", /^\/api\/a2ui\/event$/, () => ok()],
     ["PUT", /^\/api\/skills\/settings$/, (_m, body) => ((world.skills = { ...world.skills, settings: { catalog: String(body.catalog), schema: "partyfact_you" } }), ok())],
     ["POST", /^\/api\/skills\/publish-vendored$/, () => ((world.skills = { ...world.skills, vendored: { status: "published", detail: "57 skills", running: false, progress: null } }), ok())],
@@ -422,8 +394,12 @@ export function createFakeBackend(
       requests.push(`STREAM ${url.split("?")[0]}`);
       queueMicrotask(() => {
         if (world.dropStreams) return es.fail();
-        const turn = url.match(/^\/api\/a2ui\/turns\/([^/]+)\/stream\?c=([^&]+)&p=(.*)$/);
-        if (turn) return replyToTurn(es, turn[1], turn[2], decodeURIComponent(turn[3]));
+        // A turn stream replays the turn as it stands; `advance` sends the rest
+        const turnId = url.match(/^\/api\/a2ui\/stream\/([^/?]+)$/)?.[1];
+        if (turnId) {
+          const turn = agentTurn(world, decodeURIComponent(turnId));
+          return turn ? es.emit("turn", JSON.stringify(turn)) : es.fail();
+        }
         const runId = url.match(/^\/api\/runs\/([^/]+)\/stream$/)?.[1];
         const run = runId ? findRun(runId) : undefined;
         if (!run) return es.fail();
@@ -452,6 +428,9 @@ export function createFakeBackend(
         run.script = [];
         endStreams(run);
         queueRun(run.factory_id, run.issue_number, run.title ?? "", run.attempt + 1);
+      }
+      for (const turn of stepConversation(world)) {
+        for (const es of streams) if (es.url === `/api/a2ui/stream/${turn.turn_id}`) es.emit("turn", JSON.stringify(turn));
       }
       for (const run of world.runs) {
         while (run.script.length > 0 && run.script[0].at <= elapsed) {

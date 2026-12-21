@@ -10,6 +10,7 @@ import { useConnectionFlows } from "../state/useConnectionFlows";
 import { useConnectionsView } from "../state/useConnectionsView";
 import { useRunsView } from "../state/useRunsView";
 import { useLiveSync, useSession } from "../state/useSession";
+import { AgentPanel } from "./AgentPanel";
 import { AgentSheet } from "./AgentSheet";
 import { ConnectionsPopover } from "./ConnectionsPopover";
 import { connectionsSummary } from "./connectionsText";
@@ -191,6 +192,17 @@ export function FloorShell() {
           )}
         </main>
       </div>
+
+      <AgentPanel
+        session={session}
+        runs={runs.view?.runs ?? []}
+        approvals={approvals}
+        allowedHosts={allowedHosts}
+        agent={agent.view?.agent ?? null}
+        agentDock={route.agentDock}
+        onFocusRun={(runId) => navigate({ focusedRunId: runId })}
+        onOpenSettings={() => navigate({ overlay: "agent" })}
+      />
 
       <Overlay open={route.overlay === "connections"} kind="popover" title="Connections" onClose={closeOverlay}>
         <ConnectionsPopover connections={connections} flows={flows} now={new Date(now)} />

@@ -1,0 +1,505 @@
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import { preferredWidth, type A2UIEnvelope } from "../a2ui/A2UISurface";
+import { envelopeOf } from "../api/conversation";
+import type { RunView } from "../api/types";
+import { CloseIcon, SlidersIcon } from "../components/Icons";
+import { loadGsap } from "../motion/gsapMotion";
+import { useMotionScope } from "../motion/useMotion";
+import type { DecisionAction } from "../state/approvalDecisions";
+import type { ApprovalsState } from "../state/useApprovals";
+import { useConversation } from "../state/useConversation";
+import type { Session } from "../state/useSession";
+import { AgentComposer } from "./AgentComposer";
+import {
+  initialSize,
+  narrower,
+  panelReducer,
+  previewText,
+  SIZE_STORAGE_KEY,
+  wider,
+  type AgentSize,
+} from "./agentPanelModel";
+import { ApprovalCard } from "./ApprovalCard";
+import { clock, verbWord } from "./approvalText";
+import { bayNumber } from "./floorModel";
+import { StateMark, stateMarkOf } from "./StateMark";
+import { TurnList } from "./TurnList";
+// The Floor's sheet first: this one builds on its button reset, so it must come after it
+import "./floor.css";
+import "./agentPanel.styles.css";
+
+/**
+ * The agent panel (Floorplan S2, #210; spec §2.5): the owner's one long-running conversation
+ * with the main agent, the foreman of the Floor. No threads, no mode toggle, no factory picker.
+ *
+ * Four sizes (`agentPanelModel.ts`): the pill, the dock in the Floor's right gutter, Wide (glass
+ * over the Floor, which dims and goes inert) and Full (beside a rail of the active runs). On a
+ * phone every open size is one bottom sheet. A reply that needs room stretches the dock to Wide
+ * (`preferredWidth`); the owner's own resize (the size buttons, the edge, ⌘.) turns that off
+ * until the panel is closed. ⌘J closes and opens it. Focus never moves because of a stretch.
+ *
+ * Reads go through `useConversation` (the contract's `ConversationView` / `TurnView` only).
+ * A decision a turn raised is S4's native `ApprovalCard` under that turn (D6), on the same
+ * `useApprovals` state as Needs you, so deciding in either place resolves both.
+ */
+export interface AgentPanelProps {
+  session: Session;
+  /** The Floor's runs: the run chips' bay numbers and the Full size's rail. */
+  runs: RunView[];
+  /** The Floor's approvals state (S4): pending cards, this tab's receipts and `decide`. */
+  approvals: ApprovalsState;
+  /** Hosts a card's link may open (`ConnectionsView.allowed_link_hosts`). */
+  allowedHosts: readonly string[];
+  /** `AgentView.agent`: the composer waits, with the reason, while the agent isn't ready. */
+  agent: { ready: boolean; not_ready_reason: string | null } | null;
+  /** The old Chat's hash opened the Floor: start docked. */
+  agentDock: boolean;
+  onFocusRun(runId: string): void;
+  onOpenSettings(): void;
+}
+
+const ROOMY = "(min-width: 1180px)";
+const PHONE = "(max-width: 640px)";
+const ACTIVE = new Set(["queued", "dispatched", "running", "publishing", "awaiting_input", "paused_auth", "needs_human"]);
+const COVERS = new Set<AgentSize>(["wide", "full"]);
+
+function useMedia(query: string, fallback: boolean): boolean {
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      if (typeof window.matchMedia !== "function") return () => {};
+      const list = window.matchMedia(query);
+      list.addEventListener("change", onChange);
+      return () => list.removeEventListener("change", onChange);
+    },
+    [query]
+  );
+  return useSyncExternalStore(
+    subscribe,
+    () => (typeof window.matchMedia === "function" ? window.matchMedia(query).matches : fallback),
+    () => fallback
+  );
+}
+
+function storedSize(): string | null {
+  try {
+    return window.localStorage.getItem(SIZE_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/** The panel's width at a size, in px, for snapping a drag (CSS has the real values). */
+function widthOf(size: AgentSize, viewport: number): number {
+  if (size === "wide") return Math.min(760, viewport * 0.6);
+  if (size === "full") return viewport - 88;
+  return 400;
+}
+
+function ExpandIcon({ wider: grow }: { wider: boolean }) {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+      <path
+        d={grow ? "M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9" : "M13 3 9 7m0-3.5V7h3.5M3 13l4-4m0 3.5V9H3.5"}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+      />
+    </svg>
+  );
+}
+
+export function AgentPanel({
+  session,
+  runs,
+  approvals,
+  allowedHosts,
+  agent,
+  agentDock,
+  onFocusRun,
+  onOpenSettings,
+}: AgentPanelProps) {
+  const conversation = useConversation(session);
+  const roomy = useMedia(ROOMY, true);
+  const phone = useMedia(PHONE, false);
+  const [state, dispatch] = useReducer(panelReducer, null, () => ({
+    size: initialSize({ stored: storedSize(), agentDock, roomy }),
+    auto: true,
+    widenedBy: null,
+  }));
+  const { size } = state;
+  const open = size !== "pill";
+  const panelRef = useRef<HTMLElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const scope = useMotionScope(panelRef);
+  const [now, setNow] = useState(() => Date.now());
+  const [announce, setAnnounce] = useState("");
+
+  useEffect(() => void loadGsap(), []);
+
+  // The owner's open or closed choice survives a reload; Wide and Full are for this reading only
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SIZE_STORAGE_KEY, open ? "dock" : "pill");
+    } catch {
+      // Storage unavailable
+    }
+  }, [open]);
+
+  // The elapsed timer ticks once a second, only while a turn is in flight
+  const inFlight = conversation.inFlight;
+  useEffect(() => {
+    if (!inFlight) return;
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [inFlight]);
+
+  // Stretch on the newest reply, but only on replies that arrive while the panel is up: the
+  // history it loads with never moves it
+  const newest = useMemo(() => [...conversation.turns].reverse().find((t) => t.role === "agent") ?? null, [conversation.turns]);
+  const baseline = useRef<string | null | undefined>(undefined);
+  if (baseline.current === undefined && conversation.loaded) {
+    baseline.current = newest && newest.status !== "streaming" ? newest.turn_id : null;
+  }
+  const newestEnvelope = newest ? envelopeOf(newest.surface) : null;
+  const newestWidth = newestEnvelope ? preferredWidth(newestEnvelope) : "dock";
+  const newestDone = newest !== null && newest.status !== "streaming";
+  useEffect(() => {
+    if (!newest || baseline.current === undefined || newest.turn_id === baseline.current) return;
+    // Never cover the Floor while the owner is working on it: inert would take their focus away
+    const floor = panelRef.current?.parentElement?.querySelector(":scope > .fp-stage");
+    if (newestWidth === "wide" && floor?.contains(document.activeElement)) return;
+    dispatch({ type: "reply", turnId: newest.turn_id, width: newestWidth, done: newestDone });
+  }, [newest, newestWidth, newestDone]);
+
+  // "The agent replied." once a reply the owner was waiting on lands
+  const waitedOn = useRef<string | null>(null);
+  useEffect(() => {
+    if (inFlight) waitedOn.current = inFlight.turn_id;
+    else if (waitedOn.current) {
+      const done = conversation.turns.find((t) => t.turn_id === waitedOn.current);
+      waitedOn.current = null;
+      setAnnounce(done?.status === "error" ? "The reply didn't finish." : "The agent replied.");
+    }
+  }, [inFlight, conversation.turns]);
+
+  // Wide and Full (and the phone sheet) cover the Floor: it dims and goes inert
+  const covers = COVERS.has(size) || (phone && open);
+  useLayoutEffect(() => {
+    const floor = panelRef.current?.parentElement?.querySelector<HTMLElement>(":scope > .fp-stage");
+    if (!floor) return;
+    floor.toggleAttribute("inert", covers);
+    if (covers) floor.dataset.agentCover = "";
+    else delete floor.dataset.agentCover;
+    return () => {
+      floor.removeAttribute("inert");
+      delete floor.dataset.agentCover;
+    };
+  }, [covers]);
+
+  // Widening is laid out at the final width at once, then revealed from the right edge with
+  // clip-path, so text never reflows per frame (§4.2 #15); narrowing and reduced motion are instant
+  const shownSize = useRef(size);
+  useLayoutEffect(() => {
+    const from = shownSize.current;
+    shownSize.current = size;
+    const el = panelRef.current;
+    if (!el || from === size || from === "pill" || size === "pill" || phone) return;
+    const vw = window.innerWidth;
+    const grow = widthOf(size, vw) - widthOf(from, vw);
+    if (grow <= 0) return;
+    scope.play((gsap) => {
+      gsap.fromTo(
+        el,
+        { clipPath: `inset(0 0 0 ${grow}px)` },
+        { clipPath: "inset(0 0 0 0px)", duration: 0.42, ease: "expo.out", clearProps: "clipPath" }
+      );
+    });
+  }, [size, phone, scope]);
+
+  const resize = useCallback((next: AgentSize) => dispatch({ type: "resize", size: next }), []);
+  const openPanel = useCallback(() => {
+    dispatch({ type: "open" });
+    composerRef.current?.focus();
+  }, []);
+
+  // ⌘J (Ctrl+J) closes and opens it; ⌘. (Ctrl+.) steps it wider, from Full back to the dock
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === "j") {
+        e.preventDefault();
+        if (open) dispatch({ type: "close" });
+        else openPanel();
+      } else if (key === "." && open && !phone) {
+        e.preventDefault();
+        resize(size === "full" ? "dock" : wider(size));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, phone, size, resize, openPanel]);
+
+  // Before showing something on the Floor, get out of its way
+  const uncover = useCallback(() => {
+    dispatch({ type: !roomy || phone ? "close" : "uncover" });
+  }, [roomy, phone]);
+
+  const focusRun = (runId: string) => {
+    uncover();
+    onFocusRun(runId);
+  };
+
+  const { refreshAll, notify, api, csrfToken } = session;
+  const reloadConversation = conversation.reload;
+  // `decide` refreshes every view; the conversation too, for the runs a decision started
+  const { decide } = approvals;
+  const decideHere = useCallback(
+    async (action: DecisionAction) => {
+      const result = await decide(action);
+      void reloadConversation();
+      return result;
+    },
+    [decide, reloadConversation]
+  );
+
+  // A follow-up a reply offers goes into the composer for the owner to read and send: the
+  // agent writes the button and its prompt, so one click never speaks for the owner
+  const [prefill, setPrefill] = useState<{ text: string; key: number } | null>(null);
+  const onAction = useCallback(
+    async (envelope: A2UIEnvelope, action: string, payload: Record<string, unknown>) => {
+      if (action === "run_genie_followup") {
+        if (typeof payload.prompt !== "string" || !payload.prompt.trim()) return;
+        const text = payload.prompt;
+        dispatch({ type: "open" });
+        setPrefill((p) => ({ text, key: (p?.key ?? 0) + 1 }));
+        return;
+      }
+      if (action !== "save_preference_suggestion") {
+        // The factory actions and the ticket preview do nothing on the Floor (spec §6.4)
+        notify("That action isn't available here.", "err");
+        return;
+      }
+      const reply = await api.conversation.sendSurfaceEvent(envelope, action, payload, csrfToken);
+      notify(reply.ok ? "Saved as a suggestion. Review it in Agent settings." : reply.error, reply.ok ? "ok" : "err");
+      if (reply.ok) void refreshAll();
+    },
+    [api, csrfToken, notify, refreshAll]
+  );
+
+  // Edge drag: the panel follows the pointer, then settles on the nearest size
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
+  const onEdgeDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const right = panelRef.current?.getBoundingClientRect().right ?? window.innerWidth;
+    const target = e.currentTarget;
+    target.setPointerCapture?.(e.pointerId);
+    const vw = window.innerWidth;
+    const startX = e.clientX;
+    let moved = false;
+    const clamp = (x: number) => Math.max(360, Math.min(vw - 88, right - x));
+    const move = (ev: PointerEvent) => {
+      // A click on the edge is not a resize: only a real drag turns automatic stretching off
+      if (!moved && Math.abs(ev.clientX - startX) < 4) return;
+      moved = true;
+      setDragWidth(clamp(ev.clientX));
+    };
+    const stop = () => {
+      target.removeEventListener("pointermove", move);
+      target.removeEventListener("pointerup", up);
+      target.removeEventListener("pointercancel", stop);
+      target.removeEventListener("lostpointercapture", stop);
+      setDragWidth(null);
+    };
+    const up = (ev: PointerEvent) => {
+      stop();
+      if (!moved) return;
+      const w = clamp(ev.clientX);
+      const nearest = (["dock", "wide", "full"] as const).reduce((a, b) =>
+        Math.abs(widthOf(b, vw) - w) < Math.abs(widthOf(a, vw) - w) ? b : a
+      );
+      resize(nearest);
+    };
+    target.addEventListener("pointermove", move);
+    target.addEventListener("pointerup", up);
+    // A touch the system takes over, or a lost capture, ends the drag where it was
+    target.addEventListener("pointercancel", stop);
+    target.addEventListener("lostpointercapture", stop);
+  };
+
+  const notReady = agent && !agent.ready ? (agent.not_ready_reason ?? "The agent isn't ready yet.") : null;
+  const preview = newest ? (newest.status === "streaming" ? (newest.activity ?? "Thinking") : previewText(newest)) : null;
+  const activeRuns = runs.filter((r) => r.pr === null && ACTIVE.has(r.state));
+
+  const empty = conversation.loaded && conversation.turns.length === 0;
+
+  return (
+    <>
+      {size === "full" && !phone && (
+        <nav className="fp-agent-rail" aria-label="Active runs">
+          {activeRuns.map((r) => {
+            const { mark, word } = stateMarkOf(r.state);
+            const bay = bayNumber(r.seq);
+            return (
+              <button
+                key={r.run_id}
+                type="button"
+                className="fp-agent-rail-run"
+                aria-label={`Run ${bay}, ${word}`}
+                onClick={() => focusRun(r.run_id)}
+              >
+                <span className="fp-bay">{bay}</span>
+                <StateMark mark={mark} word={word} showWord={false} />
+              </button>
+            );
+          })}
+        </nav>
+      )}
+      <aside
+        className="fp-agent"
+        aria-label="Agent"
+        data-size={size}
+        data-dragging={dragWidth !== null || undefined}
+        ref={panelRef}
+        style={dragWidth !== null ? ({ "--agent-drag-w": `${dragWidth}px` } as CSSProperties) : undefined}
+        onKeyDown={(e) => {
+          if (e.key !== "Escape") return;
+          if (COVERS.has(size)) resize("dock");
+          else if (phone && open) dispatch({ type: "close" });
+        }}
+      >
+        {open && !phone && (
+          <div
+            className="fp-agent-edge"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize the agent panel"
+            aria-valuetext={size === "dock" ? "Docked" : size === "wide" ? "Wide" : "Full"}
+            tabIndex={0}
+            onPointerDown={onEdgeDown}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowLeft") resize(wider(size));
+              else if (e.key === "ArrowRight") resize(narrower(size));
+              else return;
+              e.preventDefault();
+            }}
+          />
+        )}
+
+        {open ? (
+          <header className="fp-agent-head">
+            <h2 className="fp-agent-title">Agent</h2>
+            <div className="fp-agent-tools">
+              {!phone && size !== "full" && (
+                <button type="button" className="fp-icon-btn" aria-label="Make the panel wider" title="Wider (⌘.)" onClick={() => resize(wider(size))}>
+                  <ExpandIcon wider />
+                </button>
+              )}
+              {!phone && size !== "dock" && (
+                <button type="button" className="fp-icon-btn" aria-label="Make the panel narrower" title="Narrower" onClick={() => resize(narrower(size))}>
+                  <ExpandIcon wider={false} />
+                </button>
+              )}
+              <button type="button" className="fp-icon-btn" aria-label="Agent settings" title="Agent settings" onClick={onOpenSettings}>
+                <SlidersIcon size={14} />
+              </button>
+              <button type="button" className="fp-icon-btn" aria-label="Close the agent panel" title="Close (⌘J)" onClick={() => dispatch({ type: "close" })}>
+                <CloseIcon size={14} />
+              </button>
+            </div>
+          </header>
+        ) : (
+          preview && (
+            <button type="button" className="fp-agent-preview" title="Open the agent (⌘J)" onClick={openPanel}>
+              <svg className="fp-turn-glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+                <circle cx="8" cy="8" r="5.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                <circle cx="8" cy="8" r="2" fill="currentColor" />
+              </svg>
+              <span className="fp-agent-preview-text">{preview}</span>
+            </button>
+          )
+        )}
+
+        {open && (
+          <div className="fp-agent-body">
+            {!conversation.loaded && conversation.error ? (
+              <div className="fp-agent-empty" role="alert">
+                <p>Couldn't load the conversation.</p>
+                <button type="button" className="fp-text-btn" onClick={() => void conversation.reload()}>
+                  Try again
+                </button>
+              </div>
+            ) : empty ? (
+              <div className="fp-agent-empty">
+                <p className="fp-agent-ask">What do you want validated?</p>
+                <p className="fp-muted">The agent remembers this conversation.</p>
+              </div>
+            ) : (
+              <TurnList
+                turns={conversation.turns}
+                now={now}
+                workspaceHost={session.workspaceHost}
+                runs={runs}
+                hasOlder={conversation.hasOlder}
+                loadingOlder={conversation.loadingOlder}
+                onLoadOlder={() => void conversation.loadOlder()}
+                onFocusRun={focusRun}
+                onRetry={(id) => void conversation.retry(id)}
+                onAction={(env, action, payload) => void onAction(env, action, payload)}
+                renderApproval={(id) => {
+                  // Decided (here or in Needs you): one line; still waiting: the card; else nothing
+                  const receipt = approvals.receipts.find((r) => r.key === id);
+                  if (receipt) {
+                    return (
+                      <p className="fp-turn-receipt">
+                        {verbWord(receipt.verb)} {clock(receipt.at)}
+                      </p>
+                    );
+                  }
+                  const approval = approvals.pending.find((a) => a.approval_id === id);
+                  return approval ? (
+                    <ApprovalCard
+                      approval={approval}
+                      now={Date.now()}
+                      allowedHosts={allowedHosts}
+                      onDecide={decideHere}
+                      onOpenRun={focusRun}
+                      anchor={false}
+                    />
+                  ) : null;
+                }}
+              />
+            )}
+          </div>
+        )}
+
+        <div className="fp-agent-foot">
+          <AgentComposer
+            ref={composerRef}
+            busy={conversation.busy}
+            notReadyReason={notReady}
+            onSend={conversation.send}
+            onType={() => dispatch({ type: "open" })}
+            prefill={prefill}
+          />
+        </div>
+        <p className="fp-visually-hidden" aria-live="polite" data-testid="agent-live">
+          {announce}
+        </p>
+      </aside>
+    </>
+  );
+}
