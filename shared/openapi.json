@@ -979,6 +979,18 @@
         }
       }
     },
+    "/api/conversation/memory/reset": {
+      "post": {
+        "tags": [
+          "floorplan"
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          }
+        }
+      }
+    },
     "/api/factories": {
       "get": {
         "tags": [

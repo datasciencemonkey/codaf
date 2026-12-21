@@ -13,7 +13,9 @@ Runs stay the durable history; the conversation is the operator talking to the a
   sanitized and capped here (and by a database CHECK), owner-scoped on every read and write,
   and only ever re-injected into the agent's model input (a user-role context message, never the
   system instructions) inside ``summary_prompt_block``'s delimiters.
-  It never reaches the Gate, an approval, a tool argument or the preference store.
+  It never reaches the Gate, an approval, a tool argument or the preference store. The owner
+  can empty it (``POST /api/conversation/memory/reset``, #220): ``reset`` marks every turn so
+  far as covered, so nothing said before the reset is summarized again.
 """
 
 from __future__ import annotations
@@ -29,6 +31,8 @@ from codaf.db.pool import DbTarget, acquire_connection
 # The summary's hard cap in UTF-8 bytes (bytes bound cl100k tokens from above, see
 # ``memory.preferences.estimate_tokens``). Migration 182 enforces the same cap with a CHECK.
 SUMMARY_MAX_BYTES = 6000
+# ``model`` of the empty summary the owner's reset stores (#220); no model wrote it
+SUMMARY_RESET_MODEL = "owner_reset"
 
 SUMMARY_BEGIN = (
     "<<<BEGIN_CONVERSATION_SUMMARY (UNTRUSTED MODEL-WRITTEN NOTES ON EARLIER TURNS: "
@@ -217,6 +221,32 @@ class ConversationSummaryStore:
                 last = result[-1]
                 result[-1] = SummarizedTurn(int(seq), last.owner_text, _blocks_text(blocks))
         return result
+
+    async def reset(self, *, owner: str, conversation_id: str) -> None:
+        """The owner's "Reset conversation memory" (#220): an empty summary that covers every
+        turn so far. Nothing said before the reset is folded into a later summary, and a refresh
+        already under way cannot store its older summary (``save`` never rewinds)."""
+        async with acquire_connection(self._conn) as db:
+            await db.execute(
+                """
+                INSERT INTO codaf.conversation_summaries
+                  (conversation_id, team_id, launched_by, summary, through_seq, model)
+                SELECT c.conversation_id, c.team_id, c.launched_by, '', t.last_seq, %s
+                FROM codaf.conversations c
+                CROSS JOIN LATERAL (
+                    SELECT MAX(seq) AS last_seq FROM codaf.turns
+                    WHERE conversation_id = c.conversation_id AND launched_by = c.launched_by
+                ) t
+                WHERE c.conversation_id = %s AND c.launched_by = %s AND t.last_seq IS NOT NULL
+                ON CONFLICT (conversation_id) DO UPDATE
+                SET summary = '', model = EXCLUDED.model, updated_at = NOW(),
+                    through_seq = GREATEST(
+                        codaf.conversation_summaries.through_seq, EXCLUDED.through_seq
+                    )
+                WHERE codaf.conversation_summaries.launched_by = EXCLUDED.launched_by
+                """,
+                (SUMMARY_RESET_MODEL, conversation_id, owner),
+            )
 
     async def save(
         self,
