@@ -40,6 +40,8 @@ describe("the Floor's hash", () => {
       ["#floor/terminal", "#floor", false],
       ["#floor/no-such-view", "#floor", false],
       ["#floor/settings?fake=firstRun", "#floor/connections?fake=firstRun", false],
+      // A malformed run id opens the plain Floor; it must never throw out of the route
+      ["#floor/run/%E0", "#floor", false],
     ];
     for (const [hash, canonical, agentDock] of table) {
       const parsed = parseFloorHash(hash);
@@ -55,14 +57,18 @@ describe("useFloorRoute", () => {
   });
 
   it("replaces a legacy hash, navigates by patch, and remembers the grouping", () => {
-    window.history.replaceState(null, "", "#floor/settings");
+    window.history.replaceState(null, "", "#floor/workspace");
     const { result } = renderHook(() => useFloorRoute());
-    expect(window.location.hash).toBe("#floor/connections");
-    expect(result.current.overlay).toBe("connections");
+    // The old Chat's hash asked for the docked agent; the replace keeps that request
+    expect(window.location.hash).toBe("#floor");
+    expect(result.current.agentDock).toBe(true);
 
-    act(() => result.current.navigate({ overlay: null, group: "repo" }));
-    expect(window.location.hash).toBe("#floor?group=repo");
-    expect(result.current).toMatchObject({ overlay: null, group: "repo" });
+    act(() => result.current.navigate({ focusedRunId: "run_05", group: "repo" }));
+    expect(window.location.hash).toBe("#floor/run/run_05?group=repo");
     expect(window.localStorage.getItem("pf-floor-group")).toBe("repo");
+    // An overlay opens from a focused run, replacing it
+    act(() => result.current.navigate({ overlay: "connections" }));
+    expect(window.location.hash).toBe("#floor/connections?group=repo");
+    expect(result.current).toMatchObject({ overlay: "connections", focusedRunId: null, group: "repo" });
   });
 });

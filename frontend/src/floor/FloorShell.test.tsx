@@ -77,18 +77,23 @@ describe("FloorShell", () => {
     expect(api.fake.world.worker.paused).toBe(true);
   });
 
-  it("says it can't reach PartyFact when the runs fail to load, and claims no sign-in state", async () => {
-    const api = createFakeApi("errors");
-    renderFloor(api);
-    await waitFor(() => expect(nextLine().textContent).toContain("Can't reach PartyFact."));
-    expect(screen.getByRole("button", { name: /^Connections:/ }).getAttribute("aria-label")).toBe(
-      "Connections: Databricks background sign-in unknown, GitHub unknown"
-    );
-    const before = api.fake.requests.filter((r) => r === "GET /api/floor").length;
-    await act(async () => {
-      fireEvent.click(within(nextLine()).getByRole("button", { name: "Try again" }));
-    });
-    expect(api.fake.requests.filter((r) => r === "GET /api/floor").length).toBe(before + 1);
+  it("says it can't reach PartyFact when a view fails to load, claims no sign-in state, and retries", async () => {
+    // The runs failing (the errors scenario), or the approvals: never "Nothing needed from you"
+    for (const [scenario, failing] of [["errors", "GET /api/floor"], ["runsInFlight", "GET /api/approvals"]] as const) {
+      const api = createFakeApi(scenario);
+      api.fake.world.failures[failing] = { status: 503, body: { detail: "Not answering." } };
+      const { unmount } = renderFloor(api);
+      await waitFor(() => expect(nextLine().textContent).toContain("Can't reach PartyFact."));
+      expect(screen.getByRole("button", { name: /^Connections:/ }).getAttribute("aria-label")).toBe(
+        "Connections: Databricks background sign-in unknown, GitHub unknown"
+      );
+      const before = api.fake.requests.filter((r) => r === failing).length;
+      await act(async () => {
+        fireEvent.click(within(nextLine()).getByRole("button", { name: "Try again" }));
+      });
+      expect(api.fake.requests.filter((r) => r === failing).length, scenario).toBe(before + 1);
+      unmount();
+    }
   });
 
   it("runs on a fake scenario named in the hash (development builds only)", async () => {

@@ -71,6 +71,15 @@ export function floorHash(route: FloorRoute): string {
   return `#floor${path}${qs ? `?${qs}` : ""}`;
 }
 
+/** A percent-decoded path segment, or null when it is malformed (it must never throw). */
+function decodeSegment(segment: string): string | null {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+}
+
 export function parseFloorHash(hash: string): ParsedFloorHash {
   const raw = hash.replace(/^#\/?/, "").replace(/^floor\/?/, "");
   const [pathPart, queryPart = ""] = raw.split("?", 2);
@@ -83,7 +92,8 @@ export function parseFloorHash(hash: string): ParsedFloorHash {
   let agentDock = false;
   const runMatch = path.match(/^run\/([^/]+)$/);
   if (runMatch) {
-    focusedRunId = decodeURIComponent(runMatch[1]);
+    // A malformed id (a bad %-escape) opens the plain Floor instead of throwing
+    focusedRunId = decodeSegment(runMatch[1]);
   } else if (OVERLAYS.has(path)) {
     overlay = path as FloorOverlay;
   } else {

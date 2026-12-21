@@ -68,7 +68,11 @@ export function FloorShell() {
 
   const now = Date.now();
   const ready = session.loadState !== "loading";
-  const unreachable = session.loadState === "error" || runs.error !== null || reconnecting;
+  // A view that could not be read means the Floor cannot know: never "Nothing needed from you"
+  const unreachable =
+    session.loadState === "error" ||
+    reconnecting ||
+    [runs.error, approvals.error, connections.error, agent.error].some((e) => e !== null);
   const summary = connectionsSummary(connections.view, { unreachable });
   const worker = agent.view?.worker ?? null;
   const line = nextLine({

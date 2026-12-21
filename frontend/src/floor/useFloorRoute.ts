@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { floorHash, parseFloorHash, type FloorGroup, type FloorRoute } from "./floorRoute";
 
 export const GROUP_STORAGE_KEY = "pf-floor-group";
@@ -41,9 +41,19 @@ export function useFloorRoute(): FloorRouteState {
     if (hash !== parsed.canonical) window.history.replaceState(null, "", parsed.canonical);
   }, [hash, parsed.canonical]);
 
+  // The old Chat's hash asks for the docked agent once; the replace above must not lose that
+  const agentDock = useRef(false);
+  if (parsed.agentDock) agentDock.current = true;
+
   const navigate = useCallback(
     (patch: Partial<FloorRoute>) => {
-      const next = { ...route, ...patch };
+      // One path at a time: opening an overlay leaves a focused run, and focusing a run closes one
+      const next = {
+        ...route,
+        ...(patch.overlay ? { focusedRunId: null } : {}),
+        ...(patch.focusedRunId ? { overlay: null } : {}),
+        ...patch,
+      };
       if (patch.group) {
         try {
           window.localStorage.setItem(GROUP_STORAGE_KEY, patch.group);
@@ -60,5 +70,5 @@ export function useFloorRoute(): FloorRouteState {
     [route]
   );
 
-  return { ...route, agentDock: parsed.agentDock, navigate };
+  return { ...route, agentDock: agentDock.current, navigate };
 }

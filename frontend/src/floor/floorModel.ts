@@ -40,7 +40,7 @@ export const WORKING_STATES: ReadonlySet<string> = new Set([
 export const bayNumber = (seq: number | null | undefined) =>
   seq === null || seq === undefined ? null : String(seq).padStart(2, "0");
 
-function approvalItem(a: ApprovalView): WaitingItem {
+function approvalItem(a: ApprovalView): WaitingItem | null {
   const at = { key: a.approval_id, bay: bayNumber(a.seq), repo: a.repo, at: a.created_at, code: false };
   switch (a.kind) {
     case "run_proposal": {
@@ -59,6 +59,9 @@ function approvalItem(a: ApprovalView): WaitingItem {
       const detail = flag ? `${flag.blocked ? "Blocked" : "Flagged"}${flag.source ? ` from ${flag.source}` : ""}` : null;
       return { ...at, title: "Review flagged content", detail, agentText: false };
     }
+    default:
+      // A kind newer than this build: S4's card list decides how to show it
+      return null;
   }
 }
 
@@ -81,7 +84,10 @@ export function floorModel(runs: RunsView | null, approvals: readonly ApprovalVi
   const asked = new Set(stoppedAsks.map((r) => r.run_id));
   return {
     waiting: [
-      ...approvals.filter((a) => a.status === "pending").map(approvalItem),
+      ...approvals
+        .filter((a) => a.status === "pending")
+        .map(approvalItem)
+        .filter((w): w is WaitingItem => w !== null),
       ...stoppedAsks.map(stoppedItem),
     ],
     working: all.filter((r) => r.pr === null && WORKING_STATES.has(r.state) && !asked.has(r.run_id)),
