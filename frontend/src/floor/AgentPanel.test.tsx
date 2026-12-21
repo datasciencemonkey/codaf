@@ -198,6 +198,49 @@ describe("AgentPanel", () => {
     expect(api.fake.requests.filter((r) => r.startsWith("GET /api/approvals/"))).toEqual(["GET /api/approvals/proposal%3A1"]);
   });
 
+  it("starts a new conversation from its menu after asking, and says so in plain words while a reply streams (#303)", async () => {
+    const api = createFakeApi("runsInFlight");
+    await openFloor(api);
+    expect(within(panel()).getByText(/Two more runs are on the line/)).toBeTruthy();
+    const more = within(panel()).getByRole("button", { name: "More" });
+    const choose = async (label: string) => {
+      fireEvent.click(more);
+      const menu = within(panel()).getByRole("menu", { name: "Conversation" });
+      await waitFor(() => expect(document.activeElement).toBe(within(menu).getAllByRole("menuitem")[0]));
+      fireEvent.click(within(menu).getByRole("menuitem", { name: label }));
+    };
+
+    // Asked while a reply is still being written: the backend's 409, in plain words
+    await say("what's next?");
+    await choose("New conversation…");
+    fireEvent.click(within(panel()).getByRole("button", { name: "Start new conversation" }));
+    expect((await within(panel()).findByRole("alert")).textContent).toBe(
+      "The agent is still replying. Start a new conversation once it has finished."
+    );
+    expect(within(panel()).getByText("what's next?")).toBeTruthy();
+
+    await advance(api, 5000);
+    fireEvent.click(within(panel()).getByRole("button", { name: "Start new conversation" }));
+    await within(panel()).findByText("What do you want validated?");
+    expect(within(panel()).queryByText("what's next?")).toBeNull();
+    expect(within(panel()).queryByRole("group", { name: "Start a new conversation?" })).toBeNull();
+    expect(screen.getByTestId("agent-live").textContent).toBe("New conversation started. The last one is under Earlier conversations.");
+    expect(document.activeElement).toBe(composer());
+
+    // The other item opens Agent settings on the list
+    await choose("Earlier conversations");
+    const sheet = await screen.findByRole("dialog", { name: "Agent" });
+    const head = within(sheet).getByRole("heading", { name: /Earlier conversations/ });
+    await waitFor(() => expect(document.activeElement).toBe(head));
+    // Titled by its first message, with every message it had
+    const row = await within(sheet).findByRole("button", { name: /validate acme\/connector: check the User-Agent/ });
+    expect(row.textContent).toContain("3 messages");
+    // Closing the sheet gives focus back to the menu button that opened it
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Agent" })).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(more));
+  });
+
   it("does not stretch over the Floor while the owner is working on it", async () => {
     const api = createFakeApi("runsInFlight");
     await openFloor(api);

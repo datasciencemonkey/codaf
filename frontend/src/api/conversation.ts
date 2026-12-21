@@ -1,4 +1,5 @@
 import { enc, listOf, record, type Http, type Read, type Reply } from "./http";
+import type { ConversationView } from "./views";
 import type {
   A2UIEnvelope,
   ConversationDetail,
@@ -103,10 +104,12 @@ export interface ConversationApi {
    */
   sendOwnerTurn(text: string, conversationId: string | null, csrf: string): Promise<Reply<SentTurn>>;
   /**
-   * `POST /api/conversation/memory/reset` → 204 (#220): clears the agent's rolling summary of the
-   * owner's conversation. Runs, the stored turns and the agent's latest replayed turns stay.
+   * `POST /api/conversation/new` (#303): the agent starts fresh in a new conversation; the one it
+   * replaces stays readable at `GET /api/conversation/earlier`. The reply is the new (empty)
+   * `ConversationView`, or the current one when it has no messages yet. 409 while a reply is
+   * still being written. It replaces "Reset conversation memory" on the Floor.
    */
-  resetMemory(csrf: string): Promise<Reply<unknown>>;
+  startNew(csrf: string): Promise<Reply<ConversationView>>;
   /**
    * Follows one agent turn as `TurnView` updates until it ends; returns the unsubscribe.
    * Today's backend streams `a2ui` envelopes then `end`; the contract's `turn` frame (a whole
@@ -133,7 +136,7 @@ export function createConversationApi(http: Http): ConversationApi {
         action,
         payload,
       }),
-    resetMemory: (csrf) => http.write("POST", "/api/conversation/memory/reset", csrf),
+    startNew: (csrf) => http.write<ConversationView>("POST", "/api/conversation/new", csrf),
     async sendOwnerTurn(text, conversationId, csrf) {
       const reply = await http.write("POST", "/api/a2ui/turn", csrf, {
         prompt: text,

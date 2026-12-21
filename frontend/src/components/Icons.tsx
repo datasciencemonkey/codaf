@@ -103,3 +103,13 @@ export function CopyIcon(props: IconProps) {
   );
 }
 
+
+export function MoreIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <circle cx="3.5" cy="8" r="0.9" fill="currentColor" />
+      <circle cx="8" cy="8" r="0.9" fill="currentColor" />
+      <circle cx="12.5" cy="8" r="0.9" fill="currentColor" />
+    </IconBase>
+  );
+}

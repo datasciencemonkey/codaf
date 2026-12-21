@@ -13,6 +13,7 @@ import type {
 import { agentFixture, type AgentFixture } from "./agent.fake";
 import { emptyConversation, type FakeConversation } from "./conversation.fake";
 import type { FakeSandboxes } from "./sandboxes.fake";
+import type { FakeEarlier } from "./earlier.fake";
 
 /**
  * The Floorplan scenarios (spec §7.3; the GitHub-held two since #260, `archive` for #266), as today's route payloads. Every payload is typed
@@ -113,8 +114,8 @@ export interface World {
   decisions: ApprovalView[];
   /** Each flagged run's newest `run_results` event id: a dismissal must echo it (#220). */
   flagEvents: Record<string, number>;
-  /** How many times the owner reset the agent's conversation memory. */
-  memoryResets: number;
+  /** The conversations New conversation replaced, newest first (#303, `earlier.fake.ts`). */
+  earlier?: FakeEarlier[];
   seq: number;
   /** Runs queued here follow the first session's script (the `firstRun` scenario, S6). */
   firstSession?: boolean;
@@ -292,7 +293,6 @@ function baseWorld(now: number): World {
     answered: [],
     decisions: [],
     flagEvents: {},
-    memoryResets: 0,
     seq: 100,
   };
 }

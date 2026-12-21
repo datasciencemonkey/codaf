@@ -38,6 +38,8 @@ export interface TurnListProps {
   renderApproval(approvalId: string): ReactNode;
   /** The most turns mounted at once (more only while the owner reads back). */
   cap?: number;
+  /** An earlier conversation (#303): nothing to try again, the panel has the current one. */
+  readOnly?: boolean;
 }
 
 export const MOUNTED_TURNS = 120;
@@ -154,7 +156,7 @@ function AgentTurn({
         {turn.status === "error" && (
           <div className="fp-turn-error" role="alert">
             <span>{turn.error ?? "Couldn't finish that reply. Try again."}</span>
-            {last && (
+            {last && !props.readOnly && (
               <button type="button" className="fp-text-btn" onClick={() => props.onRetry(turn.turn_id)}>
                 Try again
               </button>

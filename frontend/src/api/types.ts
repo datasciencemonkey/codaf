@@ -17,6 +17,8 @@ export type {
   ConnectionsView,
   ConversationView,
   DeviceFlowView,
+  EarlierConversationsView,
+  EarlierConversationView,
   EvidencePackView,
   PreferenceView,
   RepoSummary,

@@ -114,27 +114,66 @@ describe("AgentSheet", () => {
     expect(within(reviews).getByText("2 more are waiting. Decide these to see them.")).toBeTruthy();
   });
 
-  it("resets conversation memory only once confirmed, and says it clears only the agent's summary", async () => {
+  it("starts a new conversation only once confirmed; the last one is kept under Earlier conversations (#303)", async () => {
     const api = createFakeApi("runsInFlight");
     const sheet = await openSheet(api);
     const memory = within(sheet).getByRole("region", { name: "Memory" });
-    const resets = () => api.fake.requests.filter((r) => r === "POST /api/conversation/memory/reset").length;
+    const earlier = within(sheet).getByRole("region", { name: /Earlier conversations/ });
+    await within(earlier).findByText("None yet. When you start a new conversation, this one is kept here.");
+    const starts = () => api.fake.requests.filter((r) => r === "POST /api/conversation/new").length;
+    expect(within(memory).queryByRole("button", { name: /Reset/ })).toBeNull();
 
-    fireEvent.click(within(memory).getByRole("button", { name: "Reset conversation memory…" }));
-    const confirm = within(memory).getByRole("group", { name: "Reset the agent's memory of your conversation?" });
-    expect(confirm.textContent).toContain("This clears only the agent's summary of older messages. Your runs and their history stay");
+    fireEvent.click(within(memory).getByRole("button", { name: "New conversation…" }));
+    const confirm = within(memory).getByRole("group", { name: "Start a new conversation?" });
+    expect(confirm.textContent).toContain("It stays under Earlier conversations in Agent settings, read-only.");
     await waitFor(() => expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "Cancel" })));
     // Escape steps back from the question and keeps the sheet open
     fireEvent.keyDown(within(confirm).getByRole("button", { name: "Cancel" }), { key: "Escape" });
     expect(within(memory).queryByRole("group")).toBeNull();
     expect(screen.getByRole("dialog", { name: "Agent" })).toBeTruthy();
-    expect(resets()).toBe(0);
+    expect(starts()).toBe(0);
 
-    fireEvent.click(within(memory).getByRole("button", { name: "Reset conversation memory…" }));
-    fireEvent.click(within(memory).getByRole("button", { name: "Reset memory" }));
-    await waitFor(() => expect(resets()).toBe(1));
+    fireEvent.click(within(memory).getByRole("button", { name: "New conversation…" }));
+    fireEvent.click(within(memory).getByRole("button", { name: "Start new conversation" }));
+    await waitFor(() => expect(starts()).toBe(1));
     const said = memory.querySelector(".fp-sheet-said") as HTMLElement;
-    await waitFor(() => expect(said.textContent).toBe("Memory reset. Your runs and the conversation are unchanged."));
+    await waitFor(() => expect(said.textContent).toBe("New conversation started. The last one is under Earlier conversations."));
     await waitFor(() => expect(document.activeElement).toBe(said));
+    const row = await within(earlier).findByRole("button", { name: /validate acme\/connector: check the User-Agent/ });
+    expect(row.textContent).toContain("2 messages");
+    expect(api.fake.world.conversation.turns).toEqual([]);
+  });
+
+  it("opens an earlier conversation read-only; its receipt and run link still resolve, and Back returns to the list", async () => {
+    const api = createFakeApi("prShipped");
+    const sheet = await openSheet(api);
+    const earlier = within(sheet).getByRole("region", { name: /Earlier conversations/ });
+    const row = await within(earlier).findByRole("button", { name: /OAuth token refresh/ });
+    expect(within(earlier).getAllByRole("listitem")).toHaveLength(2);
+    expect(row.textContent).toContain("2 messages");
+
+    fireEvent.click(row);
+    const title = await within(earlier).findByRole("heading", { name: "validate acme/connector: OAuth token refresh" });
+    await waitFor(() => expect(document.activeElement).toBe(title));
+    // Decided 36 h ago: past the approvals list, so the receipt comes from the lookup by id
+    await within(earlier).findByText(/^Approved /);
+    expect(within(earlier).getByText("It shipped its pull request with a PASS evidence pack.")).toBeTruthy();
+    expect(within(earlier).getByRole("button", { name: /^Run \d+/ })).toBeTruthy();
+    expect(within(earlier).queryByRole("textbox")).toBeNull();
+    expect(within(earlier).queryByRole("button", { name: "Try again" })).toBeNull();
+
+    fireEvent.click(within(earlier).getByRole("button", { name: /Earlier conversations/ }));
+    await waitFor(() => expect(document.activeElement).toBe(within(earlier).getByRole("button", { name: /OAuth token refresh/ })));
+
+    // Closed while one is open: the sheet opens on the list next time, and gives focus back
+    fireEvent.click(within(earlier).getByRole("button", { name: /OAuth token refresh/ }));
+    await within(earlier).findByRole("heading", { name: "validate acme/connector: OAuth token refresh" });
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Agent" })).toBeNull());
+    const opener = screen.getAllByRole("button", { name: /^Agent/ }).find((b) => b.getAttribute("aria-haspopup") === "dialog")!;
+    fireEvent.click(opener);
+    const again = await screen.findByRole("dialog", { name: "Agent" });
+    await within(again).findByRole("button", { name: /OAuth token refresh/ });
+    expect(within(again).queryByRole("heading", { name: "validate acme/connector: OAuth token refresh" })).toBeNull();
   });
 });

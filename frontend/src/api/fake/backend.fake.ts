@@ -13,6 +13,7 @@ import { FAKE_CODE_TTL, FAKE_CODES, seedWorld, type FakeRun, type ScenarioName, 
 import { agentRoutes, agentView } from "./agent.fake";
 import { archiveRoutes } from "./archive.fake";
 import { sandboxRoutes } from "./sandboxes.fake";
+import { earlierRoutes, seedEarlier } from "./earlier.fake";
 import { approvalLookup, approvalsView, connectionsView, runsView, runView, signInHolds } from "./views.fake";
 
 /**
@@ -104,6 +105,7 @@ export function createFakeBackend(
 ): FakeBackend {
   const world = seedWorld(scenario, now);
   world.conversation = seedConversation(scenario, world);
+  world.earlier = seedEarlier(scenario, world);
   const requests: string[] = [];
   const streams = new Set<FakeEventSource>();
   const iso = (offsetMs = 0) => new Date(world.now + offsetMs).toISOString();
@@ -443,8 +445,8 @@ export function createFakeBackend(
     // The owner's one conversation (#210): the reply streams in steps on `advance`
     ["POST", /^\/api\/a2ui\/turn$/, (_m, body) => ({ status: 202, body: { status: "accepted", ...startTurn(world, String(body.prompt ?? "")) } })],
     ["POST", /^\/api\/a2ui\/event$/, () => ok()],
-    // As `api/conversation.py` (#220): the summary is cleared, the turns stay
-    ["POST", /^\/api\/conversation\/memory\/reset$/, () => ((world.memoryResets += 1), { status: 204 })],
+    // New conversation and Earlier conversations (#303)
+    ...earlierRoutes(world),
     // The Agent sheet's skills and preferences writes (S5)
     ...agentRoutes(world),
     // Archive, restore and delete (#266)

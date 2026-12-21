@@ -30,7 +30,6 @@ export type AgentAction =
   | { type: "use_preference"; preference: PreferenceView }
   | { type: "remove_preference"; preference: PreferenceView }
   | { type: "set_paused"; paused: boolean }
-  | { type: "reset_memory" }
   /** The Sandbox setting (#290): a new Sandbox for each run, or reuse one of PartyFact's. */
   | { type: "set_sandbox_mode"; mode: "new_each_run" }
   | { type: "use_sandbox"; name: string }
@@ -117,6 +116,30 @@ const fromSandboxReply = (reply: Reply<unknown>, said: string, fallback: string)
     ? { ok: true, said }
     : { ok: false, error: (reply.status === 404 || reply.status === 409) && !reply.error.startsWith("Request failed") ? reply.error : fallback };
 
+export const NEW_CONVERSATION_SAID = "New conversation started. The last one is under Earlier conversations.";
+/** Nothing said yet: the backend changes nothing, and the Floor says so instead of "started". */
+export const ALREADY_FRESH = "This conversation has no messages yet, so it's already fresh.";
+/** The 409 (`api/conversation.py` `REPLY_IN_FLIGHT`), in the Floor's words. */
+export const STILL_REPLYING = "The agent is still replying. Start a new conversation once it has finished.";
+const NEW_CONVERSATION_FAILED = "Couldn't start a new conversation. Try again.";
+
+/**
+ * `POST /api/conversation/new` (#303), from the agent panel's menu or the Agent sheet (through
+ * `useEarlierConversations`, so both see it). The agent's reply still being written is a 409:
+ * that one says so, in plain words. Never rejects.
+ */
+export async function newConversation(api: PartyFactApi, csrf: string): Promise<AgentOutcome> {
+  try {
+    const before = await api.views.getConversation();
+    if (before.turns.length === 0 && before.in_flight_turn_id === null) return { ok: true, said: ALREADY_FRESH };
+    const reply = await api.conversation.startNew(csrf);
+    if (reply.ok) return { ok: true, said: NEW_CONVERSATION_SAID };
+    return { ok: false, error: reply.status === 409 ? STILL_REPLYING : NEW_CONVERSATION_FAILED };
+  } catch {
+    return { ok: false, error: UNREACHABLE };
+  }
+}
+
 /** One Agent sheet action as one write. Never rejects. */
 export async function agentAct(api: PartyFactApi, csrf: string, action: AgentAction): Promise<AgentOutcome> {
   const skills = skillsClient(api.skills(() => csrf));
@@ -176,12 +199,6 @@ export async function agentAct(api: PartyFactApi, csrf: string, action: AgentAct
           await api.preferences.remove(action.preference.preference_id, csrf),
           "Removed. The agent won't be told this again.",
           "Couldn't remove this. Try again."
-        );
-      case "reset_memory":
-        return fromReply(
-          await api.conversation.resetMemory(csrf),
-          "Memory reset. Your runs and the conversation are unchanged.",
-          "Couldn't reset the memory. Try again."
         );
       case "set_sandbox_mode":
         return fromSandboxReply(
