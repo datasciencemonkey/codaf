@@ -9,6 +9,7 @@ from pathlib import Path
 
 from scripts.export_openapi import REGENERATE, render_contract
 
+from codaf.api.factories import FactoryConfig
 from codaf.app import create_main_app
 from codaf.config import load_settings
 
@@ -35,6 +36,18 @@ def test_production_serves_no_openapi_document() -> None:
         {"CODAF_DEV_MODE": "false", "CODAF_OWNER_USER": "owner-42", "CODAF_APP_HOST": "a.example"}
     )
     assert create_main_app(settings=settings).openapi_url is None
+
+
+def test_the_factory_upsert_request_has_no_mcp_services() -> None:
+    # #259: no worker loads factory MCP services, so a client never sends them (#257)
+    openapi = json.loads((ROOT / "shared/openapi.json").read_text(encoding="utf-8"))
+    schemas = openapi["components"]["schemas"]
+    config = schemas["UpsertFactoryRequest"]["properties"]["config"]["$ref"].rsplit("/", 1)[-1]
+    assert "intent" in schemas[config]["properties"]
+    assert "mcp_services" not in schemas[config]["properties"]
+    # One sent anyway is ignored, never stored
+    sent = FactoryConfig.model_validate({"intent": "i", "repo": "o/n", "mcp_services": ["x.y.z"]})
+    assert "mcp_services" not in sent.model_dump()
 
 
 def test_the_launch_replies_type_their_run_ids() -> None:

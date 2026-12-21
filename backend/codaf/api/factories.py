@@ -6,11 +6,24 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
+from pydantic.json_schema import SkipJsonSchema
 
 from codaf.db.pool import request_db_connection
-from codaf.db.repos import FactoryConfig, FactoryRepo, RemovedTargetError
+from codaf.db.repos import FactoryConfig as StoredFactoryConfig
+from codaf.db.repos import FactoryRepo, RemovedTargetError
 
 router = APIRouter(prefix="/api/factories", tags=["factories"])
+
+
+# The contract's FactoryConfig (#257): the stored model without mcp_services, which no worker
+# loads (#259). A value sent anyway is ignored (excluded from the stored dump); a be- PR can drop
+# the field from codaf.db.repos.FactoryConfig too.
+class FactoryConfig(StoredFactoryConfig):
+    """Versioned factory configuration a client sends (workers load no factory MCP services)."""
+
+    mcp_services: SkipJsonSchema[list[str]] = Field(
+        default_factory=lambda: ["system.ai.genie_one_mcp"], exclude=True
+    )
 
 
 class UpsertFactoryRequest(BaseModel):
