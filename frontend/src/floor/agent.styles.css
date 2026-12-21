@@ -25,6 +25,10 @@
   color: var(--err);
 }
 
+.fp-sheet-said[data-tone="warn"] {
+  color: var(--warn);
+}
+
 .fp-sheet-said:focus-visible {
   outline: var(--focus-ring);
   outline-offset: 2px;
@@ -506,7 +510,8 @@ summary.fp-review-row:focus-visible {
   min-width: 0;
   font-family: var(--font-mono);
   color: var(--ink);
-  overflow-wrap: anywhere;
+  /* Wraps after a slash (<wbr>); a single name breaks only when it alone is too wide */
+  overflow-wrap: break-word;
 }
 
 .fp-review-size {
@@ -999,6 +1004,22 @@ summary.fp-review-row:focus-visible {
 
   .fp-add-file::file-selector-button {
     min-height: 44px;
+  }
+
+  /* The size goes under the path, so a file's name gets the row's width */
+  .fp-review-row,
+  .fp-review-file[data-kind="image"] .fp-review-row {
+    grid-template-columns: 16px minmax(0, 1fr) 10px;
+    padding-block: var(--space-1);
+  }
+
+  .fp-review-file[data-kind="image"] .fp-review-row {
+    grid-template-columns: 16px minmax(0, 1fr);
+  }
+
+  .fp-review-size {
+    grid-column: 2;
+    grid-row: 2;
   }
 
   .fp-pref {

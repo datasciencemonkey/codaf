@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
 import { FloorRoot } from "./FloorRoot";
@@ -74,7 +74,7 @@ describe("FloorShell", () => {
     const sheet = screen.getByRole("dialog", { name: "Agent" });
     await waitFor(() => expect(within(sheet).getByRole("group", { name: /Built in/ })).toBeTruthy());
     fireEvent.click(within(sheet).getByRole("switch", { name: "Pause new runs" }));
-    await waitFor(() => expect(within(sheet).getByRole("switch").getAttribute("aria-checked")).toBe("true"));
+    await waitFor(() => expect(within(sheet).getByRole("switch", { name: "Pause new runs" }).getAttribute("aria-checked")).toBe("true"));
     expect(api.fake.world.worker.paused).toBe(true);
   });
 
@@ -117,5 +117,50 @@ describe("FloorShell", () => {
     // An empty install opens on the first-run tutorial (FirstRun.test.tsx)
     await waitFor(() => expect(nextLine().textContent).toContain("Connect Databricks and GitHub to start."));
     expect(screen.getByRole("heading", { name: "What do you want validated?" })).toBeTruthy();
+  });
+
+  it("notifies, once the owner opts in from the Agent sheet, when a run needs them while the tab is in the background (#260)", async () => {
+    const shown: { title: string; body?: string; onclick: (() => void) | null }[] = [];
+    class FakeNotification {
+      static permission: NotificationPermission = "default";
+      static requestPermission = vi.fn(async () => (FakeNotification.permission = "granted"));
+      onclick: (() => void) | null = null;
+      close = vi.fn();
+      constructor(title: string, options: NotificationOptions) {
+        shown.push(Object.assign(this, { title, body: options.body }));
+      }
+    }
+    vi.stubGlobal("Notification", FakeNotification);
+    vi.spyOn(window, "focus").mockImplementation(() => undefined);
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    try {
+      const api = createFakeApi("runsInFlight");
+      renderFloor(api, "#floor/agent");
+      const sheet = await screen.findByRole("dialog", { name: "Agent" });
+      const notify = await within(sheet).findByRole("switch", { name: "Notify me" });
+      expect(notify.getAttribute("aria-checked")).toBe("false");
+      await act(async () => fireEvent.click(notify));
+      expect(FakeNotification.requestPermission).toHaveBeenCalledTimes(1);
+      expect(notify.getAttribute("aria-checked")).toBe("true");
+      expect(within(sheet).getByText(/^On\. PartyFact notifies you/)).toBeTruthy();
+
+      // Run 08 asks the owner a question; the next read brings it
+      api.fake.world.runs.find((r) => r.run_id === "run_08conn")!.state = "awaiting_input";
+      api.fake.world.attention.push({ kind: "awaiting_input", id: "run_08conn", run_id: "run_08conn", question: "Which scope?" });
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      await waitFor(() => expect(shown.map((n) => [n.title, n.body])).toEqual([["PartyFact · Run 08 needs you", "acme/connector: the agent asked you a question."]]));
+
+      // A click brings the owner to that card, with the sheet closed
+      hasFocus.mockReturnValue(true);
+      await act(async () => {
+        shown[0].onclick?.();
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      expect(screen.queryByRole("dialog", { name: "Agent" })).toBeNull();
+      await waitFor(() => expect(document.activeElement?.id).toBe("fp-card-question-run_08conn"));
+    } finally {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
   });
 });

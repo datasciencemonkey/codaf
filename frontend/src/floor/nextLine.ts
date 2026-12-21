@@ -59,6 +59,11 @@ export function nextLine(i: NextLineInput): NextLine {
   if (i.github === "disconnected") {
     return line("Connect GitHub so runs can open pull requests.", { kind: "connect_github", label: "Connect" });
   }
+  // The worker holds queued runs until GitHub is connected (#258), and an install with no GitHub
+  // client can't connect: nothing the owner can do here, so no button
+  if (i.github === "not_set_up" && i.queued > 0) {
+    return line("GitHub isn't set up on this install, so queued runs can't start.");
+  }
   if (i.background === "off") {
     return line("Sign in with a code so runs keep going for 24 hours.", { kind: "sign_in", label: "Sign in" });
   }

@@ -25,6 +25,8 @@ const ACTIVE = new Set(["queued", "dispatched", "running", "publishing", "awaiti
 const TERMINAL = new Set(["in_review", "done", "failed", "cancelled", "closed_unmerged"]);
 
 const iso = (ms: number) => new Date(ms).toISOString();
+/** As live (`_trusted_repo_base`): a link only for an owner/name repo, never for one kept as a URL. */
+const repoUrl = (repo: string) => (/^[\w.-]+\/[\w.-]+$/.test(repo) ? `https://github.com/${repo}` : null);
 
 function factoryOf(world: World, run: { factory_id: string }) {
   return world.factories.find((f) => f.factory_id === run.factory_id);
@@ -86,6 +88,8 @@ function needsYouOf(world: World, run: FakeRun): RunView["needs_you"] {
   const retried = world.runs.some(
     (r) => r.factory_id === run.factory_id && r.issue_number === run.issue_number && r.attempt > run.attempt
   );
+  // As live (#258): the worker starts no queued run while GitHub is not connected
+  if (!retried && run.state === "queued" && !world.github.login) return { reason: "connect_github", approval_ids: [] };
   if (!retried && (run.state === "failed" || run.state === "needs_human")) return { reason: "stopped", approval_ids: [] };
   return null;
 }
@@ -113,11 +117,14 @@ export function runView(world: World, run: FakeRun): RunView {
             deleted_at: null,
           };
   const pr = run.pr_url?.match(/\/pull\/(\d+)/);
+  const chain = world.runs
+    .filter((r) => r.factory_id === run.factory_id && r.issue_number === run.issue_number)
+    .sort((a, b) => a.attempt - b.attempt);
   return {
     run_id: run.run_id,
-    seq: run.issue_number,
+    seq: run.seq ?? run.issue_number,
     repo,
-    repo_url: `https://github.com/${repo}`,
+    repo_url: repoUrl(repo),
     intent: run.title ?? factory?.config.intent ?? "",
     title: null,
     track: trackOf(repo),
@@ -132,7 +139,7 @@ export function runView(world: World, run: FakeRun): RunView {
     last_event_at: run.last_event_at ?? null,
     event_count: run.events.length,
     sandbox,
-    omni_session: null,
+    omni_session: run.omni_session ?? null,
     trace_url: null,
     pr: pr && run.pr_url ? { url: run.pr_url, number: Number(pr[1]), state: run.pr_state ?? null } : null,
     needs_you: needsYouOf(world, run),
@@ -147,6 +154,10 @@ export function runView(world: World, run: FakeRun): RunView {
     evidence: evidenceOf(run.results),
     can_cancel: ACTIVE.has(run.state),
     can_retry: run.state === "failed" || run.state === "needs_human",
+    // #266: the fake archives nothing; a chain is the ticket's attempts, oldest first
+    archived_at: null,
+    can_archive: chain.every((r) => !ACTIVE.has(r.state)),
+    chain_run_ids: chain.map((r) => r.run_id),
   } satisfies RunView;
 }
 
@@ -167,9 +178,10 @@ export function runsView(world: World, q: URLSearchParams): RunsView {
       const latest = mine.map((r) => r.last_event_at).filter(Boolean).sort().pop() ?? null;
       return {
         repo: name,
-        repo_url: `https://github.com/${name}`,
+        repo_url: repoUrl(name),
         needs_you: mine.filter((r) => r.needs_you !== null).length,
-        working: mine.filter((r) => r.pr === null && ACTIVE.has(r.state)).length,
+        // As live: a run that needs the owner counts there, not here
+        working: mine.filter((r) => r.pr === null && ACTIVE.has(r.state) && r.needs_you === null).length,
         shipped: mine.filter((r) => r.pr !== null).length,
         last_event_at: latest,
       };
@@ -180,6 +192,8 @@ export function runsView(world: World, q: URLSearchParams): RunsView {
     repos,
     shipped_total: shipped.length,
     shipped_cursor: start + SHIPPED_PAGE < shipped.length ? String(start + SHIPPED_PAGE) : null,
+    // The fake archives nothing (#266)
+    archived_total: 0,
   } satisfies RunsView;
 }
 
@@ -229,7 +243,7 @@ function pendingApprovals(world: World): ApprovalView[] {
   return world.attention.flatMap((item): ApprovalView[] => {
     const run = world.runs.find((r) => r.run_id === item.run_id);
     const factory = world.factories.find((f) => f.factory_id === (item.factory_id ?? run?.factory_id));
-    const where = { run_id: run?.run_id ?? null, seq: run?.issue_number ?? null, repo: factory?.config.repo ?? null };
+    const where = { run_id: run?.run_id ?? null, seq: run ? (run.seq ?? run.issue_number) : null, repo: factory?.config.repo ?? null };
     const at = item.created_at ?? run?.last_event_at ?? iso(world.now);
     switch (item.kind) {
       case "proposed_run":

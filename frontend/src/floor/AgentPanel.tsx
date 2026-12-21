@@ -35,8 +35,9 @@ import {
 } from "./agentPanelModel";
 import { ApprovalCard } from "./ApprovalCard";
 import { clock, verbWord } from "./approvalText";
-import { bayNumber } from "./floorModel";
-import { StateMark, stateMarkOf } from "./StateMark";
+import { WORKING_STATES, bayNumber } from "./floorModel";
+import { StateMark } from "./StateMark";
+import { runMark } from "./runsModel";
 import { TurnList } from "./TurnList";
 import { useComposerSpot } from "./useComposerSpot";
 // The Floor's sheet first: this one builds on its button reset, so it must come after it
@@ -81,7 +82,6 @@ export interface AgentPanelProps {
 
 const ROOMY = "(min-width: 1180px)";
 const PHONE = "(max-width: 640px)";
-const ACTIVE = new Set(["queued", "dispatched", "running", "publishing", "awaiting_input", "paused_auth", "needs_human"]);
 const COVERS = new Set<AgentSize>(["wide", "full"]);
 
 function useMedia(query: string, fallback: boolean): boolean {
@@ -467,7 +467,7 @@ export function AgentPanel({
 
   const notReady = agent && !agent.ready ? (agent.not_ready_reason ?? "The agent isn't ready yet.") : null;
   const preview = newest ? (newest.status === "streaming" ? (newest.activity ?? "Thinking") : previewText(newest)) : null;
-  const activeRuns = runs.filter((r) => r.pr === null && ACTIVE.has(r.state));
+  const activeRuns = runs.filter((r) => r.pr === null && WORKING_STATES.has(r.state));
 
   const empty = conversation.loaded && conversation.turns.length === 0;
 
@@ -478,7 +478,7 @@ export function AgentPanel({
       {size === "full" && !phone && (
         <nav className="fp-agent-rail" aria-label="Active runs">
           {activeRuns.map((r) => {
-            const { mark, word } = stateMarkOf(r.state);
+            const { mark, word } = runMark(r);
             const bay = bayNumber(r.seq);
             return (
               <button

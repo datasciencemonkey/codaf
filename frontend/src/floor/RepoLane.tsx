@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 import { OutArrow, safeUrl } from "./RunLinks";
 import { ShippedList, StoppedList, WorkingBays, type ListContext } from "./RunLists";
-import type { Lane } from "./runsModel";
+import { repoLabel, type Lane } from "./runsModel";
 import type { ShippedHistory } from "./useFloorRuns";
 import "./runs.styles.css";
 
@@ -30,10 +30,10 @@ export function RepoLane({ lane, ctx, history }: { lane: Lane; ctx: Omit<ListCon
           <svg className="fp-chevron" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true">
             <path d="M3.5 2.5 6 5 3.5 7.5" fill="none" stroke="currentColor" strokeWidth="1.25" />
           </svg>
-          <span className="fp-lane-name">{repo.repo}</span>
+          <span className="fp-lane-name">{repoLabel(repo.repo)}</span>
         </button>
         {href && (
-          <a className="fp-lane-link" href={href} target="_blank" rel="noopener noreferrer" aria-label={`${repo.repo} on GitHub (opens in a new tab)`}>
+          <a className="fp-lane-link" href={href} target="_blank" rel="noopener noreferrer" aria-label={`${repoLabel(repo.repo)} on GitHub (opens in a new tab)`}>
             <OutArrow />
           </a>
         )}

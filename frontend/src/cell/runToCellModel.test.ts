@@ -45,5 +45,8 @@ describe("runToCellModel", () => {
     expect([stopped.block, stopped.finished, stopped.description]).toEqual(["stopped", true, "Claude Code run stopped at Working."]);
     // Queued: nothing has started, so the core is still only an outline
     expect(runToCellModel(fakeRunView({ state: "queued", stage: "queued" })).started).toBe(false);
+    // Held for GitHub (#258): it waits, on GitHub rather than on a decision of the owner's
+    const held = runToCellModel(fakeRunView({ state: "queued", stage: "queued", needs_you: { reason: "connect_github", approval_ids: [] } }));
+    expect([held.waiting, held.description]).toEqual([true, "Claude Code run at Queued. Waiting for GitHub."]);
   });
 });

@@ -43,12 +43,13 @@ describe("Floor grouped and filtered by repo", () => {
 
     renderFloor(createFakeApi("multiRepo"));
     await settled();
-    // Ordered by what needs the owner, then what is working; each counts its unfinished runs
+    // Ordered by what needs the owner (its cards and stopped runs in Needs you: acme/share's is
+    // the proposal), then what is working; each counts its unfinished runs once
     expect(within(chips()!).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
-      "All repos: 8 unfinished",
-      "acme/mcp-server: 4 unfinished, needs you",
-      "acme/connector: 3 unfinished, needs you",
-      "acme/share: 1 unfinished",
+      "All repos: 6 unfinished",
+      "acme/connector: 2 unfinished, needs you",
+      "acme/mcp-server: 3 unfinished, needs you",
+      "acme/share: 1 unfinished, needs you",
     ]);
     const before = needsCount();
     fireEvent.click(within(chips()!).getByRole("button", { name: /^acme\/share/ }));
@@ -85,5 +86,40 @@ describe("Floor grouped and filtered by repo", () => {
     delete api.fake.world.failures["GET /api/floor"];
     await act(async () => fireEvent.click(within(lanes[1]).getByRole("button", { name: "Show older" })));
     await waitFor(() => expect(lanes[1].querySelectorAll(".fp-run-ledger")).toHaveLength(6));
+  });
+
+  it("after a restart, runs held for GitHub are queued bays that say so, counted under Working (#258, #260)", async () => {
+    const held = renderFloor(createFakeApi("githubHeld"), "#floor?group=repo");
+    await settled();
+    expect(screen.getByTestId("next-line").textContent).toContain("Connect GitHub so runs can open pull requests.");
+    const working = [...document.querySelectorAll<HTMLElement>("[data-lane] .fp-run-bay")];
+    expect(working.map((b) => [b.querySelector(".fp-bay")?.textContent, b.querySelector(".fp-track-caption")?.textContent])).toEqual([
+      ["Run 25", "Waiting for GitHub. Connect it to start."],
+      ["Run 23", "Working · 4 events"],
+      ["Run 26", "Working · 4 events"],
+      ["Run 24", "Waiting for GitHub · 2nd try. Connect it to start."],
+    ]);
+    // Nothing is in Needs you: no repo carries the waiting ring, and the tried-again first
+    // attempt (needs_human) is history in its lane, not a bay "Waiting for you"
+    expect(screen.queryByRole("region", { name: /^Needs you/ })).toBeNull();
+    // A repo kept as its GitHub URL (live, #267) reads owner/name
+    expect([...document.querySelectorAll<HTMLElement>("[data-lane]")].map((l) => [l.querySelector(".fp-lane-name")?.textContent, l.querySelector(".fp-lane-counts")?.textContent])).toEqual([
+      ["acme/mcp-server", "needs you 0 · working 2 · shipped 2"],
+      ["datasciencemonkey/partyfact-live-test", "needs you 0 · working 1 · shipped 0"],
+      ["acme/connector", "needs you 0 · working 1 · shipped 0"],
+    ]);
+    expect(within(chips()!).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
+      "All repos: 4 unfinished",
+      "acme/mcp-server: 2 unfinished",
+      "datasciencemonkey/partyfact-live-test: 1 unfinished",
+      "acme/connector: 1 unfinished",
+    ]);
+    held.unmount();
+
+    // GitHub not set up on this install: nothing to connect, so the line and the bays say why
+    renderFloor(createFakeApi("githubNotSetUp"));
+    await settled();
+    expect(screen.getByTestId("next-line").textContent).toBe("NextGitHub isn't set up on this install, so queued runs can't start.");
+    expect(within(screen.getByRole("region", { name: /^Working/ })).getAllByText("Waiting for GitHub. It isn't set up on this install.")).toHaveLength(1);
   });
 });

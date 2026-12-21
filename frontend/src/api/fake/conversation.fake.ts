@@ -93,6 +93,8 @@ export function seedConversation(name: ScenarioName, world: World): FakeConversa
   switch (name) {
     case "firstRun":
     case "connecting":
+    case "githubHeld":
+    case "githubNotSetUp":
       return emptyConversation();
     case "runsInFlight":
     case "errors":

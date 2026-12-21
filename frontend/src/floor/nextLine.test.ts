@@ -26,6 +26,8 @@ describe("the Next line (Floorplan spec §2.4)", () => {
       [{ github: "disconnected", background: "off" }, "Connect GitHub so runs can open pull requests.", "Connect"],
       [{ background: "off" }, "Sign in with a code so runs keep going for 24 hours.", "Sign in"],
       [{ background: "unavailable", github: "not_set_up", working: 1 }, "1 run working. Nothing needed from you.", null],
+      // GitHub not set up holds every queued run (#258), and connecting is not the owner's to do
+      [{ github: "not_set_up", queued: 2, working: 3, background: "off", paused: true }, "GitHub isn't set up on this install, so queued runs can't start.", null],
       // A sign-in already underway is not asked for again
       [{ background: "pending" }, "Tell the agent what to validate first.", null],
       [{ paused: true, queued: 2, working: 2 }, "New runs are paused.", "Resume"],

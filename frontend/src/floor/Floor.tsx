@@ -4,8 +4,9 @@ import type { Session } from "../state/useSession";
 import { RepoBar } from "./RepoBar";
 import { RepoLane } from "./RepoLane";
 import { RunBay } from "./RunBay";
+import { RunBayLookup } from "./RunFeed";
 import { ShippedList, StoppedList, WorkingBays, type ListContext } from "./RunLists";
-import { lanesOf, orderRepos } from "./runsModel";
+import { lanesOf, orderRepos, type GitHubState, type RepoCounts } from "./runsModel";
 import { Section } from "./Section";
 import { ShippedRow, StoppedRow } from "./ShippedRow";
 import type { FloorRouteState } from "./useFloorRoute";
@@ -31,21 +32,29 @@ const SHIPPED_PREVIEW = 5;
 export interface FloorProps {
   session: Session;
   view: RunsView | null;
+  /** Each repo's counts as these sections draw them (`floorModel`). */
+  repos: RepoCounts[];
   working: RunView[];
   shipped: RunView[];
   stopped: RunView[];
   route: FloorRouteState;
   now: number;
   allowedHosts: readonly string[];
+  /** `ConnectionsView.github.state`: what a run held for GitHub says it needs (#258). */
+  github?: GitHubState | null;
 }
 
-export function Floor({ session, view, working, shipped, stopped, route, now, allowedHosts }: FloorProps) {
+export function Floor({ session, view, repos: counts, working, shipped, stopped, route, now, allowedHosts, github }: FloorProps) {
   const { focusedRunId, repoFilter, group, navigate } = route;
   const actions = useBayActions(session);
   const history = useShippedHistory();
   const said = useRunAnnouncer(view?.runs);
   const live = useRef<HTMLParagraphElement | null>(null);
-  const repos = useMemo(() => orderRepos(view?.repos ?? []), [view?.repos]);
+  const repos = useMemo(() => orderRepos(counts), [counts]);
+  const bayOf = useMemo(() => {
+    const seqs = new Map((view?.runs ?? []).map((r) => [r.run_id, r.seq]));
+    return (runId: string) => seqs.get(runId) ?? null;
+  }, [view?.runs]);
 
   const inRepo = (list: RunView[]) => (repoFilter ? list.filter((r) => r.repo === repoFilter) : list);
   const groups = { working: inRepo(working), shipped: inRepo(shipped), stopped: inRepo(stopped) };
@@ -72,6 +81,7 @@ export function Floor({ session, view, working, shipped, stopped, route, now, al
     focusedRunId,
     busyRunId: actions.busyRunId,
     showRepo: true,
+    github,
     onFocus: (runId) => navigate({ focusedRunId: runId }),
     onCancel: actions.cancel,
     onRetry: actions.retry,
@@ -81,7 +91,7 @@ export function Floor({ session, view, working, shipped, stopped, route, now, al
   const shippedTotal = repoFilter ? (filtered?.shipped ?? 0) : (view?.shipped_total ?? 0);
 
   return (
-    <>
+    <RunBayLookup.Provider value={bayOf}>
       {/* A filter always keeps its bar, so a repo that has gone can still be cleared with All */}
       {(repos.length >= 2 || repoFilter) && (
         <RepoBar
@@ -145,7 +155,7 @@ export function Floor({ session, view, working, shipped, stopped, route, now, al
       </p>
       {/* Plays what each commit changed on the column, Needs you included (§4.2) */}
       <FloorMotion anchor={live} view={`${focusedRunId ?? ""}|${repoFilter ?? ""}|${group}`} />
-    </>
+    </RunBayLookup.Provider>
   );
 }
 
@@ -157,6 +167,7 @@ function OrphanBay({ run, ctx }: { run: RunView; ctx: ListContext }) {
     allowedHosts: ctx.allowedHosts,
     focused: true,
     showRepo: true,
+    github: ctx.github,
     onFocus: ctx.onFocus,
     onCancel: ctx.onCancel,
     onRetry: ctx.onRetry,

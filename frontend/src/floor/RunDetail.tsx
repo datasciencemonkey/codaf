@@ -6,8 +6,8 @@ import { judgeScore, parseEvidence, type EvidencePackData } from "../runs/eviden
 import { AgentText } from "./ApprovalCard";
 import { guardrailsHashFor } from "./floorRoute";
 import { RunFeed } from "./RunFeed";
-import { OutLink, PrState, RunLinks, safeUrl } from "./RunLinks";
-import { AGENT_LABEL, bayLabel, guardrailWords } from "./runsModel";
+import { OmniWatch, OutLink, PrState, RunLinks, safeUrl } from "./RunLinks";
+import { AGENT_LABEL, bayLabel, guardrailWords, type GitHubState } from "./runsModel";
 import { StationTrack } from "./StationTrack";
 import { useRunEvents } from "./useRunEvents";
 import "./runs.styles.css";
@@ -157,6 +157,7 @@ export function RunDetail({
   run,
   now,
   allowedHosts,
+  github,
   action,
 }: {
   id: string;
@@ -164,6 +165,7 @@ export function RunDetail({
   run: RunView;
   now: number;
   allowedHosts: readonly string[];
+  github?: GitHubState | null;
   /** Cancel or Try again, when the run offers one. */
   action: ReactNode;
 }) {
@@ -176,6 +178,7 @@ export function RunDetail({
   const fresh = feed.events.filter((e) => Date.parse(e.at) > seenUntil).length;
   return (
     <div className="fp-detail" id={id} ref={ref} role="region" aria-label={`Run ${bayLabel(run.seq)}`} tabIndex={-1}>
+      <OmniWatch session={run.omni_session} allowedHosts={allowedHosts} />
       <p className="fp-detail-meta">
         <span className="fp-label">{kind}</span>
         {" · "}
@@ -186,7 +189,7 @@ export function RunDetail({
           <LiveCell run={run} eventCount={run.event_count + fresh} />
         </div>
         <div className="fp-detail-main">
-          <StationTrack run={run} now={now} eventCount={run.event_count + fresh} labelled />
+          <StationTrack run={run} now={now} eventCount={run.event_count + fresh} labelled github={github} />
           {asked && (
             <p className="fp-detail-text">
               {"What it checks: "}

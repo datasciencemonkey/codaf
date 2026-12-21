@@ -1,5 +1,5 @@
-import type { RepoSummary, RunStage, RunState, RunView } from "../api/types";
-import type { MarkKind } from "./StateMark";
+import type { ConnectionsView, RepoSummary, RunStage, RunState, RunView } from "../api/types";
+import { stateMarkOf, type MarkKind } from "./StateMark";
 
 /**
  * The runs surface as pure data (Floorplan spec §2.3, #209): where a run is on its five
@@ -59,40 +59,43 @@ export function clockTime(iso: string | null | undefined, seconds = false): stri
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
+/** `ConnectionsView.github.state`: whether a run held for GitHub can be helped from here. */
+export type GitHubState = ConnectionsView["github"]["state"];
+
+/** What a queued run held for GitHub (#258) tells the owner to do, by the install's GitHub. */
+function githubHint(github: GitHubState | null | undefined): string {
+  if (github === "not_set_up") return " It isn't set up on this install.";
+  if (github === "disconnected" || github === "pending") return " Connect it to start.";
+  return "";
+}
+
 type TrackInput = Pick<
   RunView,
   "state" | "stage" | "queue_position" | "event_count" | "last_event_at" | "attempt" | "needs_you"
 >;
 
-function markOf(state: RunState): MarkKind {
-  if (WAITING.has(state)) return "waiting";
-  switch (state) {
-    case "queued":
-      return "queued";
-    case "dispatched":
-      return "starting";
-    case "running":
-      return "working";
-    case "publishing":
-      return "publishing";
-    case "in_review":
-    case "done":
-      return "shipped";
-    case "failed":
-      return "stopped";
-    default:
-      return "cancelled";
-  }
+/**
+ * A run's mark and word (spec §2.3). A waiting state reads "Waiting for you" only while the
+ * server says something waits on the owner (`needs_you`), which is what the Next line counts
+ * (#260). Without it, a needs_human run was tried again (the retry route leaves the parent in
+ * that state; the new attempt carries on), and an awaiting_input one was answered or fully
+ * decided and resumes as a new attempt on the worker's next tick.
+ */
+export function runMark(run: Pick<RunView, "state" | "needs_you">): { mark: MarkKind; word: string } {
+  if (!WAITING.has(run.state) || run.needs_you !== null) return stateMarkOf(run.state);
+  return run.state === "needs_human" ? { mark: "stopped", word: "Stopped" } : { mark: "starting", word: "Resuming" };
 }
 
-export function trackOf(run: TrackInput, now: number): TrackModel {
+export function trackOf(run: TrackInput, now: number, github?: GitHubState | null): TrackModel {
   const reached = STAGE_INDEX[run.stage] ?? 0;
-  const mark = markOf(run.state);
+  const { mark } = runMark(run);
   const sinceEvent = run.last_event_at ? now - Date.parse(run.last_event_at) : NaN;
   const quiet = run.state === "running" && sinceEvent >= QUIET_MS;
 
   let caption: string;
-  if (WAITING.has(run.state)) {
+  if (WAITING.has(run.state) && run.needs_you === null) {
+    caption = run.state === "needs_human" ? `Stopped at ${STATIONS[reached]}` : "Resuming";
+  } else if (WAITING.has(run.state)) {
     caption = run.needs_you?.reason === "sign_in" ? "Waiting for you · sign in" : "Waiting for you";
   } else if (run.needs_you?.reason === "sign_in" && (run.state === "dispatched" || run.state === "running")) {
     // A live Sandbox run while the sign-in is gone: it keeps going but cannot finish
@@ -129,7 +132,13 @@ export function trackOf(run: TrackInput, now: number): TrackModel {
         caption = "Cancelled";
     }
   }
-  if (run.attempt >= 2) caption += ` · ${ordinal(run.attempt)} try`;
+  const tries = run.attempt >= 2 ? ` · ${ordinal(run.attempt)} try` : "";
+  if (run.state === "queued" && run.needs_you?.reason === "connect_github") {
+    // The worker starts no Sandbox until GitHub is connected: every run ends in a pull request
+    caption = `Waiting for GitHub${tries}.${githubHint(github)}`;
+  } else {
+    caption += tries;
+  }
   return { reached, mark, caption, label: `Station ${reached + 1} of 5: ${STATIONS[reached]}`, quiet };
 }
 
@@ -150,23 +159,47 @@ export const AGENT_LABEL: Record<RunView["agent"], string> = { claude: "Claude C
 
 /* ---------------------------------------------------------------- repos (D1) */
 
+const REPO_URL = /^(?:https?:\/\/[^/\s]+\/|git@[^:\s]+:)([^/\s?#]+)\/([^/\s?#]+?)(?:\.git)?\/?$/i;
+
+/**
+ * A repo as the owner reads it: `owner/name`. The contract says `RunView.repo` is that, but a
+ * run asked for by URL kept the URL live (2026-12-21), so a GitHub URL or SSH address is named
+ * by its last two parts. Display only: filters, keys and lanes keep the repo as the server sent it.
+ */
+export function repoLabel(repo: string): string {
+  const m = REPO_URL.exec(repo.trim());
+  return m ? `${m[1]}/${m[2]}` : repo;
+}
+
+/**
+ * A repo's chip and lane counts as the sections draw them (#260). `needs_you` is the repo's
+ * entries in Needs you (its pending cards and its stopped runs), `working` its bays under
+ * Working, `shipped` the server's total. The server's own counts put every run with a
+ * `needs_you` under needs you, so a run held for GitHub, or one waiting on a sign-in, was
+ * counted as needing the owner while its bay sat under Working.
+ */
+export interface RepoCounts extends RepoSummary {
+  /** Its runs not shipped or stopped yet: the chip's number. */
+  unfinished: number;
+}
+
 /** Chip and lane order (§2.3): needs-you count, then working count, then the latest activity. */
-export function orderRepos(repos: readonly RepoSummary[]): RepoSummary[] {
+export function orderRepos(repos: readonly RepoCounts[]): RepoCounts[] {
   const last = (r: RepoSummary) => Date.parse(r.last_event_at ?? "") || 0;
   return [...repos].sort((a, b) => b.needs_you - a.needs_you || b.working - a.working || last(b) - last(a));
 }
 
 export interface RepoChips {
-  visible: RepoSummary[];
+  visible: RepoCounts[];
   /** Folded into the "+N more" menu. */
-  overflow: RepoSummary[];
+  overflow: RepoCounts[];
 }
 
 /**
  * The filter chips, in the contract's order (needs you, then working, then latest activity).
  * After `max` the rest fold away; a selected repo that would fold takes the last place instead.
  */
-export function repoChips(repos: readonly RepoSummary[], selected: string | null, max = 5): RepoChips {
+export function repoChips(repos: readonly RepoCounts[], selected: string | null, max = 5): RepoChips {
   const visible = repos.slice(0, max);
   if (selected && !visible.some((r) => r.repo === selected)) {
     const pick = repos.find((r) => r.repo === selected);
@@ -183,23 +216,25 @@ export interface RunGroups {
 }
 
 export interface Lane extends RunGroups {
-  repo: RepoSummary;
+  repo: RepoCounts;
   /** Nothing needs the owner and nothing is working: the lane opens folded to its header. */
   startsCollapsed: boolean;
 }
 
 /** One lane per repo, in chip order. A run whose repo has no summary still gets a lane. */
-export function lanesOf(repos: readonly RepoSummary[], groups: RunGroups): Lane[] {
+export function lanesOf(repos: readonly RepoCounts[], groups: RunGroups): Lane[] {
   const summaries = [...repos];
   const known = new Set(repos.map((r) => r.repo));
   for (const run of [...groups.working, ...groups.shipped, ...groups.stopped]) {
     if (known.has(run.repo)) continue;
     known.add(run.repo);
+    const working = groups.working.filter((r) => r.repo === run.repo).length;
     summaries.push({
       repo: run.repo,
       repo_url: run.repo_url,
       needs_you: 0,
-      working: groups.working.filter((r) => r.repo === run.repo).length,
+      working,
+      unfinished: working,
       shipped: groups.shipped.filter((r) => r.repo === run.repo).length,
       last_event_at: run.last_event_at,
     });
@@ -233,15 +268,17 @@ const omniUrl = (r: RunView) => (r.omni_session?.state === "live" ? r.omni_sessi
  */
 export function announcement(previous: RunView | null, run: RunView): string | null {
   const name = `Run ${bayLabel(run.seq)}`;
-  if (previous === null) return `${name} added for ${run.repo}.`;
+  if (previous === null) return `${name} added for ${repoLabel(run.repo)}.`;
   if (previous.state !== run.state) {
     if ((run.state === "in_review" || run.state === "done") && run.pr) {
-      return `${name} shipped: pull request #${run.pr.number} opened for ${run.repo}.`;
+      return `${name} shipped: pull request #${run.pr.number} opened for ${repoLabel(run.repo)}.`;
     }
     if (run.state === "failed") return `${name} stopped.`;
     if (run.state === "cancelled") return `${name} was cancelled.`;
   }
-  if (!previous.needs_you && run.needs_you && run.needs_you.reason !== "stopped") return `${name} is waiting for you.`;
+  if (!previous.needs_you && run.needs_you && run.needs_you.reason !== "stopped") {
+    return `${name} is waiting for ${run.needs_you.reason === "connect_github" ? "GitHub" : "you"}.`;
+  }
   if (!sandboxUrl(previous) && sandboxUrl(run)) return `${name}: its Sandbox is ready.`;
   if (!omniUrl(previous) && omniUrl(run)) return `${name}: its Omni session is live.`;
   return null;

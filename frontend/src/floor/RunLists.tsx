@@ -3,6 +3,7 @@ import type { RunView } from "../api/types";
 import type { BayHandlers } from "./RunBay";
 import { RunBay } from "./RunBay";
 import { ShippedRow, StoppedRow } from "./ShippedRow";
+import type { GitHubState } from "./runsModel";
 import type { ShippedHistory } from "./useFloorRuns";
 import "./runs.styles.css";
 
@@ -18,6 +19,7 @@ export interface ListContext extends Omit<BayHandlers, "busy"> {
   focusedRunId: string | null;
   busyRunId: string | null;
   showRepo: boolean;
+  github?: GitHubState | null;
 }
 
 const bayProps = (run: RunView, ctx: ListContext) => ({
@@ -26,6 +28,7 @@ const bayProps = (run: RunView, ctx: ListContext) => ({
   allowedHosts: ctx.allowedHosts,
   focused: ctx.focusedRunId === run.run_id,
   showRepo: ctx.showRepo,
+  github: ctx.github,
   onFocus: ctx.onFocus,
   onCancel: ctx.onCancel,
   onRetry: ctx.onRetry,

@@ -1,4 +1,5 @@
 import type { RunEventView, RunState } from "../api/types";
+import { bayLabel } from "./runsModel";
 
 /**
  * The contract run stream's frames (`GET /api/floor/runs/{id}/stream`, #220;
@@ -53,4 +54,64 @@ export function readRunEnd(payload: string): RunState | null {
   const parsed = parse(payload);
   const state = isObject(parsed) ? parsed.state : null;
   return typeof state === "string" && RUN_STATES.has(state) ? (state as RunState) : null;
+}
+
+const primitive = (v: unknown): v is string | number | boolean =>
+  typeof v === "string" || typeof v === "number" || typeof v === "boolean";
+
+/**
+ * A line's text in plain words (#260). The server falls back to an event's data as JSON when it
+ * has no text of its own (`floor_stream.row_view`), and live that put
+ * `{"attempt": 2, "parent_run_id": "run_9549…"}` in the feed. The two attempt events name the
+ * run they link to by its bay number when the Floor knows it (`bayOf`), else by its id. Any other
+ * flat JSON object reads as its fields ("sandbox name pf-run-08 · warm yes"). One with a nested
+ * value (an agent's stream-json tool call, `line_view`'s fallback) or no fields is shown whole, as
+ * is text that is not a JSON object: nothing an agent did may drop out of the feed. Still
+ * untrusted: rendered as text only.
+ */
+export function eventWords(e: RunEventView, bayOf: (runId: string) => number | null): string {
+  const data = e.text.trimStart().startsWith("{") ? parse(e.text) : null;
+  if (!isObject(data)) return e.text;
+  const bay = (id: string) => {
+    const seq = bayOf(id);
+    return seq === null ? id : bayLabel(seq);
+  };
+  const run = (id: string) => `run ${bay(id)}`;
+  // Codex --json, which the server leaves as JSON: its own message, and a command it runs
+  // (a finished command keeps its output and exit code: it is shown whole, below)
+  const item = isObject(data.item) ? data.item : null;
+  if (e.kind === "item.completed" && item?.type === "agent_message" && typeof item.text === "string" && item.text.trim()) return item.text;
+  if (e.kind === "item.started" && item?.type === "command_execution" && typeof item.command === "string") return `$ ${item.command}`;
+  const attempt = typeof data.attempt === "number" ? ` · attempt ${data.attempt}` : "";
+  if (e.kind === "run_retried" && typeof data.parent_run_id === "string") return `Retry of ${run(data.parent_run_id)}${attempt}`;
+  if (e.kind === "approvals_resumed" && typeof data.child_run_id === "string") return `Continued as ${run(data.child_run_id)}${attempt}`;
+  const word = (v: string | number | boolean | null) => (v === null ? "none" : v === true ? "yes" : v === false ? "no" : String(v));
+  const fields = Object.entries(data);
+  const flat = fields.every(([, v]) => v === null || primitive(v) || (Array.isArray(v) && v.every(primitive)));
+  if (!flat || fields.length === 0) return e.text;
+  return fields
+    .map(([key, v]) => {
+      // "parent_run_id": "run_9549…" reads "parent run 01"
+      if (typeof v === "string" && key.endsWith("run_id")) return `${key.slice(0, -3).replace(/_/g, " ")} ${bay(v)}`;
+      const name = key.replace(/_/g, " ");
+      return Array.isArray(v) ? `${name} ${v.map(word).join(", ")}` : `${name} ${word(v as string | number | boolean | null)}`;
+    })
+    .join(" · ");
+}
+
+/** Claude stream-json's assistant text and final result (the server picks their text out). */
+const AGENT_KINDS: ReadonlySet<string> = new Set(["assistant", "result"]);
+
+/**
+ * "agent" for the agent's own words (#260): Claude's assistant text and final result, Codex's
+ * agent_message. The feed gives them its full width in the reading face; everything else (ids,
+ * commands, tool output, raw JSON) stays mono in its columns.
+ */
+export function feedVoice(e: RunEventView): "agent" | null {
+  const json = e.text.trimStart().startsWith("{");
+  if (AGENT_KINDS.has(e.kind)) return json ? null : "agent";
+  if (!json) return null;
+  const data = parse(e.text);
+  const item = isObject(data) && isObject(data.item) ? data.item : null;
+  return e.kind === "item.completed" && item?.type === "agent_message" && typeof item.text === "string" && item.text.trim() ? "agent" : null;
 }

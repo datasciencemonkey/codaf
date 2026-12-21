@@ -81,7 +81,7 @@ function describe(run: CellRun): string {
   return [
     `${AGENT_LABEL[run.agent]} run ${where}.`,
     ...(guards.length ? [`${guards.join(" · ")}.`] : []),
-    ...(run.needs_you ? ["Waiting for you."] : []),
+    ...(run.needs_you ? [run.needs_you.reason === "connect_github" ? "Waiting for GitHub." : "Waiting for you."] : []),
     ...(run.pr ? [`Pull request #${run.pr.number} landed.`] : []),
   ].join(" ");
 }

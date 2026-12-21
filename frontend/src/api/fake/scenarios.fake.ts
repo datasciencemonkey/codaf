@@ -7,13 +7,14 @@ import type {
   OmnigentStatusData,
   PreferenceItem,
   RunSummary,
+  RunView,
   SetupStatusData,
 } from "../types";
 import { agentFixture, type AgentFixture } from "./agent.fake";
 import { emptyConversation, type FakeConversation } from "./conversation.fake";
 
 /**
- * The seven Floorplan scenarios (spec §7.3), as today's route payloads. Every payload is typed
+ * The Floorplan scenarios (spec §7.3; the GitHub-held two since #260), as today's route payloads. Every payload is typed
  * with `satisfies` against `../types`, so a shape change there breaks the build here first.
  */
 export const SCENARIOS = [
@@ -24,6 +25,8 @@ export const SCENARIOS = [
   "prShipped",
   "errors",
   "multiRepo",
+  "githubHeld",
+  "githubNotSetUp",
 ] as const;
 
 export type ScenarioName = (typeof SCENARIOS)[number];
@@ -50,6 +53,10 @@ export interface FakeRun extends RunSummary {
   script: RunStep[];
   /** What GitHub last said about the run's PR (`PullRequestView.state`); unset: not asked yet. */
   pr_state?: "open" | "merged" | "closed";
+  /** The bay number, when it is not the issue's: a later attempt of a ticket is a new bay. */
+  seq?: number;
+  /** Its Omnigent session, when the attempt ran in one (`RunView.omni_session`). */
+  omni_session?: RunView["omni_session"];
 }
 
 export interface World {
@@ -118,6 +125,8 @@ function factory(id: string, repo: string, harness: "claude" | "codex"): Factory
 const CONNECTOR = factory("acme-connector", "acme/connector", "claude");
 const MCP = factory("acme-mcp", "acme/mcp-server", "codex");
 const SHARE = factory("acme-share", "acme/share", "claude");
+// Live (#267): a dev factory kept the URL it was asked for as its repo
+const BY_URL = factory("live-test", "https://github.com/datasciencemonkey/partyfact-live-test", "claude");
 
 function evidence(overall: "PASS" | "WARN" | "FAIL", pass: number, warn: number, fail: number) {
   return {
@@ -565,6 +574,49 @@ function multiRepo(now: number): World {
   return { ...w, runs: [...extra, ...w.runs] };
 }
 
+/**
+ * After an app restart (#250, #258): the GitHub token lived in memory, so GitHub is disconnected
+ * and the worker holds every queued run. A run tried again left its stopped first attempt behind
+ * (`needs_human`, history now); one run dispatched before the restart is still working.
+ */
+function githubHeld(now: number): World {
+  const w = withConversation(connected(baseWorld(now)));
+  const first: FakeRun = {
+    ...seedRun(now, {
+      n: 21,
+      factory: CONNECTOR,
+      state: "needs_human",
+      title: "check the User-Agent",
+      ago: 20 * MIN,
+      summary: "Stopped: the agent needs a person to look at the failing auth test",
+    }),
+    // The session outlives its Sandbox: the ended attempt keeps its link
+    omni_session: { state: "ended", url: `https://${w.me.app_host}/omnigent/c/sess_21?o=7474`, ended_at: new Date(now - 20 * MIN).toISOString() },
+  };
+  // The retry route's event, which the server shows as its raw data (#260)
+  const retried = ev(now - 40 * SEC, "run_retried", JSON.stringify({ attempt: 2, parent_run_id: first.run_id }));
+  const again: FakeRun = { ...seedRun(now, { n: 21, factory: CONNECTOR, state: "queued", title: "check the User-Agent", ago: 40 * SEC, attempt: 2 }), run_id: "run_21b", seq: 24, events: [retried] };
+  // Dispatched before the restart and still working, in an Omni session that is live now
+  const live: FakeRun = {
+    ...seedRun(now, { n: 26, factory: BY_URL, state: "running", title: "check that every request sends the partner User-Agent, including retries and the token refresh", ago: 3 * SEC }),
+    omni_session: { state: "live", url: `https://${w.me.app_host}/omnigent/c/sess_26?o=7474`, ended_at: null },
+  };
+  live.events.push(
+    ev(now - 2 * SEC, "assistant", "I read the connector's HTTP client. Every request goes through one session, so I'll check the User-Agent there, then the retry and token-refresh paths, which build their own requests.")
+  );
+  const codex = seedRun(now, { n: 23, factory: MCP, state: "running", title: "OAuth instead of PATs", ago: 5 * SEC });
+  codex.events.push(ev(now - SEC, "item.completed", JSON.stringify({ item: { id: "item_4", type: "agent_message", text: "The PAT path is gone; the OAuth flow passes the schema check." } })));
+  const runs = [
+    live,
+    seedRun(now, { n: 25, factory: MCP, state: "queued", title: "retry on 429", ago: 10 * SEC }),
+    again,
+    codex,
+    first,
+    ...shipped(now, 2, 2, [MCP]),
+  ];
+  return { ...w, github: { ...w.github, login: null }, factories: [CONNECTOR, MCP, BY_URL], runs };
+}
+
 function errors(now: number): World {
   const w = runsInFlight(now);
   return {
@@ -608,5 +660,12 @@ export function seedWorld(name: ScenarioName, now: number): World {
       return errors(now);
     case "multiRepo":
       return multiRepo(now);
+    case "githubHeld":
+      return githubHeld(now);
+    case "githubNotSetUp": {
+      // The DAB default (no GitHub client id): the owner cannot connect, and runs are held too
+      const w = githubHeld(now);
+      return { ...w, github: { ...w.github, configured: false } };
+    }
   }
 }

@@ -250,6 +250,8 @@ export function agentView(world: World): AgentView {
       blocked_reason: state === "off" ? blocked : null,
       destination: where,
       failed_reason: state === "off" ? (fx.builtinFailedReason ?? null) : null,
+      // As live (#280): the pack's owner switch can turn it off while it is on (no UI yet, #269)
+      can_turn_off: state === "on",
     },
     skills_location: {
       catalog: fx.location?.catalog ?? null,

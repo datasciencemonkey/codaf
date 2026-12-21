@@ -159,6 +159,12 @@
   display: inline-flex;
 }
 
+/* "· ended 01:44" beside an ended session's link: its leading space kept in the flex slot */
+.fp-run-link-note {
+  color: var(--ink-muted);
+  white-space: pre;
+}
+
 /* The underline is a 1 px background so it can draw in when the URL arrives (§4.2 #6) */
 .fp-run-link {
   display: inline-flex;
@@ -372,6 +378,19 @@
   color: var(--ink);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* The agent's own words take the feed's width under their time and kind, in the reading face,
+   behind the quotation rule (AGENTS.md invariant 9): never mistaken for the app's own copy */
+.fp-feed-row[data-voice="agent"] .fp-feed-text {
+  grid-column: 1 / -1;
+  margin: 2px 0 var(--space-1);
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--rule-strong);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: break-word;
 }
 
 .fp-feed-empty {
@@ -595,10 +614,36 @@
   --fp-btn-ink: var(--ink);
 }
 
-.fp-run[data-focused] :is(.fp-run-repo, .fp-run-what) {
+/* The repo is its own line, cut if it must, and what it checks wraps under it: the title never
+   runs into the state and the close button, at any width (a repo with no spaces did, #260) */
+.fp-run[data-focused] .fp-run-repo {
+  flex: 0 0 100%;
+  min-width: 0;
   max-width: none;
+  white-space: nowrap;
+}
+
+/* Said, not drawn: the button's name stays "owner/name · what it checks" */
+.fp-run[data-focused] .fp-run-sep {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.fp-run[data-focused] .fp-run-what {
+  min-width: 0;
+  max-width: 100%;
   overflow: visible;
   overflow-wrap: anywhere;
+}
+
+/* A live Omni session, first thing in the focused bay (#260) */
+.fp-detail-watch {
+  margin: 0 0 var(--space-3);
+  font-size: 15px;
+  line-height: 24px;
 }
 
 .fp-run[data-focused] :is(.fp-run-open, .fp-run-when) {
@@ -1054,6 +1099,13 @@
     display: none;
   }
 
+  /* A caption that says what to do ("Waiting for GitHub. Connect it to start.") wraps rather
+     than losing its end; the short ones stay one line */
+  .fp-track-caption {
+    white-space: normal;
+    text-wrap: pretty;
+  }
+
   .fp-run-open {
     font-size: 13px;
     line-height: 20px;
@@ -1121,7 +1173,10 @@
     padding-top: 10px;
   }
 
-  .fp-run[data-focused] :is(.fp-run-out, > .fp-mark) {
+  /* Not `:is(…, > .fp-mark)`: a relative selector there is dropped, and the shipped run's mark
+     fell into a stray grid cell at the sheet's bottom right (#260) */
+  .fp-run[data-focused] .fp-run-out,
+  .fp-run[data-focused] > .fp-mark {
     display: none;
   }
 

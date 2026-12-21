@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:b5e257cc79d85db3d06bfde298bc17c9504c8f99371d89404a389e3de7582c8c
+// shared/openapi.json sha256:d5edbfbe074a7854a1cc8189a4d5979afd9064631e79705b0a729085097e88e6
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -449,9 +449,7 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            [key: string]: unknown;
-                        };
+                        "application/json": components["schemas"]["ProposalApprovedReply"];
                     };
                 };
                 /** @description Validation Error */
@@ -851,9 +849,7 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            [key: string]: unknown;
-                        };
+                        "application/json": components["schemas"]["RetryReply"];
                     };
                 };
                 /** @description Validation Error */
@@ -1174,6 +1170,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/builtin-skills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["BuiltinSkillsBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["BuiltinSkillsSetting"];
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/conversation/memory/reset": {
         parameters: {
             query?: never;
@@ -1350,6 +1394,52 @@ export interface paths {
                     };
                     content: {
                         "application/json": components["schemas"]["RunsView"];
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/floor/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    cursor?: string | null;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ArchivedRunsView"];
                     };
                 };
                 /** @description Validation Error */
@@ -2405,18 +2495,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/runs": {
+    "/api/runs/{run_id}/archive": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get: {
+        get?: never;
+        put?: never;
+        post: {
             parameters: {
                 query?: never;
                 header?: never;
-                path?: never;
+                path: {
+                    run_id: string;
+                };
                 cookie?: never;
             };
             requestBody?: never;
@@ -2427,15 +2521,66 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            [key: string]: unknown;
-                        };
+                        "application/json": components["schemas"]["RunArchiveReply"];
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
                     };
                 };
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/runs/{run_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
         put?: never;
-        post?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    run_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["RunArchiveReply"];
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -2478,6 +2623,73 @@ export interface paths {
                     };
                     content: {
                         "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    run_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["RunDeleteReply"];
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            [key: string]: unknown;
+                        };
                     };
                 };
             };
@@ -3592,29 +3804,72 @@ export interface components {
             /** Expected Depends On */
             expected_depends_on?: number[] | null;
         };
+        /**
+         * ArchivedRunsView
+         * @description The Archive page (#266): every archived run, newest first. Pages with ``?cursor=``.
+         */
+        ArchivedRunsView: {
+            /** Runs */
+            runs: components["schemas"]["RunView"][];
+            /** Total */
+            total: number;
+            /**
+             * Cursor
+             * @description Pass as ?cursor= for the next page
+             */
+            cursor: string | null;
+        };
         /** BuiltinSkills */
         BuiltinSkills: {
             /**
              * State
+             * @description The built-in skill pack, all of them at once: on by default (#264), off when the owner turned it off (PUT /api/agent/builtin-skills, #280). On, the chat agent reads them all from the app bundle, every run gets the Databricks skills and a run gets the Partner skills its track needs; off, neither chat nor a run prepared after it gets any. Never turning_on since #264
              * @enum {string}
              */
             state: "off" | "turning_on" | "on";
-            /** Count */
+            /**
+             * Count
+             * @description How many built-in skills the pack holds, on or off
+             */
             count: number;
-            /** Can Turn On */
+            /**
+             * Can Turn On
+             * @description False since #264: the old turn-on (POST /api/skills/publish-vendored, a share to Unity Catalog) turns nothing on. While state is off, PUT /api/agent/builtin-skills with {"enabled": true} turns the pack back on (#280)
+             */
             can_turn_on: boolean;
-            /** Blocked Reason */
+            /**
+             * Blocked Reason
+             * @description Null since #264: nothing blocks them
+             */
             blocked_reason: string | null;
             /**
              * Destination
-             * @description catalog.schema they publish to
+             * @description catalog.schema that sharing them to Unity Catalog (POST /api/skills/publish-vendored, optional since #264) publishes to
              */
             destination: string | null;
             /**
              * Failed Reason
-             * @description Why the last turn-on failed, while they are off; app-written (#233)
+             * @description Why the last turn-on failed, while they are off; app-written (#233). Null since #264
              */
             failed_reason: string | null;
+            /**
+             * Can Turn Off
+             * @description True while the pack is on: PUT /api/agent/builtin-skills with {"enabled": false} turns every built-in skill off for the agent in chat and for runs prepared after it; a run already going keeps them (#280)
+             */
+            can_turn_off: boolean | null;
+        };
+        /** BuiltinSkillsBody */
+        BuiltinSkillsBody: {
+            /** Enabled */
+            enabled: boolean;
+        };
+        /**
+         * BuiltinSkillsSetting
+         * @description ``PUT /api/agent/builtin-skills``: the pack's stored switch (#280).
+         */
+        BuiltinSkillsSetting: {
+            /** Enabled */
+            enabled: boolean;
         };
         /** ConnectionsView */
         ConnectionsView: {
@@ -3775,7 +4030,7 @@ export interface components {
         };
         /**
          * FactoryConfig
-         * @description Versioned factory configuration enforcing the 5 required fields from v4 spec.
+         * @description Versioned factory configuration a client sends (workers load no factory MCP services).
          */
         FactoryConfig: {
             /** Intent */
@@ -3789,8 +4044,6 @@ export interface components {
             default_branch: string;
             /** Skills */
             skills?: string[];
-            /** Mcp Services */
-            mcp_services?: string[];
             /**
              * Execution Target
              * @default sandbox
@@ -3890,13 +4143,27 @@ export interface components {
             /** Blocked */
             blocked: boolean;
         };
+        /** LaunchedTicket */
+        LaunchedTicket: {
+            /** Issue Number */
+            issue_number: number;
+            /** Launch Status */
+            launch_status: string;
+            /** Run Id */
+            run_id: string | null;
+            /** Run State */
+            run_state: string | null;
+            /** Already Active */
+            already_active: boolean;
+        };
         /** NeedsYou */
         NeedsYou: {
             /**
              * Reason
+             * @description connect_github: a queued run the worker holds until GitHub is connected (#258), on an install whose GitHub is not set up too (ConnectionsView.github.state not_set_up). The token is in memory only, so every app restart disconnects it
              * @enum {string}
              */
-            reason: "approval" | "stopped" | "sign_in";
+            reason: "approval" | "stopped" | "sign_in" | "connect_github";
             /**
              * Approval Ids
              * @description ApprovalView.approval_id values for this run
@@ -3955,6 +4222,23 @@ export interface components {
              * @description one_repo with a null scope_repo: its repo is no longer known (#233)
              */
             scope: ("all_repos" | "one_repo") | null;
+        };
+        /**
+         * ProposalApprovedReply
+         * @description ``POST /api/proposals/{intake_id}/approve``: every ticket's run, in issue order.
+         */
+        ProposalApprovedReply: {
+            /** Intake Id */
+            intake_id: number;
+            /**
+             * State
+             * @constant
+             */
+            state: "approved";
+            /** Factory Id */
+            factory_id: string;
+            /** Tickets */
+            tickets: components["schemas"]["LaunchedTicket"][];
         };
         /** ProposalTicketApproval */
         ProposalTicketApproval: {
@@ -4067,6 +4351,47 @@ export interface components {
             /** Last Event At */
             last_event_at: string | null;
         };
+        /**
+         * RetryReply
+         * @description ``POST /api/runs/{run_id}/retry``: the new attempt's run.
+         */
+        RetryReply: {
+            /** Run Id */
+            run_id: string;
+            /** Parent Run Id */
+            parent_run_id: string;
+            /** Attempt */
+            attempt: number;
+        };
+        /**
+         * RunArchiveReply
+         * @description ``POST /api/runs/{run_id}/archive`` and ``/restore`` (#266): the attempt chain moved.
+         */
+        RunArchiveReply: {
+            /**
+             * Run Ids
+             * @description The whole chain, oldest attempt first
+             */
+            run_ids: string[];
+            /**
+             * Archived At
+             * @description This run's archived_at now; null once restored
+             */
+            archived_at: string | null;
+        };
+        /**
+         * RunDeleteReply
+         * @description ``DELETE /api/runs/{run_id}`` (#266): the chain deleted for good, the same on a repeat.
+         */
+        RunDeleteReply: {
+            /**
+             * Run Ids
+             * @description The whole chain, oldest attempt first
+             */
+            run_ids: string[];
+            /** Deleted At */
+            deleted_at: string;
+        };
         /** RunEndView */
         RunEndView: {
             /** Run Id */
@@ -4130,6 +4455,7 @@ export interface components {
          *     Floor section, first match wins: **Needs you** when ``needs_you`` is not null; **Working**
          *     when ``state`` is queued, dispatched, running, publishing, awaiting_input or paused_auth;
          *     **Shipped** when ``state`` is in_review or done and ``pr`` is not null; else **Stopped**.
+         *     An archived run (``archived_at`` set) is in no section: only the Archive page lists it.
          */
         RunView: {
             /** Run Id */
@@ -4207,12 +4533,28 @@ export interface components {
             can_cancel: boolean;
             /** Can Retry */
             can_retry: boolean;
+            /**
+             * Archived At
+             * @description When the owner archived the run, together with its attempt chain (#266); null on the Floor
+             */
+            archived_at: string | null;
+            /**
+             * Can Archive
+             * @description POST /api/runs/{run_id}/archive accepts it now: not archived, and every run in chain_run_ids is finished (shipped, stopped, cancelled or failed)
+             */
+            can_archive: boolean | null;
+            /**
+             * Chain Run Ids
+             * @description The attempt chain: every run of this run's ticket (its retries and resumes), oldest attempt first, this one included. Archive, restore and delete move them together
+             */
+            chain_run_ids: string[] | null;
         };
         /**
          * RunsView
          * @description Every unfinished and recently stopped run, plus the newest page of Shipped, newest first.
          *
-         *     Stopped runs are capped at the newest 50. Shipped pages with ``?shipped_cursor=``.
+         *     Stopped runs are capped at the newest 50. Shipped pages with ``?shipped_cursor=``. Archived
+         *     runs are left out, repo counts too (``GET /api/floor/archive`` lists them).
          */
         RunsView: {
             /** Runs */
@@ -4226,6 +4568,11 @@ export interface components {
              * @description Pass as ?shipped_cursor= for the next page
              */
             shipped_cursor: string | null;
+            /**
+             * Archived Total
+             * @description Every archived run, in every repo (#266)
+             */
+            archived_total: number | null;
         };
         /**
          * SandboxLink
