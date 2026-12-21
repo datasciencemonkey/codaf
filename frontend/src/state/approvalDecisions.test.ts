@@ -57,7 +57,7 @@ describe("decide", () => {
 
   it.each([
     ["does not hash to the view's hash", "git push --force origin main "],
-    ["has characters that can't be shown exactly", "git push --force origin‮ niam"],
+    ["has characters that can't be shown exactly", `git push --force origin${String.fromCodePoint(0x202e)} niam`],
   ])("sends nothing for a command whose text %s", async (_why, shown) => {
     const { api, sent, csrf, approval } = rig();
     const card = withCommand(await approval("command:1"), shown);
