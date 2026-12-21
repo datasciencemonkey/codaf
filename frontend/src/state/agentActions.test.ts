@@ -78,7 +78,11 @@ describe("agentAct", () => {
       expect(outcome.ok, action.type).toBe(true);
       return outcome.ok ? outcome.said : "";
     };
-    expect(await said({ type: "turn_on_builtin" })).toBe("Turning on built-in skills…");
+    expect(await said({ type: "set_builtin_skills", enabled: false })).toBe(
+      "Built-in skills are off. New runs and the agent in chat won't use them."
+    );
+    expect(await said({ type: "set_builtin_skills", enabled: true })).toBe("Built-in skills are on. New runs and the agent in chat use them.");
+    expect(await said({ type: "share_builtin" })).toBe("Sharing the built-in skills to Unity Catalog. It runs in the background.");
     expect(await said({ type: "save_location", catalog: " main " })).toBe("Saved.");
     expect(await said({ type: "check_skill", input: { source: "git", url: "https://github.com/acme/skills/tree/main/lint-rules" } })).toBe(
       "It passed the check. Review every file, then approve."
@@ -90,6 +94,8 @@ describe("agentAct", () => {
     expect(await said({ type: "reset_memory" })).toBe("Memory reset. Your runs and the conversation are unchanged.");
 
     expect(api.fake.requests.filter((r) => !r.startsWith("GET"))).toEqual([
+      "PUT /api/agent/builtin-skills",
+      "PUT /api/agent/builtin-skills",
       "POST /api/skills/publish-vendored",
       "PUT /api/skills/settings",
       "POST /api/skills/additions",
@@ -107,6 +113,6 @@ describe("agentAct", () => {
     expect(refused).toEqual({ ok: false, error: "Sign in with secure code to add skills" });
 
     const offline: FakeApi = { ...api, skills: () => ({ get: () => Promise.reject(new TypeError("Failed to fetch")), send: () => Promise.reject(new TypeError("Failed to fetch")) }) };
-    expect(await agentAct(offline, CSRF, { type: "turn_on_builtin" })).toEqual({ ok: false, error: "Couldn't reach PartyFact. Try again." });
+    expect(await agentAct(offline, CSRF, { type: "set_builtin_skills", enabled: false })).toEqual({ ok: false, error: "Couldn't reach PartyFact. Try again." });
   });
 });

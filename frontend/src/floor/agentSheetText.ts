@@ -1,4 +1,4 @@
-import type { PreferenceView, SkillAdditionView, SkillView, WorkerView } from "../api/types";
+import type { AgentView, PreferenceView, SkillAdditionView, SkillView, WorkerView } from "../api/types";
 import { revealHidden, type TextPart } from "./approvalText";
 
 /**
@@ -28,13 +28,37 @@ export const groupOf = (s: SkillView): SkillGroupKey =>
   s.source === "builtin_databricks" || s.source === "builtin_partner" ? "builtin" : s.source;
 
 /**
- * The known gap, in plain words: workers load the built-in skills whether or not they are
- * published (`skills/archive.py`: Databricks always, Partner by track), but the view counts a
- * built-in skill "in use" only once it is published to the owner's catalog, where the agent in
- * chat reads it through the Skills MCP.
+ * The built-in pack, on (#264): the agent in chat reads every one from the app bundle, every run
+ * gets the Databricks skills, and a run gets the Partner skills its track needs
+ * (`skills/archive.py`).
  */
 export const BUILTIN_NOTE =
-  "Runs get these whether or not they're on: every run has the Databricks skills, and a run gets the Partner AI Dev-Kit skills its track needs. On, the agent in chat can read them too.";
+  "The agent in chat and every run use these: every run gets the Databricks skills, and a run gets the Partner AI Dev-Kit skills its track needs.";
+
+/** The pack, off (#280): read at Sandbox prepare, so a run already going keeps its skills. */
+export const BUILTIN_OFF_NOTE = "Off: new runs and the agent in chat won't use built-in skills.";
+
+type Install = NonNullable<AgentView["install"]>;
+
+/**
+ * Whether the Sandboxes API answers the owner's secure-code sign-in (`install.sandboxes`, #278):
+ * the last call's outcome, never a guess. A failed call does not prove the feature is off.
+ */
+export function sandboxesLine(sandboxes: Install["sandboxes"], now: number): string {
+  if (sandboxes === null) return "Unknown: PartyFact couldn't check";
+  if (sandboxes.state === "needs_sign_in") return "Checked once you sign in with a code";
+  const checked = sandboxes.checked_at ? ` · checked ${ago(sandboxes.checked_at, now)}` : "";
+  if (sandboxes.state === "reachable") return `Reachable${checked}`;
+  const why = sandboxes.error === "TimeoutError" ? "timed out" : (sandboxes.error ?? "no answer");
+  return `Not reachable (${why})${checked}`;
+}
+
+/** What every run's pf-judge is set up with (`install.injection_judge`): config, never a call. */
+export function judgeLine(judge: Install["injection_judge"]): string {
+  if (judge === null) return "Not set up on this install";
+  const where = judge.warehouse_id ? `Warehouse ${judge.warehouse_id}` : "Warehouse found in each Sandbox";
+  return `${where} · blocks at ${judge.block_threshold} and above, flags from ${judge.flag_threshold}`;
+}
 
 export const SOURCE_KIND_LABEL: Record<SkillAdditionView["source_kind"], string> = {
   upload: "Upload",

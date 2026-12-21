@@ -3,6 +3,7 @@ import type { SkillAdditionView } from "../api/types";
 import type { AgentAction, AgentOutcome } from "../state/agentActions";
 import type { AgentState } from "../state/useAgentView";
 import { AddSkill } from "./AddSkill";
+import { InstallReadout, ShareBuiltin } from "./AgentAdvanced";
 import { AgentText } from "./ApprovalCard";
 import { LearnedList } from "./LearnedList";
 import { MemoryReset } from "./MemoryReset";
@@ -25,10 +26,11 @@ function SaidLine({ said, lineRef }: { said: Said; lineRef: React.Ref<HTMLParagr
 
 /**
  * The Agent sheet (Floorplan spec §2.7, #223), from `AgentView`: every skill the agent has by
- * source and whether it is in use, turning the built-in skills on, adding a skill through a
- * plain-text review, where skills are stored, the one Work switch, what the agent has learned,
- * and resetting its memory of the conversation. Writes go through `useAgentView` (`agentActions.ts`); the view is read again after
- * each one, so the sheet always shows what the server holds.
+ * source and whether it is in use, the built-in pack's one switch (#280), adding a skill through
+ * a plain-text review, where skills are stored, the one Work switch, what the agent has learned,
+ * resetting its memory of the conversation, and Advanced (#269): the install readout and sharing
+ * the built-in skills to Unity Catalog. Writes go through `useAgentView` (`agentActions.ts`); the
+ * view is read again after each one, so the sheet always shows what the server holds.
  */
 export function AgentSheet({
   agent,
@@ -40,20 +42,21 @@ export function AgentSheet({
   notifications?: NotificationsSwitch;
   onSignIn?: () => void;
 }) {
-  const { view, error, act, turnOnFailed } = agent;
+  const { view, error, act } = agent;
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const inFlight = useRef(new Set<string>());
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [skillsSaid, setSkillsSaid] = useState<Said>(null);
   const [learnedSaid, setLearnedSaid] = useState<Said>(null);
   const [memorySaid, setMemorySaid] = useState<Said>(null);
+  const [advancedSaid, setAdvancedSaid] = useState<Said>(null);
   const skillsLine = useRef<HTMLParagraphElement>(null);
   const learnedLine = useRef<HTMLParagraphElement>(null);
   const memoryLine = useRef<HTMLParagraphElement>(null);
+  const advancedLine = useRef<HTMLParagraphElement>(null);
   const [locationOpen, setLocationOpen] = useState<boolean | null>(null);
   const reviewHeads = useRef(new Map<string, HTMLHeadingElement>());
   const knownReviews = useRef<ReadonlySet<string> | null>(null);
-  const turnOnAsked = useRef(false);
   const locationInput = useRef<HTMLInputElement>(null);
 
   /**
@@ -95,19 +98,6 @@ export function AgentSheet({
     const hidden = !f.from.isConnected || (f.from.closest("details:not([open])") !== null && !f.from.closest("summary"));
     if (hidden) f.to.current?.focus();
   });
-
-  // Built-in skills that came on while the sheet is open say so once, even when the publish
-  // finished before the first re-read; the box and its button leave, so focus goes to the line
-  const builtin = view?.builtin.state ?? null;
-  const lastBuiltin = useRef(builtin);
-  useEffect(() => {
-    if (builtin === "on" && lastBuiltin.current !== "on" && (lastBuiltin.current === "turning_on" || turnOnAsked.current)) {
-      turnOnAsked.current = false;
-      setSkillsSaid({ text: "Built-in skills are on. The agent in chat can read them now.", tone: "ok" });
-      if (document.activeElement === document.body) skillsLine.current?.focus();
-    }
-    lastBuiltin.current = builtin;
-  }, [builtin]);
 
   // A skill that passed its check gets focus on its review, which is now listed
   const pendingIds = view?.pending_skills.map((a) => a.addition_id).join(" ") ?? "";
@@ -197,21 +187,13 @@ export function AgentSheet({
 
         <SkillList
           view={view}
-          turnOnFailed={turnOnFailed}
-          turnOnError={errors["turn_on"] ?? null}
-          turningOn={busy.has("turn_on")}
+          packBusy={busy.has("pack")}
+          packError={errors["pack"] ?? null}
           removing={[...busy].find((k) => k.startsWith("skill:"))?.slice(6) ?? null}
-          onTurnOn={() => {
-            turnOnAsked.current = true;
-            void doAct("turn_on", { type: "turn_on_builtin" }).then((ok) => {
-              if (!ok) turnOnAsked.current = false;
-            });
-          }}
+          onSetPack={(enabled) => void doAct("pack", { type: "set_builtin_skills", enabled }, { say: setSkillsSaid })}
           onRemove={(skill) =>
             void doAct(`skill:${skill.skill_id}`, { type: "remove_skill", skill }, { say: setSkillsSaid, line: skillsLine, errorsToLine: true })
           }
-          onChooseLocation={openLocation}
-          onSignIn={onSignIn}
           onReload={agent.reload}
         />
 
@@ -289,6 +271,24 @@ export function AgentSheet({
           onDone={() => memoryLine.current?.focus()}
           onCancel={() => setErrors(({ memory: _gone, ...rest }) => rest)}
         />
+      </section>
+
+      <section className="fp-sheet-section" aria-labelledby="floor-agent-advanced">
+        <h3 className="fp-sheet-head" id="floor-agent-advanced">
+          <span className="fp-label">Advanced</span>
+        </h3>
+        <p className="fp-muted">What this install&apos;s runs rely on, and a copy of the built-in skills for other tools.</p>
+        <InstallReadout install={view.install} />
+        <ShareBuiltin
+          count={view.builtin.count}
+          location={loc}
+          busy={busy.has("share")}
+          error={errors["share"] ?? null}
+          onShare={() => void doAct("share", { type: "share_builtin" }, { say: setAdvancedSaid })}
+          onSignIn={onSignIn}
+          onChooseLocation={openLocation}
+        />
+        <SaidLine said={advancedSaid} lineRef={advancedLine} />
       </section>
     </div>
   );
