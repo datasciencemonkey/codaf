@@ -88,6 +88,14 @@ describe("TurnList", () => {
     expect(props.onFocusRun).toHaveBeenCalledWith("run_08conn");
   });
 
+  it("says a run the turn started waits on the sign-in to start (#272, #269)", () => {
+    const held = { run_id: "run_09", seq: 9, state: "queued", needs_you: { reason: "sign_in", approval_ids: [] } } as unknown as RunView;
+    const going = { run_id: "run_08conn", seq: 8, state: "running", needs_you: null } as unknown as RunView;
+    list([turn("d:owner", "owner"), turn("d", "agent", { run_ids: ["run_09", "run_08conn"] })], { runs: [held, going] });
+    const runs = document.querySelector(".fp-turn-runs") as HTMLElement;
+    expect(runs.textContent).toBe("Run 09 ↗Sign in to startRun 08 ↗");
+  });
+
   it("shows the step label and the elapsed time until the reply streams, then a caret; an error offers Try again", () => {
     const waiting = turn("c", "agent", { surface: null, status: "streaming", activity: "Asking Genie" });
     const { rerender, props } = list([turn("c:owner", "owner"), waiting]);

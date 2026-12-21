@@ -167,12 +167,18 @@ function AgentTurn({
         {turn.run_ids.length > 0 && (
           <p className="fp-turn-runs">
             {turn.run_ids.map((id) => {
-              const bay = bayNumber(props.runs.find((r) => r.run_id === id)?.seq);
+              const run = props.runs.find((r) => r.run_id === id);
+              const bay = bayNumber(run?.seq);
+              // Started from this turn but held for the secure-code sign-in (#272): it can't start yet
+              const signIn = run?.state === "queued" && run.needs_you?.reason === "sign_in";
               return (
-                <button key={id} type="button" className="fp-run-chip" onClick={() => props.onFocusRun(id)}>
-                  {bay ? `Run ${bay}` : "Run"}
-                  <span aria-hidden="true"> ↗</span>
-                </button>
+                <Fragment key={id}>
+                  <button type="button" className="fp-run-chip" onClick={() => props.onFocusRun(id)}>
+                    {bay ? `Run ${bay}` : "Run"}
+                    <span aria-hidden="true"> ↗</span>
+                  </button>
+                  {signIn && <span className="fp-turn-run-note">Sign in to start</span>}
+                </Fragment>
               );
             })}
           </p>

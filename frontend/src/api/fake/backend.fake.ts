@@ -12,7 +12,7 @@ import { askOwner, firstSessionScript, holdForOwner } from "./firstSession.fake"
 import { FAKE_CODE_TTL, FAKE_CODES, seedWorld, type FakeRun, type ScenarioName, type World } from "./scenarios.fake";
 import { agentRoutes, agentView } from "./agent.fake";
 import { archiveRoutes } from "./archive.fake";
-import { approvalLookup, approvalsView, connectionsView, runsView, runView } from "./views.fake";
+import { approvalLookup, approvalsView, connectionsView, runsView, runView, signInHolds } from "./views.fake";
 
 /**
  * An in-memory PartyFact backend behind the `Transport` seam (Floorplan spec §7.3, #201).
@@ -542,8 +542,9 @@ export function createFakeBackend(
         if (holdForOwner(world, run, elapsed)) continue;
         while (run.script.length > 0 && run.script[0].at <= elapsed) {
           const step = run.script.shift()!;
-          // As the live worker: paused, or no GitHub to publish to (#258), nothing queued starts
-          if ((world.worker.paused || !world.github.login) && run.state === "queued") {
+          // As the live worker: paused, no GitHub to publish to (#258), or no sign-in to last the
+          // run (Gate #6, #272), nothing queued starts
+          if ((world.worker.paused || !world.github.login || signInHolds(world)) && run.state === "queued") {
             run.script.unshift(step);
             break;
           }

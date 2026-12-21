@@ -58,6 +58,22 @@ describe("the fake backend (Floorplan spec §7.3)", () => {
     expect((await api.views.getRun(run.run_id)).state).not.toBe("queued");
   });
 
+  it("holds a queued run for the sign-in, signed out or in the sign-in's last hours, as Gate #6 does (#272, #278)", async () => {
+    const api = createFakeApi("runsInFlight", { now: NOW });
+    const queued = () => api.views.getRun("run_10conn");
+    const sc = api.fake.world.secureCode;
+    // Four hours is a run's wall clock: with less left, the worker holds it
+    api.fake.world.secureCode = { ...sc, renewsUntil: Math.floor(NOW / 1000) + 3 * 3600 };
+    expect((await queued()).needs_you?.reason).toBe("sign_in");
+    api.fake.advance(20_000);
+    expect((await queued()).state).toBe("queued");
+
+    api.fake.world.secureCode = { ...sc, renewsUntil: Math.floor(api.fake.world.now / 1000) + 24 * 3600 };
+    expect((await queued()).needs_you).toBeNull();
+    api.fake.advance(20_000);
+    expect((await queued()).state).not.toBe("queued");
+  });
+
   it("numbers runs as the live Floor does: the first run on an install is bay 1, a retry the next (#269)", async () => {
     const api = await startFirstRun();
     expect((await api.views.listRuns()).runs.map((r) => r.seq)).toEqual([1]);
