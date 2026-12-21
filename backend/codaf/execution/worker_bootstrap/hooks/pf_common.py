@@ -175,28 +175,41 @@ def post_json(
 _RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
 
 
-def log_folder(cfg: dict[str, Any]) -> str | None:
+def log_folder(cfg: dict[str, Any], cwd: str | None = None) -> str | None:
     """The run folder this hook logs into.
 
     A reused Sandbox (#290, ``shared_sandbox`` in its root config) hosts many runs, but its root
-    config was written once, by its own bootstrap. So the run's folder comes from the wrapper's
-    ``CODAF_RUN_FOLDER``, and only a sibling of the configured folder is taken: these logs are
-    convenience (the agent can write its run folder anyway), and never land anywhere else.
+    config was written once, by its own bootstrap. So the run comes from the wrapper's
+    ``CODAF_RUN_FOLDER`` or, where the hook does not get the wrapper's env (an Omnigent session,
+    live), from the work dir the hook runs in (``<home>/.partyfact/<run_id>/…``, the payload's
+    ``cwd``). Only a sibling of the configured folder is ever taken: these logs are convenience
+    (the agent can write its run folder anyway), and never land anywhere else.
     """
     folder = cfg.get("run_folder")
     if not isinstance(folder, str) or not folder.startswith("/"):
         return None
-    if cfg.get("shared_sandbox") is True:
-        env = os.environ.get("CODAF_RUN_FOLDER", "")
-        parent, name = os.path.split(env)
-        if parent and parent == os.path.dirname(folder) and _RUN_ID.match(name):
-            return env
+    if cfg.get("shared_sandbox") is not True:
+        return folder
+    parent = os.path.dirname(folder)
+    env = os.environ.get("CODAF_RUN_FOLDER", "")
+    if env and os.path.dirname(env) == parent and _RUN_ID.match(os.path.basename(env)):
+        return env
+    home = cfg.get("user_home")
+    if isinstance(cwd, str) and isinstance(home, str) and home.startswith("/"):
+        work_root = os.path.normpath(home) + "/.partyfact/"
+        here = os.path.normpath(cwd)
+        if here.startswith(work_root):
+            run_id = here[len(work_root):].split("/", 1)[0]
+            if _RUN_ID.match(run_id):
+                return os.path.join(parent, run_id)
     return folder
 
 
-def append_jsonl(cfg: dict[str, Any], filename: str, record: dict[str, Any]) -> None:
+def append_jsonl(
+    cfg: dict[str, Any], filename: str, record: dict[str, Any], cwd: str | None = None
+) -> None:
     """Best-effort append to ``<run_folder>/<filename>``. Convenience only, not an audit record."""
-    folder = log_folder(cfg)
+    folder = log_folder(cfg, cwd)
     if folder is None:
         return
     line = json.dumps({"ts": time.time(), "attempt_id": cfg.get("attempt_id"), **record})
