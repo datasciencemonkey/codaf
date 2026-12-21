@@ -4,9 +4,9 @@ import { HoldButton } from "./HoldButton";
 import { OutLink, safeUrl } from "./RunLinks";
 import { BayNumber } from "./RunBay";
 import { formatRelativeTime } from "./runText";
-import { bayLabel, trackOf } from "./runsModel";
+import { bayLabel } from "./runsModel";
 import { Section } from "./Section";
-import { StateMark } from "./StateMark";
+import { StateMark, stateMarkOf } from "./StateMark";
 import { useArchive, type ArchiveChain } from "./useArchive";
 import type { Session } from "../state/useSession";
 import "./archive.styles.css";
@@ -16,8 +16,12 @@ import "./archive.styles.css";
  * chain, newest first, one row each, with Restore and Delete. Delete cannot be undone, so it
  * first says what it removes and what stays, then asks for the hold (two presses from a
  * keyboard or with reduced motion). Older pages load on "Show older". Every refusal is the
- * backend's own words, in the Floor's notice.
+ * backend's own words, on the row it is about.
  */
+
+/** An archived run waits for nothing: the Floor's "Waiting for you" is a stop here. */
+const archivedMark = (state: string) =>
+  state === "needs_human" ? ({ mark: "stopped", word: "Stopped" } as const) : stateMarkOf(state);
 
 export const DELETE_COPY =
   "Deletes this run and its history from PartyFact. The pull request on GitHub and the Omni transcript stay.";
@@ -68,6 +72,7 @@ export function ArchivePage({
                 allowedHosts={allowedHosts}
                 busy={archive.busyRunId === chain.run.run_id}
                 deleting={deleting === chain.run.run_id}
+                problem={archive.problem?.runId === chain.run.run_id ? archive.problem.text : null}
                 onDelete={(open) => setDeleting(open ? chain.run.run_id : null)}
                 onRestore={() => {
                   keepFocus();
@@ -82,9 +87,12 @@ export function ArchivePage({
           </ul>
         )}
         {archive.hasMore && (
-          <button type="button" className="fp-text-btn fp-list-more" disabled={archive.loadingMore} onClick={archive.more}>
-            {archive.loadingMore ? "Loading…" : "Show older"}
-          </button>
+          <p className="fp-archive-more">
+            <button type="button" className="fp-text-btn fp-list-more" disabled={archive.loadingMore} onClick={archive.more}>
+              {archive.loadingMore ? "Loading…" : "Show older"}
+            </button>
+            {archive.moreFailed && <span role="alert">Couldn't load older runs. Try again.</span>}
+          </p>
         )}
       </Section>
     </div>
@@ -97,6 +105,7 @@ function ArchiveRow({
   allowedHosts,
   busy,
   deleting,
+  problem,
   onDelete,
   onRestore,
   onConfirmDelete,
@@ -106,19 +115,20 @@ function ArchiveRow({
   allowedHosts: readonly string[];
   busy: boolean;
   deleting: boolean;
+  problem: string | null;
   onDelete(open: boolean): void;
   onRestore(): void;
   onConfirmDelete(): void;
 }) {
   const { run, attempts } = chain;
   const n = bayLabel(run.seq);
-  const track = trackOf(run, now);
+  const { mark, word } = archivedMark(run.state);
   const pr = run.pr ? safeUrl(run.pr.url, allowedHosts) : null;
   const archived = formatRelativeTime(run.archived_at, now);
   return (
     <li className="fp-row fp-archive-row" aria-label={`Run ${n}`} data-run-id={run.run_id} data-state={run.state}>
       <BayNumber seq={run.seq} />
-      <StateMark mark={track.mark} word={track.caption} />
+      <StateMark mark={mark} word={word} />
       <span className="fp-archive-what">
         <span className="fp-run-repo">{run.repo}</span>
         <span className="fp-run-sep">{" · "}</span>
@@ -150,6 +160,11 @@ function ArchiveRow({
           Delete
         </button>
       </span>
+      {problem && (
+        <p className="fp-archive-problem" role="alert">
+          {problem}
+        </p>
+      )}
       {deleting && (
         <div className="fp-archive-confirm">
           <p className="fp-archive-copy">{DELETE_COPY}</p>

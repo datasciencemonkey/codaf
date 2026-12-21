@@ -110,6 +110,25 @@
   gap: var(--space-3);
 }
 
+/* A refusal, on the row it is about: the backend's own words */
+.fp-archive-problem {
+  grid-column: 2 / -1;
+  margin: var(--space-2) 0 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--err);
+}
+
+.fp-archive-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
 @media (max-width: 640px) {
   .fp-row.fp-archive-row {
     grid-template-columns: 24px auto minmax(0, 1fr) auto;

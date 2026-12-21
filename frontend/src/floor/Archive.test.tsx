@@ -95,8 +95,9 @@ describe("Archive", () => {
     fireEvent.click(within(run03).getByRole("button", { name: "Delete run 03" }));
     fireEvent.click(within(run03).getByRole("button", { name: "Hold to delete" }), { detail: 1 });
     await act(async () => fireEvent.click(within(run03).getByRole("button", { name: "Confirm delete" }), { detail: 1 }));
+    // On the row it is about: the page can be long
     await waitFor(() =>
-      expect(screen.getByText(/This run's Sandbox isn't deleted yet\. The worker deletes it/)).toBeTruthy()
+      expect(within(run03).getByRole("alert").textContent).toMatch(/^This run's Sandbox isn't deleted yet\. The worker deletes it/)
     );
     expect(api.fake.requests).toContain(`DELETE /api/runs/${ARCHIVE_SANDBOX_STILL_UP}`);
     expect(within(page).getByRole("listitem", { name: "Run 03" })).toBeTruthy();

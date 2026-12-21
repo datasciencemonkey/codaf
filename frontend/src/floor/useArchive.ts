@@ -7,7 +7,8 @@ import { bayLabel } from "./runsModel";
  * The Archive page's state (#266): the archived runs read through `api.views` a page at a time
  * (the contract's opaque `cursor`), and Restore and Delete through the `api.runs` writes (CSRF
  * from the session). A write removes the chain it moved from the page and refreshes the Floor,
- * so "Archive · N" and the bays agree. Every refusal is shown in the backend's own words.
+ * so "Archive · N" and the bays agree. Every refusal is shown in the backend's own words, on
+ * the row it is about (the page can be long; the Floor's notice is at its top).
  */
 
 export interface ArchiveChain {
@@ -26,7 +27,11 @@ export interface ArchiveState {
   error: string | null;
   hasMore: boolean;
   loadingMore: boolean;
+  /** Older runs could not be read: said beside "Show older". */
+  moreFailed: boolean;
   busyRunId: string | null;
+  /** Why the last Restore or Delete of a chain did not happen, on that chain's row. */
+  problem: { runId: string; text: string } | null;
   reload(): void;
   more(): void;
   restore(run: RunView): void;
@@ -57,7 +62,9 @@ export function useArchive(session: Session): ArchiveState {
   const [pages, setPages] = useState<Pages | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [moreFailed, setMoreFailed] = useState(false);
   const [busyRunId, setBusyRunId] = useState<string | null>(null);
+  const [problem, setProblem] = useState<{ runId: string; text: string } | null>(null);
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
@@ -79,6 +86,7 @@ export function useArchive(session: Session): ArchiveState {
     const cursor = pages?.cursor;
     if (!cursor || loadingMore) return;
     setLoadingMore(true);
+    setMoreFailed(false);
     api.views
       .listArchivedRuns({ cursor })
       .then((v) => {
@@ -88,24 +96,26 @@ export function useArchive(session: Session): ArchiveState {
           return { runs: [...(p?.runs ?? []), ...v.runs.filter((r) => !seen.has(r.run_id))], total: v.total, cursor: v.cursor };
         });
       })
-      .catch(() => live.current && notify("Couldn't load older archived runs. Try again.", "err"))
+      .catch(() => live.current && setMoreFailed(true))
       .finally(() => live.current && setLoadingMore(false));
-  }, [api, notify, pages?.cursor, loadingMore]);
+  }, [api, pages?.cursor, loadingMore]);
 
   const act = useCallback(
     async (run: RunView, kind: "restore" | "delete") => {
       const n = bayLabel(run.seq);
       const failed = `Couldn't ${kind} run ${n}. Try again.`;
+      const refused = (text: string) => live.current && setProblem({ runId: run.run_id, text });
       setBusyRunId(run.run_id);
+      setProblem(null);
       try {
         const reply = kind === "restore" ? await api.runs.restore(run.run_id, csrfToken) : await api.runs.remove(run.run_id, csrfToken);
-        if (!reply.ok) return notify(BARE_STATUS.test(reply.error) ? failed : reply.error, "err");
+        if (!reply.ok) return void refused(BARE_STATUS.test(reply.error) ? failed : reply.error);
         const gone = new Set(reply.data?.run_ids ?? run.chain_run_ids ?? [run.run_id]);
         setPages((p) => p && { ...p, runs: p.runs.filter((r) => !gone.has(r.run_id)), total: Math.max(0, p.total - gone.size) });
         notify(kind === "restore" ? `Run ${n} is back on the Floor.` : `Run ${n} and its history are deleted.`);
         await refreshAll();
       } catch {
-        notify(failed, "err");
+        refused(failed);
       } finally {
         if (live.current) setBusyRunId(null);
       }
@@ -120,7 +130,9 @@ export function useArchive(session: Session): ArchiveState {
     error,
     hasMore: Boolean(pages?.cursor),
     loadingMore,
+    moreFailed,
     busyRunId,
+    problem,
     reload,
     more,
     restore: useCallback((run: RunView) => void act(run, "restore"), [act]),
