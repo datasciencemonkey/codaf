@@ -114,7 +114,7 @@ describe("Home", () => {
     await waitFor(() => expect(screen.getByTestId("next-line").textContent).not.toContain("Checking"));
     const agent = screen.getByRole("complementary", { name: "Agent" });
     expect(agent.dataset.size).toBe("dock");
-    fireEvent.click(within(agent).getByRole("button", { name: "Make the panel wider" }));
+    fireEvent.click(within(agent).getByRole("button", { name: "Wide" }));
     const stage = () => container.querySelector(".fp-stage") as HTMLElement;
     expect(stage().hasAttribute("inert")).toBe(true);
     fireEvent.click(within(container.querySelector("header.fp-bar") as HTMLElement).getByRole("link", { name: "PartyFact" }));

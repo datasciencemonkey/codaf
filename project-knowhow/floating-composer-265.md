@@ -1,4 +1,4 @@
-# The floating agent composer (#265)
+# The floating agent composer (#265) and the open panel (#291)
 
 The agent panel's pill (its closed size, S2 `floorplan-s2-agent-panel-210.md`) rests in the
 window's bottom-right corner, and the owner may move it. Dock, Wide and Full are unchanged.
@@ -85,3 +85,39 @@ window's bottom-right corner, and the owner may move it. Dock, Wide and Full are
   `page.emulate_media(reduced_motion="reduce")`. Wait for `.fp-agent-preview` before measuring:
   the pill grows when the conversation's last reply arrives, which moves a top-anchored spot's
   `bottom`.
+
+## The open panel (#291)
+- **The same bug, open.** Dock and Wide kept `--fp-agent-right`, the stage gutter's offset
+  (about 320 px in at the owner's 1718 CSS px). It is now `var(--space-5)` (16 px below 1180 px).
+  From 1180 px up a 400 px dock at the right edge never reaches the 720 px Floor column
+  (they would meet only below 1120 px), so its "no shadow beside the Floor" still holds.
+- **One hook, two instances.** `useComposerSpot` takes `storageKey`, `isFrame` and `lockY`. The
+  open panel's frame is `headFrame` (inside `.fp-agent-head`, not a button except the grip) and
+  its key `pf-agent-panel-spot`. `lockY` pins `bottom` to the margin in `clampOffsets`, and the
+  hook then sets only `right` inline, so CSS keeps the panel's `top` and `bottom` (its height).
+  Setting `bottom` inline without `top: auto` would have resized it instead of moving it. Both
+  instances' handlers sit on the aside; each checks its own `enabled` (pill, or Dock / Wide;
+  never Full, a phone, or while held).
+- **Pointer capture retargets the double-click.** The press calls `setPointerCapture` on the
+  aside, so Chrome fires the following `click` and `dblclick` at the aside, not the header. The
+  pill's frame includes the aside, so #265 never noticed. `onDoubleClick` hit-tests
+  `document.elementFromPoint(clientX, clientY)` instead (jsdom has none; there the target is
+  the real one).
+- **Always from the right edge (found in review).** The pill keeps the nearer side, but an
+  open panel kept from the left grew rightwards on every width change (the edge drag jittered,
+  Wide revealed from the wrong side). With `lockY`, `spotOf` always stores `x: "right"`.
+- **A segmented control clips the focus ring.** `.fp-agent-sizes { overflow: hidden }` cut off
+  `--focus-ring`'s 2 px-out outline (and on the pressed ink it was ink on ink). The ring is drawn
+  inside (`outline-offset: -3px`), in Canvas on the pressed size.
+- **Out of the Floor's way.** `uncover` (a run chip, the rail, a card's run link) closes a moved
+  dock that overlaps `.fp-floor` to the pill, as on a narrow screen; at the edge it stays docked.
+- **Focus that loses its button.** ⌘. to Full unmounts the header grip and Reset position, and
+  Chrome drops focus to `<body>` without a blur. A layout effect on `movable` moves it to the
+  pressed size when focus was last on one of them.
+- **Merge the inline style.** The edge drag's `--agent-drag-w` and the spot's `right` share
+  the aside's `style`; replacing one with the other made a moved panel jump back to the edge
+  mid-resize.
+- **Header width.** At 400 px the moved header holds the grip, "Agent", "Reset position", the
+  three sizes and two icon buttons only with a 4 px gap (the CUJ asserts
+  `scrollWidth <= clientWidth`).
+

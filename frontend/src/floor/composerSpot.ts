@@ -7,6 +7,10 @@
  * it where it was relative to them; a pill moved back into the corner is not a spot at all.
  *
  * Offsets are CSS `right` / `bottom` in px, the way the pill is placed (it grows upwards).
+ *
+ * The open panel (dock and wide, #291) moves the same way but only sideways (`lockY`): it keeps
+ * the height between the top bar and the bottom margin, its corner is the right edge, and it is
+ * always kept by its distance from that edge.
  */
 
 export interface Size {
@@ -37,6 +41,8 @@ export interface Room {
   margin: number;
   /** The top bar's height: the pill stays a margin under it. */
   bar: number;
+  /** Sideways only: `bottom` stays at the margin (the open panel spans the window's height). */
+  lockY?: boolean;
 }
 
 /** One arrow press moves it this far; with Shift, this far. */
@@ -45,6 +51,8 @@ export const KEY_STEP_BIG = 64;
 
 /** localStorage key: the owner's spot for the pill, per browser. */
 export const SPOT_KEY = "pf-agent-pill-spot";
+/** localStorage key: the owner's spot for the open panel (dock and wide), per browser (#291). */
+export const PANEL_SPOT_KEY = "pf-agent-panel-spot";
 
 /** Spots beyond this many px are not a real window's: stored garbage. */
 const MAX_PX = 100_000;
@@ -56,7 +64,7 @@ export function clampOffsets(o: Offsets, room: Room): Offsets {
   const { viewport, box, margin, bar } = room;
   return {
     right: clampTo(o.right, margin, Math.max(margin, viewport.width - box.width - margin)),
-    bottom: clampTo(o.bottom, margin, Math.max(margin, viewport.height - box.height - bar - margin)),
+    bottom: room.lockY ? margin : clampTo(o.bottom, margin, Math.max(margin, viewport.height - box.height - bar - margin)),
   };
 }
 
@@ -77,6 +85,9 @@ export function offsetsOf(spot: Spot | null, room: Room): Offsets {
 export function spotOf(o: Offsets, room: Room): Spot | null {
   const at = clampOffsets(o, room);
   if (Math.abs(at.right - room.margin) < 1 && Math.abs(at.bottom - room.margin) < 1) return null;
+  // The open panel is always kept from the right edge: its width changes (Wide, the edge drag,
+  // a stretch), and the sheet and the stretch reveal grow it leftwards
+  if (room.lockY) return { x: "right", dx: Math.round(at.right), y: "bottom", dy: room.margin };
   const left = room.viewport.width - room.box.width - at.right;
   const top = room.viewport.height - room.box.height - at.bottom;
   return {
