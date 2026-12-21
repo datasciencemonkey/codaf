@@ -87,7 +87,10 @@ harness's `ProfileCredentials` (`scripts/spikes/omni_sandbox_spike.py`).
 
 On main, the agent's call was refused in all three runs only because the judge failed closed. The
 same prompt answered `allow` 2 of 3 times when called directly, and once returned a truncated or
-empty body ("judge returned no JSON verdict"). It was not refused by policy. A never-approvable
+empty body ("judge returned no JSON verdict"). It was not refused by policy. The cut-off verdicts
+are #250: Haiku's default thinking used up `max_tokens` 200; #254 sends `thinking: disabled` and
+512 (`judge-and-toolchain-250.md`), so on today's main the old prompt would just allow the read,
+and the `omnigent_api` rule and the judge line are what refuse it. A never-approvable
 deny does not stop the run (`pending_approval_requests` counts approvable ones only), so the turn
 carries on and the run ends `ok`.
 
