@@ -29,6 +29,7 @@ export interface ConversationState {
   busy: boolean;
   /** Null until the first read lands. */
   conversationId: string | null;
+  /** The first read landed and its turns are in `turns`. */
   loaded: boolean;
   /** The last read's error (the panel says so and offers to try again). */
   error: ApiError | null;
@@ -89,6 +90,8 @@ export function useConversation(session: Session): ConversationState {
   const { api, live, loadState, csrfToken, notify, refreshAll } = session;
   const { view, error, slice } = useConversationView(session);
   const [known, setKnown] = useState<TurnView[]>([]);
+  // The first read's turns are merged in: until then the panel shows neither turns nor "empty"
+  const [merged, setMerged] = useState(false);
   // Turns being sent or streamed, newer than the server's copy until their stream ends
   const [local, setLocal] = useState<TurnView[]>([]);
   const [olderCursor, setOlderCursor] = useState<string | null>(null);
@@ -133,6 +136,7 @@ export function useConversation(session: Session): ConversationState {
       setLocal((prev) => prev.filter((t) => streams.current.has(t.turn_id)));
     }
     setKnown((prev) => mergeNewer(switched ? [] : prev, view.turns));
+    setMerged(true);
     if (!cursorSet.current) {
       cursorSet.current = true;
       setOlderCursor(view.older_cursor);
@@ -305,7 +309,7 @@ export function useConversation(session: Session): ConversationState {
     inFlight,
     busy,
     conversationId: view?.conversation_id ?? null,
-    loaded: view !== null,
+    loaded: merged,
     error,
     hasOlder: olderCursor !== null,
     loadingOlder,
