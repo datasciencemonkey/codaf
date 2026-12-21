@@ -308,12 +308,15 @@ async def test_a_restart_gets_the_sandbox_hardened_again_before_the_run(
     _kept(rig, await _attempts(db_conn))
 
 
-async def test_changed_guardrails_fail_the_run_and_take_the_sandbox_off_the_setting(
-    pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any
+@pytest.mark.parametrize("how", ["tampered", "gone"])
+async def test_changed_guardrails_or_a_vanished_sandbox_take_it_off_the_setting(
+    how: str, pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any
 ) -> None:
     await _seed(db_conn, 7)
     rig = _Rig(prepare=_ReusePrepare(state="tampered"), result={"status": "ok"})
     await _reuse(db_conn, rig)
+    if how == "gone":  # deleted outside PartyFact (the owner, in the workspace)
+        await rig.client.delete_reusable(BOX)
     worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
     try:
         await worker.tick()
@@ -322,10 +325,14 @@ async def test_changed_guardrails_fail_the_run_and_take_the_sandbox_off_the_sett
     finally:
         await worker.stop()
     state, summary, _, _ = await _run(db_conn, "run_7")
-    assert state == "failed" and summary.startswith("hardening_failed")
     status, reason, _ = await _box_row(db_conn)
-    assert status == "failed" and "guardrails could not be confirmed" in reason
+    assert state == "failed" and status == "failed"
     assert await reusable.get_setting(db_conn, OWNER) == ("new_each_run", None)
+    if how == "gone":
+        assert "no longer exists" in summary and "deleted outside PartyFact" in reason
+        return
+    assert summary.startswith("hardening_failed")
+    assert "guardrails could not be confirmed" in reason
     _kept(rig, await _attempts(db_conn))
 
 

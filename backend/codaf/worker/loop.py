@@ -954,6 +954,13 @@ class FactoryWorker:
             except Exception as exc:
                 # Signed out, no prepare_worker, an unsupported repo or a create error: the
                 # launch fails cleanly with the reason; nothing is left running.
+                failure = getattr(target, "box_failure", None)
+                gone = getattr(target, "reusable_box", None)
+                if isinstance(failure, str) and isinstance(gone, reusable.ReusableBox):
+                    # #290: deleted outside PartyFact; later runs get a new Sandbox
+                    async with acquire_connection(self._conn) as db:
+                        await self._update_box(db, gone.sandbox_id, status=reusable.STATUS_FAILED,
+                                               hardening=None, reason=failure)
                 await self._fenced_transition(
                     run_id,
                     expected="dispatched",

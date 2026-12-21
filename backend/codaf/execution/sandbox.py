@@ -232,6 +232,8 @@ UG_POLL_SH = 'cat "$1" 2>/dev/null || echo PENDING'
 UG_LEFT_SH = "pgrep -a -u \"$(id -u)\" -f '(^|/)[u]g( |$)|(^|/)[u]code( |$)'"
 UG_UPGRADE_TIMEOUT_SECONDS = 240.0
 UG_POLL_SECONDS = 3.0
+# #290: a reusable Sandbox someone deleted outside PartyFact; the setting then falls back
+GONE_REASON = "It no longer exists: it was deleted outside PartyFact"
 # #290: how often a reused Sandbox's state is read while it stops or starts (a stop took 50 s)
 REUSED_STATE_POLL_SECONDS = 3.0
 # #253: how often the app asks whether the attempt's Omnigent host is online (5-10 s after it
@@ -632,6 +634,7 @@ class SandboxTarget:
         except CredentialUnavailableError as exc:
             raise SecureCodeSignInRequiredError(exc.reason) from exc
         if info is None:
+            self.box_failure = GONE_REASON
             raise SandboxRunError(
                 "reusable_sandbox_gone",
                 f"Sandbox {self._box.name} no longer exists (it was deleted outside PartyFact). "
@@ -868,6 +871,8 @@ class SandboxTarget:
         """A stopped reusable Sandbox is started again (its home kept; #290)."""
         info = await self._client.get(sandbox_id)
         if info is None:
+            self.box_failure = GONE_REASON
+            self._changed()
             raise SandboxRunError("reusable_sandbox_gone", f"Sandbox {name} no longer exists")
         if info.state is SandboxState.RUNNING:
             return
