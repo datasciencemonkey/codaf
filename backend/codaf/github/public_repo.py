@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from typing import Literal
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -37,10 +38,29 @@ class PublicRepo:
     default_branch: str | None = None
 
 
+def _address_bar_form(repo: str) -> str:
+    """``https://github.com/owner/name`` for what a browser shows (no scheme, a trailing slash,
+    ``/tree/...``); anything else unchanged, so the clone rules still judge it."""
+    text = repo.strip()
+    if text.lower().startswith("github.com/"):
+        text = f"https://{text}"
+    parts = urlsplit(text)
+    segments = [s for s in parts.path.split("/") if s]
+    if (
+        parts.scheme == "https"
+        and parts.netloc == "github.com"
+        and not parts.query
+        and not parts.fragment
+        and len(segments) >= 2
+    ):
+        return f"https://github.com/{segments[0]}/{segments[1]}"
+    return text
+
+
 def repo_slug(repo: str) -> str:
     """``owner/name`` for a repo a worker can clone; ValueError for anything else."""
     try:
-        url = public_clone_url(repo)
+        url = public_clone_url(_address_bar_form(repo or ""))
     except SandboxRunError as exc:
         raise ValueError(str(exc)) from None
     return url.removeprefix(_GITHUB_PREFIX).removesuffix(".git")

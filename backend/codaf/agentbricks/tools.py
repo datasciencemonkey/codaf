@@ -30,7 +30,6 @@ from codaf.db.pool import DbTarget, acquire_connection
 from codaf.db.repos import (
     CHAT_ISSUE_BASE,
     MAIN_AGENT_INTAKE_SOURCE,
-    MAX_INTENT_CHARS,
     MAX_PENDING_PROPOSALS,
     FactoryConfig,
     FactoryRepo,
@@ -128,7 +127,10 @@ def _json_tool(
 
 
 RepoLookup = Callable[[str], Awaitable[PublicRepo]]
-_TITLE_CHARS = 120
+# #221 review: the approval card (title only, today) must show everything the worker will run, so
+# a chat ask is one line (whitespace collapsed) of at most this many characters, which is the
+# ticket title, the PR title and the run's intent alike. Raise it once the card shows `intent`.
+CHAT_INTENT_CHARS = 200
 
 
 def _repo_key(repo: Any) -> str | None:
@@ -136,13 +138,6 @@ def _repo_key(repo: Any) -> str | None:
         return repo_slug(str(repo or "")).lower()
     except ValueError:
         return None
-
-
-def chat_ticket_title(intent: str) -> str:
-    """The chat ticket's title (the PR title): the ask's first line, at most 120 characters."""
-    line = next((ln for ln in intent.splitlines() if ln.strip()), "")
-    title = " ".join(line.split())
-    return title if len(title) <= _TITLE_CHARS else title[: _TITLE_CHARS - 1].rstrip() + "…"
 
 
 def repo_factory_id(slug: str) -> str:
@@ -182,15 +177,23 @@ async def dispatch_run(
     #221: repos come from chat. The repo must pass the Sandbox clone rules and exist publicly
     (``lookup``), else nothing is written and the agent can say it cannot find it. Then, in one
     transaction: the owner's factory for the repo (created when there is none, never changed),
-    one **unapproved** chat ticket holding the ask (``CHAT_ISSUE_BASE`` numbering, the factory's
-    ``allowed_paths``, ``body_hash`` over title and intent; an identical unapproved one is reused),
+    one **unapproved** chat ticket holding the ask (one line of at most ``CHAT_INTENT_CHARS``,
+    which is also its title, so the approval card shows all of it; ``CHAT_ISSUE_BASE``
+    numbering, the factory's ``allowed_paths``; an identical unapproved one is reused),
     and one ``codaf.intake`` row (``source='main_agent'``) naming it, reused when queued already.
     The owner approves or dismisses it as a Proposed run in the Attention Queue; approval queues
     the run and the 6-check Gate decides when it starts, exactly as for a GitHub issue.
     """
-    ask = (intent or "").strip()
-    if not ask or len(ask) > MAX_INTENT_CHARS:
-        raise ValueError(f"intent must be 1 to {MAX_INTENT_CHARS} characters")
+    ask = " ".join((intent or "").split())
+    if not ask:
+        raise ValueError("intent is required")
+    if len(ask) > CHAT_INTENT_CHARS:
+        return {
+            "status": "intent_too_long",
+            "chars": len(ask),
+            "note": f"Keep intent to at most {CHAT_INTENT_CHARS} characters, in the owner's "
+            "words, so the approval card shows all of it. Ask the owner to split a larger task.",
+        }
     try:
         slug = repo_slug(repo)
     except ValueError:
@@ -214,7 +217,7 @@ async def dispatch_run(
             "note": "GitHub could not be reached to check the repo. Nothing was recorded; ask "
             "the owner to try again shortly.",
         }
-    title = chat_ticket_title(ask)
+    title = ask  # the whole ask, as the owner approves it
     body_hash = compute_ticket_hash(title, ask)
     async with acquire_connection(conn) as db, db.transaction():
         factory = await _owner_repo_factory(db, owner_user=owner_user, slug=found.slug)
@@ -261,10 +264,10 @@ async def dispatch_run(
                 "note": "Ask the owner to approve or dismiss pending proposals first.",
             }
         if factory is None:
-            factory = await FactoryRepo(db).upsert_factory(
-                factory_id=repo_factory_id(found.slug),
+            new_id = repo_factory_id(found.slug)
+            factory = await FactoryRepo(db).insert_factory(
+                factory_id=new_id,
                 team_id="default",
-                launched_by=owner_user,
                 owner=owner_user,
                 name=found.slug,
                 config=FactoryConfig(
@@ -274,6 +277,15 @@ async def dispatch_run(
                     execution_target="sandbox",
                 ),
             )
+            if factory is None:  # a parallel call created it, or the id names another row
+                factory = await _owner_repo_factory(db, owner_user=owner_user, slug=found.slug)
+            if factory is None or str(factory["factory_id"]) != new_id:
+                return {
+                    "status": "factory_conflict",
+                    "factory_id": new_id,
+                    "note": "A factory with this repo's id belongs to another repo or owner; it "
+                    "was left unchanged and nothing was recorded.",
+                }
         fid, team_id = str(factory["factory_id"]), str(factory["team_id"])
         number = reuse
         if number is None:
@@ -388,7 +400,7 @@ def build_genie_tool(
             return {
                 "status": "genie_error",
                 "http_status": mcp_http_status(exc),
-                "detail": str(exc)[:300],
+                "detail": redact(str(exc), secrets)[:300],  # redact first: a cut token stays
             }
         except httpx.HTTPError as exc:
             return {
@@ -555,8 +567,9 @@ def build_new_tools(
                 },
                 "intent": {
                     "type": "string",
-                    "maxLength": MAX_INTENT_CHARS,
-                    "description": "What the run should do, in the owner's words.",
+                    "maxLength": CHAT_INTENT_CHARS,
+                    "description": "What the run should do, in the owner's own words from "
+                    "their message (one line).",
                 },
             },
             ["repo", "intent"],

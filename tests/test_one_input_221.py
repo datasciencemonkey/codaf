@@ -36,6 +36,9 @@ _ADVERT = (
 def test_chat_repos_are_parsed_with_the_sandbox_clone_rules() -> None:
     assert repo_slug(f" https://github.com/{REPO}.git ") == REPO
     assert repo_slug(f"{REPO}.git") == REPO
+    # what a browser's address bar holds: trailing slash, a tree path, no scheme
+    assert repo_slug(f"https://github.com/{REPO}/tree/main/src") == REPO
+    assert repo_slug(f"github.com/{REPO}/") == REPO
     with pytest.raises(ValueError, match="only public GitHub repos"):
         repo_slug("https://gitlab.com/acme/x")
 
@@ -122,9 +125,10 @@ async def _call(app: Any, method: str, path: str, body: Any = None) -> Any:
 async def test_dispatch_run_proposes_one_unapproved_chat_ticket_on_the_repos_own_factory(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
+    # Whitespace (newlines too) collapses: the approval card shows the whole ask on one line
     first = await dispatch_run(
-        db_conn, owner_user=OWNER, repo=f"https://github.com/{REPO}", intent=INTENT,
-        lookup=_Lookup(),
+        db_conn, owner_user=OWNER, repo=f"https://github.com/{REPO}",
+        intent=INTENT.replace(" with", "\n\n   with"), lookup=_Lookup(),
     )
     again = await dispatch_run(
         db_conn, owner_user=OWNER, repo=REPO, intent=INTENT, lookup=_Lookup()
@@ -178,6 +182,25 @@ async def test_dispatch_run_reuses_the_owners_factory_for_that_repo_unchanged(
     ]
 
 
+async def test_dispatch_run_never_rewrites_a_factory_it_did_not_find_for_the_repo(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """Review: the repo's factory id may already name another owner's or another repo's row."""
+    from codaf.agentbricks.tools import repo_factory_id
+
+    other = FactoryConfig(intent="Theirs", repo="acme/other", allowed_paths=["docs/**"])
+    await FactoryRepo(db_conn).upsert_factory(
+        factory_id=repo_factory_id(REPO), team_id="default", launched_by="someone-else",
+        owner="someone-else", name="Theirs", config=other,
+    )
+    res = await dispatch_run(db_conn, owner_user=OWNER, repo=REPO, intent=INTENT, lookup=_Lookup())
+    assert res["status"] == "factory_conflict"
+    assert await _rows(db_conn, "SELECT config, config_version FROM codaf.factories") == [
+        (other.model_dump(), 1)
+    ]
+    assert await _rows(db_conn, "SELECT * FROM codaf.tickets") == []
+
+
 @pytest.mark.parametrize(
     ("repo", "lookup", "status"),
     [
@@ -194,6 +217,11 @@ async def test_dispatch_run_refuses_a_repo_it_cannot_find_and_records_nothing(
     assert lookup.asked == ([] if status == "invalid_repo" else [REPO])
     with pytest.raises(ValueError, match="intent"):
         await dispatch_run(db_conn, owner_user=OWNER, repo=REPO, intent="  ", lookup=_Lookup())
+    # Longer than the approval card shows in full: refused, not cut
+    long_ask = await dispatch_run(
+        db_conn, owner_user=OWNER, repo=REPO, intent="x" * 201, lookup=_Lookup()
+    )
+    assert long_ask["status"] == "intent_too_long"
     for table in ("factories", "tickets", "intake"):
         assert await _rows(db_conn, f"SELECT * FROM codaf.{table}") == []  # noqa: S608
 
@@ -220,6 +248,8 @@ async def test_an_approved_chat_proposal_runs_its_own_intent_through_the_gate_to
     assert [i["kind"] for i in queue if i["kind"] in {"ticket", "proposed_run"}] == [
         "proposed_run"
     ]
+    [card] = [i for i in queue if i["kind"] == "proposed_run"]
+    assert (card["tickets"][0]["repo"], card["tickets"][0]["intent"]) == (PUB_REPO, INTENT)
     body = {
         "tickets": [
             {

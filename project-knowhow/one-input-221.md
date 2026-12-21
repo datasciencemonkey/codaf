@@ -8,11 +8,12 @@ the owner types "validate owner/name: <intent>" and the agent proposes the run. 
 - `backend/codaf/github/public_repo.py`: `repo_slug` (the Sandbox `public_clone_url` rules,
   returns `owner/name`) and `lookup_public_repo` (anonymous existence check, below).
 - `backend/codaf/agentbricks/tools.py`: `dispatch_run(conn, *, owner_user, repo, intent,
-  lookup)`, `build_genie_tool` (the agent's own `genie_ask`), `chat_ticket_title`,
-  `repo_factory_id`.
-- `backend/codaf/db/repos.py`: `CHAT_ISSUE_BASE = 900_000_000`, `is_chat_issue`,
-  `MAX_INTENT_CHARS = 4000`. Migration **183** (build-plan issue 8's block): nullable
-  `codaf.tickets.intent` and `codaf.runs.intent`, both `CHECK (char_length(intent) <= 4000)`.
+  lookup)`, `build_genie_tool` (the agent's own `genie_ask`), `CHAT_INTENT_CHARS = 200`,
+  `repo_factory_id`. `FactoryRepo.insert_factory` (`ON CONFLICT DO NOTHING`) is the only
+  factory write a tool makes.
+- `backend/codaf/db/repos.py`: `CHAT_ISSUE_BASE = 900_000_000`, `is_chat_issue`. Migration
+  **183** (build-plan issue 8's block): nullable `codaf.tickets.intent` and `codaf.runs.intent`,
+  both `CHECK (char_length(intent) <= 4000)`.
 - `backend/codaf/memory/conversation.py`: `load_genie_conversation` / `save_genie_conversation`
   (owner-scoped, on the owner's one `codaf.conversations` row).
 - `backend/codaf/genie/client.py`: `mcp_http_status(exc)`, the one parser for the HTTP status in
@@ -46,8 +47,20 @@ the owner types "validate owner/name: <intent>" and the agent proposes the run. 
   `mode=plan_coding`: any turn whose draft validated gets it.
 
 ## dispatch_run(repo, intent)
-- Order: intent 1–4000 chars (else `ValueError`), `repo_slug` (`invalid_repo`), then the GitHub
-  check (`repo_not_found` / `repo_check_unavailable`). Nothing is written before all three pass.
+- Order: the intent, whitespace collapsed (newlines too), is 1 to `CHAT_INTENT_CHARS` (200)
+  characters (empty: `ValueError`; longer: `intent_too_long`, never cut); `repo_slug`
+  (`invalid_repo`); then the GitHub check (`repo_not_found` / `repo_check_unavailable`). Nothing
+  is written before all three pass. `repo_slug` first turns address-bar forms (no scheme, a
+  trailing slash, `/tree/...`) into `https://github.com/owner/name`; the clone rules still judge
+  the result.
+- **Why one line of 200 (review, #221):** the shipped Attention Queue card shows a proposal's
+  ticket title only, and a chat ticket has no GitHub issue to click through to. The worker runs
+  the run's intent. A model steered by tool output could otherwise propose a harmless first
+  line with more instructions below it, and the owner would approve text they never saw. So the
+  whole ask is the title (and the PR title), `/api/attention` proposal tickets now also carry
+  `repo` and `intent` (an untyped route, so no contract change) for the fe follow-up that shows
+  them, and the prompt says `dispatch_run`'s repo and intent come only from the owner's own
+  message. Raise the cap once the card renders `intent` (the DB CHECK allows 4000).
 - **The existence check is git smart HTTP, not the REST API:** anonymous
   `GET https://github.com/<owner>/<name>.git/info/refs?service=git-upload-pack` (what
   `git ls-remote` reads), in process via `httpx`, 5 s timeout, at most 8 KiB read. Verified
@@ -61,12 +74,16 @@ the owner types "validate owner/name: <intent>" and the agent proposes the run. 
   not exist ("Sync GitHub Issues" → raw 404).
 - One transaction: find the owner's oldest factory whose `config.repo` normalizes (via
   `repo_slug`, case-insensitive) to the repo and reuse it **unchanged** (its `allowed_paths`,
-  invariant 4; its preference scope, invariant 7). Else create `gh-<owner>-<name>-<sha8>`
-  (`FactoryRepo.upsert_factory`, Sandbox target, `default_branch` from the symref or `main`,
-  `name` = the slug). The factory row is locked `FOR UPDATE` before numbering, because one model
+  invariant 4; its preference scope, invariant 7; a pre-#205 `in_app` config is passed over).
+  Else create `gh-<owner>-<name>-<sha8>` with `FactoryRepo.insert_factory` (Sandbox target,
+  `default_branch` from the symref or `main`, `name` = the slug). Never `upsert_factory`: its
+  `ON CONFLICT DO UPDATE` would reset another row that already has that id (another owner's, or
+  one whose repo the owner changed) to defaults. When the id is taken by a row that is not the
+  owner's factory for this repo, the answer is `factory_conflict` and nothing is written. The
+  factory row is locked (`FOR UPDATE`, or by the insert) before numbering, because one model
   response can carry parallel tool calls.
 - The ask becomes one **unapproved** chat ticket: number `max(chat numbers) + 1` above
-  `CHAT_ISSUE_BASE`, title = the first line (120 chars, the PR title), `intent` = the whole ask,
+  `CHAT_ISSUE_BASE`, title = `intent` = the one-line ask (also the PR title),
   `body_hash = compute_ticket_hash(title, intent)`, `paths` = the factory's `allowed_paths` (so
   Gate #3 serializes chat runs on one repo), no dependencies. An identical unapproved chat
   ticket is reused, and an identical queued proposal for it is returned as is.
@@ -116,6 +133,12 @@ as the turn's OBO token, the real anonymous GitHub check. Both turns sent `mode=
   `SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt`; Databricks Apps see GitHub's real cert.
 
 ## Known gaps
+- Genie questions now cost a main-model call (recorded in `codaf.llm_calls`, `run_id` NULL), so
+  a Genie-heavy day counts toward Gate #5's daily spend caps; the old direct call did not.
+- The worker compiles `runs.intent`, which only the approval transaction writes; Gate #1 checks
+  the ticket's hash, not that column (defence in depth would recompute the hash before compile).
+- A dismissed proposal leaves its factory row (and its inert ticket): every repo the agent ever
+  proposed appears in the Factories list.
 - The compiled instructions' heading still reads `Issue #900000001: <title>` for a chat run
   (`execution/compiler.py`, left alone while #217 works in `execution/`).
 - Private repos are refused as not found (the check is anonymous, and v1 workers clone public

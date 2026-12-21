@@ -636,7 +636,7 @@ MIGRATION_V182_SQL: tuple[str, ...] = (
 MIGRATION_V183_SQL: tuple[str, ...] = (
     # #221: repos come from chat. A chat ticket holds the owner's ask (its body_hash covers it),
     # and every run keeps the intent it was approved with, so the run shows its own intent rather
-    # than its factory's. Capped as in code (db.repos.MAX_INTENT_CHARS).
+    # than its factory's. dispatch_run takes at most CHAT_INTENT_CHARS today; 4000 leaves room.
     """
     ALTER TABLE codaf.tickets
     ADD COLUMN IF NOT EXISTS intent TEXT CHECK (char_length(intent) <= 4000)

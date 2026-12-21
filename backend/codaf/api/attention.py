@@ -240,7 +240,7 @@ async def attention_queue(request: Request) -> dict[str, Any]:
                 SELECT t.factory_id, t.issue_number, t.title, t.est_usd, t.body_hash, t.paths,
                        t.depends_on,
                        t.approved_by IS NOT NULL AND t.approved_body_hash = t.body_hash,
-                       f.config->>'repo'
+                       f.config->>'repo', t.intent
                 FROM codaf.tickets t
                 LEFT JOIN codaf.factories f ON f.factory_id = t.factory_id
                 WHERE t.factory_id = ANY(%s::text[]) AND t.issue_number = ANY(%s::int[])
@@ -418,6 +418,9 @@ async def attention_queue(request: Request) -> dict[str, Any]:
                     "depends_on": [int(x) for x in (t[6] or [])],
                     "approved": bool(t[7]),
                     "issue_url": trusted_issue_url(t[8], n, host=github_host),
+                    # #221: what a chat run will do, and where (untrusted: agent-written text)
+                    "repo": t[8],
+                    "intent": t[9],
                 }
             )
         items.append(
