@@ -36,11 +36,13 @@ Tests: `tests/test_mcp_service_binding_184.py`, `tests/test_proposed_runs_184.py
 - **Pitfall found:** the worker's `claim_intake_items` claimed every queued intake row and set it
   `triaged`, so a `dispatch_run` row vanished on the next tick. `claim_next` now skips
   `source = 'main_agent'`; only the owner resolves those (`approved` / `rejected`, `resolved_at`).
-  The Path A and chat sources are still triaged.
-- `/api/intake` refuses `source = 'main_agent'` (422), so a Proposed run card always comes from
-  `dispatch_run`. Raise `HTTPException` in the route: a pydantic `field_validator` raising
-  `ValueError` came out of the app as an unhandled `RequestValidationError` in the httpx
-  ASGI test client instead of a 422 (not investigated further).
+  Path A rows are still triaged.
+- `POST /api/intake` (which refused `source = 'main_agent'`) was deleted in #200: the only intake
+  writers are Path A (`source = 'path_a'`) and `dispatch_run`, so a Proposed run card always
+  comes from `dispatch_run`. For a 422, raise `HTTPException` in the route: a pydantic
+  `field_validator` raising `ValueError` came out of the app as an unhandled
+  `RequestValidationError` in the httpx ASGI test client instead of a 422 (not investigated
+  further).
 - `dispatch_run` refuses a new proposal (`too_many_pending_proposals`) once 50
   (`MAX_PENDING_PROPOSALS`, = the Attention `PROPOSAL_LIMIT`) are queued, so no proposal is ever
   past the list and unresolvable. It also rejects non-int issues (`"78"` was coerced to [7, 8],

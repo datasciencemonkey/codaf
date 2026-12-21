@@ -219,19 +219,6 @@ async def test_dismiss_rejects_the_proposal_and_it_can_no_longer_launch(
     assert await cur.fetchone() == (1,)
 
 
-async def test_the_intake_route_cannot_file_a_main_agent_proposal(
-    db_conn: psycopg.AsyncConnection, proposal: int
-) -> None:
-    resp = await _call(
-        db_conn,
-        "POST",
-        "/api/intake",
-        {"factory_id": FID, "source": "main_agent", "body": '{"action": "launch", "issues": [8]}'},
-    )
-    assert resp.status_code == 422
-    assert [p["intake_id"] for p in await _proposals(db_conn)] == [proposal]
-
-
 async def test_dispatch_run_stops_filing_once_the_queue_holds_every_card_it_can_show(
     db_conn: psycopg.AsyncConnection, proposal: int, monkeypatch: Any
 ) -> None:

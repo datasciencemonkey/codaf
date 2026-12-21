@@ -143,7 +143,7 @@ async def test_concurrent_20_retries_create_exactly_one_child_and_emit_event(
             assert await ev_cur.fetchone() is not None
 
 
-async def test_atomic_cancel_answer_and_idempotency_key_replay_and_422_mismatch(
+async def test_atomic_cancel_answer_and_idempotency_key_422_mismatch(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
     await run_migrations(db_conn)
@@ -212,30 +212,8 @@ async def test_atomic_cancel_answer_and_idempotency_key_replay_and_422_mismatch(
         )
         assert a2.status_code == 409
 
-        # 3. Idempotency-Key replay on /api/intake (same body -> exact replay; diff body -> 422)
-        idem_hdrs = {**hdrs, "Idempotency-Key": "idem-intake-1"}
-        i1 = await client.post(
-            "/api/intake",
-            json={"factory_id": "f1", "body": "Ship feature X"},
-            headers=idem_hdrs,
-        )
-        assert i1.status_code == 200
-        i2 = await client.post(
-            "/api/intake",
-            json={"factory_id": "f1", "body": "Ship feature X"},
-            headers=idem_hdrs,
-        )
-        assert i2.status_code == 200
-        assert i2.json()["intake_id"] == i1.json()["intake_id"]
-
-        i_mismatch = await client.post(
-            "/api/intake",
-            json={"factory_id": "f1", "body": "Different body"},
-            headers=idem_hdrs,
-        )
-        assert i_mismatch.status_code == 422
-
-        # 4. Idempotency-Key replay on ticket approve
+        # 3. An Idempotency-Key reused with a different body is 422 (the exact replay is
+        # test_delivery_loop_launch.py's; concurrency is the reservation test below)
         ap_hdrs = {**hdrs, "Idempotency-Key": "idem-approve-1"}
         ap1 = await client.post(
             "/api/tickets/f1/1/approve",
@@ -243,13 +221,12 @@ async def test_atomic_cancel_answer_and_idempotency_key_replay_and_422_mismatch(
             headers=ap_hdrs,
         )
         assert ap1.status_code == 200
-        ap2 = await client.post(
+        ap_mismatch = await client.post(
             "/api/tickets/f1/1/approve",
-            json={"expected_body_hash": "hash-1"},
+            json={"expected_body_hash": "hash-other"},
             headers=ap_hdrs,
         )
-        assert ap2.status_code == 200
-        assert ap2.json() == ap1.json()
+        assert ap_mismatch.status_code == 422
 
 
 async def test_v2_migration_upgrades_preexisting_duplicate_rows_cleanly(
@@ -307,12 +284,16 @@ async def test_v2_migration_upgrades_preexisting_duplicate_rows_cleanly(
     assert m_row is not None and int(m_row[0]) == 1
 
 
-async def test_10_concurrent_intake_posts_with_same_idempotency_key_create_exactly_one_row(
+async def test_10_concurrent_reservations_of_one_idempotency_key_have_exactly_one_winner(
     pg_dsn: str,
 ) -> None:
     """B4 regression: transactional Idempotency-Key reservation prevents concurrent duplicates."""
     from psycopg_pool import AsyncConnectionPool
 
+    from codaf.db.idempotency import finalize_idempotency, reserve_or_replay_idempotency
+
+    key = "concurrent-key-99"
+    winners: list[int] = []
     pool = AsyncConnectionPool(
         pg_dsn, min_size=4, max_size=16, open=False, kwargs={"autocommit": True}
     )
@@ -321,42 +302,28 @@ async def test_10_concurrent_intake_posts_with_same_idempotency_key_create_exact
             await conn.execute("DROP SCHEMA IF EXISTS codaf CASCADE")
             await run_migrations(conn)
 
-        settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
-        app = create_main_app(
-            settings=settings,
-            broker=FakeCredentialBroker(),
-        )
-        app.state.db_pool = pool
-        csrf = issue_csrf_token(settings.csrf_secret, "owner-42")
-        hdrs = {
-            "X-Forwarded-User": "owner-42",
-            "Origin": BASE_URL,
-            "X-CoDAF-CSRF": csrf,
-            "Idempotency-Key": "concurrent-intake-key-99",
-        }
+        async def attempt(n: int) -> dict[str, int]:
+            async with pool.connection() as conn, conn.transaction():
+                reserved, cached = await reserve_or_replay_idempotency(
+                    conn,
+                    key=key,
+                    owner_user="owner-42",
+                    method="POST",
+                    path="/api/tickets/f1/1/approve",
+                    body_sha256="0" * 64,
+                )
+                if not reserved:
+                    assert cached is not None
+                    return cached
+                winners.append(n)
+                await asyncio.sleep(0.05)  # hold the reservation while the others queue on it
+                result = {"winner": n}
+                await finalize_idempotency(conn, key=key, status_code=200, response_json=result)
+                return result
 
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app, client=("203.0.113.5", 44444)),
-            base_url=BASE_URL,
-        ) as client:
-            resps = await asyncio.gather(
-                *[
-                    client.post(
-                        "/api/intake",
-                        json={"factory_id": "f1", "body": "Idempotent payload"},
-                        headers=hdrs,
-                    )
-                    for _ in range(10)
-                ]
-            )
-        assert all(r.status_code == 200 for r in resps)
-        ids = {r.json()["intake_id"] for r in resps}
-        assert len(ids) == 1
-
-        async with pool.connection() as conn:
-            cur = await conn.execute("SELECT COUNT(*) FROM codaf.intake WHERE factory_id = 'f1'")
-            row = await cur.fetchone()
-            assert row is not None and int(row[0]) == 1
+        results = await asyncio.gather(*[attempt(n) for n in range(10)])
+    assert len(winners) == 1
+    assert results == [{"winner": winners[0]}] * 10
 
 
 async def test_mcp_approval_execute_and_reject_write_codaf_events(

@@ -1,4 +1,4 @@
-"""TDD tests for auto-registered /api/factories, /api/preferences, and /api/intake routers."""
+"""TDD tests for the auto-registered /api/factories and /api/preferences routers."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ def _dev_settings():
     return load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
 
 
-async def test_factories_preferences_and_intake_routers_end_to_end_on_real_postgres(
+async def test_factories_and_preferences_routers_end_to_end_on_real_postgres(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
     settings = _dev_settings()
@@ -29,7 +29,6 @@ async def test_factories_preferences_and_intake_routers_end_to_end_on_real_postg
 
     assert "factories" in app.state.mounted_routers
     assert "preferences" in app.state.mounted_routers
-    assert "intake" in app.state.mounted_routers
 
     csrf = issue_csrf_token(settings.csrf_secret, settings.owner_user)
     headers = {
@@ -88,17 +87,3 @@ async def test_factories_preferences_and_intake_routers_end_to_end_on_real_postg
         prom = await client.post(f"/api/preferences/{pref_id}/promote", headers=headers)
         assert prom.status_code == 200
         assert prom.json()["scope"] == "global"
-
-        # 3. Enqueue intake item
-        inq = await client.post(
-            "/api/intake",
-            json={
-                "team_id": "default",
-                "factory_id": "codaf-core",
-                "source": "chat",
-                "body": "Build Issue #5",
-            },
-            headers=headers,
-        )
-        assert inq.status_code == 200
-        assert inq.json()["intake_id"] >= 1
