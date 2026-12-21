@@ -87,18 +87,36 @@ SELF_PROTECTED_CLI_GROUPS = ("apps", "secrets", "postgres", "database")
 
 # #217: the Omnigent host runs claude through this root-owned launcher (CLAUDE_LAUNCHER_PATH).
 # PartyFact's wrapper is no longer between the host and the agent, so the launcher repeats its
-# gate: the sentinel exists and every installed file still matches its sha256 (the manifest
-# lists the launcher too), else it exits 3 without starting claude.
+# gate (``codaf_wrapper.hardening_present``): a root-owned sentinel, and every file in the
+# install manifest (the launcher included) still a root-owned regular file that nobody else can
+# write, with its sha256. Otherwise it exits 3 and claude never starts. It drops the caller's
+# preload and runs claude on a root-only PATH: Omnigent's terminal puts an agent-writable dir
+# first (live, #199), and apiKeyHelper's `databricks … | jq` resolves through PATH.
 CLAUDE_RAW_BINARY = AGENT_BINARIES[AgentHarness.CLAUDE]
+CLAUDE_LAUNCHER_PATH_ENV = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 CLAUDE_LAUNCHER_SCRIPT = f"""#!/bin/sh
 # PartyFact claude launcher (#217). Root-owned; generated, do not edit.
 manifest={INSTALLED_MANIFEST_PATH}
-if [ -f {BOOTSTRAP_SENTINEL_PATH} ] && [ -s "$manifest" ] \\
-  && /usr/bin/sha256sum --check --status --strict "$manifest" 2>/dev/null; then
-  exec {CLAUDE_RAW_BINARY} "$@"
+intact() {{
+  [ "$(/usr/bin/stat -c '%u:%F' {BOOTSTRAP_SENTINEL_PATH} 2>/dev/null)" = "0:regular file" ] \\
+    && [ -s "$manifest" ] || return 1
+  while read -r _sum path; do
+    case "$(/usr/bin/stat -c '%u:%F:%A' "$path" 2>/dev/null)" in
+      "0:regular file:"?????w*|"0:regular file:"????????w*) return 1 ;;
+      "0:regular file:"*) ;;
+      *) return 1 ;;
+    esac
+  done < "$manifest"
+  /usr/bin/sha256sum --check --status --strict "$manifest" 2>/dev/null
+}}
+if ! intact; then
+  echo "PartyFact: the worker hardening is missing or changed; claude was not started" >&2
+  exit 3
 fi
-echo "PartyFact: the worker hardening is missing or changed; claude was not started" >&2
-exit 3
+unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT
+PATH={CLAUDE_LAUNCHER_PATH_ENV}
+export PATH
+exec {CLAUDE_RAW_BINARY} "$@"
 """.encode("ascii")
 # The worker's home (spec §7.3): the config pf-guard keeps the agent from writing (#217).
 WORKER_HOME = f"/home/{WORKER_USER}"

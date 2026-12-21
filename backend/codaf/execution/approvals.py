@@ -175,8 +175,9 @@ def parse_approval_requests(
     if not raw:
         return []
     out: dict[str, ApprovalRequest] = {}
+    approvable = 0
     for line in raw.decode("utf-8", errors="replace").splitlines():
-        if len(out) >= MAX_REQUESTS_PER_RUN:
+        if approvable >= MAX_REQUESTS_PER_RUN:
             break
         try:
             record = json.loads(line)
@@ -205,7 +206,16 @@ def parse_approval_requests(
             approvable=ok,
             not_approvable_reason=why,
         )
-    return list(out.values())
+        approvable += ok
+    # Never-approvable denials (#217 makes them common) never push a decision off the list: the
+    # approvable ones are kept first, the rest fill what is left, both in file order.
+    room = MAX_REQUESTS_PER_RUN - approvable
+    kept: list[ApprovalRequest] = []
+    for request in out.values():
+        if request.approvable or room > 0:
+            kept.append(request)
+            room -= not request.approvable
+    return kept
 
 
 SESSION_ID_RE = re.compile(

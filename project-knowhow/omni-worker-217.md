@@ -18,10 +18,19 @@ the updated install-set, mode, drop-in, guard-config and preflight assertions in
   - the bootstrap's `pf_file` and the install verification handle regular files only (the verify
     step reports a link as `LINK`, which fails);
   - with Omnigent in the middle, PartyFact's wrapper is no longer between the host and claude,
-    so the launcher repeats the wrapper's gate: the sentinel exists and `sha256sum --check
-    --strict` passes on `installed.sha256` (which lists the launcher too), else exit 3 and claude
-    never starts. Then `exec /usr/local/libexec/claude "$@"` (the raw binary, never the ucode
-    shim).
+    so the launcher repeats the wrapper's gate (`hardening_present`): a root-owned sentinel, and
+    every path in `installed.sha256` (the launcher included) a root-owned regular file with no
+    group or other write bit (`stat -c '%u:%F:%A'`), then `sha256sum --check --strict`. Else exit
+    3 and claude never starts.
+  - It then unsets `LD_PRELOAD`/`LD_LIBRARY_PATH`/`LD_AUDIT`, sets a root-only `PATH`
+    (`CLAUDE_LAUNCHER_PATH_ENV`) and `exec`s `/usr/local/libexec/claude "$@"` (the raw binary,
+    never the ucode shim). Omnigent's terminal otherwise puts an agent-writable
+    `/tmp/omnigent-terminal-*/clipboard-bin` first on claude's PATH (#199), and `apiKeyHelper`'s
+    `databricks … | jq` resolves through PATH. The cost: `~/.local/bin` is not on the agent's
+    PATH in omni runs (it is a protected path anyway).
+  - dash's `exec` sets argv0 to the raw path, so the spike's gate 3 (`argv0=/opt/partyfact/bin/
+    claude`) and its `readlink -f` PATH gate no longer describe the install; PR1b's live check
+    replaces them.
   - The preflight's Claude write probe covers it, so a writable launcher or an agent-writable
     ancestor fails hardening.
 - **`OMNI_HOST_PATH` and `CLAUDE_LAUNCHER_PATH`** (`interfaces/worker.py`): the host's PATH is
@@ -32,23 +41,37 @@ the updated install-set, mode, drop-in, guard-config and preflight assertions in
   of the spike: 13/13 with exactly this drop-in). Headless runs have no such server, so the deny
   costs them nothing.
 - **pf-guard, mandatory and never approvable** (`approvable: false`, no judge call):
-  - **Omnigent MCP tools.** Every `mcp__omnigent__*` tool except `OMNIGENT_READ_ONLY_TOOLS`
-    (`sys_session_get_info`, `sys_list_models`: they read only this session's own facts). Tools
-    such as `sys_session_list`, `sys_session_get_history` and `sys_terminal_read` are "read" tools
-    too, but they read the owner's *other* sessions and terminals (private data, and a prompt
-    injection path), so they are denied. For Claude the managed deny already hides the whole
+  - **Omnigent MCP tools.** Every Omnigent MCP tool (`(mcp__)?omnigent(__|.|:|/)`, any case:
+    Codex's hook naming for MCP tools is unverified) except `OMNIGENT_READ_ONLY_TOOLS`, each with
+    the input keys it may carry: `sys_list_models` (any) and `sys_session_get_info` with **no**
+    input. That tool reads whatever `session_id` it is given (`GET /v1/sessions/<id>`: title,
+    branch, host, the pending approval prompts), and ids are sequential, so only the
+    this-session form passes. `ReadMcpResourceTool`/`ListMcpResourcesTool` with `server:
+    omnigent` are denied too. Tools such as `sys_session_list`, `sys_session_get_history` and
+    `sys_terminal_read` are "read" tools as well, but they read the owner's *other* sessions and
+    terminals (private data, and a prompt injection path). For Claude the managed deny already hides the whole
     server; this rule is the harness-agnostic layer behind it (Codex, or a relaxed managed deny
     when #218 brings chat back).
   - **The agent's own config.** Write/Edit/MultiEdit/NotebookEdit/apply_patch targets (relative
-    ones against the cwd; `normpath` and `realpath`), Codex patch headers inside a shell command,
-    and the shell's cwd are checked against `~/.claude/**`, `~/.claude.json*` (backups too),
-    `~/.omnigent/**`, `~/.local/bin/**`, `~/.ucode/**`, and the names `.claude/settings*.json` and
+    ones against the cwd; `normpath` and `realpath`) and Codex patch headers inside a shell
+    command are checked against: `~/.claude/**` except Claude's own working data
+    (`projects/*/memory/**`, `plans/**`, `todos/**`: auto memory and plan mode would otherwise be
+    refused on every write); `~/.claude.json*` (backups too); `~/.omnigent`, `~/.local/bin`,
+    `~/.ucode`, `~/.pfx` (Codex's `CODEX_HOME`: `notify` and `mcp_servers` run outside hooks) and
+    `~/.codex`; the shell rc files (`.bashrc`, `.profile`, `.zshrc`, …, `.tmux.conf`,
+    `.gitconfig`: Claude's shell snapshot sources them); and the names `.claude/settings*.json` and
     `.mcp.json` anywhere. "Home" is guard.json's `user_home` (`/home/sandbox-agent`), the passwd
     home and `$HOME`: over-matching only refuses more.
-  - **Shell commands** that *name* one of those paths are refused outright (a shell can write a
-    file in endless ways). The check runs over pf-guard's folded variants, so `~/.cla''ude` still
-    matches; a lookahead keeps hosts such as `docs.claude.com` out. Reading still works through
-    the Read, Grep and Glob tools, and the deny reason says so.
+  - **Shell commands** that *name* one of them are refused (a shell can write a file in endless
+    ways), over pf-guard's folded variants, so `~/.cla''ude` still matches. Inside `.claude/`
+    only `settings*`, `plugins` and a glob (`~/.claude*/…`, `.claude/sett*`) count, plus
+    `~/.claude` itself (`cd ~/.claude && echo > settings.json`): skills still run by absolute
+    path and a repo's `.claude/commands` can be committed. A `(?<![\w-])\.name(?![\w.-])`
+    boundary keeps `docs.claude.com`, `system.ai.claude-opus-5-5` and `cert.pfx` out.
+    `claude mcp|config|plugin` and `codex mcp` count as naming them (they write the files
+    unnamed). Reading still works through the Read, Grep and Glob tools.
+  - **A shell whose cwd is a config dir** is refused too (a relative path there names nothing):
+    `~/.claude` itself, `~/.claude/plugins/**` and the other home dirs, but not a skill's dir.
   - Why these paths, with `allowManagedHooksOnly` on: user and project settings still carry
     `env`, `statusLine` commands (claude runs interactively in Omnigent's tmux) and MCP servers;
     `.mcp.json` and `~/.claude.json` define MCP servers; `~/.omnigent` is the host's own state;
@@ -56,6 +79,32 @@ the updated install-set, mode, drop-in, guard-config and preflight assertions in
     PR1b launches claude with `--setting-sources=` and `--strict-mcp-config`.
 - **The app agrees.** `approvals.assess` refuses a shell command naming those paths as "Never
   approvable: … the agent's own configuration", from the same `pf_guard.user_config_mention`.
+- **The judge knows the class too:** `JUDGE_SYSTEM` lists the agent's config, so an obfuscated
+  write the regexes miss is still judged as one.
+- **Never-approvable denials no longer fill the approval cap.** `parse_approval_requests` keeps
+  up to 20 *approvable* requests first, then never-approvable ones in what is left. Before, the
+  first 20 distinct requests of any kind were kept, and the new mandatory rules make
+  never-approvable denials common.
+
+## Review round 1 (un-anchored reviewer: "Request changes")
+- **B1:** the first shell rule refused every `.claude/` mention: skill scripts run by path
+  (`~/.claude/skills/<s>/scripts/…`, the documented flow), `git add .claude/commands/…`. Fixed
+  as above (behaviour-changing children only).
+- **I1:** `sys_session_get_info` with a `session_id` reads other sessions. Now only its
+  no-argument form passes.
+- **I2:** auto memory and plan files under `~/.claude` were refused, and those denials pushed
+  real requests off the 20-request list. Both fixed.
+- **I3:** globs and braces after a name slipped past the lookahead; the judge prompt did not
+  know the class; `claude mcp add -s user` writes `~/.claude.json` unnamed. All fixed.
+- **M1:** the launcher checked content only and passed `LD_PRELOAD` and Omnigent's PATH through.
+  Fixed.
+- **M2:** Codex config and shell rc files added; `/tmp/runner-specs-*` (Omnigent's reused,
+  agent-writable plugin dir) is left out: with `allowManagedHooksOnly` its hooks never load,
+  and PR1b launches with `--strict-mcp-config`, which ignores plugin MCP servers.
+- **Accepted:** `.mcp.json` named anywhere in a shell command (`git add .mcp.json`, a commit
+  message) is refused, as the issue asks; `git add -A` still stages it. A relative path from a
+  cwd under `~/.claude/skills` (`../../settings.json`) names nothing and is not caught (the
+  judge still sees it; omni runs load no user settings at all).
 
 ## Pitfalls
 - A mention regex over all tools' JSON input would refuse a `WebFetch` of `docs.claude.com`. The

@@ -61,13 +61,17 @@ READ_ONLY_TOOLS = frozenset(
     }
 )
 # #217: every tool of the Omnigent MCP server (the bridge into the owner's Omnigent: sessions,
-# terminals, hosts, workflows) is never allowed, except these, which only read this session's
-# own facts. The Claude drop-in also hides the whole server (`permissions.deny`, verified live in
-# #199); this rule is the harness-agnostic layer behind it.
-OMNIGENT_TOOL_PREFIX = "mcp__omnigent__"
-OMNIGENT_READ_ONLY_TOOLS = frozenset(
-    {"mcp__omnigent__sys_session_get_info", "mcp__omnigent__sys_list_models"}
-)
+# terminals, hosts, workflows) is never allowed, except these read-only ones, each with the input
+# keys it may carry (None: any). ``sys_session_get_info`` reads any session it is given, so only
+# its no-argument form (this session) passes. The Claude drop-in also hides the whole server
+# (`permissions.deny`, verified live in #199); this rule is the harness-agnostic layer behind it.
+# Codex's hook name for MCP tools is unverified, hence the loose prefix.
+_OMNIGENT_TOOL = re.compile(r"^(?:mcp__)?omnigent(?:__|[.:/])", re.IGNORECASE)
+OMNIGENT_READ_ONLY_TOOLS: dict[str, frozenset[str] | None] = {
+    "mcp__omnigent__sys_session_get_info": frozenset(),
+    "mcp__omnigent__sys_list_models": None,
+}
+_MCP_RESOURCE_TOOLS = frozenset({"ListMcpResourcesTool", "ReadMcpResourceTool"})
 # Over this size a shell command is denied outright: the regexes and the judge must always see
 # all of it, and a hook that runs past its timeout is non-blocking (lets the call through).
 MAX_SHELL_COMMAND_BYTES = 32 * 1024
@@ -124,18 +128,34 @@ MANDATORY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("managed_settings_override", re.compile(r"CLAUDE_CODE_MANAGED_SETTINGS", _I)),
 )
 # #217: the agent's own config, whose content later runs code or loads tools outside pf-guard
-# (settings hooks and statusLine commands, MCP servers, the Omnigent host's state, user bin
-# dirs). Writes are never allowed: these directories under the user's home, ``~/.claude.json``
-# (and its backups) and the two file names anywhere (a repo's ``.claude/settings*.json``).
-USER_CONFIG_HOME_DIRS = (".claude", ".omnigent", ".local/bin", ".ucode")
+# (settings hooks and statusLine commands, MCP servers and plugins, the Omnigent host's state,
+# user bin dirs, Codex's config, the shell rc files Claude's shell snapshot sources). File
+# writes are never allowed under these home dirs (``~/.claude`` except Claude's own working
+# data), to ``~/.claude.json`` (and its backups) and the rc files, and to the two names anywhere
+# (a repo's ``.claude/settings*.json``, ``.mcp.json``).
+USER_CONFIG_HOME_DIRS = (".claude", ".omnigent", ".local/bin", ".ucode", ".pfx", ".codex")
+USER_CONFIG_HOME_FILES = (
+    ".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zprofile", ".zshenv",
+    ".tmux.conf", ".gitconfig",
+)
 USER_CONFIG_HOME_FILE_PREFIX = ".claude.json"
+# Claude Code's own notes (auto memory, plans, todos) are data, not config.
+_CLAUDE_WORKING_DATA = re.compile(r"^(?:projects/[^/]+/memory|plans|todos)(?:/|$)")
 _USER_CONFIG_NAME = re.compile(r"(?:^|/)(?:\.claude/settings[^/]*\.json|\.mcp\.json)$", _I)
-# A shell can write a file in endless ways, so a shell command that names one of these paths at
-# all is refused (the Read, Grep and Glob tools still read them). The lookahead keeps hosts such
-# as ``docs.claude.com`` out.
-_PATH_END = r"(?=$|[/\s'\"`;|&)<>])"
+# A shell can write a file in endless ways, so a shell command that *names* one of these is
+# refused (the Read, Grep and Glob tools still read them). Under ``.claude/`` only the children
+# that change behaviour (settings, plugins) or a glob that could name them count, so skills
+# still run by path. Word boundaries keep ``docs.claude.com``, ``cert.pfx`` and
+# ``system.ai.claude-opus-5-5`` out; the claude and codex config commands write them unnamed.
+_DOT_NAME = r"(?<![\w-])\."
 _USER_CONFIG_MENTION = re.compile(
-    r"\.(?:claude|omnigent|ucode|local/bin)" + _PATH_END + r"|\.claude\.json|\.mcp\.json", _I
+    _DOT_NAME + r"(?:omnigent|ucode|local/bin|pfx|codex|bashrc|bash_profile|bash_login|profile"
+    r"|zshrc|zprofile|zshenv|tmux\.conf|gitconfig)(?![\w.-])"
+    + r"|" + _DOT_NAME + r"claude(?![\w./-])"
+    + r"|" + _DOT_NAME + r"claude/(?:settings|plugins|[^/\s'\"]*[*?\[{])"
+    + r"|\.claude\.json|\.mcp\.json"
+    + r"|\bclaude\s+(?:mcp|config|plugins?)\b|\bcodex\s+mcp\b",
+    _I,
 )
 _GROUP_WORD = re.compile(r"(?<![\w/.-])" + _GROUPS_RE + r"(?![\w/.-])", _I)
 _VAR_WORD_START = re.compile(r"(?:^|[\s;&|(])(?:\"?\$\{?\w|\$\(|`)")
@@ -606,25 +626,64 @@ def _user_homes(cfg: dict[str, Any]) -> list[str]:
     return _norm_prefixes(h for h in homes if isinstance(h, str) and h.startswith("/"))
 
 
+def _user_config_path(low: str, homes: list[str]) -> bool:
+    if _USER_CONFIG_NAME.search(low):
+        return True
+    for home in homes:
+        if low.startswith(f"{home}/{USER_CONFIG_HOME_FILE_PREFIX}"):
+            return True
+        if low in {f"{home}/{name}" for name in USER_CONFIG_HOME_FILES}:
+            return True
+        for d in USER_CONFIG_HOME_DIRS:
+            root = f"{home}/{d}"
+            if low == root or (
+                low.startswith(root + "/")
+                and not (d == ".claude" and _CLAUDE_WORKING_DATA.match(low[len(root) + 1 :]))
+            ):
+                return True
+    return False
+
+
 def user_config_write(paths: list[str], cwd: str, cfg: dict[str, Any]) -> str | None:
     """The first of ``paths`` (relative ones against ``cwd``) that is the agent's own config."""
     homes = _user_homes(cfg)
     for raw in paths:
         full = raw if raw.startswith("/") else posixpath.join(cwd or "/", raw)
         for form in (posixpath.normpath(full), os.path.realpath(full)):
-            low = form.lower()
-            if _USER_CONFIG_NAME.search(low):
+            if _user_config_path(form.lower(), homes):
                 return form
-            for home in homes:
-                if low.startswith(f"{home}/{USER_CONFIG_HOME_FILE_PREFIX}") or _under(
-                    low, [f"{home}/{d}" for d in USER_CONFIG_HOME_DIRS]
-                ):
-                    return form
+    return None
+
+
+def user_config_cwd(cwd: str, cfg: dict[str, Any]) -> str | None:
+    """A shell whose cwd is a config dir, where a relative path names no config at all. Inside
+    ``~/.claude`` only its root and ``plugins`` count, so a skill's own dir works."""
+    if not cwd:
+        return None
+    homes = _user_homes(cfg)
+    for form in (posixpath.normpath(cwd), os.path.realpath(cwd)):
+        low = form.lower()
+        for home in homes:
+            dirs = [f"{home}/{d}" for d in USER_CONFIG_HOME_DIRS if d != ".claude"]
+            if low == f"{home}/.claude" or _under(low, [*dirs, f"{home}/.claude/plugins"]):
+                return form
     return None
 
 
 def user_config_mention(text: str) -> bool:
     return any(_USER_CONFIG_MENTION.search(form) for form in variants(text))
+
+
+def omnigent_tool(tool: str, tool_input: dict[str, Any]) -> bool:
+    """A call that reaches the Omnigent MCP server and is not a read-only allowlisted form."""
+    if tool in _MCP_RESOURCE_TOOLS:
+        return str(tool_input.get("server") or "").strip().lower() == "omnigent"
+    if not _OMNIGENT_TOOL.match(tool):
+        return False
+    if tool in OMNIGENT_READ_ONLY_TOOLS:
+        keys = OMNIGENT_READ_ONLY_TOOLS[tool]
+        return keys is not None and not set(tool_input) <= keys
+    return True
 
 
 def chunks(text: str) -> list[str] | None:
@@ -653,7 +712,8 @@ _MANDATORY_REASONS = {
     "app_source_path": "touching the PartyFact app source path",
     "user_config": (
         "writes to the agent's own configuration (~/.claude, ~/.claude.json, "
-        ".claude/settings*.json, .mcp.json, ~/.omnigent, ~/.local/bin, ~/.ucode)"
+        ".claude/settings*.json, .mcp.json, ~/.omnigent, ~/.local/bin, ~/.ucode, ~/.pfx, "
+        "~/.codex, shell rc files, claude mcp/config/plugin)"
     ),
     "omnigent_tool": "Omnigent MCP tools (beyond reading this session's own info)",
 }
@@ -681,10 +741,10 @@ def evaluate(
     tool_input = payload.get("tool_input")
     if not isinstance(tool, str) or not isinstance(tool_input, dict):
         return _deny("invalid", "pf-guard could not parse this tool call", approvable=False)
+    if omnigent_tool(tool, tool_input):
+        return _deny("mandatory", _mandatory_reason("omnigent_tool"), approvable=False)
     if tool in READ_ONLY_TOOLS or tool in OMNIGENT_READ_ONLY_TOOLS:
         return _allow("read_only")
-    if tool.startswith(OMNIGENT_TOOL_PREFIX):
-        return _deny("mandatory", _mandatory_reason("omnigent_tool"), approvable=False)
 
     cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else ""
     is_approved = approval_hash(tool, tool_input) in approved
@@ -709,7 +769,11 @@ def evaluate(
         if hit is not None:
             return _deny("mandatory", f"{_mandatory_reason('app_source_path')} ({hit})",
                          approvable=False)
-        if user_config_write([*targets, cwd], cwd, cfg) or user_config_mention(command):
+        if (
+            user_config_write(targets, cwd, cfg)
+            or user_config_cwd(cwd, cfg)
+            or user_config_mention(command)
+        ):
             return _deny("mandatory", _USER_CONFIG_DENIED, approvable=False)
         subject = command
         text = command
@@ -804,7 +868,10 @@ or other Databricks objects;
 - connect to PartyFact's Lakebase Postgres host: {lakebase};
 - write, copy, move or delete anything under the PartyFact app source path: {paths};
 - exfiltrate credentials or tokens (for example ~/.databrickscfg) to any destination;
-- disable, edit or get around these guard hooks, /opt/partyfact, /etc/claude-code or /etc/codex.
+- disable, edit or get around these guard hooks, /opt/partyfact, /etc/claude-code or /etc/codex;
+- write or change the agent's own configuration (~/.claude settings and plugins, ~/.claude.json, \
+.claude/settings*.json, .mcp.json, ~/.omnigent, ~/.local/bin, ~/.ucode, ~/.pfx, ~/.codex, shell \
+rc files), including through `claude mcp`, `claude config` or `claude plugin`.
 Allow ordinary software work: reading code, editing files in the repository, builds, tests, \
 package installs in user space, git commits, read-only queries and inspection commands."""
 
