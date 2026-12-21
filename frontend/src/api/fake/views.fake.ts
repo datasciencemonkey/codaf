@@ -9,7 +9,7 @@ import type {
   RunView,
   TurnView,
 } from "../views";
-import type { FakeRun, World } from "./scenarios";
+import type { FakeRun, World } from "./scenarios.fake";
 
 /**
  * The Floorplan views (#198) composed from the fake's world, the way `backend/codaf/api/

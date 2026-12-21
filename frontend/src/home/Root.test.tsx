@@ -7,7 +7,7 @@ import mainSrc from "../main.tsx?raw";
 import { saveLaunchDraft } from "./handoff";
 import { Launch } from "./Launch";
 import { Root } from "./Root";
-import { createFakeSecureCodeClient } from "../api/fake/secureCode";
+import { createFakeSecureCodeClient } from "../api/fake/secureCode.fake";
 
 // Design spec §5 routing, end to end through the real workstation component: the bare URL opens
 // Home (O-1), #launch opens Launch, and every workstation hash opens the view it always did.

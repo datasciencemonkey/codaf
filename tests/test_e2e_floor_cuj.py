@@ -163,7 +163,8 @@ def test_floor_preview_shell_in_real_chrome(
                         assert "Can't reach PartyFact" not in next_text, next_text
                         style = page.evaluate(
                             """() => {
-                                const bar = document.querySelector('.fp-bar').getBoundingClientRect();
+                                const bar = document.querySelector('.fp-bar')
+                                    .getBoundingClientRect();
                                 return {
                                     ground: getComputedStyle(document.querySelector('.fp-shell'))
                                         .backgroundColor,

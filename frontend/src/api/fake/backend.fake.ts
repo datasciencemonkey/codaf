@@ -1,7 +1,7 @@
 import type { Transport } from "../http";
 import type { A2UIEnvelope, AttentionItem } from "../types";
-import { seedWorld, type FakeRun, type ScenarioName, type World } from "./scenarios";
-import { agentView, approvalsView, connectionsView, conversationView, runsView, runView } from "./views";
+import { seedWorld, type FakeRun, type ScenarioName, type World } from "./scenarios.fake";
+import { agentView, approvalsView, connectionsView, conversationView, runsView, runView } from "./views.fake";
 
 /**
  * An in-memory PartyFact backend behind the `Transport` seam (Floorplan spec §7.3, #201).

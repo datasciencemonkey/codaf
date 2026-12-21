@@ -36,13 +36,14 @@ The foundation the Floorplan slices (S1–S6) build on. Spec:
 - **Seed state during render.** `SkillsView`'s catalog prefill is set during render, not in an effect. Otherwise the field renders empty once and a test reading `input.value` right after `findByLabelText` fails.
 
 ## Fakes (`frontend/src/api/fake/`)
-- **The real client on a fake backend.** `createFakeApi(scenario, { now })` runs the real client on an in-memory `Transport`. One seeded `World` answers both the legacy routes and the six views (`fake/views.ts`), so a write made through a legacy route shows up in the next view read.
+- **The real client on a fake backend.** `createFakeApi(scenario, { now })` runs the real client on an in-memory `Transport`. One seeded `World` answers both the legacy routes and the six views (`fake/views.fake.ts`), so a write made through a legacy route shows up in the next view read.
 - **Deterministic.** The world moves only on `advance(ms)` (run scripts step, streams emit, a PR lands) or on a write. Writes check `X-CoDAF-CSRF`.
 - **Streams.** A `FakeEventSource` flushes its backlog in a microtask, after the caller has attached its listeners. Turn replies stream two `a2ui` frames and then `end`.
 - **The scenarios.** There are seven: `firstRun`, `connecting`, `runsInFlight`, `needsApproval`, `prShipped`, `errors` and `multiRepo`.
   - `errors` fails `GET /api/floor` and `/api/runs` (503), `POST /api/a2ui/turn` (502), the proposal approve (409) and the built-in publish (403), and it drops every stream.
   - A command's `command_sha256` in the fake is the real sha256, so the browser re-hash check passes.
 - **The schema check.** `fake/views.test.ts` validates every scenario's six views against `shared/openapi.json`, before and after `advance(30_000)`. It uses a 40-line checker for the keywords the views use (`$ref`, `anyOf`, `enum`, `type`, `required`, `additionalProperties: false`, `items`); there is no ajv dependency. A mutation check (a boolean set to `"yes"`) failed it as expected.
+- **Name every fake module `*.fake.ts`.** The git-tree Marketplace audit (`audit_marketplace_build.py --git-ref HEAD`) treats a frontend file as a test double only by `.test.`/`.fake.` in its name. A fake that drops the suffix becomes a "runtime file", and the `all-apis` scope string in the secure-code fake fails the audit. `fake/index.ts` is the thin entry and holds no such strings.
 - **Development only.** `FloorRoot` reaches the fake only through `import.meta.env.DEV` and a dynamic `import("../api/fake")`. Rollup drops the branch from a production build: grep `dist/assets` for `runsInFlight`, or rely on the CUJ, which opens `#floor?fake=runsInFlight` on the production build and asserts the live API. `npm run dev:fake` (`vite --mode fake`) opens `#floor` on `runsInFlight` when the hash names no scenario.
 
 ## Routing

@@ -74,7 +74,7 @@ const SIGNED_OUT_KINDS: ReadonlySet<SignInView["kind"]> = new Set([
 ]);
 
 export interface LaunchProps {
-  /** The secure-code endpoints. Tests pass the fake from api/fake/secureCode.ts. */
+  /** The secure-code endpoints. Tests pass the fake from api/fake/secureCode.fake.ts. */
   client?: SecureCodeClient;
   /** `/api/setup/status`'s install fields (#163). Tests pass their own. */
   installStatus?: () => Promise<InstallStatus | null>;

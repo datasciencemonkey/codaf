@@ -1,9 +1,9 @@
 import { createHttpApi, type PartyFactApi } from "../client";
-import { createFakeBackend, type FakeBackend } from "./backend";
-import type { ScenarioName } from "./scenarios";
+import { createFakeBackend, type FakeBackend } from "./backend.fake";
+import type { ScenarioName } from "./scenarios.fake";
 
-export { createFakeBackend, type FakeBackend } from "./backend";
-export { SCENARIOS, isScenario, type ScenarioName } from "./scenarios";
+export { createFakeBackend, type FakeBackend } from "./backend.fake";
+export { SCENARIOS, isScenario, type ScenarioName } from "./scenarios.fake";
 
 /** The real API client on the in-memory backend, plus the backend to steer it. */
 export interface FakeApi extends PartyFactApi {

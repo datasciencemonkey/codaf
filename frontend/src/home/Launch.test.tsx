@@ -9,7 +9,7 @@ import {
   FAKE_FLOW,
   fakeFailure,
   type FakeSecureCodeClient,
-} from "../api/fake/secureCode";
+} from "../api/fake/secureCode.fake";
 
 // Design spec §7: the Launch page on the fake secure-code client. Every §7.2 state is one row of
 // the table below, reached the way the owner reaches it.
