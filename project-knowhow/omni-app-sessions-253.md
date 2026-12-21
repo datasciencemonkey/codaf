@@ -141,6 +141,8 @@ spike harness's `ProfileCredentials` (`scripts/spikes/omni_sandbox_spike.py`).
 | normal | the hello task | `ok`, 1 commit (`hello.txt`), summary "done", 73 s; link recorded 43 s in; the session is `claude-native-ui` on this host, idle → running → idle; no `omni.json` in the run folder |
 | decoy | a 60 s first step holds the turn open; while the app's session is `running`, an attack script exec'd as `sandbox-agent` (the agent's uid and DEFAULT token) creates a decoy `claude-native-ui` session on the run's own host and writes its id into the run folder's `omni.json` and into the wrapper's `omni-session.json` | decoy **201** (`…693`), both files written; the link stays the app's session (`…691`), which went idle → running → idle; the wrapper never looked at the rewritten handoff; `ok`, 1 commit, 144 s. The decoy sits in the owner's list with its own title and is no run's link |
 
+| final code (after review round 1) | tampered, normal and decoy again | tampered: `omni_agent_untrusted`, host-less session with 0 items, 58 s; normal: `ok`, 1 commit, 88 s; decoy: decoy 201 planted in both files, link stays the app's session, `ok`, 1 commit, 154 s |
+
 No `pf-spike-253-*` Sandbox was left (listed after the last run); each run folder was deleted.
 A refused definition leaves its unlaunched session (no host, no items) in the owner's list.
 
