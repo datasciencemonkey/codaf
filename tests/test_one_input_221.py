@@ -135,6 +135,8 @@ async def test_dispatch_run_proposes_one_unapproved_chat_ticket_on_the_repos_own
     )
 
     assert first["status"] == "pending_owner_approval" and first["repo"] == REPO
+    # #272: the agent confirms once, with the server's own words for what the card starts
+    assert first["confirm"] == f"Ready to start: {INTENT} on {REPO}?"
     assert again["intake_id"] == first["intake_id"]  # the same ask is one proposal
     # The repo's invisible factory: a Sandbox target on the branch GitHub named as default
     [(factory_id, config, owner)] = await _rows(

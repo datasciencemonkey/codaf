@@ -83,7 +83,7 @@ async def test_chat_turn_streams_the_main_agents_cards_and_its_invocation_is_rea
             body = accepted.json()
             async with client.stream("GET", body["stream_url"], headers=hdrs) as sse:
                 stream = "".join([chunk async for chunk in sse.aiter_text()])
-            assert "Inspecting factories" in stream  # the tool's progress label
+            assert "Checking your repos" in stream  # the progress label (#272: no "factories")
             assert "No factories yet." in stream and "event: end" in stream
             assert gateway.requests[0]["headers"]["authorization"] == f"Bearer {OBO}"
 

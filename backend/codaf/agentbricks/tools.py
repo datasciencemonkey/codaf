@@ -280,29 +280,64 @@ async def dispatch_run(
     return _proposed(intake_id, found.slug, ask)
 
 
+def confirm_question(intent: str, slug: str) -> str:
+    """#272: the one question the agent asks; built here, from the proposal's own words."""
+    return f"Ready to start: {intent} on {slug}?"
+
+
 def _proposed(intake_id: int, slug: str, intent: str) -> dict[str, Any]:
     return {
         "status": "pending_owner_approval",
         "intake_id": intake_id,
         "repo": slug,
         "intent": intent,
+        "confirm": confirm_question(intent, slug),
         "note": (
-            "Pending launch request recorded. Nothing has been approved or launched: the owner "
-            "approves or dismisses it as a proposed run in Needs you, and the 6-check "
-            "Gate still decides when an approved run starts."
+            "Proposal recorded; nothing is approved or running. Your whole reply is the "
+            "`confirm` question, word for word (never say the run is set up, queued or "
+            "started). The owner starts it with Start on the proposal card under your reply "
+            "(also in Needs you), and the 6-check Gate still decides when an approved run "
+            "begins."
         ),
     }
 
 
-# The route's old direct Genie call waited this long; real Genie One answers take 10–60 s.
-GENIE_MAX_POLLS = 35
+# Poll until Genie One is done: about 3 minutes (the backoff caps each wait at 3 s). Live
+# (#272, 2026-12-21): most answers took 10–50 s, a jobs question 93 s, near the old ~100 s.
+GENIE_MAX_POLLS = 60
 GENIE_POLL_INTERVAL_SECONDS = 0.5
 # A continued Genie conversation that is gone or expired; anything else is never asked twice
 _STALE_GENIE_STATUSES = frozenset({400, 404, 410})
-_GENIE_NOTE = (
+_GENIE_ANSWERED = (
     "PartyFact already shows this answer to the owner as a Genie One card (text, table, SQL): "
-    "reply with a short summary, never a copy of the table."
+    "reply with a short summary that says it comes from Genie One, never a copy of the table. "
+    "If the answer says Genie One can't answer, tell the owner you asked Genie One and what it "
+    "said."
 )
+_GENIE_NO_ANSWER = (
+    "Genie One could not answer this time. Tell the owner you asked Genie One and why it "
+    "could not answer, in plain words; never say you have no tool for it."
+)
+_GENIE_STILL_WORKING = (
+    "Genie One is still working on this. Tell the owner you asked Genie One, that it is still "
+    "working, and that the Genie One card links to the thread where its answer will appear."
+)
+_GENIE_SIGN_IN = (
+    "Tell the owner you tried to ask Genie One, and that it needs them to sign in to "
+    "Databricks again first."
+)
+_GENIE_DONE = frozenset({"completed", "failed", "cancelled"})
+
+
+def genie_note(status: str) -> str:
+    """#272: how the agent relays each Genie outcome. Never "I have no tool for that"."""
+    if status == "completed":
+        return _GENIE_ANSWERED
+    if status == "auth_required":
+        return _GENIE_SIGN_IN
+    if status in _GENIE_DONE or status in {"genie_error", "unavailable"}:
+        return _GENIE_NO_ANSWER
+    return _GENIE_STILL_WORKING
 
 
 def build_genie_tool(
@@ -341,6 +376,10 @@ def build_genie_tool(
         )
 
     async def _ask(args: dict[str, Any]) -> dict[str, Any]:
+        res = await _answer(args)
+        return {**res, "note": genie_note(str(res.get("status") or ""))}
+
+    async def _answer(args: dict[str, Any]) -> dict[str, Any]:
         question = str(args.get("question") or "").strip()
         if not question:
             raise ValueError("question is required")
@@ -388,13 +427,23 @@ def build_genie_tool(
             )
         except A2UIValidationError:
             logger.warning("Genie One card failed validation; the agent still gets the answer")
-        return {**res, "note": _GENIE_NOTE}
+        return res
 
     return _json_tool(
         "genie_ask",
-        "Ask Databricks Genie One a read-only question about the owner's data or workspace "
-        "(tables, metrics, SQL). Follow-ups continue the same Genie conversation.",
-        {"question": {"type": "string", "description": "The data question, in plain words."}},
+        # #272: read as data-only, this description let the agent refuse a calendar question
+        # that Genie One answers (live: calendar, people, docs, dashboards, jobs, data).
+        "Ask Databricks Genie One, read-only and as the owner. It answers business and "
+        "general-context questions: the owner's data, metrics, tables, dashboards, jobs and "
+        "workspace, people, their calendar and mail, and docs. Call it first for any question "
+        "your PartyFact tools don't cover, and never refuse before it has tried. Follow-ups "
+        "continue the same Genie conversation.",
+        {
+            "question": {
+                "type": "string",
+                "description": "The owner's question, in their own words.",
+            }
+        },
         ["question"],
         _ask,
         secrets,
@@ -525,10 +574,11 @@ def build_new_tools(
     return [
         _json_tool(
             "dispatch_run",
-            "Propose ONE run on a public GitHub repo for the owner to approve. It checks the repo "
-            "exists, then records a PENDING proposal: it never approves or launches anything. The "
-            "owner approves it in Needs you and the 6-check Gate still decides when it "
-            "starts. `repo_not_found` / `invalid_repo` mean no such public repo: say so.",
+            "Propose ONE run on a public GitHub repo for the owner to start: a coding or "
+            "validation request. It checks the repo exists, then records a PENDING proposal: it "
+            "never approves or launches anything. The owner starts it with Start on the "
+            "proposal card (Needs you) and the 6-check Gate still decides when it begins. "
+            "`repo_not_found` / `invalid_repo` mean no such public repo: say so.",
             {
                 "repo": {
                     "type": "string",

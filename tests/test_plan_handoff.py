@@ -378,7 +378,7 @@ async def test_a_validated_draft_ends_the_card_with_the_server_built_handoff(
         assert root["children"][3]["props"]["text"] == CLOSING
         assert "Refine scope" in json.dumps(root)  # the agent's own quick replies survive
     else:
-        assert root["props"]["title"] == "CoDAF Planner"
+        assert root["props"]["title"] == "PartyFact"  # #272
         assert ids == ["answer-md", "handoff-section"]
 
     section = _handoff(final)

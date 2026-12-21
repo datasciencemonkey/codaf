@@ -332,6 +332,21 @@ async def test_a_queued_run_waits_on_github_until_it_is_connected(
     assert (await _json(app, "/api/floor/runs/run-q"))["needs_you"] is None
 
 
+async def test_a_queued_run_waits_on_the_secure_code_sign_in(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    # #272: signed out, the worker's Gate #6 (auth runway) holds every queued run, so a run the
+    # owner just started would sit queued with no reason; Needs you says to sign in instead
+    await _factory(db_conn)
+    await _run(db_conn, "run-q", state="queued")
+    app = _app(db_conn, _secure_code_broker("UNAUTHENTICATED"))
+    app.state.github_vault = GitHubTokenVault(client_id="Iv1.test")
+    app.state.github_vault.set_token_for_testing("gho_test_memory_only", scopes=("repo",))
+
+    run = await _json(app, "/api/floor/runs/run-q")
+    assert run["needs_you"] == {"reason": "sign_in", "approval_ids": []}
+
+
 async def test_floor_needs_you_names_the_runs_pending_approvals(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
