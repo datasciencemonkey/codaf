@@ -359,3 +359,17 @@ async def test_a_delete_changes_neither_todays_spend_nor_the_tickets_a_done_run_
     after = (await _todays_run_spend(db_conn, "f1"), await _done_tickets(db_conn, "f1"))
 
     assert before == after == ((1.25, 1.75), {5})
+
+
+async def test_an_archived_run_is_restored_before_it_is_retried(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    await _chain(db_conn)
+    app = _app(db_conn)
+    assert (await _post(app, "/api/runs/run-2/archive")).status_code == 200
+
+    resp = await _post(app, "/api/runs/run-2/retry")
+
+    assert (resp.status_code, resp.json()["detail"]) == (409, "Restore the run first.")
+    cur = await db_conn.execute("SELECT count(*) FROM codaf.runs WHERE issue_number = 7")
+    assert await cur.fetchone() == (2,)

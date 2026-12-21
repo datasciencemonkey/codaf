@@ -1182,7 +1182,7 @@ async def retry_run(run_id: str, request: Request) -> dict[str, Any]:
                 SELECT %s, team_id, %s, factory_id, issue_number, attempt + 1,
                        run_id, target, base_sha, harness, intent, 'queued'
                 FROM codaf.runs
-                WHERE run_id = %s AND state IN ('needs_human', 'failed')
+                WHERE run_id = %s AND state IN ('needs_human', 'failed') AND archived_at IS NULL
                 ON CONFLICT DO NOTHING
                 RETURNING run_id, parent_run_id, attempt, team_id, factory_id
                 """,
@@ -1191,12 +1191,15 @@ async def retry_run(run_id: str, request: Request) -> dict[str, Any]:
             inserted = await cur.fetchone()
             if inserted is None:
                 check_cur = await conn.execute(
-                    "SELECT state FROM codaf.runs WHERE run_id = %s",
+                    "SELECT state, archived_at FROM codaf.runs WHERE run_id = %s",
                     (run_id,),
                 )
                 ex = await check_cur.fetchone()
                 if ex is None or str(ex[0]) not in {"needs_human", "failed"}:
                     raise HTTPException(status_code=404, detail="Retryable run not found")
+                if ex[1] is not None:
+                    # #266: a retry would leave its new attempt on the Floor, its chain archived
+                    raise HTTPException(status_code=409, detail="Restore the run first.")
                 raise HTTPException(
                     status_code=409,
                     detail="Run already retried or an active run exists for this ticket",
