@@ -1002,7 +1002,8 @@ class FactoryWorker:
                 status_str = str(res_data.get("status") or "failed")[:64]
                 exit_code = res_data.get("exit_code")
                 await self._record_run_results(active, artifacts, res_data)
-                # Read the agent's bounded report.json from the downloaded run folder
+                # An optional bounded report.json, if the run left one (nothing in PartyFact
+                # writes it since the in-app wrapper went in #205; an agent may)
                 report_folder = (
                     artifacts.report_json_path.parent
                     if artifacts.report_json_path is not None

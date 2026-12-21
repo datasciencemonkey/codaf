@@ -64,7 +64,7 @@ re-checked on main f87d13f before acting on it.
 - **The PTY bearer command** is asserted in `test_terminal_ug_wiring.py` only: the builder at the
   env test, the `ug configure` env in the provisioner test.
 - **Kept on purpose:**
-  - terminal off: `test_marketplace_exclusion::test_every_target_boots_with_terminal_and_in_app_off`
+  - terminal off: `test_marketplace_exclusion::test_every_target_boots_with_the_terminal_off`
     checks each DAB target's env; `test_marketplace_terminal_off.py` checks what "off" does at
     runtime (no metadata service or bearer sidecar) and in the API (`disabled`, 503s).
   - `test_delete_is_idempotent_and_hides_the_sandbox` in `test_interfaces_sandbox_137` and
