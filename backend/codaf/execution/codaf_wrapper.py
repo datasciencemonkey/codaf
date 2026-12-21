@@ -464,8 +464,9 @@ OMNI_TASK_FOOTER = (
     "write the file and end your turn instead.)"
 )
 OMNI_POLL_SECONDS = 3.0
-# The app waits up to 180 s for the host (sandbox.OMNI_HOST_ONLINE_TIMEOUT_SECONDS), then opens
-# the session and uploads the handoff.
+# The host is online 5-10 s after it starts (#199); the app then opens the session and uploads
+# the handoff. The app keeps no clock of its own, so this also ends an attempt whose host never
+# comes up (or whose app went away).
 OMNI_SESSION_HANDOFF_TIMEOUT_SECONDS = 300.0
 OMNI_RUNNER_READY_TIMEOUT_SECONDS = 180.0
 OMNI_TURN_START_TIMEOUT_SECONDS = 180.0

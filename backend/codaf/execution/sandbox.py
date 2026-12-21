@@ -217,8 +217,9 @@ UG_POLL_SH = 'cat "$1" 2>/dev/null || echo PENDING'
 UG_LEFT_SH = "pgrep -a -u \"$(id -u)\" -f '(^|/)[u]g( |$)|(^|/)[u]code( |$)'"
 UG_UPGRADE_TIMEOUT_SECONDS = 240.0
 UG_POLL_SECONDS = 3.0
-# #253: the app waits this long for the attempt's Omnigent host (online in 5-10 s live, #199).
-OMNI_HOST_ONLINE_TIMEOUT_SECONDS = 180.0
+# #253: how often the app asks whether the attempt's Omnigent host is online (5-10 s after it
+# starts, #199). The wait has no clock of its own: the clone runs before the host starts, and
+# the wrapper's handoff timeout, counted from the host start, ends a wait that never succeeds.
 OMNI_POLL_SECONDS = 3.0
 
 
@@ -885,21 +886,31 @@ class SandboxTarget:
         The agent holds the owner's identity too (the Sandbox token) and knows its host id, so
         any id read back from the Sandbox could be a decoy (#217); this one never was. The
         wrapper reads the handoff before it posts the task, so before any agent turn. A wrapper
-        that ended first (no hardening, a failed clone) leaves its result.json to the poll.
+        that ended first (no hardening, a failed clone, its handoff timeout) leaves its
+        result.json to the poll. Sandbox and sign-in hiccups are tolerated as in the poll.
         """
         record, sessions = self.attempt, self._omni_sessions
         assert record is not None and record.omni_host_id is not None and sessions is not None
         assert handle.sandbox_id is not None
         host_id = record.omni_host_id
-        until = self._monotonic() + OMNI_HOST_ONLINE_TIMEOUT_SECONDS
-        while not await sessions.host_online(host_id):
-            if not await self._worker_alive(handle.sandbox_id):
-                return
-            if self._monotonic() >= until:
-                raise SandboxRunError("omni_host_offline", "the Omnigent host did not come online")
-            await self._sleep(OMNI_POLL_SECONDS)
         work = f"{WORK_ROOT}/{handle.run_id}"
+        errors = 0
         try:
+            while not await sessions.host_online(host_id):
+                try:
+                    if not await self._worker_alive(handle.sandbox_id):
+                        return
+                    errors = 0
+                except CredentialUnavailableError:
+                    logger.info("Secure-code credential unavailable while %s starts", handle.run_id)
+                except SandboxClientError as exc:
+                    errors += 1
+                    logger.warning("Poll of %s failed (%d): %s", handle.run_id, errors, exc)
+                    if errors >= MAX_CONSECUTIVE_POLL_ERRORS:
+                        raise SandboxRunError(
+                            "poll_failed", f"Sandbox polling failed: {exc}"
+                        ) from exc
+                await self._sleep(OMNI_POLL_SECONDS)
             session_id = await sessions.open_session(
                 host_id=host_id, workspace=f"{work}/repo", title=f"PartyFact run {handle.run_id}"
             )

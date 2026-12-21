@@ -145,7 +145,8 @@ class OmniSessions:
 
     async def host_online(self, host_id: str) -> bool:
         """The host registered and is online. Signed out, a network error or a host that has not
-        registered yet (404) is "not yet": the caller asks again until its own deadline."""
+        registered yet (404) is "not yet": the caller asks again. Omnigent refusing the owner's
+        token (401, 403) will not change by waiting: ``OmniSessionError``."""
         if not HOST_ID_RE.fullmatch(host_id):
             return False
         try:
@@ -155,6 +156,8 @@ class OmniSessions:
         except (CredentialUnavailableError, httpx.HTTPError, ValueError) as exc:
             logger.info("Omnigent host check failed: %s", type(exc).__name__)
             return False
+        if resp.status_code in {401, 403}:
+            raise OmniSessionError("omni_session_failed", f"host check: HTTP {resp.status_code}")
         return isinstance(body, dict) and body.get("status") == "online"
 
     async def open_session(self, *, host_id: str, workspace: str, title: str) -> str:

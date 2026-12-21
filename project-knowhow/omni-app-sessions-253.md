@@ -13,7 +13,8 @@ updated #217 wrapper and target tests.
 
 - **The app opens the session, on the owner's secure-code credential** (the broker the background
   worker already uses; it never enters the Sandbox). After the launch, `SandboxTarget` waits for
-  the attempt's host (`GET /v1/hosts/<id>`, every 3 s, up to 180 s), then `OmniSessions.open_session`:
+  the attempt's host (`GET /v1/hosts/<id>` every 3 s, with no clock of its own: see "Fail
+  closed"), then `OmniSessions.open_session`:
   1. `POST /v1/sessions` **without `host_id`**: `{agent_id: <pinned>, title, initial_items: [],
      terminal_launch_args}`. No runner starts, so nothing runs the definition yet.
   2. `GET /v1/sessions/<id>/agent/contents` (the bound agent's `.tar.gz`, capped at 1 MiB): its
@@ -31,10 +32,16 @@ updated #217 wrapper and target tests.
   session snapshot that names another host. The wrapper then waits for `host_id == ours`,
   `runner_online` and the `terminal_claude_main` item, posts the task, waits for idle and stops
   the session, all unchanged on the Sandbox's own token.
-- **Fail closed.** A refused definition, a host that never comes online (`omni_host_offline`) or
-  any failed call or upload (`omni_session_failed`) marks the attempt `failed` with that reason
-  and deletes the Sandbox; the worker sends the run to `needs_human`. A wrapper that ended before
-  the host came up (no hardening, a failed clone) leaves its `result.json` to the poll.
+- **Fail closed.** A refused definition (`omni_agent_untrusted`), Omnigent refusing the owner's
+  token (401/403 on the host check), any failed call or the handoff upload (`omni_session_failed`)
+  marks the attempt `failed` with that reason and deletes the Sandbox; the worker sends the run
+  to `needs_human`.
+- **A host that never comes up** is ended by the wrapper, not by an app clock: the app's wait
+  would otherwise count the clone, which runs before the host starts. The wrapper's 300 s handoff
+  timeout starts with the host, writes `result.json` (`omni_session_missing`), and the app's wait
+  sees the wrapper gone and leaves the end to the poll. So does a wrapper that ended first (no
+  hardening, a failed clone). Sandbox errors and a signed-out moment are tolerated as in the poll
+  (`MAX_CONSECUTIVE_POLL_ERRORS`, then `poll_failed`).
 
 ## Design choices
 - **The wrapper, not the app, posts the task.** The read-before-task ordering then holds inside
@@ -111,6 +118,17 @@ terminals:
   session (it holds the owner's identity): the #238 residual, covered only by pf-guard's
   `omnigent_api` rule and the judge. None of that changes the run's link or its definition.
 
+## What the pin does not cover
+- **The moment between the check and the runner launch.** Omnigent resolves the session's agent
+  again when the runner launches. Swapping it in those ~100 ms needs a server reseed, or another
+  run's agent (the owner's identity) racing a `PUT /v1/sessions/<id>/agent` with a
+  session-scoped agent: the #238 residual again.
+- **What the server adds at spec fetch.** The runner's own fetch (`MCP_SELECTION_HEADER`) gets
+  server-side edits the owner's read does not: unknown tool groups stripped, MCP selections from
+  the session labels, the Factory-tools gate. A server change there does not fail closed.
+- **Repackaging.** The pin is over the gzip bytes, so a server that recompresses the same YAML
+  differently (another zlib) fails omni runs closed until the re-pin below.
+
 ## Live results (9cefok, `pf-spike-253-*` Sandboxes, persistence off, all deleted)
 A `/tmp`-only harness drove the **real** `SandboxTarget` (omni), `SandboxWorkerPreparer`,
 `WorkspaceRunFolderReader` and `OmniSessions` on the public `partyfact-live-test` repo with the
@@ -129,6 +147,16 @@ A refused definition leaves its unlaunched session (no host, no items) in the ow
 The link opens as before: it is `omni.session_web_url`, the same template as Omnigent's own
 `conversation_url`, and `GET /v1/sessions/<id>` is 200 on this host. The browser check is the
 Director's CUJ (`omni-worker-217.md`): a bearer client gets 303 to the sign-in page.
+
+## Review round 1 (un-anchored reviewer: "approve", no blocking)
+Fixed, each with a test case:
+- the app's 180 s host clock also counted the clone (a slow clone read as `omni_host_offline`):
+  the clock is gone and the wrapper's handoff timeout ends that wait;
+- one failed Sandbox call during the host wait failed the attempt: now tolerated as in the poll;
+- a 401/403 from Omnigent looked like "not online yet": it now fails at once.
+
+Documented: the check-to-launch moment and the server's fetch-time edits (above), and the
+wrapper, not the app, still posting the task (see "Design choices").
 
 ## Pitfalls
 - `GET /v1/sessions/<id>/agent/contents` answers `application/gzip`: read it as bytes, never
