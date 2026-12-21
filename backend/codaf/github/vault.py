@@ -37,6 +37,10 @@ class GitHubUnconfiguredError(GitHubAuthError):
     """Raised when CODAF_GITHUB_CLIENT_ID is not configured on the runtime."""
 
 
+class GitHubAlreadyConnectedError(GitHubAuthError):
+    """Raised when a sign-in starts while the vault already holds a token (#220)."""
+
+
 _PLACEHOLDER_GITHUB_CLIENT_IDS = frozenset(
     {"", "unconfigured", "codaf-app", "codaf-unconfigured"}
 )
@@ -172,6 +176,9 @@ class GitHubTokenVault:
                 "GitHub OAuth App is not configured. Set CODAF_GITHUB_CLIENT_ID "
                 "(a GitHub OAuth App client ID with Device Flow enabled) and redeploy."
             )
+        if self._token is not None:
+            # Its polls could only answer "already authenticated": disconnect first
+            raise GitHubAlreadyConnectedError("GitHub is already connected.")
         self._validate_scopes(scopes)
         url = f"{web_base_url(self._host)}/login/device/code"
         with translate_transport_errors("device flow start"):

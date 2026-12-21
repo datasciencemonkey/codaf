@@ -18,7 +18,12 @@ from codaf.github.errors import (
     GitHubTransportError,
 )
 from codaf.github.service import TicketService
-from codaf.github.vault import GitHubAuthError, GitHubTokenVault, GitHubUnconfiguredError
+from codaf.github.vault import (
+    GitHubAlreadyConnectedError,
+    GitHubAuthError,
+    GitHubTokenVault,
+    GitHubUnconfiguredError,
+)
 from codaf.llm.client import MockLLMClient
 from codaf.memory.preferences import PreferenceStore
 
@@ -84,11 +89,13 @@ async def github_auth_status(request: Request) -> dict[str, Any]:
 
 @router.post("/api/github/auth/start")
 async def github_auth_start(request: Request) -> dict[str, Any]:
-    """Owner-guarded initiation of in-memory GitHub device flow."""
+    """Owner-guarded initiation of in-memory GitHub device flow (409 while already connected)."""
     try:
         return await _get_vault(request).start_device_flow()
     except GitHubUnconfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except GitHubAlreadyConnectedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except _RETRYABLE_GITHUB_ERRORS as exc:
         raise _upstream_http_exception(exc, action="starting sign-in") from exc
     except GitHubAuthError as exc:

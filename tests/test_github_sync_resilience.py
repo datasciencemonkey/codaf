@@ -406,6 +406,22 @@ async def test_device_flow_existing_400_and_503_semantics_unchanged(
         assert unconfigured.status_code == 503
 
 
+async def test_device_flow_start_answers_already_connected_without_asking_github(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    # #220: a held token means there is nothing to start; a new flow's polls could only fail
+    upstream = _DeviceFlowUpstream()
+    upstream.fail["/login/device/code"] = lambda request: pytest.fail("asked GitHub anyway")
+    vault = _device_vault(upstream)
+    vault.set_token_for_testing(SECRET_TOKEN)
+    client, headers = _app_client(db_conn, vault)
+    async with client:
+        resp = await client.post("/api/github/auth/start", headers=headers)
+    assert (resp.status_code, resp.json()["detail"]) == (409, "GitHub is already connected.")
+    assert vault.status()["authenticated"] is True
+    _assert_secret_free(resp)
+
+
 # --------------------------------------------------------------------------------------------
 # Typed error taxonomy & safe header parsing (unit level)
 # --------------------------------------------------------------------------------------------

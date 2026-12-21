@@ -161,6 +161,7 @@ async def test_github_vault_keeps_device_code_server_side_and_refuses_session_sw
 
     vault = GitHubTokenVault(client_id="Iv1.test", transport=httpx.MockTransport(handler))
     started = await vault.start_device_flow()
+    started2 = await vault.start_device_flow()
     assert "flow_id" in started
     assert "device_code" not in started
 
@@ -171,7 +172,6 @@ async def test_github_vault_keeps_device_code_server_side_and_refuses_session_sw
     done = await vault.poll_device_flow(started["flow_id"])
     assert done["status"] == "authenticated"
 
-    # Attempting to poll another flow while already authenticated MUST fail (no session swap!)
-    started2 = await vault.start_device_flow()
+    # Polling another flow while already authenticated MUST fail (no session swap!)
     with pytest.raises(GitHubAuthError, match="already authenticated"):
         await vault.poll_device_flow(started2["flow_id"])
