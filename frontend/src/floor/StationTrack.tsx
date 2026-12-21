@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import type { RunView } from "../api/types";
-import { STATIONS, trackOf } from "./runsModel";
+import { STATIONS, trackOf, type GitHubState } from "./runsModel";
 import { MarkShape } from "./StateMark";
 import "./runs.styles.css";
 
@@ -34,6 +34,7 @@ export function StationTrack({
   now,
   eventCount = run.event_count,
   labelled = false,
+  github,
 }: {
   run: TrackRun;
   now: number;
@@ -41,8 +42,10 @@ export function StationTrack({
   eventCount?: number;
   /** Name every station under the track (the focused bay). */
   labelled?: boolean;
+  /** The install's GitHub, for what a run held for it says (#258). */
+  github?: GitHubState | null;
 }) {
-  const track = trackOf({ ...run, event_count: eventCount }, now);
+  const track = trackOf({ ...run, event_count: eventCount }, now, github);
   const g = labelled ? LABELLED : ROW;
   const x = (i: number) => g.pad + i * g.pitch;
   const width = g.pad * 2 + 4 * g.pitch;

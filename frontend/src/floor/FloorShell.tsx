@@ -220,12 +220,14 @@ export function FloorShell() {
                 <Floor
                   session={session}
                   view={runs.view}
+                  repos={model.repos}
                   working={model.working}
                   shipped={model.shipped}
                   stopped={model.stopped}
                   route={route}
                   now={now}
                   allowedHosts={allowedHosts}
+                  github={connections.view?.github.state ?? null}
                 />
               )}
             </>

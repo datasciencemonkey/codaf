@@ -28,6 +28,12 @@ const BEAT = BEAT_MS / 1000;
 export const LAUNCH_TTL_MS = 10_000;
 /** A spawned bay's outline under reduced motion (§4.2 #2). */
 export const SPAWN_OUTLINE_MS = 1_000;
+/**
+ * A run that needs the owner for these reasons did not turn to them: a stopped run brings its
+ * own card, and one held for GitHub waits on the Next line's Connect (#258).
+ */
+const NOT_A_TURN: ReadonlySet<string> = new Set(["stopped", "connect_github"]);
+
 /** A bay that turned to the owner keeps the Lava colour this long, then is ink again (§4.2 #8). */
 export const TURN_MS = 2_000;
 
@@ -229,7 +235,7 @@ export function planMotion(before: FloorSnapshot, after: FloorSnapshot, launched
     if (was.kind === "bay" && node.kind === "shipped") plan.ships.push({ key: node.key, sweep: false, delay: 0 });
     if (runIdOf(node.key) !== null) {
       if (was.state !== undefined && was.state !== "failed" && node.state === "failed") plan.stops.push(node.key);
-      if (!was.needs && node.needs && node.needs !== "stopped") plan.turns.push(node.key);
+      if (!was.needs && node.needs && !NOT_A_TURN.has(node.needs)) plan.turns.push(node.key);
     }
   }
 

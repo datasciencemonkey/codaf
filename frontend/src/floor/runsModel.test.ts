@@ -7,6 +7,7 @@ import { announcement, lanesOf, ordinal, repoChips, trackOf } from "./runsModel"
 // what that says in words; the repo chips and lanes (D1); what a live region announces.
 
 const ago = (ms: number) => new Date(FAKE_NOW - ms).toISOString();
+const counts = (over: Parameters<typeof fakeRepoSummary>[0]) => ({ ...fakeRepoSummary(over), unfinished: 0 });
 
 describe("trackOf", () => {
   it("puts a run on the station it reached, drawn with its state's mark and said in words", () => {
@@ -24,6 +25,11 @@ describe("trackOf", () => {
       [{ state: "running", stage: "working", event_count: 1, attempt: 2 }, 2, "working", "Working · 1 event · 2nd try"],
       // Still running in its Sandbox, but it cannot finish until the owner signs in again
       [{ state: "running", stage: "working", needs_you: { reason: "sign_in", approval_ids: [] } }, 2, "working", "Working · sign in to finish"],
+      // "Waiting for you" only while the server says something waits (the Next line counts the
+      // same): a run tried again stays needs_human with nothing asked of the owner (#260), and an
+      // answered or fully decided pause resumes on the worker's next tick
+      [{ state: "needs_human", stage: "working", needs_you: null }, 2, "stopped", "Stopped at Working"],
+      [{ state: "awaiting_input", stage: "working", needs_you: null }, 2, "starting", "Resuming"],
     ];
     for (const [over, reached, mark, caption] of cases) {
       const track = trackOf(fakeRunView(over), FAKE_NOW);
@@ -32,6 +38,18 @@ describe("trackOf", () => {
     expect(trackOf(fakeRunView({ state: "publishing", stage: "publishing" }), FAKE_NOW).label).toBe(
       "Station 4 of 5: Publishing"
     );
+  });
+
+  it("says a queued run is held for GitHub, and what the owner can do about it (#258)", () => {
+    const held = (attempt = 1) =>
+      fakeRunView({ state: "queued", stage: "queued", queue_position: 1, attempt, needs_you: { reason: "connect_github", approval_ids: [] } });
+    const caption = (run: RunView, github?: Parameters<typeof trackOf>[2]) => trackOf(run, FAKE_NOW, github).caption;
+    expect(trackOf(held(), FAKE_NOW, "disconnected").mark).toBe("queued");
+    expect(caption(held(), "disconnected")).toBe("Waiting for GitHub. Connect it to start.");
+    expect(caption(held(2), "pending")).toBe("Waiting for GitHub · 2nd try. Connect it to start.");
+    // The owner can't connect a GitHub this install has no client for (start answers 503)
+    expect(caption(held(), "not_set_up")).toBe("Waiting for GitHub. It isn't set up on this install.");
+    expect(caption(held())).toBe("Waiting for GitHub.");
   });
 
   it("goes quiet after a minute with no event, only while working", () => {
@@ -52,7 +70,7 @@ describe("ordinal", () => {
 });
 
 describe("repoChips", () => {
-  const repos = ["a/1", "a/2", "a/3", "a/4", "a/5", "a/6", "a/7"].map((repo) => fakeRepoSummary({ repo }));
+  const repos = ["a/1", "a/2", "a/3", "a/4", "a/5", "a/6", "a/7"].map((repo) => counts({ repo }));
 
   it("shows five repos, folds the rest, and keeps the selected one in view", () => {
     const plain = repoChips(repos, null);
@@ -68,9 +86,9 @@ describe("repoChips", () => {
 describe("lanesOf", () => {
   it("gives each repo a lane in chip order; a lane with nothing to do starts collapsed", () => {
     const repos = [
-      fakeRepoSummary({ repo: "acme/mcp", needs_you: 1, working: 0, shipped: 1 }),
-      fakeRepoSummary({ repo: "acme/connector", needs_you: 0, working: 1, shipped: 0 }),
-      fakeRepoSummary({ repo: "acme/share", needs_you: 0, working: 0, shipped: 1 }),
+      counts({ repo: "acme/mcp", needs_you: 1, working: 0, shipped: 1 }),
+      counts({ repo: "acme/connector", needs_you: 0, working: 1, shipped: 0 }),
+      counts({ repo: "acme/share", needs_you: 0, working: 0, shipped: 1 }),
     ];
     const working = [fakeRunView({ run_id: "w", repo: "acme/connector" })];
     const shipped = [
@@ -102,6 +120,11 @@ describe("announcement", () => {
     expect(announcement(null, fakeRunView({ state: "queued" }))).toBe("Run 08 added for acme/connector.");
     expect(announcement(running, { ...running, state: "awaiting_input", needs_you: { reason: "approval", approval_ids: ["command:1"] } })).toBe(
       "Run 08 is waiting for you."
+    );
+    // A queued run held for GitHub (an app restart disconnects it, #258) is not the owner's turn
+    const queued = fakeRunView({ state: "queued", stage: "queued" });
+    expect(announcement(queued, { ...queued, needs_you: { reason: "connect_github", approval_ids: [] } })).toBe(
+      "Run 08 is waiting for GitHub."
     );
     expect(announcement(running, { ...running, sandbox: { name: "pf-run-08", state: "running", url: "https://x.example/sb", deleted_at: null } })).toBe(
       "Run 08: its Sandbox is ready."

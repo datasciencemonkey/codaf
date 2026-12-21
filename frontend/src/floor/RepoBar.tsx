@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { RepoSummary } from "../api/types";
 import type { FloorGroup } from "./floorRoute";
-import { repoChips } from "./runsModel";
+import { repoChips, type RepoCounts } from "./runsModel";
 import { MarkShape } from "./StateMark";
 import "./runs.styles.css";
 
@@ -21,10 +20,8 @@ function WaitingDot() {
   );
 }
 
-const unfinished = (r: RepoSummary) => r.needs_you + r.working;
-
-function Chip({ repo, pressed, onSelect }: { repo: RepoSummary; pressed: boolean; onSelect(repo: string): void }) {
-  const n = unfinished(repo);
+function Chip({ repo, pressed, onSelect }: { repo: RepoCounts; pressed: boolean; onSelect(repo: string): void }) {
+  const n = repo.unfinished;
   return (
     <button
       type="button"
@@ -42,7 +39,7 @@ function Chip({ repo, pressed, onSelect }: { repo: RepoSummary; pressed: boolean
   );
 }
 
-function MoreRepos({ repos, onSelect }: { repos: RepoSummary[]; onSelect(repo: string): void }) {
+function MoreRepos({ repos, onSelect }: { repos: RepoCounts[]; onSelect(repo: string): void }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -97,14 +94,14 @@ export function RepoBar({
   onSelect,
   onGroup,
 }: {
-  repos: RepoSummary[];
+  repos: RepoCounts[];
   selected: string | null;
   group: FloorGroup;
   onSelect(repo: string | null): void;
   onGroup(group: FloorGroup): void;
 }) {
   const { visible, overflow } = repoChips(repos, selected);
-  const total = repos.reduce((n, r) => n + unfinished(r), 0);
+  const total = repos.reduce((n, r) => n + r.unfinished, 0);
   return (
     <div className="fp-repobar" data-flip="repobar">
       <div className="fp-chips" role="group" aria-label="Show runs for">

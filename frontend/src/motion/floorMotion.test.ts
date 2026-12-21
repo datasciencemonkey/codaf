@@ -146,9 +146,12 @@ describe("planMotion", () => {
     const before = snap([
       { key: "run:a", kind: "bay", rect: box(300, 80) },
       { key: "card:q", kind: "card", rect: box(100, 120) },
+      { key: "run:held", kind: "bay", rect: box(540, 80) },
     ]);
     const after = snap([
       { key: "run:a", kind: "bay", rect: box(440, 80), needs: "question" },
+      // Held for GitHub (#258): the Next line's Connect is the one next action, not this bay
+      { key: "run:held", kind: "bay", rect: box(680, 80), needs: "connect_github" },
       { key: "card:q", kind: "card", rect: box(100, 120) },
       { key: "card:new", kind: "card", rect: box(232, 120) },
       { key: "card:stopped:s", kind: "stop-card", rect: box(364, 60) },

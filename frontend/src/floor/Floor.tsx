@@ -5,7 +5,7 @@ import { RepoBar } from "./RepoBar";
 import { RepoLane } from "./RepoLane";
 import { RunBay } from "./RunBay";
 import { ShippedList, StoppedList, WorkingBays, type ListContext } from "./RunLists";
-import { lanesOf, orderRepos } from "./runsModel";
+import { lanesOf, orderRepos, type GitHubState, type RepoCounts } from "./runsModel";
 import { Section } from "./Section";
 import { ShippedRow, StoppedRow } from "./ShippedRow";
 import type { FloorRouteState } from "./useFloorRoute";
@@ -31,21 +31,25 @@ const SHIPPED_PREVIEW = 5;
 export interface FloorProps {
   session: Session;
   view: RunsView | null;
+  /** Each repo's counts as these sections draw them (`floorModel`). */
+  repos: RepoCounts[];
   working: RunView[];
   shipped: RunView[];
   stopped: RunView[];
   route: FloorRouteState;
   now: number;
   allowedHosts: readonly string[];
+  /** `ConnectionsView.github.state`: what a run held for GitHub says it needs (#258). */
+  github?: GitHubState | null;
 }
 
-export function Floor({ session, view, working, shipped, stopped, route, now, allowedHosts }: FloorProps) {
+export function Floor({ session, view, repos: counts, working, shipped, stopped, route, now, allowedHosts, github }: FloorProps) {
   const { focusedRunId, repoFilter, group, navigate } = route;
   const actions = useBayActions(session);
   const history = useShippedHistory();
   const said = useRunAnnouncer(view?.runs);
   const live = useRef<HTMLParagraphElement | null>(null);
-  const repos = useMemo(() => orderRepos(view?.repos ?? []), [view?.repos]);
+  const repos = useMemo(() => orderRepos(counts), [counts]);
 
   const inRepo = (list: RunView[]) => (repoFilter ? list.filter((r) => r.repo === repoFilter) : list);
   const groups = { working: inRepo(working), shipped: inRepo(shipped), stopped: inRepo(stopped) };
@@ -72,6 +76,7 @@ export function Floor({ session, view, working, shipped, stopped, route, now, al
     focusedRunId,
     busyRunId: actions.busyRunId,
     showRepo: true,
+    github,
     onFocus: (runId) => navigate({ focusedRunId: runId }),
     onCancel: actions.cancel,
     onRetry: actions.retry,
@@ -157,6 +162,7 @@ function OrphanBay({ run, ctx }: { run: RunView; ctx: ListContext }) {
     allowedHosts: ctx.allowedHosts,
     focused: true,
     showRepo: true,
+    github: ctx.github,
     onFocus: ctx.onFocus,
     onCancel: ctx.onCancel,
     onRetry: ctx.onRetry,

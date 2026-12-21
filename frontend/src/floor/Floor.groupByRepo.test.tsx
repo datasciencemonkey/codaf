@@ -43,12 +43,13 @@ describe("Floor grouped and filtered by repo", () => {
 
     renderFloor(createFakeApi("multiRepo"));
     await settled();
-    // Ordered by what needs the owner, then what is working; each counts its unfinished runs
+    // Ordered by what needs the owner (its cards and stopped runs in Needs you: acme/share's is
+    // the proposal), then what is working; each counts its unfinished runs once
     expect(within(chips()!).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
-      "All repos: 8 unfinished",
-      "acme/mcp-server: 4 unfinished, needs you",
-      "acme/connector: 3 unfinished, needs you",
-      "acme/share: 1 unfinished",
+      "All repos: 6 unfinished",
+      "acme/connector: 2 unfinished, needs you",
+      "acme/mcp-server: 3 unfinished, needs you",
+      "acme/share: 1 unfinished, needs you",
     ]);
     const before = needsCount();
     fireEvent.click(within(chips()!).getByRole("button", { name: /^acme\/share/ }));

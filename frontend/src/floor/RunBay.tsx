@@ -6,9 +6,8 @@ import { AgentText } from "./ApprovalCard";
 import { CellGlyph } from "./CellGlyph";
 import { RunDetail } from "./RunDetail";
 import { RunLinks } from "./RunLinks";
-import { bayLabel, shortDuration } from "./runsModel";
+import { bayLabel, runMark, shortDuration, type GitHubState } from "./runsModel";
 import { StationTrack } from "./StationTrack";
-import { stateMarkOf } from "./StateMark";
 import "./runs.styles.css";
 
 /**
@@ -35,6 +34,8 @@ export interface BayProps extends BayHandlers {
   focused: boolean;
   /** Left out inside a repo lane, so what the run checks gets the room. */
   showRepo: boolean;
+  /** The install's GitHub (`ConnectionsView.github.state`): what a run held for it says. */
+  github?: GitHubState | null;
 }
 
 /** The bay number, mono; "Run" is there for a screen reader. */
@@ -69,7 +70,7 @@ export function BayOpen({ run, showRepo, focused, detailId, onFocus }: Pick<BayP
 /** When it last did something; focused, how long it has been at it, and the close button. */
 export function BayWhen({ run, now, focused, at, onFocus }: Pick<BayProps, "run" | "now" | "focused" | "onFocus"> & { at: string | null }) {
   if (focused) {
-    const { word } = stateMarkOf(run.state);
+    const { word } = runMark(run);
     const ended = run.ended_at ? formatRelativeTime(run.ended_at, now) : null;
     const since = Date.parse(run.started_at ?? run.created_at);
     const how = ended ?? (Number.isNaN(since) ? null : shortDuration(now - since));
@@ -142,7 +143,7 @@ export function BayAction({ run, onCancel, onRetry, busy }: Pick<BayProps, "run"
   return null;
 }
 
-export function RunBay({ run, now, allowedHosts, focused, showRepo, onFocus, onCancel, onRetry, busy }: BayProps) {
+export function RunBay({ run, now, allowedHosts, focused, showRepo, github, onFocus, onCancel, onRetry, busy }: BayProps) {
   const detailId = useId();
   const { rowRef, detailRef } = useBayFocus(focused);
   return (
@@ -171,12 +172,13 @@ export function RunBay({ run, now, allowedHosts, focused, showRepo, onFocus, onC
           run={run}
           now={now}
           allowedHosts={allowedHosts}
+          github={github}
           action={<BayAction run={run} onCancel={onCancel} onRetry={onRetry} busy={busy} />}
         />
       ) : (
         <>
           <span className="fp-run-track">
-            <StationTrack run={run} now={now} />
+            <StationTrack run={run} now={now} github={github} />
           </span>
           <span className="fp-run-foot">
             <RunLinks sandbox={run.sandbox} omniSession={run.omni_session} traceUrl={run.trace_url} allowedHosts={allowedHosts} />
