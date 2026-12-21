@@ -15,8 +15,9 @@ editing ``runtime.py``:
   for "no publisher" (today's default). Provider ``codaf.publisher.run_publisher`` (#145):
   BundleChecker, then the PR in-process through the GitHub token vault.
 * ``main_agent``: a ``MainAgent`` (``codaf.interfaces.main_agent``), or None for "the chat turn
-  route keeps ``llm/orchestrator.py``" (today's default). Provider ``codaf.agentbricks`` (#182):
-  the embedded Agent Bricks ``DurableAgentServer`` agent when ``CODAF_MAIN_AGENT=agentbricks``.
+  route keeps ``llm/orchestrator.py``" (only with ``CODAF_MAIN_AGENT=orchestrator``). Provider
+  ``codaf.agentbricks`` (#182): the embedded Agent Bricks ``DurableAgentServer`` agent, the
+  default since #257.
   Built last; gets ``a2ui_engine``, ``genie`` and the ``orchestrator`` it reaches parity with.
 
 Slots are built in ``COMPONENT_SLOTS`` order. Each factory receives a ``ComponentContext``

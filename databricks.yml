@@ -27,8 +27,8 @@ variables:
     description: "CoDAF build variant ('marketplace' or 'dev')"
     default: marketplace
   main_agent:
-    description: "Chat main agent: 'orchestrator' (llm/orchestrator.py) or 'agentbricks' (embedded Agent Bricks DurableAgentServer, #182). Marketplace stays 'orchestrator' until parity is verified live"
-    default: orchestrator
+    description: "Chat main agent: 'agentbricks' (embedded Agent Bricks DurableAgentServer, #182), the only main agent on every target (#257). 'orchestrator' (llm/orchestrator.py) remains only until it retires"
+    default: agentbricks
   worker_mode:
     description: "How a Sandbox run's agent runs: 'headless' (claude -p) or 'omni' (an Omnigent session in its Sandbox with a session link, #217; claude only). 'omni' on dev; Marketplace stays 'headless' until it is verified there"
     default: headless
@@ -129,7 +129,6 @@ targets:
   dev:
     mode: development
     variables:
-      main_agent: agentbricks
       worker_mode: omni
     sync:
       include:
@@ -152,7 +151,7 @@ targets:
       enable_terminal: "false"
       auto_install_ug: "false"
       build_variant: "marketplace"
-      main_agent: "orchestrator"
+      main_agent: "agentbricks"
       worker_mode: "headless"
     sync:
       include:

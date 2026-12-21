@@ -17,8 +17,9 @@ _APP_HOST_WS_ID_RE = re.compile(r"-(\d+)\.[a-z0-9-]+\.databricksapps\.com$", re.
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 
-# #182: `orchestrator` = llm/orchestrator.py (default, Marketplace); `agentbricks` = the embedded
-# Agent Bricks DurableAgentServer main agent (codaf.agentbricks).
+# #182 / #257: `agentbricks` = the embedded Agent Bricks DurableAgentServer main agent
+# (codaf.agentbricks), the default on every target; `orchestrator` = llm/orchestrator.py, kept only
+# until it retires (#257 PR B).
 MAIN_AGENT_CHOICES: tuple[str, ...] = ("orchestrator", "agentbricks")
 # #217: how a Sandbox run's agent runs: `claude -p` (headless) or an Omnigent session (omni).
 WORKER_MODE_CHOICES: tuple[str, ...] = ("headless", "omni")
@@ -93,7 +94,7 @@ class Settings:
     enable_terminal: bool = False
     enable_omnigent_host: bool = False
     # #182: the chat main agent behind POST /api/a2ui/turn (MAIN_AGENT_CHOICES).
-    main_agent: str = "orchestrator"
+    main_agent: str = "agentbricks"
     # #217: CODAF_WORKER_MODE (WORKER_MODE_CHOICES). The dev target runs omni.
     worker_mode: str = "headless"
 
@@ -215,7 +216,7 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
     default_local_exec = dev_mode or build_variant != "marketplace"
     enable_terminal = _parse_bool(source.get("CODAF_ENABLE_TERMINAL"), default=default_local_exec)
     enable_omnigent_host = _parse_bool(source.get("CODAF_ENABLE_OMNIGENT_HOST"), default=False)
-    main_agent = (source.get("CODAF_MAIN_AGENT") or "orchestrator").strip().lower()
+    main_agent = (source.get("CODAF_MAIN_AGENT") or "agentbricks").strip().lower()
     if main_agent not in MAIN_AGENT_CHOICES:
         raise ConfigurationError(
             f"CODAF_MAIN_AGENT must be one of {', '.join(MAIN_AGENT_CHOICES)} (got {main_agent!r})"

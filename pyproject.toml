@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "codaf"
 version = "0.1.0"
 description = "CoDA Factory (CoDAF) — Personal AI workstation & software delivery factory on Databricks Apps"
-readme = "AGENTS.md"
+readme = "README.md"
 requires-python = ">=3.11,<3.13"
 dependencies = [
     "anthropic>=2.0.0,<3.0.0",

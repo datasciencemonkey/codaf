@@ -7,7 +7,8 @@ Lakebase in the ``agentbricks`` schema (``codaf.agentbricks.store``). See
 ``project-knowhow/agentbricks-main-agent-182.md``.
 
 This module is the ``main_agent`` slot provider. It stays import-light: the agent stack (Agents
-SDK, SQLAlchemy, AgentKit) is imported only when ``CODAF_MAIN_AGENT=agentbricks`` selects it.
+SDK, SQLAlchemy, AgentKit) is imported only when the slot is built (``CODAF_MAIN_AGENT`` defaults
+to ``agentbricks`` since #257).
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from codaf.interfaces.components import SLOT_MAIN_AGENT, ComponentContext, Compo
 
 def build_main_agent(ctx: ComponentContext) -> Any:
     """The ``main_agent`` slot: the embedded agent when selected, else None (the orchestrator)."""
-    if getattr(ctx.settings, "main_agent", "orchestrator") != "agentbricks":
+    if getattr(ctx.settings, "main_agent", "agentbricks") != "agentbricks":
         return None
     if ctx.orchestrator is None or ctx.a2ui_engine is None:
         raise ValueError("main_agent needs ComponentContext.orchestrator and .a2ui_engine")

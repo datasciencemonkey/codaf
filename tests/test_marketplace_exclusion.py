@@ -18,6 +18,7 @@ def _copy_minimal_repo(tmp_path: Path) -> Path:
     (root / "frontend").mkdir(parents=True)
     shutil.copy(REPO_ROOT / "databricks.yml", root / "databricks.yml")
     shutil.copy(REPO_ROOT / "app.yaml", root / "app.yaml")
+    shutil.copy(REPO_ROOT / "pyproject.toml", root / "pyproject.toml")
     (root / "uv.lock").write_text(
         'url = "https://files.pythonhosted.org/packages/x/foo-1.0.whl"\n'
     )
@@ -520,8 +521,8 @@ def test_audit_requires_the_app_source_path_wired_exactly_once(tmp_path: Path) -
         )
 
 
-def test_audit_keeps_the_orchestrator_main_agent_on_marketplace(tmp_path: Path) -> None:
-    """#182: CODAF_MAIN_AGENT is wired once; Marketplace (DAB and app.yaml) stays orchestrator."""
+def test_audit_pins_the_agentbricks_main_agent_on_marketplace(tmp_path: Path) -> None:
+    """#257: CODAF_MAIN_AGENT is wired once; Marketplace (DAB and app.yaml) runs agentbricks."""
     root = _copy_minimal_repo(tmp_path)
     original = (root / "databricks.yml").read_text()
     original_app_yaml = (root / "app.yaml").read_text()
@@ -529,11 +530,11 @@ def test_audit_keeps_the_orchestrator_main_agent_on_marketplace(tmp_path: Path) 
     def _env(d: dict) -> list:
         return d["resources"]["apps"]["codaf_app"]["config"]["env"]
 
-    def _marketplace_agentbricks(d: dict) -> None:
-        d["targets"]["marketplace"]["variables"]["main_agent"] = "agentbricks"
+    def _marketplace_orchestrator(d: dict) -> None:
+        d["targets"]["marketplace"]["variables"]["main_agent"] = "orchestrator"
 
-    def _default_agentbricks(d: dict) -> None:
-        d["variables"]["main_agent"]["default"] = "agentbricks"
+    def _default_orchestrator(d: dict) -> None:
+        d["variables"]["main_agent"]["default"] = "orchestrator"
 
     def _unknown_on_dev(d: dict) -> None:
         d["targets"]["dev"].setdefault("variables", {})["main_agent"] = "langgraph"
@@ -544,7 +545,7 @@ def test_audit_keeps_the_orchestrator_main_agent_on_marketplace(tmp_path: Path) 
     def _duplicate(d: dict) -> None:
         _env(d).insert(0, {"name": "CODAF_MAIN_AGENT", "value": "agentbricks"})
 
-    for mutate in (_marketplace_agentbricks, _default_agentbricks, _unknown_on_dev, _drop,
+    for mutate in (_marketplace_orchestrator, _default_orchestrator, _unknown_on_dev, _drop,
                    _duplicate):
         (root / "databricks.yml").write_text(original)
         _rewrite_dab(root, mutate)
@@ -557,9 +558,33 @@ def test_audit_keeps_the_orchestrator_main_agent_on_marketplace(tmp_path: Path) 
     (root / "databricks.yml").write_text(original)
     assert audit_repo(root) == []
     (root / "app.yaml").write_text(
-        original_app_yaml + "  - name: CODAF_MAIN_AGENT\n    value: agentbricks\n"
+        original_app_yaml + "  - name: CODAF_MAIN_AGENT\n    value: orchestrator\n"
     )
     assert any("CODAF_MAIN_AGENT" in e for e in audit_repo(root))
+
+
+def test_audit_requires_the_agent_bricks_packages_as_runtime_dependencies(tmp_path: Path) -> None:
+    """#257: Marketplace runs the Agent Bricks main agent, so its packages ship as runtime deps."""
+    root = _copy_minimal_repo(tmp_path)
+    pyproject = root / "pyproject.toml"
+    text = pyproject.read_text()
+    line = next(ln for ln in text.splitlines() if ln.strip().startswith('"databricks-agentbricks'))
+    pyproject.write_text(text.replace(line + "\n", "").replace('dev = [\n', f"dev = [\n{line}\n"))
+    assert any("databricks-agentbricks" in e for e in audit_repo(root))
+    # A marker that skips the Apps runtime (Linux, Python 3.11) is not a runtime dependency
+    pyproject.write_text(text.replace(line, line.replace('",', '; sys_platform == \'win32\'",')))
+    assert any("databricks-agentbricks" in e for e in audit_repo(root))
+    pyproject.unlink()
+    assert "Missing root pyproject.toml" in audit_repo(root)
+
+
+def test_audit_requires_the_project_readme_in_the_marketplace_sync(tmp_path: Path) -> None:
+    """#257: building the project needs [project].readme, so the Marketplace target syncs it."""
+    root = _copy_minimal_repo(tmp_path)
+    pyproject = root / "pyproject.toml"
+    text = pyproject.read_text()
+    pyproject.write_text(text.replace('readme = "README.md"', 'readme = "AGENTS.md"'))
+    assert any("readme" in e and "AGENTS.md" in e for e in audit_repo(root))
 
 
 # --- #195 / PartyFact §11, §20 item 5: the release tag tree, read with `git ls-tree -r <ref>` ---

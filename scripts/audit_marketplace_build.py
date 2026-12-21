@@ -7,6 +7,7 @@ from __future__ import annotations
 import fnmatch
 import re
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -50,10 +51,14 @@ STAGED_TEXT_SUFFIXES = frozenset(
 
 # enable_terminal is covered by OFF_ON_EVERY_TARGET below.
 MARKETPLACE_OPT_IN_VARIABLES = ("auto_install_ug",)
-MARKETPLACE_PINNED_VARIABLES = {"build_variant": "marketplace", "main_agent": "orchestrator"}
-# #182: the chat main agent. Default and Marketplace stay "orchestrator"; dev may opt in.
+MARKETPLACE_PINNED_VARIABLES = {"build_variant": "marketplace", "main_agent": "agentbricks"}
+# #182 / #257: the chat main agent. Default and Marketplace are "agentbricks".
 MAIN_AGENT_VARIABLE = ("main_agent", "CODAF_MAIN_AGENT")
 MAIN_AGENT_CHOICES = ("orchestrator", "agentbricks")
+# #257: the packages the Agent Bricks main agent imports at boot. They must be unconditional
+# [project].dependencies (no environment marker), not a dependency group or an extra.
+MAIN_AGENT_PACKAGES = ("databricks-agentbricks", "openai-agents")
+_REQUIREMENT_NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 # #136 / PartyFact §11, §19: these stay "false" on EVERY target (default and overrides),
 # each wired to the app env var it controls so the app never falls back to code defaults.
 OFF_ON_EVERY_TARGET = {
@@ -128,8 +133,8 @@ def _audit_main_agent(dab: dict[str, Any]) -> list[str]:
     var_name, env_name = MAIN_AGENT_VARIABLE
     errors: list[str] = []
     spec = (dab.get("variables") or {}).get(var_name)
-    if not isinstance(spec, dict) or str(spec.get("default")).strip() != "orchestrator":
-        errors.append(f'databricks.yml variables.{var_name}.default must be "orchestrator"')
+    if not isinstance(spec, dict) or str(spec.get("default")).strip() != "agentbricks":
+        errors.append(f'databricks.yml variables.{var_name}.default must be "agentbricks"')
     for target_name, target in (dab.get("targets") or {}).items():
         overrides = (target or {}).get("variables") or {}
         if var_name in overrides and str(overrides[var_name]).strip() not in MAIN_AGENT_CHOICES:
@@ -148,6 +153,35 @@ def _audit_main_agent(dab: dict[str, Any]) -> list[str]:
                 f"databricks.yml resources.apps.{app_name}.config.env must set {env_name} "
                 f"exactly once, to ${{var.{var_name}}}"
             )
+    return errors
+
+
+def _audit_pyproject(pyproject_text: str | None, dab: dict[str, Any]) -> list[str]:
+    """The project builds from the Marketplace sync and installs the main agent's packages."""
+    if pyproject_text is None:
+        return ["Missing root pyproject.toml"]
+    project = tomllib.loads(pyproject_text).get("project") or {}
+    names = set()
+    for dep in project.get("dependencies") or []:
+        match = _REQUIREMENT_NAME.match(str(dep))
+        if match and ";" not in str(dep):
+            names.add(re.sub(r"[-_.]+", "-", match.group(1)).lower())
+    errors = [
+        f"pyproject.toml [project].dependencies must include {pkg} unconditionally (the main "
+        "agent needs it)"
+        for pkg in MAIN_AGENT_PACKAGES
+        if pkg not in names
+    ]
+    # Building the project (hatchling) reads the readme; a file the target excludes breaks it.
+    readme = project.get("readme")
+    readme = readme.get("file") if isinstance(readme, dict) else readme
+    mp = ((dab.get("targets") or {}).get("marketplace")) or {}
+    excludes = [str(p) for p in ((mp.get("sync") or {}).get("exclude") or [])]
+    if isinstance(readme, str) and _matches_any(readme, excludes):
+        errors.append(
+            f"pyproject.toml [project].readme {readme} is excluded from the marketplace sync, so "
+            "the synced project cannot be built"
+        )
     return errors
 
 
@@ -205,9 +239,9 @@ def _audit_app_yaml_flags(app_yaml: dict[str, Any]) -> list[str]:
                 errors.append(f'app.yaml env {env_name} must be "false" when set')
     for e in env:
         if e.get("name") == MAIN_AGENT_VARIABLE[1] and str(e.get("value")).strip() != (
-            "orchestrator"
+            "agentbricks"
         ):
-            errors.append(f'app.yaml env {MAIN_AGENT_VARIABLE[1]} must be "orchestrator" when set')
+            errors.append(f'app.yaml env {MAIN_AGENT_VARIABLE[1]} must be "agentbricks" when set')
     variants = [e for e in env if e.get("name") == "CODAF_BUILD_VARIANT"]
     if len(variants) != 1 or str(variants[0].get("value")).strip().lower() != "marketplace":
         errors.append('app.yaml env must set CODAF_BUILD_VARIANT exactly once, to "marketplace"')
@@ -247,8 +281,10 @@ def stage_marketplace_files(root: Path, dab: dict[str, Any]) -> list[Path]:
     return staged
 
 
-def _audit_config(dab_text: str | None, app_yaml_text: str | None) -> tuple[list[str], dict]:
-    """databricks.yml and app.yaml rules (shared by the working-tree and the git-ref audits)."""
+def _audit_config(
+    dab_text: str | None, app_yaml_text: str | None, pyproject_text: str | None
+) -> tuple[list[str], dict]:
+    """databricks.yml, app.yaml and pyproject.toml rules (the working-tree and git-ref audits)."""
     errors: list[str] = []
 
     # 1. Verify root databricks.yml marketplace target is default & excludes required paths
@@ -291,6 +327,7 @@ def _audit_config(dab_text: str | None, app_yaml_text: str | None) -> tuple[list
         apps = (dab.get("resources") or {}).get("apps") or {}
         if not apps:
             errors.append("databricks.yml must declare resources.apps")
+    errors.extend(_audit_pyproject(pyproject_text, dab))
 
     if app_yaml_text is None:
         errors.append("Missing root app.yaml")
@@ -309,7 +346,9 @@ def _read_optional(path: Path) -> str | None:
 def audit_repo(root: Path) -> list[str]:
     """Return a list of Marketplace compliance errors (empty list == PASS)."""
     errors, dab = _audit_config(
-        _read_optional(root / "databricks.yml"), _read_optional(root / "app.yaml")
+        _read_optional(root / "databricks.yml"),
+        _read_optional(root / "app.yaml"),
+        _read_optional(root / "pyproject.toml"),
     )
     if any(p.name.lower() == "app.yml" for p in root.iterdir() if p.is_file()):
         errors.append("Forbidden app.yml: Databricks Apps reads it too; use app.yaml only")
@@ -515,7 +554,9 @@ def audit_git_ref(root: Path, ref: str) -> list[str]:
         data = by_path.get(rel)
         return None if data is None else data.decode("utf-8", errors="replace")
 
-    errors, _dab = _audit_config(_text("databricks.yml"), _text("app.yaml"))
+    errors, _dab = _audit_config(
+        _text("databricks.yml"), _text("app.yaml"), _text("pyproject.toml")
+    )
     night_owl = FORBIDDEN_CORE_PATTERNS[0][1]
     for mode, sha, rel in entries:
         if mode == "160000":
