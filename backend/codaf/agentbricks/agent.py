@@ -109,6 +109,10 @@ _TERMINAL_POLL_SECONDS = 0.02
 # stored summary (the replay window still covers every unsummarized turn); aclose() likewise.
 _REFRESH_WAIT_SECONDS = 10.0
 _SUMMARY_CALL_TIMEOUT_SECONDS = 30.0
+# Per-operation (connect, read between stream chunks): with one session per owner the runtime
+# runs the owner's turns one at a time, so a stalled gateway stream must not hold the queue for
+# the client's 600 s default.
+_MODEL_TIMEOUT_SECONDS = 120.0
 
 _TOOL_LINE = (
     "2. You ONLY invoke the 8 bounded tools registered for this turn: `list_factories`, "
@@ -213,6 +217,7 @@ class AgentBricksMainAgent:
         self._skills_transport = skills_transport
         self._memory = memory or MemoryPolicy()
         self._refreshes: dict[str, asyncio.Task[None]] = {}  # owner → in-flight summary refresh
+        self._closing = False
         self._openai: openai.AsyncOpenAI | None = None
         self._admitted: dict[str, _TurnState] = {}
         self._stack: contextlib.AsyncExitStack | None = None
@@ -259,7 +264,9 @@ class AgentBricksMainAgent:
             self._stack = stack
 
     async def aclose(self) -> None:
-        # A summary refresh in flight gets a moment to land (an unfinished one is redone later)
+        # No new summary refresh from here on; one in flight gets a moment to land (an unfinished
+        # one is redone by a later turn).
+        self._closing = True
         pending = [t for t in self._refreshes.values() if not t.done()]
         if pending:
             _done, late = await asyncio.wait(pending, timeout=_REFRESH_WAIT_SECONDS)
@@ -516,7 +523,7 @@ class AgentBricksMainAgent:
         """Refresh the owner's summary in the background (the final card does not wait)."""
         owner = state.turn.owner_user
         running = self._refreshes.get(owner)
-        if running is not None and not running.done():
+        if self._closing or (running is not None and not running.done()):
             return
         task = asyncio.create_task(
             self._refresh_summary(state.turn, state.conversation_id, state.token),
@@ -728,7 +735,10 @@ class AgentBricksMainAgent:
         if self._model_factory is not None:
             return self._model_factory(token)
         return OpenAIChatCompletionsModel(
-            model=self._model, openai_client=self._gateway_client().with_options(api_key=token)
+            model=self._model,
+            openai_client=self._gateway_client().with_options(
+                api_key=token, timeout=_MODEL_TIMEOUT_SECONDS
+            ),
         )
 
     def _tools_for(self, state: _TurnState) -> list[FunctionTool]:
