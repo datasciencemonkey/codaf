@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent, type ReactNode } from "react";
+import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { formatRelativeTime } from "../components/RunsPanel";
 import type { ApprovalView, RunView } from "../api/types";
 import { isShowableCommand, type Decision, type DecisionAction } from "../state/approvalDecisions";
@@ -104,14 +104,23 @@ function CardHead({
 function useDecision(onDecide: OnDecide) {
   const [busy, setBusy] = useState<DecisionAction["type"] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // A ref, not `busy`: a hold's timer runs the closure of the render it started in
+  const inFlight = useRef(false);
   const run = async (action: DecisionAction) => {
-    if (busy) return;
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(action.type);
     setError(null);
-    const result = await onDecide(action);
-    // On success the card is replaced by its receipt; on failure it stays, saying why
-    setBusy(null);
-    if (!result.ok) setError(result.error);
+    try {
+      const result = await onDecide(action);
+      // On success the card is replaced by its receipt; on failure it stays, saying why
+      if (!result.ok) setError(result.error);
+    } catch {
+      setError("Couldn't reach PartyFact. Try again.");
+    } finally {
+      inFlight.current = false;
+      setBusy(null);
+    }
   };
   return { busy, error, run };
 }
@@ -152,7 +161,9 @@ function ProposalBody({ approval, allowedHosts }: { approval: ApprovalView; allo
                   ) : (
                     `#${r.issue_number}`
                   )}
-                  {` · ${r.paths.length ? r.paths.join(", ") : "any path"}`}
+                  {" · "}
+                  {/* The paths the approval binds to: shown with any hidden character revealed */}
+                  {r.paths.length ? <AgentText text={r.paths.join(", ")} /> : "any path"}
                   {r.depends_on.length > 0 && ` · after ${r.depends_on.map((d) => `#${d}`).join(", ")}`}
                   {` · about $${r.est_usd.toFixed(2)}`}
                 </span>
@@ -212,7 +223,13 @@ function ToolWriteBody({ approval }: { approval: ApprovalView }) {
   return (
     <>
       <p className="fp-card-meta">
-        {write.mcp_service ? `${write.tool_name} · ${write.mcp_service}` : write.tool_name}
+        <AgentText text={write.tool_name} />
+        {write.mcp_service && (
+          <>
+            {" · "}
+            <AgentText text={write.mcp_service} />
+          </>
+        )}
       </p>
       <AgentBlock>
         <pre className="fp-card-pre">
@@ -228,11 +245,18 @@ function ToolWriteBody({ approval }: { approval: ApprovalView }) {
 
 function FlagBody({ approval }: { approval: ApprovalView }) {
   const flag = approval.flag!;
-  const from = flag.source ? `Content from ${flag.source}` : "Content";
   const score = flag.probability === null ? "" : ` (score ${flag.probability.toFixed(2)})`;
   return (
     <p className="fp-card-text">
-      {`${from} was ${flag.blocked ? "blocked" : "flagged but let through"}${score}.`}
+      {flag.source ? (
+        <>
+          {"Content from "}
+          <AgentText text={flag.source} />
+        </>
+      ) : (
+        "Content"
+      )}
+      {` was ${flag.blocked ? "blocked" : "flagged but let through"}${score}.`}
     </p>
   );
 }

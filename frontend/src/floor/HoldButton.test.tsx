@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HoldButton } from "./HoldButton";
 
@@ -46,7 +46,7 @@ describe("HoldButton", () => {
     expect(button().textContent).toContain("Hold to allow");
   });
 
-  it("lets go without allowing when the pointer is released early", () => {
+  it("lets go without allowing when the pointer is released early, or the button turns off mid-hold", () => {
     const { onConfirm, button } = renderHold();
     fireEvent.pointerDown(button(), { button: 0, pointerType: "touch" });
     act(() => vi.advanceTimersByTime(400));
@@ -54,6 +54,18 @@ describe("HoldButton", () => {
     expect(button().dataset.holding).toBe("false");
     act(() => vi.advanceTimersByTime(1000));
     expect(onConfirm).not.toHaveBeenCalled();
+
+    // Another decision on the card (Deny, tapped by a second finger) disables it: the hold ends
+    const view = render(
+      <HoldButton label="Hold" stepLabel="Allow" confirmLabel="Confirm" onConfirm={onConfirm} disabled={false} />
+    );
+    const other = within(view.container).getByRole("button");
+    fireEvent.pointerDown(other, { button: 0, pointerType: "touch" });
+    act(() => vi.advanceTimersByTime(300));
+    view.rerender(<HoldButton label="Hold" stepLabel="Allow" confirmLabel="Confirm" onConfirm={onConfirm} disabled />);
+    act(() => vi.advanceTimersByTime(1000));
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(other.dataset.holding).toBe("false");
   });
 
   it("takes two presses from the keyboard: Allow, then Confirm allow; Escape steps back", () => {

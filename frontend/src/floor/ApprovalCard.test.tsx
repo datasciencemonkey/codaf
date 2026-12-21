@@ -122,12 +122,14 @@ describe("ApprovalCard", () => {
   });
 
   it("renders hostile agent text as inert text, with hidden characters shown", () => {
-    const hostile = `<img src=x onerror=alert(1)> [click](https://evil.example) **now**${String.fromCodePoint(0x202e)}evil${String.fromCodePoint(0x200b)}`;
+    const hostile = `<img src=x onerror=alert(1)> [click](https://evil.example) **now**${String.fromCodePoint(0x202e)}evil${String.fromCodePoint(0x200b)}${String.fromCodePoint(0xe0041)}`;
     const { container } = renderCard({ ...kind("question"), question: { text: hostile } });
     expect(container.querySelector("img, a, script, strong, em")).toBeNull();
     expect(container.textContent).toContain("<img src=x onerror=alert(1)> [click](https://evil.example) **now**");
     expect(container.textContent).toContain("U+202E");
     expect(container.textContent).toContain("U+200B");
+    // A Unicode tag character, the usual carrier of hidden instructions
+    expect(container.textContent).toContain("U+E0041");
   });
 });
 

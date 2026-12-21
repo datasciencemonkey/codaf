@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { RunView } from "../api/types";
 import type { DecisionAction } from "../state/approvalDecisions";
 import type { ApprovalsState, Receipt } from "../state/useApprovals";
-import { ApprovalCard, StoppedRunCard } from "./ApprovalCard";
+import { AgentText, ApprovalCard, StoppedRunCard } from "./ApprovalCard";
 import { KNOWN_KINDS, cardAnchorId, clock, verbWord } from "./approvalText";
 import { bayNumber } from "./floorModel";
 import { Section } from "./Section";
@@ -65,7 +65,11 @@ function ReceiptRow({ receipt, focus }: { receipt: Receipt; focus: boolean }) {
       {receipt.subject && (
         <>
           {" · "}
-          <span className="fp-receipt-subject">{receipt.subject}</span>
+          <span className="fp-receipt-subject">
+            {receipt.agentWritten ? <AgentText text={receipt.subject} /> : receipt.subject}
+          </span>
+          {/* The one line has no room for the card's tag: it is said, not drawn */}
+          {receipt.agentWritten && <span className="fp-visually-hidden"> (agent-written text)</span>}
         </>
       )}
     </li>

@@ -80,6 +80,14 @@ export function HoldButton({
   };
   useEffect(() => stopTimer, []);
 
+  // Turned off mid-hold (busy, or another decision on the card): the hold and the step end
+  useEffect(() => {
+    if (!inactive) return;
+    stopTimer();
+    setHolding(false);
+    setArmed(false);
+  }, [inactive]);
+
   // An armed step steps back when the owner presses anywhere else (Safari never blurs a button)
   useEffect(() => {
     if (!armed) return;

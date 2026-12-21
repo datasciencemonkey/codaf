@@ -23,6 +23,8 @@ export interface Receipt {
   seq: number | null;
   /** What was decided, in one line: the command, the runs, the tool, the answer. */
   subject: string;
+  /** The subject came from the agent (everything but the owner's own answer). */
+  agentWritten: boolean;
   /** Keeps the receipt where its card was. */
   createdAt: string;
 }
@@ -39,7 +41,8 @@ export interface ApprovalsState extends ViewState<ApprovalView[]> {
 function receiptOf(action: DecisionAction, verb: ReceiptVerb, at: number): Receipt {
   if (action.type === "retry") {
     const run = action.run;
-    return { key: `stopped:${run.run_id}`, verb, at, seq: run.seq, subject: run.title ?? run.intent, createdAt: run.ended_at ?? run.created_at };
+    const subject = run.title ?? run.intent;
+    return { key: `stopped:${run.run_id}`, verb, at, seq: run.seq, subject, agentWritten: true, createdAt: run.ended_at ?? run.created_at };
   }
   const a = action.approval;
   const subject =
@@ -52,7 +55,7 @@ function receiptOf(action: DecisionAction, verb: ReceiptVerb, at: number): Recei
           : a.kind === "tool_write"
             ? (a.tool_write?.tool_name ?? "")
             : "";
-  return { key: a.approval_id, verb, at, seq: a.seq, subject, createdAt: a.created_at };
+  return { key: a.approval_id, verb, at, seq: a.seq, subject, agentWritten: action.type !== "answer", createdAt: a.created_at };
 }
 
 export function useApprovals(session: Session): ApprovalsState {

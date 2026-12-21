@@ -91,7 +91,8 @@ async function plan(api: PartyFactApi, csrf: string, action: DecisionAction): Pr
       }
       // The hash of the text the card displayed, never one taken from anywhere else
       const shown = await sha256Hex(a.command.command);
-      if (!shown || shown !== a.command.command_sha256) return CHANGED;
+      if (shown === null) return "This browser can't check the command, so it can't be allowed here.";
+      if (shown !== a.command.command_sha256) return CHANGED;
       return () => api.runs.approveBlockedCall(runId, requestId, shown, csrf);
     }
     case "run_proposal": {
@@ -125,10 +126,10 @@ function verbOf(action: DecisionAction): ReceiptVerb {
 /** Send one decision. Never rejects: a failure comes back as plain words for the card. */
 export async function decide(api: PartyFactApi, csrf: string, action: DecisionAction): Promise<Decision> {
   if (!csrf) return { ok: false, error: UNREACHABLE };
-  const send = await plan(api, csrf, action);
-  if (typeof send === "string") return { ok: false, error: send };
   let reply: Reply<unknown>;
   try {
+    const send = await plan(api, csrf, action);
+    if (typeof send === "string") return { ok: false, error: send };
     reply = await send();
   } catch {
     return { ok: false, error: UNREACHABLE };

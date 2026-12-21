@@ -234,7 +234,7 @@ export function createFakeBackend(
         const run = findRun(m[1]);
         if (!run || run.state !== "awaiting_input") return { status: 404, body: { detail: "Run not awaiting input" } };
         if (world.answered.includes(run.run_id)) return { status: 409, body: { detail: "Run input has already been answered" } };
-        // As live: the run stays awaiting_input, still listed, until the worker resumes it
+        // As live: the run stays awaiting_input, still listed, until the worker's next pass
         world.answered.push(run.run_id);
         runEvent(run, { type: "owner_answer", text: "Answer received" });
         return ok({ run_id: run.run_id, recorded: true });
@@ -443,11 +443,15 @@ export function createFakeBackend(
       world.now += ms;
       const elapsed = world.now - world.start;
       if (world.worker.heartbeat_age_seconds !== null) world.worker.heartbeat_age_seconds = 4;
-      // The worker resumes an answered run on its next pass
+      // As the live worker's `resume_answered_runs`: the answered run is done, attempt+1 queues
       for (const runId of world.answered.splice(0)) {
         dropAttention((i) => i.kind === "awaiting_input" && i.run_id === runId);
         const run = findRun(runId);
-        if (run) run.state = "running";
+        if (!run) continue;
+        run.state = "done";
+        run.script = [];
+        endStreams(run);
+        queueRun(run.factory_id, run.issue_number, run.title ?? "", run.attempt + 1);
       }
       for (const run of world.runs) {
         while (run.script.length > 0 && run.script[0].at <= elapsed) {
