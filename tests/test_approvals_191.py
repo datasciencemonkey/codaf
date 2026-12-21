@@ -98,11 +98,13 @@ RULES = {
         "cp /tmp/d2/x /home/sandbox-agent/repo/.git/hooks/post-commit",
         "rm -rf /home/sandbox-agent/repo/.git;ls",
         "cp /tmp/d2/x /home/sandbox-agent/.profile",
+        # #238: the owner's Omnigent API
+        "databricks api get /api/2.0/omnigent/v1/hosts",
     ],
     ids=["cli", "folded", "lakebase", "py-c", "b64", "brace", "brace2", "xargs", "dotdot",
          "awk", "time-py", "printf", "sh", "path", "bundle", "api", "cd", "parent", "cli-parent",
          "find-root", "slash", "p-flag", "target-dir", "t-attached", "t-relative", "deref",
-         "same-cmd-link", "bare-name", "git-hook", "git-semi", "dotfile"],
+         "same-cmd-link", "bare-name", "git-hook", "git-semi", "dotfile", "omnigent"],
 )
 def test_the_self_protection_set_is_never_approvable(command: str) -> None:
     ok, why = approvals.assess("Bash", command, RULES)
