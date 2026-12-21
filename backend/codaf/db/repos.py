@@ -24,18 +24,16 @@ class RemovedTargetError(ValueError):
 
 
 class FactoryConfig(BaseModel):
-    """Versioned factory configuration enforcing the 5 required fields from v4 spec."""
+    """Versioned factory configuration a client sends (workers load no factory MCP services)."""
+
+    # The 5 required fields of the v4 spec, and what POST /api/factories takes. mcp_services went
+    # in #278: no worker loaded it (#259) and #274 took it out of the contract. Unknown keys are
+    # ignored, so an old client that still sends it, or a row saved before migration 186, parses.
 
     intent: str = Field(min_length=1)
     repo: str = Field(min_length=1)
     default_branch: str = Field(default="main", min_length=1)
     skills: list[str] = Field(default_factory=list)
-    # #259: stored and returned, but no worker loads it (claude runs under --strict-mcp-config
-    # with no --mcp-config of ours). Dropping the field is a contract change (a request schema).
-    mcp_services: list[str] = Field(
-        default_factory=lambda: ["system.ai.genie_one_mcp"],
-        description="Not used: workers load no factory MCP services (#259)",
-    )
     # Always "sandbox" since #205. "in_app" still parses, for configs saved before #205 (the worker
     # fails their queued runs before parsing them) and for the committed contract, which drops the
     # enum member only in a contract-first PR (removing one is breaking, #204). Writes refuse it.

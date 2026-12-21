@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import psycopg
 import pytest
 
@@ -134,3 +136,27 @@ async def test_migration_185_backfills_github_url_repos_as_owner_name(
     )
     # The same answer as the write path's owner_name, for every shape seen in practice
     assert [r[0] for r in await cur.fetchall()] == [owner_name(r) for r in repos]
+
+
+async def test_migration_186_drops_mcp_services_from_stored_factory_configs(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    # #278 item 3: no worker loads factory MCP services (#259), and #274 took them out of the
+    # contract; a config saved before still parses for the worker, and the backfill drops them
+    from codaf.db.migrations import MIGRATION_V186_SQL, VERSIONED_MIGRATIONS
+    from codaf.db.repos import FactoryConfig
+
+    assert (186, "factory_config_drop_mcp_services") in {(v, n) for v, n, _ in VERSIONED_MIGRATIONS}
+    saved = {"intent": "x", "repo": "acme/x", "mcp_services": ["system.ai.genie_one_mcp"]}
+    assert FactoryConfig.model_validate(saved).repo == "acme/x"
+    await db_conn.execute(
+        "INSERT INTO codaf.factories (factory_id, team_id, launched_by, owner, name, config) "
+        "VALUES ('f1', 't', 'u', 'u', 'n', %s::jsonb), ('f2', 't', 'u', 'u', 'n', %s::jsonb)",
+        (json.dumps(saved), json.dumps({"intent": "y", "repo": "acme/y"})),
+    )
+    for _ in range(2):  # applied once by run_migrations; a second pass changes nothing
+        for stmt in MIGRATION_V186_SQL:
+            await db_conn.execute(stmt)
+    cur = await db_conn.execute("SELECT config FROM codaf.factories ORDER BY factory_id")
+    assert [r[0] for r in await cur.fetchall()] == [
+        {"intent": "x", "repo": "acme/x"}, {"intent": "y", "repo": "acme/y"}]

@@ -99,7 +99,6 @@ async def test_factory_repo_validates_5_fields_and_versions_config(
         default_branch="main",
         skills=["superpowers"],
     )
-    assert cfg.mcp_services == ["system.ai.genie_one_mcp"]
 
     created = await repo.upsert_factory(
         factory_id="f1",
