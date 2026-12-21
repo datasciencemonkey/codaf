@@ -63,9 +63,11 @@ const primitive = (v: unknown): v is string | number | boolean =>
  * A line's text in plain words (#260). The server falls back to an event's data as JSON when it
  * has no text of its own (`floor_stream.row_view`), and live that put
  * `{"attempt": 2, "parent_run_id": "run_9549…"}` in the feed. The two attempt events name the
- * run they link to by its bay number when the Floor knows it (`bayOf`), else by its id; any other
- * JSON object reads as its fields ("sandbox name pf-run-08 · warm yes"), nested values left out.
- * Text that is not a JSON object is shown as it came. Still untrusted: rendered as text only.
+ * run they link to by its bay number when the Floor knows it (`bayOf`), else by its id. Any other
+ * flat JSON object reads as its fields ("sandbox name pf-run-08 · warm yes"). One with a nested
+ * value (an agent's stream-json tool call, `line_view`'s fallback) or no fields is shown whole, as
+ * is text that is not a JSON object: nothing an agent did may drop out of the feed. Still
+ * untrusted: rendered as text only.
  */
 export function eventWords(e: RunEventView, bayOf: (runId: string) => number | null): string {
   const data = e.text.trimStart().startsWith("{") ? parse(e.text) : null;
@@ -78,15 +80,16 @@ export function eventWords(e: RunEventView, bayOf: (runId: string) => number | n
   const attempt = typeof data.attempt === "number" ? ` · attempt ${data.attempt}` : "";
   if (e.kind === "run_retried" && typeof data.parent_run_id === "string") return `Retry of ${run(data.parent_run_id)}${attempt}`;
   if (e.kind === "approvals_resumed" && typeof data.child_run_id === "string") return `Continued as ${run(data.child_run_id)}${attempt}`;
-  const word = (v: string | number | boolean) => (v === true ? "yes" : v === false ? "no" : String(v));
-  return Object.entries(data)
-    .flatMap(([key, v]) => {
+  const word = (v: string | number | boolean | null) => (v === null ? "none" : v === true ? "yes" : v === false ? "no" : String(v));
+  const fields = Object.entries(data);
+  const flat = fields.every(([, v]) => v === null || primitive(v) || (Array.isArray(v) && v.every(primitive)));
+  if (!flat || fields.length === 0) return e.text;
+  return fields
+    .map(([key, v]) => {
       // "parent_run_id": "run_9549…" reads "parent run 01"
-      if (typeof v === "string" && key.endsWith("run_id")) return [`${key.slice(0, -3).replace(/_/g, " ")} ${bay(v)}`];
+      if (typeof v === "string" && key.endsWith("run_id")) return `${key.slice(0, -3).replace(/_/g, " ")} ${bay(v)}`;
       const name = key.replace(/_/g, " ");
-      if (primitive(v)) return [`${name} ${word(v)}`];
-      if (Array.isArray(v) && v.length > 0 && v.every(primitive)) return [`${name} ${v.map(word).join(", ")}`];
-      return [];
+      return Array.isArray(v) ? `${name} ${v.map(word).join(", ")}` : `${name} ${word(v as string | number | boolean | null)}`;
     })
     .join(" · ");
 }

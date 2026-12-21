@@ -1052,10 +1052,7 @@ def _check_notifications_260(browser: Any, origin: str, seen: _Seen, pg_dsn: str
     ctx.grant_permissions(["notifications"], origin=origin)
     notify = page.get_by_role("dialog", name="Agent").get_by_role("switch", name="Notify me")
     notify.click()
-    page.wait_for_function(
-        "() => document.querySelector('[aria-describedby][role=switch]')"
-        "?.getAttribute('aria-checked') === 'true'"
-    )
+    page.get_by_role("switch", name="Notify me", checked=True).wait_for()
     page.keyboard.press("Escape")
     # Headless Chrome reports every tab focused unless focus emulation is off
     ctx.new_cdp_session(page).send("Emulation.setFocusEmulationEnabled", {"enabled": False})

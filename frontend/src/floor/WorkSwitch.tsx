@@ -56,15 +56,19 @@ export interface NotificationsSwitch {
 export function NotifySwitch({ notifications }: { notifications: NotificationsSwitch }) {
   const labelId = useId();
   const hintId = useId();
-  const [said, setSaid] = useState<ReturnType<typeof notificationToggleNotice> | null>(null);
+  const [said, setSaid] = useState<NotificationToggleOutcome | null>(null);
   const [busy, setBusy] = useState(false);
   const supported = typeof Notification !== "undefined";
   const blocked = supported && Notification.permission === "denied";
-  const line = said ?? (!supported ? notificationToggleNotice("unsupported") : blocked ? notificationToggleNotice("denied") : null);
+  // What the last flip said holds only while it is still true (a site blocked since reads off)
+  const stale = (said === "enabled" && !notifications.enabled) || (said === "disabled" && notifications.enabled);
+  const current: NotificationToggleOutcome | null = !supported ? "unsupported" : blocked ? "denied" : null;
+  const shown = said !== null && !stale ? said : current;
+  const line = shown ? notificationToggleNotice(shown) : null;
   const flip = async () => {
     setBusy(true);
     try {
-      setSaid(notificationToggleNotice(await notifications.toggle()));
+      setSaid(await notifications.toggle());
     } finally {
       setBusy(false);
     }

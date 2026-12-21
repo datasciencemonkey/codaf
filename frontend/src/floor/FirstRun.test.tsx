@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
+import { startTurn } from "../api/fake/conversation.fake";
 import { FloorShell } from "./FloorShell";
 
 // Floorplan S6 (#224, spec §2.9): the empty Floor is the tutorial level. Each station's own
@@ -121,6 +122,23 @@ describe("FirstRun", () => {
     await waitFor(() => expect(within(strip).getAllByRole("listitem")[1].textContent).toBe("02Ask, done"));
     expect(screen.getAllByRole("textbox", { name: "Message to the agent" })).toEqual([within(panel).getByRole("textbox")]);
     expect(screen.getByRole("region", { name: /Working/ })).toBeTruthy();
+  });
+
+  it("takes the owner to the card it waits on with Show me", async () => {
+    const api = connectedFirstRun();
+    // Asked (the strip, not the stage), and the agent's proposal waits in Needs you
+    startTurn(api.fake.world, "validate acme/connector: check the User-Agent");
+    api.fake.world.attention.push({
+      kind: "proposed_run",
+      id: "proposal:7",
+      intake_id: 7,
+      summary: "The agent wants to start one run",
+      tickets: [{ issue_number: 1, title: "check the User-Agent", body_hash: "sha256:1", paths: [], depends_on: [], est_usd: 0.5, approved: false }],
+    });
+    renderFloor(api);
+    const strip = await screen.findByRole("region", { name: "First run" });
+    fireEvent.click(await within(strip).findByRole("button", { name: "Show me" }));
+    expect(document.activeElement?.textContent).toContain("Approve this run?");
   });
 
   it("fills Connect from the two sign-ins, and says which required tool the install is missing", async () => {

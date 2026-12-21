@@ -221,7 +221,7 @@ export function FloorShell() {
               notReadyReason={agent.view && !agent.view.agent.ready ? (agent.view.agent.not_ready_reason ?? "The agent isn't ready yet.") : null}
               allowedHosts={allowedHosts}
               onOpenGuardrails={() => navigate({ overlay: "guardrails", guardrailsRunId: undefined })}
-              onReview={reviewNeedsYou}
+              onReview={() => reviewNeedsYou()}
             />
           )}
 

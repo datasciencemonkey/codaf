@@ -20,7 +20,8 @@ function ReadMark({ read }: { read: boolean }) {
  * (`assets/` then `logo.png`): on a phone a long name broke mid-word (#260).
  */
 function ReviewPath({ path }: { path: string }) {
-  const parts = path.split(/(?<=\/)/);
+  // Each segment keeps its slash (no lookbehind: Safari before 16.4 can't parse one)
+  const parts = path.match(/[^/]*\/|[^/]+$/g) ?? [path];
   return (
     <span className="fp-review-path">
       {parts.map((part, i) => (
