@@ -14,6 +14,8 @@ PartyFact exposes exactly three agent tools, ``list_skills``, ``load_skill`` and
 ``codaf.skills_settings`` over this MCP. A built-in name (folder or SKILL.md name) is reserved:
 it is always served from the bundle and its UC entry is left out of the list. When the UC side
 fails or is not set up, the built-ins are still served and the list says why the rest is missing.
+When the owner turned the built-in skill pack off (#280, ``store.builtin_skills_enabled``), the
+list says so instead and a built-in name is refused; it stays reserved, so UC never serves it.
 ``SkillsMcpClient`` refuses any remote tool outside ``READ_TOOLS``, so the agent can never reach
 the write helpers or another schema. The token is the turn's (OBO, or the broker fallback),
 held in memory only. Skill text is reference material, still untrusted content.
@@ -58,6 +60,12 @@ NOT_CONFIGURED = {
     "status": "not_configured",
     "note": "No Unity Catalog skills schema yet: the owner chooses where skills are stored in "
     "the Agent sheet. The built-in skills need none.",
+}
+BUILTIN_OFF_NOTE = "the owner turned PartyFact's built-in skills off"
+BUILTIN_OFF = {
+    "status": "off",
+    "note": f"Off: {BUILTIN_OFF_NOTE}, so none of them can be loaded. The owner turns them back "
+    "on in the Agent sheet.",
 }
 _FOUND = re.compile(r"Found (\d+) skill\(s\)")
 # The UC half of list_skills, as JSON-escaped bytes. The 57 built-in lines and the framing are
@@ -221,7 +229,14 @@ async def skills_tool_call(
         if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_PATHS:
             raise ValueError(f"paths must list 1 to {MAX_PATHS} files from the skill")
         paths = [check_path(p) if isinstance(p, str) else check_path("") for p in raw]
-    if name is not None and (found := find_builtin(name)) is not None:
+    found = find_builtin(name) if name is not None else None
+    pack_on = True
+    if found is not None or tool == "list_skills":
+        async with acquire_connection(conn) as db:  # a failure fails the tool: nothing served
+            pack_on = await store.builtin_skills_enabled(db, owner_user)
+    if found is not None:
+        if not pack_on:
+            return {"error": f"Built-in skill {found.skill_id} is off: {BUILTIN_OFF_NOTE}"}
         result = await (
             load_builtin(found) if paths is None else read_builtin_files(found, paths)
         )
@@ -229,7 +244,7 @@ async def skills_tool_call(
     if tool == "list_skills":
         # The built-ins first: a cap that ever cut the reply would cut the UC half
         return {
-            "built_in": builtin_listing(),
+            "built_in": builtin_listing() if pack_on else {**BUILTIN_OFF},
             "note": UNTRUSTED_NOTE,
             "unity_catalog": await _uc_list(conn, owner_user, token, workspace_host, transport),
         }

@@ -1,8 +1,10 @@
-"""Lakebase rows for the Skills view (issue #187, migration 191).
+"""Lakebase rows for the Skills view (issue #187, migrations 191 and 192).
 
 ``codaf.skills_settings`` holds the owner's UC skills location; ``codaf.skill_additions`` holds
 added skills waiting for (or past) the owner's approval. A bundle's bytes (``contents``) are
 read only to preview, publish and build worker archives; lists never select them.
+``codaf.builtin_skills_settings`` holds the owner's built-in skill pack switch (#280): no row
+means on.
 """
 
 from __future__ import annotations
@@ -74,6 +76,46 @@ async def save_settings(
         """,
         (owner, team_id, owner, catalog, schema),
     )
+
+
+async def builtin_skills_enabled(conn: Any, owner: str) -> bool:
+    """Whether the owner's built-in skill pack is on (#280): on unless they turned it off."""
+    cur = await conn.execute(
+        "SELECT enabled FROM codaf.builtin_skills_settings WHERE owner_user = %s", (owner,)
+    )
+    row = await cur.fetchone()
+    return True if row is None else bool(row[0])
+
+
+async def builtin_skills_enabled_for_run(conn: Any, run_id: str) -> bool:
+    """The pack switch of the owner who launched ``run_id``, read when its Sandbox is prepared."""
+    cur = await conn.execute(
+        """
+        SELECT s.enabled FROM codaf.runs r
+        JOIN codaf.builtin_skills_settings s ON s.owner_user = r.launched_by
+        WHERE r.run_id = %s
+        """,
+        (run_id,),
+    )
+    row = await cur.fetchone()
+    return True if row is None else bool(row[0])
+
+
+async def set_builtin_skills_enabled(
+    conn: Any, *, owner: str, team_id: str, enabled: bool
+) -> bool:
+    """Turn the owner's built-in skill pack on or off (idempotent); the stored value."""
+    cur = await conn.execute(
+        """
+        INSERT INTO codaf.builtin_skills_settings (owner_user, team_id, launched_by, enabled)
+        VALUES (%s, %s, %s, %s)
+        ON CONFLICT (owner_user) DO UPDATE SET enabled = EXCLUDED.enabled, updated_at = NOW()
+        RETURNING enabled
+        """,
+        (owner, team_id, owner, enabled),
+    )
+    row = await cur.fetchone()
+    return bool(row[0])
 
 
 async def set_vendored_result(conn: Any, *, owner: str, status: str, detail: str) -> None:
