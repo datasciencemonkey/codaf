@@ -3,6 +3,7 @@ import { CommandPalette, type PaletteCommand } from "../components/CommandPalett
 import { CloseIcon } from "../components/Icons";
 import { useAttentionTitle } from "../hooks/useAttentionTitle";
 import { useThemeMode } from "../home/theme";
+import { prefersReducedMotion } from "../motion/gsapMotion";
 import { useAgentView } from "../state/useAgentView";
 import { useApprovals } from "../state/useApprovals";
 import { useConnectionsView } from "../state/useConnectionsView";
@@ -92,10 +93,18 @@ export function FloorShell() {
   const { setPaused } = agent;
   const togglePause = useCallback(() => void guard(() => setPaused(!paused)), [guard, setPaused, paused]);
 
+  // "Review" brings Needs you to the top under the bar and puts focus on it (S4 opens the card)
+  const reviewNeedsYou = () => {
+    const head = document.getElementById("floor-section-needs");
+    if (!head) return;
+    head.scrollIntoView?.({ block: "start", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+    head.focus({ preventScroll: true });
+  };
+
   const act = (kind: NextAction) => {
     if (kind === "retry") void session.refreshAll();
     else if (kind === "resume") togglePause();
-    else if (kind === "review") document.getElementById("floor-section-needs")?.focus();
+    else if (kind === "review") reviewNeedsYou();
     else navigate({ overlay: "connections" });
   };
 
