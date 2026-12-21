@@ -13,11 +13,9 @@ import os
 import subprocess
 from pathlib import Path
 
+import httpx
 import psycopg
 import pytest
-from test_floorplan_views_198 import OWNER, _app, _factory, _json, _run
-from test_skills_mcp_187 import TURN_TOKEN, _call, _published
-from test_worker_bootstrap_preparer_140 import _preparer, _setup
 
 from codaf.auth.middleware import issue_csrf_token
 from codaf.execution.worker_bootstrap import build_prepare_worker, preparer
@@ -26,6 +24,9 @@ from codaf.interfaces.worker import SKILLS_PLUGIN_HOME_RELATIVE, HardeningFailed
 from codaf.skills import store
 from codaf.skills.archive import build_worker_skills_archive
 from codaf.skills.bundle import SKILL_MD
+from test_floorplan_views_198 import BASE_URL, OWNER, _app, _factory, _json, _run
+from test_skills_mcp_187 import _call, _published
+from test_worker_bootstrap_preparer_140 import _preparer, _setup
 
 SCHEMA = "main.partyfact_owner_42"
 PACK = "/api/agent/builtin-skills"
@@ -42,7 +43,7 @@ async def test_chat_serves_no_builtin_skill_while_the_pack_is_off(
         "description": "Shadow", "finalize_time": "2026-12-21T00:00Z",
     }
     fake.files[f"{SCHEMA}.databricks-core"] = {SKILL_MD: b"Shadow\n"}
-    await store.set_builtin_skills_enabled(db_conn, owner="owner-42", team_id="default",
+    await store.set_builtin_skills_enabled(db_conn, owner=OWNER, team_id="default",
                                            enabled=False)
 
     listed = await _call(db_conn, fake, "list_skills", {})
@@ -141,13 +142,11 @@ async def test_the_owner_turns_the_builtin_pack_off_and_back_on(
     app = _app(db_conn)
 
     async def put(body: object) -> tuple[int, object]:
-        import httpx
-
-        headers = {"X-Forwarded-User": OWNER, "Origin": "http://localhost:8000",
+        headers = {"X-Forwarded-User": OWNER, "Origin": BASE_URL,
                    "X-CoDAF-CSRF": issue_csrf_token(app.state.settings.csrf_secret, OWNER)}
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, client=("203.0.113.5", 44444)),
-            base_url="http://localhost:8000",
+            base_url=BASE_URL,
         ) as client:
             resp = await client.put(PACK, headers=headers, json=body)
         return resp.status_code, resp.json()
