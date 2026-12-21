@@ -61,6 +61,7 @@ DEFAULT_RUN_RETENTION_DAYS = 14
 # #220: how often open PRs are checked, and how many per pass (oldest checked first)
 PR_CHECK_INTERVAL_SECONDS = 300.0
 PR_CHECK_BATCH = 20
+PR_CHECK_TIMEOUT_SECONDS = 10.0  # one slow GitHub answer ends the pass, not the worker tick
 _REPO_SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 TargetResolver = Callable[[str, dict[str, Any]], ExecutionTarget | None]
@@ -1357,8 +1358,9 @@ class FactoryWorker:
 
         Asks through the publisher, in process with the vault's in-memory token (nothing when
         GitHub is not connected), at most ``PR_CHECK_BATCH`` runs a pass, least recently checked
-        first. ``merged`` and ``closed`` are final here (a reopened PR keeps reading closed) and
-        each logs one ``github`` event. Writes are fenced; the run's own state never changes.
+        first. A rate limit, a 401, a timeout or a sign-out ends the pass; one repo's 403 or 404
+        moves on. ``merged`` and ``closed`` are final here (a reopened PR keeps reading closed)
+        and each logs one ``github`` event. Writes are fenced; the run's own state never changes.
         """
         ask = getattr(self._publisher, "pull_request_state", None)
         if ask is None or not await self._require_live_lease():
@@ -1383,11 +1385,15 @@ class FactoryWorker:
             if not isinstance(repo, str) or not _REPO_SLUG.fullmatch(repo):
                 continue
             try:
-                state = await ask(repo, int(number))
+                state = await asyncio.wait_for(ask(repo, int(number)), PR_CHECK_TIMEOUT_SECONDS)
             except GitHubRateLimitError:
                 logger.warning("GitHub rate-limited the PR check; retrying next interval")
                 break
-            except GitHubAPIError as exc:  # e.g. the repo is gone: check it again later
+            except GitHubAPIError as exc:
+                if exc.status_code == 401:  # a revoked token: every call would fail
+                    logger.warning("PR check stopped (GitHub HTTP 401)")
+                    break
+                # One repo's 403 (SSO, no access) or 404 (gone): move on, check it again later
                 logger.warning("PR check of %s failed (HTTP %s)", run_id, exc.status_code)
                 state = None
             except Exception as exc:  # signed out meanwhile, a network error: stop this pass

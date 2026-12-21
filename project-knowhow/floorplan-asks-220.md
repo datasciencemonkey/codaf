@@ -141,6 +141,8 @@ test in `test_agentbricks_main_agent_182.py`). Migration **184** (build-plan iss
   the route checks `done["outcome"]`.
 - The error frame's `surface` is null even though the a2ui frame before it carried the alert
   card: the Floor's `turnUpdate` applies `surface: null`, so the card goes and the words stay.
+- The last frame's links are best effort: a failed read logs and sends empty lists, so the
+  old UI still gets `end` (review, #220).
 - **Links (item 11).** `MainAgentTurn.turn_id` (the surface id) reaches `dispatch_run`, which
   writes `codaf.intake.turn_id` on a **new** proposal (a reused queued one stays under the turn
   that first raised it). `approve_proposal` writes `intake.run_ids`. `memory.conversation.
@@ -174,6 +176,12 @@ test in `test_agentbricks_main_agent_182.py`). Migration **184** (build-plan iss
   row time, else the line's own timestamp, else empty. `seq` can repeat across the two
   sources; the SSE id (`<event_id>` / `f:<line>`) is the key, as the Floor already uses it.
 - A run that never existed (or was deleted) ends at once with `run_end` `state: null`.
+- **Every field of a line is hostile** (review, #220): `safe_iter_event_lines` only promises a
+  JSON object. `outcome: ["x"]` made `in frozenset` raise, and `"ts": 1e400` written as an exact
+  integer made `/ 1000` overflow, which ended the stream at that line on every reconnect (the
+  agent could hide the rest of its run). Each field is type-checked before use, `at` is parsed
+  (`datetime.fromisoformat`, or epoch below 1e14) or empty, and the route maps any line that
+  still fails to a plain empty `line` frame instead of ending the stream.
 
 ## Merged and closed PRs (item 18)
 - `GitHubClient.pull_request_state` (`GET /repos/{repo}/pulls/{n}`: `merged` → merged, `state`
@@ -182,8 +190,11 @@ test in `test_agentbricks_main_agent_182.py`). Migration **184** (build-plan iss
 - `FactoryWorker.track_pull_requests` runs from `tick()` every `PR_CHECK_INTERVAL_SECONDS`
   (300): at most `PR_CHECK_BATCH` (20) `in_review`/`done` runs with a PR number and no final
   state, least recently checked first (`runs.pr_checked_at`). Fenced writes of `runs.pr_state`;
-  one `github` event (`pull_request_merged` / `pull_request_closed`) on the change. A rate limit
-  or a sign-out stops the pass; a 404 bumps `pr_checked_at` and moves on.
+  one `github` event (`pull_request_merged` / `pull_request_closed`) on the change. A rate limit,
+  a 401 (a revoked token is a plain `GitHubAPIError(401)`, not `GitHubAuthError`), a 10 s
+  timeout or a sign-out ends the pass; one repo's 403 or 404 bumps `pr_checked_at` and moves on
+  (a `break` there would leave that run first in line and starve the rest). It runs inline in
+  `tick()`, so each call is bounded by `PR_CHECK_TIMEOUT_SECONDS`.
 - Merged and closed are final here: a reopened PR keeps reading closed. The run's own state is
   unchanged (`closed_unmerged` still has no writer); moving runs on GitHub's word is a decision
   for later. The factory's `config.repo` must be `owner/name` (what the publisher used).
@@ -194,6 +205,12 @@ test in `test_agentbricks_main_agent_182.py`). Migration **184** (build-plan iss
   `default` is an added keyword (a nullable `anyOf` is a type change too). It needs a
   `contract-` PR (`mode: Literal[...] = "plan_coding"` in `api/a2ui.py`); no backend work is
   left, the agent already ignores `mode`.
+- **Retried turns** (`POST /api/a2ui/event` `run_genie_followup`, the old UI's Retry button)
+  run without a `turn_id` and outside the live surface, so a proposal they raise has no turn
+  link and their errors are not recorded as `turn_error`. The Floor re-sends instead.
+- `pyproject.toml` still says `fastapi>=0.115.0`, but `api/floor_stream.py` imports
+  `fastapi.sse` (FastAPI 0.135+). The lock pins 0.166.0, which every build uses; raising the
+  floor changes `uv.lock`, so it is left for a lockfile PR (`scripts/rewrite_lockfiles.py`).
 - **Item 15** was already true: with no main agent and no orchestrator `agent.ready` is false
   with "The agent isn't set up on this install." (`test_agent_signed_out_lists_builtin_...`).
   Every runtime attaches the orchestrator, so a deployed app always reads ready.

@@ -616,10 +616,17 @@ async def stream_a2ui_surface(surface_id: str, request: Request) -> StreamingRes
     )
 
     async def _links() -> tuple[tuple[str, ...], tuple[str, ...]]:
-        async with request_db_connection(request, required=False) as conn:
-            if conn is None:
-                return (), ()
-            found = (await turn_links(conn, owner=owner, turn_ids=[surface_id])).get(surface_id)
+        """Best effort: the turn still ends (and the old UI gets ``end``) if this read fails;
+        the conversation re-read carries the links."""
+        try:
+            async with request_db_connection(request, required=False) as conn:
+                if conn is None:
+                    return (), ()
+                links = await turn_links(conn, owner=owner, turn_ids=[surface_id])
+        except Exception as exc:
+            logger.warning("Turn links not read (%s): %s", surface_id, type(exc).__name__)
+            return (), ()
+        found = links.get(surface_id)
         return (found.approval_ids, found.run_ids) if found else ((), ())
 
     async def _gen() -> AsyncIterator[str]:

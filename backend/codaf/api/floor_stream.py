@@ -19,6 +19,7 @@ judge's block band applied (a score at or above it is a block whatever the recor
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -37,6 +38,7 @@ from codaf.api.runs import (
 from codaf.api.views import RunEndView, RunEventView
 from codaf.execution.run_results import JUDGE_FLAG_OUTCOMES
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["floorplan"])
 
 TEXT_CHARS = 2000
@@ -47,6 +49,7 @@ Guardrail = Literal["hook_denied", "judge_blocked", "judge_flagged"]
 _TEXT_KEYS = ("text", "message", "result", "summary", "question", "reason", "detail", "error")
 _META_KEYS = frozenset({"type", "event_id", "source", "data", "at", "ts", "timestamp", "time"})
 _TIME_KEYS = ("at", "ts", "timestamp", "time")
+_MAX_EPOCH_MS = 1e14  # past year 5000 in milliseconds: no real line time is larger
 
 
 def _cap(text: str) -> str:
@@ -115,28 +118,31 @@ def _hook_guardrail(record: dict[str, Any]) -> Guardrail | None:
         return "hook_denied"
     if record.get("hook") != "pf-judge":
         return None
-    flagged = record.get("outcome") in JUDGE_FLAG_OUTCOMES or record.get("blocked") is True
-    if not flagged:
+    outcome = record.get("outcome") if isinstance(record.get("outcome"), str) else None
+    if outcome not in JUDGE_FLAG_OUTCOMES and record.get("blocked") is not True:
         return None
     [checked] = listed_judge_flags(
         {"judge_flags": [{"tool": record.get("tool"), "probability": record.get("probability"),
                           "blocked": record.get("blocked") is True
-                          or record.get("outcome") == "injection_blocked"}]}
+                          or outcome == "injection_blocked"}]}
     )
     return "judge_blocked" if checked["blocked"] else "judge_flagged"
 
 
 def _line_time(record: dict[str, Any]) -> str:
+    """The line's own time as ISO 8601 (an ISO string, or epoch seconds or milliseconds), else
+    empty: agent-written, so anything else is dropped rather than passed on."""
     for key in _TIME_KEYS:
         value = record.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()[:64]
-        if isinstance(value, int | float) and not isinstance(value, bool) and value > 0:
-            seconds = value / 1000 if value >= 1e12 else value
-            try:
-                return datetime.fromtimestamp(seconds, UTC).isoformat()
-            except (OverflowError, OSError, ValueError):
-                continue
+        try:
+            if isinstance(value, str) and value.strip():
+                return datetime.fromisoformat(value.strip()[:64]).isoformat()
+            if isinstance(value, int | float) and not isinstance(value, bool):
+                if 0 < value < _MAX_EPOCH_MS:
+                    seconds = value / 1000 if value >= 1e12 else value
+                    return datetime.fromtimestamp(seconds, UTC).isoformat()
+        except (OverflowError, OSError, ValueError):
+            continue
     return ""
 
 
@@ -190,16 +196,19 @@ async def stream_floor_run(
     async for item in tail_run_events(request, run_id):
         if item is None:
             yield ServerSentEvent(comment="keepalive")  # type: ignore[misc]
-        elif isinstance(item, TailEnd):
+            continue
+        if isinstance(item, TailEnd):
             yield ServerSentEvent(  # type: ignore[misc]
                 data=RunEndView(run_id=run_id, state=item.state), event="run_end"
             )
             return
-        elif isinstance(item, TailLine):
-            yield ServerSentEvent(  # type: ignore[misc]
-                data=line_view(item), event="run_event", id=f"f:{item.seq}"
-            )
-        else:
-            yield ServerSentEvent(  # type: ignore[misc]
-                data=row_view(item), event="run_event", id=str(item.event_id)
-            )
+        is_line = isinstance(item, TailLine)
+        seq, sse_id = (
+            (item.seq, f"f:{item.seq}") if is_line else (item.event_id, str(item.event_id))
+        )
+        try:
+            view = line_view(item) if isinstance(item, TailLine) else row_view(item)
+        except Exception as exc:  # a line of a shape nobody foresaw never ends the stream
+            logger.warning("Run %s line %s not readable (%s)", run_id, sse_id, type(exc).__name__)
+            view = RunEventView(seq=seq, at="", kind="line", text="", guardrail=None)
+        yield ServerSentEvent(data=view, event="run_event", id=sse_id)  # type: ignore[misc]
