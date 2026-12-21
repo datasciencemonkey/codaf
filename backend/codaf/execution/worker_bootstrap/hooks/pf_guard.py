@@ -11,9 +11,10 @@ stdin and prints a deny decision, or nothing to let the call through. Checks:
    recursive ``rm`` on ``/Workspace`` or ``/Volumes`` and similar.
 3. **MANDATORY self-protection set** (never approvable, so it is checked even for an approved
    hash): the databricks apps/secrets/postgres/database CLI groups, the matching
-   ``/api/2.0/...`` APIs and SDK services, Postgres connections to PartyFact's Lakebase, and
-   writes to the app source path (a fixed path check for Write/Edit/apply_patch, a path-mention
-   check for shell commands). Any hit denies, whatever layer 2 said.
+   ``/api/2.0/...`` APIs and SDK services, Postgres connections to PartyFact's Lakebase, the
+   owner's Omnigent API and CLI (#238), and writes to the app source path (a fixed path check
+   for Write/Edit/apply_patch, a path-mention check for shell commands). Any hit denies,
+   whatever layer 2 said.
 4. **Model judge** via ``/ai-gateway`` (a small model): catches obfuscated and script-based
    variants. A judge failure denies (fail closed): the agent can break the judge (for example by
    editing ``~/.databrickscfg``), and that must not open the gate.
@@ -131,8 +132,8 @@ MANDATORY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     # A nested agent pointed at another managed-settings location would run without our hooks.
     ("managed_settings_override", re.compile(r"CLAUDE_CODE_MANAGED_SETTINGS", _I)),
-    # #238: the owner's Omnigent REST API. It accepts only an all-apis token (no OAuth scope
-    # reaches it, live), so the Sandbox token an omni host needs also reaches the owner's other
+    # #238: the owner's Omnigent REST API. Only an unscoped (full) token reaches it (no OAuth
+    # scope does, live), so the Sandbox token an omni host needs also reaches the owner's other
     # hosts, sessions and agent definitions. Defense in depth only: a script is not seen here.
     ("omnigent_api", re.compile(r"api(?:/|%2F)+[0-9.]+(?:/|%2F)+omnigent\b", _I)),
 )

@@ -1,7 +1,7 @@
 """TDD (#238): pf-guard refuses the owner's Omnigent REST API and CLI, never approvable.
 
-The Sandbox's DEFAULT token is the owner's all-apis token, and Omnigent's REST API accepts only
-all-apis (no OAuth scope narrows to it), so an omni host needs it. That token also reaches the
+The Sandbox's DEFAULT token is the owner's full, unscoped token, and only such a token reaches
+Omnigent's REST API (no OAuth scope does), so an omni host needs it. That token also reaches the
 owner's *other* Omnigent hosts, sessions and agent definitions (live, #199 and #238). This rule is
 defense in depth only: a script the agent writes and runs is not seen by it (the judge is).
 """
