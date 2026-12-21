@@ -137,6 +137,7 @@ targets:
         - .human_docs/**
         - .omc/**
         - .databricks/**
+        - .claude/**
 
   marketplace:
     default: true
