@@ -55,6 +55,14 @@ from codaf.skills.partner import Track
 NO_CHANGES_SUMMARY = (
     "No changes: the run finished without committing anything, so there is nothing to publish."
 )
+# #267: a run a previous worker left in flight (a redeploy, a crash, a lost lease)
+INTERRUPTED_SUMMARY = (
+    "The worker restarted (an app restart or a lost lease) while this run was in flight, so "
+    "its Sandbox attempt was stopped. If it was opening a pull request, check GitHub first; "
+    "otherwise try again to start a new attempt."
+)
+# The states only an in-memory execution moves on; every other state needs no poller
+_IN_FLIGHT_STATES = ("dispatched", "running", "publishing")
 
 DEFAULT_STALL_WINDOW_SECONDS = 3600
 DEFAULT_RUN_RETENTION_DAYS = 14
@@ -208,6 +216,8 @@ class FactoryWorker:
         self._last_pr_check: float | None = None
         # Evidence packs build in the background (#181) so a slow repo never holds up reconcile.
         self._evidence_tasks: set[asyncio.Task[None]] = set()
+        # #267: start_leader's recovery of the runs a previous worker left has not succeeded yet
+        self._interrupted_pending = False
 
     def wake(self) -> None:
         """Immediately wake the worker loop after intake, approval, or input events."""
@@ -240,7 +250,55 @@ class FactoryWorker:
 
     async def start_leader(self, lock_key: int = WORKER_ADVISORY_LOCK_KEY) -> int:
         self._epoch = await self._lease.acquire(lock_key, holder=self.worker_id)
+        self._interrupted_pending = True
+        try:
+            await self._fail_interrupted_runs()
+        except Exception:  # tick() tries again before it dispatches anything
+            logger.exception("Could not fail the runs a restart interrupted; retrying next tick")
         return self._epoch
+
+    async def _fail_interrupted_runs(self) -> list[str]:
+        """#267: fail (fenced) every run a previous worker left in flight, and its attempts.
+
+        A new leader has nothing in memory (``stop()`` clears ``_active``), and only an in-memory
+        execution polls, reconciles or publishes a run, so a run still ``dispatched``,
+        ``running`` or ``publishing`` here has no process left to finish it. The old
+        worker's ``stop()`` deleted its Sandbox (a redeploy); after a crash the reaper collects
+        it once the run is terminal. Without this the run read Working until the stall window.
+        """
+        async with acquire_connection(self._conn) as db, fenced_tx(
+            db, expected_epoch=self._epoch
+        ) as tx:
+            cur = await tx.execute(
+                """
+                UPDATE codaf.runs r
+                SET state = 'failed',
+                    fencing_epoch = %s,
+                    summary = %s,
+                    ended_at = NOW(),
+                    last_event_at = NOW()
+                WHERE r.state = ANY(%s::text[])
+                RETURNING r.run_id
+                """,
+                (self._epoch, INTERRUPTED_SUMMARY, list(_IN_FLIGHT_STATES)),
+            )
+            failed = [str(row[0]) for row in await cur.fetchall()]
+            if failed:
+                await tx.execute(
+                    """
+                    UPDATE codaf.sandbox_attempts a
+                    SET state = 'lost',
+                        failure_reason = 'app_restarted',
+                        ended_at = COALESCE(a.ended_at, NOW()),
+                        updated_at = NOW()
+                    WHERE a.run_id = ANY(%s::text[])
+                      AND a.state IN ('created', 'prepared', 'launched')
+                    """,
+                    (failed,),
+                )
+                logger.warning("Failed %d run(s) a restart interrupted: %s", len(failed), failed)
+        self._interrupted_pending = False
+        return failed
 
     async def stop(self) -> None:
         for task in list(self._evidence_tasks):
@@ -1313,7 +1371,7 @@ class FactoryWorker:
             )
             rows = await cur.fetchall()
         # Spare a Sandbox whose run is live in memory or running/publishing in Lakebase (after a
-        # restart the stall detector ends such a run first). A Sandbox is created and its run
+        # restart, start_leader fails such a run first, #267). A Sandbox is created and its run
         # moved past 'dispatched' within one dispatch pass, so a 'dispatched' row with no
         # in-memory run is an orphan. Past the 24 h runtime cap nothing is spared.
         candidates = [
@@ -1624,6 +1682,9 @@ class FactoryWorker:
         if not await self._require_live_lease():
             return {"status": "lease_lost"}
         await self.write_heartbeat()
+        if self._interrupted_pending:
+            # Raises until it succeeds, so nothing dispatches next to an orphan (#267)
+            await self._fail_interrupted_runs()
         if self.paused:
             return {"status": "paused", "epoch": self._epoch}
         claimed = await self.claim_intake_items()
