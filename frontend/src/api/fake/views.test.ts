@@ -79,6 +79,7 @@ describe("the fake's Floorplan views", () => {
           const runs = await api.views.listRuns();
           check(runs, schemas.RunsView, `${at} RunsView`, failures);
           if (runs.runs[0]) check(await api.views.getRun(runs.runs[0].run_id), schemas.RunView, `${at} RunView`, failures);
+          check(await api.views.listArchivedRuns(), schemas.ArchivedRunsView, `${at} ArchivedRunsView`, failures);
         }
         const approvals = await api.views.listApprovals();
         approvals.forEach((a, i) => check(a, schemas.ApprovalView, `${at} ApprovalView[${i}]`, failures));

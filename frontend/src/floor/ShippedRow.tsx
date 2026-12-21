@@ -1,6 +1,7 @@
 import { useId } from "react";
 import type { RunView } from "../api/types";
 import { parseEvidence } from "../runs/evidence";
+import { ArchiveAction, DetailActions } from "./ArchiveAction";
 import { BayAction, BayNumber, BayOpen, BayWhen, rowClick, useBayFocus, type BayProps } from "./RunBay";
 import { RunDetail } from "./RunDetail";
 import { OutLink, PrState, safeUrl } from "./RunLinks";
@@ -23,7 +24,7 @@ function DownArrow() {
   );
 }
 
-function LedgerRow({ run, now, allowedHosts, focused, showRepo, onFocus, onCancel, onRetry, busy, kind }: BayProps & { kind: "shipped" | "stopped" }) {
+function LedgerRow({ run, now, allowedHosts, focused, showRepo, onFocus, onCancel, onRetry, onArchive, busy, kind }: BayProps & { kind: "shipped" | "stopped" }) {
   const detailId = useId();
   const { rowRef, detailRef } = useBayFocus(focused);
   const track = trackOf(run, now);
@@ -64,7 +65,21 @@ function LedgerRow({ run, now, allowedHosts, focused, showRepo, onFocus, onCance
         {kind === "stopped" && !focused && action}
       </span>
       <BayWhen run={run} now={now} focused={focused} at={run.ended_at ?? run.last_event_at} onFocus={onFocus} />
-      {focused && <RunDetail id={detailId} ref={detailRef} run={run} now={now} allowedHosts={allowedHosts} action={action} />}
+      {focused && (
+        <RunDetail
+          id={detailId}
+          ref={detailRef}
+          run={run}
+          now={now}
+          allowedHosts={allowedHosts}
+          action={
+            <DetailActions>
+              {action}
+              <ArchiveAction run={run} onArchive={onArchive} busy={busy} />
+            </DetailActions>
+          }
+        />
+      )}
       {/* The ship's one Lava hairline (§4.2 #12): invisible at rest, swept once when the run lands */}
       {kind === "shipped" && <span className="fp-ship-sweep" aria-hidden="true" />}
     </li>

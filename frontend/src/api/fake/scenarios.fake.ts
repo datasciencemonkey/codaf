@@ -14,7 +14,7 @@ import { agentFixture, type AgentFixture } from "./agent.fake";
 import { emptyConversation, type FakeConversation } from "./conversation.fake";
 
 /**
- * The Floorplan scenarios (spec §7.3; the GitHub-held two since #260), as today's route payloads. Every payload is typed
+ * The Floorplan scenarios (spec §7.3; the GitHub-held two since #260, `archive` for #266), as today's route payloads. Every payload is typed
  * with `satisfies` against `../types`, so a shape change there breaks the build here first.
  */
 export const SCENARIOS = [
@@ -27,6 +27,7 @@ export const SCENARIOS = [
   "multiRepo",
   "githubHeld",
   "githubNotSetUp",
+  "archive",
 ] as const;
 
 export type ScenarioName = (typeof SCENARIOS)[number];
@@ -57,6 +58,8 @@ export interface FakeRun extends RunSummary {
   seq?: number;
   /** Its Omnigent session, when the attempt ran in one (`RunView.omni_session`). */
   omni_session?: RunView["omni_session"];
+  /** When the owner archived it with its attempt chain (#266); unset or null: on the Floor. */
+  archived_at?: string | null;
 }
 
 export interface World {
@@ -107,6 +110,8 @@ export interface World {
   seq: number;
   /** Runs queued here follow the first session's script (the `firstRun` scenario, S6). */
   firstSession?: boolean;
+  /** Chains the owner deleted (#266), as the audit rows answer a repeated delete. */
+  deletions?: { run_ids: string[]; deleted_at: string }[];
 }
 
 const SEC = 1000;
@@ -617,6 +622,53 @@ function githubHeld(now: number): World {
   return { ...w, github: { ...w.github, login: null }, factories: [CONNECTOR, MCP, BY_URL], runs };
 }
 
+/**
+ * The Archive (#266): eleven archived runs (a page of ten, then one older), among them a
+ * two-attempt chain, and one whose delete the backend refuses because its Sandbox is not
+ * deleted yet. On the Floor: a cancelled run that can be archived, and a failed attempt whose
+ * retry is still running, so its chain cannot be archived yet.
+ */
+export const ARCHIVE_SANDBOX_STILL_UP = "run_03mcp";
+function archive(now: number): World {
+  const w = prShipped(now);
+  const archived = new Date(now - 2 * HOUR).toISOString();
+  for (const run of w.runs) if (run.issue_number <= 9) run.archived_at = archived;
+  const chain = [1, 2].map((attempt) => ({
+    ...seedRun(now, {
+      n: 20,
+      factory: MCP,
+      state: attempt === 1 ? "failed" : "needs_human",
+      title: "OAuth instead of PATs",
+      ago: (4 - attempt) * HOUR,
+      attempt,
+      summary: attempt === 1 ? "The token exchange failed" : "Stopped: the bundle check found a secret",
+    }),
+    run_id: `run_20mcp${attempt}`,
+    // As live, each attempt is its own bay
+    seq: 18 + attempt,
+    archived_at: new Date(now - 30 * MIN).toISOString(),
+  }));
+  const retrying = [1, 2].map((attempt) => ({
+    ...seedRun(now, { n: 22, factory: CONNECTOR, state: attempt === 1 ? "failed" : "running", title: "error codes", ago: attempt * MIN, attempt }),
+    run_id: `run_22conn${attempt}`,
+    seq: 21 + attempt,
+  }));
+  const cancelled = seedRun(now, { n: 21, factory: CONNECTOR, state: "cancelled", title: "connector docs", ago: 20 * MIN });
+  return {
+    ...w,
+    runs: [...retrying, cancelled, ...chain, ...w.runs],
+    failures: {
+      [`DELETE /api/runs/${ARCHIVE_SANDBOX_STILL_UP}`]: {
+        status: 409,
+        body: {
+          detail:
+            "This run's Sandbox isn't deleted yet. The worker deletes it while you're signed in with a code: try again in a few minutes.",
+        },
+      },
+    },
+  };
+}
+
 function errors(now: number): World {
   const w = runsInFlight(now);
   return {
@@ -667,5 +719,7 @@ export function seedWorld(name: ScenarioName, now: number): World {
       const w = githubHeld(now);
       return { ...w, github: { ...w.github, configured: false } };
     }
+    case "archive":
+      return archive(now);
   }
 }

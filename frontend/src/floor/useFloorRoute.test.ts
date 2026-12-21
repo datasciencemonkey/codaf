@@ -112,4 +112,19 @@ describe("useFloorRoute", () => {
     act(() => result.current.navigate({ focusedRunId: "run_07" }));
     expect(window.location.hash).toBe("#floor/run/run_07?repo=acme%2Fconnector&fake=prShipped");
   });
+
+  it("opens the Archive page in place of the Floor, and leaves it for a run or an overlay (#266)", () => {
+    window.history.replaceState(null, "", "#floor/run/run_05?fake=archive");
+    const { result } = renderHook(() => useFloorRoute());
+
+    act(() => result.current.navigate({ archive: true }));
+    expect(window.location.hash).toBe("#floor/archive?fake=archive");
+    expect(result.current).toMatchObject({ archive: true, focusedRunId: null, overlay: null });
+    expect(parseFloorHash(window.location.hash).canonical).toBe(window.location.hash);
+    act(() => result.current.navigate({ overlay: "agent" }));
+    expect(window.location.hash).toBe("#floor/agent?fake=archive");
+    act(() => result.current.navigate({ archive: true }));
+    act(() => result.current.navigate({ archive: undefined }));
+    expect(window.location.hash).toBe("#floor?fake=archive");
+  });
 });

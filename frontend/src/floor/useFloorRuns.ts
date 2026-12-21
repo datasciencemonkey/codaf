@@ -16,6 +16,8 @@ export interface BayActions {
   busyRunId: string | null;
   cancel(run: RunView): void;
   retry(run: RunView): void;
+  /** Archive the run's chain (#266); `then` gets the chain's ids once it has left the Floor. */
+  archive(run: RunView, then?: (runIds: string[]) => void): void;
 }
 
 /**
@@ -24,8 +26,16 @@ export interface BayActions {
  * it. A retry says that the run is queued, since the new attempt is a new bay.
  */
 const BARE_STATUS = /^Request failed \(HTTP \d+\)$/;
-const failed = (kind: "cancel" | "retry", run: RunView) =>
-  `Couldn't ${kind === "cancel" ? "cancel" : "retry"} run ${bayLabel(run.seq)}. Try again.`;
+const failed = (kind: "cancel" | "retry" | "archive", run: RunView) =>
+  `Couldn't ${kind} run ${bayLabel(run.seq)}. Try again.`;
+
+/** What an archive says: the chain goes with the run (#266). */
+function archivedWords(run: RunView, moved: number): string {
+  const n = bayLabel(run.seq);
+  const others = moved - 1;
+  if (others <= 0) return `Run ${n} is in the Archive.`;
+  return `Run ${n} and its ${others === 1 ? "other attempt are" : `${others} other attempts are`} in the Archive.`;
+}
 
 export function useBayActions(session: Session): BayActions {
   const { api, csrfToken, notify, refreshAll } = session;
@@ -49,10 +59,30 @@ export function useBayActions(session: Session): BayActions {
     [api, csrfToken, notify, refreshAll]
   );
 
+  const archive = useCallback(
+    async (run: RunView, then?: (runIds: string[]) => void) => {
+      setBusyRunId(run.run_id);
+      try {
+        const reply = await api.runs.archive(run.run_id, csrfToken);
+        if (!reply.ok) return notify(BARE_STATUS.test(reply.error) ? failed("archive", run) : reply.error, "err");
+        const ids = reply.data?.run_ids ?? run.chain_run_ids ?? [run.run_id];
+        notify(archivedWords(run, ids.length));
+        await refreshAll();
+        then?.(ids);
+      } catch {
+        notify(failed("archive", run), "err");
+      } finally {
+        setBusyRunId(null);
+      }
+    },
+    [api, csrfToken, notify, refreshAll]
+  );
+
   return {
     busyRunId,
     cancel: useCallback((run: RunView) => void act(run, "cancel"), [act]),
     retry: useCallback((run: RunView) => void act(run, "retry"), [act]),
+    archive: useCallback((run: RunView, then?: (runIds: string[]) => void) => void archive(run, then), [archive]),
   };
 }
 
@@ -72,6 +102,8 @@ export interface ShippedHistory {
   loading(scope: string): boolean;
   /** Load the scope's next page. `firstCursor` starts paging after a page already on screen. */
   load(scope: string, firstCursor: string | null): void;
+  /** Drop runs from every loaded page: they left the Floor (archived, #266). */
+  forget(runIds: readonly string[]): void;
 }
 
 /**
@@ -107,11 +139,17 @@ export function useShippedHistory(): ShippedHistory {
     [api]
   );
 
+  const forget = useCallback((runIds: readonly string[]) => {
+    const gone = new Set(runIds);
+    setPages((p) => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, { ...v, runs: v.runs.filter((r) => !gone.has(r.run_id)) }])));
+  }, []);
+
   return {
     older: (scope) => pages[scope]?.runs ?? [],
     hasMore: (scope, unknown) => (pages[scope] ? pages[scope].cursor !== null : unknown),
     loading: (scope) => pages[scope]?.loading ?? false,
     load,
+    forget,
   };
 }
 

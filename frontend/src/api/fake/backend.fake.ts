@@ -11,6 +11,7 @@ import {
 import { askOwner, firstSessionScript, holdForOwner } from "./firstSession.fake";
 import { FAKE_CODE_TTL, FAKE_CODES, seedWorld, type FakeRun, type ScenarioName, type World } from "./scenarios.fake";
 import { agentRoutes, agentView } from "./agent.fake";
+import { archiveRoutes } from "./archive.fake";
 import { approvalLookup, approvalsView, connectionsView, runsView, runView } from "./views.fake";
 
 /**
@@ -437,6 +438,8 @@ export function createFakeBackend(
     ["POST", /^\/api\/conversation\/memory\/reset$/, () => ((world.memoryResets += 1), { status: 204 })],
     // The Agent sheet's skills and preferences writes (S5)
     ...agentRoutes(world),
+    // Archive, restore and delete (#266)
+    ...archiveRoutes(world, () => iso()),
   ];
 
   function answer(method: string, path: string, query: URLSearchParams, headers: Headers, body: Body): Answer {

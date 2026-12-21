@@ -14,6 +14,7 @@ import { useLiveSync, useSession } from "../state/useSession";
 import { AgentPanel } from "./AgentPanel";
 import { AgentSheet } from "./AgentSheet";
 import { openAgentComposer } from "./agentHandoff";
+import { ArchivePage } from "./ArchivePage";
 import { ConnectionsPopover } from "./ConnectionsPopover";
 import { connectionsSummary } from "./connectionsText";
 import { cardAnchorId } from "./approvalText";
@@ -136,7 +137,7 @@ export function FloorShell() {
     onOpen: (n: FloorNotice) => {
       if ("run" in n.open) return navigate({ overlay: null, focusedRunId: n.open.run });
       const { card } = n.open;
-      navigate({ overlay: null, focusedRunId: null });
+      navigate({ overlay: null, focusedRunId: null, archive: undefined });
       // After the closed overlay gives the Floor back
       window.setTimeout(() => reviewNeedsYou(card), 0);
     },
@@ -145,7 +146,13 @@ export function FloorShell() {
   const act = (kind: NextAction) => {
     if (kind === "retry") void session.refreshAll();
     else if (kind === "resume") togglePause();
-    else if (kind === "review") reviewNeedsYou();
+    else if (kind === "review") {
+      // Needs you is on the Floor: from the Archive page, go there first
+      if (route.archive) {
+        navigate({ archive: undefined });
+        window.setTimeout(() => reviewNeedsYou(), 0);
+      } else reviewNeedsYou();
+    }
     else {
       // "Connect" and "Sign in" do the thing: the code is on screen as the popover opens
       if (kind === "connect_github") flows.startGitHub();
@@ -169,6 +176,7 @@ export function FloorShell() {
       : { id: "floor-home", group: "Go to", label: "Home", run: () => navigate({ home: true }) },
     { id: "floor-connections", group: "Go to", label: "Connections", run: () => navigate({ overlay: "connections" }) },
     { id: "floor-agent", group: "Go to", label: "Agent settings", run: () => navigate({ overlay: "agent" }) },
+    { id: "floor-archive", group: "Go to", label: "Archive", run: () => navigate({ archive: true }) },
     {
       id: "floor-guardrails",
       group: "Go to",
@@ -247,7 +255,22 @@ export function FloorShell() {
             </p>
           )}
 
-          {ready && firstRun.active && (
+          {/* The Archive page (#266) stands in for the runs */}
+          {ready && route.archive && (
+            <ArchivePage
+              session={session}
+              now={now}
+              allowedHosts={allowedHosts}
+              archivedTotal={runs.view?.archived_total ?? null}
+              onBack={() => {
+                navigate({ archive: undefined });
+                // Focus lands where the owner came from: the Archive link, else the first section
+                window.setTimeout(() => document.querySelector<HTMLElement>(".fp-archive-link, .fp-section-head")?.focus(), 0);
+              }}
+            />
+          )}
+
+          {ready && !route.archive && firstRun.active && (
             <FirstRun
               state={firstRun}
               connections={connections}
@@ -261,7 +284,7 @@ export function FloorShell() {
             />
           )}
 
-          {ready && (
+          {ready && !route.archive && (
             <>
               <NeedsYou
                 approvals={approvals}

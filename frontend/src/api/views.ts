@@ -11,6 +11,12 @@ import type { components } from "./schema";
 type Schemas = components["schemas"];
 
 export type RunsView = Schemas["RunsView"];
+/** `GET /api/floor/archive` (#266): the archived runs, newest bay first, paged by `cursor`. */
+export type ArchivedRunsView = Schemas["ArchivedRunsView"];
+/** The archive and restore writes' reply: the attempt chain they moved, oldest first. */
+export type RunArchiveReply = Schemas["RunArchiveReply"];
+/** The delete write's reply: the chain deleted for good. */
+export type RunDeleteReply = Schemas["RunDeleteReply"];
 export type RunView = Schemas["RunView"];
 export type RepoSummary = Schemas["RepoSummary"];
 export type RunState = RunView["state"];
@@ -52,6 +58,8 @@ export interface ViewsApi {
   listRuns(q?: { repo?: string; shippedCursor?: string }): Promise<RunsView>;
   /** `GET /api/floor/runs/{id}`. */
   getRun(runId: string): Promise<RunView>;
+  /** `GET /api/floor/archive` (#266): the Archive page; `cursor` pages back. */
+  listArchivedRuns(q?: { cursor?: string }): Promise<ArchivedRunsView>;
   /** `GET /api/approvals`: every pending decision, plus the owner's own of the last 24 h (#220). */
   listApprovals(): Promise<ApprovalView[]>;
   /** `GET /api/approvals/{id}`: one approval, pending or decided by the owner at any time (#220). */
@@ -101,6 +109,7 @@ export function createViewsApi(http: Http): ViewsApi {
     listRuns: (q = {}) =>
       view(`/api/floor${query({ repo: q.repo, shipped_cursor: q.shippedCursor })}`),
     getRun: (runId) => view(`/api/floor/runs/${enc(runId)}`),
+    listArchivedRuns: (q = {}) => view(`/api/floor/archive${query({ cursor: q.cursor })}`),
     listApprovals: () => view("/api/approvals"),
     getApproval: (approvalId) => view(`/api/approvals/${enc(approvalId)}`),
     getConnections: () => view("/api/connections"),
