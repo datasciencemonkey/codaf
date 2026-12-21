@@ -22,6 +22,7 @@ it("opens the Floor on the bare URL, through the app's real entry", async () => 
   // The owner's theme is on the page before the Floor's chunk arrives: no light flash first
   expect(document.documentElement.dataset.theme).toBe("dark");
 
-  await vi.waitFor(() => expect(document.querySelector(".fp-shell")).not.toBeNull());
+  // The Floor's chunk is a cold transform here: 1 s (the default) failed at load average 30+
+  await vi.waitFor(() => expect(document.querySelector(".fp-shell")).not.toBeNull(), { timeout: 10_000 });
   expect(window.location.hash).toBe("#floor");
 });
