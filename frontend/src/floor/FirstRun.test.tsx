@@ -26,6 +26,29 @@ function connectedFirstRun(): FakeApi {
 }
 
 const nextLine = () => screen.getByTestId("next-line");
+
+/**
+ * Click the button the moment a render draws it, before React runs that render's effects. React's
+ * scheduler yields to the browser between the two once a render takes over 5 ms (a slow device, a
+ * loaded test machine); a clock that moves 10 ms per read makes it yield after every task, so the
+ * click lands in that gap every time.
+ */
+function clickWhenDrawn(name: string): Promise<void> {
+  const now = performance.now.bind(performance);
+  let t = now();
+  const slowClock = vi.spyOn(performance, "now").mockImplementation(() => (t = Math.max(now(), t + 10)));
+  return new Promise((resolve) => {
+    const observer = new MutationObserver(() => {
+      const button = screen.queryByRole("button", { name });
+      if (!button) return;
+      observer.disconnect();
+      fireEvent.click(button);
+      slowClock.mockRestore();
+      resolve();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
+}
 const track = () => screen.getByRole("list", { name: "Your first run" });
 const turns = (api: FakeApi) => api.fake.requests.filter((r) => r === "POST /api/a2ui/turn").length;
 
@@ -124,12 +147,13 @@ describe("FirstRun", () => {
     }
   });
 
-  it("ends for good when skipped, and never shows to an install that already has runs", async () => {
+  it("ends for good when skipped, even as it first shows, and never shows to an install that already has runs", async () => {
+    const skipped = clickWhenDrawn("Skip the walkthrough");
     const { unmount } = renderFloor(createFakeApi("firstRun"));
-    fireEvent.click(await screen.findByRole("button", { name: "Skip the walkthrough" }));
-    await waitFor(() => expect(screen.queryByRole("list", { name: "Your first run" })).toBeNull());
-    expect(window.localStorage.getItem("pf-first-run-done")).toBe("1");
+    await skipped;
     await waitFor(() => expect(nextLine().textContent).toContain("Connect GitHub so runs can open pull requests."));
+    expect(screen.queryByRole("list", { name: "Your first run" })).toBeNull();
+    expect(window.localStorage.getItem("pf-first-run-done")).toBe("1");
     unmount();
 
     window.localStorage.clear();
