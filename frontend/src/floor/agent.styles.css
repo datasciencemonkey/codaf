@@ -807,6 +807,7 @@ summary.fp-review-row:focus-visible {
   grid-template-areas:
     "text actions"
     "meta actions"
+    "replaces actions"
     "origin origin"
     "error error";
   column-gap: var(--space-3);
@@ -835,6 +836,21 @@ summary.fp-review-row:focus-visible {
   padding-left: calc(var(--space-3) + 2px);
   color: var(--ink-muted);
   overflow-wrap: anywhere;
+}
+
+/* The key the agent is told it under (`- [scope] pref_key: value`), mono like other data */
+.fp-pref-key {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+/* A suggestion that would replace one in use with the same key */
+.fp-pref-replaces {
+  grid-area: replaces;
+  margin: 0;
+  padding-left: calc(var(--space-3) + 2px);
+  color: var(--ink-secondary);
 }
 
 .fp-pref[data-status="active"] .fp-pref-status {
@@ -931,6 +947,7 @@ summary.fp-review-row:focus-visible {
     grid-template-areas:
       "text"
       "meta"
+      "replaces"
       "origin"
       "actions"
       "error";
