@@ -126,7 +126,7 @@ Other honest calls:
   constant is shared by every fake.
 
 ## Tests
-- vitest, 21 new: `agentActions.test.ts` (5), `useAgentView.test.tsx` (3), `useView.test.tsx` (1),
+- vitest, 22 new: `agentActions.test.ts` (5), `useAgentView.test.tsx` (3), `useView.test.tsx` (1),
   `SkillList.test.tsx` (1, plus 5 built-in states), `SkillReview.test.tsx` (2, with a jsdom
   `IntersectionObserver` stub that a test drives), `AddSkill.test.tsx` (2), `LearnedList.test.tsx`
   (1), `AgentSheet.test.tsx` (2, on the fake through `FloorShell`).
