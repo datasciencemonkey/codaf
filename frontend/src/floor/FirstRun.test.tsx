@@ -1,0 +1,133 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../api/context";
+import { createFakeApi, type FakeApi } from "../api/fake";
+import { useAgentReceiver, type AgentReceiver } from "./agentHandoff";
+import { FloorShell } from "./FloorShell";
+
+// Floorplan S6 (#224, spec §2.9): the empty Floor is the tutorial level. Each station's own
+// condition is tested in firstRunStep.test.ts; these check what the Floor offers at each step.
+
+function Panel({ receive }: { receive: AgentReceiver }) {
+  useAgentReceiver(receive);
+  return null;
+}
+
+function renderFloor(api: FakeApi, receive?: AgentReceiver) {
+  window.history.replaceState(null, "", "#floor");
+  return render(
+    <ApiProvider api={api}>
+      <FloorShell />
+      {receive && <Panel receive={receive} />}
+    </ApiProvider>
+  );
+}
+
+/** The firstRun scenario with both sign-ins already done: the Ask step. */
+function connectedFirstRun(): FakeApi {
+  const api = createFakeApi("firstRun");
+  const w = api.fake.world;
+  w.github.login = "partner-dev";
+  w.secureCode = { state: "signed_in", renewsUntil: Math.floor(w.now / 1000) + 20 * 3600, flowId: null };
+  return api;
+}
+
+const nextLine = () => screen.getByTestId("next-line");
+const track = () => screen.getByRole("list", { name: "Your first run" });
+const turns = (api: FakeApi) => api.fake.requests.filter((r) => r === "POST /api/a2ui/turn").length;
+
+describe("FirstRun", () => {
+  afterEach(() => {
+    window.history.replaceState(null, "", window.location.pathname);
+    window.localStorage.clear();
+  });
+
+  it("makes the empty Floor the tutorial: five stations, both sign-ins inline, the composer and its examples", async () => {
+    const api = createFakeApi("firstRun");
+    const { container } = renderFloor(api);
+    await waitFor(() => expect(nextLine().textContent).toContain("Connect Databricks and GitHub to start."));
+
+    expect(within(track()).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "01Connect, now",
+      "02Ask, not yet",
+      "03Approve, not yet",
+      "04Watch, not yet",
+      "05Collect, not yet",
+    ]);
+    expect(screen.getByText("You can ask questions now. Starting a run needs both sign-ins.")).toBeTruthy();
+    // The two sign-ins act inline, so the Next line has no button and nothing is Lava at rest
+    expect(within(nextLine()).queryByRole("button")).toBeNull();
+    expect(screen.getByRole("region", { name: "Databricks" })).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "GitHub" })).getByRole("button", { name: "Connect GitHub" })).toBeTruthy();
+    expect(screen.getByText("Your first run appears here.", { exact: false })).toBeTruthy();
+    // The empty sections wait for the first send
+    expect(screen.queryByRole("region", { name: /Working/ })).toBeNull();
+
+    // An example fills the composer and never sends; its "org/repo" is selected to type over
+    fireEvent.click(screen.getByRole("button", { name: "validate org/repo: check the User-Agent" }));
+    const field = screen.getByRole("textbox", { name: "Message to the agent" }) as HTMLInputElement;
+    expect(field.value).toBe("validate org/repo: check the User-Agent");
+    await waitFor(() => expect(field.value.slice(field.selectionStart ?? 0, field.selectionEnd ?? 0)).toBe("org/repo"));
+    expect(turns(api)).toBe(0);
+    // With text to send and no Next-line action, the send is the one Lava element
+    expect(container.querySelector(".fp-beam")?.hasAttribute("data-primary")).toBe(true);
+
+    // The rings are the guardrails
+    fireEvent.click(screen.getByRole("button", { name: "What the rings are" }));
+    expect(window.location.hash).toBe("#floor/guardrails");
+  });
+
+  it("hands the first message to the agent panel, then gives the Floor its normal shape under the track", async () => {
+    const api = connectedFirstRun();
+    const receive = vi.fn<AgentReceiver>(async () => true);
+    renderFloor(api, receive);
+    await waitFor(() => expect(nextLine().textContent).toContain("Ask the agent to validate a repo."));
+    expect(screen.getByText("Databricks and GitHub are connected. Runs can start.")).toBeTruthy();
+    expect(within(track()).getAllByRole("listitem")[0].textContent).toBe("01Connect, done");
+
+    const field = screen.getByRole("textbox", { name: "Message to the agent" });
+    fireEvent.change(field, { target: { value: "validate acme/connector: check the User-Agent" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    });
+
+    expect(receive).toHaveBeenCalledWith(expect.objectContaining({ text: "validate acme/connector: check the User-Agent" }));
+    // One send path while a panel is mounted: the panel's
+    expect(turns(api)).toBe(0);
+    const strip = await screen.findByRole("region", { name: "First run" });
+    expect(within(strip).getByRole("list", { name: "Your first run" })).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "Message to the agent" })).toBeNull();
+    expect(screen.getByRole("region", { name: /Working/ })).toBeTruthy();
+  });
+
+  it("sends through the turn write when no agent panel is mounted, and says so when it fails", async () => {
+    const api = connectedFirstRun();
+    api.fake.world.failures["POST /api/a2ui/turn"] = { status: 502, body: { detail: "Couldn't send that. Try again." } };
+    renderFloor(api);
+    const field = await screen.findByRole("textbox", { name: "Message to the agent" });
+    fireEvent.change(field, { target: { value: "What does Connected ISV need?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Couldn't send that. Try again.");
+    expect((field as HTMLInputElement).value).toBe("What does Connected ISV need?");
+
+    delete api.fake.world.failures["POST /api/a2ui/turn"];
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByRole("region", { name: "First run" });
+    expect(turns(api)).toBe(2);
+  });
+
+  it("ends for good when skipped, and never shows to an install that already has runs", async () => {
+    const { unmount } = renderFloor(createFakeApi("firstRun"));
+    fireEvent.click(await screen.findByRole("button", { name: "Skip the walkthrough" }));
+    await waitFor(() => expect(screen.queryByRole("list", { name: "Your first run" })).toBeNull());
+    expect(window.localStorage.getItem("pf-first-run-done")).toBe("1");
+    expect(nextLine().textContent).toContain("Connect GitHub so runs can open pull requests.");
+    unmount();
+
+    window.localStorage.clear();
+    renderFloor(createFakeApi("runsInFlight"));
+    await waitFor(() => expect(nextLine().textContent).toContain("runs working"));
+    expect(screen.queryByRole("list", { name: "Your first run" })).toBeNull();
+    expect(window.localStorage.getItem("pf-first-run-done")).toBe("1");
+  });
+});
