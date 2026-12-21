@@ -475,7 +475,7 @@ async def test_a_new_leader_fails_the_runs_a_restart_interrupted(
     try:
         for run_id in ("run_s1", "run_s2"):
             state, summary, _, _ = await _run(db_conn, run_id)
-            assert state == "failed" and "app restarted" in summary
+            assert state == "failed" and "worker restarted" in summary
         attempts = await _attempts(db_conn)
         assert [(a["state"], a["failure_reason"]) for a in attempts] == [
             ("lost", "app_restarted")
@@ -486,6 +486,29 @@ async def test_a_new_leader_fails_the_runs_a_restart_interrupted(
         assert rig.client.list_all() == []
     finally:
         await new.stop()
+
+
+async def test_a_failed_restart_recovery_is_retried_before_any_dispatch(
+    pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any
+) -> None:
+    # An orphan holds its ticket's active slot, and a run dispatched first would look orphaned
+    await _seed(db_conn)
+    await _seed(db_conn, run_id="run_s2", issue=8)
+    await db_conn.execute("UPDATE codaf.runs SET state = 'running' WHERE run_id = 'run_s2'")
+    await db_conn.execute("ALTER TABLE codaf.sandbox_attempts RENAME TO sandbox_attempts_off")
+    rig = _Rig(result={"status": "failed", "exit_code": 1})
+    worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
+    try:
+        with pytest.raises(psycopg.errors.UndefinedTable):
+            await worker.tick()
+        assert (await _run(db_conn, "run_s1"))[0] == "queued"
+        assert (await _run(db_conn, "run_s2"))[0] == "running"
+        await db_conn.execute("ALTER TABLE codaf.sandbox_attempts_off RENAME TO sandbox_attempts")
+        t2 = await worker.tick()
+        assert (await _run(db_conn, "run_s2"))[0] == "failed"
+        assert t2["dispatched_runs"] == ["run_s1"]
+    finally:
+        await worker.stop()
 
 
 async def test_reaper_collects_a_sandbox_left_by_a_crash_in_dispatched(

@@ -26,7 +26,7 @@ read-only Lakebase SELECTs (below) and `/api/floor`:
 - **Trigger.** Retrying (or approving) while a deploy is rolling out. The old process still
   serves requests for about 2.5 minutes after `deploy` starts, and then it stops.
 - **The fix (`worker/loop.py`).** `start_leader` calls `_fail_interrupted_runs`, which runs one
-  transaction:
+  `fenced_tx` (the leader row is held `FOR SHARE`, so both writes are fenced):
   - Every `dispatched`, `running` or `publishing` run becomes `failed` (fenced on the new epoch),
     with `INTERRUPTED_SUMMARY`, which is retryable.
   - Each of their open attempts (`created`, `prepared` or `launched`) becomes `lost`, with
@@ -34,11 +34,18 @@ read-only Lakebase SELECTs (below) and `/api/floor`:
 
   Why no other check is needed: a new leader has nothing in memory, and only an in-memory
   execution polls, reconciles or publishes, so any such run is an orphan. A crash's live Sandbox is
-  collected by the first tick's reaper once the run is terminal. If the recovery query raises, the
-  error is logged and the stall detector remains the fallback.
+  collected by the first tick's reaper once the run is terminal.
+  - **Retried until it succeeds.** If the recovery raises, `tick()` runs it again first and
+    raises too, so nothing dispatches next to an orphan. A dispatched run would look orphaned to a
+    later retry, and an orphan holds its ticket's active slot. The stall detector is no fallback:
+    it only ends `running` runs, never `dispatched` or `publishing` ones.
   - The old in-app recovery (deleted in #205) did the same thing for `in_app` runs only.
 - **Accepted edge.** A run killed mid-publish might already have pushed its branch or opened its PR,
-  and it is failed anyway. A retry pushes a new branch, `codaf/<n>-<new run id>`.
+  and it is failed anyway, without a `pr_number`, so `track_pull_requests` never sees that PR. The
+  summary says to check GitHub before trying again, because a retry opens a second PR from
+  `codaf/<n>-<new run id>`.
+- **The summary names a lost lease too.** The same path runs when the worker loses its lease and
+  re-acquires it in the same process.
 
 ## 2. Run 01: "Waiting for you" vs "2 runs working"
 The backend view was right. Run 01 is `needs_human` but superseded (a newer attempt of the same

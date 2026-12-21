@@ -57,8 +57,9 @@ NO_CHANGES_SUMMARY = (
 )
 # #267: a run a previous worker left in flight (a redeploy, a crash, a lost lease)
 INTERRUPTED_SUMMARY = (
-    "The app restarted while this run was in flight, so its Sandbox attempt was stopped. "
-    "Try again to start a new attempt."
+    "The worker restarted (an app restart or a lost lease) while this run was in flight, so "
+    "its Sandbox attempt was stopped. If it was opening a pull request, check GitHub first; "
+    "otherwise try again to start a new attempt."
 )
 # The states only an in-memory execution moves on; every other state needs no poller
 _IN_FLIGHT_STATES = ("dispatched", "running", "publishing")
@@ -215,6 +216,8 @@ class FactoryWorker:
         self._last_pr_check: float | None = None
         # Evidence packs build in the background (#181) so a slow repo never holds up reconcile.
         self._evidence_tasks: set[asyncio.Task[None]] = set()
+        # #267: start_leader's recovery of the runs a previous worker left has not succeeded yet
+        self._interrupted_pending = False
 
     def wake(self) -> None:
         """Immediately wake the worker loop after intake, approval, or input events."""
@@ -247,10 +250,11 @@ class FactoryWorker:
 
     async def start_leader(self, lock_key: int = WORKER_ADVISORY_LOCK_KEY) -> int:
         self._epoch = await self._lease.acquire(lock_key, holder=self.worker_id)
+        self._interrupted_pending = True
         try:
             await self._fail_interrupted_runs()
-        except Exception:  # the stall detector still ends them, an hour later
-            logger.exception("Could not fail the runs a restart interrupted")
+        except Exception:  # tick() tries again before it dispatches anything
+            logger.exception("Could not fail the runs a restart interrupted; retrying next tick")
         return self._epoch
 
     async def _fail_interrupted_runs(self) -> list[str]:
@@ -262,8 +266,10 @@ class FactoryWorker:
         worker's ``stop()`` deleted its Sandbox (a redeploy); after a crash the reaper collects
         it once the run is terminal. Without this the run read Working until the stall window.
         """
-        async with acquire_connection(self._conn) as db, db.transaction():
-            cur = await db.execute(
+        async with acquire_connection(self._conn) as db, fenced_tx(
+            db, expected_epoch=self._epoch
+        ) as tx:
+            cur = await tx.execute(
                 """
                 UPDATE codaf.runs r
                 SET state = 'failed',
@@ -271,17 +277,14 @@ class FactoryWorker:
                     summary = %s,
                     ended_at = NOW(),
                     last_event_at = NOW()
-                FROM codaf.leader l
                 WHERE r.state = ANY(%s::text[])
-                  AND l.id = 1
-                  AND l.epoch = %s
                 RETURNING r.run_id
                 """,
-                (self._epoch, INTERRUPTED_SUMMARY, list(_IN_FLIGHT_STATES), self._epoch),
+                (self._epoch, INTERRUPTED_SUMMARY, list(_IN_FLIGHT_STATES)),
             )
             failed = [str(row[0]) for row in await cur.fetchall()]
             if failed:
-                await db.execute(
+                await tx.execute(
                     """
                     UPDATE codaf.sandbox_attempts a
                     SET state = 'lost',
@@ -294,6 +297,7 @@ class FactoryWorker:
                     (failed,),
                 )
                 logger.warning("Failed %d run(s) a restart interrupted: %s", len(failed), failed)
+        self._interrupted_pending = False
         return failed
 
     async def stop(self) -> None:
@@ -1678,6 +1682,9 @@ class FactoryWorker:
         if not await self._require_live_lease():
             return {"status": "lease_lost"}
         await self.write_heartbeat()
+        if self._interrupted_pending:
+            # Raises until it succeeds, so nothing dispatches next to an orphan (#267)
+            await self._fail_interrupted_runs()
         if self.paused:
             return {"status": "paused", "epoch": self._epoch}
         claimed = await self.claim_intake_items()
