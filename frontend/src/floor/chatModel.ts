@@ -10,7 +10,7 @@ import { allowedHref } from "./approvalText";
 type ChatRun = Pick<RunView, "state" | "pr" | "chat"> & Partial<Pick<RunView, "omni_session">>;
 
 /** Open or closing: the worker is still up after the run's first task, until Close. */
-export function chatLive(run: Pick<RunView, "chat">): boolean {
+export function chatLive(run: Partial<Pick<RunView, "chat">>): boolean {
   return run.chat?.state === "open" || run.chat?.state === "closing";
 }
 

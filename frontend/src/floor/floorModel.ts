@@ -79,13 +79,22 @@ function attemptChains(all: readonly RunView[]): { superseded: Set<string>; earl
   return { superseded, earlier };
 }
 
+/**
+ * What the run needs from the owner, as the Floor counts it. An open chat is never a stopped
+ * run (#316): a chat that left no changes reads `needs_human`, so the backend says "stopped",
+ * but its worker is up and Try again is refused until it closes. Its sign-in ask still counts.
+ */
+export function asksOwner(r: RunView): RunView["needs_you"] {
+  return r.needs_you?.reason === "stopped" && chatLive(r) ? null : r.needs_you;
+}
+
 /** An open chat whose worker waits for the owner's next message: up, but not working. */
-export const idleChat = (r: RunView) => chatLive(r) && r.chat?.worker_busy !== true;
+export const idleChat = (r: RunView) => chatLive(r) && r.chat?.worker_busy !== true && asksOwner(r) === null;
 
 export function floorModel(runs: RunsView | null, approvals: readonly ApprovalView[]): FloorModel {
   const all = runs?.runs ?? [];
   const { superseded, earlier } = attemptChains(all);
-  const stoppedAsks = all.filter((r) => r.needs_you?.reason === "stopped");
+  const stoppedAsks = all.filter((r) => asksOwner(r)?.reason === "stopped");
   const asked = new Set(stoppedAsks.map((r) => r.run_id));
   // A kind newer than this build has no card, so it is not counted either
   const cards = approvals.filter((a) => a.status === "pending" && KNOWN_KINDS.has(a.kind));
@@ -101,7 +110,10 @@ export function floorModel(runs: RunsView | null, approvals: readonly ApprovalVi
     cards,
     stoppedAsks,
     working,
-    held: working.filter((b) => b.needs_you !== null && !carded.has(b.run_id) && !b.needs_you.approval_ids.some((id) => carded.has(id))),
+    held: working.filter((b) => {
+      const needs = asksOwner(b);
+      return needs !== null && !carded.has(b.run_id) && !needs.approval_ids.some((id) => carded.has(id));
+    }),
     shipped: all.filter((r) => r.pr !== null),
     stopped: all.filter((r) => own(r) && !up(r)),
     earlier,
@@ -112,7 +124,7 @@ export function floorModel(runs: RunsView | null, approvals: readonly ApprovalVi
       const bays = working.filter(inRepo(r.repo));
       // A bay that needs the owner (an approval, a sign-in, GitHub) counts as needs you, not as
       // working, as the server's own summary does (#302); it is still drawn under Working
-      const asking = [...bays.filter((b) => b.needs_you !== null), ...stoppedAsks.filter(inRepo(r.repo))];
+      const asking = [...bays.filter((b) => asksOwner(b) !== null), ...stoppedAsks.filter(inRepo(r.repo))];
       const asked = new Set(asking.map((b) => b.run_id));
       const theirs = new Set(asking.flatMap((b) => b.needs_you?.approval_ids ?? []));
       // A card is counted once: with its run when that run asks, else on its own (a proposal)
@@ -120,7 +132,7 @@ export function floorModel(runs: RunsView | null, approvals: readonly ApprovalVi
       return {
         ...r,
         needs_you: asking.length + loose.length,
-        working: bays.filter((b) => b.needs_you === null).length,
+        working: bays.filter((b) => asksOwner(b) === null && !idleChat(b)).length,
         unfinished: bays.length + stoppedAsks.filter(inRepo(r.repo)).length,
       };
     }),

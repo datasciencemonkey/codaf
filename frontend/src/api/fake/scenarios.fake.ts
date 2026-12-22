@@ -872,7 +872,8 @@ function chatOpen(now: number): World {
     omni_session: omni(44, "live"),
   };
   const noChanges: FakeRun = {
-    ...seedRun(now, { n: 45, factory: MCP, state: "done", title: "schema check on every tool", ago: 12 * MIN, summary: "Every tool's schema already matches the spec; nothing to change." }),
+    // As live (#313): a first task with no changes leaves the run needs_human while its chat is open
+    ...seedRun(now, { n: 45, factory: MCP, state: "needs_human", title: "schema check on every tool", ago: 12 * MIN, summary: "Every tool's schema already matches the spec; nothing to change." }),
     omni_session: omni(45, "live"),
   };
   const merged: FakeRun = {

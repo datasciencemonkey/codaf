@@ -220,7 +220,8 @@ export function runView(world: World, run: FakeRun): RunView {
     },
     evidence: evidenceOf(run.results),
     can_cancel: ACTIVE.has(run.state),
-    can_retry: !archived && (run.state === "failed" || run.state === "needs_human"),
+    // As live (#313): "Close the run's chat first."
+    can_retry: !archived && (run.state === "failed" || run.state === "needs_human") && !chatLive(world, run),
     archived_at: run.archived_at ?? null,
     can_archive: !archived && chain.every((r) => ARCHIVABLE.has(r.state)),
     chain_run_ids: chain.map((r) => r.run_id),

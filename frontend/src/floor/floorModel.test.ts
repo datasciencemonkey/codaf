@@ -82,6 +82,10 @@ describe("floorModel repo counts", () => {
     expect([model.working.map((r) => r.seq), model.stopped.map((r) => r.seq)]).toEqual([[45], [46]]);
     // Up, but waiting for the owner: not counted as working until its worker replies
     expect(model.chatting).toBe(1);
+    // Live, a chat that left no changes reads needs_human, so the backend says "stopped": it is
+    // still no stopped run to try again (Try again is refused until it closes)
+    const live = floorModel({ runs: [{ ...open, state: "needs_human", needs_you: { reason: "stopped", approval_ids: [] } }], repos: [fakeRepoSummary()], shipped_total: 0, shipped_cursor: null, archived_total: 0 }, []);
+    expect([live.stoppedAsks, live.held, live.waiting, live.working.map((r) => r.seq), live.repos[0].needs_you]).toEqual([[], [], [], [45], 0]);
     expect(floorModel({ runs: [{ ...open, chat: fakeChatView({ worker_busy: true }) }], repos: [], shipped_total: 0, shipped_cursor: null, archived_total: 0 }, []).chatting).toBe(0);
   });
 });

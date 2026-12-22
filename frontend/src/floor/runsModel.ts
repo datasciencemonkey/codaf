@@ -1,4 +1,5 @@
 import type { ConnectionsView, RepoSummary, RunStage, RunState, RunView } from "../api/types";
+import { chatLive, chatWord } from "./chatModel";
 import { stateMarkOf, type MarkKind } from "./StateMark";
 
 /**
@@ -66,7 +67,7 @@ type TrackInput = Pick<
   RunView,
   "state" | "stage" | "queue_position" | "event_count" | "last_event_at" | "attempt" | "needs_you"
 > &
-  Partial<Pick<RunView, "held_reason">>;
+  Partial<Pick<RunView, "held_reason" | "chat" | "pr">>;
 
 /**
  * A run's mark and word (spec §2.3). A waiting state reads "Waiting for you" only while the
@@ -75,7 +76,9 @@ type TrackInput = Pick<
  * that state; the new attempt carries on), and an awaiting_input one was answered or fully
  * decided and resumes as a new attempt on the worker's next tick.
  */
-export function runMark(run: Pick<RunView, "state" | "needs_you">): { mark: MarkKind; word: string } {
+export function runMark(run: Pick<RunView, "state" | "needs_you"> & Partial<Pick<RunView, "chat" | "pr">>): { mark: MarkKind; word: string } {
+  // An open chat (#316) is what its run left: a chat with no changes reads needs_human live
+  if (chatLive(run)) return run.pr ? stateMarkOf("in_review") : { mark: "queued", word: "No changes" };
   if (!WAITING.has(run.state) || run.needs_you !== null) return stateMarkOf(run.state);
   return run.state === "needs_human" ? { mark: "stopped", word: "Stopped" } : { mark: "starting", word: "Resuming" };
 }
@@ -87,7 +90,10 @@ export function trackOf(run: TrackInput, now: number): TrackModel {
   const quiet = run.state === "running" && sinceEvent >= QUIET_MS;
 
   let caption: string;
-  if (WAITING.has(run.state) && run.needs_you === null) {
+  const chat = chatLive(run) ? chatWord({ state: run.state, pr: run.pr ?? null, chat: run.chat ?? null }) : null;
+  if (chat) {
+    caption = chat;
+  } else if (WAITING.has(run.state) && run.needs_you === null) {
     caption = run.state === "needs_human" ? `Stopped at ${STATIONS[reached]}` : "Resuming";
   } else if (WAITING.has(run.state)) {
     caption = run.needs_you?.reason === "sign_in" ? "Waiting for you · sign in" : "Waiting for you";

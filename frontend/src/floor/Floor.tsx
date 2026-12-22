@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 import type { FloorStatsView, RunsView, RunView } from "../api/types";
 import type { Session } from "../state/useSession";
 import { ArchiveLink } from "./ArchiveAction";
-import { idleChat } from "./floorModel";
+import { asksOwner, idleChat } from "./floorModel";
 import { floorHash, parseFloorHash } from "./floorRoute";
 import { SectionBelt } from "./Conveyor";
 import { anyBeltMoving } from "./conveyorModel";
@@ -150,9 +150,9 @@ export function Floor({ session, view, stats = null, repos: counts, working, shi
     <ArchiveLink total={view?.archived_total} href={floorHash({ ...route, focusedRunId: null, overlay: null, archive: true })} />
   );
 
-  const asking = groups.working.filter((r) => r.needs_you !== null).length;
+  const asking = groups.working.filter((r) => asksOwner(r) !== null).length;
   // An open chat whose worker waits is drawn under Working but not counted as working (#316)
-  const chatting = groups.working.filter((r) => r.needs_you === null && idleChat(r)).length;
+  const chatting = groups.working.filter(idleChat).length;
   const notes = [
     ...(asking > 0 ? [`${asking} ${asking === 1 ? "needs" : "need"} you`] : []),
     ...(chatting > 0 ? [`${chatting} ${chatting === 1 ? "chat" : "chats"} open`] : []),
