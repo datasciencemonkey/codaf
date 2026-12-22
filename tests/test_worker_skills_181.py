@@ -87,15 +87,15 @@ def test_vendored_trees_hold_exactly_the_pinned_skills() -> None:
 
 @pytest.mark.parametrize(
     ("track", "partner_skills"),
-    [(None, ()), (Track.MCPM, "mcpm"), (Track.CONNECTED_ISV, "connected_isv")],
+    # #334: a run with no track (most runs started from chat) gets the whole Dev-Kit
+    [(None, ALL_18), (Track.MCPM, partner.TRACK_SKILLS[Track.MCPM])],
 )
 def test_every_worker_gets_the_databricks_skills_plus_its_track(
-    track: Track | None, partner_skills: object
+    track: Track | None, partner_skills: tuple[str, ...]
 ) -> None:
     sources = archive.worker_skill_sources(track)
     assert sources[0] == (databricks.DATABRICKS_SKILLS_ROOT, databricks.ALL_DATABRICKS_SKILLS)
-    rest = tuple(s for _, names in sources[1:] for s in names)
-    assert rest == (partner.TRACK_SKILLS[Track(partner_skills)] if track else ())
+    assert sources[1:] == ((partner.PARTNER_SKILLS_ROOT, partner_skills),)
 
 
 @pytest.mark.parametrize("root", [partner.PARTNER_SKILLS_ROOT, databricks.DATABRICKS_SKILLS_ROOT])
@@ -127,7 +127,8 @@ def test_vendored_validator_is_upstream_below_its_six_line_notice() -> None:
 
 def test_every_bundle_carries_the_vendored_skills_its_skills_link_to() -> None:
     link = re.compile(r"\]\(\.\./([^/)]+)/")
-    for track, skills in partner.TRACK_SKILLS.items():
+    for track in (None, *Track):
+        skills = partner.partner_skills(track)
         for skill in skills:
             for md in (partner.PARTNER_SKILLS_ROOT / skill).rglob("*.md"):
                 targets = set(link.findall(md.read_text(encoding="utf-8")))

@@ -1,8 +1,8 @@
 """One worker's skills as a deterministic archive for ``prepare_worker`` (issue #181).
 
-Every worker gets the Databricks agent skills; a run with a track also gets that track's
-partner skills, unless the owner turned the built-in skill pack off (#280). Both are fixed
-PartyFact files from the repo (``skills/databricks``,
+Every worker gets the Databricks agent skills and Partner AI Dev-Kit skills: its track's bundle,
+or all 18 with no track (#334), unless the owner turned the built-in skill pack off (#280). Both
+are fixed PartyFact files from the repo (``skills/databricks``,
 ``skills/partner``): nothing from the run plan, the repo or the agent picks a file. The archive
 holds regular files (0644) and directories (0755) only, owned 0:0 with mtime 0, gzip'd with
 mtime 0, so the same inputs always give the same bytes and sha256.
@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from codaf.skills.databricks import ALL_DATABRICKS_SKILLS, DATABRICKS_SKILLS_ROOT
-from codaf.skills.partner import ALL_PARTNER_SKILLS, PARTNER_SKILLS_ROOT, TRACK_SKILLS, Track
+from codaf.skills.partner import ALL_PARTNER_SKILLS, PARTNER_SKILLS_ROOT, Track, partner_skills
 
 logger = logging.getLogger(__name__)
 
@@ -52,11 +52,11 @@ class SkillsArchive:
 
 
 def worker_skill_sources(track: Track | None) -> tuple[SkillSource, ...]:
-    """Databricks skills always; the track's partner skills when there is a track."""
-    sources: list[SkillSource] = [(DATABRICKS_SKILLS_ROOT, ALL_DATABRICKS_SKILLS)]
-    if track is not None:
-        sources.append((PARTNER_SKILLS_ROOT, TRACK_SKILLS[Track(track)]))
-    return tuple(sources)
+    """Databricks skills always; the track's Dev-Kit bundle, or the whole kit with no track."""
+    return (
+        (DATABRICKS_SKILLS_ROOT, ALL_DATABRICKS_SKILLS),
+        (PARTNER_SKILLS_ROOT, partner_skills(track)),
+    )
 
 
 def vendored_skill_files(root: Path, skill: str) -> list[tuple[str, bytes]]:

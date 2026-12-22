@@ -1,10 +1,10 @@
 """The built-in skills, read straight from the app bundle by the chat agent (#264).
 
 Runs already get them (``codaf.skills.archive``: the Databricks skills always, the Partner
-skills a run's track needs). The chat agent's ``list_skills``, ``load_skill`` and
-``read_skill_files`` read all 57 here, so they are on by default: no catalog, no publish, and
-nothing written to the owner's catalog. ``codaf.skills.mcp`` merges the owner's Unity Catalog
-skills in.
+skills of a run's track, or all 18 with no track, #334). The chat agent's ``list_skills``,
+``load_skill`` and ``read_skill_files`` read all 57 here, so they are on by default: no catalog,
+no publish, and nothing written to the owner's catalog. ``codaf.skills.mcp`` merges the owner's
+Unity Catalog skills in.
 
 Reads are read-only, from the two fixed vendored roots, by name allowlist only. A name picks one
 of ``builtin_skills()`` (by folder name or SKILL.md name) or nothing. A path is checked by

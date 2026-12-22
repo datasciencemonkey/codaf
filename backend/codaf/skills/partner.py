@@ -1,9 +1,10 @@
 """Track to partner-skills mapping for workers (spec §10, issue #181).
 
 The 18 Partner AI Dev-Kit skills are vendored flat under ``skills/partner/`` (pin, licence and
-re-sync recipe: ``skills/partner/VENDORED.md``). A run's track picks a bundle; every worker also
-gets the Databricks agent skills (``codaf.skills.databricks``). ``codaf.skills.archive`` packs
-both for ``prepare_worker``.
+re-sync recipe: ``skills/partner/VENDORED.md``). A run's track picks a bundle, and a run with no
+track (most runs started from chat, #334) gets all 18; every worker also gets the Databricks
+agent skills (``codaf.skills.databricks``). ``codaf.skills.archive`` packs both for
+``prepare_worker``.
 
 Bundles. The dev-kit is the PWAF kit for partner integrations, so Connected ISV and Built-On get
 all 18. MCPM (MCP servers calling Databricks) gets the Python and REST skills, auth, telemetry,
@@ -76,3 +77,8 @@ TRACK_SKILLS: dict[Track, tuple[str, ...]] = {
         "u2m",
     ),
 }
+
+
+def partner_skills(track: Track | None) -> tuple[str, ...]:
+    """The Dev-Kit skills a run gets: its track's bundle, or the whole kit with no track (#334)."""
+    return ALL_PARTNER_SKILLS if track is None else TRACK_SKILLS[Track(track)]

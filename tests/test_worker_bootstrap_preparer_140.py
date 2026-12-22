@@ -32,7 +32,7 @@ from codaf.interfaces.worker import (
     run_folder_path,
 )
 from codaf.skills.databricks import ALL_DATABRICKS_SKILLS
-from codaf.skills.partner import TRACK_SKILLS, Track
+from codaf.skills.partner import ALL_PARTNER_SKILLS, TRACK_SKILLS, Track
 
 HOST = "https://example.cloud.databricks.com"
 _PF_FILE = re.compile(r"^pf_file '([^']+)' (0[0-7]{3}) '([^']*)'$", re.M)
@@ -245,14 +245,17 @@ async def test_owner_added_skills_reach_the_next_worker() -> None:
     prep.added_skills = added
     await prep(client, attempt)
     assert image.skills[".claude/skills/pf-hello/SKILL.md"] == md
-    assert {k.split("/")[2] for k in image.skills} == {*ALL_DATABRICKS_SKILLS, "pf-hello"}
+    assert {k.split("/")[2] for k in image.skills} == {
+        *ALL_DATABRICKS_SKILLS, *ALL_PARTNER_SKILLS, "pf-hello"}
     assert image.skills[".claude/skills/databricks-apps/SKILL.md"] != md  # vendored wins
 
 
-async def test_attempt_without_a_track_gets_only_the_databricks_skills() -> None:
+async def test_attempt_without_a_track_gets_the_databricks_skills_and_the_whole_dev_kit() -> None:
+    """#334: a run with no track (most chat runs) gets all 18 Dev-Kit skills in its Sandbox."""
     client, image, attempt = await _setup()
     await _preparer()(client, attempt)
-    assert {k.split("/")[2] for k in image.skills} == set(ALL_DATABRICKS_SKILLS)
+    skills = {k.split("/")[2] for k in image.skills}
+    assert skills == {*ALL_DATABRICKS_SKILLS, *ALL_PARTNER_SKILLS}
 
 
 async def test_only_the_install_and_start_steps_run_as_root() -> None:

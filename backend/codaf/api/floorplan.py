@@ -1437,10 +1437,10 @@ async def agent(request: Request) -> AgentView:
     )
 
     # #264: the chat agent reads every built-in skill from the app bundle (runs get the
-    # Databricks ones, and the Partner ones their track needs), so they are in use with no
-    # catalog and no publish, until the owner turns the pack off (#280): then all are off.
-    # Their names are reserved, on or off: a UC
-    # skill under one (folder or SKILL.md name) is never what chat loads, so it is not listed.
+    # Databricks ones, and the Dev-Kit: their track's bundle, or all 18 with no track, #334),
+    # so they are in use with no catalog and no publish, until the owner turns the pack off
+    # (#280): then all are off. Their names are reserved, on or off: a UC skill under one
+    # (folder or SKILL.md name) is never what chat loads, so it is not listed.
     builtin = builtin_skills()
     reserved = builtin_names()
     added_names = {a["published_name"] for a in additions if a["published_name"]}

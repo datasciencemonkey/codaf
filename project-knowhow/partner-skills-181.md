@@ -48,8 +48,9 @@ add-skill UI are A2. Code: `backend/codaf/skills/` (mapping, archive), `executio
 
   Skills link to each other (`../<skill>/SKILL.md`), so a test keeps every bundle closed under
   links to vendored skills.
-- **Every worker** gets the 39 Databricks skills. A track adds its partner bundle. The two sets
-  must not share a name (`build_skills_archive` raises).
+- **Every worker** gets the 39 Databricks skills. A track adds its partner bundle, and **a run
+  with no track gets all 18** (#334, `devkit-every-sandbox-334.md`). The two sets must not share
+  a name (`build_skills_archive` raises).
 - Archive: a deterministic `.tar.gz` (members 0:0, mtime 0, gzip `mtime=0`, regular files 0644
   and dirs 0755 only). It refuses symlinks, special files, unsafe names and oversized files.
   Connected ISV: 57 skills, 558 files, 5.1 MB raw, 1.9 MB gz, built in 0.19 s.
