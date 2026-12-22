@@ -30,5 +30,7 @@ describe("the status chart's numbers (#320)", () => {
   it("leaves a day the Floor has not read back to as unknown, never zero", async () => {
     const days = chartDays(await everyShipped(), NOW, dayStart(NOW, 2));
     expect(days.map((d) => d.shipped)).toEqual([null, null, null, null, 5, 2, 3]);
+    // Today itself unread: "shipped today" is unknown too, not 0
+    expect(statusChart({ working: [], needsYou: 0, shipped: [], knownSince: NOW, now: NOW }).shippedToday).toBeNull();
   });
 });

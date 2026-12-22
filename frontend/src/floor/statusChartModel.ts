@@ -22,7 +22,8 @@ export interface StatusChartModel {
   /** Runs at work that need nothing from the owner, newest first (the Working count). */
   working: RunView[];
   needsYou: number;
-  shippedToday: number;
+  /** Null when the Floor has not read today's shipped runs to the end yet. */
+  shippedToday: number | null;
   /** Oldest day first; the last one is today. */
   days: ChartDay[];
   /** The tallest day (at least 1, so an empty week still has a scale). */
@@ -94,7 +95,7 @@ export function statusChart(input: {
     // A bay that needs the owner counts as needs you, not as working (#302)
     working: input.working.filter((r) => r.needs_you === null && (input.repo === undefined || r.repo === input.repo)),
     needsYou: input.needsYou,
-    shippedToday: days[days.length - 1].shipped ?? 0,
+    shippedToday: days[days.length - 1].shipped,
     days,
     max: Math.max(1, ...known),
     weekTotal: known.reduce((a, b) => a + b, 0),
@@ -102,8 +103,14 @@ export function statusChart(input: {
   };
 }
 
-/** One sentence for a screen reader and the chart's title: the same numbers, in words. */
-export function chartSummary(m: StatusChartModel): string {
+/** The seven days in words: what the drawing of them is called. */
+export function daysSummary(m: StatusChartModel): string {
   const days = m.days.map((d) => `${d.today ? "today" : d.label} ${d.shipped ?? "not read yet"}`).join(", ");
-  return `${m.working.length} working, ${m.needsYou} ${m.needsYou === 1 ? "needs" : "need"} you, ${m.shippedToday} shipped today. Shipped a day over the last ${CHART_DAYS} days: ${days}.`;
+  return `Shipped a day over the last ${CHART_DAYS} days: ${days}.`;
+}
+
+/** The whole chart as one sentence, for where it is a single image (a lane header). */
+export function chartSummary(m: StatusChartModel): string {
+  const today = m.shippedToday === null ? "shipped today not read yet" : `${m.shippedToday} shipped today`;
+  return `${m.working.length} working, ${m.needsYou} ${m.needsYou === 1 ? "needs" : "need"} you, ${today}. ${daysSummary(m)}`;
 }
