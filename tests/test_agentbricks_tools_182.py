@@ -70,7 +70,7 @@ async def test_read_evidence_returns_the_stored_summary_without_contents(
 async def test_read_evidence_never_suggests_a_check_ran_on_a_run_without_a_track(
     factory: psycopg.AsyncConnection, track: str | None, status: str
 ) -> None:
-    """#334: a run with no track (every run started from chat) gets the Dev-Kit but no evidence
+    """#334: a run with no track (most runs started from chat) gets the Dev-Kit but no evidence
     pack, so validate_pwaf never ran on it. A tracked run's pack may still come."""
     await factory.execute(
         "UPDATE codaf.factories SET config = jsonb_set(config, '{track}', %s::jsonb)",

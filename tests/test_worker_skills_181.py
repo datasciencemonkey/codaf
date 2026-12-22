@@ -87,7 +87,7 @@ def test_vendored_trees_hold_exactly_the_pinned_skills() -> None:
 
 @pytest.mark.parametrize(
     ("track", "partner_skills"),
-    # #334: a run with no track (every run started from chat) gets the whole Dev-Kit
+    # #334: a run with no track (most runs started from chat) gets the whole Dev-Kit
     [(None, ALL_18), (Track.MCPM, partner.TRACK_SKILLS[Track.MCPM])],
 )
 def test_every_worker_gets_the_databricks_skills_plus_its_track(

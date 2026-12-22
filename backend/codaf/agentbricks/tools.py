@@ -479,9 +479,9 @@ async def run_status(conn: DbTarget, *, run_id: str) -> dict[str, Any]:
 # #334: a run with no track gets the Dev-Kit (its build-report skill writes a "PWAF Checklist")
 # but no evidence pack, so the agent is told plainly that nothing checked it.
 NOT_CHECKED_REASON = (
-    "This run has no validation track (a run started from chat has none), so PartyFact built no"
-    " evidence pack for it: validate_pwaf, the URL scan and the User-Agent proof never ran. Never"
-    " say it passed them; a build report or checklist the run wrote is its own unchecked claim."
+    "This run's repo has no validation track, so PartyFact built no evidence pack for it:"
+    " validate_pwaf, the URL scan and the User-Agent proof never ran. Never say it passed them;"
+    " a build report or checklist the run wrote is its own unchecked claim."
 )
 
 

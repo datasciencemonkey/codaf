@@ -164,7 +164,7 @@ class WorkerAttempt:
     a hash without the text the owner saw; ``prepare_worker`` re-assesses each text and fails
     the attempt if one is never approvable.
     ``track`` (the factory's validation track, #181) picks the partner skills ``prepare_worker``
-    uploads; None uploads all 18 (#334: every run started from chat has none).
+    uploads; None uploads all 18 (#334: a chat run on a repo with no tracked factory has none).
     """
 
     run_id: str

@@ -2,8 +2,9 @@
 
 The 18 Partner AI Dev-Kit skills are vendored flat under ``skills/partner/`` (pin, licence and
 re-sync recipe: ``skills/partner/VENDORED.md``). A run's track picks a bundle, and a run with no
-track (every run started from chat, #334) gets all 18; every worker also gets the Databricks agent
-skills (``codaf.skills.databricks``). ``codaf.skills.archive`` packs both for ``prepare_worker``.
+track (most runs started from chat, #334) gets all 18; every worker also gets the Databricks
+agent skills (``codaf.skills.databricks``). ``codaf.skills.archive`` packs both for
+``prepare_worker``.
 
 Bundles. The dev-kit is the PWAF kit for partner integrations, so Connected ISV and Built-On get
 all 18. MCPM (MCP servers calling Databricks) gets the Python and REST skills, auth, telemetry,

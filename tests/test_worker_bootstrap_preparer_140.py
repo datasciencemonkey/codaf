@@ -251,11 +251,11 @@ async def test_owner_added_skills_reach_the_next_worker() -> None:
 
 
 async def test_attempt_without_a_track_gets_the_databricks_skills_and_the_whole_dev_kit() -> None:
-    """#334: a run started from chat has no track; its Sandbox gets all 18 Dev-Kit skills."""
+    """#334: a run with no track (most chat runs) gets all 18 Dev-Kit skills in its Sandbox."""
     client, image, attempt = await _setup()
     await _preparer()(client, attempt)
     skills = {k.split("/")[2] for k in image.skills}
-    assert skills == {*ALL_DATABRICKS_SKILLS, *ALL_PARTNER_SKILLS} and len(ALL_PARTNER_SKILLS) == 18
+    assert skills == {*ALL_DATABRICKS_SKILLS, *ALL_PARTNER_SKILLS}
 
 
 async def test_only_the_install_and_start_steps_run_as_root() -> None:
