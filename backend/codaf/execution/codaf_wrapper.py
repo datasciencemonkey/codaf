@@ -1120,8 +1120,9 @@ class SessionResume:
 
 # A runner that goes away while its host stays up (a crash, a forced restart; with the idle
 # watchdog off, never idleness) is relaunched with Omnigent's ``retry_session``, into the same
-# conversation, so the bubble's "offline" clears on its own. The chat ends only when relaunches
-# keep failing.
+# conversation, so the bubble's "offline" clears on its own (live: 6-8 s). Its claude lives on in
+# the old runner's tmux pane (live), so it is stopped first: two claudes must never write one
+# conversation and repo. The chat ends only when relaunches keep failing.
 OMNI_RUNNER_RELAUNCH_AFTER_READS = 2  # consecutive reads with the runner offline (about 6 s)
 OMNI_RUNNER_RELAUNCH_WAIT_SECONDS = 60.0  # one that did not bring it back is tried again
 OMNI_RUNNER_RELAUNCH_TRIES = 5  # then the chat ends: omni_runner_lost
@@ -1130,8 +1131,9 @@ OMNI_RUNNER_RELAUNCH_TRIES = 5  # then the chat ends: omni_runner_lost
 class _Relauncher:
     """Relaunches the open chat's runner while it is offline (see above)."""
 
-    def __init__(self, live: LiveSession) -> None:
+    def __init__(self, live: LiveSession, repo_dir: Path) -> None:
         self.live = live
+        self.repo_dir = repo_dir
         self.offline_reads = 0
         self.tries = 0
         self.next_at = 0.0
@@ -1147,6 +1149,7 @@ class _Relauncher:
         if self.tries >= OMNI_RUNNER_RELAUNCH_TRIES:
             return False
         self.tries += 1
+        stop_session_claude(self.repo_dir)  # the lost runner's, still in its old pane
         self.next_at = time.monotonic() + OMNI_RUNNER_RELAUNCH_WAIT_SECONDS
         try:
             self.live.api.call("POST", f"{self.live.path}/events",
@@ -1237,7 +1240,7 @@ def chat_loop(
     strikes = 0  # consecutive reads that say the session or its runner went away
     reason = "closed"
     keep_resuming = resume.apply if resume is not None else (lambda: None)
-    relaunch = _Relauncher(live)
+    relaunch = _Relauncher(live, updates.repo_dir)
     try:
         updates.status(busy=False)
         keep_resuming()  # after the first reply (#332)

@@ -137,9 +137,13 @@ def test_a_runner_that_goes_away_is_relaunched_and_the_chat_goes_on(
         _git(work, "commit", "-q", "-m", "more")
         return {"status": "idle"}
 
+    swept: list[int] = []  # the lost runner's claude, live in its old tmux pane (live, #332)
     rc, run, api, _record = _run_chat(
         tmp_path, monkeypatch, repo,
         lambda bundle, _rec: [offline, offline, back_and_replied, lambda: _close(bundle)],
+        on_start=lambda api: monkeypatch.setattr(
+            codaf_wrapper, "stop_session_claude",
+            lambda _repo: swept.append(len(api.calls_of("retry_session")))),
     )
     assert rc == 0
     events = [(m, b["type"] if m == "POST" else None) for m, p, _, b in api.calls
@@ -147,5 +151,7 @@ def test_a_runner_that_goes_away_is_relaunched_and_the_chat_goes_on(
     # --resume was stored after the first reply, then one relaunch after two offline reads
     assert events == [("POST", "message"), ("PATCH", None), ("POST", "retry_session"),
                       ("POST", "stop_session")]
+    # The old claude is stopped before the relaunch (then the close stops the new one)
+    assert swept == [0, 1]
     assert json.loads((run / "chat" / "update.json").read_text())["seq"] == 1
     assert json.loads((run / "chat" / "closed.json").read_text()) == {"reason": "closed", "seq": 1}

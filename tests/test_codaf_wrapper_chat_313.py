@@ -75,6 +75,7 @@ LAUNCH_ARGS = list(omni.OMNI_LAUNCH_ARGS)  # what the app opened the session wit
 
 def _run_chat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str],
               chat: Callable[[Path, Path], list[Any]], *, agent: Any = None,
+              on_start: Callable[[_Chat], None] | None = None,
               ) -> tuple[int, Path, _Chat, Path]:
     work, base = repo
     home = tmp_path / "home"
@@ -99,6 +100,8 @@ def _run_chat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path,
                  "host_name": "sbx-run-o-1a2b", "launch_args": LAUNCH_ARGS},
         "chat": {"max_seconds": 600},
     }))
+    if on_start is not None:
+        on_start(api)
     rc = codaf_wrapper.run_manifest(bundle / "manifest.json", work_dir=work, omni=True)
     return rc, run, api, record
 

@@ -171,6 +171,10 @@ class Reconnect(Cuj):
         self.runs = {"A": f"spike332a{tag}", "B": f"spike332b{tag}"}
         self.last_activity = time.monotonic()
 
+    async def procs(self) -> list[dict[str, Any]]:  # this module's PROCS_PY, not #315's
+        out = await self.py(PROCS_PY)
+        return out if isinstance(out, list) else []
+
     async def py(self, code: str, *args: str, timeout: float = 40) -> Any:
         res = await self.client.exec(self.sid, [PY, "-I", "-c", code, *args],
                                      timeout_seconds=timeout)

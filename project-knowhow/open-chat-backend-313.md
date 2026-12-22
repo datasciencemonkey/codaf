@@ -12,8 +12,9 @@ spike checks that an idle Omni session takes a second message and survives 65 mi
   uncommitted work. When the branch moved, it writes one update: the full `base..branch`
   bundle `chat/update-<n>.bundle`, then `chat/update.json` last. A reply too quick to be seen
   busy still counts when the branch head moved. It ends on `close.json` (the app's, in the
-  bundle dir), the host exiting, the runner going offline, the session going non-idle and
-  non-busy (stopped in Omni), or its own 24 h bound. Then it sends `stop_session`, stops the
+  bundle dir), the host exiting, the runner going offline (since #332 it is relaunched first,
+  and only five failed relaunches end the chat: `reconnect-resume-332.md`), the session going
+  non-idle and non-busy (stopped in Omni), or its own 24 h bound. Then it sends `stop_session`, stops the
   host and this run's claude, and writes `chat/closed.json` with a reason code. A close
   mid-reply bundles nothing, so only the last finished reply is ever pushed.
 - **`summary.json`.** The task message asks the worker to write `<run folder>/summary.json`
