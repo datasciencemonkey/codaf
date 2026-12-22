@@ -66,12 +66,18 @@ Everything runs in the one leader process, so an in-process lock is enough.
   anyway). In the target (`_join_steps`) it never starts, restarts or hardens the box: a box that
   stopped, restarted or drifted since the dispatch fails that run (`shared_sandbox_changed`),
   and changed guardrails retire the box as before.
-- **A join that cannot confirm the guardrails** while the platform says nothing changed (same
-  state and `update_time`, but another boot id, or sudo back, or changed files): the runs in it
+- **A join whose check cannot confirm the guardrails** while the platform says nothing changed
+  (same state and `update_time`, but `check_reused` says `restarted`: another boot id, or sudo
+  back; or it raises for changed files with sudo gone, not a Sandbox API hiccup): the runs in it
   are in an unhardened Sandbox. The target sets `box_unconfirmed`; the worker's
   `_record_box_changes` closes the box's open chats (`chats.SANDBOX_UNCONFIRMED`) and marks it
-  `SharedBoxes.suspect`, so no run joins it until it is empty; the next run into it hardens it
-  again (that clears the mark). Busy runs in it finish their first task (not stopped).
+  `SharedBoxes.suspect`: no run joins it, and a run still on its first task there publishes but
+  opens no chat (`ChatKeeper.can_open`) and ends alone. The next run that prepares it alone,
+  once it is empty, clears the mark (`box_confirmed`: its reset ran and every check passed).
+  The mark is in memory: an app restart forgets it (that run's checks still run).
+- **Not that:** an API hiccup, a drift between the dispatch and the check (open chats keep the
+  guardrails they started with), or the joining run's own prepare failing (its skills, say):
+  only that run fails, the chats stay open.
 
 ## Ending a run (`SharedBoxes.end_run`, `reusable.run_end_argv`)
 - Other runs active: `RUN_END_PY` under `/usr/bin/python3 -I` kills, as sandbox-agent, every
@@ -101,22 +107,30 @@ write and every shell command under the runs' folders is denied.
 - **Shell:** denied when its cwd, or any path word in any `variants()` form, is in another
   run's folder or is a runs folder itself: `~/.partyfact`, the run folders' parent, and
   `~/.pf-skills-runs`. Words are expanded for `~`, `$HOME`, `$CODAF_RUN_FOLDER`, `$PF_REPO_DIR`,
-  resolved against the cwd and every `cd`/`pushd` target (a target ends at whitespace or
-  `;&|()<>`; from the cwd and cumulatively, at most 16, else denied), and also by `realpath`
-  (links planted earlier); `/Users/...` is also read as `/Workspace/Users/...`, and a glob whose
+  resolved step by step (split at `&&`, `||`, `;`, `|`, `&`, newlines) against every directory
+  the shell may be in at that step: the cwd, then after each `cd`/`pushd` both with and without
+  it (a `cd` can fail, and `;`, `||` or a pipe go on), except along a `&&` chain, which goes on
+  only if it worked; a step's own words resolve from before its `cd` (at most 16 directories,
+  else denied). Also by `realpath` (links planted earlier); `/Users/...` is also read as `/Workspace/Users/...`, and a glob whose
   fixed part is above a runs folder (`~/*`, `/home/*`) counts. A `.partyfact/<x>` or
   `.pf-skills-runs/<x>` anywhere names `<x>`; a bare `.partyfact` (prose in a commit message)
   is only resolved. A path through `/proc/<pid>/cwd|root|fd|exe` is denied (the shell resolves
   it, not the hook), and so is setting or unsetting `PF_RUN_ID`, `CODAF_RUN_FOLDER` or
   `PF_REPO_DIR` (a child agent started as another run, or without one).
 - **Review round 1 found** the `cd` target taking the `;` with it (`cd ..; cd ..; cd run_b`
-  passed); `&&`-only tests had hidden it. Keep `;`, no-space and `pushd` cases.
+  passed); `&&`-only tests had hidden it. **Round 2 found** the opposite: resolving every word
+  against every `cd` target in the command, its own included, denied a plain `cd ..` from the
+  repo. Keep both kinds of cases: `;`, no-space, `pushd`, a `cd` that fails on purpose, and the
+  everyday `cd backend && pytest -q && cd ..`.
+- Two rounds of `cd x; cd ..` joined by `;` are denied (with the first `cd` possibly failed, the
+  second `..` could be the run's work dir, and a third the runs' folder). Use `&&`.
 - Mandatory and never approvable (`other_run_folder`), after the existing never-approvable
   checks, so those keep their own labels.
 - **Not seen** (the judge reads them; the run's own bundle check shows what it changed): a
   script the agent writes and runs, a path built at run time (`$x`, `$(...)`), a link made in
   the same command (`ln -s .. up && … up/…`), `find ~` and other recursive walks from above,
-  and reads (the Read tool is not limited).
+  an inline script setting the run env (`os.environ['PF_RUN_ID'] = …`), and reads (the Read tool
+  is not limited).
 - `pf_common.log_folder` takes `PF_RUN_ID` first too, so a hook's log never follows a cwd the
   agent moved into another run's folder.
 
