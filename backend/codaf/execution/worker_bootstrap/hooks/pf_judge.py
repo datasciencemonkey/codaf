@@ -73,7 +73,7 @@ SHELL_TOOLS = frozenset(
 )
 # Output of an earlier or background command: its source is unknown, so it is repo-grade.
 STREAM_TOOLS = frozenset({"BashOutput", "write_stdin", "Monitor"})
-MCP_READ_TOOLS = frozenset({"ReadMcpResourceTool"})
+MCP_READ_TOOLS = frozenset({"ReadMcpResourceTool", "ReadMcpResourceDirTool"})
 EXTERNAL_PROGRAMS = frozenset({"curl", "wget", "gh", "git"})
 # Shell output is judged by default. Only build/test runners and commands that print nothing
 # from files are exempt (spec §9.2: high-volume, and the content is the repo's own code).

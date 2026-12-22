@@ -280,6 +280,9 @@ def claude_dropin(attempt: WorkerAttempt, settings: WorkerGuardSettings) -> dict
         "allowManagedHooksOnly": True,
         # #217: the Omnigent MCP server's tools never reach the agent (live, #199 gate 13).
         "permissions": {"deny": ["mcp__omnigent"]},
+        # #335: a skill's inline `!` shell runs outside the Bash tool, so pf-guard never sees
+        # it (pf-guard lets the Skill tool through). No vendored skill uses it.
+        "disableSkillShellExecution": True,
         "apiKeyHelper": TOKEN_HELPER,
         "env": {**_claude_gateway_env(attempt, settings), **_otel_env(attempt.workspace_host)},
         "otelHeadersHelper": PF_OTEL_HEADERS_PATH,
