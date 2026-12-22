@@ -159,6 +159,12 @@ class GitHubClient:
             raise
         return str(ref["object"]["sha"])
 
+    async def commit_message(self, repo: str, sha: str) -> str:
+        """A commit's message on GitHub."""
+        commit = await self._request("GET", f"/repos/{repo}/git/commits/{sha}")
+        message = commit.get("message") if isinstance(commit, dict) else None
+        return message if isinstance(message, str) else ""
+
     async def blob_sha_at(self, repo: str, ref: str, path: str) -> str | None:
         """The blob ``path`` holds at ``ref`` on GitHub, None when it is absent ("" when it is
         not a plain file: a directory, a symlink or a submodule matches no blob)."""

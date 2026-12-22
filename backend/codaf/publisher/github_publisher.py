@@ -334,10 +334,14 @@ class GitHubPublisher:
         )
         message = f"{pr_title}\n\n{trailer}"
         if state.pr_number is None:
-            # "No changes" first: the first push with changes opens the PR, as a first publish
+            # "No changes" first: the first push with changes opens the PR, as a first publish.
+            # A branch already there is this run's own earlier push whose PR did not open
+            remote = await self._gh.branch_head(repo, state.head_branch)
+            if remote is not None and not await self._builds_on(repo, run_id, remote, checked):
+                return _held(PR_CHANGED_REASON, retry=False)
             commit = await self._gh.push_changes_via_git_data_api(
                 repo=repo, base_sha=base_sha, branch=state.head_branch,
-                commit_message=message, changes=checked.file_changes,
+                commit_message=message, changes=checked.file_changes, parent_sha=remote,
             )
             pr = await self._gh.ensure_pull_request(
                 repo=repo, head_branch=state.head_branch, base_branch=base_branch,
@@ -357,11 +361,18 @@ class GitHubPublisher:
                 pr_title=pr_title, state=state, checked=checked, head=head,
             )
         remote = await self._gh.branch_head(repo, state.head_branch)
-        if remote is None or (remote != state.pushed_head and remote not in checked.commits):
+        if remote is None or (
+            remote != state.pushed_head
+            and not await self._builds_on(repo, run_id, remote, checked)
+        ):
             return _held(PR_CHANGED_REASON, retry=False)
         changes = checked.changes_since.get(state.tree_base_worker_head)
         if changes is None:
             return _held(HISTORY_REWRITTEN_REASON, retry=False)
+        if state.tree_base_worker_head != base_sha:  # a follow-up PR: on the default branch
+            undone = await self._undoes(repo, state.tree_base_sha, base_branch, changes)
+            if undone is not None:
+                return undone
         commit = await self._gh.push_changes_via_git_data_api(
             repo=repo, base_sha=state.tree_base_sha, branch=state.head_branch,
             commit_message=message, changes=changes, parent_sha=remote,
@@ -369,6 +380,37 @@ class GitHubPublisher:
         return PushOutcome(
             "pushed", state=state._replace(pushed_head=commit, pushed_worker_head=head)
         )
+
+    async def _builds_on(
+        self, repo: str, run_id: str, remote: str, checked: BundleCheckResult
+    ) -> bool:
+        """A push may build on ``remote``: the worker's history holds it (it pulled GitHub's
+        change in), or it is this run's own push the app has no record of (the push landed,
+        then opening the PR or recording it failed). Anyone else's commit is never built on."""
+        if remote in checked.commits:
+            return True
+        message = await self._gh.commit_message(repo, remote)
+        return f"CoDAF-Run: {run_id}" in message.splitlines()
+
+    async def _undoes(
+        self, repo: str, default_head: str, base_branch: str, changes: list[FileChange]
+    ) -> PushOutcome | None:
+        """A held outcome when a follow-up's change would undo a change on the default branch:
+        every changed path must still hold, at ``default_head``, its blob at the merged head."""
+        if len(changes) > FOLLOW_UP_MAX_PATHS:
+            return _held(
+                f"The follow-up changes more than {FOLLOW_UP_MAX_PATHS} files, too many to"
+                " check against the default branch. Start a new run for them.",
+                retry=False,
+            )
+        for change in changes:
+            if await self._gh.blob_sha_at(repo, default_head, change.path) != change.old_sha:
+                return _held(
+                    f"{change.path} changed on {base_branch} after the PR merged, so a follow-up"
+                    " PR would undo that change. Start a new run for more changes.",
+                    retry=False,
+                )
+        return None
 
     async def _follow_up(
         self,
@@ -393,28 +435,23 @@ class GitHubPublisher:
             return _held(HISTORY_REWRITTEN_REASON, retry=False)
         if not delta:
             return PushOutcome("no_changes")
-        if len(delta) > FOLLOW_UP_MAX_PATHS:
-            return _held(
-                f"The follow-up changes more than {FOLLOW_UP_MAX_PATHS} files, too many to"
-                " check against the default branch. Start a new run for them.",
-                retry=False,
-            )
         main = await self._gh.branch_head(repo, base_branch)
         if main is None:
             return _held(f"The default branch {base_branch} is gone on GitHub.", retry=False)
-        for change in delta:
-            if await self._gh.blob_sha_at(repo, main, change.path) != change.old_sha:
-                return _held(
-                    f"{change.path} changed on {base_branch} after the PR merged, so a follow-up"
-                    " PR would undo that change. Start a new run for more changes.",
-                    retry=False,
-                )
+        undone = await self._undoes(repo, main, base_branch, delta)
+        if undone is not None:
+            return undone
         number = state.follow_ups + 1
         new_branch = f"{branch}-{number + 1}"
         trailer = f"CoDAF-Run: {run_id}"
+        # A branch already there is this run's own follow-up push whose PR did not open
+        existing = await self._gh.branch_head(repo, new_branch)
+        if existing is not None and not await self._builds_on(repo, run_id, existing, checked):
+            return _held(f"The branch {new_branch} already exists on GitHub.", retry=False)
         commit = await self._gh.push_changes_via_git_data_api(
             repo=repo, base_sha=main, branch=new_branch,
             commit_message=f"{pr_title} (follow-up)\n\n{trailer}", changes=delta,
+            parent_sha=existing,
         )
         pr = await self._gh.ensure_pull_request(
             repo=repo, head_branch=new_branch, base_branch=base_branch,

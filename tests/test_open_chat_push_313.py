@@ -34,6 +34,8 @@ class _GitHubState:
         self.trees: dict[str, dict[str, Any]] = {}
         self.prs: dict[int, dict[str, Any]] = {}
         self.files_on_main: dict[str, str] = {}  # path -> blob sha, for the contents API
+        self.messages: dict[str, str] = {}
+        self.refuse_next_pr = False
         self.calls: list[tuple[str, str]] = []
         self._n = 0
 
@@ -48,7 +50,9 @@ class _GitHubState:
         prefix = f"/repos/{REPO}"
         rel = path.removeprefix(prefix)
         if method == "GET" and rel.startswith("/git/commits/"):
-            return httpx.Response(200, json={"tree": {"sha": "tree-of-" + rel.rsplit("/", 1)[1]}})
+            sha = rel.rsplit("/", 1)[1]
+            return httpx.Response(200, json={"tree": {"sha": "tree-of-" + sha},
+                                             "message": self.messages.get(sha, "")})
         if method == "POST" and rel == "/git/blobs":
             return httpx.Response(201, json={"sha": self._next("b")})
         if method == "POST" and rel == "/git/trees":
@@ -58,6 +62,7 @@ class _GitHubState:
         if method == "POST" and rel == "/git/commits":
             sha = self._next("c")
             self.parents[sha] = list(body["parents"])
+            self.messages[sha] = body["message"]
             self.trees[sha] = self.trees[body["tree"]]
             return httpx.Response(201, json={"sha": sha})
         if method == "POST" and rel == "/git/refs":
@@ -91,6 +96,9 @@ class _GitHubState:
             ]
             return httpx.Response(200, json=open_prs)
         if method == "POST" and rel == "/pulls":
+            if self.refuse_next_pr:
+                self.refuse_next_pr = False
+                return httpx.Response(502, json={"message": "Server Error"})
             number = 7 + len(self.prs)
             url = f"https://github.com/{REPO}/pull/{number}"
             self.prs[number] = {"head": body["head"], "base": body["base"], "state": "open",
@@ -188,6 +196,25 @@ async def test_later_pushes_parent_on_the_last_pushed_head_and_keep_the_pr(tmp_p
     # Nothing new since: nothing pushed
     again = await _push(pub, origin, later.state, bundle, sha)
     assert again.status == "no_changes" and gh.refs[BRANCH] == later.state.pushed_head
+
+
+async def test_a_push_that_landed_before_its_pr_failed_is_built_on_not_held_as_changed(
+    tmp_path: Path,
+) -> None:
+    origin = _Origin(tmp_path)
+    gh = _GitHubState(origin.base)
+    pub = _publisher(origin, tmp_path, gh)  # type: ignore[arg-type]
+    _start(origin)
+    gh.refuse_next_pr = True
+    bundle, sha, _ = _commit(origin, {"src/app.py": "VALUE = 2\n"})
+    failed = await _push(pub, origin, _no_pr_yet(origin), bundle, sha)
+    assert failed.status == "held" and failed.state is None
+    landed = gh.refs[BRANCH]  # the commit got there; the PR did not open
+
+    bundle, sha, _ = _commit(origin, {"src/app.py": "VALUE = 3\n"})
+    out = await _push(pub, origin, _no_pr_yet(origin), bundle, sha)
+    assert out.status == "opened", out.reasons
+    assert gh.parents[out.state.pushed_head] == [landed] and len(gh.prs) == 1
 
 
 async def test_a_pr_branch_changed_on_github_is_held_until_the_worker_pulls_it_in(
