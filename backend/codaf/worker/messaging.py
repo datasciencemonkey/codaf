@@ -71,12 +71,7 @@ NO_OMNI = "This app doesn't run its workers in Omni, so they can't take messages
 UNKNOWN_SESSION = "PartyFact can't tell which Omni session is this worker's, so it sends nothing."
 SIGN_IN = "Sign in again to message the worker"
 OMNI_UNREACHABLE = "Omni can't be reached right now, so the worker can't take messages."
-# #332: an open chat's runner that goes away is relaunched by its wrapper, and the next status
-# read clears this
-WORKER_OFFLINE = (
-    "The worker is offline in Omni, so it can't take messages. PartyFact is reconnecting it:"
-    " try again in a minute."
-)
+WORKER_OFFLINE = "The worker is offline in Omni, so it can't take messages."
 SESSION_GONE = "Omni no longer has this worker's session, so it can't take messages."
 WORKER_PROMPTED = (
     "The worker is waiting on a prompt in Omni. Answer it there, then message it here."
@@ -431,7 +426,12 @@ def status_reason(snapshot: dict[str, Any], target: MessageTarget) -> str | None
     """What the session's Omnigent status says about messaging its worker; None: it can."""
     if snapshot.get("host_id") not in (None, target.host_id):
         return UNKNOWN_SESSION  # not on this run's host
-    if snapshot.get("host_online") is False or snapshot.get("runner_online") is False:
+    if snapshot.get("host_online") is False:
+        return WORKER_OFFLINE
+    # #332: an open chat whose runner alone went away (a crash, or the owner's Stop in Omni)
+    # takes a message: Omnigent relaunches the runner for it, and the session's stored --resume
+    # keeps the conversation (live). On the first task the wrapper fails the attempt instead.
+    if snapshot.get("runner_online") is False and target.chat_state != "open":
         return WORKER_OFFLINE
     if snapshot.get("blocked_on"):
         return WORKER_PROMPTED  # parked on a terminal prompt: a message would answer it

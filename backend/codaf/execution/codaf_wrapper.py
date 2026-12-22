@@ -30,16 +30,16 @@ session. Each later busy → idle commits uncommitted work as the WIP commit, an
 moved, writes one update to the run folder's ``chat/``: its full ``base..branch`` bundle, then
 ``update.json`` last (the newest update; the app pushes it through the same bundle check). It
 ends when the app asks (``close.json`` in the bundle dir; mid-reply, that reply is stopped and
-bundles nothing), when the host or session goes away, when its runner cannot be relaunched, or
-at its own time limit; then it stops the session, the host and this run's claude, and writes
-``chat/closed.json``. The worker writes ``summary.json`` (``done``, ``you``) with each update; it
-travels with that update as untrusted text.
+bundles nothing), when the host or session goes away, or at its own time limit (a runner that
+goes away leaves it open, #332); then it stops the session, the host and this run's claude, and
+writes ``chat/closed.json``. The worker writes ``summary.json`` (``done``, ``you``) with each
+update; it travels with that update as untrusted text.
 
 **Online while idle, the same conversation on reconnect (#332).** Each run's host reads its own
 Omnigent config (``<work>/omni-config``: the runner's idle watchdog off). After the first reply
 the session's launch args gain ``--resume <claude session id>`` (``SessionResume``), so a
-relaunched runner continues the same conversation, and a runner that goes away is relaunched
-(``retry_session``).
+relaunched runner continues the same conversation. A runner that goes away leaves the chat
+open; the owner's next message relaunches it.
 
 **Shared Sandbox (#315).** Several runs can share one Sandbox, each its own worker. Each run's
 host gets its own Omnigent data dir (``~/.omnigent/pf-runs/<run>``: a second host under one data
@@ -1044,7 +1044,7 @@ _LAUNCH_ARG_RE = re.compile(r"[A-Za-z0-9=/_.:,+@-]{0,512}")
 _SESSION_FLAGS = frozenset({"--resume", "-r", "--continue", "-c", "--session-id",
                             "--fork-session"})
 OMNI_LAUNCH_ARGS_MAX = 32
-OMNI_RESUME_RETRY_SECONDS = 60.0  # a PATCH that failed is tried again this much later
+OMNI_RESUME_RETRY_SECONDS = 15.0  # a PATCH that failed is tried again this much later
 
 
 def omni_launch_args(raw: Any) -> list[str] | None:
@@ -1118,45 +1118,22 @@ class SessionResume:
         self.applied = sid
 
 
-# A runner that goes away while its host stays up (a crash, a forced restart; with the idle
-# watchdog off, never idleness) is relaunched with Omnigent's ``retry_session``, into the same
-# conversation, so the bubble's "offline" clears on its own (live: 6-8 s). Its claude lives on in
-# the old runner's tmux pane (live), so it is stopped first: two claudes must never write one
-# conversation and repo. The chat ends only when relaunches keep failing.
-OMNI_RUNNER_RELAUNCH_AFTER_READS = 2  # consecutive reads with the runner offline (about 6 s)
-OMNI_RUNNER_RELAUNCH_WAIT_SECONDS = 60.0  # one that did not bring it back is tried again
-OMNI_RUNNER_RELAUNCH_TRIES = 5  # then the chat ends: omni_runner_lost
-
-
-class _Relauncher:
-    """Relaunches the open chat's runner while it is offline (see above)."""
-
-    def __init__(self, live: LiveSession, repo_dir: Path) -> None:
-        self.live = live
-        self.repo_dir = repo_dir
-        self.offline_reads = 0
-        self.tries = 0
-        self.next_at = 0.0
-
-    def online(self) -> None:
-        self.offline_reads, self.tries, self.next_at = 0, 0, 0.0
-
-    def offline(self) -> bool:
-        """One read with the runner offline; False once every relaunch has failed."""
-        self.offline_reads += 1
-        if self.offline_reads < OMNI_RUNNER_RELAUNCH_AFTER_READS or time.monotonic() < self.next_at:
-            return True
-        if self.tries >= OMNI_RUNNER_RELAUNCH_TRIES:
-            return False
-        self.tries += 1
-        stop_session_claude(self.repo_dir)  # the lost runner's, still in its old pane
-        self.next_at = time.monotonic() + OMNI_RUNNER_RELAUNCH_WAIT_SECONDS
+def omni_runner_alive(host_id: str, host_pid: int, proc_root: str = "/proc") -> bool:
+    """Whether a process of this host's other than the host itself is alive: its runner (the
+    host's start-up probes too). This user's processes only; only ``OMNIGENT_HOST_ID`` is read."""
+    me, mark = os.getuid(), f"OMNIGENT_HOST_ID={host_id}".encode()
+    for entry in os.listdir(proc_root):
+        if not entry.isdigit() or int(entry) == host_pid:
+            continue
         try:
-            self.live.api.call("POST", f"{self.live.path}/events",
-                               {"type": "retry_session", "data": {}})
-        except OmniError:
-            pass  # counted as a try: the next one comes after the wait
-        return True
+            if os.stat(f"{proc_root}/{entry}").st_uid != me:
+                continue
+            with open(f"{proc_root}/{entry}/environ", "rb") as fh:
+                if mark in fh.read().split(b"\0"):
+                    return True
+        except OSError:
+            continue
+    return False
 
 
 def _write_json(path: Path, data: dict[str, Any]) -> None:
@@ -1240,7 +1217,7 @@ def chat_loop(
     strikes = 0  # consecutive reads that say the session or its runner went away
     reason = "closed"
     keep_resuming = resume.apply if resume is not None else (lambda: None)
-    relaunch = _Relauncher(live, updates.repo_dir)
+    swept = False  # this offline spell's lost claude is stopped
     try:
         updates.status(busy=False)
         keep_resuming()  # after the first reply (#332)
@@ -1268,15 +1245,21 @@ def chat_loop(
                 continue
             errors = 0
             status = str(snap.get("status") or "")
-            if snap.get("runner_online") is False:  # #332: relaunched into the same chat
+            if snap.get("runner_online") is False:
+                # #332: the runner went away (a crash, a forced restart or the owner's Stop in
+                # Omni, which the snapshot cannot tell apart; never idleness, with the watchdog
+                # off). The chat stays open: the owner's next message relaunches it, and the
+                # stored --resume keeps the conversation. A lost runner's claude lives on in
+                # its old tmux pane (live): once no process of the runner is left, it is
+                # stopped, so two claudes never write one conversation and repo.
                 strikes = 0
                 keep_resuming()
-                if not relaunch.offline():
-                    reason = "omni_runner_lost"
-                    break
+                if not swept and not omni_runner_alive(live.api.cfg["host_id"], live.host.pid):
+                    stop_session_claude(updates.repo_dir)
+                    swept = True
                 _Waiter.sleep()
                 continue
-            relaunch.online()
+            swept = False
             if status in _BUSY:
                 strikes = 0
                 if not busy:

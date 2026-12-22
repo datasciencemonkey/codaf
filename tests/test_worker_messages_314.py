@@ -330,13 +330,18 @@ async def test_the_worker_reads_omni_so_the_bubble_says_when_the_worker_is_offli
     try:
         await _tick(worker)
         assert await bubble() == (True, None)
-        sessions.status["runner_online"] = False
+        # #332: only the runner went away (a crash, an Omni Stop): a message relaunches it
+        sessions.status.update(runner_online=False, host_online=True)
+        await _tick(worker)
+        assert await bubble() == (True, None)
+        sessions.status["host_online"] = False
         await _tick(worker)
         assert await bubble() == (False, messaging.WORKER_OFFLINE)
         sessions.error = omni.OmniCallError("signed_out", 403)
         await _tick(worker)
         assert await bubble() == (False, messaging.SIGN_IN)
-        sessions.error, sessions.status["runner_online"] = None, True
+        sessions.error = None
+        sessions.status.update(runner_online=True, host_online=True)
         await _tick(worker)
         assert await bubble() == (True, None)
     finally:
