@@ -118,3 +118,30 @@ def test_after_the_first_reply_any_relaunch_resumes_the_same_conversation(
         {"terminal_launch_args": [*LAUNCH_ARGS, "--resume", TRANSCRIPT_ID]},
         {"terminal_launch_args": [*LAUNCH_ARGS, "--resume", NEIGHBOUR]},
     ]
+
+
+def test_a_runner_that_goes_away_is_relaunched_and_the_chat_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str]
+) -> None:
+    monkeypatch.setattr(codaf_wrapper, "OMNI_RUNNER_RELAUNCH_AFTER_READS", 2)
+    work, _ = repo
+    offline = {"status": "idle", "runner_online": False}  # a crash, or a forced restart
+
+    def back_and_replied() -> dict[str, Any]:  # relaunched (with --resume), then a reply
+        (work / "more.txt").write_text("more")
+        _git(work, "add", "more.txt")
+        _git(work, "commit", "-q", "-m", "more")
+        return {"status": "idle"}
+
+    rc, run, api, _record = _run_chat(
+        tmp_path, monkeypatch, repo,
+        lambda bundle, _rec: [offline, offline, back_and_replied, lambda: _close(bundle)],
+    )
+    assert rc == 0
+    events = [(m, b["type"] if m == "POST" else None) for m, p, _, b in api.calls
+              if m == "PATCH" or p.endswith("/events")]
+    # --resume was stored after the first reply, then one relaunch after two offline reads
+    assert events == [("POST", "message"), ("PATCH", None), ("POST", "retry_session"),
+                      ("POST", "stop_session")]
+    assert json.loads((run / "chat" / "update.json").read_text())["seq"] == 1
+    assert json.loads((run / "chat" / "closed.json").read_text()) == {"reason": "closed", "seq": 1}

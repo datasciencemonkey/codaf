@@ -176,7 +176,7 @@ def test_the_chat_stays_open_and_each_later_reply_is_one_update(
     ("ending", "reason"),
     [
         ("close_mid_reply", "closed"),
-        ("runner_lost", "omni_runner_lost"),
+        ("runner_lost", "omni_runner_lost"),  # and every relaunch failed to bring it back (#332)
         ("host_exits", "omni_host_exited"),
     ],
 )
@@ -184,6 +184,7 @@ def test_the_chat_ends_on_close_or_when_its_worker_goes_away_without_a_new_updat
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str],
     ending: str, reason: str,
 ) -> None:
+    monkeypatch.setattr(codaf_wrapper, "OMNI_RUNNER_RELAUNCH_WAIT_SECONDS", 0.0)
     work, _ = repo
 
     def busy_then_end(bundle: Path, record: Path) -> list[Any]:
@@ -208,6 +209,8 @@ def test_the_chat_ends_on_close_or_when_its_worker_goes_away_without_a_new_updat
     assert not (run / "chat" / "update.json").exists()
     assert json.loads((run / "chat" / "closed.json").read_text()) == {"reason": reason, "seq": 0}
     assert len(api.calls_of("stop_session")) == 1 and _host_gone(record)
+    relaunches = codaf_wrapper.OMNI_RUNNER_RELAUNCH_TRIES if ending == "runner_lost" else 0
+    assert len(api.calls_of("retry_session")) == relaunches
 
 
 def test_no_chat_opens_when_the_first_task_does_not_end_cleanly(

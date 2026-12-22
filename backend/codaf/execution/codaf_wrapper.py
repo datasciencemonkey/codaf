@@ -30,10 +30,16 @@ session. Each later busy → idle commits uncommitted work as the WIP commit, an
 moved, writes one update to the run folder's ``chat/``: its full ``base..branch`` bundle, then
 ``update.json`` last (the newest update; the app pushes it through the same bundle check). It
 ends when the app asks (``close.json`` in the bundle dir; mid-reply, that reply is stopped and
-bundles nothing), when the host, runner or session goes away, or at its own time limit; then it
-stops the session, the host and this run's claude, and writes ``chat/closed.json``. The worker
-writes ``summary.json`` (``done``, ``you``) with each update; it travels with that update as
-untrusted text.
+bundles nothing), when the host or session goes away, when its runner cannot be relaunched, or
+at its own time limit; then it stops the session, the host and this run's claude, and writes
+``chat/closed.json``. The worker writes ``summary.json`` (``done``, ``you``) with each update; it
+travels with that update as untrusted text.
+
+**Online while idle, the same conversation on reconnect (#332).** Each run's host reads its own
+Omnigent config (``<work>/omni-config``: the runner's idle watchdog off). After the first reply
+the session's launch args gain ``--resume <claude session id>`` (``SessionResume``), so a
+relaunched runner continues the same conversation, and a runner that goes away is relaunched
+(``retry_session``).
 
 **Shared Sandbox (#315).** Several runs can share one Sandbox, each its own worker. Each run's
 host gets its own Omnigent data dir (``~/.omnigent/pf-runs/<run>``: a second host under one data
@@ -1108,6 +1114,44 @@ class SessionResume:
         self.applied = sid
 
 
+# A runner that goes away while its host stays up (a crash, a forced restart; with the idle
+# watchdog off, never idleness) is relaunched with Omnigent's ``retry_session``, into the same
+# conversation, so the bubble's "offline" clears on its own. The chat ends only when relaunches
+# keep failing.
+OMNI_RUNNER_RELAUNCH_AFTER_READS = 2  # consecutive reads with the runner offline (about 6 s)
+OMNI_RUNNER_RELAUNCH_WAIT_SECONDS = 60.0  # one that did not bring it back is tried again
+OMNI_RUNNER_RELAUNCH_TRIES = 5  # then the chat ends: omni_runner_lost
+
+
+class _Relauncher:
+    """Relaunches the open chat's runner while it is offline (see above)."""
+
+    def __init__(self, live: LiveSession) -> None:
+        self.live = live
+        self.offline_reads = 0
+        self.tries = 0
+        self.next_at = 0.0
+
+    def online(self) -> None:
+        self.offline_reads, self.tries, self.next_at = 0, 0, 0.0
+
+    def offline(self) -> bool:
+        """One read with the runner offline; False once every relaunch has failed."""
+        self.offline_reads += 1
+        if self.offline_reads < OMNI_RUNNER_RELAUNCH_AFTER_READS or time.monotonic() < self.next_at:
+            return True
+        if self.tries >= OMNI_RUNNER_RELAUNCH_TRIES:
+            return False
+        self.tries += 1
+        self.next_at = time.monotonic() + OMNI_RUNNER_RELAUNCH_WAIT_SECONDS
+        try:
+            self.live.api.call("POST", f"{self.live.path}/events",
+                               {"type": "retry_session", "data": {}})
+        except OmniError:
+            pass  # counted as a try: the next one comes after the wait
+        return True
+
+
 def _write_json(path: Path, data: dict[str, Any]) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data), encoding="utf-8")
@@ -1189,6 +1233,7 @@ def chat_loop(
     strikes = 0  # consecutive reads that say the session or its runner went away
     reason = "closed"
     keep_resuming = resume.apply if resume is not None else (lambda: None)
+    relaunch = _Relauncher(live)
     try:
         updates.status(busy=False)
         keep_resuming()  # after the first reply (#332)
@@ -1216,6 +1261,15 @@ def chat_loop(
                 continue
             errors = 0
             status = str(snap.get("status") or "")
+            if snap.get("runner_online") is False:  # #332: relaunched into the same chat
+                strikes = 0
+                keep_resuming()
+                if not relaunch.offline():
+                    reason = "omni_runner_lost"
+                    break
+                _Waiter.sleep()
+                continue
+            relaunch.online()
             if status in _BUSY:
                 strikes = 0
                 if not busy:
@@ -1223,10 +1277,10 @@ def chat_loop(
                     _quietly(updates.status, busy=True)
             elif not status:
                 pass  # a read without a status says nothing; the next one will
-            elif status != "idle" or snap.get("runner_online") is False:
-                strikes += 1  # stopped from Omni, failed, or the runner went away: twice
+            elif status != "idle":
+                strikes += 1  # stopped from Omni or failed: twice
                 if strikes >= CHAT_END_STRIKES:
-                    reason = "omni_session_ended" if status != "idle" else "omni_runner_lost"
+                    reason = "omni_session_ended"
                     break
             else:
                 strikes = 0
