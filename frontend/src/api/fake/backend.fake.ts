@@ -469,7 +469,7 @@ export function createFakeBackend(
     const failure = world.failures[key];
     if (failure) return failure;
     if (method !== "GET" && headers.get("X-CoDAF-CSRF") !== world.csrf) {
-      return { status: 403, body: { detail: "CSRF token missing or invalid" } };
+      return { status: 403, body: { detail: "Missing or invalid X-CoDAF-CSRF token" } };
     }
     for (const [m, pattern, handle] of routes) {
       const match = m === method ? path.match(pattern) : null;

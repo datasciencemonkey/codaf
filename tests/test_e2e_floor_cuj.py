@@ -2254,6 +2254,143 @@ def _check_open_chat_316(browser: Any, origin: str, seen: _Seen, shots: Path) ->
             ctx.close()
 
 
+# #336: a token from before a restart. Live, the CSRF secret now survives one (be-#336), so the
+# page is handed this one through the browser and the real middleware refuses it, as an older
+# backend did after every redeploy.
+_STALE_CSRF = "0" * 64
+_ME = re.compile(r"/api/me$")
+_CSRF_REFUSED = "Failed to load resource: the server responded with a status of 403 (Forbidden)"
+_RESTARTED = "PartyFact restarted. Reload the page to continue."
+# The notice stays inside the window and clear of the agent panel (it is outside the Floor's
+# column, so _FLOOR_VIOLATIONS_JS does not see it)
+_RESTART_FITS_JS = """() => {
+    const n = document.querySelector('.fp-restart').getBoundingClientRect();
+    const out = [];
+    if (n.left < 0 || n.right > window.innerWidth) out.push(`window: ${n.left}-${n.right}`);
+    const agent = document.querySelector('.fp-agent');
+    const a = agent && agent.getBoundingClientRect();
+    const across = a && n.right > a.left && n.left < a.right;
+    if (a && a.width && across && n.bottom > a.top && n.top < a.bottom) {
+        out.push(`agent panel: ${n.left}-${n.right} over ${a.left}-${a.right}`);
+    }
+    return out;
+}"""
+# What is on top at the notice's centre
+_ON_TOP_JS = """() => {
+    const n = document.querySelector('.fp-restart').getBoundingClientRect();
+    const el = document.elementFromPoint(n.left + n.width / 2, n.top + n.height / 2);
+    if (el.closest('.fp-overlay')) return 'overlay';
+    return el.closest('.fp-restart') ? 'notice' : el.tagName;
+}"""
+
+
+def _check_csrf_restart_336(browser: Any, origin: str, seen: _Seen, shots: Path) -> None:
+    """Writes after a restart (#336), in the Message-the-worker bubble where the owner saw it.
+    The page holds a token the server refuses: the send is refused by the real CSRF check,
+    re-reads /api/me, goes once more and reaches the route (today's 409, in the backend's
+    words). When /api/me keeps handing out a refused token, the bubble says PartyFact
+    restarted, a notice over the page offers Reload, the header is never named, and Reload
+    brings back a page whose writes reach the route."""
+    from playwright.sync_api import expect
+
+    omni = f"https://{WS}/omnigent/c/{OMNI_SESSION}?o={OMNI_WORKSPACE_ID}"
+
+    def with_chat(route: Any) -> None:
+        resp = route.fetch()
+        body = resp.json()
+        for run in body.get("runs", [body]):
+            if run.get("pr"):
+                _open_chat(run, omni)
+        route.fulfill(response=resp, json=body)
+
+    def stale_me(route: Any) -> None:
+        resp = route.fetch()
+        route.fulfill(response=resp, json={**resp.json(), "csrf_token": _STALE_CSRF})
+
+    def send(page: Any, text: str) -> tuple[Any, list[str]]:
+        """Send from the chat row's bubble; the bubble and every request the send made."""
+        bubble = page.get_by_role("group", name=re.compile(r"^Message the worker, run \d+$"))
+        if not bubble.is_visible():
+            page.locator(_CHAT_ROW).get_by_role(
+                "button", name=re.compile(r"^Message the worker: run \d+$")
+            ).click()
+        field = bubble.get_by_role("textbox", name="Message the worker")
+        field.fill(text)
+        made: list[str] = []
+
+        def track(resp: Any) -> None:
+            if resp.url.endswith(("/messages", "/api/me")):
+                made.append(f"{resp.request.method} {resp.status}")
+
+        page.on("response", track)
+        field.press("Enter")
+        expect(bubble.get_by_role("status")).to_have_text(re.compile(r"^Not sent: "))
+        page.remove_listener("response", track)
+        return bubble, made
+
+    # The retry: one refusal, a fresh token, and the write reaches the route
+    desk = VIEWS["1440x900"]
+    ctx, page = _open_page(browser, origin, seen, desk, "light", "/#floor", _PAST_FIRST_RUN)
+    page.route(_FLOOR_READS, with_chat)
+    page.route(_ME, stale_me, times=1)
+    page.reload(wait_until="networkidle")
+    page.wait_for_function(_NEXT_SETTLED_JS)
+    logged = len(seen.console)
+    bubble, made = send(page, "Add the header to the token refresh too.")
+    assert made == ["POST 403", "GET 200", "POST 409"], made
+    expect(bubble.get_by_role("status")).to_have_text(f"Not sent: {messaging.STOPPED}")
+    assert page.get_by_role("alert").count() == 0
+    assert seen.console[logged:] == [_CSRF_REFUSED, _REFUSED], seen.console[logged:]
+    del seen.console[logged:]
+    seen.csp.extend(page.evaluate("window.__csp"))
+    ctx.close()
+
+    # Still refused with the fresh token: plain words and a Reload, on any screen
+    for theme in THEMES:
+        for name, size in views(VIEWS).items():
+            ctx, pg = _open_page(browser, origin, seen, size, theme, "/#floor", _PAST_FIRST_RUN)
+            pg.route(_FLOOR_READS, with_chat)
+            pg.route(_ME, stale_me)
+            pg.reload(wait_until="networkidle")
+            pg.wait_for_function(_NEXT_SETTLED_JS)
+            logged = len(seen.console)
+            bubble, made = send(pg, "Add the header to the token refresh too.")
+            assert made == ["POST 403", "GET 200", "POST 403"], made  # retried once, no more
+            expect(bubble.get_by_role("status")).to_have_text(f"Not sent: {_RESTARTED}")
+            expect(pg.get_by_role("alert")).to_have_text(_RESTARTED)
+            reload = pg.locator(".fp-restart").get_by_role("button", name="Reload")
+            expect(reload).to_be_visible()
+            assert "CSRF" not in pg.locator("body").inner_text().upper()
+            violations = pg.evaluate(_FLOOR_VIOLATIONS_JS) + pg.evaluate(_RESTART_FITS_JS)
+            assert violations == [], f"Restart notice overflow {name}: {violations[:5]}"
+            pg.wait_for_timeout(400)  # the notice's entry has landed
+            pg.screenshot(path=str(shots / f"336-restarted-{name}-{theme}.png"))
+            assert seen.console[logged:] == [_CSRF_REFUSED] * 2, seen.console[logged:]
+            del seen.console[logged:]
+            # A sheet or popover is modal: it covers the notice, and closing it shows it again
+            pg.locator(".fp-conn").click()
+            expect(pg.get_by_role("dialog", name="Connections")).to_be_visible()
+            assert pg.evaluate(_ON_TOP_JS) == "overlay"
+            pg.wait_for_timeout(400)
+            pg.screenshot(path=str(shots / f"336-restarted-connections-{name}-{theme}.png"))
+            pg.keyboard.press("Escape")
+            expect(pg.get_by_role("dialog", name="Connections")).to_have_count(0)
+            assert pg.evaluate(_ON_TOP_JS) == "notice"
+            # Reload: a fresh page with a token the server takes, so the write reaches the route
+            pg.unroute(_ME)
+            with pg.expect_navigation(wait_until="networkidle"):
+                reload.click()
+            pg.wait_for_function(_NEXT_SETTLED_JS)
+            assert pg.get_by_role("alert").count() == 0
+            bubble, made = send(pg, "Add the header to the token refresh too.")
+            assert made == ["POST 409"], made
+            expect(bubble.get_by_role("status")).to_have_text(f"Not sent: {messaging.STOPPED}")
+            assert seen.console[logged:] == [_REFUSED], seen.console[logged:]
+            del seen.console[logged:]
+            seen.csp.extend(pg.evaluate("window.__csp"))
+            ctx.close()
+
+
 def _check_archive_266(
     browser: Any, origin: str, seen: _Seen, shots: Path, pg_dsn: str, github_calls: list[Any]
 ) -> None:
@@ -2943,6 +3080,8 @@ def test_floor_first_session_in_real_chrome(
         # The worker's chat stays open after the PR (#316, #317, #319): Close and Message the
         # worker on today's backend, and the update summaries in the open bay
         _check_open_chat_316(browser, origin, seen, shots)
+        # A page from before a restart: its writes retry once, then offer a reload (#336)
+        _check_csrf_restart_336(browser, origin, seen, shots)
         # 8. Put the loop away: archive, restore, archive and delete it (#266)
         _check_archive_266(browser, origin, seen, shots, pg_dsn, rig["github"].calls)
         # 9. Where runs go (#290, #318): prefer a Sandbox PartyFact made, then delete it

@@ -38,6 +38,11 @@ export type WriteMethod = "POST" | "PUT" | "DELETE";
 
 export interface Http {
   readonly transport: Transport;
+  /**
+   * `transport.fetch` for every request this module does not shape itself (a stream read, the
+   * secure-code client). A write goes through the CSRF recovery below (#336).
+   */
+  fetch(path: string, init?: RequestInit): Promise<Response>;
   /** A GET with a timeout (10 s unless given). */
   get(path: string, timeoutMs?: number): Promise<Response>;
   /** A write with the JSON content type and the `X-CoDAF-CSRF` header. */
@@ -53,7 +58,20 @@ export interface Http {
     parse?: (body: unknown) => T
   ): Promise<Reply<T>>;
   stream(url: string): EventSource | null;
+  /**
+   * True while the last write was refused even with a fresh token, or no fresh token could be
+   * read: the page's session is from before a restart and only a reload helps (#336). A later
+   * write the server accepts turns it off again.
+   */
+  readonly restarted: boolean;
+  /** Called whenever `restarted` changes. Returns the unsubscribe. */
+  onRestarted(listener: () => void): () => void;
 }
+
+/** A write's words when the server refuses it even with a fresh CSRF token (#336). */
+export const RESTARTED_MESSAGE = "PartyFact restarted. Reload the page to continue.";
+
+const CSRF_HEADER = "X-CoDAF-CSRF";
 
 /** The JSON content type plus the CSRF header the server checks on every mutating request. */
 export function mutatingHeaders(csrf: string): Record<string, string> {
@@ -79,6 +97,22 @@ async function jsonOrNull(resp: Response): Promise<unknown> {
   }
 }
 
+/**
+ * The middleware's exact words for a refused token (`backend/codaf/auth/middleware.py`; the fake
+ * says the same). Exact, because a route's own 403 may echo the owner's text.
+ */
+export const CSRF_REFUSED_DETAIL = "Missing or invalid X-CoDAF-CSRF token";
+
+async function refusedForCsrf(resp: Response): Promise<boolean> {
+  return resp.status === 403 && (await errorDetail(resp.clone())) === CSRF_REFUSED_DETAIL;
+}
+
+/** A refused write's reply in both error shapes the modules read (`detail`, `error.message`). */
+function restartedReply(): Response {
+  const body = { detail: RESTARTED_MESSAGE, error: { code: "restarted", message: RESTARTED_MESSAGE } };
+  return new Response(JSON.stringify(body), { status: 403, headers: { "Content-Type": "application/json" } });
+}
+
 export function createHttp(transport: Transport = liveTransport): Http {
   const get = (path: string, timeoutMs = 10_000) => {
     if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
@@ -87,8 +121,84 @@ export function createHttp(transport: Transport = liveTransport): Http {
     return transport.fetch(path);
   };
 
+  // #336: the token /api/me gave on the last re-read, and the tokens it replaced. The page's
+  // session keeps passing its old one, so it is swapped here rather than refused again.
+  let fresh: string | null = null;
+  const stale = new Set<string>();
+  let rereading: Promise<string | null> | null = null;
+  let restarted = false;
+  const listeners = new Set<() => void>();
+
+  const setRestarted = (value: boolean) => {
+    if (restarted === value) return;
+    restarted = value;
+    for (const listener of [...listeners]) listener();
+  };
+
+  async function readToken(): Promise<string | null> {
+    try {
+      const resp = await get("/api/me");
+      const token = record(await jsonOrNull(resp))?.csrf_token;
+      return resp.ok && typeof token === "string" && token ? token : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** One /api/me read shared by every write refused while it is in flight. */
+  const freshToken = (): Promise<string | null> => {
+    rereading ??= readToken().finally(() => {
+      rereading = null;
+    });
+    return rereading;
+  };
+
+  const withToken = (init: RequestInit, token: string): RequestInit => {
+    const headers = new Headers(init.headers);
+    headers.set(CSRF_HEADER, token);
+    return { ...init, headers };
+  };
+
+  /** A refusal's body is read from a clone; drain the original (an unread reply stays open). */
+  const drain = (resp: Response) => resp.text().catch(() => "");
+
+  /**
+   * A write refused by the CSRF check is sent once more with a token read from /api/me just
+   * now: after a restart the page's token may be one the server no longer issues. If that is
+   * refused too, the reply says so in plain words and `restarted` turns on. The check runs
+   * before the route, so the refused write never happened and the retry is safe. Only this
+   * origin's paths (`/…`) carry a token at all.
+   */
+  async function guardedFetch(path: string, init: RequestInit = {}): Promise<Response> {
+    const method = (init.method ?? "GET").toUpperCase();
+    const own = path.startsWith("/") && !path.startsWith("//");
+    if (method === "GET" || method === "HEAD" || !own) return transport.fetch(path, init);
+    const given = new Headers(init.headers).get(CSRF_HEADER) ?? "";
+    const sentToken = fresh !== null && stale.has(given) ? fresh : given;
+    let resp = await transport.fetch(path, sentToken === given ? init : withToken(init, sentToken));
+    if (await refusedForCsrf(resp)) {
+      await drain(resp);
+      const next = await freshToken();
+      if (next === null) {
+        setRestarted(true);
+        return restartedReply();
+      }
+      stale.add(sentToken);
+      stale.delete(next);
+      fresh = next;
+      resp = await transport.fetch(path, withToken(init, next));
+      if (await refusedForCsrf(resp)) {
+        await drain(resp);
+        setRestarted(true);
+        return restartedReply();
+      }
+    }
+    setRestarted(false); // the server took this page's token
+    return resp;
+  }
+
   const send = (method: WriteMethod, path: string, csrf: string, body?: unknown) =>
-    transport.fetch(path, {
+    guardedFetch(path, {
       method,
       headers: mutatingHeaders(csrf),
       ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }),
@@ -96,6 +206,7 @@ export function createHttp(transport: Transport = liveTransport): Http {
 
   return {
     transport,
+    fetch: guardedFetch,
     get,
     send,
     async read<T>(path: string, parse: (body: unknown) => T, timeoutMs?: number) {
@@ -122,6 +233,15 @@ export function createHttp(transport: Transport = liveTransport): Http {
       };
     },
     stream: (url) => transport.openStream(url),
+    get restarted() {
+      return restarted;
+    },
+    onRestarted(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
   };
 }
 

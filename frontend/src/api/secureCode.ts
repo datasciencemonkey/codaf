@@ -1,5 +1,3 @@
-import { liveTransport } from "./http";
-
 /**
  * Typed client for the secure-code sign-in endpoints (#138, project-knowhow/v1-secure-code-138.md):
  * `GET /api/auth/secure-code`, `POST …/start`, `POST …/confirm`, `POST …/sign-out`, behind the
@@ -153,9 +151,8 @@ async function readMe(fetchImpl: typeof fetch): Promise<Me> {
   };
 }
 
-export function createSecureCodeClient(
-  fetchImpl: typeof fetch = (i, o) => liveTransport.fetch(String(i), o)
-): SecureCodeClient {
+/** `fetchImpl` is `http.fetch` (`connections.ts`), so its writes recover after a restart (#336). */
+export function createSecureCodeClient(fetchImpl: typeof fetch): SecureCodeClient {
   let me: Promise<Me> | null = null;
 
   const loadMe = (): Promise<Me> => {

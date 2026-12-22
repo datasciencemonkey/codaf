@@ -1,0 +1,81 @@
+/*
+ * The restart notice (#336, DESIGN.md Components): a card in the flow right under the top bar,
+ * so it pushes the page down rather than covering any of it, and sticky so it stays in view
+ * while the page scrolls. It stacks over the stage and the agent panel (z 15) but under the
+ * overlays (z 40), which are modal: an open sheet or popover covers it and closing one shows it
+ * again. Ink, not Lava: the Next line keeps the one Lava action. It slides in once, when the
+ * page learns it restarted.
+ */
+.fp-restart {
+  position: sticky;
+  top: calc(var(--bar-h) + var(--space-2));
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  width: max-content;
+  max-width: calc(100% - 2 * var(--space-4));
+  margin: var(--space-2) auto 0;
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+  color: var(--ink);
+  animation: fp-restart-in var(--dur-2) var(--ease-out);
+}
+
+/* With the dock's gutter (1180 px up), centred over the Floor's column, clear of the dock */
+@media (min-width: 1180px) {
+  .fp-restart {
+    translate: calc(-1 * (var(--space-7) + var(--agent-w-dock)) / 2) 0;
+  }
+}
+
+.fp-restart-text {
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+/* The ink fill of a card's one allow control: Ink ground, Canvas text */
+.fp-restart-reload {
+  flex: none;
+  min-height: 36px;
+  padding: 0 var(--space-4);
+  --fp-btn-bg: var(--ink);
+  --fp-btn-border: var(--ink);
+  --fp-btn-ink: var(--canvas);
+  --fp-btn-bg-hover: var(--ink-secondary);
+  --fp-btn-border-hover: var(--ink-secondary);
+}
+
+@keyframes fp-restart-in {
+  from {
+    opacity: 0;
+    transform: translateY(calc(-1 * var(--space-2)));
+  }
+}
+
+/* A phone: the card spans the column, the 44 px button under the words */
+@media (max-width: 640px) {
+  .fp-restart {
+    flex-wrap: wrap;
+    width: auto;
+    max-width: none;
+    margin: var(--space-2) var(--space-4) 0;
+    padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
+  }
+
+  .fp-restart-reload {
+    width: 100%;
+    min-height: 44px;
+  }
+}
+
+/* No movement: it is simply there */
+@media (prefers-reduced-motion: reduce) {
+  .fp-restart {
+    animation: none;
+  }
+}

@@ -92,7 +92,7 @@ export function createRunsApi(http: Http): RunsApi {
       http.write("POST", `${runPath(runId)}/flags/dismiss`, csrf, { results_event_id: resultsEventId }),
     openStream: (runId) => http.stream(`${runPath(runId)}/stream`),
     async readTranscript(runId) {
-      const resp = await http.transport.fetch(`${runPath(runId)}/stream`);
+      const resp = await http.fetch(`${runPath(runId)}/stream`);
       if (!resp.ok) return { ok: false, status: resp.status, error: await errorDetail(resp) };
       return { ok: true, status: resp.status, data: await resp.text() };
     },
