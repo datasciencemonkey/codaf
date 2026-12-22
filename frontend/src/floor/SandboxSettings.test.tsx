@@ -6,7 +6,7 @@ import { sandboxSettings } from "../api/fake/sandboxes.fake";
 import { CHAT_BOX, REUSED_BOX, STOPPED_BOX, seedWorld } from "../api/fake/scenarios.fake";
 import { FAKE_NOW } from "../api/fake/runView.fake";
 import { FloorShell } from "./FloorShell";
-import { boxLoad, boxWords, PREFER_COPY, PREFER_LABEL } from "./SandboxSettings";
+import { boxLoad, boxWords, closesChats, PREFER_COPY, PREFER_LABEL } from "./SandboxSettings";
 
 // #290: the Agent sheet's Sandboxes section on the fake backend, through the real client and
 // useAgentView. Runs get a new Sandbox each by default, or share one reusable Sandbox PartyFact
@@ -51,8 +51,6 @@ describe("SandboxSettings", () => {
     await waitFor(() => expect(said(section)).toBe("Creating a reusable Sandbox. It takes about half a minute."));
     const [box] = api.fake.world.sandboxes!.boxes;
     expect(rowOf(section, box.name).textContent).toContain("Being created…");
-    // This backend reports no runs per Sandbox (null): no count is drawn
-    expect(rowOf(section, box.name).textContent).not.toContain("in use");
 
     fireEvent.click(within(rowOf(section, box.name)).getByRole("radio"));
     await waitFor(() => expect(said(section)).toBe(`New runs join Sandbox ${box.name} when there's room.`));
@@ -61,6 +59,32 @@ describe("SandboxSettings", () => {
     fireEvent.click(prefer);
     await waitFor(() => expect(said(section)).toBe("Each new run gets a new Sandbox."));
     expect(api.fake.world.sandboxes).toMatchObject({ mode: "new_each_run", selected: null });
+    expect(prefer.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("follows the saved setting once a Sandbox is picked: deleting that one turns the switch off (#318)", async () => {
+    const api = createFakeApi("runsInFlight");
+    const section = await openSandboxes(api);
+    const prefer = within(section).getByRole("switch", { name: PREFER_LABEL });
+    fireEvent.click(prefer);
+    // On here, with nothing saved yet: the switch also says what it waits for
+    expect(described(prefer)).toBe(`${PREFER_COPY} Pick one: new runs join it from then on.`);
+    fireEvent.click(within(section).getByRole("button", { name: "Create a reusable Sandbox" }));
+    await waitFor(() => expect(said(section)).toBe("Creating a reusable Sandbox. It takes about half a minute."));
+    act(() => api.fake.advance(3_000));
+    const [box] = api.fake.world.sandboxes!.boxes;
+    fireEvent.click(within(rowOf(section, box.name)).getByRole("radio"));
+    await waitFor(() => expect(said(section)).toBe(`New runs join Sandbox ${box.name} when there's room.`));
+    expect(described(prefer)).toBe(PREFER_COPY);
+    // Ready, on a backend that reports no runs per Sandbox (null): no count is drawn
+    expect(rowOf(section, box.name).textContent).toContain("Running");
+    expect(rowOf(section, box.name).textContent).not.toContain("in use");
+
+    fireEvent.click(within(rowOf(section, box.name)).getByRole("button", { name: `Delete Sandbox ${box.name}` }));
+    fireEvent.click(within(rowOf(section, box.name)).getByRole("button", { name: "Hold to delete" }), { detail: 1 });
+    await act(async () => fireEvent.click(within(rowOf(section, box.name)).getByRole("button", { name: "Confirm delete" }), { detail: 1 }));
+    await waitFor(() => expect(said(section)).toBe(`Deleted ${box.name} and its files.`));
+    // The backend fell back to a new Sandbox for each run, and the switch says so
     expect(prefer.getAttribute("aria-checked")).toBe("false");
   });
 
@@ -84,6 +108,7 @@ describe("SandboxSettings", () => {
     fireEvent.click(opener);
     expect(opener.getAttribute("aria-expanded")).toBe("true");
     expect(stopped.textContent).toContain(`Delete ${STOPPED_BOX}? Its files go with it`);
+    expect(stopped.textContent).not.toContain("Deleting it closes"); // no run is in it
     expect(api.fake.requests.some((r) => r.startsWith("DELETE"))).toBe(false);
     // Escape steps back from the confirm only (the sheet stays), and focus returns to Delete
     fireEvent.keyDown(within(stopped).getByRole("button", { name: "Hold to delete" }), { key: "Escape" });
@@ -123,5 +148,6 @@ describe("SandboxSettings", () => {
     const box = { ...sandboxSettings(seedWorld("reuseSandbox", FAKE_NOW)).sandboxes[0], in_use_by_run_id: "run_32" };
     expect([boxWords({ ...box, active_runs: null, capacity: null }), boxLoad({ ...box, active_runs: null, capacity: null })]).toEqual(["In use by run run_32", null]);
     expect([boxWords(box), boxLoad(box)]).toEqual(["Running", "2 of 4 in use"]);
+    expect(closesChats(2)).toBe("2 runs are in it now. Deleting it closes their chats.");
   });
 });

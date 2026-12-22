@@ -16,8 +16,12 @@ plus the `reuseSandbox` scenario.
   - It is the stored `SandboxSettingsView.mode`: on is `reuse` with `sandbox_name`, off is
     `new_each_run` (#312). There is no second boolean.
   - Turning it on only opens the picker. **Nothing is written until a Sandbox is picked**, as the
-    old Reuse radio did. Until then the switch reads on (`aria-checked`) and the picker says
-    "Pick one: new runs join it from then on." Turning it off writes `new_each_run`.
+    old Reuse radio did. Until then the switch reads on (`aria-checked`), the picker says "Pick
+    one: new runs join it from then on.", and that line describes the switch too. Turning it off
+    writes `new_each_run`.
+  - **Once `mode` is `reuse`, the local "on" is cleared** (review finding): the switch then
+    follows the saved setting only. Without that, deleting the picked Sandbox (the backend sets
+    `new_each_run`) left the switch reading on.
   - It is a `button role="switch"` with the sheet's `.fp-switch` drawing, like Pause new runs.
     While a setting write is in flight it is `aria-disabled` with an early return, not
     `disabled`, so focus stays on it (the #290 rule for the radios).
@@ -57,6 +61,11 @@ The first-session CUJ's step 9 (`_check_sandboxes_290`) checks the switch off, i
 it on (nothing written), Create, pick ("New runs join Sandbox … when there's room."), the matrix
 (`318-sandboxes-*`), Stop, Delete behind the hold, and the switch back off. The live backend
 reports no counts yet, so the CUJ does not check them: the count is covered by vitest on the fake.
+
+## Merge order
+The switch's line and the pick's "New runs join Sandbox … when there's room." describe #315's
+behaviour. On a backend without #315 runs in the picked Sandbox still go one at a time (its
+`reusable_sandbox` hold shows on the Floor in its own words), so this lands with or after #315.
 
 ## Backend asks
 - Does a Stop of a shared Sandbox with open chats close them? If the backend lets it (`can_stop`

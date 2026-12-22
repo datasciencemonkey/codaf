@@ -83,6 +83,12 @@ export function SandboxSettings({
   const id = useId();
   // The switch turned on here, before a Sandbox is picked: nothing is written until one is
   const [reuseOpen, setReuseOpen] = useState(false);
+  // Once one is picked the switch follows the saved setting only: a Delete that makes the backend
+  // fall back to a new Sandbox for each run turns it off
+  const saved = settings?.mode;
+  useEffect(() => {
+    if (saved === "reuse") setReuseOpen(false);
+  }, [saved]);
   const [deleting, setDeleting] = useState<string | null>(null);
   const openers = useRef(new Map<string, HTMLButtonElement>());
 
@@ -101,6 +107,8 @@ export function SandboxSettings({
     return <p className="fp-muted">Every run gets a new Sandbox.</p>;
   }
   const reuse = settings.mode === "reuse" || reuseOpen;
+  // On here, with nothing saved yet: the picker says what the switch waits for
+  const pending = reuse && settings.mode !== "reuse";
   // Every setting write is one key, so two never race; a busy radio stays focusable
   const modeBusy = busy.has("sandbox:mode");
   const boxes = settings.sandboxes;
@@ -115,7 +123,7 @@ export function SandboxSettings({
           className="fp-switch"
           aria-checked={reuse}
           aria-labelledby={`${id}-prefer`}
-          aria-describedby={`${id}-copy`}
+          aria-describedby={pending ? `${id}-copy ${id}-pick` : `${id}-copy`}
           aria-disabled={modeBusy || undefined}
           aria-busy={modeBusy || undefined}
           onClick={() => {
@@ -139,8 +147,10 @@ export function SandboxSettings({
 
       {reuse && (
         <div className="fp-box-picker">
-          {settings.mode === "reuse" ? null : (
-            <p className="fp-muted">Pick one: new runs join it from then on.</p>
+          {pending && (
+            <p className="fp-muted" id={`${id}-pick`}>
+              Pick one: new runs join it from then on.
+            </p>
           )}
           {boxes.length === 0 ? (
             <p className="fp-muted">No reusable Sandbox yet.</p>
