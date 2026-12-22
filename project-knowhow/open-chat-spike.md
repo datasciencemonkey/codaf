@@ -41,7 +41,11 @@ which is git-ignored and redacted.
      same rule, or it can sit under `~/.omnigent/`.
 2. **Read "delivered" and "the worker's latest reply" from the Sandbox, not from Omnigent.** Use the
    run's own transcript (`~/.claude/projects/<slug of the run's repo>/`). That needs the app's Sandbox
-   access: the secure-code credential, or OBO while the owner has a page open.
+   access: the secure-code credential, or OBO while the owner has a page open. In the #312
+   contract, `WorkerMessageView.state` `delivered` means the prompt is in that transcript (a `user`
+   record or a `queued_command`), not that it left Omnigent's `pending_inputs`. `worker_reply.text`
+   is `extract_summary` of that transcript, and `ChatView.worker_busy` can still come from
+   Omnigent's `status`.
 3. **A message sent mid-turn joins the running turn**, so the idle after it covers both messages and
    one push covers both.
 4. **The conversation is lost when the runner restarts.** This is the open question for the owner.
