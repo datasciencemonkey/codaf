@@ -360,3 +360,23 @@ async def test_a_page_csrf_token_still_works_after_an_app_restart(
     assert response.status_code == 200, response.text
     assert second_secret == first_secret
     assert first_secret not in caplog.text
+
+
+async def test_codaf_csrf_secret_still_pins_the_csrf_secret(pg_dsn: str, tmp_path: Path) -> None:
+    """The env override wins over the secret derived from the credential key (#336)."""
+    settings = load_settings(
+        {
+            "CODAF_OWNER_USER": "owner-prod-1",
+            "CODAF_APP_HOST": "codaf.cloud.databricksapps.com",
+            "CODAF_PATH_A_SOCKET": str(tmp_path / "s" / "a.sock"),
+            "CODAF_CSRF_SECRET": "pinned-csrf-secret-for-the-336-test",
+        }
+    )
+    async with bootstrap_runtime(
+        settings,
+        dsn=pg_dsn,
+        workspace_host="https://ws.cloud.databricks.com",
+        cred_key="prod-secret-key-for-runtime-boot-test",
+        broker_override=FakeCredentialBroker(state="RUNNING", remaining_ttl_seconds=20000),
+    ) as rt:
+        assert rt.settings.csrf_secret == "pinned-csrf-secret-for-the-336-test"
