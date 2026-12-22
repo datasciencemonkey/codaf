@@ -95,10 +95,10 @@ spike checks that an idle Omni session takes a second message and survives 65 mi
   `_todays_run_spend` counts a run whose chat is open, or closed today, whatever day it started.
   A new run whose paths overlap an open chat's ticket starts anyway, with a `gate_warning`
   event in its feed.
-- **Reusable Sandbox.** A box with an open chat is skipped at dispatch: the new run gets a
-  Sandbox of its own. It never waits for the chat, and is never reset into the chat's
-  processes. `active_runs` counts the busy run plus open chats, and `capacity` stays null
-  (#315).
+- **Reusable Sandbox.** Since #315 a new run joins a box with open chats while it is available
+  (`shared-sandbox-315.md`); before, it was skipped. It never waits for the chat, and is never
+  reset into the chat's processes. `active_runs` counts busy runs plus open chats, and
+  `capacity` is 4.
 - **Run stream.** `tail_run_events` stays open while the chat is open or closing. The floor
   stream sends `pr_updated` and `chat_closed` rows as their own frames; one whose data does not
   fit is sent as a `run_event`.
