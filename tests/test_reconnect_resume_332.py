@@ -63,13 +63,16 @@ def test_each_runs_host_has_its_own_omnigent_config_with_the_idle_watchdog_off(
     # A copy of the Sandbox's own config (the host's settings), its runner block replaced
     assert yaml.safe_load(config.read_text()) == {
         "host": {"name": "box"}, "other": 1, "runner": {"idle_timeout_s": 0}}
-    # A link anywhere else (an agent's, to a credential file) is never copied
+    # A link anywhere else, or a second name of a file (an agent's, to a credential file), is
+    # never copied
     secret = tmp_path / "databrickscfg"
     secret.write_text("[DEFAULT]\ntoken = x\n")
-    (home / ".omnigent" / "config.yaml").unlink()
-    (home / ".omnigent" / "config.yaml").symlink_to(secret)
-    codaf_wrapper.write_omni_config(config_home)
-    assert yaml.safe_load(config.read_text()) == {"runner": {"idle_timeout_s": 0}}
+    source = home / ".omnigent" / "config.yaml"
+    for plant in (source.symlink_to, source.hardlink_to):
+        source.unlink()
+        plant(secret)
+        codaf_wrapper.write_omni_config(config_home)
+        assert yaml.safe_load(config.read_text()) == {"runner": {"idle_timeout_s": 0}}
 
 
 NEIGHBOUR = "0d6c9f3a-5b1e-4c7d-8e2f-9a0b1c2d3e4f"  # another run's conversation
@@ -198,3 +201,22 @@ def test_only_the_recorded_claude_processes_are_stopped() -> None:
             if proc.poll() is None:
                 proc.send_signal(signal.SIGKILL)
             proc.wait()
+
+
+def test_a_patch_omnigent_keeps_refusing_is_given_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(codaf_wrapper, "OMNI_RESUME_RETRY_SECONDS", 0.0)
+    monkeypatch.setattr(codaf_wrapper, "claude_session_uuid", lambda _repo, _home: TRANSCRIPT_ID)
+    calls: list[str] = []
+
+    class Refusing:
+        def call(self, method: str, path: str, body: Any = None) -> Any:
+            calls.append(method)
+            raise codaf_wrapper.OmniError("omni_api_error", status=403)
+
+    live = codaf_wrapper.LiveSession(None, Refusing(), "2191518998662205")  # type: ignore[arg-type]
+    resume = codaf_wrapper.SessionResume(live, ["--strict-mcp-config"], tmp_path)
+    for _ in range(10):  # every 3 s for a day otherwise
+        resume.apply()
+    assert calls == ["PATCH"] * codaf_wrapper.OMNI_RESUME_MAX_REFUSALS

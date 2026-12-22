@@ -683,21 +683,29 @@ def write_omni_config(config_home: Path) -> None:
     else:
         with os.fdopen(fd, "rb") as fh:
             st = os.fstat(fh.fileno())
-            ok = stat.S_ISREG(st.st_mode) and (not linked or _same_file(st, OMNI_PLATFORM_CONFIG))
-            raw = fh.read(OMNI_CONFIG_MAX_BYTES) if ok else b""  # the link swapped meanwhile
+            # the image's link, checked again after the open (a swap meanwhile); or a file of
+            # its own (a hard link to a credential file has a second name)
+            ok = stat.S_ISREG(st.st_mode) and (
+                _same_file(st, OMNI_PLATFORM_CONFIG) if linked else st.st_nlink == 1)
+            raw = fh.read(OMNI_CONFIG_MAX_BYTES) if ok else b""
         text = raw.decode("utf-8", errors="replace")
-    config_home.mkdir(mode=0o700, exist_ok=True)
-    if config_home.is_symlink() or not config_home.is_dir():
-        raise OSError(f"{config_home} is not a directory of its own")
-    config_home.chmod(0o700)
     body = _without_runner_block(text).rstrip("\n")
-    data = ((body + "\n") if body else "") + _RUNNER_NO_IDLE_STOP
-    tmp = config_home / "config.yaml.tmp"
-    tmp.unlink(missing_ok=True)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(data)
-    os.replace(tmp, config_home / "config.yaml")
+    data = (((body + "\n") if body else "") + _RUNNER_NO_IDLE_STOP).encode("utf-8")
+    config_home.mkdir(mode=0o700, exist_ok=True)
+    dfd = os.open(config_home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)  # never a link
+    try:
+        os.fchmod(dfd, 0o700)
+        try:
+            os.unlink("config.yaml.tmp", dir_fd=dfd)
+        except FileNotFoundError:
+            pass
+        fd = os.open("config.yaml.tmp", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o600, dir_fd=dfd)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace("config.yaml.tmp", "config.yaml", src_dir_fd=dfd, dst_dir_fd=dfd)
+    finally:
+        os.close(dfd)
 
 
 def omni_host_env(
@@ -1059,6 +1067,7 @@ _SESSION_FLAGS = frozenset({"--resume", "-r", "--continue", "-c", "--session-id"
                             "--fork-session"})
 OMNI_LAUNCH_ARGS_MAX = 32
 OMNI_RESUME_RETRY_SECONDS = 15.0  # a PATCH that failed is tried again this much later
+OMNI_RESUME_MAX_REFUSALS = 3  # then Omnigent's 4xx is final: nothing more is stored
 
 
 def omni_launch_args(raw: Any) -> list[str] | None:
@@ -1116,6 +1125,7 @@ class SessionResume:
         self.repo_dir = repo_dir
         self.applied: str | None = None
         self.retry_at = 0.0
+        self.refusals = 0  # Omnigent's 4xx answers in a row
 
     def apply(self) -> None:
         if self.launch_args is None or time.monotonic() < self.retry_at:
@@ -1126,10 +1136,14 @@ class SessionResume:
         body = {"terminal_launch_args": [*self.launch_args, "--resume", sid]}
         try:
             self.live.api.call("PATCH", self.live.path, body)
-        except OmniError:
+        except OmniError as exc:
             self.retry_at = time.monotonic() + OMNI_RESUME_RETRY_SECONDS
+            refused = exc.status is not None and 400 <= exc.status < 500
+            self.refusals = self.refusals + 1 if refused else 0
+            if self.refusals >= OMNI_RESUME_MAX_REFUSALS:
+                self.launch_args = None  # given up: a relaunch starts a new conversation
             return
-        self.applied = sid
+        self.applied, self.refusals = sid, 0
 
 
 # #332: a killed runner's claude lives on in its old tmux pane (live), and a relaunch puts a
