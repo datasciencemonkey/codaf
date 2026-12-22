@@ -563,6 +563,10 @@ async def latest(
 _ENDED = frozenset({STOPPED, CHAT_CLOSED, HEADLESS, UNKNOWN_SESSION})
 # The session is still there (the chat opens, or closes, in a moment): its transcript still reads
 _READABLE = frozenset({None, FINISHING, CHAT_CLOSING})
+# What a status read or a post can say about the worker's reach (the rest say "try again")
+_REACH_REASONS = frozenset({
+    SIGN_IN, OMNI_UNREACHABLE, WORKER_OFFLINE, SESSION_GONE, BETWEEN_TURNS, UNKNOWN_SESSION,
+})
 
 # Its last column: the run has a message still waiting
 _WATCH_SQL = _TARGET_SQL + """
@@ -638,7 +642,8 @@ class MessageWatcher:
     def posted(self, run_id: str, failure: str | None) -> None:
         """The route posted (or failed to): what it learned is the reach now, and the transcript
         is read on the next tick."""
-        self._reach[run_id] = (failure, self._w._monotonic())
+        reason = failure if failure in _REACH_REASONS else None
+        self._reach[run_id] = (reason, self._w._monotonic())
         self._next_poll[run_id] = 0.0
 
     def busy_run_ids(self) -> set[str]:
@@ -684,9 +689,11 @@ class MessageWatcher:
                 self._guarded(target.run_id, self._poll(dispatcher, target, waiting)),
                 name=f"codaf-messages-{target.run_id}",
             )
-        for run_id in set(self._reach) - seen:
-            self._reach.pop(run_id, None)
+        busy = self.busy_run_ids()
+        for run_id in {*self._reach, *self._next_poll, *self._polls} - seen - busy:
+            self._reach.pop(run_id, None)  # a run no longer watched
             self._next_poll.pop(run_id, None)
+            self._polls.pop(run_id, None)
 
     async def _guarded(self, run_id: str, work: Coroutine[Any, Any, None]) -> None:
         try:

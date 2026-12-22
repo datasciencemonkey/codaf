@@ -971,6 +971,11 @@ MIGRATION_V194_SQL: tuple[str, ...] = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS worker_messages_run ON codaf.worker_messages (run_id, sent_at)",
+    # A message goes to a session no other run's attempt has (codaf.worker.messaging)
+    """
+    CREATE INDEX IF NOT EXISTS sandbox_attempts_omni_session
+    ON codaf.sandbox_attempts (omni_session_id) WHERE omni_session_id IS NOT NULL
+    """,
 )
 
 # --- Migration numbering (PartyFact spec §18, #137) -------------------------------------------
