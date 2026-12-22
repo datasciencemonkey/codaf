@@ -395,6 +395,107 @@
       "title": "ApprovalView",
       "type": "object"
     },
+    "ChatClosedFrame": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "const": "chat_closed",
+          "title": "Event",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/ChatClosedView"
+        }
+      },
+      "required": [
+        "event",
+        "data"
+      ],
+      "title": "ChatClosedFrame",
+      "type": "object"
+    },
+    "ChatClosedView": {
+      "additionalProperties": false,
+      "description": "The run's chat closed (#312; live frame ``chat_closed``).",
+      "properties": {
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why, in plain words: ChatView.closed_reason",
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "at",
+        "reason"
+      ],
+      "title": "ChatClosedView",
+      "type": "object"
+    },
+    "PrUpdatedFrame": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "const": "pr_updated",
+          "title": "Event",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/PrUpdatedView"
+        }
+      },
+      "required": [
+        "event",
+        "data"
+      ],
+      "title": "PrUpdatedFrame",
+      "type": "object"
+    },
+    "PrUpdatedView": {
+      "additionalProperties": false,
+      "description": "The app pushed the chat's changes to the run's PR (#312; live frame ``pr_updated``).",
+      "properties": {
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "pr": {
+          "$ref": "#/$defs/PullRequestLink",
+          "description": "The PR it pushed to: pr, or a follow-up PR"
+        },
+        "update": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpdateSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "That update's summary"
+        }
+      },
+      "required": [
+        "run_id",
+        "at",
+        "pr",
+        "update"
+      ],
+      "title": "PrUpdatedView",
+      "type": "object"
+    },
     "ProposedRun": {
       "additionalProperties": false,
       "description": "One ticket of a proposal. Approving echoes ``issue_number``, ``body_hash``, ``paths``\nand ``depends_on`` back, so the decision binds to the ticket as shown (#184).",
@@ -480,6 +581,43 @@
         "issue_url"
       ],
       "title": "ProposedRun",
+      "type": "object"
+    },
+    "PullRequestLink": {
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "title": "Url",
+          "type": "string"
+        },
+        "number": {
+          "title": "Number",
+          "type": "integer"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "enum": [
+                "open",
+                "merged",
+                "closed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What GitHub last said (closed: without merging); null until the app has asked. The worker asks every few minutes while GitHub is connected (#220)",
+          "title": "State"
+        }
+      },
+      "required": [
+        "url",
+        "number",
+        "state"
+      ],
+      "title": "PullRequestLink",
       "type": "object"
     },
     "RunEndFrame": {
@@ -748,14 +886,219 @@
       ],
       "title": "TurnView",
       "type": "object"
+    },
+    "UpdateMatter": {
+      "additionalProperties": false,
+      "description": "One thing in an update that deserves a look. Computed by the app from the bundle it\nchecked and pushed, never taken from the worker's word.",
+      "properties": {
+        "kind": {
+          "description": "dependency: a dependency manifest or lockfile changed; migration: a database migration was added or changed; ci: a CI file changed; deletion: files were deleted; blocked_command: a guardrail blocked a command in this update",
+          "enum": [
+            "dependency",
+            "migration",
+            "ci",
+            "deletion",
+            "blocked_command"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "text": {
+          "description": "One plain-words line, app-written (\"Updates a dependency (httpx 0.27 -> 0.28)\"). File and package names in it come from the repository: render as text",
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text"
+      ],
+      "title": "UpdateMatter",
+      "type": "object"
+    },
+    "UpdateSummary": {
+      "additionalProperties": false,
+      "description": "A human summary of one update to the PR: its first publish, or a push from the open chat\n(#312). ``done`` and ``you`` come from the worker's ``summary.json``.",
+      "properties": {
+        "at": {
+          "description": "When the update was pushed",
+          "title": "At",
+          "type": "string"
+        },
+        "done": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Untrusted: what the worker says it did",
+          "title": "Done"
+        },
+        "you": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Untrusted: what the worker says the owner must do; null: nothing",
+          "title": "You"
+        },
+        "matters": {
+          "description": "Empty: nothing risky",
+          "items": {
+            "$ref": "#/$defs/UpdateMatter"
+          },
+          "title": "Matters",
+          "type": "array"
+        }
+      },
+      "required": [
+        "at",
+        "done",
+        "you",
+        "matters"
+      ],
+      "title": "UpdateSummary",
+      "type": "object"
+    },
+    "WorkerMessageFrame": {
+      "additionalProperties": false,
+      "description": "A message to the worker changed state (sent, delivered, failed).",
+      "properties": {
+        "event": {
+          "const": "worker_message",
+          "title": "Event",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/WorkerMessageView"
+        }
+      },
+      "required": [
+        "event",
+        "data"
+      ],
+      "title": "WorkerMessageFrame",
+      "type": "object"
+    },
+    "WorkerMessageView": {
+      "additionalProperties": false,
+      "description": "One message the owner sent the run's worker from PartyFact (#312; ``POST\n/api/runs/{run_id}/messages`` and live frame ``worker_message``).\n\nThe app posts it to that run's own Omni session as the owner, as it posts the task. Every\nmessage is recorded on the run (who, when, its text), never with a token.",
+      "properties": {
+        "message_id": {
+          "title": "Message Id",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "text": {
+          "description": "What the owner sent, as sent; render as text",
+          "title": "Text",
+          "type": "string"
+        },
+        "sent_at": {
+          "title": "Sent At",
+          "type": "string"
+        },
+        "state": {
+          "description": "sent: posted to the run's Omni session; it waits there while the worker is busy. delivered: the worker took it (a turn started on it). failed: it never reached the session, reason says why",
+          "enum": [
+            "sent",
+            "delivered",
+            "failed"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it failed, in plain words; app-written. Null unless failed",
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "message_id",
+        "run_id",
+        "text",
+        "sent_at",
+        "state",
+        "reason"
+      ],
+      "title": "WorkerMessageView",
+      "type": "object"
+    },
+    "WorkerReplyFrame": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "const": "worker_reply",
+          "title": "Event",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/WorkerReplyView"
+        }
+      },
+      "required": [
+        "event",
+        "data"
+      ],
+      "title": "WorkerReplyFrame",
+      "type": "object"
+    },
+    "WorkerReplyView": {
+      "additionalProperties": false,
+      "description": "The worker's latest reply in the run's Omni session (#312; live frame ``worker_reply``).",
+      "properties": {
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "text": {
+          "description": "Untrusted: the start of the worker's reply, clipped to at most 240 characters. The whole reply is in Omni (omni_session.url)",
+          "title": "Text",
+          "type": "string"
+        },
+        "at": {
+          "description": "When the worker finished it",
+          "title": "At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "text",
+        "at"
+      ],
+      "title": "WorkerReplyView",
+      "type": "object"
     }
   },
   "discriminator": {
     "mapping": {
       "approval": "#/$defs/ApprovalFrame",
+      "chat_closed": "#/$defs/ChatClosedFrame",
+      "pr_updated": "#/$defs/PrUpdatedFrame",
       "run_end": "#/$defs/RunEndFrame",
       "run_event": "#/$defs/RunEventFrame",
-      "turn": "#/$defs/TurnFrame"
+      "turn": "#/$defs/TurnFrame",
+      "worker_message": "#/$defs/WorkerMessageFrame",
+      "worker_reply": "#/$defs/WorkerReplyFrame"
     },
     "propertyName": "event"
   },
@@ -771,6 +1114,18 @@
     },
     {
       "$ref": "#/$defs/ApprovalFrame"
+    },
+    {
+      "$ref": "#/$defs/PrUpdatedFrame"
+    },
+    {
+      "$ref": "#/$defs/ChatClosedFrame"
+    },
+    {
+      "$ref": "#/$defs/WorkerMessageFrame"
+    },
+    {
+      "$ref": "#/$defs/WorkerReplyFrame"
     }
   ]
 }

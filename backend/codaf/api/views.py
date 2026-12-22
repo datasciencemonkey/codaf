@@ -207,6 +207,144 @@ class EvidencePackView(View):
     stored_in: str | None
 
 
+class WorkerReplyView(View):
+    """The worker's latest reply in the run's Omni session (#312; live frame ``worker_reply``)."""
+
+    run_id: str
+    text: str = Field(
+        description=(
+            "Untrusted: the start of the worker's reply, clipped to at most 240 characters. The"
+            " whole reply is in Omni (omni_session.url)"
+        )
+    )
+    at: str = Field(description="When the worker finished it")
+
+
+class WorkerMessageView(View):
+    """One message the owner sent the run's worker from PartyFact (#312; ``POST
+    /api/runs/{run_id}/messages`` and live frame ``worker_message``).
+
+    The app posts it to that run's own Omni session as the owner, as it posts the task. Every
+    message is recorded on the run (who, when, its text), never with a token.
+    """
+
+    message_id: str
+    run_id: str
+    text: str = Field(description="What the owner sent, as sent; render as text")
+    sent_at: str
+    state: Literal["sent", "delivered", "failed"] = Field(
+        description=(
+            "sent: posted to the run's Omni session; it waits there while the worker is busy."
+            " delivered: the worker took it (a turn started on it). failed: it never reached"
+            " the session, reason says why"
+        )
+    )
+    reason: str | None = Field(
+        description="Why it failed, in plain words; app-written. Null unless failed"
+    )
+
+
+class ChatView(View):
+    """The run's worker chat (#312). After its first task the run's Omni session stays live,
+    in the same folder and branch, until the owner closes the run, and each reply that changed
+    files is pushed to the same PR. One Omni session = one worker = one folder.
+    """
+
+    state: Literal["none", "open", "closing", "closed"] = Field(
+        description=(
+            "none: no chat yet or ever (queued, still on its first task, or it ended without"
+            " one, as a failed run does). open: the first task ended without failing; the"
+            " owner can keep chatting. closing: the app is making the final push and stopping"
+            " this run's worker. closed: it was open and has ended, closed_reason says why"
+        )
+    )
+    opened_at: str | None
+    closes_at: str | None = Field(
+        description=(
+            "The latest it can stay open: its Sandbox's 24 h per-start cap. Null unless open"
+        )
+    )
+    closed_reason: str | None = Field(
+        description=(
+            "Why it closed, in plain words; app-written (the owner closed it, the Sandbox hit"
+            " its 24 h cap or stopped, the worker died, the shared Sandbox was deleted, the"
+            " sign-in ran out). Null unless closed"
+        )
+    )
+    can_close: bool = Field(description="POST /api/runs/{run_id}/close accepts it now")
+    close_blocked_reason: str | None = Field(description="Why not, in plain words")
+    worker_busy: bool | None = Field(
+        description=(
+            "true: the worker is mid-reply, so a message waits for it and Close asks first (it"
+            " stops that reply and pushes only what the last finished reply left). Null: not"
+            " known"
+        )
+    )
+    can_message: bool = Field(
+        description=(
+            "POST /api/runs/{run_id}/messages accepts it now: on a working run and on an open"
+            " chat, while the worker is reachable"
+        )
+    )
+    message_blocked_reason: str | None = Field(
+        description=(
+            "Why Message the worker is disabled, in plain words (starting, closed, Omni not"
+            " reachable)"
+        )
+    )
+    latest_message: WorkerMessageView | None = Field(
+        description="The owner's newest message to this worker, with how far it got"
+    )
+    latest_reply: WorkerReplyView | None
+    last_push_at: str | None = Field(
+        description="When the app last pushed the chat's changes to the PR"
+    )
+    push_held_reason: str | None = Field(
+        description=(
+            "Why the newest changes are not on the PR, in plain words: the bundle check failed,"
+            " the PR changed on GitHub (ask the worker to pull it in), GitHub is disconnected,"
+            " or the PR was closed without merging. Null when the PR is current"
+        )
+    )
+    follow_up_prs: list[PullRequestLink] = Field(
+        description=(
+            "PRs opened after pr merged while the chat was open, oldest first; later pushes go"
+            " to the newest"
+        )
+    )
+
+
+class UpdateMatter(View):
+    """One thing in an update that deserves a look. Computed by the app from the bundle it
+    checked and pushed, never taken from the worker's word."""
+
+    kind: Literal["dependency", "migration", "ci", "deletion", "blocked_command"] = Field(
+        description=(
+            "dependency: a dependency manifest or lockfile changed; migration: a database"
+            " migration was added or changed; ci: a CI file changed; deletion: files were"
+            " deleted; blocked_command: a guardrail blocked a command in this update"
+        )
+    )
+    text: str = Field(
+        description=(
+            "One plain-words line, app-written (\"Updates a dependency (httpx 0.27 -> 0.28)\")."
+            " File and package names in it come from the repository: render as text"
+        )
+    )
+
+
+class UpdateSummary(View):
+    """A human summary of one update to the PR: its first publish, or a push from the open chat
+    (#312). ``done`` and ``you`` come from the worker's ``summary.json``."""
+
+    at: str = Field(description="When the update was pushed")
+    done: str | None = Field(description="Untrusted: what the worker says it did")
+    you: str | None = Field(
+        description="Untrusted: what the worker says the owner must do; null: nothing"
+    )
+    matters: list[UpdateMatter] = Field(description="Empty: nothing risky")
+
+
 class RunView(View):
     """One run (a bay on the Floor).
 
@@ -280,6 +418,15 @@ class RunView(View):
             " <name>\"; null otherwise"
         )
     )
+    chat: ChatView | None = Field(
+        description="The worker chat (#312); null until the backend reports it"
+    )
+    updates: list[UpdateSummary] | None = Field(
+        description=(
+            "One summary per update to the PR, newest first (#312); null until the backend"
+            " reports them"
+        )
+    )
 
 
 class RunsView(View):
@@ -302,6 +449,41 @@ class ArchivedRunsView(View):
     runs: list[RunView]
     total: int
     cursor: str | None = Field(description="Pass as ?cursor= for the next page")
+
+
+class DayDone(View):
+    day: str = Field(description="YYYY-MM-DD, on the clock of the asked utc_offset_minutes")
+    done: int
+
+
+class _FloorCounts(View):
+    in_work: int = Field(description="Runs in the Working section now")
+    needs_you: int = Field(description="Runs in the Needs you section now")
+    done_today: int = Field(description="The last day of done_per_day")
+    done_per_day: list[DayDone] = Field(
+        description=(
+            "The last 7 days, oldest first, ending today. Done: the run shipped (a PR), counted"
+            " on the day it shipped; archived runs still count"
+        )
+    )
+
+
+class RepoFloorStats(_FloorCounts):
+    repo: str = Field(description="owner/name")
+
+
+class FloorStatsView(_FloorCounts):
+    """The Floor's status chart (#312): today's numbers and a 7-day trend, with the same for
+    each repo. The sections are the Floor's own (``RunView``'s docstring); archived runs are in
+    none of them."""
+
+    as_of: str
+    utc_offset_minutes: int = Field(
+        description="The clock the days are on (?utc_offset_minutes=, default 0: UTC)"
+    )
+    repos: list[RepoFloorStats] = Field(
+        description="Every repo with a run on the Floor or done in the 7 days, by name"
+    )
 
 
 class RunEventView(View):
@@ -749,10 +931,26 @@ class ReusableSandboxView(View):
             " created. Deleting removes its files"
         )
     )
+    active_runs: int | None = Field(
+        description=(
+            "Runs in it now, open chats included (#312); null until the backend reports it"
+        )
+    )
+    capacity: int | None = Field(
+        description=(
+            "How many active runs it takes at once (4, #312): it is available to a new run"
+            " only below this; null until the backend reports it"
+        )
+    )
 
 
 class SandboxSettingsView(View):
     """The global Sandbox setting (#290): a new Sandbox for each run (the default), or reuse one.
+
+    **"Prefer same Sandbox when available" (#312) is ``mode``:** on is ``reuse`` (with
+    ``sandbox_name``, the selected PartyFact Sandbox), off is ``new_each_run``. On, a new run
+    joins that Sandbox in its own folder, with its own Omni session, while it is available, and
+    otherwise gets its own new Sandbox; it never waits for another run.
 
     Every mutating reply (``PUT /api/sandboxes/setting``, ``POST /api/sandboxes``, ``POST
     /api/sandboxes/{name}/stop``, ``DELETE /api/sandboxes/{name}``) is this view.
@@ -832,6 +1030,13 @@ class RunArchiveReply(View):
     archived_at: str | None = Field(description="This run's archived_at now; null once restored")
 
 
+class CloseRunReply(View):
+    """``POST /api/runs/{run_id}/close`` (#312): the run's chat after the close."""
+
+    run_id: str
+    chat: ChatView
+
+
 class RunDeleteReply(View):
     """``DELETE /api/runs/{run_id}`` (#266): the chain deleted for good, the same on a repeat."""
 
@@ -843,11 +1048,30 @@ class RunDeleteReply(View):
 # Server-sent events: `event: <event>` then `data: <JSON of data>`; the `id:` line carries the
 # resume cursor (Last-Event-ID). These are the Floorplan streams' frames (#220): `run_event` and
 # `run_end` on GET /api/floor/runs/{run_id}/stream, `turn` on GET /api/a2ui/stream/{turn_id}.
+# The run stream also declares the open-chat frames (#312: `pr_updated`, `chat_closed`,
+# `worker_message`, `worker_reply`); nothing sends them until the backend builds the chat.
 
 
 class RunEndView(View):
     run_id: str
     state: RunState | None = Field(description="null when the run no longer exists")
+
+
+class PrUpdatedView(View):
+    """The app pushed the chat's changes to the run's PR (#312; live frame ``pr_updated``)."""
+
+    run_id: str
+    at: str
+    pr: PullRequestLink = Field(description="The PR it pushed to: pr, or a follow-up PR")
+    update: UpdateSummary | None = Field(description="That update's summary")
+
+
+class ChatClosedView(View):
+    """The run's chat closed (#312; live frame ``chat_closed``)."""
+
+    run_id: str
+    at: str
+    reason: str = Field(description="Why, in plain words: ChatView.closed_reason")
 
 
 class RunEventFrame(View):
@@ -870,8 +1094,40 @@ class ApprovalFrame(View):
     data: ApprovalView
 
 
+class PrUpdatedFrame(View):
+    event: Literal["pr_updated"]
+    data: PrUpdatedView
+
+
+class ChatClosedFrame(View):
+    event: Literal["chat_closed"]
+    data: ChatClosedView
+
+
+class WorkerMessageFrame(View):
+    """A message to the worker changed state (sent, delivered, failed)."""
+
+    event: Literal["worker_message"]
+    data: WorkerMessageView
+
+
+class WorkerReplyFrame(View):
+    event: Literal["worker_reply"]
+    data: WorkerReplyView
+
+
+# New frames go at the end: the compat check takes a union that gains a member at its end as
+# additive (#312), and anything else as breaking
 EventFrame = Annotated[
-    RunEventFrame | RunEndFrame | TurnFrame | ApprovalFrame, Field(discriminator="event")
+    RunEventFrame
+    | RunEndFrame
+    | TurnFrame
+    | ApprovalFrame
+    | PrUpdatedFrame
+    | ChatClosedFrame
+    | WorkerMessageFrame
+    | WorkerReplyFrame,
+    Field(discriminator="event"),
 ]
 
 EVENTS_SCHEMA_ID = "https://github.com/datasciencemonkey/codaf/shared/events.schema.json"

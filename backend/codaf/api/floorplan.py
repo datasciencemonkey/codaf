@@ -3,6 +3,7 @@
 * ``GET /api/floor`` → ``RunsView`` (``?repo=owner/name``, ``?shipped_cursor=``)
 * ``GET /api/floor/runs/{run_id}`` → ``RunView``
 * ``GET /api/floor/archive`` → ``ArchivedRunsView`` (the archived runs, #266; ``?cursor=``)
+* ``GET /api/floor/stats`` → ``FloorStatsView`` (the status chart, #312; ``?utc_offset_minutes=``)
 * ``GET /api/approvals`` → ``list[ApprovalView]`` (pending, plus the owner's recent decisions)
 * ``GET /api/approvals/{approval_id}`` → ``ApprovalView`` (pending, or the owner's decision)
 * ``GET /api/connections`` → ``ConnectionsView``
@@ -26,9 +27,10 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, NamedTuple, get_args
 
@@ -60,10 +62,12 @@ from codaf.api.views import (
     ConversationView,
     DatabricksBackground,
     DatabricksConnection,
+    DayDone,
     DeviceFlowView,
     EarlierConversationsView,
     EarlierConversationView,
     EvidencePackView,
+    FloorStatsView,
     GitHubConnection,
     Guardrails,
     InjectionJudgeReadout,
@@ -74,6 +78,7 @@ from codaf.api.views import (
     PreferenceView,
     ProposedRun,
     PullRequestLink,
+    RepoFloorStats,
     RepoSummary,
     RunHold,
     RunOutcome,
@@ -123,6 +128,7 @@ router = APIRouter(tags=["floorplan"])
 
 SHIPPED_PAGE = 20
 ARCHIVE_PAGE = 50
+STATS_DAYS = 7  # the status chart's trend (#312)
 STOPPED_LIMIT = 50
 CONVERSATION_PAGE = 25
 # Pending skill additions shown in full (each up to 1 MiB of text) on one Agent sheet load
@@ -562,6 +568,8 @@ def _run_view(
         chain_run_ids=[run_id for run_id, _, _ in chain],
         parent_run_id=row["parent_run_id"],
         waiting_for_sandbox=sandbox,
+        chat=None,  # #312: until the worker keeps a run's chat open
+        updates=None,
     )
 
 
@@ -729,6 +737,58 @@ async def archived_runs(
         runs=views,
         total=len(every),
         cursor=str(page[-1]["seq"]) if len(after) > ARCHIVE_PAGE else None,
+    )
+
+
+def _floor_counts(
+    rows: list[dict[str, Any]], missing: _Missing, clock: timezone, days: list[date]
+) -> dict[str, Any]:
+    """The status chart's numbers over ``rows``: the Floor's sections now (archived runs are in
+    none), and the runs that shipped on each of ``days``, archived or not, on ``clock``."""
+    sections = Counter(_group(r, missing) for r in rows if r["archived_at"] is None)
+    done = Counter(
+        r["ended_at"].astimezone(clock).date()
+        for r in rows
+        # As the Shipped section; ended_at is when the PR opened (the worker's in_review step)
+        if r["state"] in _SHIPPED and r["ended_at"] is not None and _pr(r) is not None
+    )
+    per_day = [DayDone(day=d.isoformat(), done=done[d]) for d in days]
+    return {
+        "in_work": sections["working"],
+        "needs_you": sections["needs_you"],
+        "done_today": per_day[-1].done,
+        "done_per_day": per_day,
+    }
+
+
+@router.get("/api/floor/stats", response_model=FloorStatsView)
+async def floor_stats(
+    request: Request, utc_offset_minutes: int = Query(default=0, ge=-840, le=840)
+) -> FloorStatsView:
+    """The status chart (#312), from the same rows and grouping as ``GET /api/floor``."""
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        cur = await conn.execute(_BASE_SQL)
+        every = [dict(zip(_BASE_KEYS, row, strict=True)) for row in await cur.fetchall()]
+        missing = await _missing(request)
+    clock = timezone(timedelta(minutes=utc_offset_minutes))
+    now = datetime.now(UTC)
+    today = now.astimezone(clock).date()
+    days = [today - timedelta(days=n) for n in range(STATS_DAYS - 1, -1, -1)]
+    by_repo: dict[str, list[dict[str, Any]]] = {}
+    for r in every:
+        by_repo.setdefault(str(r["repo"]), []).append(r)
+    repos = []
+    for repo in sorted(by_repo):
+        counts = _floor_counts(by_repo[repo], missing, clock, days)
+        on_floor = any(r["archived_at"] is None for r in by_repo[repo])
+        if on_floor or any(d.done for d in counts["done_per_day"]):
+            repos.append(RepoFloorStats(repo=repo, **counts))
+    return FloorStatsView(
+        as_of=now.isoformat(),
+        utc_offset_minutes=utc_offset_minutes,
+        repos=repos,
+        **_floor_counts(every, missing, clock, days),
     )
 
 
