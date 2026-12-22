@@ -365,9 +365,10 @@ class Reconnect(Cuj):
             await self.r2_forced_restart()
             await self.recall_gate("R3: after the restart each worker recalls its own code word, "
                                    "in the same conversation", "r3")
-            await self.r1_soak()
-            await self.recall_gate("R1b: after the idle soak each worker still recalls its own "
-                                   "code word", "r1b")
+            if self.args.soak_minutes > 0:  # 0: R0, R2 and R3 only
+                await self.r1_soak()
+                await self.recall_gate("R1b: after the idle soak each worker still recalls its "
+                                       "own code word", "r1b")
             self.report["close"] = {label: await self.close(label) for label in ("A", "B")}
         except Exception as exc:
             self.report["error"] = f"{type(exc).__name__}: {str(exc)[:600]}"
