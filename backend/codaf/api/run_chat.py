@@ -255,6 +255,8 @@ async def message_worker(
     failure = await messaging.deliver(sessions, target, text)
     async with request_db_connection(request) as conn:
         view = await messaging.settle_post(conn, message_id, failure)
+    if view is None:
+        raise HTTPException(status_code=404, detail="Run not found")
     watcher = getattr(getattr(request.app.state, "worker", None), "_messages", None)
     if watcher is not None:
         watcher.posted(run_id, failure)  # the bubble's reach now, and an early delivery read

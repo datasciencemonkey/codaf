@@ -497,9 +497,12 @@ async def _event(conn: Any, source: str, kind: str, run: tuple[str, str, str, st
     )
 
 
-async def settle_post(conn: Any, message_id: str, failure: str | None) -> dict[str, Any]:
-    """Record what Omnigent answered, and the ``worker_message`` event; the message's view.
-    A message the worker already saw arrive (read meanwhile) stays delivered."""
+async def settle_post(
+    conn: Any, message_id: str, failure: str | None
+) -> dict[str, Any] | None:
+    """Record what Omnigent answered, and the ``worker_message`` event; the message's view
+    (None when its run was deleted meanwhile). A message the worker already saw arrive (read
+    meanwhile) stays delivered."""
     async with conn.transaction():
         cur = await conn.execute(
             f"""
@@ -514,7 +517,8 @@ async def settle_post(conn: Any, message_id: str, failure: str | None) -> dict[s
             (failure is None, failure is not None, failure is not None, failure, message_id),
         )
         row = await cur.fetchone()
-        assert row is not None
+        if row is None:
+            return None
         view = message_view(row)
         await _event(conn, "human", "worker_message", (str(row[6]), str(row[7]), str(row[8]),
                                                        view["run_id"]), view)
