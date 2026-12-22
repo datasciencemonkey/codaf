@@ -22,6 +22,18 @@ with the owner's credential and hands its id over (#253): the wrapper never crea
 session. It posts the task as that session's first message, waits for the turn to go idle, and
 runs the same bundle, awaiting-input and ``result.json`` code (``result.json`` stays the
 completion signal).
+
+**Open chat (#313).** A manifest with a ``chat`` block keeps the host and session after the first
+idle, when that task ended cleanly (``ok`` or ``no_commits``): ``result.json`` is written as
+before (with ``"chat": "open"``) for the first publish, then ``chat_loop`` watches the same
+session. Each later busy → idle commits uncommitted work as the WIP commit, and when the branch
+moved, writes one update to the run folder's ``chat/``: its full ``base..branch`` bundle, then
+``update.json`` last (the newest update; the app pushes it through the same bundle check). It
+ends when the app asks (``close.json`` in the bundle dir; mid-reply, that reply is stopped and
+bundles nothing), when the host, runner or session goes away, or at its own time limit; then it
+stops the session, the host and this run's claude, and writes ``chat/closed.json``. The worker
+writes ``summary.json`` (``done``, ``you``) with each update; it travels with that update as
+untrusted text.
 """
 
 from __future__ import annotations
@@ -463,6 +475,11 @@ OMNI_TASK_FOOTER = (
     "\n\n(This run is an Omnigent session: where these instructions say to exit with code 42, "
     "write the file and end your turn instead.)"
 )
+OMNI_SUMMARY_FOOTER = (
+    "\n\nEach time you finish a reply that changed files, write {path} as JSON: "
+    '{{"done": "<one line: what you did>", "you": "<what the owner must do before merging, or '
+    'null>"}}. PartyFact shows it with that update to the pull request.'
+)
 OMNI_POLL_SECONDS = 3.0
 # The host is online 5-10 s after it starts (#199); the app then opens the session and uploads
 # the handoff. The app keeps no clock of its own, so this also ends an attempt whose host never
@@ -482,6 +499,18 @@ _WORKSPACE_HOST_RE = re.compile(r"^https://[A-Za-z0-9.-]{1,253}$")
 _HOST_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
 _OMNI_SESSION_ID_RE = re.compile(r"^[0-9]{1,32}$")
 _BUSY = frozenset({"launching", "running", "waiting"})
+# --- Open chat (#313) ---
+CHAT_DIR = "chat"  # in the run folder
+CHAT_UPDATE_FILE = "update.json"  # the newest update, written after its bundle
+CHAT_STATUS_FILE = "status.json"  # {"busy", "seq"}: whether the worker is mid-reply
+CHAT_CLOSED_FILE = "closed.json"  # {"reason", "seq"}: why the chat ended, written last
+CHAT_CLOSE_REQUEST_FILE = "close.json"  # the app's, in the bundle dir: end the chat now
+CHAT_MAX_SECONDS = 24 * 3600  # the Sandbox's own per-start cap ends it first
+CHAT_MAX_POLL_ERRORS = 100  # consecutive failed reads (about 5 min) end an open chat
+CHAT_KEEP_BUNDLES = 2  # the newest updates' bundles; the app reads only the newest
+WORKER_SUMMARY_FILE = "summary.json"  # the worker's, in the run folder, per update
+WORKER_SUMMARY_MAX_BYTES = 8192
+WORKER_SUMMARY_MAX_CHARS = 1000
 _urlopen = urllib.request.urlopen  # tests swap in a fake Omnigent
 
 
@@ -702,16 +731,56 @@ def session_handoff(path: Path, host_id: str) -> str | None:
     return session_id
 
 
-def omni_task_message(instructions: str, instructions_path: Path) -> str:
-    """The task as the first message: inline, or a pointer to the instructions file."""
+def _summary_footer(summary_path: Path | None) -> str:
+    if summary_path is None:
+        return ""
+    return OMNI_SUMMARY_FOOTER.format(path=summary_path)
+
+
+def omni_task_message(
+    instructions: str, instructions_path: Path, *, summary_path: Path | None = None
+) -> str:
+    """The task as the first message: inline, or a pointer to the instructions file. With
+    ``summary_path``, it also asks for a ``summary.json`` with each update (#313)."""
+    footer = OMNI_TASK_FOOTER + _summary_footer(summary_path)
     if len(instructions) <= OMNI_INLINE_TASK_MAX_CHARS:
         # A plain first line: '#', '/' and '!' mean something at the start of claude's
         # interactive input, and compiled instructions start with "# CoDAF Run".
-        return "Here is your task for this PartyFact run.\n\n" + instructions + OMNI_TASK_FOOTER
+        return "Here is your task for this PartyFact run.\n\n" + instructions + footer
     return (
         f"Your task is in {instructions_path}. Read all of that file first, then do what it "
-        "says." + OMNI_TASK_FOOTER
+        "says." + footer
     )
+
+
+def read_worker_summary(run_folder: Path) -> dict[str, str | None] | None:
+    """The worker's ``summary.json`` for this update (``done``, ``you``), then removed so the
+    next update needs its own. Agent-written: bounded, untrusted text, never instructions."""
+    path = run_folder / WORKER_SUMMARY_FILE
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            raw = fh.read(WORKER_SUMMARY_MAX_BYTES + 1)
+    finally:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+    try:
+        data = json.loads(raw) if len(raw) <= WORKER_SUMMARY_MAX_BYTES else None
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    out: dict[str, str | None] = {}
+    for key in ("done", "you"):
+        value = data.get(key)
+        text = value.strip()[:WORKER_SUMMARY_MAX_CHARS] if isinstance(value, str) else ""
+        out[key] = text or None
+    return out if out["done"] or out["you"] else None
 
 
 def session_claude_pids(repo_dir: Path, proc_root: str = "/proc") -> list[int]:
@@ -752,9 +821,33 @@ def stop_session_claude(repo_dir: Path) -> None:
             time.sleep(0.2)
 
 
+class LiveSession:
+    """The host and the app's session, kept after the first idle for the open chat (#313)."""
+
+    def __init__(self, host: subprocess.Popen[bytes], api: OmniApi, session_id: str) -> None:
+        self.host = host
+        self.api = api
+        self.session_id = session_id
+
+    @property
+    def path(self) -> str:
+        return f"/v1/sessions/{self.session_id}"
+
+    def stop(self, repo_dir: Path) -> None:
+        """Stop the session's claude (owner-only ``stop_session``: kills claude's pane, keeps
+        the conversation, the owner's link), the host and this run's claude processes."""
+        try:
+            self.api.call("POST", f"{self.path}/events", {"type": "stop_session", "data": {}})
+        except OmniError:
+            pass
+        stop_omni_host(self.host)
+        stop_session_claude(repo_dir)
+
+
 def run_omni_session(
     cfg: dict[str, str], instructions: str, repo_dir: Path, run_folder: Path, work_dir: Path,
     wall_clock: int, instructions_path: Path | None = None,
+    keep: list[LiveSession] | None = None,
 ) -> tuple[int, bool, str | None]:
     """Host, the app's session, task, idle; then stop both. ``(exit_code, timed_out,
     failure_reason)``.
@@ -762,13 +855,15 @@ def run_omni_session(
     The app opens the session on this host once it is online and hands its id over (#253). The
     turn going from busy back to idle is "the agent is done" (#199); a turn that is still busy
     at the wall clock is stopped (exit 124). The host is stopped either way, and a STOPPED
-    Sandbox is never resumed: the next attempt is a new Sandbox, host and session.
+    Sandbox is never resumed: the next attempt is a new Sandbox, host and session. With
+    ``keep`` (#313), a turn that went idle leaves both running and appends them there.
     """
     deadline = time.monotonic() + wall_clock
     api = OmniApi(cfg)
     handoff = work_dir / OMNI_SESSION_HANDOFF_FILE
     try:
         handoff.unlink(missing_ok=True)  # only the app's upload, after the host is up, counts
+        (work_dir / CHAT_CLOSE_REQUEST_FILE).unlink(missing_ok=True)
         host = start_omni_host(cfg, repo_dir, run_folder, work_dir / OMNI_HOST_LOG)
     except OSError:
         return 1, False, "omni_host_exited"
@@ -792,7 +887,10 @@ def run_omni_session(
                 break
             wait.sleep()
         wait.sleep()  # claude's input is ready shortly after its terminal appears (#199)
-        task = omni_task_message(instructions, instructions_path or work_dir / "instructions.md")
+        task = omni_task_message(
+            instructions, instructions_path or work_dir / "instructions.md",
+            summary_path=run_folder / WORKER_SUMMARY_FILE,
+        )
         api.call("POST", f"{path}/events", message_event(task))
         wait = _Waiter(host, deadline, OMNI_TURN_START_TIMEOUT_SECONDS, "omni_turn_not_started")
         busy = False
@@ -827,15 +925,131 @@ def run_omni_session(
     except Exception:  # noqa: BLE001 - whatever breaks, the tail still writes result.json
         outcome = (1, False, "omni_wrapper_error")
     finally:
-        if session_id is not None:
-            try:  # owner-only; kills claude's pane, keeps the conversation (the owner's link)
-                api.call("POST", f"/v1/sessions/{session_id}/events",
-                         {"type": "stop_session", "data": {}})
-            except OmniError:
-                pass
-        stop_omni_host(host)
-        stop_session_claude(repo_dir)
+        if keep is not None and outcome == (0, False, None) and session_id is not None:
+            keep.append(LiveSession(host, api, session_id))  # the open chat goes on (#313)
+        elif session_id is not None:
+            LiveSession(host, api, session_id).stop(repo_dir)
+        else:
+            stop_omni_host(host)
+            stop_session_claude(repo_dir)
     return outcome
+
+
+def _write_json(path: Path, data: dict[str, Any]) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _branch_head(repo_dir: Path, branch: str) -> str | None:
+    git_bin = shutil.which("git") or "/usr/bin/git"
+    res = subprocess.run(  # noqa: S603
+        [git_bin, "rev-parse", "--verify", "-q", f"refs/heads/{branch}"], cwd=repo_dir,
+        env=_git_env(repo_dir), capture_output=True, text=True, check=False,
+    )
+    head = res.stdout.strip()
+    return head if res.returncode == 0 and head else None
+
+
+class _ChatUpdates:
+    """The run folder's ``chat/``: one update per reply that moved the branch (#313)."""
+
+    def __init__(self, run_folder: Path, repo_dir: Path, base_sha: str, branch: str,
+                 head: str | None) -> None:
+        self.dir = run_folder / CHAT_DIR
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.run_folder = run_folder
+        self.repo_dir = repo_dir
+        self.base_sha = base_sha
+        self.branch = branch
+        self.head = head
+        self.seq = 0
+
+    def status(self, *, busy: bool) -> None:
+        _write_json(self.dir / CHAT_STATUS_FILE, {"busy": busy, "seq": self.seq})
+
+    def update(self, *, wip: bool) -> None:
+        """After a finished reply: keep uncommitted work (``wip``), then one update if the
+        branch moved and holds commits above the base."""
+        if wip:
+            _commit_wip(self.repo_dir)
+        head = _branch_head(self.repo_dir, self.branch)
+        if head is None or head == self.head:
+            return
+        bundle = self.dir / f"update-{self.seq + 1}.bundle"
+        if not _create_bundle(self.repo_dir, self.base_sha, self.branch, bundle):
+            return
+        raw = bundle.read_bytes()
+        self.seq += 1
+        self.head = head
+        _write_json(self.dir / CHAT_UPDATE_FILE, {
+            "seq": self.seq,
+            "status": "ok",
+            "bundle": bundle.name,
+            "bundle_sha256": hashlib.sha256(raw).hexdigest(),
+            "bundle_bytes": len(raw),
+            "summary": read_worker_summary(self.run_folder),
+        })
+        (self.dir / f"update-{self.seq - CHAT_KEEP_BUNDLES}.bundle").unlink(missing_ok=True)
+
+    def closed(self, reason: str) -> None:
+        _write_json(self.dir / CHAT_CLOSED_FILE, {"reason": reason, "seq": self.seq})
+
+
+def chat_loop(
+    live: LiveSession, updates: _ChatUpdates, work_dir: Path, *, max_seconds: float
+) -> str:
+    """Watch the open chat's session until it ends (see the module doc); the reason."""
+    deadline = time.monotonic() + max_seconds
+    close_request = work_dir / CHAT_CLOSE_REQUEST_FILE
+    busy = False
+    errors = 0
+    reason = "closed"
+    try:
+        updates.status(busy=False)
+        while True:
+            if close_request.exists():
+                break  # the app's close; mid-reply, that reply is stopped and bundles nothing
+            if live.host.poll() is not None:
+                reason = "omni_host_exited"
+                break
+            if time.monotonic() >= deadline:
+                reason = "chat_timed_out"
+                break
+            try:
+                snap = live.api.get(live.path)
+            except OmniError:
+                errors += 1
+                if errors >= CHAT_MAX_POLL_ERRORS:
+                    reason = "omni_api_error"
+                    break
+                _Waiter.sleep()
+                continue
+            errors = 0
+            status = str(snap.get("status") or "")
+            if status in _BUSY:
+                if not busy:
+                    busy = True
+                    updates.status(busy=True)
+            elif status != "idle":
+                reason = "omni_session_ended"  # stopped from Omni, or failed
+                break
+            elif snap.get("runner_online") is False:
+                reason = "omni_runner_lost"
+                break
+            elif close_request.exists():
+                break
+            else:
+                # A finished reply; a reply too quick to be seen busy still moves the branch
+                updates.update(wip=busy)
+                if busy:
+                    busy = False
+                    updates.status(busy=False)
+            _Waiter.sleep()
+    finally:
+        live.stop(updates.repo_dir)
+        updates.closed(reason)
+    return reason
 
 
 def transcript_ends_in_api_error(events_path: Path) -> bool:
@@ -1035,6 +1249,8 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None, omni: boo
         return HARDENING_MISSING_EXIT_CODE
 
     failure_reason: str | None = None
+    chat_cfg = manifest.get("chat")
+    keep: list[LiveSession] | None = [] if omni and isinstance(chat_cfg, dict) else None
     if omni:
         try:
             cfg = omni_settings(manifest.get("omni"))
@@ -1042,7 +1258,8 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None, omni: boo
             exit_code, timed_out, failure_reason = 1, False, exc.reason
         else:
             exit_code, timed_out, failure_reason = run_omni_session(
-                cfg, instructions, repo_dir, run_folder, bundle_dir, wall_clock, instr_file
+                cfg, instructions, repo_dir, run_folder, bundle_dir, wall_clock, instr_file,
+                keep=keep,
             )
         try:
             copy_claude_transcript(repo_dir, _real_home(), events_path)
@@ -1057,6 +1274,12 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None, omni: boo
             manifest, instructions, repo_dir, run_folder, events_path, wall_clock
         )
 
+    # §9.5 step 2: pending approvable denials end the attempt as awaiting_input (exit 42).
+    pending = 0 if timed_out else pending_approval_requests(run_folder)
+    live = keep[0] if keep else None
+    if live is not None and (exit_code != 0 or pending):
+        live.stop(repo_dir)  # no chat (#313); nothing bundles a repo claude may still write
+        live = None
     payload: dict[str, Any] = {
         "exit_code": exit_code,
         "timed_out": timed_out,
@@ -1064,8 +1287,6 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None, omni: boo
     }
     if failure_reason:
         payload["failure_reason"] = failure_reason
-    # §9.5 step 2: pending approvable denials end the attempt as awaiting_input (exit 42).
-    pending = 0 if timed_out else pending_approval_requests(run_folder)
     if exit_code == ASK_HUMAN_EXIT_CODE or pending:
         # An Omnigent attempt has no session to resume: the next one is a new Sandbox, host and
         # session, restarted from wip.bundle with the owner's decisions (#217).
@@ -1112,11 +1333,27 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None, omni: boo
     summary = extract_summary(events_path)
     if summary:
         payload["summary"] = summary
+    worker_summary = read_worker_summary(run_folder)  # #313: this update's done / you
+    if worker_summary is not None:
+        payload["update_summary"] = worker_summary
+    if live is not None:
+        payload["chat"] = "open"  # #313: the app publishes, and the chat goes on
     try:
         write_report(run_folder, payload, repo_dir, base_sha, branch)
     except Exception:  # noqa: BLE001, S110 - convenience; result.json must still be written
         pass
     _write_result(run_folder, payload)
+    if live is not None:
+        assert isinstance(chat_cfg, dict)
+        raw_max = chat_cfg.get("max_seconds")
+        max_seconds = (
+            min(float(raw_max), CHAT_MAX_SECONDS)
+            if isinstance(raw_max, int | float) and not isinstance(raw_max, bool) and raw_max > 0
+            else CHAT_MAX_SECONDS
+        )
+        updates = _ChatUpdates(run_folder, repo_dir, base_sha, branch,
+                               _branch_head(repo_dir, branch))
+        chat_loop(live, updates, bundle_dir, max_seconds=max_seconds)
     return exit_code
 
 
