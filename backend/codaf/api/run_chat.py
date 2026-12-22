@@ -5,10 +5,10 @@
   (its Omni host and claude, never another run's) and deletes the run's own Sandbox or frees its
   place in the shared one. While the worker is mid-reply it needs ``stop_turn: true`` (the owner
   confirmed): that reply is stopped and only what the last finished reply left is pushed.
-* ``POST /api/runs/{run_id}/messages`` ``{"text": "..."}`` → ``WorkerMessageView``: post the
-  owner's message to that run's own Omni session as the owner, as the task is posted. It waits
-  there while the worker is busy and starts a turn while it is idle. Every message is recorded
-  on the run, never with a token. Messages are owner input: they turn no guardrail off.
+* ``POST /api/runs/{run_id}/messages`` ``{"text": "..."}`` → ``WorkerMessageView`` (#314): post
+  the owner's message to that run's own Omni session as the owner, as the task is posted. It
+  waits there while the worker is busy and starts a turn while it is idle. Every message is
+  recorded on the run, never with a token. Messages are owner input: they turn no guardrail off.
 
 Close (#313) asks the worker to close the chat (``codaf.worker.chats``): it answers at once with
 the chat ``closing``, and the worker finishes it on its next tick (wake): it asks the wrapper to
@@ -16,7 +16,14 @@ stop (mid-reply, that reply is stopped and adds nothing), makes the final push, 
 run's own Sandbox or ends the run in the reused one, and the chat reads ``closed`` with the
 reason. 404 for a run that is not the owner's; 409 for one with no open chat, or while the
 worker is mid-reply without ``stop_turn``. A repeat while it is closing answers the same.
-Messages to the worker stay 409 until #314. Guarded like every mutating route by
+
+A message (#314, ``codaf.worker.messaging``) goes only to the session this install recorded for
+the run's newest attempt (its id checked against the strict pattern, and never one another run
+also has), after a fresh read of its status. 409 with the reason while the worker cannot take one
+(starting, publishing, stopped, closing, closed, headless, an unknown session). Omnigent refusing
+it, or the owner's sign-in having run out (403), is a recorded ``failed`` message with the reason.
+An Idempotency-Key header makes a repeat return the first message without posting again. Guarded
+like every mutating route by
 ``TrustBoundaryMiddleware`` (owner + JWKS + Origin + CSRF); the Path A socket never mounts
 registry routers.
 
@@ -25,20 +32,29 @@ registry routers.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NamedTuple
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from codaf.api.views import ChatView, CloseRunReply, PullRequestLink, WorkerMessageView
+from codaf.api.views import (
+    ChatView,
+    CloseRunReply,
+    PullRequestLink,
+    WorkerMessageView,
+    WorkerReplyView,
+)
+from codaf.db.idempotency import extract_idempotency_key
 from codaf.db.pool import request_db_connection
+from codaf.worker import messaging
 from codaf.worker.chats import OWNER_CLOSED, request_close
 
 router = APIRouter(tags=["runs"])
 
 MAX_MESSAGE_CHARS = 8000
 NO_OPEN_CHAT = "This run has no open chat."
-NO_MESSAGES_YET = "Messages to the worker aren't available yet."
+EMPTY_MESSAGE = "The message is empty."
+KEY_REUSED = "This Idempotency-Key already sent another message."
 CLOSING = "The chat is closing: the final push, then the worker stops."
 WORKER_BUSY = (
     "The worker is mid-reply. Close again to stop that reply: only what its last finished reply"
@@ -75,11 +91,46 @@ def _follow_ups(raw: Any) -> list[PullRequestLink]:
     return links
 
 
-def chat_view(chat: dict[str, Any] | None) -> ChatView:
+class Messaging(NamedTuple):
+    """``ChatView``'s Message the worker fields (#314)."""
+
+    blocked_reason: str | None
+    latest_message: dict[str, Any] | None = None
+    latest_reply: dict[str, Any] | None = None
+
+
+def omni_sessions(request: Request) -> Any | None:
+    """The app's own side of the runs' Omni sessions (the dispatcher's, on the owner's
+    secure-code credential); None on an install whose workers are not Omni sessions."""
+    resolver = getattr(getattr(request.app.state, "worker", None), "_target_resolver", None)
+    return getattr(resolver, "omni_sessions", None)
+
+
+def worker_reach(request: Request) -> Any:
+    """``run_id -> reason | None``: the worker's last read of each session in Omni."""
+    watcher = getattr(getattr(request.app.state, "worker", None), "_messages", None)
+    reach = getattr(watcher, "blocked_reason", None)
+    return reach if callable(reach) else (lambda _run_id: None)
+
+
+def messaging_view(
+    request: Request, target: messaging.MessageTarget,
+    latest: tuple[dict[str, Any] | None, dict[str, Any] | None] | None, *, signed_out: bool,
+) -> Messaging:
+    reason = messaging.blocked_reason(
+        target, signed_out=signed_out, has_omni=omni_sessions(request) is not None,
+        reach=worker_reach(request)(target.run_id),
+    )
+    return Messaging(reason, *(latest or (None, None)))
+
+
+def chat_view(chat: dict[str, Any] | None, messages: Messaging | None = None) -> ChatView:
     """``RunView.chat``: ``none`` without a chat row (headless, still on its first task, or it
-    ended without one)."""
+    ended without one). ``messages``: Message the worker (#314); without it, disabled."""
     state = str(chat["state"]) if chat else "none"
     is_open = state == "open"
+    messages = messages or Messaging(messaging.STOPPED)
+    latest_message, latest_reply = messages.latest_message, messages.latest_reply
     return ChatView(
         state=state,  # type: ignore[arg-type]
         opened_at=_iso(chat["opened_at"]) if chat else None,
@@ -88,10 +139,10 @@ def chat_view(chat: dict[str, Any] | None) -> ChatView:
         can_close=is_open,
         close_blocked_reason=None if is_open else (CLOSING if state == "closing" else NO_OPEN_CHAT),
         worker_busy=chat["worker_busy"] if chat and is_open else None,
-        can_message=False,  # #314
-        message_blocked_reason=NO_MESSAGES_YET,
-        latest_message=None,
-        latest_reply=None,
+        can_message=messages.blocked_reason is None,
+        message_blocked_reason=messages.blocked_reason,
+        latest_message=WorkerMessageView(**latest_message) if latest_message else None,
+        latest_reply=WorkerReplyView(**latest_reply) if latest_reply else None,
         last_push_at=_iso(chat["last_push_at"]) if chat else None,
         push_held_reason=chat["push_held_reason"] if chat else None,
         follow_up_prs=_follow_ups(chat["follow_up_prs"]) if chat else [],
@@ -119,8 +170,18 @@ class WorkerMessageRequest(BaseModel):
     text: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS, pattern=r"\S")
 
 
+def _owner(request: Request) -> str:
+    return str(request.scope["state"]["owner_user"])
+
+
+def _wake(request: Request) -> None:
+    wake = getattr(getattr(request.app.state, "worker", None), "wake", None)
+    if callable(wake):
+        wake()
+
+
 async def _require_owned_run(request: Request, run_id: str) -> None:
-    owner = str(request.scope["state"]["owner_user"])
+    owner = _owner(request)
     async with request_db_connection(request) as conn:
         assert conn is not None
         cur = await conn.execute(
@@ -151,16 +212,51 @@ async def close_run(
                     raise HTTPException(status_code=409, detail=WORKER_BUSY)
                 await request_close(conn, [run_id], OWNER_CLOSED)
         chat = (await chat_rows(conn, [run_id])).get(run_id)
-    worker = getattr(request.app.state, "worker", None)
-    wake = getattr(worker, "wake", None)
-    if callable(wake):
-        wake()  # the worker closes it on its next tick
-    return CloseRunReply(run_id=run_id, chat=chat_view(chat))
+        target = await messaging.load_target(conn, run_id, _owner(request))
+        latest = (await messaging.latest(conn, [run_id])).get(run_id)
+    _wake(request)  # the worker closes it on its next tick
+    assert target is not None
+    messages = messaging_view(request, target, latest, signed_out=False)
+    return CloseRunReply(run_id=run_id, chat=chat_view(chat, messages))
+
+
+def _replay(sent: tuple[str, dict[str, Any]], text: str) -> WorkerMessageView:
+    if sent[0] != text:
+        raise HTTPException(status_code=422, detail=KEY_REUSED)
+    return WorkerMessageView(**sent[1])
 
 
 @router.post("/api/runs/{run_id}/messages", response_model=WorkerMessageView)
 async def message_worker(
     run_id: str, body: WorkerMessageRequest, request: Request
 ) -> WorkerMessageView:
-    await _require_owned_run(request, run_id)
-    raise HTTPException(status_code=409, detail=NO_MESSAGES_YET)
+    text = messaging.clean_text(body.text)
+    if text is None:
+        raise HTTPException(status_code=422, detail=EMPTY_MESSAGE)
+    key = extract_idempotency_key(request)
+    sessions = omni_sessions(request)
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        target = await messaging.load_target(conn, run_id, _owner(request))
+        if target is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        sent = await messaging.message_by_key(conn, run_id, key) if key else None
+        if sent is not None:
+            return _replay(sent, text)  # nothing is posted again
+        reason = messaging.blocked_reason(target, has_omni=sessions is not None)
+        if reason is not None:
+            raise HTTPException(status_code=409, detail=reason)
+        message_id = await messaging.record(conn, target, _owner(request), text, key)
+        if message_id is None:  # a repeat of this key raced the first
+            sent = await messaging.message_by_key(conn, run_id, str(key))
+            assert sent is not None
+            return _replay(sent, text)
+    # Outside the connection: the post waits on Omnigent (at most its 30 s timeout)
+    failure = await messaging.deliver(sessions, target, text)
+    async with request_db_connection(request) as conn:
+        view = await messaging.settle_post(conn, message_id, failure)
+    watcher = getattr(getattr(request.app.state, "worker", None), "_messages", None)
+    if watcher is not None:
+        watcher.posted(run_id, failure)  # the bubble's reach now, and an early delivery read
+    _wake(request)
+    return WorkerMessageView(**view)

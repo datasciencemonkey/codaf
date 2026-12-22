@@ -93,7 +93,7 @@ async def test_close_asks_the_worker_and_mid_reply_needs_the_owners_confirmation
         assert (chat["state"], chat["can_close"], chat["worker_busy"]) == (
             "closing", False, None)
     assert await _close_state(db_conn, "run-a") == ("closing", chats.OWNER_CLOSED)
-    # Messages are #314's
+    # A closing chat takes no message (#314)
     assert (await _post(app, "/api/runs/run-a/messages", {"text": "hi"})).status_code == 409
 
 

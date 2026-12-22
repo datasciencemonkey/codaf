@@ -941,6 +941,37 @@ MIGRATION_V193_SQL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS run_chats_live ON codaf.run_chats (sandbox_id) "
     "WHERE state IN ('open', 'closing') OR final_push_pending",
 )
+MIGRATION_V194_SQL: tuple[str, ...] = (
+    # #314: the audit record of every message the owner sent a run's worker from PartyFact
+    # (Message the worker): who sent it, to which run, its text, when, and how far it got. The
+    # session it went to is the one this install recorded for the run's attempt, never one read
+    # from the Sandbox. `accepted` is what Omnigent answered (NULL while the post is in flight);
+    # `delivered` is read from the run's Claude transcript (codaf.worker.messaging). No token is
+    # ever stored here.
+    """
+    CREATE TABLE IF NOT EXISTS codaf.worker_messages (
+        message_id TEXT PRIMARY KEY CHECK (message_id ~ '^[0-9a-f]{32}$'),
+        run_id TEXT NOT NULL REFERENCES codaf.runs (run_id) ON DELETE CASCADE,
+        team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        factory_id TEXT NOT NULL,
+        sent_by TEXT NOT NULL,
+        text TEXT NOT NULL CHECK (char_length(text) BETWEEN 1 AND 8000),
+        sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        state TEXT NOT NULL DEFAULT 'sent' CHECK (state IN ('sent', 'delivered', 'failed')),
+        reason TEXT CHECK (char_length(reason) <= 1000),
+        accepted BOOLEAN,
+        delivered_at TIMESTAMPTZ,
+        sandbox_id TEXT NOT NULL,
+        attempt_id TEXT NOT NULL,
+        omni_session_id TEXT NOT NULL CHECK (omni_session_id ~ '^[0-9]{1,32}$'),
+        idempotency_key TEXT CHECK (char_length(idempotency_key) <= 256),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (run_id, idempotency_key)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS worker_messages_run ON codaf.worker_messages (run_id, sent_at)",
+)
 
 # --- Migration numbering (PartyFact spec §18, #137) -------------------------------------------
 # Versions 1..LEGACY_MAX_VERSION predate PartyFact and are frozen: never add another one there.
@@ -1024,6 +1055,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (191, "skills_settings_and_additions", MIGRATION_V191_SQL),
     (192, "builtin_skills_pack", MIGRATION_V192_SQL),
     (193, "open_chats", MIGRATION_V193_SQL),
+    (194, "worker_messages", MIGRATION_V194_SQL),
 )
 
 

@@ -44,7 +44,7 @@ from codaf.api.attention import (
     proposal_issues,
 )
 from codaf.api.run_archive import ARCHIVABLE_STATES
-from codaf.api.run_chat import chat_rows, chat_view
+from codaf.api.run_chat import Messaging, chat_rows, chat_view, messaging_view
 from codaf.api.runs import _run_results, _secure_code_signed_out
 from codaf.api.sandboxes import settings_view
 from codaf.api.setup import injection_judge, sandbox_reachability
@@ -125,6 +125,7 @@ from codaf.skills.builtin import builtin_names, builtin_skills
 from codaf.skills.bundle import MAX_ARCHIVE_BYTES
 from codaf.skills.service import skills_access
 from codaf.skills.uc import UcSkillsError
+from codaf.worker import messaging
 
 router = APIRouter(tags=["floorplan"])
 
@@ -525,6 +526,7 @@ def _run_view(
     waiting_for: dict[str, str] | None = None,
     chat: dict[str, Any] | None = None,
     updates: list[UpdateSummary] | None = None,
+    messages: Messaging | None = None,
 ) -> RunView:
     newest_at, event_count, results_data, evidence_data = detail or (None, 0, None, None)
     results = _run_results(
@@ -599,7 +601,7 @@ def _run_view(
         chain_run_ids=[run_id for run_id, _, _ in chain],
         parent_run_id=row["parent_run_id"],
         waiting_for_sandbox=sandbox,
-        chat=chat_view(chat),
+        chat=chat_view(chat, messages),
         updates=updates or [],
     )
 
@@ -652,6 +654,9 @@ async def _run_views(
     worker = _worker_holds(request)
     chats = await chat_rows(conn, ids)
     updates = await _updates(conn, ids)
+    # #314: Message the worker, composed as the route checks it
+    targets = await messaging.load_targets(conn, ids)
+    latest = await messaging.latest(conn, ids)
     return [
         _run_view(
             r,
@@ -670,6 +675,10 @@ async def _run_views(
             worker=worker,
             chat=chats.get(str(r["run_id"])),
             updates=updates.get(str(r["run_id"])),
+            messages=messaging_view(
+                request, targets[str(r["run_id"])], latest.get(str(r["run_id"])),
+                signed_out=missing.sign_in,
+            ),
         )
         for r in rows
     ]

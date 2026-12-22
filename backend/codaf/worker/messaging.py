@@ -26,12 +26,48 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
+from codaf.execution import omni
+from codaf.execution.sandbox import WORK_ROOT
 from codaf.interfaces.worker import WORKER_USER
 
 MESSAGE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")  # a run's work dir in the Sandbox
+
+# Why Message the worker is disabled, or why a message failed: app-written, plain words
+STARTING = "The worker is starting. You can message it once it's working."
+FINISHING = (
+    "The worker finished its task and PartyFact is publishing it. You can message it once the"
+    " chat opens."
+)
+STOPPED = "The worker has stopped, so it can't take messages."
+CHAT_CLOSING = "The chat is closing, so the worker can't take messages."
+CHAT_CLOSED = "The chat is closed, so the worker can't take messages."
+HEADLESS = "This run's worker isn't an Omni session, so it can't take messages."
+NO_OMNI = "This app doesn't run its workers in Omni, so they can't take messages."
+UNKNOWN_SESSION = "PartyFact can't tell which Omni session is this worker's, so it sends nothing."
+SIGN_IN = "Sign in again to message the worker"
+OMNI_UNREACHABLE = "Omni can't be reached right now, so the worker can't take messages."
+WORKER_OFFLINE = "The worker is offline in Omni, so it can't take messages."
+SESSION_GONE = "Omni no longer has this worker's session, so it can't take messages."
+BETWEEN_TURNS = (
+    "The worker isn't working on its task right now (it is starting, or has just finished)."
+    " Try again in a moment."
+)
+NOT_TAKEN = "Omni didn't take the message (HTTP {status}). Try again."
+NOT_PICKED_UP = (
+    "The worker hasn't picked it up after 10 minutes. Check the chat in Omni, or send it again."
+)
+STOPPED_BEFORE = "The worker stopped before PartyFact saw the message arrive."
+# Claude's interactive input reads these first characters as a command, bash mode or a memory
+# note (as omni_task_message avoids for the task): such a message goes as plain text after this
+OWNER_PREFIX = "Message from the owner: "
+_COMMAND_STARTS = frozenset("/!#")
+_BUSY = frozenset({"running", "waiting"})  # Omnigent's session status while a turn runs
 REPLY_MAX_CHARS = 240  # WorkerReplyView.text: the start of the reply
 CLAUDE_PROJECTS = f"/home/{WORKER_USER}/.claude/projects"
 SANDBOX_PYTHON = "/usr/bin/python3"  # root-owned in the image
@@ -199,3 +235,296 @@ def read_transcript_output(stdout: str) -> TranscriptRead | None:
         text = clip_reply(raw[0])
         reply = WorkerReply(text, _reply_time(raw[1])) if text else None
     return TranscriptRead(delivered, reply)
+
+
+def clean_text(text: str) -> str | None:
+    """The owner's text as it is sent and kept: NUL and the other control characters but tab
+    and newline dropped (an argv item and a Postgres text cannot hold NUL), trimmed; None when
+    nothing is left."""
+    cleaned = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text).strip()
+    return cleaned or None
+
+
+def posted_text(text: str) -> str:
+    """What the worker's session receives: the owner's text, or, when Claude would read its
+    first character as a command (``/``, ``!``, ``#``), the same text after ``OWNER_PREFIX``."""
+    stripped = text.strip()
+    return OWNER_PREFIX + stripped if stripped[:1] in _COMMAND_STARTS else stripped
+
+
+# --- the run's own session ------------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class MessageTarget:
+    """A run and its newest Sandbox attempt, as this install recorded them: the only session a
+    message to this run ever goes to."""
+
+    run_id: str
+    run_state: str
+    team_id: str
+    launched_by: str
+    factory_id: str
+    chat_state: str | None
+    attempt_state: str | None
+    attempt_ended: bool
+    sandbox_id: str | None
+    attempt_id: str | None
+    host_id: str | None
+    session_id: str | None
+    chat_is_this_attempt: bool = True
+    session_shared: bool = False
+
+    @property
+    def working(self) -> bool:
+        """On its first task (no chat yet)."""
+        return self.chat_state is None and self.run_state == "running"
+
+    @property
+    def repo_dir(self) -> str | None:
+        return f"{WORK_ROOT}/{self.run_id}/repo" if _RUN_ID_RE.fullmatch(self.run_id) else None
+
+
+_TARGET_SQL = """
+    SELECT r.run_id, r.state, r.team_id, r.launched_by, r.factory_id, c.state,
+           a.state, (a.ended_at IS NOT NULL OR a.deleted_at IS NOT NULL), a.sandbox_id,
+           a.attempt_id, a.omni_host_id, a.omni_session_id,
+           c.run_id IS NULL OR (c.sandbox_id = a.sandbox_id AND c.attempt_id = a.attempt_id),
+           EXISTS (
+               SELECT 1 FROM codaf.sandbox_attempts o
+               WHERE o.omni_session_id = a.omni_session_id AND o.run_id <> r.run_id
+           )
+    FROM codaf.runs r
+    LEFT JOIN LATERAL (
+        SELECT sa.state, sa.ended_at, sa.deleted_at, sa.sandbox_id, sa.attempt_id,
+               sa.omni_host_id, sa.omni_session_id
+        FROM codaf.sandbox_attempts sa WHERE sa.run_id = r.run_id
+        ORDER BY sa.created_at DESC LIMIT 1
+    ) a ON TRUE
+    LEFT JOIN codaf.run_chats c ON c.run_id = r.run_id
+"""
+
+
+def _target(row: Any) -> MessageTarget:
+    return MessageTarget(
+        run_id=str(row[0]), run_state=str(row[1]), team_id=str(row[2]),
+        launched_by=str(row[3]), factory_id=str(row[4]), chat_state=row[5],
+        attempt_state=row[6], attempt_ended=bool(row[7]), sandbox_id=row[8], attempt_id=row[9],
+        host_id=row[10], session_id=row[11], chat_is_this_attempt=bool(row[12]),
+        session_shared=bool(row[13]),
+    )
+
+
+async def load_target(conn: Any, run_id: str, owner: str) -> MessageTarget | None:
+    """The owner's run with its newest attempt and chat; None when it is not the owner's."""
+    cur = await conn.execute(_TARGET_SQL + " WHERE r.run_id = %s AND r.launched_by = %s",
+                             (run_id, owner))
+    row = await cur.fetchone()
+    return None if row is None else _target(row)
+
+
+async def load_targets(conn: Any, run_ids: list[str]) -> dict[str, MessageTarget]:
+    """The same for the runs the Floor shows (one read), so the bubble and the route agree."""
+    if not run_ids:
+        return {}
+    cur = await conn.execute(_TARGET_SQL + " WHERE r.run_id = ANY(%s::text[])", (run_ids,))
+    return {str(row[0]): _target(row) for row in await cur.fetchall()}
+
+
+def blocked_reason(
+    target: MessageTarget, *, signed_out: bool = False, has_omni: bool = True,
+    reach: str | None = None,
+) -> str | None:
+    """Why this run's worker cannot take a message now, in plain words; None when it can.
+    ``reach`` is the worker's last read of the session in Omni (``MessageWatcher``)."""
+    if target.chat_state == "closing":
+        return CHAT_CLOSING
+    if target.chat_state == "closed":
+        return CHAT_CLOSED
+    if target.chat_state != "open":
+        if target.run_state in {"queued", "dispatched"}:
+            return STARTING
+        if target.run_state == "publishing":
+            return FINISHING
+        if target.run_state != "running" or target.attempt_ended:
+            return STOPPED
+        if target.attempt_state in {None, "created", "prepared"}:
+            return STARTING
+        if target.host_id is None:
+            return HEADLESS
+        if target.session_id is None:
+            return STARTING
+        if target.attempt_state != "launched":
+            return STOPPED
+    if (
+        target.host_id is None or target.session_id is None or target.session_shared
+        or not target.chat_is_this_attempt
+        or not omni.HOST_ID_RE.fullmatch(target.host_id)
+        or not omni.SESSION_ID_RE.fullmatch(target.session_id)
+    ):
+        return UNKNOWN_SESSION
+    if not has_omni:
+        return NO_OMNI
+    if signed_out:
+        return SIGN_IN
+    return reach
+
+
+def _call_reason(exc: omni.OmniCallError) -> str:
+    if exc.kind == "signed_out":
+        return SIGN_IN
+    if exc.kind == "gone":
+        return SESSION_GONE
+    if exc.kind == "unreachable":
+        return OMNI_UNREACHABLE
+    if exc.kind == "invalid":
+        return UNKNOWN_SESSION
+    return NOT_TAKEN.format(status=exc.status)
+
+
+def status_reason(snapshot: dict[str, Any], target: MessageTarget) -> str | None:
+    """What the session's Omnigent status says about messaging its worker; None: it can."""
+    if snapshot.get("host_id") not in (None, target.host_id):
+        return UNKNOWN_SESSION  # not on this run's host
+    if snapshot.get("host_online") is False or snapshot.get("runner_online") is False:
+        return WORKER_OFFLINE
+    if target.working and snapshot.get("status") not in _BUSY:
+        return BETWEEN_TURNS  # before the task is posted, a message would come first
+    return None
+
+
+async def reach(sessions: omni.OmniSessions, target: MessageTarget) -> str | None:
+    """Read the session's status now: why its worker cannot take a message, or None."""
+    assert target.host_id is not None and target.session_id is not None
+    try:
+        snapshot = await sessions.session_status(target.host_id, target.session_id)
+    except omni.OmniCallError as exc:
+        return _call_reason(exc)
+    return status_reason(snapshot, target)
+
+
+async def deliver(sessions: omni.OmniSessions, target: MessageTarget, text: str) -> str | None:
+    """Post the owner's ``text`` to the run's own session after a fresh status read. The
+    reason it did not go, or None when Omnigent took it."""
+    reason = await reach(sessions, target)
+    if reason is not None:
+        return reason
+    assert target.host_id is not None and target.session_id is not None
+    try:
+        await sessions.post_message(target.host_id, target.session_id, posted_text(text))
+    except omni.OmniCallError as exc:
+        return _call_reason(exc)
+    return None
+
+
+# --- the audit record ---------------------------------------------------------------------
+
+_VIEW_COLUMNS = "message_id, run_id, text, sent_at, state, reason"
+
+
+def message_view(row: Any) -> dict[str, Any]:
+    """A ``WorkerMessageView`` from ``_VIEW_COLUMNS``."""
+    return {"message_id": str(row[0]), "run_id": str(row[1]), "text": str(row[2]),
+            "sent_at": row[3].isoformat(), "state": str(row[4]), "reason": row[5]}
+
+
+async def message_by_key(conn: Any, run_id: str, key: str) -> tuple[str, dict[str, Any]] | None:
+    """The message an Idempotency-Key already sent to this run: (its text, its view)."""
+    cur = await conn.execute(
+        f"SELECT {_VIEW_COLUMNS} FROM codaf.worker_messages"  # noqa: S608 - a constant
+        " WHERE run_id = %s AND idempotency_key = %s",
+        (run_id, key),
+    )
+    row = await cur.fetchone()
+    return None if row is None else (str(row[2]), message_view(row))
+
+
+async def record(
+    conn: Any, target: MessageTarget, sent_by: str, text: str, key: str | None
+) -> str | None:
+    """The audit row, before anything is posted (``accepted`` NULL); its id, or None when this
+    Idempotency-Key already has one."""
+    message_id = uuid.uuid4().hex
+    cur = await conn.execute(
+        """
+        INSERT INTO codaf.worker_messages
+          (message_id, run_id, team_id, launched_by, factory_id, sent_by, text, sandbox_id,
+           attempt_id, omni_session_id, idempotency_key)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        ON CONFLICT (run_id, idempotency_key) DO NOTHING
+        RETURNING message_id
+        """,
+        (message_id, target.run_id, target.team_id, target.launched_by, target.factory_id,
+         sent_by, text, target.sandbox_id, target.attempt_id, target.session_id, key),
+    )
+    return message_id if await cur.fetchone() is not None else None
+
+
+async def _event(conn: Any, source: str, kind: str, run: tuple[str, str, str, str],
+                 data: dict[str, Any]) -> None:
+    await conn.execute(
+        """
+        INSERT INTO codaf.events (team_id, launched_by, factory_id, run_id, source, type, data)
+        VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb)
+        """,
+        (*run, source, kind, json.dumps(data, ensure_ascii=True)),
+    )
+
+
+async def settle_post(conn: Any, message_id: str, failure: str | None) -> dict[str, Any]:
+    """Record what Omnigent answered, and the ``worker_message`` event; the message's view.
+    A message the worker already saw arrive (read meanwhile) stays delivered."""
+    async with conn.transaction():
+        cur = await conn.execute(
+            f"""
+            UPDATE codaf.worker_messages
+            SET accepted = %s,
+                state = CASE WHEN %s AND state = 'sent' THEN 'failed' ELSE state END,
+                reason = CASE WHEN %s AND state = 'sent' THEN %s ELSE reason END,
+                updated_at = NOW()
+            WHERE message_id = %s
+            RETURNING {_VIEW_COLUMNS}, team_id, launched_by, factory_id
+            """,  # noqa: S608 - a constant
+            (failure is None, failure is not None, failure is not None, failure, message_id),
+        )
+        row = await cur.fetchone()
+        assert row is not None
+        view = message_view(row)
+        await _event(conn, "human", "worker_message", (str(row[6]), str(row[7]), str(row[8]),
+                                                       view["run_id"]), view)
+    return view
+
+
+def reply_view(run_id: str, data: Any) -> dict[str, Any] | None:
+    """A ``WorkerReplyView`` from a ``worker_reply`` event's data (untrusted text)."""
+    if not isinstance(data, dict) or not isinstance(data.get("text"), str):
+        return None
+    text = clip_reply(data["text"])
+    at = data.get("at")
+    return {"run_id": run_id, "text": text, "at": at} if text and isinstance(at, str) else None
+
+
+async def latest(
+    conn: Any, run_ids: list[str]
+) -> dict[str, tuple[dict[str, Any] | None, dict[str, Any] | None]]:
+    """Each run's newest message (``ChatView.latest_message``) and the worker's latest reply."""
+    if not run_ids:
+        return {}
+    cur = await conn.execute(
+        f"""
+        SELECT DISTINCT ON (run_id) {_VIEW_COLUMNS} FROM codaf.worker_messages
+        WHERE run_id = ANY(%s::text[]) ORDER BY run_id, sent_at DESC, message_id
+        """,  # noqa: S608 - a constant
+        (run_ids,),
+    )
+    messages = {str(r[1]): message_view(r) for r in await cur.fetchall()}
+    cur = await conn.execute(
+        """
+        SELECT DISTINCT ON (run_id) run_id, data FROM codaf.events
+        WHERE run_id = ANY(%s::text[]) AND type = 'worker_reply' AND source = 'worker'
+        ORDER BY run_id, event_id DESC
+        """,
+        (run_ids,),
+    )
+    replies = {str(r[0]): reply_view(str(r[0]), r[1]) for r in await cur.fetchall()}
+    return {r: (messages.get(r), replies.get(r)) for r in run_ids
+            if r in messages or replies.get(r)}
