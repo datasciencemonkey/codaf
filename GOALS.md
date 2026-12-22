@@ -48,6 +48,24 @@ The owner: "wrap up the function first, and we'll come back to the styling later
 
 Function comes before Style for now. This is the order of work, not a change to the tenets.
 
+## Future state: one deploy, many users (owner, 2026-12-22)
+
+Today PartyFact is single-user by design: one owner claims the install, and the app governs all
+of that person's work. **Build everything for the single user first**, and expand to many users
+later. Don't build multi-user features now.
+
+The future shape is one deploy serving many users, each in a sealed single-user context:
+- **Your own floor:** a user who signs in gets their own runs, Sandboxes, memory, GitHub
+  connection and token.
+- **Your own credentials:** a user's workers act only on that user's own Databricks sign-in, so
+  Unity Catalog permissions still apply to each person. The app's own service principal never
+  works on anyone's behalf.
+- **Nothing crosses floors** unless a user explicitly shares it, for example a read-only link to
+  a run's summary and evidence. There is never a shared floor where one person's workers run on
+  someone else's credentials.
+- **Fair use:** each user has their own spend cap and Sandboxes. An admin decides who may use
+  the app.
+
 ## The rules
 
 [`AGENTS.md`](AGENTS.md) has the invariants (§2) and the workflow (§5).
