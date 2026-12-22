@@ -18,7 +18,9 @@ on a live install until the `be-` PR fills the fields.
   links, `message` and `close` actions, `open` density); a closed one adds `chat` to Shipped's
   links (the read-only transcript). Archived rows never get chat slots.
 - `floorModel`: an open chat with no PR stays under **Working** (its worker is up; Stopped is
-  folded away). One with a PR stays under Shipped.
+  folded away). One with a PR stays under Shipped. An open chat whose worker is not replying
+  (`idleChat`) is drawn there but not counted as working: `chatting` comes off the Next line's
+  and Home's count, and the Working header says "1 chat open" beside its count.
 - `useRunEvents` listens for `pr_updated`, `chat_closed`, `worker_message` and `worker_reply`
   (`runEvents.readChatFrame` reads them as untrusted input). A push and the close are feed lines
   (`data-chat`, their word kept on a phone as a guardrail's is); the message and the reply go to
@@ -44,6 +46,14 @@ on a live install until the `be-` PR fills the fields.
 - **Sent / delivered**: the contract has no `delivered_at`, so delivered reads "Delivered · sent
   14:02". The newest message wins across the view, the send's own reply and the stream; for one
   message the furthest state wins (a poll can lag a frame).
+- **Close, then archive.** If the close is taken but the archive is refused, the notice says
+  both ("Closing run 44's chat, but it wasn't archived: …") and the Floor reads the run again,
+  so its row stops offering Close. Whether archive accepts a `closing` chat is the be- PR's.
+- **Escape never throws a draft away**: with text in the bubble it closes neither the bubble
+  nor the bay; with the field empty it folds the row's bubble (or closes the bay).
+- **The message reply is read like its frame** (`readChatFrame("worker_message", …)`); a body
+  that is not a `WorkerMessageView` is a failed send, not a crash. Chat frames are de-duplicated
+  on event, id and payload: an id-less frame inherits the EventSource's last id.
 - **"PR updated hh:mm"** is on the row (`chat.last_push_at`) and each push is a feed line ("PR
   updated · PR #44 · <done>"). The track caption of a done run with no PR still says "Shipped"
   (`trackOf`, unchanged); the row and the focused status say "No changes · chat open".
@@ -67,6 +77,9 @@ on a live install until the `be-` PR fills the fields.
   and clears.
 
 ## Backend asks (for the be- PR)
+- Give every chat frame its own SSE id (a `codaf.events` row), as the contract says.
+- Say whether `POST /api/runs/{id}/archive` takes a chat that is `closing` (the UI closes first,
+  then archives at once).
 - Fill `RunView.chat` and `updates`; keep `close_blocked_reason` and `message_blocked_reason`
   in plain words: the UI shows them verbatim.
 - A `delivered_at` on `WorkerMessageView` would let the bubble say when it was delivered.
