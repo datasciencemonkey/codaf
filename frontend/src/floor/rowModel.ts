@@ -1,6 +1,7 @@
 import type { ApprovalView, RunView } from "../api/types";
 import type { Receipt } from "../state/useApprovals";
 import { TITLES, verbWord } from "./approvalText";
+import { bubbleOf, chatWord } from "./chatModel";
 import { beltOf, type BeltModel } from "./conveyorModel";
 import { ordinal, repoLabel, runMark, trackOf, type GitHubState } from "./runsModel";
 import type { MarkKind } from "./StateMark";
@@ -29,11 +30,15 @@ export type RowGlyph =
 /**
  * `places`: Sandbox, Omni session and trace. `output`: the pull request, evidence and verdict.
  * `verdict`: the evidence pack's verdict alone (a stopped run has no pull request to show).
+ * `chat`: the worker chat's (#316): its Omni link, its PRs, when it last pushed, why a push waits.
  */
-export type RowLinks = "places" | "output" | "verdict";
+export type RowLinks = "places" | "output" | "verdict" | "chat";
 
-/** `sign_in`, `connect_github` and `resume` lift a Gate hold (#302); the rest act on the run. */
-export type RowAction = "sign_in" | "connect_github" | "resume" | "cancel" | "retry" | "restore" | "delete";
+/**
+ * `sign_in`, `connect_github` and `resume` lift a Gate hold (#302); the rest act on the run.
+ * `message` opens Message the worker (#317); `close` ends an open chat (#316).
+ */
+export type RowAction = "sign_in" | "connect_github" | "resume" | "message" | "cancel" | "close" | "retry" | "restore" | "delete";
 
 /**
  * What lifts the hold on a queued run (`RunView.held_reason`, #302), when the owner can: signing
@@ -79,7 +84,7 @@ type RowRun = Pick<
   | "seq" | "repo" | "intent" | "title" | "state" | "stage" | "queue_position" | "event_count" | "last_event_at" | "ended_at"
   | "attempt" | "needs_you" | "agent" | "can_cancel" | "can_retry" | "archived_at" | "chain_run_ids"
 > &
-  Partial<Pick<RunView, "held_reason">>;
+  Partial<Pick<RunView, "held_reason" | "chat" | "pr">>;
 
 /** A run's row, as its section draws it. */
 export function runRow(
@@ -116,7 +121,26 @@ export function runRow(
     agentWritten: true,
   };
   const lift = section === "working" ? holdAction(run, github) : null;
-  const actions: RowAction[] = [...(lift ? [lift] : []), ...(run.can_cancel ? (["cancel"] as const) : []), ...(run.can_retry ? (["retry"] as const) : [])];
+  const chat = { state: run.state, pr: run.pr ?? null, chat: run.chat ?? null };
+  const message = section !== "archived" && bubbleOf(chat) ? (["message"] as const) : [];
+  const actions: RowAction[] = [...(lift ? [lift] : []), ...message, ...(run.can_cancel ? (["cancel"] as const) : []), ...(run.can_retry ? (["retry"] as const) : [])];
+  const open = section === "archived" ? null : chatWord(chat);
+  if (open) {
+    // An open chat (#316): its own words, wherever it is listed; the working mark while the
+    // worker writes a reply (never the conveyor: the run itself is not working)
+    const { mark } = run.chat?.worker_busy ? { mark: "working" as const } : runMark(run);
+    return {
+      ...base,
+      glyph: { kind: "mark", mark, word: open },
+      density: "open",
+      state: { kind: "word", word: open },
+      links: ["chat"],
+      time: { at: run.last_event_at ?? run.ended_at, label: null, as: "relative" },
+      actions: [...message, ...(run.chat?.state === "open" ? (["close"] as const) : [])],
+    };
+  }
+  // A closed chat keeps its read-only transcript among the run's links
+  const transcript = run.chat?.state === "closed" ? (["chat"] as const) : [];
   switch (section) {
     case "working":
       return {
@@ -133,7 +157,7 @@ export function runRow(
         ...base,
         density: "line",
         state: run.attempt >= 2 ? { kind: "word", word: `${ordinal(run.attempt)} try` } : null,
-        links: ["output"],
+        links: ["output", ...transcript],
         time: { at: run.ended_at ?? run.last_event_at, label: null, as: "relative" },
         actions: [],
       };

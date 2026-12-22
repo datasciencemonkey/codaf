@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fakeRepoSummary, fakeRunView } from "../api/fake/runView.fake";
+import { fakeChatView, fakeRepoSummary, fakeRunView } from "../api/fake/runView.fake";
 import type { ApprovalView, RunsView } from "../api/types";
 import { floorModel } from "./floorModel";
 
@@ -73,5 +73,12 @@ describe("floorModel repo counts", () => {
     expect(model.waiting).toEqual([]);
     // The repo's bays are counted as the sections draw them: one for the chain
     expect(model.repos[0]).toMatchObject({ working: 1, unfinished: 1 });
+  });
+
+  it("keeps a run whose chat is open under Working when it left no PR: its worker is still up (#316)", () => {
+    const open = fakeRunView({ run_id: "run_45", seq: 45, state: "done", stage: "working", can_cancel: false, chat: fakeChatView() });
+    const closed = { ...open, run_id: "run_46", seq: 46, chat: fakeChatView({ state: "closed" }) };
+    const model = floorModel({ runs: [open, closed], repos: [fakeRepoSummary()], shipped_total: 0, shipped_cursor: null, archived_total: 0 }, []);
+    expect([model.working.map((r) => r.seq), model.stopped.map((r) => r.seq)]).toEqual([[45], [46]]);
   });
 });

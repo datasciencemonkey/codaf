@@ -1,5 +1,6 @@
 import type { ApprovalView, RunsView, RunView } from "../api/types";
 import { KNOWN_KINDS } from "./approvalText";
+import { chatLive } from "./chatModel";
 import type { RepoCounts } from "./runsModel";
 
 /**
@@ -82,7 +83,9 @@ export function floorModel(runs: RunsView | null, approvals: readonly ApprovalVi
   const cards = approvals.filter((a) => a.status === "pending" && KNOWN_KINDS.has(a.kind));
   // Its own row: not an ask in Needs you, and not an attempt a newer one carries
   const own = (r: RunView) => r.pr === null && !asked.has(r.run_id) && !superseded.has(r.run_id);
-  const working = all.filter((r) => own(r) && WORKING_STATES.has(r.state));
+  // A run whose chat is open and left no PR is still up: its worker waits for the owner (#316)
+  const up = (r: RunView) => WORKING_STATES.has(r.state) || chatLive(r);
+  const working = all.filter((r) => own(r) && up(r));
   const inRepo = (repo: string) => (x: { repo: string | null }) => x.repo === repo;
   const carded = new Set(cards.flatMap((c) => [c.approval_id, ...(c.run_id === null ? [] : [c.run_id])]));
   return {
@@ -92,7 +95,7 @@ export function floorModel(runs: RunsView | null, approvals: readonly ApprovalVi
     working,
     held: working.filter((b) => b.needs_you !== null && !carded.has(b.run_id) && !b.needs_you.approval_ids.some((id) => carded.has(id))),
     shipped: all.filter((r) => r.pr !== null),
-    stopped: all.filter((r) => own(r) && !WORKING_STATES.has(r.state)),
+    stopped: all.filter((r) => own(r) && !up(r)),
     earlier,
     queued: all.filter((r) => r.state === "queued").length,
     shippedTotal: runs?.shipped_total ?? 0,
