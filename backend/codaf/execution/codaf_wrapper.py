@@ -639,6 +639,7 @@ def omni_data_dir(run_id: str) -> Path:
 # home in the run's work dir (pf-guard never lets the agent write or name it), and its runners
 # inherit it (Omnigent's runner env allowlist passes it, live).
 OMNI_CONFIG_DIRNAME = "omni-config"
+OMNI_PLATFORM_CONFIG = "/run/lakebox/omnigent-config.yaml"  # what the image links it to (live)
 OMNI_CONFIG_MAX_BYTES = 1024 * 1024
 _RUNNER_NO_IDLE_STOP = "runner:\n  idle_timeout_s: 0\n"
 _YAML_RUNNER_KEY = re.compile(r"""^(?:runner|'runner'|"runner")\s*:""")
@@ -656,21 +657,34 @@ def _without_runner_block(text: str) -> str:
     return "\n".join(out)
 
 
+def _same_file(st: os.stat_result, path: str) -> bool:
+    try:
+        other = os.stat(path)
+    except OSError:
+        return False
+    return (st.st_dev, st.st_ino) == (other.st_dev, other.st_ino)
+
+
 def write_omni_config(config_home: Path) -> None:
     """This run's host's own ``config.yaml`` (0600 in a 0700 dir): the Sandbox's
-    ``~/.omnigent/config.yaml`` (the host's settings; the image links it to
-    ``/run/lakebox/omnigent-config.yaml``, live), its runner block replaced by the idle watchdog
-    off. A source that is not a regular file is skipped; a link in place of the config dir or
-    its file is refused (``OSError``)."""
+    ``~/.omnigent/config.yaml`` (the host's settings), its runner block replaced by the idle
+    watchdog off. The source is read only as a regular file or as the image's link to
+    ``OMNI_PLATFORM_CONFIG`` (an agent's link to a credential file is never copied); a link in
+    place of the config dir or its file is refused (``OSError``)."""
     source = Path(_real_home()) / ".omnigent" / "config.yaml"
+    linked = source.is_symlink()
+    if linked and os.path.realpath(source) != os.path.realpath(OMNI_PLATFORM_CONFIG):
+        source = Path(os.devnull)  # skipped: the host gets the watchdog setting only
+    flags = os.O_RDONLY | os.O_NONBLOCK | (0 if linked else os.O_NOFOLLOW)  # a FIFO never blocks
     try:
-        fd = os.open(source, os.O_RDONLY | os.O_NONBLOCK)  # a FIFO never blocks the start
+        fd = os.open(source, flags)
     except FileNotFoundError:
         text = ""
     else:
         with os.fdopen(fd, "rb") as fh:
-            regular = stat.S_ISREG(os.fstat(fh.fileno()).st_mode)
-            raw = fh.read(OMNI_CONFIG_MAX_BYTES) if regular else b""
+            st = os.fstat(fh.fileno())
+            ok = stat.S_ISREG(st.st_mode) and (not linked or _same_file(st, OMNI_PLATFORM_CONFIG))
+            raw = fh.read(OMNI_CONFIG_MAX_BYTES) if ok else b""  # the link swapped meanwhile
         text = raw.decode("utf-8", errors="replace")
     config_home.mkdir(mode=0o700, exist_ok=True)
     if config_home.is_symlink() or not config_home.is_dir():

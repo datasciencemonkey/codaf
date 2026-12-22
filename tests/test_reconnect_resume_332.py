@@ -49,6 +49,7 @@ def test_each_runs_host_has_its_own_omnigent_config_with_the_idle_watchdog_off(
         "# kept\nother: 1\n"
     )
     (home / ".omnigent" / "config.yaml").symlink_to(platform)
+    monkeypatch.setattr(codaf_wrapper, "OMNI_PLATFORM_CONFIG", str(platform))
     rc, _run_folder, _api, record = _run(
         tmp_path, monkeypatch, repo, lambda rec: FakeOmnigent(rec, _claude(work, home))
     )
@@ -62,6 +63,13 @@ def test_each_runs_host_has_its_own_omnigent_config_with_the_idle_watchdog_off(
     # A copy of the Sandbox's own config (the host's settings), its runner block replaced
     assert yaml.safe_load(config.read_text()) == {
         "host": {"name": "box"}, "other": 1, "runner": {"idle_timeout_s": 0}}
+    # A link anywhere else (an agent's, to a credential file) is never copied
+    secret = tmp_path / "databrickscfg"
+    secret.write_text("[DEFAULT]\ntoken = x\n")
+    (home / ".omnigent" / "config.yaml").unlink()
+    (home / ".omnigent" / "config.yaml").symlink_to(secret)
+    codaf_wrapper.write_omni_config(config_home)
+    assert yaml.safe_load(config.read_text()) == {"runner": {"idle_timeout_s": 0}}
 
 
 NEIGHBOUR = "0d6c9f3a-5b1e-4c7d-8e2f-9a0b1c2d3e4f"  # another run's conversation
