@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from codaf.execution.codaf_wrapper import CLAUDE_ISOLATION_ARGS
+from codaf.execution.codaf_wrapper import CLAUDE_ISOLATION_ARGS, message_event
 from codaf.interfaces.credentials import CredentialProvider, CredentialUnavailableError
 from codaf.interfaces.worker import CLAUDE_SKILLS_PLUGIN_DIR
 
@@ -102,6 +102,26 @@ class OmniSessionError(RuntimeError):
         super().__init__(message)
 
 
+class OmniCallError(RuntimeError):
+    """A call to a run's own session failed (#314). ``kind``: ``signed_out`` (no sign-in, or
+    Omnigent refused the owner's token: 401/403), ``gone`` (404), ``unreachable`` (no answer, a
+    5xx, or one that is not JSON), ``refused`` (any other answer) or ``invalid`` (an id that is
+    not plain: nothing was sent). Never carries a token."""
+
+    def __init__(self, kind: str, status: int | None = None) -> None:
+        self.kind = kind
+        self.status = status
+        super().__init__(f"{kind} (HTTP {status})" if status else kind)
+
+
+def _call_kind(status: int) -> str:
+    if status in {401, 403}:
+        return "signed_out"
+    if status == 404:
+        return "gone"
+    return "unreachable" if status >= 500 else "refused"
+
+
 class OmniSessions:
     """The owner's side of an attempt's Omnigent session (#253), on the secure-code credential.
 
@@ -159,6 +179,45 @@ class OmniSessions:
         if resp.status_code in {401, 403}:
             raise OmniSessionError("omni_session_failed", f"host check: HTTP {resp.status_code}")
         return isinstance(body, dict) and body.get("status") == "online"
+
+    async def _session_call(
+        self, method: str, host_id: str, session_id: str, suffix: str = "",
+        body: dict[str, Any] | None = None,
+    ) -> httpx.Response:
+        """One call to the session ``session_id`` on ``host_id``: both ids pass their strict
+        patterns first, or nothing is sent. ``OmniCallError`` unless Omnigent answers 2xx."""
+        if not HOST_ID_RE.fullmatch(host_id) or not SESSION_ID_RE.fullmatch(session_id):
+            raise OmniCallError("invalid")
+        path = f"/v1/sessions/{session_id}{suffix}"
+        try:
+            async with self._client() as client:
+                resp = await self._request(client, method, path, host_id, body)
+        except CredentialUnavailableError:
+            raise OmniCallError("signed_out") from None
+        except httpx.HTTPError as exc:
+            logger.info("Omnigent %s %s failed: %s", method, path, type(exc).__name__)
+            raise OmniCallError("unreachable") from None
+        if not 200 <= resp.status_code < 300:
+            raise OmniCallError(_call_kind(resp.status_code), resp.status_code)
+        return resp
+
+    async def session_status(self, host_id: str, session_id: str) -> dict[str, Any]:
+        """``GET /v1/sessions/<id>`` (#314): its ``status``, ``runner_online``, ``host_online``
+        and ``host_id``, among others. ``OmniCallError`` otherwise."""
+        resp = await self._session_call("GET", host_id, session_id)
+        try:
+            body = resp.json()
+        except ValueError:
+            raise OmniCallError("unreachable", resp.status_code) from None
+        if not isinstance(body, dict):
+            raise OmniCallError("unreachable", resp.status_code)
+        return body
+
+    async def post_message(self, host_id: str, session_id: str, text: str) -> None:
+        """Post ``text`` to the session as the owner, as the wrapper posts the task (#314):
+        Omnigent answers 202 and queues it (busy) or starts a turn on it (idle), live in #311.
+        ``OmniCallError`` otherwise."""
+        await self._session_call("POST", host_id, session_id, "/events", message_event(text))
 
     async def open_session(self, *, host_id: str, workspace: str, title: str) -> str:
         """Create the session for the pinned agent, check its definition, launch its runner on
