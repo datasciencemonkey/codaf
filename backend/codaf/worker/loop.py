@@ -68,6 +68,7 @@ from codaf.protocols import CredentialBroker, LeaderLease
 from codaf.publisher.github_publisher import GitHubPublisher
 from codaf.skills.partner import Track
 from codaf.worker.chats import ChatKeeper, blocked_total, update_view, worker_summary
+from codaf.worker.messaging import MessageWatcher
 
 NO_CHANGES_SUMMARY = (
     "No changes: the run finished without committing anything, so there is nothing to publish."
@@ -250,6 +251,8 @@ class FactoryWorker:
         self._holds: dict[str, GateHold] = {}
         # #313: the open worker chats (their state is in codaf.run_chats)
         self._chats = ChatKeeper(self)
+        # #314: Message the worker (Omni's reach, delivered, the latest reply)
+        self._messages = MessageWatcher(self)
 
     def wake(self) -> None:
         """Immediately wake the worker loop after intake, approval, or input events."""
@@ -292,7 +295,10 @@ class FactoryWorker:
         }
         dispatching = {self._dispatching} if self._dispatching else set()
         closing = self._chats.busy_run_ids()  # #313: a chat being closed
-        return frozenset({*self._active, *self._cancelling, *building, *dispatching, *closing})
+        messages = self._messages.busy_run_ids()  # #314: a run's messages being read
+        return frozenset(
+            {*self._active, *self._cancelling, *building, *dispatching, *closing, *messages}
+        )
 
     @property
     def fencing_epoch(self) -> int:
@@ -385,6 +391,7 @@ class FactoryWorker:
 
     async def stop(self) -> None:
         await self._chats.stop()  # #313: open chats keep running; the next leader re-attaches
+        await self._messages.stop()
         for task in [*self._evidence_tasks, *self._box_tasks.values()]:
             task.cancel()
         if self._box_tasks:
@@ -2074,6 +2081,7 @@ class FactoryWorker:
         await self.prepare_reusable_sandboxes()
         reconciled = await self.reconcile_active_runs()
         await self._chats.tick()  # #313: push, close and re-attach the open chats
+        await self._messages.tick()  # #314: the workers' reach, delivered, the latest reply
         resumed = await self.resume_answered_runs() + await self.resume_decided_runs()
         dispatched = await self.dispatch_queued_runs()
         stalled = await self.detect_stalls()

@@ -24,18 +24,37 @@ token, and each state it reaches is a ``worker_message`` event; each new reply i
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import re
 import uuid
+from collections.abc import Coroutine
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from typing import Any
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
 
+from codaf.db.pool import acquire_connection
 from codaf.execution import omni
 from codaf.execution.sandbox import WORK_ROOT
+from codaf.interfaces.credentials import CredentialUnavailableError
+from codaf.interfaces.sandbox import SandboxClientError, SandboxState
 from codaf.interfaces.worker import WORKER_USER
 
+if TYPE_CHECKING:
+    from codaf.worker.loop import FactoryWorker
+
+logger = logging.getLogger(__name__)
+
 MESSAGE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+MESSAGE_POLL_SECONDS = 15.0  # each live worker's Omni status, and its transcript when due
+DELIVERY_TIMEOUT = timedelta(minutes=10)  # Claude records a message within seconds (#311)
+REPLY_WATCH = timedelta(minutes=30)  # the reply is read this long after the newest message
+RECHECK_FAILED = timedelta(hours=1)  # a message that timed out can still arrive this long
+MATCH_WINDOW = timedelta(hours=24)  # the Sandbox's own cap: no message is older in a chat
+MATCH_LIMIT = 20  # the newest messages matched in one read (each an argv item)
+REACH_STALE_SECONDS = 120.0  # an older read of Omni says nothing
+TRANSCRIPT_EXEC_SECONDS = 20
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")  # a run's work dir in the Sandbox
 
 # Why Message the worker is disabled, or why a message failed: app-written, plain words
@@ -69,6 +88,7 @@ OWNER_PREFIX = "Message from the owner: "
 _COMMAND_STARTS = frozenset("/!#")
 _BUSY = frozenset({"running", "waiting"})  # Omnigent's session status while a turn runs
 REPLY_MAX_CHARS = 240  # WorkerReplyView.text: the start of the reply
+REPLY_CLOCK_SKEW = timedelta(minutes=5)
 CLAUDE_PROJECTS = f"/home/{WORKER_USER}/.claude/projects"
 SANDBOX_PYTHON = "/usr/bin/python3"  # root-owned in the image
 TRANSCRIPT_TAG = "pf-messages"
@@ -215,7 +235,8 @@ def _reply_time(value: object) -> datetime | None:
         return None
     if at is None or at.tzinfo is None:
         return None
-    return min(at, datetime.now(UTC))  # agent-written: never in the future
+    # Agent-written: a time well in the future is not one (a little ahead is clock skew)
+    return at if at <= datetime.now(UTC) + REPLY_CLOCK_SKEW else None
 
 
 def read_transcript_output(stdout: str) -> TranscriptRead | None:
@@ -273,6 +294,7 @@ class MessageTarget:
     session_id: str | None
     chat_is_this_attempt: bool = True
     session_shared: bool = False
+    worker_busy: bool | None = None  # the open chat's (ChatView.worker_busy)
 
     @property
     def working(self) -> bool:
@@ -292,6 +314,11 @@ _TARGET_SQL = """
            EXISTS (
                SELECT 1 FROM codaf.sandbox_attempts o
                WHERE o.omni_session_id = a.omni_session_id AND o.run_id <> r.run_id
+           ),
+           c.worker_busy,
+           EXISTS (
+               SELECT 1 FROM codaf.worker_messages m
+               WHERE m.run_id = r.run_id AND m.state = 'sent'
            )
     FROM codaf.runs r
     LEFT JOIN LATERAL (
@@ -310,7 +337,7 @@ def _target(row: Any) -> MessageTarget:
         launched_by=str(row[3]), factory_id=str(row[4]), chat_state=row[5],
         attempt_state=row[6], attempt_ended=bool(row[7]), sandbox_id=row[8], attempt_id=row[9],
         host_id=row[10], session_id=row[11], chat_is_this_attempt=bool(row[12]),
-        session_shared=bool(row[13]),
+        session_shared=bool(row[13]), worker_busy=row[14],
     )
 
 
@@ -528,3 +555,255 @@ async def latest(
     replies = {str(r[0]): reply_view(str(r[0]), r[1]) for r in await cur.fetchall()}
     return {r: (messages.get(r), replies.get(r)) for r in run_ids
             if r in messages or replies.get(r)}
+
+
+# --- the worker's side: Omni's reach, delivered, the latest reply -----------------------------
+
+# The run's worker and session are gone for good: a message still waiting never arrives now
+_ENDED = frozenset({STOPPED, CHAT_CLOSED, HEADLESS, UNKNOWN_SESSION})
+# The session is still there (the chat opens, or closes, in a moment): its transcript still reads
+_READABLE = frozenset({None, FINISHING, CHAT_CLOSING})
+
+# Its last column: the run has a message still waiting
+_WATCH_SQL = _TARGET_SQL + """
+    WHERE r.run_id IN (
+        SELECT run_id FROM codaf.runs WHERE state IN ('running', 'publishing')
+        UNION SELECT run_id FROM codaf.run_chats WHERE state IN ('open', 'closing')
+        UNION SELECT run_id FROM codaf.worker_messages WHERE state = 'sent'
+    )
+"""  # noqa: S608 - constants
+_MATCH_SQL = f"""
+    SELECT {_VIEW_COLUMNS}, accepted, EXTRACT(EPOCH FROM sent_at)::float8
+    FROM codaf.worker_messages
+    WHERE run_id = %s AND sent_at > NOW() - %s AND accepted IS NOT FALSE
+    ORDER BY sent_at DESC, message_id DESC LIMIT %s
+"""  # noqa: S608 - constants
+_TRANSITION_SQL = """
+    WITH m AS (
+        UPDATE codaf.worker_messages w
+        SET state = %s, reason = %s, updated_at = NOW(),
+            delivered_at = CASE WHEN %s = 'delivered' THEN NOW() ELSE w.delivered_at END
+        FROM codaf.leader l
+        WHERE w.message_id = %s AND w.state = ANY(%s::text[]) AND w.accepted IS NOT FALSE
+          AND l.id = 1 AND l.epoch = %s
+        RETURNING w.team_id, w.launched_by, w.factory_id, w.run_id
+    )
+    INSERT INTO codaf.events (team_id, launched_by, factory_id, run_id, source, type, data)
+    SELECT team_id, launched_by, factory_id, run_id, 'worker', 'worker_message', %s::jsonb
+    FROM m
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class _Sent:
+    view: dict[str, Any]
+    accepted: bool | None
+    sent_epoch: float
+
+    @property
+    def message_id(self) -> str:
+        return str(self.view["message_id"])
+
+    @property
+    def state(self) -> str:
+        return str(self.view["state"])
+
+    @property
+    def sent_at(self) -> datetime:
+        return datetime.fromisoformat(self.view["sent_at"])
+
+
+class MessageWatcher:
+    """The worker's side of Message the worker (see the module doc). On each tick, one task
+    per due run, at most every ``MESSAGE_POLL_SECONDS``: read the session's status in Omni (the
+    bubble's ``blocked_reason``), and, while a message waits or its reply may still change,
+    read the run's transcript: delivered, the latest reply, a message not picked up in 10
+    minutes. A run whose worker is gone fails its waiting messages with the reason. Every write
+    is fenced on ``codaf.leader``."""
+
+    def __init__(self, worker: FactoryWorker) -> None:
+        self._w = worker
+        self._next_poll: dict[str, float] = {}
+        self._polls: dict[str, asyncio.Task[None]] = {}
+        self._reach: dict[str, tuple[str | None, float]] = {}
+
+    # --- what the routes and views read -----------------------------------------------------
+
+    def blocked_reason(self, run_id: str) -> str | None:
+        """Why the worker's last read of this run's session says it cannot take a message."""
+        reason, at = self._reach.get(run_id, (None, 0.0))
+        fresh = self._w._monotonic() - at < REACH_STALE_SECONDS
+        return reason if fresh and self._w.is_leader else None
+
+    def posted(self, run_id: str, failure: str | None) -> None:
+        """The route posted (or failed to): what it learned is the reach now, and the transcript
+        is read on the next tick."""
+        self._reach[run_id] = (failure, self._w._monotonic())
+        self._next_poll[run_id] = 0.0
+
+    def busy_run_ids(self) -> set[str]:
+        return {r for r, t in self._polls.items() if not t.done()}
+
+    async def settle(self) -> None:
+        while tasks := [t for t in self._polls.values() if not t.done()]:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def stop(self) -> None:
+        tasks = [t for t in self._polls.values() if not t.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._polls.clear()
+        self._reach.clear()
+
+    # --- the tick ---------------------------------------------------------------------------
+
+    def _dispatcher(self) -> Any | None:
+        d = self._w._target_resolver
+        return d if hasattr(d, "client") and hasattr(d, "omni_sessions") else None
+
+    async def tick(self) -> None:
+        dispatcher = self._dispatcher()
+        if dispatcher is None or not await self._w._require_live_lease():
+            return
+        async with acquire_connection(self._w._conn) as db:
+            cur = await db.execute(_WATCH_SQL)
+            rows = await cur.fetchall()
+        now = self._w._monotonic()
+        seen = set()
+        for row in rows:
+            target, waiting = _target(row), bool(row[15])
+            seen.add(target.run_id)
+            task = self._polls.get(target.run_id)
+            if (task is not None and not task.done()) or now < self._next_poll.get(
+                    target.run_id, 0.0):
+                continue
+            self._next_poll[target.run_id] = now + MESSAGE_POLL_SECONDS
+            self._polls[target.run_id] = asyncio.create_task(
+                self._guarded(target.run_id, self._poll(dispatcher, target, waiting)),
+                name=f"codaf-messages-{target.run_id}",
+            )
+        for run_id in set(self._reach) - seen:
+            self._reach.pop(run_id, None)
+            self._next_poll.pop(run_id, None)
+
+    async def _guarded(self, run_id: str, work: Coroutine[Any, Any, None]) -> None:
+        try:
+            await work
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - one run never stops another
+            logger.exception("Messages of run %s: poll failed", run_id)
+
+    async def _poll(self, dispatcher: Any, target: MessageTarget, waiting: bool) -> None:
+        state = blocked_reason(target)
+        if state in _ENDED:
+            self._reach.pop(target.run_id, None)
+            if waiting:
+                for sent in await self._sent(target.run_id):
+                    if sent.state == "sent":
+                        await self._transition(sent, "failed", STOPPED_BEFORE, ("sent",))
+            return
+        sessions = dispatcher.omni_sessions
+        if state is None and sessions is not None:
+            self._reach[target.run_id] = (await reach(sessions, target), self._w._monotonic())
+        if state not in _READABLE:
+            return
+        sent = await self._sent(target.run_id)
+        if not self._transcript_due(target, sent):
+            return
+        read = await self._read(dispatcher.client, target, sent)
+        if read is not None:
+            await self._apply(target, sent, read)
+
+    def _transcript_due(self, target: MessageTarget, sent: list[_Sent]) -> bool:
+        if not sent:
+            return False
+        now = datetime.now(UTC)
+        busy = target.working or target.worker_busy is True
+        return busy or any(
+            s.state == "sent" or (s.state == "failed" and s.sent_at > now - RECHECK_FAILED)
+            for s in sent
+        ) or sent[-1].sent_at > now - REPLY_WATCH
+
+    async def _sent(self, run_id: str) -> list[_Sent]:
+        """The run's newest messages Omnigent took (or may have), oldest first."""
+        async with acquire_connection(self._w._conn) as db:
+            cur = await db.execute(_MATCH_SQL, (run_id, MATCH_WINDOW, MATCH_LIMIT))
+            rows = await cur.fetchall()
+        return [_Sent(message_view(r), r[6], float(r[7])) for r in reversed(rows)]
+
+    async def _read(
+        self, client: Any, target: MessageTarget, sent: list[_Sent]
+    ) -> TranscriptRead | None:
+        """Run ``TRANSCRIPT_PY`` in the run's Sandbox, only while it is running (an exec would
+        start a stopped one). None when it cannot be read now."""
+        if target.sandbox_id is None or target.repo_dir is None:
+            return None
+        messages = [(s.message_id, s.sent_epoch, posted_text(s.view["text"])) for s in sent]
+        try:
+            info = await client.get(target.sandbox_id)
+            if info is None or info.state is not SandboxState.RUNNING:
+                return None
+            res = await client.exec(
+                target.sandbox_id, transcript_argv(target.repo_dir, messages),
+                timeout_seconds=TRANSCRIPT_EXEC_SECONDS,
+            )
+        except (CredentialUnavailableError, SandboxClientError) as exc:
+            logger.info("Messages of run %s: transcript not read (%s)", target.run_id,
+                        type(exc).__name__)
+            return None
+        return read_transcript_output(res.stdout) if res.exit_code == 0 else None
+
+    async def _apply(self, target: MessageTarget, sent: list[_Sent], read: TranscriptRead) -> None:
+        now = datetime.now(UTC)
+        for s in sent:
+            if s.message_id in read.delivered and s.state != "delivered":
+                await self._transition(s, "delivered", None, ("sent", "failed"))
+            elif s.state == "sent" and s.sent_at < now - DELIVERY_TIMEOUT:
+                await self._transition(s, "failed", NOT_PICKED_UP, ("sent",))
+        if read.reply is not None:
+            await self._reply(target, read.reply)
+
+    async def _transition(
+        self, sent: _Sent, state: str, reason: str | None, from_states: tuple[str, ...]
+    ) -> None:
+        if not await self._w._require_live_lease():
+            return
+        view = {**sent.view, "state": state, "reason": reason}
+        async with acquire_connection(self._w._conn) as db:
+            await db.execute(_TRANSITION_SQL, (
+                state, reason, state, sent.message_id, list(from_states), self._w.epoch,
+                json.dumps(view, ensure_ascii=True),
+            ))
+
+    async def _reply(self, target: MessageTarget, reply: WorkerReply) -> None:
+        """A ``worker_reply`` event when the reply is not the last one recorded."""
+        at = (reply.at or datetime.now(UTC)).isoformat()
+        if not await self._w._require_live_lease():
+            return
+        async with acquire_connection(self._w._conn) as db:
+            cur = await db.execute(
+                """
+                SELECT data FROM codaf.events
+                WHERE run_id = %s AND type = 'worker_reply' AND source = 'worker'
+                ORDER BY event_id DESC LIMIT 1
+                """,
+                (target.run_id,),
+            )
+            last = await cur.fetchone()
+            data = last[0] if last and isinstance(last[0], dict) else {}
+            if data.get("text") == reply.text and (reply.at is None or data.get("at") == at):
+                return
+            await db.execute(
+                """
+                INSERT INTO codaf.events
+                  (team_id, launched_by, factory_id, run_id, source, type, data)
+                SELECT %s, %s, %s, %s, 'worker', 'worker_reply', %s::jsonb
+                FROM codaf.leader l WHERE l.id = 1 AND l.epoch = %s
+                """,
+                (target.team_id, target.launched_by, target.factory_id, target.run_id,
+                 json.dumps({"text": reply.text, "at": at, "untrusted": True},
+                            ensure_ascii=True), self._w.epoch),
+            )
