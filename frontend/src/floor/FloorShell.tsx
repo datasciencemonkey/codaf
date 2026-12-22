@@ -95,7 +95,8 @@ export function FloorShell() {
   const now = Date.now();
   // The status chart (#320). The clock only names the days while the stats are unread, so it
   // is not a dependency: the chart is redrawn when a list or the stats change, not every tick
-  const chart = useMemo(() => statusChart({ working: model.working, needsYou: model.waiting.length, stats: stats.view, now }), [model, stats.view]);
+  // Needs you: every card and stopped ask, and every bay held with no card (a sign-in, GitHub)
+  const chart = useMemo(() => statusChart({ working: model.working, needsYou: model.waiting.length + model.held.length, stats: stats.view, now }), [model, stats.view]);
   const ready = session.loadState !== "loading";
   // A view that could not be read means the Floor cannot know: never "Nothing needed from you"
   const unreachable =

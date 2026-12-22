@@ -61,7 +61,24 @@ const repeat = (n: number | null, mark: MarkKind): UnitMark[] => Array.from({ le
  * One block per pull request, stacked on its day. A block that was not there at the last
  * drawing (a run shipped) drops in once; nothing moves otherwise.
  */
-function Blocks({ m, max = m.max, mini = false, picked = null, onPick }: { m: StatusChartModel; max?: number; mini?: boolean; picked?: number | null; onPick?: (day: number | null) => void }) {
+function Blocks({
+  m,
+  max = m.max,
+  mini = false,
+  picked = null,
+  onHover,
+  onPin,
+}: {
+  m: StatusChartModel;
+  max?: number;
+  mini?: boolean;
+  /** The day being read out. */
+  picked?: number | null;
+  /** The pointer is over a day, or has left them. */
+  onHover?: (day: number | null) => void;
+  /** A day was clicked or tapped. */
+  onPin?: (day: number) => void;
+}) {
   const slot = mini ? 7 : 24;
   const h = mini ? 18 : 48;
   const gap = mini ? 1 : 2;
@@ -84,7 +101,7 @@ function Blocks({ m, max = m.max, mini = false, picked = null, onPick }: { m: St
   });
 
   return (
-    <svg className="fp-sc-days" data-mini={mini || undefined} width={slot * m.days.length} height={height} aria-hidden="true" focusable="false" onPointerLeave={onPick && (() => onPick(null))}>
+    <svg className="fp-sc-days" data-mini={mini || undefined} width={slot * m.days.length} height={height} aria-hidden="true" focusable="false" onPointerLeave={onHover && (() => onHover(null))}>
       <line className="fp-sc-base" x1="0" x2={slot * m.days.length} y1={base + 0.5} y2={base + 0.5} />
       {m.days.map((d, i) => {
         const x = i * slot + (slot - unit) / 2;
@@ -92,7 +109,10 @@ function Blocks({ m, max = m.max, mini = false, picked = null, onPick }: { m: St
         const tall = solid ? (n ? Math.max(2, Math.round((n / max) * h)) : 0) : n * unit + Math.max(0, n - 1) * gap;
         const known = was?.get(d.day);
         return (
-          <g key={d.day} className="fp-sc-day" data-today={d.today || undefined} data-picked={i === picked || undefined} onPointerEnter={onPick && (() => onPick(i))}>
+          <g key={d.day} className="fp-sc-day" data-today={d.today || undefined} data-picked={i === picked || undefined}
+            onPointerEnter={onHover && (() => onHover(i))}
+            onClick={onPin && (() => onPin(i))}
+          >
             <rect className="fp-sc-hit" x={i * slot} y="0" width={slot} height={height} />
             {d.shipped === null && <line className="fp-sc-unknown" x1={x} x2={x + unit} y1={base - 3} y2={base - 3} />}
             {solid
@@ -122,18 +142,24 @@ function Blocks({ m, max = m.max, mini = false, picked = null, onPick }: { m: St
  * that day out in the line above it; a screen reader gets the same seven days as a list.
  */
 function Trend({ m, unread }: { m: StatusChartModel; unread: boolean }) {
-  const [picked, setPicked] = useState<number | null>(null);
+  // A pointer reads a day while it is over it. A click, a tap or an arrow key pins a day: it
+  // stays read after the pointer leaves (a finger leaves as soon as it taps) until it is
+  // clicked again, Escape, or the chart loses focus
+  const [pinned, setPicked] = useState<number | null>(null);
+  const [hover, setHover] = useState<number | null>(null);
+  const picked = hover ?? pinned;
   const last = m.days.length - 1;
   const onKeyDown = (e: KeyboardEvent) => {
     const to: Record<string, number | null> = {
-      ArrowLeft: picked === null ? last : Math.max(0, picked - 1),
-      ArrowRight: picked === null ? last : Math.min(last, picked + 1),
+      ArrowLeft: pinned === null ? last : Math.max(0, pinned - 1),
+      ArrowRight: pinned === null ? last : Math.min(last, pinned + 1),
       Home: 0,
       End: last,
       Escape: null,
     };
-    if (!(e.key in to) || (e.key === "Escape" && picked === null)) return;
+    if (!(e.key in to) || (e.key === "Escape" && pinned === null)) return;
     e.preventDefault();
+    setHover(null);
     setPicked(to[e.key]);
   };
   const day = picked === null ? null : m.days[picked];
@@ -153,7 +179,7 @@ function Trend({ m, unread }: { m: StatusChartModel; unread: boolean }) {
           {note}
         </span>
       </p>
-      <Blocks m={m} picked={picked} onPick={setPicked} />
+      <Blocks m={m} picked={picked} onHover={setHover} onPin={(i) => setPicked(i === pinned ? null : i)} />
       <ol className="fp-visually-hidden">
         {m.days.map((d) => (
           <li key={d.day}>{dayWords(d)}</li>

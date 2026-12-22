@@ -112,6 +112,9 @@ describe("the fake's Floorplan views", () => {
         .map((r) => [r.repo, r.working, r.needs_you, stats.repos.find((s) => s.repo === r.repo)?.done_per_day[6].done])
     );
     expect(stats.in_work).toBe(floor.repos.reduce((n, r) => n + r.working, 0));
+    // As live: a pull request closed without merging is not done, so its day loses it
+    api.fake.world.runs.find((r) => r.pr_url && r.state === "in_review")!.state = "closed_unmerged";
+    expect((await api.views.getFloorStats({ utcOffsetMinutes: offset })).done_per_day.reduce((n, d) => n + d.done, 0)).toBe(19);
   });
 
   it("serves the errors scenario's failed run list as an ApiError the Floor can word", async () => {

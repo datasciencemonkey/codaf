@@ -14,6 +14,11 @@ export interface FloorModel {
   /** Runs that stopped and ask to be tried again (Needs you, §2.8). */
   stoppedAsks: RunView[];
   working: RunView[];
+  /**
+   * The Working bays that wait on the owner with no card in Needs you (a sign-in, GitHub): the
+   * Working header's "N need you" beyond the cards, and needs you on the status chart (#320).
+   */
+  held: RunView[];
   shipped: RunView[];
   stopped: RunView[];
   /**
@@ -79,11 +84,13 @@ export function floorModel(runs: RunsView | null, approvals: readonly ApprovalVi
   const own = (r: RunView) => r.pr === null && !asked.has(r.run_id) && !superseded.has(r.run_id);
   const working = all.filter((r) => own(r) && WORKING_STATES.has(r.state));
   const inRepo = (repo: string) => (x: { repo: string | null }) => x.repo === repo;
+  const carded = new Set(cards.flatMap((c) => [c.approval_id, ...(c.run_id === null ? [] : [c.run_id])]));
   return {
     waiting: [...cards.map((a) => a.approval_id), ...stoppedAsks.map((r) => `stopped:${r.run_id}`)],
     cards,
     stoppedAsks,
     working,
+    held: working.filter((b) => b.needs_you !== null && !carded.has(b.run_id) && !b.needs_you.approval_ids.some((id) => carded.has(id))),
     shipped: all.filter((r) => r.pr !== null),
     stopped: all.filter((r) => own(r) && !WORKING_STATES.has(r.state)),
     earlier,

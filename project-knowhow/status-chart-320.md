@@ -21,7 +21,10 @@ with the label "Shipped today".
   `needs_you`. The Working row draws one mark per run in its real state and agent colour, so it
   needs the runs; and read from the same render as the sections under it, the chart can never
   disagree with them (the stats are a second read, up to a poll apart). Needs you is the
-  section's own count, which includes a card with no run of its own.
+  section's own count (which includes a card with no run of its own) plus `floorModel.held`:
+  the Working bays that wait on the owner with no card (a sign-in, GitHub). Without those a
+  held run was in neither row: not working (#302), and not a card. Found by the review; the
+  CUJ's expectation had the same gap, so it passed.
 - **Shipped today and shipped a day are the stats** (`done_today`, `done_per_day`, and
   `repos[]` for the lanes): the Floor's read holds only a page of Shipped. The mock-ups paged
   the Shipped list instead; that is gone.
@@ -56,10 +59,19 @@ with the label "Shipped today".
 - **Timeouts under load are real too.** On this branch's first commit (no chart code) 3 tests
   (two in `Floor.test.tsx`, one in `SandboxSettings.test.tsx`) failed in a full run with the
   machine's load average at 18, and passed alone a minute later.
+- **The stats' poll never rejects** (`useFloorStatsView`). The session awaits every slice's
+  poll with `Promise.all` and reads a rejection as "can't reach PartyFact", so a 5xx on the
+  stats alone would have dropped the runs' read and put the whole Floor into Reconnecting.
+- **A tap is not a hover.** On a touch screen `pointerleave` follows the tap at once, so a
+  hover-only readout flashes and is gone. A click pins the day; jsdom has no `PointerEvent`
+  (`pointerType` is undefined there), so the rule is pin-on-click, not a pointer-type test.
+- **Weekday names are the runner's locale.** The tests build their expected names with the
+  same `Intl.DateTimeFormat(undefined, …)`, not "Wed".
+- **The fake's "done" is the route's**: in review or done, with a pull request.
 - **One image, one name.** The lane chart stands inside the lane's `<h2>`: it is a
   `role="img"` with one `aria-label`, and its marks and blocks are `aria-hidden`.
 - **The seven days are one tab stop**, not seven: Left, Right, Home, End and Escape move a
-  readout in an `aria-live` note, and a visually hidden list carries the days for a screen
+  pinned readout in an `aria-live` note, and a visually hidden list carries the days for a screen
   reader.
 - **`schema.ts` was regenerated** (`npm run api:gen`) for #312. The three fakes that then
   failed to compile send the new nullable fields as null (`chat`, `updates`, `active_runs`,

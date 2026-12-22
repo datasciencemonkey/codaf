@@ -281,7 +281,10 @@ export function floorStatsView(world: World, q: URLSearchParams): FloorStatsView
   const rows = world.runs.map((r) => ({ view: runView(world, r), archived: Boolean(r.archived_at) }));
   const counts = (mine: typeof rows) => {
     const live = mine.filter((r) => !r.archived).map((r) => r.view);
-    const shipped = mine.flatMap((r) => (r.view.pr !== null && r.view.ended_at ? [dayOf(Date.parse(r.view.ended_at))] : []));
+    // Done as live (`floorplan._SHIPPED`): in review or done, with its pull request
+    const shipped = mine.flatMap((r) =>
+      r.view.pr !== null && r.view.ended_at && (r.view.state === "in_review" || r.view.state === "done") ? [dayOf(Date.parse(r.view.ended_at))] : []
+    );
     const perDay = days.map((d) => ({ day: new Date(d * DAY).toISOString().slice(0, 10), done: shipped.filter((s) => s === d).length }));
     return {
       // As the Floor's own repo counts: a run that needs the owner counts there, not here

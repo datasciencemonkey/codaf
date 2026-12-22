@@ -11,6 +11,8 @@ import { statusChart } from "./statusChartModel";
 // Every run at work is its own state mark; every pull request is a block on the day it shipped.
 
 const NOW = new Date(2026, 11, 22, 15, 0, 0).getTime();
+/** A December 2026 day's short name in the runner's own locale: "Sun" in English. */
+const wd = (dayOfMonth: number) => new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(new Date(2026, 11, dayOfMonth, 12));
 const chart = () => screen.getByRole("region", { name: "Status" });
 const row = (label: string) => {
   const dt = within(chart()).getByText(label);
@@ -53,7 +55,23 @@ describe("StatusChart", () => {
     ]);
   });
 
-  it("reads each day out with the arrow keys, and goes back to the week's total on Escape", () => {
+  it("counts a run held for a sign-in or GitHub as needs you, though it has no card in Needs you", async () => {
+    // GitHub is disconnected: two queued runs are held (bays under Working, no card), two work
+    window.history.replaceState(null, "", "#floor");
+    render(
+      <ApiProvider api={createFakeApi("githubHeld", { now: NOW })}>
+        <FloorShell />
+      </ApiProvider>
+    );
+    await waitFor(() => expect(note()).toMatch(/ in 7 days$/));
+    expect(screen.queryByRole("region", { name: /^Needs you/ })).toBeNull();
+    expect([row("Working"), row("Needs you")]).toEqual([
+      ["2", "working working"],
+      ["2", "waiting waiting"],
+    ]);
+  });
+
+  it("reads each day out with the arrow keys or a tap, and goes back to the week's total", () => {
     const stats = createFakeApi("statusWeek", { now: NOW }).views.getFloorStats({ utcOffsetMinutes: 0 - new Date(NOW).getTimezoneOffset() });
     return stats.then((s) => {
       render(<StatusChart model={statusChart({ working: [fakeRunView()], needsYou: 0, stats: s, now: NOW })} />);
@@ -63,17 +81,25 @@ describe("StatusChart", () => {
       expect(note()).toBe("Today · 3");
       fireEvent.keyDown(days, { key: "ArrowLeft" });
       fireEvent.keyDown(days, { key: "ArrowLeft" });
-      expect(note()).toBe("Sun · 5");
+      expect(note()).toBe(`${wd(20)} · 5`);
       fireEvent.keyDown(days, { key: "Escape" });
+      expect(note()).toBe("20 in 7 days");
+      // A tap (a click) reads a day out and it stays read; a second tap puts the total back
+      const thursday = days.querySelectorAll(".fp-sc-day")[1];
+      fireEvent.pointerEnter(thursday);
+      fireEvent.click(thursday);
+      fireEvent.pointerLeave(days.querySelector("svg")!);
+      expect(note()).toBe(`${wd(17)} · 4`);
+      fireEvent.click(thursday);
       expect(note()).toBe("20 in 7 days");
       // The same seven days as words, for a screen reader
       expect(within(days).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
-        "Wed: 2 shipped",
-        "Thu: 4 shipped",
-        "Fri: 1 shipped",
-        "Sat: 3 shipped",
-        "Sun: 5 shipped",
-        "Mon: 2 shipped",
+        `${wd(16)}: 2 shipped`,
+        `${wd(17)}: 4 shipped`,
+        `${wd(18)}: 1 shipped`,
+        `${wd(19)}: 3 shipped`,
+        `${wd(20)}: 5 shipped`,
+        `${wd(21)}: 2 shipped`,
         "Today: 3 shipped",
       ]);
     });

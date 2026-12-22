@@ -316,8 +316,17 @@ def _assert_status_chart_320(page: Any, floor: dict[str, Any], where: str) -> No
         if r["pr"] is None and r["can_cancel"] and r["needs_you"] is None
     )
     done = [d["done"] for d in stats["done_per_day"]]
+    # Needs you: the section's own count, and every bay held with no card (a sign-in, GitHub)
     needs = page.locator("[data-section=needs] .fp-count")
-    needs_you = int(needs.inner_text()) if needs.count() else 0
+    held = sum(
+        1
+        for r in floor["runs"]
+        if r["pr"] is None
+        and r["can_cancel"]
+        and r["needs_you"] is not None
+        and not r["needs_you"]["approval_ids"]
+    )
+    needs_you = (int(needs.inner_text()) if needs.count() else 0) + held
     assert page.evaluate(_STATUS_CHART_JS) == {
         "rows": [
             ["Working", str(working), working],

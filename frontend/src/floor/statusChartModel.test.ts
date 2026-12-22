@@ -4,6 +4,9 @@ import { fakeRunView } from "../api/fake/runView.fake";
 import { chartSummary, laneScale, statusChart } from "./statusChartModel";
 
 const NOW = new Date(2026, 11, 22, 15, 0, 0).getTime();
+/** A December 2026 day's short name in the runner's own locale: "Sun" in English. */
+const wd = (dayOfMonth: number) => new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(new Date(2026, 11, dayOfMonth, 12));
+const LABELS = [16, 17, 18, 19, 20, 21, 22].map(wd);
 const week = (done: number[]) => done.map((n, i) => ({ day: `2026-12-${16 + i}`, done: n }));
 const STATS: FloorStatsView = {
   in_work: 9,
@@ -29,17 +32,12 @@ describe("the status chart's numbers (#320)", () => {
     const m = statusChart({ working, needsYou: 4, stats: STATS, now: NOW });
     expect(m.working.map((r) => r.run_id)).toEqual(["a", "b"]);
     expect([m.needsYou, m.shippedToday, m.max, m.weekTotal]).toEqual([4, 3, 5, 20]);
-    expect(m.days.map((d) => [d.label, d.shipped, d.today])).toEqual([
-      ["Wed", 2, false],
-      ["Thu", 4, false],
-      ["Fri", 1, false],
-      ["Sat", 3, false],
-      ["Sun", 5, false],
-      ["Mon", 2, false],
-      ["Tue", 3, true],
-    ]);
+    expect(m.days.map((d) => [d.day, d.label, d.shipped, d.today])).toEqual(
+      [2, 4, 1, 3, 5, 2, 3].map((n, i) => [`2026-12-${16 + i}`, LABELS[i], n, i === 6])
+    );
+    const [wed, thu, fri, sat, sun, mon] = LABELS;
     expect(chartSummary(m)).toBe(
-      "2 working, 4 need you, 3 shipped today. Shipped a day over the last 7 days: Wed 2, Thu 4, Fri 1, Sat 3, Sun 5, Mon 2, today 3."
+      `2 working, 4 need you, 3 shipped today. Shipped a day over the last 7 days: ${wed} 2, ${thu} 4, ${fri} 1, ${sat} 3, ${sun} 5, ${mon} 2, today 3.`
     );
 
     // A lane: its repo's own days, on the scale every lane shares
@@ -55,7 +53,7 @@ describe("the status chart's numbers (#320)", () => {
     ]) {
       expect([m.shippedToday, m.weekTotal, m.days.map((d) => d.shipped)]).toEqual([null, null, [null, null, null, null, null, null, null]]);
       // The days still stand on the owner's own calendar
-      expect(m.days.map((d) => d.label).join(" ")).toBe("Wed Thu Fri Sat Sun Mon Tue");
+      expect(m.days.map((d) => d.label)).toEqual(LABELS);
       expect(chartSummary(m)).toContain("shipped today not read yet");
     }
   });
