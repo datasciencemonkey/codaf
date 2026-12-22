@@ -186,8 +186,10 @@ session's launch args.
 1. **The watchdog, per host.** Copy `~/.omnigent/config.yaml` (its top-level key here: `host`) to
    `<work>/omni-config/config.yaml` (0600, dir 0700) and append
    `runner:\n  idle_timeout_s: 0`. Start the host with `OMNIGENT_CONFIG_HOME=<work>/omni-config`
-   next to its own `OMNIGENT_DATA_DIR` (both through `omni_host_env`'s environment). Runners inherit
-   it. This keeps the chat from dropping on its own; it does not prevent other restarts.
+   next to its own `OMNIGENT_DATA_DIR` (both through `omni_host_env`'s environment). Runners get
+   both: they are on Omnigent's runner-env allowlist (`host/connect.py`, "filesystem PATHS, not
+   secrets"), unlike most env (#315). This keeps the chat from dropping on its own; it does not
+   prevent other restarts.
 2. **Reconnect into the same conversation.** After the session's first turn:
    1. Take the Claude session id: the uuid file name of the newest
       `~/.claude/projects/<claude_project_dir(repo)>/*.jsonl`. It is agent-writable, so check it is
@@ -233,8 +235,10 @@ session's launch args.
   - B kept its 8 processes and the same claude pid, and its host stayed `online`;
   - B's next message went busy → idle and appended `B3`.
 - **Per-run hook logs work in the shared Sandbox.** pf-guard and pf-judge wrote to each run's own run
-  folder through `CODAF_RUN_FOLDER`, which `omni_host_env` sets per host. Run 5's counts, recorded by
-  the script: A `pf-guard:Bash:allow` 3 and `pf-judge:Bash:pass` 2; B 3 and 3.
+  folder. The cause is not `CODAF_RUN_FOLDER`: Omnigent's runner env is an allowlist and drops it
+  (#315, `shared-sandbox-315.md`). It is `pf_common.log_folder`'s fallback, the hook payload's cwd
+  under `~/.partyfact/<run_id>/`. Run 5's counts, recorded by the script: A `pf-guard:Bash:allow` 3
+  and `pf-judge:Bash:pass` 2; B 3 and 3.
 
 ## Check 2: more messages to an idle session, the soak, and a runner restart
 - **A second message after idle** (runs 4 to 7). B was idle 103 to 114 s. B2
