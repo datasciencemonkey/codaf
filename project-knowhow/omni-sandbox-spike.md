@@ -122,7 +122,7 @@ Run A used an earlier script:
 | 15 | Every Sandbox created is deleted | **PASS** | A: `sandbox_gone: true` and the run folder deleted. B: the cleanup gate PASS, no `pf-spike-omni-*` left. The two aborted attempts and the two exploration Sandboxes were deleted and confirmed gone. The Omnigent sessions remain (they are history and the owner's link). |
 
 ## Pitfalls found live
-- **`w.get_workspace_id()` is not the `?o=` id on 9cefok.** It returned `1965859176160743`. The workspace id is `7474645105283837`: it is in the Sandbox JWT `aud`, in the app URL (`codaf-<user>-<wsid>.aws.databricksapps.com`) and in the host's display URL. Use `--workspace-id`.
+- **`w.get_workspace_id()` is not the `?o=` id on 9cefok.** It returned `1965859176160743`. The workspace id is `7474645105283837`: it is in the Sandbox JWT `aud`, in the app URL (`codaf-<user>-<wsid>.aws.databricksapps.com`) and in the host's display URL. Use `--workspace-id`. (#337: the wrong number is the `DATABRICKS_WORKSPACE_ID` an Isaac session exports, which the SDK prefers over the profile; see `app-as-mcp-spike.md`.)
 - **The server is host-sharded.** Without `X-Databricks-Omnigent-Slice-Key: <host_id>`, `POST /v1/sessions` answers 400 `{"error":{"code":"wrong_replica","message":"host '<name>' is on another replica; resend with header X-Databricks-Omnigent-Slice-Key: <host_id>",…}}`.
 - **On claude-native, `initial_items` never start a turn.** They are stored as `completed` with `response_id: "seed"`, and the terminal stays at an empty prompt. Post the task to `/events` once the runner is ready.
 - **Snapshot items nest `resource_id` under `data`**; `GET /items` lifts it to the top level.
