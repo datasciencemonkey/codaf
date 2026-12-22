@@ -66,6 +66,12 @@ Everything runs in the one leader process, so an in-process lock is enough.
   anyway). In the target (`_join_steps`) it never starts, restarts or hardens the box: a box that
   stopped, restarted or drifted since the dispatch fails that run (`shared_sandbox_changed`),
   and changed guardrails retire the box as before.
+- **A join that cannot confirm the guardrails** while the platform says nothing changed (same
+  state and `update_time`, but another boot id, or sudo back, or changed files): the runs in it
+  are in an unhardened Sandbox. The target sets `box_unconfirmed`; the worker's
+  `_record_box_changes` closes the box's open chats (`chats.SANDBOX_UNCONFIRMED`) and marks it
+  `SharedBoxes.suspect`, so no run joins it until it is empty; the next run into it hardens it
+  again (that clears the mark). Busy runs in it finish their first task (not stopped).
 
 ## Ending a run (`SharedBoxes.end_run`, `reusable.run_end_argv`)
 - Other runs active: `RUN_END_PY` under `/usr/bin/python3 -I` kills, as sandbox-agent, every
@@ -76,8 +82,13 @@ Everything runs in the one leader process, so an in-process lock is enough.
 - Paths: the target's cleanup (finish, failure, timeout, cancel, the worker's stop), the chat's
   close (`_Link.end`, the host id from the chat's attempt row), and restart recovery
   (`_end_interrupted_in_reused`: the cut-off runs alone where an open chat is still in it).
-- The worker's `stop()` (a redeploy) ends each active run alone: every other one is still
-  `running` in Lakebase. The next empty-box run resets it.
+- `RUN_END_PY` never follows a work dir an agent replaced with a link (`islink`: then it
+  matches by env marks only), so ending one run cannot reach another's processes that way.
+- **Accepted: concurrent ends skip the whole reset.** Two chats closing at once each see the
+  other still `closing`, and the worker's `stop()` (a redeploy) sees every other run still
+  `running`, so each ends alone and nothing clears Python's user site then. The next run into
+  the empty box resets it at its start; a 24 h-cap restart in between boots with whatever the
+  runs left in the home (the #290/#296 accepted residual, now somewhat more often).
 
 ## pf-guard's shared-Sandbox rule (`hooks/pf_guard.py`, `RunScope`)
 Only with `shared_sandbox: true` in the root guard.json (every reusable box's). The run is
@@ -90,16 +101,22 @@ write and every shell command under the runs' folders is denied.
 - **Shell:** denied when its cwd, or any path word in any `variants()` form, is in another
   run's folder or is a runs folder itself: `~/.partyfact`, the run folders' parent, and
   `~/.pf-skills-runs`. Words are expanded for `~`, `$HOME`, `$CODAF_RUN_FOLDER`, `$PF_REPO_DIR`,
-  resolved against the cwd and every `cd`/`pushd` target (from the cwd and cumulatively, at most
-  16, else denied), `/Users/...` is also read as `/Workspace/Users/...`, and a glob whose fixed
-  part is above a runs folder (`~/*`, `/home/*`) counts. A `.partyfact/<x>` or
+  resolved against the cwd and every `cd`/`pushd` target (a target ends at whitespace or
+  `;&|()<>`; from the cwd and cumulatively, at most 16, else denied), and also by `realpath`
+  (links planted earlier); `/Users/...` is also read as `/Workspace/Users/...`, and a glob whose
+  fixed part is above a runs folder (`~/*`, `/home/*`) counts. A `.partyfact/<x>` or
   `.pf-skills-runs/<x>` anywhere names `<x>`; a bare `.partyfact` (prose in a commit message)
-  is only resolved.
+  is only resolved. A path through `/proc/<pid>/cwd|root|fd|exe` is denied (the shell resolves
+  it, not the hook), and so is setting or unsetting `PF_RUN_ID`, `CODAF_RUN_FOLDER` or
+  `PF_REPO_DIR` (a child agent started as another run, or without one).
+- **Review round 1 found** the `cd` target taking the `;` with it (`cd ..; cd ..; cd run_b`
+  passed); `&&`-only tests had hidden it. Keep `;`, no-space and `pushd` cases.
 - Mandatory and never approvable (`other_run_folder`), after the existing never-approvable
   checks, so those keep their own labels.
 - **Not seen** (the judge reads them; the run's own bundle check shows what it changed): a
-  script the agent writes and runs, a path built at run time (`$x`, `$(...)`), `find ~` and other
-  recursive walks from above, and reads (the Read tool is not limited).
+  script the agent writes and runs, a path built at run time (`$x`, `$(...)`), a link made in
+  the same command (`ln -s .. up && … up/…`), `find ~` and other recursive walks from above,
+  and reads (the Read tool is not limited).
 - `pf_common.log_folder` takes `PF_RUN_ID` first too, so a hook's log never follows a cwd the
   agent moved into another run's folder.
 
