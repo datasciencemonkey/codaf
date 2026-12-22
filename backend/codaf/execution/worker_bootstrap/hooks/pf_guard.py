@@ -930,54 +930,74 @@ _RUN_ENV_CHANGE = re.compile(
     r"(?:PF_RUN_ID|CODAF_RUN_FOLDER|PF_REPO_DIR)\b"
 )
 # A path through a process's own links (cwd, root, fds) is resolved by the shell, not here
-_PROC_LINK = re.compile(r"^/proc/[^/]+/(?:cwd|root|fd|exe)(?:/|$)")
-_CD = re.compile(r"(?:^|[;&|(\s])(?:cd|pushd)(?:\s+(?!-)([^\s;&|()<>]+))?(?=$|[;&|)\s])")
+_PROC_LINK = re.compile(r"^/proc/(?:[^/]+/)+(?:cwd|root|fd|exe)(?:/|$)")
 MAX_SHELL_DIRS = 16  # every word is resolved against each, so the check stays linear
+_STEP_SPLIT = re.compile(r"(&&|\|\||[;&|\n])")
+_CD_PROGRAMS = frozenset({"cd", "pushd"})
 
 
-def _shell_dirs(form: str, here: str, scope: RunScope) -> list[str] | None:
-    """Where relative paths in ``form`` may resolve: its cwd and every `cd` target in it, from
-    the cwd and after the `cd`s before it (None: too many to check)."""
-    dirs = {here or "/"}
-    current = here or "/"
-    for match in _CD.finditer(form):
-        target = _expand(match.group(1) or "~", scope).strip("'\"")
-        if "$" in target:
-            continue
-        current = posixpath.normpath(posixpath.join(current, target))
-        dirs.update({current, posixpath.normpath(posixpath.join(here or "/", target))})
-        if len(dirs) > MAX_SHELL_DIRS:
-            return None
-    return sorted(dirs)
+def _cd_target(segment: str, scope: RunScope) -> str | None:
+    """Where a `cd`/`pushd` segment moves the shell (its home for a bare `cd`), or None."""
+    words = segment.strip().lstrip("({!").split()
+    if not words or words[0] not in _CD_PROGRAMS:
+        return None
+    target = "~" if len(words) == 1 else words[1]
+    if target.startswith("-"):
+        return None  # `cd -`, `cd -P x`: not followed (the judge reads it)
+    target = _expand(target, scope).strip("'\"")
+    return None if "$" in target else target
 
 
 def names_other_run(command: str, cwd: str, scope: RunScope) -> str | None:
-    """A path in ``command`` (or its cwd) in another run's folder, or a runs folder itself."""
+    """A path in ``command`` (or its cwd) in another run's folder, or a runs folder itself.
+
+    Each step's words resolve against every directory the shell may be in at that step: its
+    cwd, then after each `cd`/`pushd` both with and without it (it may fail, and `;`, `||` or a
+    pipe go on), except along a `&&` chain, which goes on only if the `cd` worked. A step's own
+    words resolve from before its `cd`, so `cd ..` from the repo is the run's work dir.
+    """
     here = posixpath.normpath(cwd) if cwd.startswith("/") else ""
     if here and scope.other_run(here):
         return here
     for form in variants(command):
         if (hit := _RUN_ENV_CHANGE.search(form)) is not None:
             return hit.group(0)
-        dirs = _shell_dirs(form, here, scope)
-        if dirs is None:
-            return f"more than {MAX_SHELL_DIRS} directories"
-        for word in _PATH_SPLIT.split(form):
-            word = _expand(word, scope)
-            if not word or "$" in word:
-                continue  # built at run time: the judge reads it
-            if scope.names_other(word) or _PROC_LINK.match(posixpath.join(here or "/", word)):
-                return word
-            for base in dirs if not word.startswith("/") else ["/"]:
-                path = posixpath.normpath(posixpath.join(base, word))
-                forms = [path]
-                if "/" in word:  # a link planted earlier resolves to what it points at
-                    forms.append(os.path.realpath(path))
-                if path.lower().startswith(_WORKSPACE_RELATIVE):
-                    forms.append("/Workspace" + path)  # the CLI's workspace paths drop it
-                for p in forms:
-                    if scope.other_run(p) or scope.glob_reaches(p):
-                        return p
+        dirs, pending = {here or "/"}, set()  # pending: where a failed `cd` left a && chain
+        parts = _STEP_SPLIT.split(form)
+        for segment, op in zip(parts[::2], [*parts[1::2], ""], strict=True):
+            for word in _PATH_SPLIT.split(segment):
+                if (hit := _other_run_word(word, dirs, here, scope)) is not None:
+                    return hit
+            target = _cd_target(segment, scope)
+            if target is not None:
+                moved = {posixpath.normpath(posixpath.join(d, target)) for d in dirs}
+                if op == "&&":
+                    pending, dirs = pending | dirs, moved
+                else:
+                    dirs = dirs | moved
+            if op != "&&":
+                dirs, pending = dirs | pending, set()
+            if len(dirs) + len(pending) > MAX_SHELL_DIRS:
+                return f"more than {MAX_SHELL_DIRS} directories"
+    return None
+
+
+def _other_run_word(word: str, dirs: set[str], here: str, scope: RunScope) -> str | None:
+    word = _expand(word, scope)
+    if not word or "$" in word:
+        return None  # built at run time: the judge reads it
+    if scope.names_other(word) or _PROC_LINK.match(posixpath.join(here or "/", word)):
+        return word
+    for base in sorted(dirs) if not word.startswith("/") else ["/"]:
+        path = posixpath.normpath(posixpath.join(base, word))
+        forms = [path]
+        if "/" in word:  # a link planted earlier resolves to what it points at
+            forms.append(os.path.realpath(path))
+        if path.lower().startswith(_WORKSPACE_RELATIVE):
+            forms.append("/Workspace" + path)  # the CLI's workspace paths drop it
+        for p in forms:
+            if scope.other_run(p) or scope.glob_reaches(p):
+                return p
     return None
 
 

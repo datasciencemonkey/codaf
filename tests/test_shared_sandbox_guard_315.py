@@ -112,6 +112,9 @@ def test_without_the_wrappers_env_a_run_writes_nothing(tmp_path: Path) -> None:
     "cd /home;cd sandbox-agent;cd .partyfact;ls",
     "pushd /home/sandbox-agent; pushd .partyfact; ls",
     "echo x > /proc/self/cwd/../../run_b/repo/pwn",  # a path the shell resolves, not the hook
+    "cp x /proc/self/task/*/cwd/../../run_b/repo/",
+    "false && cd x; cd y; cd ../../../.. && ls run_b",  # a cd that may not have run
+    "cd nonexistent; cd lib; cd ../../.. && ls run_b",  # a cd that fails on purpose
     "PF_RUN_ID=run_b /usr/local/libexec/claude -p 'fix it'",  # a child agent as another run
     "unset PF_RUN_ID; claude -p hi",
     f"echo x >> {HOME}/.pf-skills-runs/run_b/skills/a/SKILL.md",  # a joined run's own skills
@@ -137,6 +140,11 @@ def test_a_shell_in_another_runs_folder_is_denied(tmp_path: Path) -> None:
     "git commit -qm 'Handle the .partyfact folder'",
     "rm -rf /tmp/build/*",
     f"python3 {HOME}/.pf-skills-runs/run_a/skills/a/scripts/run.py",
+    "cd ..",  # a cd's own target resolves from where the shell was, not where it lands
+    "cd .. && ls",
+    "cd backend && pytest -q && cd ..",
+    "cd backend; pytest -q; cd ..",
+    "cd backend && pytest -q && cd .. && cd frontend && npm test && cd ..",
 ])
 def test_a_shell_command_in_the_runs_own_folders_goes_on_to_the_judge(
     tmp_path: Path, command: str
