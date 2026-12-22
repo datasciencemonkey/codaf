@@ -928,14 +928,16 @@ MAX_SHELL_DIRS = 16  # every word is resolved against each, so the check stays l
 
 
 def _shell_dirs(form: str, here: str, scope: RunScope) -> list[str] | None:
-    """Where relative paths in ``form`` may resolve: its cwd and every `cd` target in it
-    (None: too many to check)."""
+    """Where relative paths in ``form`` may resolve: its cwd and every `cd` target in it, from
+    the cwd and after the `cd`s before it (None: too many to check)."""
     dirs = {here or "/"}
+    current = here or "/"
     for match in _CD.finditer(form):
         target = _expand(match.group(1) or "~", scope).strip("'\"")
         if "$" in target:
             continue
-        dirs.add(posixpath.normpath(posixpath.join(here or "/", target)))
+        current = posixpath.normpath(posixpath.join(current, target))
+        dirs.update({current, posixpath.normpath(posixpath.join(here or "/", target))})
         if len(dirs) > MAX_SHELL_DIRS:
             return None
     return sorted(dirs)
