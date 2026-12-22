@@ -59,6 +59,9 @@ class BundleCheckResult:
     commits: list[str] = field(default_factory=list)
     touched_paths: list[str] = field(default_factory=list)
     file_changes: list[FileChange] = field(default_factory=list)
+    # #313: the changes from each asked ``since`` commit to the head, for those the head
+    # descends from (an open chat's later push and its follow-up PR)
+    changes_since: dict[str, list[FileChange]] = field(default_factory=dict)
 
 
 def _strip_leading_rel_prefix(p: str) -> str:
@@ -133,6 +136,7 @@ class BundleChecker:
         ticket_paths: list[str],
         factory_allowed_paths: list[str],
         policy: BundleCheckPolicy | None = None,
+        since: tuple[str, ...] = (),
     ) -> BundleCheckResult:
         """Run check_bundle off the asyncio event loop."""
         return await asyncio.to_thread(
@@ -145,6 +149,7 @@ class BundleChecker:
             ticket_paths=ticket_paths,
             factory_allowed_paths=factory_allowed_paths,
             policy=policy,
+            since=since,
         )
 
     def check_bundle(
@@ -158,6 +163,7 @@ class BundleChecker:
         ticket_paths: list[str],
         factory_allowed_paths: list[str],
         policy: BundleCheckPolicy | None = None,
+        since: tuple[str, ...] = (),
     ) -> BundleCheckResult:
         cfg = policy or BundleCheckPolicy()
         reasons: list[str] = []
@@ -193,6 +199,7 @@ class BundleChecker:
                 factory_allowed_paths=factory_allowed_paths,
                 cfg=cfg,
                 reasons=reasons,
+                since=since,
             )
         except subprocess.TimeoutExpired as exc:
             return BundleCheckResult(
@@ -215,6 +222,7 @@ class BundleChecker:
         factory_allowed_paths: list[str],
         cfg: BundleCheckPolicy,
         reasons: list[str],
+        since: tuple[str, ...] = (),
     ) -> BundleCheckResult:
         timeout = cfg.git_timeout_seconds
         temp_home = quarantine_root / "home"
@@ -349,6 +357,16 @@ class BundleChecker:
         file_changes = self._extract_final_changes(
             bare_q, temp_home, base_sha, head_sha, timeout=timeout
         )
+        # Only commits the checked history holds (base_sha, or one of base..head): a sha the
+        # bundle does not reach is never diffed (it could be absent, or not an ancestor)
+        known = {base_sha, *commits}
+        changes_since = {
+            s: file_changes if s == base_sha else self._extract_final_changes(
+                bare_q, temp_home, s, head_sha, timeout=timeout
+            )
+            for s in dict.fromkeys(x.strip().lower() for x in since)
+            if s in known
+        }
         return BundleCheckResult(
             True,
             reasons=[],
@@ -356,6 +374,7 @@ class BundleChecker:
             commits=commits,
             touched_paths=sorted(touched_set),
             file_changes=file_changes,
+            changes_since=changes_since,
         )
 
     @staticmethod
@@ -594,21 +613,25 @@ class BundleChecker:
             if not meta.startswith(":"):
                 continue
             parts = meta[1:].split()
-            _old_mode, new_mode, _old_sha, new_sha, status = parts[:5]
+            _old_mode, new_mode, old_sha, new_sha, status = parts[:5]
+            before = None if set(old_sha) == {"0"} else old_sha
             path = tokens[idx].decode("utf-8", errors="replace") if idx < len(tokens) else ""
             idx += 1
             if status.startswith(("R", "C")) and idx < len(tokens):
                 dest = tokens[idx].decode("utf-8", errors="replace")
                 idx += 1
                 if status.startswith("R"):
-                    changes.append(FileChange(path=path, content=None))
+                    changes.append(FileChange(path=path, content=None, old_sha=before))
                 path = dest
+                before = None  # the destination is new
 
             if status == "D":
-                changes.append(FileChange(path=path, content=None))
+                changes.append(FileChange(path=path, content=None, old_sha=before))
             else:
                 blob = _run_hardened_git(
                     bare_q, temp_home, "cat-file", "-p", new_sha, timeout=timeout
                 ).stdout
-                changes.append(FileChange(path=path, content=blob, mode=new_mode))
+                changes.append(
+                    FileChange(path=path, content=blob, mode=new_mode, old_sha=before)
+                )
         return changes

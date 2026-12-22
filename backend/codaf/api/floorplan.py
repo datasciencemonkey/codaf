@@ -44,6 +44,7 @@ from codaf.api.attention import (
     proposal_issues,
 )
 from codaf.api.run_archive import ARCHIVABLE_STATES
+from codaf.api.run_chat import chat_rows, chat_view
 from codaf.api.runs import _run_results, _secure_code_signed_out
 from codaf.api.sandboxes import settings_view
 from codaf.api.setup import injection_judge, sandbox_reachability
@@ -92,6 +93,7 @@ from codaf.api.views import (
     SkillText,
     SkillView,
     TurnView,
+    UpdateSummary,
     WorkerView,
 )
 from codaf.auth.secure_code import (
@@ -206,7 +208,7 @@ _BASE_SQL = f"""
                SELECT 1 FROM codaf.messages m
                WHERE m.run_id = r.run_id AND m.direction = 'owner_to_run'
            ),
-           f.config ->> 'wall_clock_limit_minutes', r.parent_run_id
+           f.config ->> 'wall_clock_limit_minutes', r.parent_run_id, c.state
     FROM codaf.runs r
     JOIN seqs s ON s.run_id = r.run_id
     JOIN codaf.factories f ON f.factory_id = r.factory_id
@@ -219,6 +221,7 @@ _BASE_SQL = f"""
         ORDER BY sa.created_at DESC LIMIT 1
     ) a ON TRUE
     LEFT JOIN codaf.reusable_sandboxes b ON b.sandbox_id = a.sandbox_id
+    LEFT JOIN codaf.run_chats c ON c.run_id = r.run_id
 """  # noqa: S608 (the f-string only splices the constant _SEQS)
 _BASE_KEYS = (
     "run_id", "state", "target", "harness", "attempt", "pr_url", "pr_number", "pr_state",
@@ -227,8 +230,23 @@ _BASE_KEYS = (
     "seq", "latest", "sandbox_name", "sandbox_state", "sandbox_created_at", "launched_at",
     "result_at", "sandbox_ended_at", "deleted_at", "omni_host_id", "omni_session_id",
     "reusable", "has_requests", "has_pending_requests", "answered", "wall_clock_limit_minutes",
-    "parent_run_id",
+    "parent_run_id", "chat_state",
 )
+# #313: the newest updates of each run shown (``RunView.updates``), newest first
+UPDATES_SHOWN = 20
+_UPDATES_SQL = """
+    SELECT run_id, data FROM (
+        SELECT e.run_id, e.data,
+               ROW_NUMBER() OVER (PARTITION BY e.run_id ORDER BY e.event_id DESC) AS n
+        FROM codaf.events e
+        WHERE e.run_id = ANY(%s::text[]) AND e.type = 'pr_updated' AND e.source = 'worker'
+    ) newest
+    WHERE n <= %s
+    ORDER BY run_id, n
+"""
+# #313: an open chat lives up to 24 h on the owner's sign-in; warn in its last hour
+CHAT_SIGN_IN_WARNING_SECONDS = 3600
+_LIVE_CHAT = frozenset({"open", "closing"})
 _DETAIL_SQL = """
     SELECT r.run_id, ev.newest_at, COALESCE(ev.n, 0), rr.data, ep.data
     FROM codaf.runs r
@@ -339,6 +357,12 @@ def _needs_you_reason(row: dict[str, Any], missing: _Missing) -> str | None:
         return "sign_in" if signed_out else None
     if row["state"] == "paused_auth" or _sign_in_required(row, signed_out):
         return "sign_in"
+    if row.get("chat_state") == "open" and (
+        signed_out
+        or (missing.auth_ttl_seconds is not None
+            and missing.auth_ttl_seconds < CHAT_SIGN_IN_WARNING_SECONDS)
+    ):
+        return "sign_in"  # #313: sign in again to keep this chat open
     return "stopped" if row["state"] in _STOPPED_NEEDS_YOU else None
 
 
@@ -457,6 +481,8 @@ def _omni_session(
         return None  # a headless attempt
     ended_at = row["sandbox_ended_at"] or row["deleted_at"]
     ended = ended_at is not None or row["sandbox_state"] in _ATTEMPT_ENDED | {"result_ready"}
+    if row.get("chat_state") in _LIVE_CHAT:  # #313: the chat goes on in the same session
+        ended, ended_at = False, None
     session_id = row["omni_session_id"]
     state = "ended" if ended else ("live" if session_id else "starting")
     url = omni.session_web_url(workspace[0], workspace[1], session_id)
@@ -497,6 +523,8 @@ def _run_view(
     worker: _WorkerHolds,
     workspace: tuple[str, str | None] = ("", None),
     waiting_for: dict[str, str] | None = None,
+    chat: dict[str, Any] | None = None,
+    updates: list[UpdateSummary] | None = None,
 ) -> RunView:
     newest_at, event_count, results_data, evidence_data = detail or (None, 0, None, None)
     results = _run_results(
@@ -559,7 +587,10 @@ def _run_view(
             None if results["evidence"] is None else EvidencePackView(**results["evidence"])
         ),
         can_cancel=row["state"] in _ACTIVE,
-        can_retry=not archived and row["latest"] and row["state"] in _RETRYABLE,
+        can_retry=(
+            not archived and row["latest"] and row["state"] in _RETRYABLE
+            and row.get("chat_state") not in _LIVE_CHAT  # #313: close the chat first
+        ),
         archived_at=_iso(row["archived_at"]),
         # As the archive route: every attempt of the chain the owner's, and finished
         can_archive=not archived and all(
@@ -568,8 +599,8 @@ def _run_view(
         chain_run_ids=[run_id for run_id, _, _ in chain],
         parent_run_id=row["parent_run_id"],
         waiting_for_sandbox=sandbox,
-        chat=None,  # #312: until the worker keeps a run's chat open
-        updates=None,
+        chat=chat_view(chat),
+        updates=updates or [],
     )
 
 
@@ -619,6 +650,8 @@ async def _run_views(
     workspace = _workspace(request)
     waiting = await reusable.waiting_for(conn) if any(r["state"] == "queued" for r in rows) else {}
     worker = _worker_holds(request)
+    chats = await chat_rows(conn, ids)
+    updates = await _updates(conn, ids)
     return [
         _run_view(
             r,
@@ -635,9 +668,24 @@ async def _run_views(
             workspace=workspace,
             waiting_for=waiting,
             worker=worker,
+            chat=chats.get(str(r["run_id"])),
+            updates=updates.get(str(r["run_id"])),
         )
         for r in rows
     ]
+
+
+async def _updates(conn: Any, run_ids: list[str]) -> dict[str, list[UpdateSummary]]:
+    """#313: each run's ``pr_updated`` summaries, newest first; a malformed one is skipped."""
+    cur = await conn.execute(_UPDATES_SQL, (run_ids, UPDATES_SHOWN))
+    out: dict[str, list[UpdateSummary]] = {}
+    for run_id, data in await cur.fetchall():
+        try:
+            summary = UpdateSummary.model_validate((data or {}).get("update"))
+        except ValueError:
+            continue
+        out.setdefault(str(run_id), []).append(summary)
+    return out
 
 
 def _queue_positions(rows: Iterable[dict[str, Any]]) -> dict[str, int]:

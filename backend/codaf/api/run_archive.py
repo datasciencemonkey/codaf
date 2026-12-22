@@ -26,6 +26,10 @@ instance's worker is on standby (it cannot see the leader's). A repeat answers f
 Retry locks the run it retries (``FOR UPDATE``), so it waits for an archive in progress and then
 refuses the archived run.
 
+**Archiving closes an open chat first (#313):** the run's worker chat is asked to close (the
+worker makes the final push and stops that run's worker on its next tick), and the run is
+archived at once.
+
 Owner-scoped: every run of the chain must be the owner's (``launched_by``; else 404), and the
 trust boundary checks owner, JWKS, Origin and CSRF on every one of these writes. Idempotent:
 archiving an archived chain keeps its first ``archived_at``; restoring a chain on the Floor
@@ -43,6 +47,7 @@ from fastapi import APIRouter, HTTPException, Request
 from codaf.api.views import RunArchiveReply, RunDeleteReply
 from codaf.db.pool import request_db_connection
 from codaf.observability import emit_security_audit
+from codaf.worker.chats import ARCHIVED, request_close
 
 router = APIRouter(tags=["runs"])
 
@@ -150,6 +155,7 @@ async def archive_run(run_id: str, request: Request) -> RunArchiveReply:
                     detail=f"Attempt {going[0].attempt} of this run is still going. Cancel it "
                     "first.",
                 )
+            closing = await request_close(conn, [a.run_id for a in chain], ARCHIVED)
             cur = await conn.execute(
                 """
                 UPDATE codaf.runs SET archived_at = NOW()
@@ -165,9 +171,17 @@ async def archive_run(run_id: str, request: Request) -> RunArchiveReply:
             )
             row = await cur.fetchone()
     assert row is not None
+    if closing:
+        _wake(request)
     return RunArchiveReply(
         run_ids=[a.run_id for a in chain], archived_at=row[0].isoformat()
     )
+
+
+def _wake(request: Request) -> None:
+    wake = getattr(getattr(request.app.state, "worker", None), "wake", None)
+    if callable(wake):
+        wake()
 
 
 @router.post("/api/runs/{run_id}/restore", response_model=RunArchiveReply)

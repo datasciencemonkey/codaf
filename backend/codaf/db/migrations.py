@@ -888,6 +888,60 @@ MIGRATION_V192_SQL: tuple[str, ...] = (
     """,
 )
 
+MIGRATION_V193_SQL: tuple[str, ...] = (
+    # #313: a run's open worker chat. One row per run whose first task ended cleanly in an Omni
+    # session that stays live: the Sandbox and launcher it runs in (re-attached by a new leader,
+    # never failed as app_restarted), the newest update pushed, the push state of its PR
+    # (the GitHub commit the branch was last pushed to, the worker's own head it carried, and
+    # the tree pushes build on), and why it closed. No token is ever stored here.
+    """
+    CREATE TABLE IF NOT EXISTS codaf.run_chats (
+        run_id TEXT PRIMARY KEY REFERENCES codaf.runs (run_id) ON DELETE CASCADE,
+        team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        factory_id TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('open', 'closing', 'closed')),
+        sandbox_id TEXT NOT NULL,
+        attempt_id TEXT NOT NULL,
+        reusable BOOLEAN NOT NULL DEFAULT FALSE,
+        worker_pid TEXT NOT NULL CHECK (worker_pid ~ '^[1-9][0-9]{0,9}$'),
+        worker_branch TEXT NOT NULL,
+        -- What the run published with, kept for its pushes (never re-read from the factory)
+        repo TEXT NOT NULL,
+        base_branch TEXT NOT NULL,
+        title TEXT NOT NULL,
+        ticket_paths TEXT[] NOT NULL,
+        allowed_paths TEXT[] NOT NULL,
+        opened_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        closes_at TIMESTAMPTZ NOT NULL,
+        close_reason TEXT,
+        closed_at TIMESTAMPTZ,
+        worker_busy BOOLEAN,
+        seq INT NOT NULL DEFAULT 0,
+        -- The newest update handled, by its bundle's sha256 (the seq is agent-written)
+        last_bundle_sha256 TEXT CHECK (last_bundle_sha256 ~ '^[0-9a-f]{64}$'),
+        -- Closed with an update not pushed yet (GitHub disconnected, signed out): the worker
+        -- pushes it from the run folder once it can
+        final_push_pending BOOLEAN NOT NULL DEFAULT FALSE,
+        head_branch TEXT NOT NULL,
+        pr_number INT,
+        pr_url TEXT,
+        pushed_head TEXT CHECK (pushed_head ~ '^[0-9a-f]{40}$'),
+        pushed_worker_head TEXT CHECK (pushed_worker_head ~ '^[0-9a-f]{40}$'),
+        tree_base_sha TEXT NOT NULL CHECK (tree_base_sha ~ '^[0-9a-f]{40}$'),
+        tree_base_worker_head TEXT NOT NULL CHECK (tree_base_worker_head ~ '^[0-9a-f]{40}$'),
+        follow_up_prs JSONB NOT NULL DEFAULT '[]'::jsonb,
+        last_push_at TIMESTAMPTZ,
+        push_held_reason TEXT,
+        pushes_stopped BOOLEAN NOT NULL DEFAULT FALSE,
+        blocked_seen INT NOT NULL DEFAULT 0,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS run_chats_live ON codaf.run_chats (sandbox_id) "
+    "WHERE state IN ('open', 'closing') OR final_push_pending",
+)
+
 # --- Migration numbering (PartyFact spec §18, #137) -------------------------------------------
 # Versions 1..LEGACY_MAX_VERSION predate PartyFact and are frozen: never add another one there.
 # PartyFact build-plan issue N (the §18 build-plan number, NOT the GitHub issue number) appends
@@ -969,6 +1023,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (187, "conversations_per_owner", MIGRATION_V187_SQL),
     (191, "skills_settings_and_additions", MIGRATION_V191_SQL),
     (192, "builtin_skills_pack", MIGRATION_V192_SQL),
+    (193, "open_chats", MIGRATION_V193_SQL),
 )
 
 

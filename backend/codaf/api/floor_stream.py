@@ -12,8 +12,11 @@ The signature also declares the open-chat frames (#312): ``pr_updated``, ``chat_
 (``RunView.chat.state``), the stream does not end when the run ships: it keeps carrying the
 worker's activity and these frames, and ``run_end`` comes only after ``chat_closed``. Each chat
 frame is a ``codaf.events`` row, so its SSE id is ``<event_id>`` and ``Last-Event-ID`` resumes
-it like any other row. Nothing sends them until the backend keeps a chat open. A new frame goes
-at the end of the yield union: the compat check takes only an appended member as additive.
+it like any other row. A new frame goes at the end of the yield union: the compat check takes
+only an appended member as additive. Since #313 the worker writes the ``pr_updated`` rows (each
+update to the PR, the first publish included) and ``chat_closed`` (with the close, so it always
+precedes ``run_end``); a row whose data does not fit its frame goes out as a ``run_event``.
+``worker_message`` and ``worker_reply`` wait for #314.
 
 The legacy route keeps its frames for the old UI until the Floor becomes the default (S9): both
 streams name their activity frame ``run_event``, so one stream cannot carry both shapes without
@@ -46,8 +49,10 @@ from codaf.api.runs import (
 from codaf.api.views import (
     ChatClosedView,
     PrUpdatedView,
+    PullRequestLink,
     RunEndView,
     RunEventView,
+    UpdateSummary,
     WorkerMessageView,
     WorkerReplyView,
 )
@@ -204,6 +209,26 @@ def row_view(row: TailRow) -> RunEventView:
     )
 
 
+def _chat_frame(run_id: str, row: TailRow) -> tuple[str, PrUpdatedView | ChatClosedView] | None:
+    """The open-chat frame a worker row is (#313), or None to send it as a ``run_event``."""
+    if row.source != "worker" or row.type not in {"pr_updated", "chat_closed"}:
+        return None
+    at = row.at.isoformat() if row.at else ""
+    try:
+        if row.type == "chat_closed":
+            return "chat_closed", ChatClosedView(
+                run_id=run_id, at=at, reason=str(row.data["reason"])[:1000]
+            )
+        pr = row.data["pr"]
+        return "pr_updated", PrUpdatedView(
+            run_id=run_id, at=at,
+            pr=PullRequestLink(url=str(pr["url"]), number=int(pr["number"]), state=None),
+            update=UpdateSummary.model_validate(row.data["update"]),
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 @router.get("/api/floor/runs/{run_id}/stream", response_class=EventSourceResponse)
 async def stream_floor_run(
     run_id: str, request: Request
@@ -219,6 +244,10 @@ async def stream_floor_run(
                 data=RunEndView(run_id=run_id, state=item.state), event="run_end"
             )
             return
+        frame = None if isinstance(item, TailLine) else _chat_frame(run_id, item)
+        if frame is not None:  # #313: an update to the PR, or the chat's close
+            yield ServerSentEvent(data=frame[1], event=frame[0], id=str(item.event_id))  # type: ignore[misc]
+            continue
         is_line = isinstance(item, TailLine)
         seq, sse_id = (
             (item.seq, f"f:{item.seq}") if is_line else (item.event_id, str(item.event_id))

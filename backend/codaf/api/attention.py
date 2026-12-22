@@ -1184,6 +1184,11 @@ async def retry_run(run_id: str, request: Request) -> dict[str, Any]:
                        run_id, target, base_sha, harness, intent, 'queued'
                 FROM codaf.runs
                 WHERE run_id = %s AND state IN ('needs_human', 'failed') AND archived_at IS NULL
+                  -- #313: not while the run's worker chat is still open on its branch
+                  AND NOT EXISTS (
+                      SELECT 1 FROM codaf.run_chats c
+                      WHERE c.run_id = codaf.runs.run_id AND c.state IN ('open', 'closing')
+                  )
                 -- #266: wait for an archive in progress (it locks the chain), then re-check
                 FOR UPDATE
                 ON CONFLICT DO NOTHING
@@ -1194,7 +1199,11 @@ async def retry_run(run_id: str, request: Request) -> dict[str, Any]:
             inserted = await cur.fetchone()
             if inserted is None:
                 check_cur = await conn.execute(
-                    "SELECT state, archived_at FROM codaf.runs WHERE run_id = %s",
+                    """
+                    SELECT r.state, r.archived_at, c.state IN ('open', 'closing')
+                    FROM codaf.runs r LEFT JOIN codaf.run_chats c ON c.run_id = r.run_id
+                    WHERE r.run_id = %s
+                    """,
                     (run_id,),
                 )
                 ex = await check_cur.fetchone()
@@ -1203,6 +1212,8 @@ async def retry_run(run_id: str, request: Request) -> dict[str, Any]:
                 if ex[1] is not None:
                     # #266: a retry would leave its new attempt on the Floor, its chain archived
                     raise HTTPException(status_code=409, detail="Restore the run first.")
+                if ex[2] is True:
+                    raise HTTPException(status_code=409, detail="Close the run's chat first.")
                 raise HTTPException(
                     status_code=409,
                     detail="Run already retried or an active run exists for this ticket",
