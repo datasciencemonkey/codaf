@@ -9,7 +9,7 @@ import type {
   RunView,
 } from "../views";
 import { FAKE_CODES, type FakeRun, type World } from "./scenarios.fake";
-import { reusableLink, waitingForSandbox } from "./sandboxes.fake";
+import { reusableLink } from "./sandboxes.fake";
 import { chatLive, chatView, updatesOf } from "./chat.fake";
 
 /**
@@ -124,8 +124,7 @@ function needsYouOf(world: World, run: FakeRun): RunView["needs_you"] {
 /**
  * Why a queued run has not started (`RunView.held_reason`, #302), in the backend's own words
  * (`gate/holds.py`). Only the latest attempt of a queued, unarchived run has one; the install's
- * holds agree with `needs_you`, then the worker's pause, then a Gate hold the scenario seeded,
- * then a busy reusable Sandbox.
+ * holds agree with `needs_you`, then the worker's pause, then a Gate hold the scenario seeded.
  */
 function heldReasonOf(world: World, run: FakeRun, needs: RunView["needs_you"]): RunView["held_reason"] {
   if (run.state !== "queued" || run.archived_at) return null;
@@ -148,11 +147,9 @@ function heldReasonOf(world: World, run: FakeRun, needs: RunView["needs_you"]): 
     };
   }
   if (world.worker.paused) return { check: "paused", caption: "Runs are paused, so this one waits. Resume runs to start it." };
-  if (run.held_reason) return run.held_reason;
-  // Last, as the backend does: the owner's busy reusable Sandbox (#290), the same read as
-  // `waiting_for_sandbox`
-  const box = waitingForSandbox(world, run);
-  return box ? { check: "reusable_sandbox", caption: `Waiting for Sandbox ${box}: another run is using it, or it is still being set up.` } : null;
+  // No run waits for the owner's shared Sandbox any more (#312, #318): with no room in it, a run
+  // gets its own, so the fake has no `reusable_sandbox` hold
+  return run.held_reason ?? null;
 }
 
 export function runView(world: World, run: FakeRun): RunView {
@@ -226,7 +223,7 @@ export function runView(world: World, run: FakeRun): RunView {
     can_archive: !archived && chain.every((r) => ARCHIVABLE.has(r.state)),
     chain_run_ids: chain.map((r) => r.run_id),
     parent_run_id: run.parent_run_id ?? null,
-    waiting_for_sandbox: archived ? null : waitingForSandbox(world, run),
+    waiting_for_sandbox: null,
     chat: chatView(world, run),
     updates: updatesOf(world, run),
   } satisfies RunView;

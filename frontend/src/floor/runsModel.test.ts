@@ -54,9 +54,6 @@ describe("trackOf", () => {
       });
     expect(trackOf(held(), FAKE_NOW)).toMatchObject({ mark: "queued", reached: 0, caption: "Sign in to Databricks so this run can start." });
     expect(trackOf(held({ attempt: 2 }), FAKE_NOW).caption).toBe("2nd try · Sign in to Databricks so this run can start.");
-    // A busy reusable Sandbox (#290) is one more hold, in the same words: no caption of its own
-    const box = { check: "reusable_sandbox" as const, caption: "Waiting for Sandbox pf-box-1a2b3c4d5e: another run is using it, or it is still being set up." };
-    expect(trackOf(held({ needs_you: null, held_reason: box, waiting_for_sandbox: "pf-box-1a2b3c4d5e" }), FAKE_NOW).caption).toBe(box.caption);
     // No hold: it is simply next in line. A hold is a queued run's: any other state says its own
     expect(trackOf(held({ held_reason: null, needs_you: null }), FAKE_NOW).caption).toBe("Queued · 1st in line");
     expect(trackOf(held({ state: "running", stage: "working", needs_you: null }), FAKE_NOW).caption).toBe("Working · 3 events");

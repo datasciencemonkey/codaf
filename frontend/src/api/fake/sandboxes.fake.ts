@@ -100,15 +100,6 @@ export function sandboxSettings(world: World): SandboxSettingsView {
   } satisfies SandboxSettingsView;
 }
 
-/** The reusable Sandbox a queued run waits for (`RunView.waiting_for_sandbox`). */
-export function waitingForSandbox(world: World, run: FakeRun): string | null {
-  const s = world.sandboxes;
-  if (run.state !== "queued" || !s || s.mode !== "reuse" || !s.selected) return null;
-  const box = s.boxes.find((b) => b.name === s.selected);
-  if (!box) return null;
-  return statusOf(world, box) === "creating" || inUseBy(world, box.name) !== null ? box.name : null;
-}
-
 /**
  * The run's Sandbox link when it ran in a reusable one: kept after the run (`ended`, no
  * `deleted_at`) until the owner deletes the Sandbox. Null for a run in a new Sandbox.
