@@ -2261,6 +2261,27 @@ _STALE_CSRF = "0" * 64
 _ME = re.compile(r"/api/me$")
 _CSRF_REFUSED = "Failed to load resource: the server responded with a status of 403 (Forbidden)"
 _RESTARTED = "PartyFact restarted. Reload the page to continue."
+# The notice stays inside the window and clear of the agent panel (it is outside the Floor's
+# column, so _FLOOR_VIOLATIONS_JS does not see it)
+_RESTART_FITS_JS = """() => {
+    const n = document.querySelector('.fp-restart').getBoundingClientRect();
+    const out = [];
+    if (n.left < 0 || n.right > window.innerWidth) out.push(`window: ${n.left}-${n.right}`);
+    const agent = document.querySelector('.fp-agent');
+    const a = agent && agent.getBoundingClientRect();
+    const across = a && n.right > a.left && n.left < a.right;
+    if (a && a.width && across && n.bottom > a.top && n.top < a.bottom) {
+        out.push(`agent panel: ${n.left}-${n.right} over ${a.left}-${a.right}`);
+    }
+    return out;
+}"""
+# What is on top at the notice's centre
+_ON_TOP_JS = """() => {
+    const n = document.querySelector('.fp-restart').getBoundingClientRect();
+    const el = document.elementFromPoint(n.left + n.width / 2, n.top + n.height / 2);
+    if (el.closest('.fp-overlay')) return 'overlay';
+    return el.closest('.fp-restart') ? 'notice' : el.tagName;
+}"""
 
 
 def _check_csrf_restart_336(browser: Any, origin: str, seen: _Seen, shots: Path) -> None:
@@ -2336,17 +2357,25 @@ def _check_csrf_restart_336(browser: Any, origin: str, seen: _Seen, shots: Path)
             bubble, made = send(pg, "Add the header to the token refresh too.")
             assert made == ["POST 403", "GET 200", "POST 403"], made  # retried once, no more
             expect(bubble.get_by_role("status")).to_have_text(f"Not sent: {_RESTARTED}")
-            notice = pg.get_by_role("alert")
-            expect(notice).to_contain_text(_RESTARTED)
-            reload = notice.get_by_role("button", name="Reload")
+            expect(pg.get_by_role("alert")).to_have_text(_RESTARTED)
+            reload = pg.locator(".fp-restart").get_by_role("button", name="Reload")
             expect(reload).to_be_visible()
             assert "CSRF" not in pg.locator("body").inner_text().upper()
-            violations = pg.evaluate(_FLOOR_VIOLATIONS_JS)
+            violations = pg.evaluate(_FLOOR_VIOLATIONS_JS) + pg.evaluate(_RESTART_FITS_JS)
             assert violations == [], f"Restart notice overflow {name}: {violations[:5]}"
             pg.wait_for_timeout(400)  # the notice's entry has landed
             pg.screenshot(path=str(shots / f"336-restarted-{name}-{theme}.png"))
             assert seen.console[logged:] == [_CSRF_REFUSED] * 2, seen.console[logged:]
             del seen.console[logged:]
+            # A sheet or popover is modal: it covers the notice, and closing it shows it again
+            pg.locator(".fp-conn").click()
+            expect(pg.get_by_role("dialog", name="Connections")).to_be_visible()
+            assert pg.evaluate(_ON_TOP_JS) == "overlay"
+            pg.wait_for_timeout(400)
+            pg.screenshot(path=str(shots / f"336-restarted-connections-{name}-{theme}.png"))
+            pg.keyboard.press("Escape")
+            expect(pg.get_by_role("dialog", name="Connections")).to_have_count(0)
+            assert pg.evaluate(_ON_TOP_JS) == "notice"
             # Reload: a fresh page with a token the server takes, so the write reaches the route
             pg.unroute(_ME)
             with pg.expect_navigation(wait_until="networkidle"):

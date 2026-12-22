@@ -19,12 +19,12 @@ describe("RestartNotice", () => {
     expect(screen.queryByRole("alert")).toBeNull();
 
     // Refused even after /api/me's fresh token: the page's session is from before a restart
-    api.fake.world.failures["PUT /api/agent/builtin-skills"] = { status: 403, body: { detail: "CSRF token missing or invalid" } };
+    api.fake.world.failures["PUT /api/agent/builtin-skills"] = { status: 403, body: { detail: "Missing or invalid X-CoDAF-CSRF token" } };
     await act(() => api.http.write("PUT", "/api/agent/builtin-skills", "fake-csrf", { enabled: true }));
 
-    const alert = screen.getByRole("alert");
-    expect(alert.textContent).toBe("PartyFact restarted. Reload the page to continue.Reload");
-    expect(alert.textContent).not.toMatch(/csrf/i);
+    // The alert is the sentence; the button is beside it, not read out as part of it
+    expect(screen.getByRole("alert").textContent).toBe("PartyFact restarted. Reload the page to continue.");
+    expect(document.body.textContent).not.toMatch(/csrf/i);
     fireEvent.click(screen.getByRole("button", { name: "Reload" }));
     expect(reload).toHaveBeenCalledOnce();
   });

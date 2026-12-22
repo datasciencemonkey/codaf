@@ -13,14 +13,23 @@ const FLOW = { flow_id: "flow-336", user_code: "WXYZ-0336", verification_uri: "h
 
 /** A backend that accepts only `token` on writes; /api/me hands out `meToken` (else `token`). */
 function backend(token = "before") {
-  const sent: { method: string; path: string; csrf: string | null; body?: unknown }[] = [];
-  const state = { token, meToken: null as string | null, refuse: null as Response | null };
+  const sent: { method: string; path: string; csrf: string | null; body?: unknown; type?: string | null }[] = [];
+  const state = { token, meToken: null as string | null, meDown: false, refuse: null as Response | null };
   const transport: Transport = {
     async fetch(path, init) {
       const method = init?.method ?? "GET";
-      const csrf = new Headers(init?.headers).get("X-CoDAF-CSRF");
-      sent.push({ method, path, csrf, ...(init?.body === undefined ? {} : { body: init.body }) });
-      if (method === "GET") return json({ owner_user: "owner", csrf_token: state.meToken ?? state.token });
+      const headers = new Headers(init?.headers);
+      const csrf = headers.get("X-CoDAF-CSRF");
+      sent.push({
+        method,
+        path,
+        csrf,
+        ...(init?.body === undefined ? {} : { body: init.body, type: headers.get("Content-Type") }),
+      });
+      if (method === "GET") {
+        if (state.meDown) return json({ detail: "Service Unavailable" }, 503);
+        return json({ owner_user: "owner", csrf_token: state.meToken ?? state.token });
+      }
       if (state.refuse) return state.refuse;
       if (csrf !== state.token) return json({ detail: "Missing or invalid X-CoDAF-CSRF token" }, 403);
       return json(path === "/api/auth/secure-code/start" ? FLOW : { saved: true });
@@ -36,10 +45,11 @@ describe("a write after a restart (#336)", () => {
     const reply = await createHttp(b.transport).write("POST", "/api/x", "before", { text: "hi" });
 
     expect(reply).toEqual({ ok: true, status: 200, data: { saved: true } });
+    const type = "application/json"; // the other headers survive the retry
     expect(b.sent).toEqual([
-      { method: "POST", path: "/api/x", csrf: "before", body: '{"text":"hi"}' },
+      { method: "POST", path: "/api/x", csrf: "before", body: '{"text":"hi"}', type },
       { method: "GET", path: "/api/me", csrf: null },
-      { method: "POST", path: "/api/x", csrf: "after", body: '{"text":"hi"}' },
+      { method: "POST", path: "/api/x", csrf: "after", body: '{"text":"hi"}', type },
     ]);
   });
 
@@ -71,15 +81,42 @@ describe("a write after a restart (#336)", () => {
     expect(heard).toHaveBeenCalledTimes(1);
   });
 
+  it("shares one /api/me read between writes refused at once", async () => {
+    const b = backend("after");
+    const http = createHttp(b.transport);
+    const replies = await Promise.all([http.write("POST", "/api/x", "before"), http.write("POST", "/api/y", "before")]);
+
+    expect(replies.map((r) => r.ok)).toEqual([true, true]);
+    expect(b.sent.filter((s) => s.method === "GET")).toHaveLength(1);
+  });
+
+  it("calls an unreadable /api/me a restart for now, and the next accepted write clears it", async () => {
+    const b = backend("after");
+    b.state.meDown = true; // mid-redeploy
+    const http = createHttp(b.transport);
+    const heard = vi.fn();
+    http.onRestarted(heard);
+
+    expect(await http.write("POST", "/api/x", "before")).toMatchObject({ ok: false, error: RESTARTED_MESSAGE });
+    expect(b.sent.map((s) => s.method)).toEqual(["POST", "GET"]); // nothing to retry with
+    expect(http.restarted).toBe(true);
+
+    b.state.meDown = false;
+    expect((await http.write("POST", "/api/x", "before")).ok).toBe(true);
+    expect(http.restarted).toBe(false);
+    expect(heard).toHaveBeenCalledTimes(2); // on, then off
+  });
+
   it("neither retries nor calls it a restart when a 403 is not the CSRF check", async () => {
     const b = backend();
-    b.state.refuse = json({ detail: "Owner authentication failed" }, 403);
+    // A route's own refusal may echo the owner's words, "csrf" among them
+    b.state.refuse = json({ detail: "Action 'csrf' is privileged" }, 403);
     const http = createHttp(b.transport);
 
     expect(await http.write("POST", "/api/x", "before")).toEqual({
       ok: false,
       status: 403,
-      error: "Owner authentication failed",
+      error: "Action 'csrf' is privileged",
     });
     expect(b.sent.map((s) => s.method)).toEqual(["POST"]);
     expect(http.restarted).toBe(false);

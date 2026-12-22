@@ -27,8 +27,8 @@ describe("the api boundary", () => {
   });
 
   it("sends every request through Http, so every write gets the CSRF recovery (#336)", () => {
-    // `http.fetch` / `http.send` / `http.write`; only http.ts itself touches the transport
-    expect(offenders(/transport\.fetch\(/, (p) => inApi(p) && p !== "./http.ts")).toEqual([]);
+    // `http.fetch` / `http.send` / `http.write`; only http.ts itself touches a transport
+    expect(offenders(/[tT]ransport\.fetch\(/, (p) => p !== "./http.ts")).toEqual([]);
   });
 
   it("keeps URLs out of the Floor: it reads the API through hooks only", () => {
