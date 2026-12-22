@@ -206,7 +206,8 @@ _USER_CONFIG_MENTION = re.compile(
 )
 # #332: a run's omni-config is named by a path to it: the name (or a glob on ``omni-…``) with a
 # ``/`` beside it (``../omni-config/x``, ``~/.partyfact/<run>/omni-config``), or the bare name from
-# a run's work dir. Prose (a commit message) and ``omni*`` globs on the repo's own files pass.
+# a run's work dir or after a ``cd``. Prose (a commit message) and ``omni*`` globs on the repo's
+# own files pass.
 _OMNI_CONFIG_WORD = re.compile(r"(?<![\w.-])omni-(?:config(?![\w.-])|[\w-]*[*?\[{])", _I)
 # The claude and codex CLIs write those files without naming them (`claude mcp add -s user`,
 # `codex mcp add`), whatever flags come first or however the CLI is spelled.
@@ -806,10 +807,16 @@ def _in_work_dir(cwd: str, cfg: dict[str, Any] | None) -> bool:
     return False
 
 
+_CD_WORD = re.compile(r"(?:^|[\s;&|({!])(?:cd|pushd)(?:\s|$)")
+
+
 def omni_config_mention(form: str, in_work_dir: bool) -> bool:
+    """A path to a run's omni-config in ``form``; a bare name counts from a run's work dir, or
+    in a command that changes directory (``cd .. && cd omni-config``)."""
+    bare = in_work_dir or _CD_WORD.search(form) is not None
     for match in _OMNI_CONFIG_WORD.finditer(form):
         beside = form[match.start() - 1 : match.start()] + form[match.end() : match.end() + 1]
-        if in_work_dir or "/" in beside:
+        if bare or "/" in beside:
             return True
     return False
 

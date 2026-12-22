@@ -110,6 +110,8 @@ def test_file_writes_to_user_config_paths_are_denied(
         ("printf 'runner: {}' > ../omni-config/config.yaml", "{home}/.partyfact/run_x/repo"),
         ("cp /tmp/c.yaml ~/.partyfact/run_x/omni-c*/config.yaml", "/repo"),
         ("rm -rf omni-config", "{home}/.partyfact/run_x"),  # from the run's work dir
+        ("cd .. && cd omni-config && printf 'runner: {}' > config.yaml",  # or after a cd
+         "{home}/.partyfact/run_x/repo"),
         ("printf x > config.yaml", "{home}/.partyfact/run_x/omni-config"),
     ],
 )
