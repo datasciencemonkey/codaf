@@ -2033,11 +2033,15 @@ _NOTHING_ARCHIVED = "Nothing is archived. Finished runs you archive wait here."
 _RESTORED_SAID = re.compile(r"^Run \d+ and its other attempt are back on the Floor\.$")
 
 
+_PREFER = "Prefer same Sandbox when available"
+
+
 def _check_sandboxes_290(browser: Any, origin: str, seen: _Seen, shots: Path) -> None:
-    """The Agent sheet's Sandboxes (#290) on the live backend: a new Sandbox for each run by
-    default; Reuse opens the picker; a reusable Sandbox is created (the real worker creates and
-    hardens it on the fake Sandbox client), picked, stopped (its files kept), then deleted behind
-    the hold, the only way one is ever deleted. The setting falls back to a new one each run."""
+    """The Agent sheet's Sandboxes (#290, #318) on the live backend: one switch, Prefer same
+    Sandbox when available, off by default; turning it on opens the picker and writes nothing; a
+    reusable Sandbox is created (the real worker creates and hardens it on the fake Sandbox
+    client), picked, stopped (its files kept), then deleted behind the hold, the only way one is
+    ever deleted. The setting falls back to a new one each run, and the switch goes off."""
     from playwright.sync_api import expect
 
     def sandboxes(page: Any) -> Any:
@@ -2047,13 +2051,14 @@ def _check_sandboxes_290(browser: Any, origin: str, seen: _Seen, shots: Path) ->
         browser, origin, seen, VIEWS["1440x900"], "light", "/#floor/agent", _PAST_FIRST_RUN
     )
     section = sandboxes(page)
-    fresh = section.get_by_role("radio", name="New Sandbox for each run (default)")
-    expect(fresh).to_be_checked()
-    section.get_by_role("radio", name="Reuse a Sandbox").check()
+    prefer = section.get_by_role("switch", name=_PREFER)
+    expect(prefer).not_to_be_checked()
     expect(section).to_contain_text(
-        "Runs share this Sandbox one at a time and can see earlier runs' files. It keeps running"
-        " until its 24-hour limit; if it stops, the next run restarts it."
+        "New runs join this Sandbox when there's room, each in its own folder. Otherwise they"
+        " get their own."
     )
+    prefer.click()
+    expect(prefer).to_be_checked()
     expect(section).to_contain_text("No reusable Sandbox yet.")
     said = section.locator(".fp-sheet-said")
     section.get_by_role("button", name="Create a reusable Sandbox").click()
@@ -2064,22 +2069,23 @@ def _check_sandboxes_290(browser: Any, origin: str, seen: _Seen, shots: Path) ->
     name = row.locator(".fp-box-name").inner_text()
     # The radio follows the server: checked once the setting is saved and read again
     row.get_by_role("radio").click()
-    expect(said).to_have_text(f"New runs go to Sandbox {name}, one at a time.")
+    expect(said).to_have_text(f"New runs join Sandbox {name} when there's room.")
     expect(row.get_by_role("radio")).to_be_checked()
     ctx.close()
 
-    # As the owner sees it on any screen: picked, running, with Stop and Delete
+    # As the owner sees it on any screen: on, picked, running, with Stop and Delete
     for theme in THEMES:
         for view, size in views(VIEWS).items():
             ctx, pg = _open_page(
                 browser, origin, seen, size, theme, "/#floor/agent", _PAST_FIRST_RUN
             )
+            expect(sandboxes(pg).get_by_role("switch", name=_PREFER)).to_be_checked()
             box = sandboxes(pg).get_by_role("list", name="Reusable Sandboxes")
             expect(box.get_by_role("radio")).to_be_checked()
             violations = pg.evaluate(_SHEET_VIOLATIONS_JS)
             assert violations == [], f"Sheet overflow in {view}: {violations[:5]}"
             sandboxes(pg).scroll_into_view_if_needed()
-            pg.screenshot(path=str(shots / f"290-sandboxes-{view}-{theme}.png"))
+            pg.screenshot(path=str(shots / f"318-sandboxes-{view}-{theme}.png"))
             seen.csp.extend(pg.evaluate("window.__csp"))
             ctx.close()
 
@@ -2094,11 +2100,11 @@ def _check_sandboxes_290(browser: Any, origin: str, seen: _Seen, shots: Path) ->
     expect(row).to_contain_text("Stopped · the next run starts it again")
     row.get_by_role("button", name="Delete Sandbox").click()
     expect(row).to_contain_text(f"Delete {name}? Its files go with it")
-    page.screenshot(path=str(shots / "290-sandboxes-delete-1440x900-light.png"))
+    page.screenshot(path=str(shots / "318-sandboxes-delete-1440x900-light.png"))
     row.get_by_role("button", name="Hold to delete").click()
     row.get_by_role("button", name="Confirm delete").click()
     expect(said).to_have_text(f"Deleted {name} and its files.")
-    expect(section.get_by_role("radio", name="New Sandbox for each run (default)")).to_be_checked()
+    expect(section.get_by_role("switch", name=_PREFER)).not_to_be_checked()
     seen.csp.extend(page.evaluate("window.__csp"))
     ctx.close()
 
@@ -2938,7 +2944,7 @@ def test_floor_first_session_in_real_chrome(
         _check_open_chat_316(browser, origin, seen, shots)
         # 8. Put the loop away: archive, restore, archive and delete it (#266)
         _check_archive_266(browser, origin, seen, shots, pg_dsn, rig["github"].calls)
-        # 9. Where runs go (#290): reuse a Sandbox PartyFact made, then delete it
+        # 9. Where runs go (#290, #318): prefer a Sandbox PartyFact made, then delete it
         _check_sandboxes_290(browser, origin, seen, shots)
         browser.close()
 
