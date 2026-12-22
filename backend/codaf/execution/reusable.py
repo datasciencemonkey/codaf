@@ -23,6 +23,7 @@ is dispatched, running or publishing in it, or while it is being created.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any, Literal
@@ -76,8 +77,65 @@ REUSED_RESET_SH = (
 
 
 def reused_reset_argv(phase: Literal["start", "end"]) -> tuple[str, ...]:
-    """``start``: before a run (the prepare); ``end``: the run's attempt is over (cleanup)."""
+    """``start``: before a run (the prepare); ``end``: the run's attempt is over (cleanup).
+
+    #315: only when no other run is active in the Sandbox (it ends every process of the uid);
+    otherwise a run ends alone (``run_end_argv``) and a joining run skips it."""
     return ("/bin/sh", "-c", REUSED_RESET_SH, "pf-reset", phase)
+
+
+# #315, as sandbox-agent under `python3 -I` (nothing from the home): end one run's processes and
+# nothing else. A process is the run's when it carries the run's id (PF_RUN_ID, which its host,
+# runners, tmux and claude get from the wrapper) or its Omni host id in its env, or works in the
+# run's work dir (its launcher, wrapper, host and claude do). A process the agent started and
+# stripped of both marks, elsewhere, outlives it: the next reset of an empty Sandbox ends it.
+RUN_END_PY = r"""
+import os, signal, sys, time
+run_id, host_id, root = sys.argv[1:4]
+me, uid = os.getpid(), os.getuid()
+work = os.path.realpath(os.path.join(root, run_id))
+marks = {b"PF_RUN_ID=" + run_id.encode()}
+if host_id:
+    marks.add(b"OMNIGENT_HOST_ID=" + host_id.encode())
+def theirs(pid):
+    try:
+        if pid == me or os.stat(f"/proc/{pid}").st_uid != uid:
+            return False
+        cwd = os.readlink(f"/proc/{pid}/cwd")
+    except OSError:
+        cwd = ""
+    if cwd == work or cwd.startswith(work + "/"):
+        return True
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as fh:
+            return bool(marks.intersection(fh.read().split(b"\0")))
+    except OSError:
+        return False
+for _ in range(5):
+    found = [p for p in map(int, filter(str.isdigit, os.listdir("/proc"))) if theirs(p)]
+    if not found:
+        break
+    for pid in found:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    time.sleep(0.2)
+print("PF_OK")
+"""
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
+_HOST_RE = re.compile(r"^[0-9a-f]{32}$")
+# Where each run's work dir is in the Sandbox (codaf.execution.sandbox.WORK_ROOT)
+WORK_ROOT = "/home/sandbox-agent/.partyfact"
+
+
+def run_end_argv(run_id: str, host_id: str | None, *, work_root: str = WORK_ROOT) -> (
+    tuple[str, ...]
+):
+    """End ``run_id``'s processes in a shared Sandbox, and only its (``RUN_END_PY``)."""
+    if not _ID_RE.fullmatch(run_id) or (host_id and not _HOST_RE.fullmatch(host_id)):
+        raise ValueError("unsafe run or host id")
+    return ("/usr/bin/python3", "-I", "-c", RUN_END_PY, run_id, host_id or "", work_root)
 
 
 _BOX_COLUMNS = (

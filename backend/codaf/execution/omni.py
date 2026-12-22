@@ -63,8 +63,15 @@ OMNI_LAUNCH_ARGS = (
 
 
 def new_host_id() -> str:
-    """``OMNIGENT_HOST_ID`` for one attempt's host: PartyFact makes it, one per Sandbox."""
+    """``OMNIGENT_HOST_ID`` for one attempt's host: PartyFact makes it, one per attempt."""
     return uuid.uuid4().hex
+
+
+def host_name(sandbox_id: str, host_id: str) -> str:
+    """``OMNIGENT_HOST_NAME`` for one attempt's host: its Sandbox plus a piece of its id, so
+    hosts sharing a Sandbox never share a name (#315: a host registering a name another host has
+    takes that host's row, which then answers 404; live, #311). ``^[a-z][a-z0-9-]{0,62}$``."""
+    return f"{sandbox_id[:50]}-{host_id[:12]}"
 
 
 def _workspace_base(workspace_host: str) -> str | None:

@@ -206,6 +206,9 @@ fail() {
 }
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 mkdir -p "$run_folder" || exit 2
+# #315: the launcher, its clone and the wrapper work in the run's work dir (the repo's parent),
+# which is how the end of a run in a shared Sandbox finds them
+cd -- "${work%/*}" || fail no_work_dir 2
 git -c core.hooksPath=/dev/null clone --quiet -- "$url" "$work" || fail clone_failed 3
 if [ -n "$wip" ]; then
   git -C "$work" -c core.hooksPath=/dev/null -c transfer.fsckObjects=true fetch --quiet \\
@@ -977,7 +980,8 @@ class SandboxTarget:
                 "workspace_host": self._host,
                 "workspace_id": self._workspace_id,
                 "host_id": host_id,
-                "host_name": sid,
+                # #315: unique per host: a host that takes another's name takes its row (#311)
+                "host_name": omni.host_name(sid, host_id),
             }
             manifest["chat"] = {"max_seconds": CHAT_MAX_SECONDS}  # #313
             self.attempt.omni_host_id = host_id

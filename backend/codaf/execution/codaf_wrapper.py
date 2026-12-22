@@ -34,6 +34,13 @@ bundles nothing), when the host, runner or session goes away, or at its own time
 stops the session, the host and this run's claude, and writes ``chat/closed.json``. The worker
 writes ``summary.json`` (``done``, ``you``) with each update; it travels with that update as
 untrusted text.
+
+**Shared Sandbox (#315).** Several runs can share one Sandbox, each its own worker. Each run's
+host gets its own Omnigent data dir (``~/.omnigent/pf-runs/<run>``: a second host under one data
+dir exits, verified in #311) and the app's unique host name, and every run carries ``PF_RUN_ID``
+(the run folder's name), which Omnigent passes on to the session's claude and its hooks
+(``OMNIGENT_RUNNER_ENV_PASSTHROUGH``; its runner env is otherwise an allowlist). pf-guard reads
+it to keep the run to its own repo, run folder and tmp (``<work>/tmp``, made here).
 """
 
 from __future__ import annotations
@@ -168,6 +175,10 @@ def _real_home() -> str:
         return os.path.expanduser("~")
 
 
+RUN_ID_ENV = "PF_RUN_ID"  # pf-guard's (#315): which run a hook works for, in a shared Sandbox
+RUN_TMP_DIRNAME = "tmp"  # <work>/tmp: the run's own tmp, where pf-guard lets it write
+
+
 def agent_env(repo_dir: Path, harness: str, run_folder: Path) -> dict[str, str]:
     """The agent's env: hardened git settings, but the real HOME for the agent's own config."""
     env = _git_env(repo_dir)
@@ -178,6 +189,7 @@ def agent_env(repo_dir: Path, harness: str, run_folder: Path) -> dict[str, str]:
             env[key] = os.environ[key]
     env["CODAF_RUN_FOLDER"] = str(run_folder)
     env["PF_REPO_DIR"] = str(repo_dir)
+    env[RUN_ID_ENV] = run_folder.name
     if harness == "codex":
         env["CODEX_HOME"] = f"{home}/{CODEX_HOME_DIRNAME}"
     return env
@@ -604,9 +616,21 @@ def message_event(text: str) -> dict[str, Any]:
         {"type": "input_text", "text": text}]}}
 
 
+# Omnigent gives a runner only allowlisted env (host/connect.py ``_build_runner_env``), plus the
+# names listed here; the session's claude, and so its hooks, inherit the runner's (#315).
+OMNI_RUNNER_PASSTHROUGH = ("PF_RUN_ID", "CODAF_RUN_FOLDER", "PF_REPO_DIR")
+
+
+def omni_data_dir(run_id: str) -> Path:
+    """This run's host's own Omnigent state (#315): one host per data dir (#311, live). Under
+    ``~/.omnigent``, whose files pf-guard never lets the agent write or name."""
+    return Path(_real_home()) / ".omnigent" / "pf-runs" / run_id
+
+
 def omni_host_env(cfg: dict[str, str], repo_dir: Path, run_folder: Path) -> dict[str, str]:
     """The host's env: the Sandbox's own (its DEFAULT profile), the hardened git settings for the
-    agent's git calls, a root-owned PATH and the pinned claude launcher."""
+    agent's git calls, a root-owned PATH and the pinned claude launcher; its own data dir, and
+    the run's id for the session (#315)."""
     env = {k: v for k, v in os.environ.items() if k != ALLOW_UNHARDENED_ENV}
     env.update({k: v for k, v in _git_env(repo_dir).items() if k not in {"PATH", "HOME"}})
     env.update(
@@ -615,8 +639,11 @@ def omni_host_env(cfg: dict[str, str], repo_dir: Path, run_folder: Path) -> dict
         OMNIGENT_CLAUDE_PATH=OMNI_CLAUDE_LAUNCHER,
         OMNIGENT_HOST_ID=cfg["host_id"],
         OMNIGENT_HOST_NAME=cfg["host_name"],
+        OMNIGENT_DATA_DIR=str(omni_data_dir(run_folder.name)),
+        OMNIGENT_RUNNER_ENV_PASSTHROUGH=",".join(OMNI_RUNNER_PASSTHROUGH),
         CODAF_RUN_FOLDER=str(run_folder),
         PF_REPO_DIR=str(repo_dir),
+        PF_RUN_ID=run_folder.name,
     )
     return env
 
@@ -626,6 +653,7 @@ def start_omni_host(
 ) -> subprocess.Popen[bytes]:
     argv = [OMNIGENT_BINARY, "host", "--server", omnigent_api_base(cfg), "--non-interactive",
             "--no-open"]
+    omni_data_dir(run_folder.name).mkdir(mode=0o700, parents=True, exist_ok=True)
     with log_path.open("ab") as log:
         return subprocess.Popen(  # noqa: S603
             argv,
@@ -1233,6 +1261,8 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None, omni: boo
     bundle_path = run_folder / "result.bundle"
 
     repo_dir = work_dir or (bundle_dir / "repo")
+    # #315: the run's own tmp, next to its repo and bundle (pf-guard lets it write there)
+    (bundle_dir.parent / RUN_TMP_DIRNAME).mkdir(mode=0o700, exist_ok=True)
     repo_bundle = bundle_dir / "repo.bundle"
     if not repo_dir.exists() and repo_bundle.exists():
         git_bin = shutil.which("git") or "/usr/bin/git"
