@@ -31,6 +31,10 @@ online **the app opens the session** on the owner's credential (#253, ``omni.Omn
 the pinned ``claude-native-ui`` definition only), records its id as the run's link and hands it
 to the wrapper (``omni.SESSION_HANDOFF_FILE``), which posts the task and waits for that session
 to go idle.
+   **Open chat (#313):** every omni attempt's manifest carries ``chat``, so the wrapper keeps the
+   host and session after a first task that ended cleanly. Its ``result.json`` then says
+   ``"chat": "open"`` while the wrapper lives on, and that is the attempt's result too: the
+   worker publishes it and keeps the Sandbox for the chat (``codaf.worker.chats``).
 5. **download** (``download_artifacts``): every file is hostile: type and size checked remotely,
    capped while reading, written locally with ``O_CREAT|O_EXCL|O_NOFOLLOW`` into a fresh
    directory. The worker then runs ``BundleChecker`` through the publisher.
@@ -238,6 +242,9 @@ UG_UPGRADE_TIMEOUT_SECONDS = 240.0
 UG_POLL_SECONDS = 3.0
 # #290: how often a reused Sandbox's state is read while it stops or starts (a stop: 20-50 s)
 REUSED_STATE_POLL_SECONDS = 3.0
+# #313: the wrapper keeps an omni attempt's chat open at most this long (the platform's 24 h
+# per-start cap ends it first)
+CHAT_MAX_SECONDS = 24 * 3600
 # #253: how often the app asks whether the attempt's Omnigent host is online (5-10 s after it
 # starts, #199). The wait has no clock of its own: the clone runs before the host starts, and
 # the wrapper's handoff timeout, counted from the host start, ends a wait that never succeeds.
@@ -461,6 +468,19 @@ def session_meta(raw: bytes | None, harness: AgentHarness, session_id: str) -> s
     return rel
 
 
+def _opens_chat(raw: bytes) -> bool:
+    """``result.json`` (agent-writable) says the first task ended cleanly with the chat open."""
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        return False
+    return (
+        isinstance(data, dict)
+        and data.get("chat") == "open"
+        and data.get("status") in {"ok", "no_commits"}
+    )
+
+
 def _write_new_file(directory: Path, name: str, data: bytes) -> Path:
     path = directory / name
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
@@ -528,6 +548,8 @@ class SandboxTarget:
         self._box: ReusableBox | None = None
         self.box_hardening: Hardening | None = None
         self.box_retire: tuple[str, str] | None = None
+        # #313: the result opened the worker's chat: the wrapper (``worker_pid``) lives on
+        self.chat_open = False
         # Omnigent sessions run claude-native only, and the session link needs the `?o=` id.
         self._workspace_id = workspace_id
         self._omni_sessions = omni_sessions
@@ -553,6 +575,11 @@ class SandboxTarget:
     @property
     def reusable_box(self) -> ReusableBox | None:
         return self._box
+
+    @property
+    def worker_pid(self) -> str | None:
+        """The launcher's pid (the wrapper ``exec``s in it), once launched."""
+        return self._pid
 
     def set_resume(self, plan: approvals.ResumePlan) -> None:
         """This attempt follows the owner's decisions on ``plan.parent_run_id`` (§9.5)."""
@@ -952,6 +979,7 @@ class SandboxTarget:
                 "host_id": host_id,
                 "host_name": sid,
             }
+            manifest["chat"] = {"max_seconds": CHAT_MAX_SECONDS}  # #313
             self.attempt.omni_host_id = host_id
             mode_args = [*(wip_args or ["", ""]), "omni"]
         uploads: list[tuple[str, bytes, int]] = [
@@ -1062,7 +1090,8 @@ class SandboxTarget:
         return res.exit_code == 0
 
     async def _wait_for_result(self, handle: TargetHandle, run_folder: str) -> None:
-        """Done when result.json exists **and** the worker has exited (result.json is last)."""
+        """Done when result.json exists **and** the worker has exited (result.json is last), or
+        when it opened the chat (#313): then the wrapper lives on, watching the session."""
         assert handle.sandbox_id is not None
         result_path = f"{run_folder}/result.json"
         errors = 0
@@ -1071,6 +1100,14 @@ class SandboxTarget:
             try:
                 alive = await self._worker_alive(handle.sandbox_id)
                 present = await self._reader.read_file(result_path, max_bytes=RESULT_JSON_MAX_BYTES)
+                if alive and self.omni and present and _opens_chat(present):
+                    assert self.attempt is not None
+                    self.chat_open = True
+                    # The attempt's result, but not its end: the Sandbox goes on as the chat
+                    self.attempt.state = AttemptState.RESULT_READY
+                    self.attempt.result_at = _now()
+                    self._changed()
+                    return
                 if not alive:
                     if present:
                         self._mark(AttemptState.RESULT_READY)

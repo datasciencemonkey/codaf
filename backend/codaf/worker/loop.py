@@ -13,6 +13,14 @@ vault's in-memory token), whether the PRs its runs opened were merged or closed 
 while another holds it; a stopped one is started and hardened again by the next run), and never
 deletes it: the reaper leaves out every reusable Sandbox, and every other path only ends the
 attempt (``SandboxTarget.cleanup``).
+
+#313: an omni run whose first task ended cleanly keeps its worker's chat open after the first
+publish (``codaf.worker.chats.ChatKeeper``): its Sandbox is not deleted, the reaper and restart
+recovery leave it, each later reply's changes are pushed to the same PR, and it closes on the
+owner's Close, an archive, its 24 h cap, a stopped Sandbox or a worker that died. Open chats count
+toward Gate #5's daily spend but not toward concurrency, and a new run whose paths overlap one
+starts with a warning rather than waiting. A reusable Sandbox that holds an open chat is skipped:
+the new run gets a Sandbox of its own instead of waiting.
 """
 
 from __future__ import annotations
@@ -50,7 +58,7 @@ from codaf.execution.sandbox import (
     AttemptState,
     SandboxAttemptRecord,
 )
-from codaf.gate.evaluator import GateContext, GateEvaluator, TicketGateInput
+from codaf.gate.evaluator import GateContext, GateEvaluator, TicketGateInput, paths_overlap
 from codaf.gate.holds import GateHold, base_commit_hold, gate_hold, sandbox_hold
 from codaf.github.errors import GitHubAPIError, GitHubRateLimitError
 from codaf.interfaces.sandbox import SandboxState
@@ -59,6 +67,7 @@ from codaf.memory.preferences import PreferenceStore
 from codaf.protocols import CredentialBroker, LeaderLease
 from codaf.publisher.github_publisher import GitHubPublisher
 from codaf.skills.partner import Track
+from codaf.worker.chats import ChatKeeper, blocked_total, update_view, worker_summary
 
 NO_CHANGES_SUMMARY = (
     "No changes: the run finished without committing anything, so there is nothing to publish."
@@ -239,6 +248,8 @@ class FactoryWorker:
         self._cancelling_boxes: dict[str, str] = {}
         # #302: why the last dispatch pass left each queued run queued (RunView.held_reason)
         self._holds: dict[str, GateHold] = {}
+        # #313: the open worker chats (their state is in codaf.run_chats)
+        self._chats = ChatKeeper(self)
 
     def wake(self) -> None:
         """Immediately wake the worker loop after intake, approval, or input events."""
@@ -280,7 +291,8 @@ class FactoryWorker:
             if not t.done()
         }
         dispatching = {self._dispatching} if self._dispatching else set()
-        return frozenset({*self._active, *self._cancelling, *building, *dispatching})
+        closing = self._chats.busy_run_ids()  # #313: a chat being closed
+        return frozenset({*self._active, *self._cancelling, *building, *dispatching, *closing})
 
     @property
     def fencing_epoch(self) -> int:
@@ -372,6 +384,7 @@ class FactoryWorker:
         return failed
 
     async def stop(self) -> None:
+        await self._chats.stop()  # #313: open chats keep running; the next leader re-attaches
         for task in [*self._evidence_tasks, *self._box_tasks.values()]:
             task.cancel()
         if self._box_tasks:
@@ -814,6 +827,22 @@ class FactoryWorker:
                     (factory_id,),
                 )
                 active_paths = [list(pr[0] or []) for pr in await p_cur.fetchall()]
+                # #313: an open chat's files warn the new run; they never hold it
+                oc_cur = await db.execute(
+                    """
+                    SELECT r.run_id, t.paths
+                    FROM codaf.run_chats c
+                    JOIN codaf.runs r ON r.run_id = c.run_id
+                    JOIN codaf.tickets t
+                      ON t.factory_id = r.factory_id AND t.issue_number = r.issue_number
+                    WHERE c.factory_id = %s AND c.state IN ('open', 'closing')
+                    """,
+                    (factory_id,),
+                )
+                chat_overlaps = [
+                    str(row[0]) for row in await oc_cur.fetchall()
+                    if paths_overlap(list(t_row[2] or []), list(row[1] or []))
+                ]
 
                 s_row = await _todays_run_spend(db, factory_id)
                 # Also include non-run orchestrator LLM calls today in Gate #5 daily spend
@@ -863,6 +892,8 @@ class FactoryWorker:
                 # one run at a time. The run stays queued while another holds it, or while it is
                 # still being created (the Floor says "Waiting for Sandbox <name>").
                 box = await reusable.reuse_box_for(db, str(owner))
+                if box is not None and await self._box_has_open_chat(db, box):
+                    box = None  # #313: never wait for an open chat: a Sandbox of its own
                 if box is not None and await self._box_busy(db, box):
                     self._holds[run_id] = sandbox_hold(box.sandbox_id)  # #302
                     continue
@@ -1091,6 +1122,9 @@ class FactoryWorker:
                     run_folder=_run_folder,
                 )
 
+            if chat_overlaps:
+                await self._gate_warning(str(_team_id), str(owner), factory_id, run_id,
+                                         chat_overlaps)
             task = asyncio.create_task(_run_target(), name=f"codaf-run-{run_id}")
             task.add_done_callback(lambda _t: self.wake())
             self._active[run_id] = _ActiveExecution(
@@ -1118,6 +1152,40 @@ class FactoryWorker:
 
         self._dispatching = None
         return dispatched
+
+    async def _gate_warning(
+        self, team_id: str, owner: str, factory_id: str, run_id: str, chat_run_ids: list[str]
+    ) -> None:
+        """#313: the new run's paths overlap open chats' files; it starts anyway, warned."""
+        names = ", ".join(chat_run_ids[:3])
+        text = (
+            f"Its files overlap the open chat of {names}: changes there may conflict with this"
+            " run's PR."
+        )
+        if not await self._require_live_lease():
+            return
+        async with acquire_connection(self._conn) as db:
+            await db.execute(
+                """
+                INSERT INTO codaf.events
+                  (team_id, launched_by, factory_id, run_id, source, type, data)
+                SELECT %s, %s, %s, %s, 'worker', 'gate_warning', %s::jsonb
+                FROM codaf.leader l WHERE l.id = 1 AND l.epoch = %s
+                """,
+                (team_id, owner, factory_id, run_id,
+                 json.dumps({"check": "file_overlap", "text": text, "runs": chat_run_ids}),
+                 self._epoch),
+            )
+
+    async def _box_has_open_chat(self, db: Any, box: reusable.ReusableBox) -> bool:
+        """#313: an open chat is still in the reusable Sandbox (one run at a time until runs
+        share one): a new run must neither wait for it nor reset it."""
+        cur = await db.execute(
+            "SELECT 1 FROM codaf.run_chats WHERE sandbox_id = %s"
+            " AND state IN ('open', 'closing') LIMIT 1",
+            (box.sandbox_id,),
+        )
+        return await cur.fetchone() is not None
 
     async def _box_busy(self, db: Any, box: reusable.ReusableBox) -> bool:
         """#290: another run holds ``box`` (in Lakebase or in memory), or it is being created."""
@@ -1202,6 +1270,7 @@ class FactoryWorker:
                     continue
 
             self._active.pop(run_id, None)
+            chat_opened = False  # #313: the Sandbox stays for the run's open chat
             try:
                 if active.task.done() and not active.task.cancelled():
                     exc = active.task.exception()
@@ -1263,7 +1332,9 @@ class FactoryWorker:
                     continue
                 status_str = str(res_data.get("status") or "failed")[:64]
                 exit_code = res_data.get("exit_code")
-                await self._record_run_results(active, artifacts, res_data)
+                results = await self._record_run_results(active, artifacts, res_data)
+                blocked = blocked_total(results)
+                chat = self._chats.can_open(active.target)
                 # An optional bounded report.json, if the run left one (nothing in PartyFact
                 # writes it since the in-app wrapper went in #205; an agent may)
                 report_folder = (
@@ -1292,13 +1363,25 @@ class FactoryWorker:
                     reconciled.append({"run_id": run_id, "state": "awaiting_input"})
                 elif status_str == "ok" and artifacts.bundle_path is not None:
                     expected_sha = str(res_data.get("bundle_sha256") or "")
-                    outcome = await self._publish_completed_run(
+                    outcome, published = await self._publish_completed_run(
                         active=active,
                         bundle_path=artifacts.bundle_path,
                         expected_sha=expected_sha,
                         exit_code=_safe_int(exit_code, 0) or 0,
+                        update_summary=res_data.get("update_summary"),
+                        blocked=blocked,
                     )
                     reconciled.append(outcome)
+                    # The chat opens on a PR or on "no changes"; a rejected bundle ends the run
+                    if chat and (outcome["state"] == "in_review" or outcome.get("no_changes")):
+                        chat_opened = await self._chats.open(
+                            active,
+                            pr_number=outcome.get("pr_number"),
+                            pr_url=outcome.get("pr_url"),
+                            commit_sha=published.commit_sha if published else None,
+                            worker_head=published.worker_head if published else None,
+                            blocked_seen=blocked,
+                        )
                 elif status_str == "no_commits":
                     await self._fenced_transition(
                         run_id,
@@ -1308,6 +1391,11 @@ class FactoryWorker:
                         exit_code=_safe_int(exit_code),
                     )
                     reconciled.append({"run_id": run_id, "state": "needs_human"})
+                    if chat:
+                        chat_opened = await self._chats.open(
+                            active, pr_number=None, pr_url=None, commit_sha=None,
+                            worker_head=None, blocked_seen=blocked,
+                        )
                 else:
                     await self._fenced_transition(
                         run_id,
@@ -1331,8 +1419,9 @@ class FactoryWorker:
                         break
                 reconciled.append({"run_id": run_id, "state": "needs_human"})
             finally:
-                with contextlib.suppress(Exception):
-                    await active.target.cleanup(active.handle)
+                if not chat_opened:
+                    with contextlib.suppress(Exception):
+                        await active.target.cleanup(active.handle)
                 await self._record_attempt(active.target, active=active)
 
         return reconciled
@@ -1450,14 +1539,15 @@ class FactoryWorker:
 
     async def _record_run_results(
         self, active: _ActiveExecution, artifacts: Any, result: dict[str, Any]
-    ) -> None:
+    ) -> dict[str, Any] | None:
         """One ``run_results`` event (source ``run_folder``) for the results view (#145).
 
         Convenience only: everything comes from the agent-writable run folder. A failure here
-        is logged and never changes the run's outcome.
+        is logged and never changes the run's outcome. Returns what it recorded.
         """
         if not await self._require_live_lease():
-            return
+            return None
+        data: dict[str, Any] | None = None
         try:
             data = await asyncio.to_thread(
                 summarize_run_folder,
@@ -1486,6 +1576,7 @@ class FactoryWorker:
                 )
         except Exception:
             logger.exception("Could not record the results of %s", active.run_id)
+        return data
 
     async def _record_evidence_pack(
         self,
@@ -1607,6 +1698,11 @@ class FactoryWorker:
                 WHERE a.deleted_at IS NULL
                   -- #290: a reusable Sandbox is never reaped, at any age
                   AND NOT a.reusable
+                  -- #313: nor one an open chat runs in (closing the chat deletes it)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM codaf.run_chats c
+                      WHERE c.sandbox_id = a.sandbox_id AND c.state IN ('open', 'closing')
+                  )
                   AND NOT EXISTS (
                       SELECT 1 FROM codaf.reusable_sandboxes b WHERE b.sandbox_id = a.sandbox_id
                   )
@@ -1749,7 +1845,10 @@ class FactoryWorker:
         bundle_path: Path,
         expected_sha: str,
         exit_code: int,
-    ) -> dict[str, Any]:
+        update_summary: Any = None,
+        blocked: int = 0,
+    ) -> tuple[dict[str, Any], Any]:
+        """Publish the run's bundle: ``(the reconcile entry, the PublishOutcome or None)``."""
         moved = await self._fenced_transition(
             active.run_id,
             expected="running",
@@ -1757,7 +1856,7 @@ class FactoryWorker:
             exit_code=exit_code,
         )
         if not moved:
-            return {"run_id": active.run_id, "state": "skipped_stale_epoch"}
+            return {"run_id": active.run_id, "state": "skipped_stale_epoch"}, None
 
         # The publisher slot (#145) fetches its own origin; a resolver (tests) wins.
         origin_bare = (
@@ -1772,7 +1871,7 @@ class FactoryWorker:
                 new_state="needs_human",
                 summary="GitHubPublisher not configured",
             )
-            return {"run_id": active.run_id, "state": "needs_human"}
+            return {"run_id": active.run_id, "state": "needs_human"}, None
 
         outcome = await self._publisher.publish_run(
             repo=active.repo,
@@ -1792,6 +1891,7 @@ class FactoryWorker:
             expected_bundle_sha256=expected_sha,
             ticket_paths=active.ticket_paths,
             factory_allowed_paths=active.factory_allowed_paths,
+            **({"blocked": blocked} if blocked else {}),
         )
         if outcome.status == "no_changes":
             await self._fenced_transition(
@@ -1800,7 +1900,7 @@ class FactoryWorker:
                 new_state="needs_human",
                 summary=NO_CHANGES_SUMMARY,
             )
-            return {"run_id": active.run_id, "state": "needs_human", "no_changes": True}
+            return {"run_id": active.run_id, "state": "needs_human", "no_changes": True}, outcome
         if outcome.status == "in_review":
             await self._fenced_transition(
                 active.run_id,
@@ -1810,6 +1910,15 @@ class FactoryWorker:
                 pr_url=outcome.pr_url,
                 summary=f"Opened PR #{outcome.pr_number}",
             )
+            # #313: the first update's summary (RunView.updates): the worker's done / you
+            # (untrusted) and the matters the app read from the bundle it checked
+            done, you = worker_summary(update_summary)
+            await self._insert_worker_event(active, "pr_updated", {
+                "pr": {"number": outcome.pr_number, "url": outcome.pr_url},
+                "update": update_view(
+                    datetime.now(UTC), done, you, getattr(outcome, "matters", ())
+                ),
+            })
             if active.track is not None:
                 task = asyncio.create_task(
                     self._record_evidence_pack(
@@ -1828,7 +1937,7 @@ class FactoryWorker:
                 "state": "in_review",
                 "pr_number": outcome.pr_number,
                 "pr_url": outcome.pr_url,
-            }
+            }, outcome
 
         reason_text = "; ".join(outcome.reasons) or "BundleChecker rejected bundle"
         await self._fenced_transition(
@@ -1837,7 +1946,31 @@ class FactoryWorker:
             new_state="needs_human",
             summary=reason_text,
         )
-        return {"run_id": active.run_id, "state": "needs_human", "reasons": list(outcome.reasons)}
+        return (
+            {"run_id": active.run_id, "state": "needs_human", "reasons": list(outcome.reasons)},
+            outcome,
+        )
+
+    async def _insert_worker_event(
+        self, active: _ActiveExecution, kind: str, data: dict[str, Any]
+    ) -> None:
+        """One fenced ``worker`` event on the run; a failure is logged, never raised."""
+        try:
+            if not await self._require_live_lease():
+                return
+            async with acquire_connection(self._conn) as db:
+                await db.execute(
+                    """
+                    INSERT INTO codaf.events
+                      (team_id, launched_by, factory_id, run_id, source, type, data)
+                    SELECT %s, %s, %s, %s, 'worker', %s, %s::jsonb
+                    FROM codaf.leader l WHERE l.id = 1 AND l.epoch = %s
+                    """,
+                    (active.team_id, active.launched_by, active.factory_id, active.run_id, kind,
+                     json.dumps(data, ensure_ascii=True), self._epoch),
+                )
+        except Exception:
+            logger.exception("Could not record %s for %s", kind, active.run_id)
 
     async def _fenced_transition(
         self,
@@ -1940,6 +2073,7 @@ class FactoryWorker:
         claimed = await self.claim_intake_items()
         await self.prepare_reusable_sandboxes()
         reconciled = await self.reconcile_active_runs()
+        await self._chats.tick()  # #313: push, close and re-attach the open chats
         resumed = await self.resume_answered_runs() + await self.resume_decided_runs()
         dispatched = await self.dispatch_queued_runs()
         stalled = await self.detect_stalls()
@@ -2020,18 +2154,23 @@ def _failed_evidence(
 
 async def _todays_run_spend(db: Any, factory_id: str) -> tuple[float, float]:
     """Gate #5: today's run spend, this factory's and every factory's. A run the owner deleted
-    still counts (``codaf.run_deletions``, #266), so a delete never lifts the daily cap."""
+    still counts (``codaf.run_deletions``, #266), so a delete never lifts the daily cap. A run
+    whose chat is open (or closed today) counts whatever day it started (#313): its chat's spend
+    is added to its ``usd_spent``."""
     cur = await db.execute(
         """
         SELECT
           COALESCE(SUM(usd_spent) FILTER (WHERE factory_id = %s), 0),
           COALESCE(SUM(usd_spent), 0)
         FROM (
-            SELECT factory_id, usd_spent, started_at FROM codaf.runs
+            SELECT r.factory_id, r.usd_spent, r.started_at,
+                   c.state IN ('open', 'closing')
+                   OR c.closed_at >= date_trunc('day', NOW()) AS chatting
+            FROM codaf.runs r LEFT JOIN codaf.run_chats c ON c.run_id = r.run_id
             UNION ALL
-            SELECT factory_id, usd_spent, started_at FROM codaf.run_deletions
+            SELECT factory_id, usd_spent, started_at, FALSE FROM codaf.run_deletions
         ) spent
-        WHERE started_at >= date_trunc('day', NOW())
+        WHERE started_at >= date_trunc('day', NOW()) OR chatting
         """,
         (factory_id,),
     )
