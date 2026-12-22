@@ -80,6 +80,7 @@ describe("the fake's Floorplan views", () => {
           check(runs, schemas.RunsView, `${at} RunsView`, failures);
           if (runs.runs[0]) check(await api.views.getRun(runs.runs[0].run_id), schemas.RunView, `${at} RunView`, failures);
           check(await api.views.listArchivedRuns(), schemas.ArchivedRunsView, `${at} ArchivedRunsView`, failures);
+          check(await api.views.getFloorStats({ utcOffsetMinutes: -300 }), schemas.FloorStatsView, `${at} FloorStatsView`, failures);
         }
         const approvals = await api.views.listApprovals();
         approvals.forEach((a, i) => check(a, schemas.ApprovalView, `${at} ApprovalView[${i}]`, failures));
@@ -94,6 +95,26 @@ describe("the fake's Floorplan views", () => {
       }
     }
     expect(failures).toEqual([]);
+  });
+
+  it("counts the floor stats from the same runs as the Floor: the sections now, and shipped on each of the asker's last seven days (#320)", async () => {
+    // 15:00 UTC on the 22nd. statusWeek ships 2, 4, 1, 3, 5, 2 and then 3 today, on the test's own clock
+    const now = new Date(2026, 11, 22, 15, 0, 0).getTime();
+    const api = createFakeApi("statusWeek", { now });
+    const offset = 0 - new Date(now).getTimezoneOffset();
+    const stats = await api.views.getFloorStats({ utcOffsetMinutes: offset });
+    const floor = await api.views.listRuns();
+    expect(stats.done_per_day.map((d) => d.done)).toEqual([2, 4, 1, 3, 5, 2, 3]);
+    expect([stats.done_per_day[6].day, stats.done_today, stats.utc_offset_minutes]).toEqual(["2026-12-22", 3, offset]);
+    expect(stats.repos.map((r) => [r.repo, r.in_work, r.needs_you, r.done_today])).toEqual(
+      [...floor.repos]
+        .sort((a, b) => a.repo.localeCompare(b.repo))
+        .map((r) => [r.repo, r.working, r.needs_you, stats.repos.find((s) => s.repo === r.repo)?.done_per_day[6].done])
+    );
+    expect(stats.in_work).toBe(floor.repos.reduce((n, r) => n + r.working, 0));
+    // As live: a pull request closed without merging is not done, so its day loses it
+    api.fake.world.runs.find((r) => r.pr_url && r.state === "in_review")!.state = "closed_unmerged";
+    expect((await api.views.getFloorStats({ utcOffsetMinutes: offset })).done_per_day.reduce((n, d) => n + d.done, 0)).toBe(19);
   });
 
   it("serves the errors scenario's failed run list as an ApiError the Floor can word", async () => {

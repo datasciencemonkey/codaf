@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
-import type { RunsView, RunView } from "../api/types";
+import type { FloorStatsView, RunsView, RunView } from "../api/types";
 import type { Session } from "../state/useSession";
 import { ArchiveLink } from "./ArchiveAction";
 import { floorHash, parseFloorHash } from "./floorRoute";
@@ -12,6 +12,7 @@ import { RunBayLookup } from "./RunFeed";
 import { ShippedList, StoppedList, WorkingBays, type ListContext } from "./RunLists";
 import { bayLabel, lanesOf, orderRepos, type GitHubState, type RepoCounts } from "./runsModel";
 import { Section } from "./Section";
+import { laneScale } from "./statusChartModel";
 import { ShippedRow, StoppedRow } from "./ShippedRow";
 import type { FloorRouteState } from "./useFloorRoute";
 import { useBayActions, useFocusedRun, useRunAnnouncer, useShippedHistory } from "./useFloorRuns";
@@ -36,6 +37,8 @@ const SHIPPED_PREVIEW = 5;
 export interface FloorProps {
   session: Session;
   view: RunsView | null;
+  /** `GET /api/floor/stats` (#320): each lane's shipped days; null while it is not read. */
+  stats?: FloorStatsView | null;
   /** Each repo's counts as these sections draw them (`floorModel`). */
   repos: RepoCounts[];
   working: RunView[];
@@ -76,13 +79,14 @@ function Unread({ onRetry }: { onRetry?: () => void }) {
   );
 }
 
-export function Floor({ session, view, repos: counts, working, shipped, stopped, route, now, allowedHosts, github, runsFailed = false, earlier, unreachable = false, onLift }: FloorProps) {
+export function Floor({ session, view, stats = null, repos: counts, working, shipped, stopped, route, now, allowedHosts, github, runsFailed = false, earlier, unreachable = false, onLift }: FloorProps) {
   const { focusedRunId, repoFilter, group, navigate } = route;
   const actions = useBayActions(session);
   const history = useShippedHistory();
   const said = useRunAnnouncer(view?.runs);
   const live = useRef<HTMLParagraphElement | null>(null);
   const repos = useMemo(() => orderRepos(counts), [counts]);
+  const scale = useMemo(() => laneScale(stats), [stats]);
   const bayOf = useMemo(() => {
     const seqs = new Map((view?.runs ?? []).map((r) => [r.run_id, r.seq]));
     return (runId: string) => seqs.get(runId) ?? null;
@@ -193,7 +197,7 @@ export function Floor({ session, view, repos: counts, working, shipped, stopped,
       {group === "repo" ? (
         <>
           {lanesOf(repoFilter ? repos.filter((r) => r.repo === repoFilter) : repos, groups).map((lane) => (
-            <RepoLane key={lane.repo.repo} lane={lane} ctx={ctx} history={history} />
+            <RepoLane key={lane.repo.repo} lane={lane} ctx={ctx} history={history} stats={stats} scale={scale} />
           ))}
           {runsFailed && repos.length === 0 && <Unread onRetry={() => void session.refreshAll()} />}
           {archiveLink}

@@ -283,6 +283,72 @@ def _check_legacy_redirects_249(open_page: Any, origin: str, shots: Path) -> lis
     return csp
 
 
+_STATUS_CHART_JS = """() => {
+    const chart = document.querySelector('[data-status-chart]');
+    return {
+        rows: [...chart.querySelectorAll('.fp-sc-row')].map((r) => [
+            r.querySelector('dt').textContent,
+            r.querySelector('.fp-sc-n').textContent,
+            r.querySelectorAll('.fp-sc-unit').length,
+        ]),
+        days: [...chart.querySelectorAll('.fp-sc-day')].map(
+            (d) => d.querySelectorAll('.fp-sc-fill').length),
+        note: chart.querySelector('.fp-sc-note').textContent,
+        aboveTheSections: !!(chart.compareDocumentPosition(document.querySelector('.fp-section'))
+            & Node.DOCUMENT_POSITION_FOLLOWING),
+    };
+}"""
+
+
+def _assert_status_chart_320(page: Any, floor: dict[str, Any], where: str) -> None:
+    """The status chart (#320) on the live API: a mark for each run the Floor draws at work, and
+    the days the live ``GET /api/floor/stats`` counts on the browser's own clock."""
+    stats = page.evaluate(
+        "fetch('/api/floor/stats?utc_offset_minutes=' + (0 - new Date().getTimezoneOffset()))"
+        ".then((r) => r.json())"
+    )
+    page.wait_for_function(
+        "() => / in 7 days$/.test(document.querySelector('.fp-sc-note')?.textContent ?? '')"
+    )
+    working = sum(
+        1
+        for r in floor["runs"]
+        if r["pr"] is None and r["can_cancel"] and r["needs_you"] is None
+    )
+    done = [d["done"] for d in stats["done_per_day"]]
+    # Needs you: the section's own count, and every bay held with no card (a sign-in, GitHub)
+    needs = page.locator("[data-section=needs] .fp-count")
+    held = sum(
+        1
+        for r in floor["runs"]
+        if r["pr"] is None
+        and r["can_cancel"]
+        and r["needs_you"] is not None
+        and not r["needs_you"]["approval_ids"]
+    )
+    needs_you = (int(needs.inner_text()) if needs.count() else 0) + held
+    assert page.evaluate(_STATUS_CHART_JS) == {
+        "rows": [
+            ["Working", str(working), working],
+            ["Needs you", str(needs_you), needs_you],
+            ["Shipped today", str(stats["done_today"]), stats["done_today"]],
+        ],
+        "days": done,
+        "note": f"{sum(done)} in 7 days",
+        "aboveTheSections": True,
+    }, where
+    # Pointing at a day reads it out in the note, and the drawing stays where it was
+    days = page.locator("[data-status-chart] .fp-sc-days")
+    at_rest = days.bounding_box()["x"]
+    page.locator("[data-status-chart] .fp-sc-day").nth(6).hover()
+    assert page.locator(".fp-sc-note").inner_text() == f"Today · {stats['done_today']}", where
+    assert days.bounding_box()["x"] == at_rest, where
+    page.mouse.move(0, 0)
+    page.wait_for_function(
+        "() => / in 7 days$/.test(document.querySelector('.fp-sc-note')?.textContent ?? '')"
+    )
+
+
 def _check_runs_surface_209(open_page: Any, origin: str, shots: Path) -> list[str]:
     """The #209 runs surface on the live API; returns the CSP violations it saw."""
     csp: list[str] = []
@@ -305,6 +371,7 @@ def _check_runs_surface_209(open_page: Any, origin: str, shots: Path) -> list[st
             assert "Sandbox running" in work.inner_text()
             assert work.locator(".fp-run-links a").count() == 0
             assert page.evaluate(_FLOOR_VIOLATIONS_JS) == [], name
+            _assert_status_chart_320(page, view, name)
             page.screenshot(path=str(shots / f"209-runs-{name}-{theme}.png"), full_page=True)
 
             # Focus a bay: it expands in place and its activity streams over the real SSE
@@ -339,6 +406,11 @@ def _check_runs_surface_209(open_page: Any, origin: str, shots: Path) -> list[st
         "partner/conn",
         "partner/mcp",
     ]
+    # Each lane's header carries its own small chart (#320), named in words
+    assert page.locator("[data-lane] [data-lane-chart]").evaluate_all(
+        "cs => cs.map(c => /^\\d+ working, \\d+ needs? you, \\d+ shipped today\\./"
+        ".test(c.getAttribute('aria-label')))"
+    ) == [True, True]
     csp.extend(page.evaluate("window.__csp"))
     ctx.close()
     return csp

@@ -27,6 +27,8 @@ export type {
   RunEndView,
   RunEventView,
   RunStage,
+  FloorStatsView,
+  RepoFloorStats,
   RunState,
   RunsView,
   RunView,

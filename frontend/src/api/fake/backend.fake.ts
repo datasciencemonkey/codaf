@@ -14,7 +14,7 @@ import { agentRoutes, agentView } from "./agent.fake";
 import { archiveRoutes } from "./archive.fake";
 import { sandboxRoutes } from "./sandboxes.fake";
 import { earlierRoutes, seedEarlier } from "./earlier.fake";
-import { approvalLookup, approvalsView, connectionsView, runsView, runView, signInHolds } from "./views.fake";
+import { approvalLookup, approvalsView, connectionsView, floorStatsView, runsView, runView, signInHolds } from "./views.fake";
 
 /**
  * An in-memory PartyFact backend behind the `Transport` seam (Floorplan spec §7.3, #201).
@@ -183,6 +183,7 @@ export function createFakeBackend(
   const routes: Route[] = [
     // The Floorplan views (#198)
     ["GET", /^\/api\/floor$/, (_m, _b, q) => ok(runsView(world, q))],
+    ["GET", /^\/api\/floor\/stats$/, (_m, _b, q) => ok(floorStatsView(world, q))],
     [
       "GET",
       /^\/api\/floor\/runs\/([^/]+)$/,

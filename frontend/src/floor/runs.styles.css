@@ -989,15 +989,6 @@
   background: var(--surface-subtle);
 }
 
-.fp-lane-counts {
-  flex: none;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 20px;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-secondary);
-}
-
 .fp-lane-body {
   animation: fp-fade var(--dur-1) var(--ease-out) 1;
 }
@@ -1086,10 +1077,6 @@
   .fp-chip,
   .fp-group-opt {
     min-height: 36px;
-  }
-
-  .fp-lane-counts {
-    font-size: 11px;
   }
 }
 

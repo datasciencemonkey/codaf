@@ -6,7 +6,7 @@ import { FloorShell } from "./FloorShell";
 
 // Floorplan S1 (#209), spec §2.3 and D1: people start many runs at once and watch one repo.
 // Across two or more repos a repo bar appears: chips that filter the runs (never what needs the
-// owner) and a Group control. Grouped by repo, each repo is a lane with its own counts.
+// owner) and a Group control. Grouped by repo, each repo is a lane with its own small status chart (#320).
 
 function renderFloor(api: FakeApi, hash = "#floor") {
   window.history.replaceState(null, "", hash);
@@ -19,6 +19,8 @@ function renderFloor(api: FakeApi, hash = "#floor") {
 
 const settled = () => waitFor(() => expect(screen.getByTestId("next-line").textContent).not.toContain("Checking"));
 const chips = () => screen.queryByRole("group", { name: "Show runs for" });
+/** A lane's now, as its small chart (#320) is named: "1 working, 0 need you". */
+const laneNow = (lane: HTMLElement) => lane.querySelector("[data-lane-chart]")?.getAttribute("aria-label")?.split(", ").slice(0, 2).join(", ");
 const needsCount = () => screen.getByRole("region", { name: /^Needs you/ }).querySelector(".fp-count")?.textContent;
 
 describe("Floor grouped and filtered by repo", () => {
@@ -70,9 +72,9 @@ describe("Floor grouped and filtered by repo", () => {
     expect(window.localStorage.getItem("pf-floor-group")).toBe("repo");
 
     const lanes = [...document.querySelectorAll<HTMLElement>("[data-lane]")];
-    expect(lanes.map((l) => [l.dataset.lane, l.querySelector(".fp-lane-counts")?.textContent])).toEqual([
-      ["acme/connector", "needs you 0 · working 1 · shipped 6"],
-      ["acme/mcp-server", "needs you 0 · working 0 · shipped 6"],
+    expect(lanes.map((l) => [l.dataset.lane, laneNow(l)])).toEqual([
+      ["acme/connector", "1 working, 0 need you"],
+      ["acme/mcp-server", "0 working, 0 need you"],
     ]);
     // Inside a lane the repo is left out: what the run checks gets the room
     expect(within(lanes[0]).getByRole("button", { name: "SQL warehouse warm-up" })).toBeTruthy();
@@ -104,10 +106,10 @@ describe("Floor grouped and filtered by repo", () => {
     // The held runs stay bays (no card in Needs you), and each lane counts them as needs you.
     // A repo kept as its GitHub URL (live, #267) reads owner/name
     expect(screen.queryByRole("region", { name: /^Needs you/ })).toBeNull();
-    expect([...document.querySelectorAll<HTMLElement>("[data-lane]")].map((l) => [l.querySelector(".fp-lane-name")?.textContent, l.querySelector(".fp-lane-counts")?.textContent])).toEqual([
-      ["acme/mcp-server", "needs you 1 · working 1 · shipped 2"],
-      ["acme/connector", "needs you 1 · working 0 · shipped 0"],
-      ["datasciencemonkey/partyfact-live-test", "needs you 0 · working 1 · shipped 0"],
+    expect([...document.querySelectorAll<HTMLElement>("[data-lane]")].map((l) => [l.querySelector(".fp-lane-name")?.textContent, laneNow(l)])).toEqual([
+      ["acme/mcp-server", "1 working, 1 needs you"],
+      ["acme/connector", "0 working, 1 needs you"],
+      ["datasciencemonkey/partyfact-live-test", "1 working, 0 need you"],
     ]);
     expect(within(chips()!).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
       "All repos: 4 unfinished",

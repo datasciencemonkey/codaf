@@ -78,6 +78,9 @@ export function sandboxSettings(world: World): SandboxSettingsView {
         can_select: b.status === "ready" || b.status === "creating",
         can_stop: free && signedIn(world) && (b.state === "running" || b.state === "starting"),
         can_delete: free,
+        // #312: null until the backend shares a Sandbox between runs
+        active_runs: null,
+        capacity: null,
       } satisfies ReusableSandboxView;
     }),
     can_create: blocked === null,
