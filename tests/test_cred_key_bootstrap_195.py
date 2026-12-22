@@ -25,7 +25,7 @@ from codaf.auth.cred_key import (
     postgres_advisory_lock,
     resolve_cred_key,
 )
-from codaf.auth.cred_store import derive_keyring
+from codaf.auth.cred_store import derive_csrf_secret, derive_key_checks, derive_keyring
 
 
 async def _resolve(backend: FakeSecrets, **kwargs):
@@ -115,6 +115,18 @@ async def test_codaf_cred_key_env_wins_over_the_secrets_api() -> None:
     resolved = await _resolve(backend, env={"CODAF_CRED_KEY": "v1:from-dab"})
     assert resolved.spec == "v1:from-dab" and resolved.source == "env"
     assert backend.created == [] and backend.puts == []
+
+
+def test_the_csrf_secret_is_its_own_key_per_app() -> None:
+    """#336: derived from the active key, never equal to a key Lakebase or the keyring holds."""
+    ring = "pf1:" + "aa" * 32
+    secret = derive_csrf_secret(ring, "codaf")
+    _, aead, hmac_keys = derive_keyring(ring)
+    others = {aead["pf1"].hex(), hmac_keys["pf1"].hex(), *derive_key_checks(ring).values()}
+    assert secret not in others and "aa" * 32 not in secret
+    assert derive_csrf_secret(ring + ",v0:older", "codaf") == secret  # only the active key
+    # Two apps bound to one secret (the DAB targets' default scope) still get their own tokens
+    assert derive_csrf_secret(ring, "codaf-dev") != secret
 
 
 async def test_two_booting_workers_agree_on_one_key(pg_dsn: str) -> None:

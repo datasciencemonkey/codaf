@@ -75,7 +75,10 @@ class Settings:
     allowed_peer_cidrs: tuple[IPNetwork, ...] = ()
     app_host: str = "localhost"
     allowed_origins: tuple[str, ...] = ()
+    # A placeholder until the runtime derives the install's stable secret from the persisted
+    # credential key (#336, codaf.runtime.bootstrap_runtime); CODAF_CSRF_SECRET pins it instead.
     csrf_secret: str = field(repr=False, default_factory=lambda: secrets.token_hex(32))
+    csrf_secret_pinned: bool = False
     path_a_socket: str = "/tmp/codaf-run/path-a.sock"  # noqa: S108
     bind_host: str = "0.0.0.0"  # noqa: S104
     bind_port: int = 8000
@@ -160,7 +163,8 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
     if build_variant not in {"marketplace", "dev"}:
         raise ConfigurationError(f"Invalid CODAF_BUILD_VARIANT: {build_variant!r}")
 
-    csrf_secret = (source.get("CODAF_CSRF_SECRET") or "").strip() or secrets.token_hex(32)
+    pinned_csrf_secret = (source.get("CODAF_CSRF_SECRET") or "").strip()
+    csrf_secret = pinned_csrf_secret or secrets.token_hex(32)
     path_a_socket = (
         source.get("CODAF_PATH_A_SOCKET") or "/tmp/codaf-run/path-a.sock"  # noqa: S108
     ).strip()
@@ -236,6 +240,7 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
         app_host=app_host,
         allowed_origins=allowed_origins,
         csrf_secret=csrf_secret,
+        csrf_secret_pinned=bool(pinned_csrf_secret),
         path_a_socket=path_a_socket,
         bind_port=bind_port,
         build_variant=build_variant,
