@@ -65,6 +65,7 @@ class FakeOmnigent:
         self.after_message = after_message or [{"status": "running"}, {"status": "idle"}]
         self.calls: list[tuple[str, str, dict[str, str], Any]] = []
         self.script: list[Any] = []
+        self.patches: list[Any] = []  # PATCH /v1/sessions/<id> bodies (#332)
 
     def __call__(self, request: Any, timeout: float) -> _Response:
         assert timeout > 0
@@ -86,6 +87,9 @@ class FakeOmnigent:
                 "items": [{"type": "resource", "data": {"resource_id": "terminal_claude_main"}}],
                 **snapshot,
             })
+        if (method, path) == ("PATCH", f"/v1/sessions/{SESSION}"):
+            self.patches.append(body)
+            return _Response(200, {"id": SESSION, **body})
         if (method, path) == ("POST", f"/v1/sessions/{SESSION}/events"):
             if body["type"] == "message":
                 self.agent(body["data"]["content"][0]["text"])

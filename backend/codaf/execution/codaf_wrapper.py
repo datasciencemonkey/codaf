@@ -1022,6 +1022,92 @@ def run_omni_session(
     return outcome
 
 
+# --- Reconnect into the same conversation (#332) -----------------------------------------------
+# A relaunched runner starts a new Claude conversation unless the session's launch args hold
+# ``--resume <claude session id>`` (live, #311). The id is the name of the run's newest
+# transcript, a file the agent can name: only a plain uuid, only in this run's own project dir,
+# and never one another run's project dir also holds.
+_CLAUDE_SESSION_UUID_RE = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+)
+_LAUNCH_ARG_RE = re.compile(r"[A-Za-z0-9=/_.:,+@-]{0,512}")
+_SESSION_FLAGS = frozenset({"--resume", "-r", "--continue", "-c", "--session-id",
+                            "--fork-session"})
+OMNI_LAUNCH_ARGS_MAX = 32
+OMNI_RESUME_RETRY_SECONDS = 60.0  # a PATCH that failed is tried again this much later
+
+
+def omni_launch_args(raw: Any) -> list[str] | None:
+    """The launch args the app opened the session with (the manifest's ``omni.launch_args``):
+    plain words, none of them picking a conversation; None otherwise (nothing is stored)."""
+    if not isinstance(raw, list) or not 0 < len(raw) <= OMNI_LAUNCH_ARGS_MAX:
+        return None
+    if not all(isinstance(a, str) and _LAUNCH_ARG_RE.fullmatch(a) for a in raw):
+        return None
+    if any(a.split("=", 1)[0] in _SESSION_FLAGS for a in raw):
+        return None
+    return list(raw)
+
+
+def claude_session_uuid(repo_dir: Path, home: str) -> str | None:
+    """The run's Claude conversation: the newest ``<uuid>.jsonl`` (a regular file) in the run's
+    own project dir, or None. None too when another project dir holds a transcript of that id:
+    a copy of another run's conversation is never resumed."""
+    projects = Path(home) / ".claude" / "projects"
+    own = claude_project_dir(repo_dir)
+    newest: tuple[float, str] | None = None
+    try:
+        entries = list(os.scandir(projects / own))
+    except OSError:
+        return None
+    for entry in entries:
+        stem = entry.name.removesuffix(".jsonl")
+        if stem == entry.name or not _CLAUDE_SESSION_UUID_RE.fullmatch(stem):
+            continue
+        try:
+            st = entry.stat(follow_symlinks=False)
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode) and (newest is None or st.st_mtime > newest[0]):
+            newest = (st.st_mtime, stem)
+    if newest is None:
+        return None
+    try:
+        others = [e.name for e in os.scandir(projects) if e.name != own]
+    except OSError:
+        return None
+    if any(os.path.lexists(projects / name / f"{newest[1]}.jsonl") for name in others):
+        return None
+    return newest[1]
+
+
+class SessionResume:
+    """Keeps the open chat's session relaunching into the run's Claude conversation: stores
+    ``launch_args + --resume <id>`` (``PATCH /v1/sessions/<id>``, owner-only, on the Sandbox's
+    own token) after the first reply and again whenever the conversation changes."""
+
+    def __init__(self, live: LiveSession, launch_args: list[str] | None, repo_dir: Path) -> None:
+        self.live = live
+        self.launch_args = launch_args
+        self.repo_dir = repo_dir
+        self.applied: str | None = None
+        self.retry_at = 0.0
+
+    def apply(self) -> None:
+        if self.launch_args is None or time.monotonic() < self.retry_at:
+            return
+        sid = claude_session_uuid(self.repo_dir, _real_home())
+        if sid is None or sid == self.applied:
+            return
+        body = {"terminal_launch_args": [*self.launch_args, "--resume", sid]}
+        try:
+            self.live.api.call("PATCH", self.live.path, body)
+        except OmniError:
+            self.retry_at = time.monotonic() + OMNI_RESUME_RETRY_SECONDS
+            return
+        self.applied = sid
+
+
 def _write_json(path: Path, data: dict[str, Any]) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data), encoding="utf-8")
@@ -1092,7 +1178,8 @@ def _idle_now(live: LiveSession) -> bool:
 
 
 def chat_loop(
-    live: LiveSession, updates: _ChatUpdates, work_dir: Path, *, max_seconds: float
+    live: LiveSession, updates: _ChatUpdates, work_dir: Path, *, max_seconds: float,
+    resume: SessionResume | None = None,
 ) -> str:
     """Watch the open chat's session until it ends (see the module doc); the reason."""
     deadline = time.monotonic() + max_seconds
@@ -1101,8 +1188,10 @@ def chat_loop(
     errors = 0
     strikes = 0  # consecutive reads that say the session or its runner went away
     reason = "closed"
+    keep_resuming = resume.apply if resume is not None else (lambda: None)
     try:
         updates.status(busy=False)
+        keep_resuming()  # after the first reply (#332)
         while True:
             if close_request.exists():
                 # The app's close. Idle: the last finished reply's work is the final update.
@@ -1141,6 +1230,7 @@ def chat_loop(
                     break
             else:
                 strikes = 0
+                keep_resuming()  # the conversation may be a new one (#332)
                 # A finished reply (even one too quick to be seen busy): keep its work
                 _quietly(updates.update, wip=True)
                 if busy:
@@ -1467,7 +1557,9 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None, omni: boo
             else CHAT_MAX_SECONDS
         )
         updates = _ChatUpdates(run_folder, repo_dir, base_sha, branch, chat_head)
-        chat_loop(live, updates, bundle_dir, max_seconds=max_seconds)
+        omni_cfg = manifest.get("omni") if isinstance(manifest.get("omni"), dict) else {}
+        resume = SessionResume(live, omni_launch_args(omni_cfg.get("launch_args")), repo_dir)
+        chat_loop(live, updates, bundle_dir, max_seconds=max_seconds, resume=resume)
     return exit_code
 
 

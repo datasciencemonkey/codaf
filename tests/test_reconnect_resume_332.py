@@ -58,3 +58,63 @@ def test_each_runs_host_has_its_own_omnigent_config_with_the_idle_watchdog_off(
     # A copy of the Sandbox's own config (the host's settings), its runner block replaced
     assert yaml.safe_load(config.read_text()) == {
         "host": {"name": "box"}, "other": 1, "runner": {"idle_timeout_s": 0}}
+
+
+NEIGHBOUR = "0d6c9f3a-5b1e-4c7d-8e2f-9a0b1c2d3e4f"  # another run's conversation
+
+
+def test_the_resume_id_is_a_uuid_named_transcript_in_this_runs_own_project_only(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    repo = tmp_path / ".partyfact" / "run_a" / "repo"
+    repo.mkdir(parents=True)
+    projects = home / ".claude" / "projects"
+    own = projects / codaf_wrapper.claude_project_dir(repo)
+    other = projects / codaf_wrapper.claude_project_dir(tmp_path / ".partyfact" / "run_b" / "repo")
+    own.mkdir(parents=True)
+    other.mkdir()
+
+    def put(folder: Path, name: str, at: float) -> None:
+        (folder / name).write_text("{}\n")
+        os.utime(folder / name, (at, at))
+
+    assert codaf_wrapper.claude_session_uuid(repo, str(home)) is None  # no transcript yet
+    put(own, f"{TRANSCRIPT_ID}.jsonl", 100)
+    put(other, f"{NEIGHBOUR}.jsonl", 500)  # newer, but another run's
+    # Newer, but not a plain uuid name: never a launch argument
+    for i, name in enumerate(("--dangerously-skip-permissions.jsonl", f"{TRANSCRIPT_ID}\n.jsonl",
+                              f"{NEIGHBOUR.upper()}.jsonl", "agent-1a2b3c.jsonl")):
+        put(own, name, 200 + i)
+    (own / f"{NEIGHBOUR[:-1]}9.jsonl").symlink_to(other / f"{NEIGHBOUR}.jsonl")  # a link
+    assert codaf_wrapper.claude_session_uuid(repo, str(home)) == TRANSCRIPT_ID
+    # A copy of another run's conversation planted here: its id is that run's, so none
+    put(own, f"{NEIGHBOUR}.jsonl", 300)
+    assert codaf_wrapper.claude_session_uuid(repo, str(home)) is None
+
+
+def test_after_the_first_reply_any_relaunch_resumes_the_same_conversation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str]
+) -> None:
+    from test_codaf_wrapper_chat_313 import LAUNCH_ARGS
+
+    work, _ = repo
+    project = tmp_path / "home" / ".claude" / "projects" / codaf_wrapper.claude_project_dir(work)
+
+    def new_conversation() -> dict[str, Any]:  # the worker ran /clear: another transcript
+        (project / f"{NEIGHBOUR}.jsonl").write_text("{}\n")
+        later = os.stat(project / f"{TRANSCRIPT_ID}.jsonl").st_mtime + 5
+        os.utime(project / f"{NEIGHBOUR}.jsonl", (later, later))
+        return {"status": "idle"}
+
+    rc, _run_folder, api, _record = _run_chat(
+        tmp_path, monkeypatch, repo,
+        lambda bundle, _rec: [{"status": "idle"}, new_conversation, {"status": "idle"},
+                              lambda: _close(bundle)],
+    )
+    assert rc == 0
+    # Stored once per conversation, as the app's own launch args plus --resume
+    assert api.patches == [
+        {"terminal_launch_args": [*LAUNCH_ARGS, "--resume", TRANSCRIPT_ID]},
+        {"terminal_launch_args": [*LAUNCH_ARGS, "--resume", NEIGHBOUR]},
+    ]
