@@ -142,7 +142,10 @@ class Spike:
             try:
                 out, err = proc.communicate(timeout=timeout)
             except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)  # the databricks grandchild holds the token
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)  # the databricks grandchild holds the token
+                except ProcessLookupError:
+                    pass
                 out, err = proc.communicate()
                 err += "\n<timed out; process group killed>"
         return {"exit": proc.returncode, "stdout": self._redact(out.strip())[:3000],
@@ -245,13 +248,12 @@ class Spike:
             self.w.workspace.upload(f"{src}/{f}", (APP_DIR / f).read_bytes(),
                                     format=ImportFormat.AUTO, overwrite=True)
         log(f"creating app {self.app_name}")
-        waiter = self.w.apps.create(App(
+        self.created_app = True  # checked absent above, so any app of this name is this run's
+        self.w.apps.create(App(
             name=self.app_name,
             description="PartyFact spike #337 (throwaway; deleted by the spike)",
             user_api_scopes=["sql"],
-        ))
-        self.created_app = True  # accepted: from here on cleanup owns it
-        waiter.result()
+        )).result()
         log("deploying")
         dep = self.w.apps.deploy_and_wait(self.app_name, AppDeployment(source_code_path=src))
         app = self.w.apps.get(self.app_name)
@@ -288,9 +290,11 @@ class Spike:
         if not self._absent(path):  # AppKit upserts: never let it repoint someone's service
             self.results[f"register_{how}"] = {"fqn": fqn, "skipped": "name already exists"}
             return
-        self.results[f"register_{how}"] = {"fqn": fqn, **attempt(name, fqn)}
-        if not self._absent(path):
-            self.services.append(fqn)
+        try:
+            self.results[f"register_{how}"] = {"fqn": fqn, **attempt(name, fqn)}
+        finally:  # track it even if the attempt raised after creating it
+            if not self._absent(path):
+                self.services.append(fqn)
 
     def register_all(self) -> None:
         source = {"source_app": {"name": self.app_name, "mcp_path": "/mcp"}}
