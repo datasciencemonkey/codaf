@@ -61,6 +61,21 @@ export function closesChats(runs: number): string {
 const MAX_SLOTS = 8;
 
 /**
+ * One slot per place in a Sandbox, filled where a run holds it. Drawn in SVG with presentation
+ * attributes, not one CSS rule per part: every selector a Floor stylesheet adds is matched by
+ * jsdom in every Floor test (see project-knowhow/prefer-same-sandbox-ui-318.md).
+ */
+function Slots({ taken, room }: { taken: number; room: number }) {
+  return (
+    <svg width={room * 9 - 3} height="12" viewBox={`0 0 ${room * 9 - 3} 12`} aria-hidden="true">
+      {Array.from({ length: room }, (_, i) => (
+        <rect key={i} x={i * 9 + 0.5} y="0.5" width="5" height="11" rx="1" stroke="currentColor" fill={i < taken ? "currentColor" : "none"} />
+      ))}
+    </svg>
+  );
+}
+
+/**
  * The Agent sheet's Sandboxes section (#290, #318): one switch, "Prefer same Sandbox when
  * available". Off (the default), each new run gets a new Sandbox; on, new runs join the picked
  * PartyFact Sandbox while it has room, each in its own folder, and otherwise get their own. Below
@@ -136,7 +151,7 @@ export function SandboxSettings({
           <span className="fp-switch-knob" aria-hidden="true" />
         </button>
       </div>
-      <p className="fp-muted fp-box-line" id={`${id}-copy`}>
+      <p className="fp-muted" id={`${id}-copy`}>
         {PREFER_COPY}
       </p>
       {errors["sandbox:mode"] && (
@@ -186,19 +201,11 @@ export function SandboxSettings({
                       />
                       <span className="fp-box-name">{box.name}</span>
                     </label>
-                    <span className="fp-box-about">
-                      <span className="fp-box-state" id={stateId}>
-                        {boxWords(box)}
-                      </span>
+                    <span className="fp-box-state">
+                      <span id={stateId}>{boxWords(box)}</span>
                       {load && (
                         <span className="fp-box-load" id={loadId}>
-                          {box.capacity! <= MAX_SLOTS && (
-                            <span className="fp-box-slots" aria-hidden="true">
-                              {Array.from({ length: box.capacity! }, (_, i) => (
-                                <span key={i} className="fp-box-slot" data-on={i < box.active_runs! || undefined} />
-                              ))}
-                            </span>
-                          )}
+                          {box.capacity! <= MAX_SLOTS && <Slots taken={box.active_runs!} room={box.capacity!} />}
                           {load}
                         </span>
                       )}
@@ -246,16 +253,14 @@ export function SandboxSettings({
                           stepBack(box.name);
                         }}
                       >
-                        <div className="fp-box-copy">
-                          <p id={copyId}>
-                            Delete {box.name}? Its files go with it, earlier runs' folders too. Your runs, pull requests and run folders stay.
+                        <p className="fp-box-copy" id={copyId}>
+                          Delete {box.name}? Its files go with it, earlier runs' folders too. Your runs, pull requests and run folders stay.
+                        </p>
+                        {inIt > 0 && (
+                          <p className="fp-box-copy fp-box-warn" id={warnId}>
+                            {closesChats(inIt)}
                           </p>
-                          {inIt > 0 && (
-                            <p className="fp-box-warn" id={warnId}>
-                              {closesChats(inIt)}
-                            </p>
-                          )}
-                        </div>
+                        )}
                         <span className="fp-box-confirm-actions">
                           <HoldButton
                             key={box.name}

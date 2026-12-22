@@ -26,9 +26,9 @@ plus the `reuseSandbox` scenario.
     While a setting write is in flight it is `aria-disabled` with an early return, not
     `disabled`, so focus stays on it (the #290 rule for the radios).
 - **Runs out of room.** `ReusableSandboxView.active_runs` and `capacity` read "2 of 4 in use",
-  open chats included. One slot per place is drawn beside the count (ink when a run holds it, an
-  outline when free; up to 8 slots, past that the count alone). The row's radio is described by
-  the state words, the count and the line.
+  open chats included. One slot per place is drawn beside the count, an SVG `rect` per place
+  filled when a run holds it (up to 8 slots, past that the count alone). The row's radio is
+  described by the state words, the count and the line.
   - **Null draws nothing.** The #290 backend leaves both null, so its rows still say "In use by run
     …". Once both are set, the count replaces "In use by run …" (`boxWords`).
   - No count for a Sandbox no run can be in: being created, failed, retired, or stopped or gone
@@ -42,6 +42,42 @@ plus the `reuseSandbox` scenario.
   nothing to remove in production: once #315 drops the one-at-a-time hold, the backend never sends
   `reusable_sandbox`. A hold the backend does send is still shown, because hiding it would hide
   why a run waits. Only the fake's hold and its `runsModel` test went.
+
+## Why the jsdom tests slow down past a stylesheet's size (root cause, found here)
+Adding this PR's first CSS made `Floor.test.tsx` + `Archive.test.tsx` take 26 s of test time
+instead of 7 s, and pushed about 11 tests over the 5 s timeout. #320 hit the same wall
+(`status-chart-320.md`) and moved its mock's sheet behind a lazy import without finding why.
+- **It is a count, not a rule.** On main, six dummy rules (`.x { color: red }`) appended to
+  `sandboxes.styles.css` gave the same slowdown; three did not.
+- **The cause: nwsapi's selector cache is an LRU of 1000** (`CACHE_LIMIT` in `nwsapi` 2.2.28,
+  used by jsdom 26.1). jsdom's `getComputedStyle` matches the element against **every top-level
+  rule's `selectorText`** in every sheet (`style-rules.js`: `forEachMatchingSheetRuleOfElement`).
+  Testing Library calls `getComputedStyle` for each element a role query checks. Each distinct
+  `selectorText` is one cache key; the walk goes through them in the same order every time.
+  - Under 1000 keys, every selector stays compiled.
+  - Over 1000, the in-order walk evicts the key it will need next (an LRU's sequential-scan
+    worst case). Every match then recompiles its selector, and the tests run about 4x slower.
+- **Where main stands (2026-12-22, after #320):**
+  - 851 distinct top-level selectors in a rendered Floor test document (20 sheets);
+  - plus 119 in jsdom's default sheet;
+  - plus the role queries' own selectors.
+  That is a few keys under 1000.
+- **What doesn't count:**
+  - rules inside an `@media` whose list lacks `screen` (`(max-width: 640px)`,
+    `prefers-reduced-motion`): jsdom skips them;
+  - a selector list `.a, .b` (one `selectorText`, so one key);
+  - SVG presentation attributes.
+- **What this PR does.** It adds one key net:
+  - it draws the slots as SVG;
+  - it folds the count's wrapper into `.fp-box-state`;
+  - it gives the warning `.fp-box-copy fp-box-warn` instead of a `.fp-box-copy p` rule;
+  - it drops the switch line's own rule (the area's gap became the sheet's switch spacing);
+  - it removes the dead `.fp-box-modes`.
+  The two files are back to main's time (7.0 to 7.5 s against 6.8 to 7.0 s).
+- **The durable fix is still open.** It would raise or remove the cap: jsdom 27 matches with
+  `@asamuzakjp/dom-selector`, not nwsapi; that would need checking. Or it would narrow
+  `css.include` in `vite.config.ts`. Until then, count a new Floor sheet's top-level selectors
+  and time `Floor.test.tsx` with and without it.
 
 ## The fake (it runs ahead of the backend)
 - `FakeSandboxes.capacity` (4 in `reuseSandbox`) turns on `active_runs` and `capacity`. Unset, both

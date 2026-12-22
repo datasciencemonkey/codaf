@@ -1,14 +1,10 @@
 /* The Agent sheet's Sandboxes section (#290, #318): the Prefer same Sandbox switch, and PartyFact's
    Sandboxes. */
 
+/* The switch, its one line and the picker, at the sheet's own switch spacing (Work, Notify me) */
 .fp-boxes-area {
   display: grid;
-  gap: var(--space-3);
-}
-
-/* The switch's one line sits under it at the sheet's own switch spacing (Work, Notify me) */
-.fp-boxes-area > .fp-box-line {
-  margin-top: calc(var(--space-2) - var(--space-3));
+  gap: var(--space-2);
 }
 
 .fp-box-pick {
@@ -78,48 +74,24 @@
 }
 
 /* Its state in words, then how many runs are in it out of its room, under it on every row */
-.fp-box-about {
+.fp-box-state {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   min-width: 0;
-}
-
-.fp-box-state {
   font-size: 12px;
   line-height: 18px;
   color: var(--ink-secondary);
   overflow-wrap: anywhere;
 }
 
-/* "2 of 4 in use", with one slot per place: ink when a run holds it, an outline when free */
+/* "2 of 4 in use", after one slot per place (an SVG, so no rule of its own) */
 .fp-box-load {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--ink-secondary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-.fp-box-slots {
-  display: inline-flex;
-  gap: 3px;
-}
-
-.fp-box-slot {
-  width: 6px;
-  height: 12px;
-  border: 1px solid var(--ink-muted);
-  border-radius: 1px;
-  transition: background-color var(--dur-2) var(--ease-out);
-}
-
-.fp-box-slot[data-on] {
-  border-color: var(--ink);
-  background: var(--ink);
 }
 
 .fp-box-actions {
@@ -144,19 +116,16 @@
 
 .fp-box-copy {
   flex: 1 1 240px;
-  display: grid;
-  gap: var(--space-1);
+  margin: 0;
   font-size: 13px;
   line-height: 20px;
   color: var(--ink);
 }
 
-.fp-box-copy p {
-  margin: 0;
-}
-
-/* What else the Delete ends: the runs still in it lose their chats (#318). Words, not colour */
+/* What else the Delete ends, on its own line: the runs still in it lose their chats (#318) */
 .fp-box-warn {
+  flex-basis: 100%;
+  margin-top: calc(var(--space-1) - var(--space-3));
   font-weight: 600;
   color: var(--warn);
 }
@@ -199,7 +168,7 @@
   }
 
   /* On a phone the row's second line has room for both, side by side */
-  .fp-box-about {
+  .fp-box-state {
     grid-column: 1 / -1;
     grid-row: 2;
     flex-direction: row;
