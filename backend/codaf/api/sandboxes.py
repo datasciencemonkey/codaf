@@ -107,8 +107,8 @@ async def settings_view(request: Request, conn: Any, owner: str) -> SandboxSetti
     mode, selected = await reusable.get_setting(conn, owner)
     boxes = await reusable.list_boxes(conn, owner)
     users = {b.sandbox_id: await reusable.in_use_by(conn, b.sandbox_id) for b in boxes}
-    # #313: open chats are in it too; Stop and Delete close them (the UI warns first)
-    chats = {b.sandbox_id: await open_chat_runs_in(conn, b.sandbox_id) for b in boxes}
+    # #313/#315: runs and open chats share it; Stop and Delete close the chats (the UI warns)
+    active = {b.sandbox_id: await reusable.active_run_ids(conn, b.sandbox_id) for b in boxes}
     states = await _states(request, boxes)
     views = []
     for b in boxes:
@@ -125,8 +125,8 @@ async def settings_view(request: Request, conn: Any, owner: str) -> SandboxSetti
                 can_select=b.status in {reusable.STATUS_READY, reusable.STATUS_CREATING},
                 can_stop=free and states.get(b.sandbox_id) in {"running", "starting"},
                 can_delete=free,
-                active_runs=int(users[b.sandbox_id] is not None) + len(chats[b.sandbox_id]),
-                capacity=None,  # #315: runs share a Sandbox
+                active_runs=len(active[b.sandbox_id]),
+                capacity=reusable.SHARED_SANDBOX_CAPACITY,
             )
         )
     blocked = await _create_blocked(request, boxes)

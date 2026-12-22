@@ -9,18 +9,20 @@ run uses. Every ``PR_CHECK_INTERVAL_SECONDS`` it asks GitHub, through the publis
 vault's in-memory token), whether the PRs its runs opened were merged or closed (#220).
 
 #290: when the owner's setting reuses a Sandbox, the worker creates and hardens it
-(``prepare_reusable_sandboxes``), sends the owner's runs to it one at a time (a queued run waits
-while another holds it; a stopped one is started and hardened again by the next run), and never
-deletes it: the reaper leaves out every reusable Sandbox, and every other path only ends the
-attempt (``SandboxTarget.cleanup``).
+(``prepare_reusable_sandboxes``), sends the owner's runs to it (a stopped one is started and
+hardened again by the next run), and never deletes it: the reaper leaves out every reusable
+Sandbox, and every other path only ends the attempt (``SandboxTarget.cleanup``).
+
+#315, "Prefer same Sandbox when available": runs share it, each as its own worker, while it is
+available (``codaf.worker.boxes``), and otherwise get a Sandbox of their own; a run never waits.
 
 #313: an omni run whose first task ended cleanly keeps its worker's chat open after the first
 publish (``codaf.worker.chats.ChatKeeper``): its Sandbox is not deleted, the reaper and restart
 recovery leave it, each later reply's changes are pushed to the same PR, and it closes on the
 owner's Close, an archive, its 24 h cap, a stopped Sandbox or a worker that died. Open chats count
 toward Gate #5's daily spend but not toward concurrency, and a new run whose paths overlap one
-starts with a warning rather than waiting. A reusable Sandbox that holds an open chat is skipped:
-the new run gets a Sandbox of its own instead of waiting.
+starts with a warning rather than waiting. Open chats in a shared Sandbox count toward its
+active runs (#315).
 """
 
 from __future__ import annotations
@@ -59,7 +61,7 @@ from codaf.execution.sandbox import (
     SandboxAttemptRecord,
 )
 from codaf.gate.evaluator import GateContext, GateEvaluator, TicketGateInput, paths_overlap
-from codaf.gate.holds import GateHold, base_commit_hold, gate_hold, sandbox_hold
+from codaf.gate.holds import GateHold, base_commit_hold, gate_hold
 from codaf.github.errors import GitHubAPIError, GitHubRateLimitError
 from codaf.interfaces.sandbox import SandboxState
 from codaf.interfaces.worker import HardeningFailedError, WorkerHardeningUnavailableError
@@ -67,6 +69,8 @@ from codaf.memory.preferences import PreferenceStore
 from codaf.protocols import CredentialBroker, LeaderLease
 from codaf.publisher.github_publisher import GitHubPublisher
 from codaf.skills.partner import Track
+from codaf.worker import chats
+from codaf.worker.boxes import LOCK_WAIT_SECONDS, SharedBoxes
 from codaf.worker.chats import ChatKeeper, blocked_total, update_view, worker_summary
 from codaf.worker.messaging import MessageWatcher
 
@@ -253,6 +257,8 @@ class FactoryWorker:
         self._chats = ChatKeeper(self)
         # #314: Message the worker (Omni's reach, delivered, the latest reply)
         self._messages = MessageWatcher(self)
+        # #315: who is in each shared Sandbox, and the lock for joining and resetting it
+        self._boxes = SharedBoxes(self)
 
     def wake(self) -> None:
         """Immediately wake the worker loop after intake, approval, or input events."""
@@ -325,23 +331,34 @@ class FactoryWorker:
 
     async def _end_interrupted_in_reused(self, run_ids: list[str]) -> None:
         """#290: a crash left these runs' processes running in a reusable Sandbox (the reaper
-        never deletes one): end them now, best effort, rather than at the next run in it."""
+        never deletes one): end them now, best effort, rather than at the next run in it. #315:
+        open chats outlive a restart, so where one is still in it only these runs end."""
         client = getattr(self._target_resolver, "client", None)
         if not run_ids or client is None:
             return
         try:
             async with acquire_connection(self._conn) as db:
                 cur = await db.execute(
-                    "SELECT DISTINCT sandbox_id FROM codaf.sandbox_attempts "
+                    "SELECT DISTINCT sandbox_id, run_id, omni_host_id FROM codaf.sandbox_attempts "
                     "WHERE reusable AND run_id = ANY(%s::text[])",
                     (run_ids,),
                 )
-                boxes = [str(r[0]) for r in await cur.fetchall()]
-            for sandbox_id in boxes:
+                rows = [(str(r[0]), str(r[1]), r[2]) for r in await cur.fetchall()]
+            for sandbox_id in dict.fromkeys(sid for sid, _, _ in rows):
                 info = await client.get(sandbox_id)
-                if info is not None and info.state is SandboxState.RUNNING:  # never start one
-                    await client.exec(sandbox_id, reusable.reused_reset_argv("end"),
-                                      timeout_seconds=30)
+                if info is None or info.state is not SandboxState.RUNNING:  # never start one
+                    continue
+                cut_off = [(run, host) for sid, run, host in rows if sid == sandbox_id]
+                async with self._boxes.lock(sandbox_id):
+                    others = await self._boxes.active(
+                        sandbox_id, exclude=frozenset(run for run, _ in cut_off)
+                    )
+                    argvs = (
+                        [reusable.run_end_argv(run, host) for run, host in cut_off] if others
+                        else [reusable.reused_reset_argv("end")]
+                    )
+                    for argv in argvs:
+                        await client.exec(sandbox_id, argv, timeout_seconds=30)
         except Exception as exc:  # noqa: BLE001 - the next run's prepare ends them too
             logger.warning("Could not end interrupted runs in reusable Sandboxes (%s)",
                            type(exc).__name__)
@@ -895,15 +912,9 @@ class FactoryWorker:
                 if target is None:
                     self._holds.pop(run_id, None)
                     continue
-                # #290: the owner's setting may send the run to a reusable Sandbox, which takes
-                # one run at a time. The run stays queued while another holds it, or while it is
-                # still being created (the Floor says "Waiting for Sandbox <name>").
+                # #290: the owner's setting may send the run to a reusable Sandbox. #315: it
+                # joins it when it is available (decided at the CAS below), else gets its own
                 box = await reusable.reuse_box_for(db, str(owner))
-                if box is not None and await self._box_has_open_chat(db, box):
-                    box = None  # #313: never wait for an open chat: a Sandbox of its own
-                if box is not None and await self._box_busy(db, box):
-                    self._holds[run_id] = sandbox_hold(box.sandbox_id)  # #302
-                    continue
 
             # #145: an approved run is queued at 'HEAD'. Pin it to the default branch's commit
             # now (no DB connection held during the network call), so the worker checks out,
@@ -940,50 +951,33 @@ class FactoryWorker:
                 bundle_dir = run_folder / "bundle"
                 branch = f"codaf/{int(issue_num)}-{run_id}"
 
-                # Fenced CAS: queued -> dispatched
-                async with db.transaction():
-                    claimed: str | None = None
-                    if box is not None and box.status == reusable.STATUS_READY:
-                        # #290: the run names its reusable Sandbox from the CAS on, under the
-                        # Sandbox row's lock, so the owner's Stop or Delete (which take the same
-                        # lock and then look for a run in it) never lands under a starting run.
-                        # Stopped or deleted meanwhile: the setting fell back, a new Sandbox.
-                        lock = await db.execute(
-                            """
-                            SELECT sandbox_id FROM codaf.reusable_sandboxes
-                            WHERE sandbox_id = %s AND status = 'ready' FOR UPDATE
-                            """,
-                            (box.sandbox_id,),
+                # #315: whether the run joins the shared Sandbox, takes it (empty), or gets its
+                # own, decided under the Sandbox's lock through the CAS: a run ending in it
+                # decides under the same lock whether it was the last one (and resets it)
+                place = None
+                box_lock: asyncio.Lock | None = None
+                if box is not None:
+                    box_lock = self._boxes.lock(box.sandbox_id)
+                    try:
+                        await asyncio.wait_for(box_lock.acquire(), LOCK_WAIT_SECONDS)
+                    except TimeoutError:
+                        box_lock, box = None, None
+                try:
+                    if box is not None:
+                        place = await self._boxes.place(
+                            db, box, target, cfg.wall_clock_limit_minutes * 60
                         )
-                        if await lock.fetchone() is not None:
-                            claimed = box.sandbox_id
-                        else:
-                            box = None
-                    cas_cur = await db.execute(
-                        """
-                        UPDATE codaf.runs r
-                        SET state = 'dispatched',
-                            fencing_epoch = %s,
-                            run_folder = %s,
-                            base_sha = %s,
-                            sandbox_id = COALESCE(%s, r.sandbox_id),
-                            summary = CASE
-                                WHEN r.summary LIKE 'Waiting to pin the base commit%%' THEN NULL
-                                ELSE r.summary
-                            END,
-                            last_event_at = NOW()
-                        FROM codaf.leader l
-                        WHERE r.run_id = %s
-                          AND r.state = 'queued'
-                          AND l.id = 1
-                          AND l.epoch = %s
-                        RETURNING r.run_id
-                        """,
-                        (self._epoch, str(run_folder), base_sha, claimed, run_id, self._epoch),
+                        box = box if place is not None else None
+                    cas_ok, claimed = await self._claim_queued(
+                        db, run_id, box, str(run_folder), base_sha
                     )
-                    cas_ok = await cas_cur.fetchone() is not None
+                finally:
+                    if box_lock is not None:
+                        box_lock.release()
                 if not cas_ok:
                     continue
+                if claimed is None:
+                    box = None
                 self._dispatching = run_id
 
                 pref_ctx = await PreferenceStore(db).format_prompt_context(
@@ -1059,7 +1053,10 @@ class FactoryWorker:
                 and use_reusable is not None
                 and not (resume_plan is not None and resume_plan.approved_commands)
             ):
-                use_reusable(box)
+                use_reusable(box, join=place == "join")  # #315
+                set_peers = getattr(target, "set_box_peers", None)
+                if set_peers is not None:
+                    set_peers(self._boxes)
             set_on_change = getattr(target, "set_on_change", None)
             if set_on_change is not None:  # #282: record the attempt's progress as it happens
                 set_on_change(self.wake)
@@ -1160,6 +1157,53 @@ class FactoryWorker:
         self._dispatching = None
         return dispatched
 
+    async def _claim_queued(
+        self, db: Any, run_id: str, box: reusable.ReusableBox | None, run_folder: str,
+        base_sha: str,
+    ) -> tuple[bool, str | None]:
+        """The fenced queued -> dispatched CAS; ``(claimed, the reusable Sandbox it names)``.
+
+        #290: the run names its reusable Sandbox from the CAS on, under the Sandbox row's lock,
+        so the owner's Stop or Delete (which take the same lock and then look for a run in it)
+        never lands under a starting run. Stopped or deleted meanwhile: the setting fell back,
+        and the run gets a new Sandbox.
+        """
+        async with db.transaction():
+            claimed: str | None = None
+            if box is not None and box.status == reusable.STATUS_READY:
+                lock = await db.execute(
+                    """
+                    SELECT sandbox_id FROM codaf.reusable_sandboxes
+                    WHERE sandbox_id = %s AND status = 'ready' FOR UPDATE
+                    """,
+                    (box.sandbox_id,),
+                )
+                if await lock.fetchone() is not None:
+                    claimed = box.sandbox_id
+            cas_cur = await db.execute(
+                """
+                UPDATE codaf.runs r
+                SET state = 'dispatched',
+                    fencing_epoch = %s,
+                    run_folder = %s,
+                    base_sha = %s,
+                    sandbox_id = COALESCE(%s, r.sandbox_id),
+                    summary = CASE
+                        WHEN r.summary LIKE 'Waiting to pin the base commit%%' THEN NULL
+                        ELSE r.summary
+                    END,
+                    last_event_at = NOW()
+                FROM codaf.leader l
+                WHERE r.run_id = %s
+                  AND r.state = 'queued'
+                  AND l.id = 1
+                  AND l.epoch = %s
+                RETURNING r.run_id
+                """,
+                (self._epoch, run_folder, base_sha, claimed, run_id, self._epoch),
+            )
+            return await cas_cur.fetchone() is not None, claimed
+
     async def _gate_warning(
         self, team_id: str, owner: str, factory_id: str, run_id: str, chat_run_ids: list[str]
     ) -> None:
@@ -1183,28 +1227,6 @@ class FactoryWorker:
                  json.dumps({"check": "file_overlap", "text": text, "runs": chat_run_ids}),
                  self._epoch),
             )
-
-    async def _box_has_open_chat(self, db: Any, box: reusable.ReusableBox) -> bool:
-        """#313: an open chat is still in the reusable Sandbox (one run at a time until runs
-        share one): a new run must neither wait for it nor reset it."""
-        cur = await db.execute(
-            "SELECT 1 FROM codaf.run_chats WHERE sandbox_id = %s"
-            " AND state IN ('open', 'closing') LIMIT 1",
-            (box.sandbox_id,),
-        )
-        return await cur.fetchone() is not None
-
-    async def _box_busy(self, db: Any, box: reusable.ReusableBox) -> bool:
-        """#290: another run holds ``box`` (in Lakebase or in memory), or it is being created."""
-        if box.status == reusable.STATUS_CREATING:
-            return True
-        if box.status != reusable.STATUS_READY:
-            return False  # failed or deleted: the setting fell back, runs get a new Sandbox
-        if any(a.handle.sandbox_id == box.sandbox_id for a in self._active.values()):
-            return True
-        if box.sandbox_id in self._cancelling_boxes.values():
-            return True
-        return await reusable.in_use_by(db, box.sandbox_id) is not None
 
     async def prepare_reusable_sandboxes(self) -> list[str]:
         """#290: create and harden every reusable Sandbox an owner asked for, one task each.
@@ -1278,6 +1300,9 @@ class FactoryWorker:
 
             self._active.pop(run_id, None)
             chat_opened = False  # #313: the Sandbox stays for the run's open chat
+            box = getattr(active.target, "reusable_box", None)
+            if box is not None:  # #315: still in its shared Sandbox until it has ended there
+                self._boxes.finishing[run_id] = box.sandbox_id
             try:
                 if active.task.done() and not active.task.cancelled():
                     exc = active.task.exception()
@@ -1430,6 +1455,7 @@ class FactoryWorker:
                     with contextlib.suppress(Exception):
                         await active.target.cleanup(active.handle)
                 await self._record_attempt(active.target, active=active)
+                self._boxes.finishing.pop(run_id, None)
 
         return reconciled
 
@@ -1500,6 +1526,18 @@ class FactoryWorker:
             await self._update_box(db, box.sandbox_id, status=reusable.STATUS_READY,
                                    hardening=hardening, reason=None)
             t.box_hardening = None
+        if getattr(target, "box_confirmed", False) is True:
+            # #315: a run prepared it alone (its reset ran) and every check passed
+            self._boxes.suspect.discard(box.sandbox_id)
+            t.box_confirmed = False
+        if getattr(target, "box_unconfirmed", False) is True:
+            # #315: a joining run could not confirm its guardrails: the runs in it work in an
+            # unhardened Sandbox. Their chats close, and no run joins it until it is empty
+            self._boxes.suspect.add(box.sandbox_id)
+            await chats.request_close(
+                db, await chats.open_chat_runs_in(db, box.sandbox_id), chats.SANDBOX_UNCONFIRMED
+            )
+            t.box_unconfirmed = False
         retire = getattr(target, "box_retire", None)
         if isinstance(retire, tuple):
             status, reason = retire

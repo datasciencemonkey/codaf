@@ -16,13 +16,16 @@ PartyFact. ``deleted`` once the owner deletes it (the row stays: it is the audit
 PartyFact path deletes a reusable Sandbox by itself (``SandboxClient.delete`` refuses its id). A
 setting that points at one that is no longer ready falls back to ``new_each_run``.
 
-Runs in a reused Sandbox go one at a time: a queued run waits while another run of the owner
-is dispatched, running or publishing in it, or while it is being created.
+#315, "Prefer same Sandbox when available": runs share it, each as its own worker in its own
+folder, while it is available (``SHARED_SANDBOX_CAPACITY`` active runs, open chats included, and
+``SHARED_MIN_LEFT_SECONDS`` before its 24 h cap; ``codaf.worker.boxes`` decides). Otherwise a run
+gets a Sandbox of its own: it never waits.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any, Literal
@@ -39,6 +42,11 @@ STATUS_RETIRED = "retired"
 STATUS_DELETED = "deleted"
 # The states a run holds its Sandbox in (the worker's in-flight states, loop._IN_FLIGHT_STATES)
 BUSY_RUN_STATES = ("dispatched", "running", "publishing")
+# #315: how many active runs (open chats included) a shared Sandbox takes at once, and how long
+# it must have left before the platform's 24 h per-start cap stops it (the run's 240 min limit)
+SHARED_SANDBOX_CAPACITY = 4
+SHARED_MIN_LEFT_SECONDS = 240 * 60
+SANDBOX_START_CAP_SECONDS = 24 * 3600
 # A few are plenty for one owner; each one runs (and costs) until its 24 h cap or a Stop
 MAX_REUSABLE_SANDBOXES = 3
 # Owner decision (2026-12-21): never idle-stop. 0 turns the platform's inactivity stop off
@@ -52,10 +60,10 @@ GONE = "It no longer exists: it was deleted outside PartyFact"
 # Then it clears what a later process loads on its own: Python's user site (on the persisted
 # home, read by every python that is not -I) and Codex's global instructions, and fails closed
 # when it cannot (an earlier run could have locked them with chmod). "$1" = start also empties
-# the skill dirs (the run's are unpacked next), drops the setuid and setgid bits of the agent's
-# own files (harmless, but nothing needs them) and refuses any file under the home that is not
-# the agent's (lost+found aside): only something that ran as root makes one. Every failure
-# prints PF_FAIL; only a clean pass prints PF_OK.
+# the skill dirs and joined runs' own skills (#315; the run's are unpacked next), drops the
+# setuid and setgid bits of the agent's own files (harmless, but nothing needs them) and refuses
+# any file under the home that is not the agent's (lost+found aside): only something that ran as
+# root makes one. Every failure prints PF_FAIL; only a clean pass prints PF_OK.
 REUSED_RESET_SH = (
     'kill -KILL -1 2>/dev/null; '
     'clear() { for p in "$@"; do if [ -e "$p" ] || [ -L "$p" ]; then '
@@ -64,7 +72,7 @@ REUSED_RESET_SH = (
     'fi; done; }; '
     'clear "$HOME"/.local/lib/python3* "$HOME/.pfx/AGENTS.md" "$HOME/.pfx/AGENTS.override.md"; '
     '[ "$1" = start ] || { echo PF_OK; exit 0; }; '
-    'clear "$HOME/.claude/skills" "$HOME/.agents/skills"; '
+    'clear "$HOME/.claude/skills" "$HOME/.agents/skills" "$HOME/.pf-skills-runs"; '
     'find "$HOME" -xdev -path "$HOME/lost+found" -prune -o -user "$(id -u)" -perm /6000 '
     '-exec chmod ug-s {} + 2>/dev/null; '
     'f=$(find "$HOME" -xdev -path "$HOME/lost+found" -prune -o '
@@ -76,8 +84,66 @@ REUSED_RESET_SH = (
 
 
 def reused_reset_argv(phase: Literal["start", "end"]) -> tuple[str, ...]:
-    """``start``: before a run (the prepare); ``end``: the run's attempt is over (cleanup)."""
+    """``start``: before a run (the prepare); ``end``: the run's attempt is over (cleanup).
+
+    #315: only when no other run is active in the Sandbox (it ends every process of the uid);
+    otherwise a run ends alone (``run_end_argv``) and a joining run skips it."""
     return ("/bin/sh", "-c", REUSED_RESET_SH, "pf-reset", phase)
+
+
+# #315, as sandbox-agent under `python3 -I` (nothing from the home): end one run's processes and
+# nothing else. A process is the run's when it carries the run's id (PF_RUN_ID, which its host,
+# runners, tmux and claude get from the wrapper) or its Omni host id in its env, or works in the
+# run's work dir (its launcher, wrapper, host and claude do). A process the agent started and
+# stripped of both marks, elsewhere, outlives it: the next reset of an empty Sandbox ends it.
+RUN_END_PY = r"""
+import os, signal, sys, time
+run_id, host_id, root = sys.argv[1:4]
+me, uid = os.getpid(), os.getuid()
+work = os.path.normpath(os.path.join(root, run_id))
+by_cwd = not os.path.islink(work)  # an agent's link to another run's dir is never followed
+marks = {b"PF_RUN_ID=" + run_id.encode()}
+if host_id:
+    marks.add(b"OMNIGENT_HOST_ID=" + host_id.encode())
+def theirs(pid):
+    try:
+        if pid == me or os.stat(f"/proc/{pid}").st_uid != uid:
+            return False
+        cwd = os.readlink(f"/proc/{pid}/cwd")
+    except OSError:
+        cwd = ""
+    if by_cwd and (cwd == work or cwd.startswith(work + "/")):
+        return True
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as fh:
+            return bool(marks.intersection(fh.read().split(b"\0")))
+    except OSError:
+        return False
+for _ in range(5):
+    found = [p for p in map(int, filter(str.isdigit, os.listdir("/proc"))) if theirs(p)]
+    if not found:
+        break
+    for pid in found:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    time.sleep(0.2)
+print("PF_OK")
+"""
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
+_HOST_RE = re.compile(r"^[0-9a-f]{32}$")
+# Where each run's work dir is in the Sandbox (codaf.execution.sandbox.WORK_ROOT)
+WORK_ROOT = "/home/sandbox-agent/.partyfact"
+
+
+def run_end_argv(run_id: str, host_id: str | None, *, work_root: str = WORK_ROOT) -> (
+    tuple[str, ...]
+):
+    """End ``run_id``'s processes in a shared Sandbox, and only its (``RUN_END_PY``)."""
+    if not _ID_RE.fullmatch(run_id) or (host_id and not _HOST_RE.fullmatch(host_id)):
+        raise ValueError("unsafe run or host id")
+    return ("/usr/bin/python3", "-I", "-c", RUN_END_PY, run_id, host_id or "", work_root)
 
 
 _BOX_COLUMNS = (
@@ -296,19 +362,30 @@ async def reuse_box_for(conn: Any, owner: str) -> ReusableBox | None:
     return box if box is not None and box.owner_user == owner else None
 
 
-async def waiting_for(conn: Any) -> dict[str, str]:
-    """Owner -> the reusable Sandbox their queued runs wait for now (busy, or being created)."""
+async def active_run_ids(conn: Any, sandbox_id: str) -> set[str]:
+    """#315: the runs active in the Sandbox now: dispatched, running or publishing in it, or
+    with a chat open (or closing) in it."""
     cur = await conn.execute(
         """
-        SELECT s.owner_user, b.sandbox_id
-        FROM codaf.sandbox_settings s
-        JOIN codaf.reusable_sandboxes b ON b.sandbox_id = s.sandbox_id
-        WHERE s.mode = 'reuse'
-          AND (b.status = 'creating' OR EXISTS (
-                SELECT 1 FROM codaf.runs r
-                WHERE r.sandbox_id = b.sandbox_id AND r.state = ANY(%s::text[])
-          ))
+        SELECT run_id FROM codaf.runs WHERE sandbox_id = %s AND state = ANY(%s::text[])
+        UNION
+        SELECT run_id FROM codaf.run_chats WHERE sandbox_id = %s AND state IN ('open', 'closing')
         """,
-        (list(BUSY_RUN_STATES),),
+        (sandbox_id, list(BUSY_RUN_STATES), sandbox_id),
     )
-    return {str(owner): str(box) for owner, box in await cur.fetchall()}
+    return {str(row[0]) for row in await cur.fetchall()}
+
+
+def seconds_left(updated_at: str | None, now: datetime) -> float | None:
+    """#315: how long a running Sandbox has before its 24 h per-start cap. The platform's
+    update_time changes on every stop and start (#290, live), so a running one's is its start.
+    None when it cannot be read."""
+    if not updated_at:
+        return None
+    try:
+        started = datetime.fromisoformat(updated_at)
+    except ValueError:
+        return None
+    if started.tzinfo is None:
+        return None
+    return SANDBOX_START_CAP_SECONDS - (now - started).total_seconds()

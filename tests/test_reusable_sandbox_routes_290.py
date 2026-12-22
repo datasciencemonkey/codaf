@@ -142,9 +142,10 @@ async def test_stop_and_delete_wait_for_the_run_and_touch_only_the_owners_own(
     assert await cur.fetchone() == ("deleted", OWNER)  # kept as the audit record
 
 
-async def test_the_floor_says_which_sandbox_a_queued_run_waits_for_and_keeps_the_link(
+async def test_a_queued_run_never_waits_for_the_shared_sandbox_and_keeps_the_link(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
+    """#315: a run joins the shared Sandbox or gets one of its own; it never waits for it."""
     app, client = await _rig(db_conn)
     await _ready_box(db_conn, client)
     await reusable.set_setting(db_conn, owner=OWNER, team_id="t1", mode="reuse", sandbox_id=BOX)
@@ -165,18 +166,14 @@ async def test_the_floor_says_which_sandbox_a_queued_run_waits_for_and_keeps_the
     app.state.github_vault = GitHubTokenVault(client_id="Iv1.test")  # held for GitHub first
     app.state.github_vault.set_token_for_testing("gho_test_memory_only", scopes=("repo",))
     runs = {r["run_id"]: r for r in (await _json(app, "/api/floor"))["runs"]}
-    assert runs["run-b"]["waiting_for_sandbox"] == BOX
-    assert runs["run-b"]["held_reason"]["check"] == "reusable_sandbox"  # #302, before a tick
-    assert BOX in runs["run-b"]["held_reason"]["caption"]
-    assert runs["run-a"]["waiting_for_sandbox"] is None
+    assert runs["run-b"]["waiting_for_sandbox"] is None
+    assert runs["run-b"]["held_reason"] is None
     assert runs["run-a"]["sandbox"]["reusable"] is True
 
     await db_conn.execute("UPDATE codaf.runs SET state = 'done' WHERE run_id = 'run-a'")
     await db_conn.execute("UPDATE codaf.sandbox_attempts SET state = 'result_ready', "
                           "ended_at = NOW() WHERE run_id = 'run-a'")
     runs = {r["run_id"]: r for r in (await _json(app, "/api/floor"))["runs"]}
-    assert runs["run-b"]["waiting_for_sandbox"] is None
-    assert runs["run-b"]["held_reason"] is None
     link = runs["run-a"]["sandbox"]
     assert (link["state"], link["deleted_at"], link["reusable"]) == ("ended", None, True)
 

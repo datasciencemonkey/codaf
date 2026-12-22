@@ -6064,7 +6064,7 @@
               "retired"
             ],
             "title": "Status",
-            "description": "creating: being created and hardened (about half a minute); runs wait for it. failed: it could not be made, or its guardrails could not be confirmed. retired: deleted outside PartyFact. A stopped one stays ready: the next run starts it and hardens it again"
+            "description": "creating: being created and hardened (about half a minute); runs get their own Sandbox meanwhile. failed: it could not be made, or its guardrails could not be confirmed. retired: deleted outside PartyFact. A stopped one stays ready: the next run starts it and hardens it again"
           },
           "status_reason": {
             "anyOf": [
@@ -6111,7 +6111,7 @@
               }
             ],
             "title": "In Use By Run Id",
-            "description": "The run using it now"
+            "description": "The longest-running run at work in it now (not counting open chats)"
           },
           "selected": {
             "type": "boolean",
@@ -6175,7 +6175,7 @@
           "capacity"
         ],
         "title": "ReusableSandboxView",
-        "description": "One reusable Sandbox PartyFact created and hardened for the owner (#290).\n\nOnly Sandboxes PartyFact recorded as created are ever listed: no other Sandbox in the\nworkspace is shown or touched. Runs in it share it one at a time and can see earlier runs'\nfiles. A deleted one is not listed."
+        "description": "One reusable Sandbox PartyFact created and hardened for the owner (#290).\n\nOnly Sandboxes PartyFact recorded as created are ever listed: no other Sandbox in the\nworkspace is shown or touched. Runs share it (#315), each in its own folder as its own worker,\nand can see each other's and earlier runs' files. A deleted one is not listed."
       },
       "RunArchiveReply": {
         "properties": {
@@ -6343,7 +6343,7 @@
               "reusable_sandbox"
             ],
             "title": "Check",
-            "description": "connect_github: GitHub is not connected or not set up (#258); paused: the owner paused the worker; human_approval through auth_runway: the Gate check that failed (auth_runway is the sign-in, also when signed out); base_commit: the repo's default branch could not be read yet, retried every tick; reusable_sandbox: the owner's reusable Sandbox (waiting_for_sandbox) is busy or still being set up (#290)"
+            "description": "connect_github: GitHub is not connected or not set up (#258); paused: the owner paused the worker; human_approval through auth_runway: the Gate check that failed (auth_runway is the sign-in, also when signed out); base_commit: the repo's default branch could not be read yet, retried every tick; reusable_sandbox: no longer sent (#315: a run joins the shared Sandbox or gets its own, never waiting)"
           },
           "caption": {
             "type": "string",
@@ -6714,7 +6714,7 @@
               }
             ],
             "title": "Waiting For Sandbox",
-            "description": "A queued run waits for this reusable Sandbox (#290): another run is using it (runs share it one at a time), or it is still being created. Show \"Waiting for Sandbox <name>\"; null otherwise"
+            "description": "Always null since #315: a run joins the shared Sandbox when it is available and otherwise gets a Sandbox of its own; it never waits for one (#290 sent the name of a busy one here)"
           },
           "chat": {
             "anyOf": [
@@ -6963,7 +6963,7 @@
           "create_blocked_reason"
         ],
         "title": "SandboxSettingsView",
-        "description": "The global Sandbox setting (#290): a new Sandbox for each run (the default), or reuse one.\n\n**\"Prefer same Sandbox when available\" (#312) is ``mode``:** on is ``reuse`` (with\n``sandbox_name``, the selected PartyFact Sandbox), off is ``new_each_run``. Once the #312\nbackend lands, a new run joins that Sandbox in its own folder, with its own Omni session,\nwhile it is available, and otherwise gets its own new Sandbox, never waiting for another\nrun. Until then runs in it take turns (``RunView.waiting_for_sandbox``).\n\nEvery mutating reply (``PUT /api/sandboxes/setting``, ``POST /api/sandboxes``, ``POST\n/api/sandboxes/{name}/stop``, ``DELETE /api/sandboxes/{name}``) is this view."
+        "description": "The global Sandbox setting (#290): a new Sandbox for each run (the default), or reuse one.\n\n**\"Prefer same Sandbox when available\" (#312) is ``mode``:** on is ``reuse`` (with\n``sandbox_name``, the selected PartyFact Sandbox), off is ``new_each_run``. A new run joins\nthat Sandbox in its own folder, with its own Omni session, while it is available\n(``ReusableSandboxView.active_runs`` below ``capacity``, and enough of its 24 h left), and\notherwise gets its own new Sandbox, never waiting for another run (#315).\n\nEvery mutating reply (``PUT /api/sandboxes/setting``, ``POST /api/sandboxes``, ``POST\n/api/sandboxes/{name}/stop``, ``DELETE /api/sandboxes/{name}``) is this view."
       },
       "SandboxesReadout": {
         "properties": {

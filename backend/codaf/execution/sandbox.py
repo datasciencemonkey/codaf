@@ -52,6 +52,13 @@ has its own work dir, kept. Every cleanup path (failure, timeout, cancel, the wo
 reconcile) only ends the attempt: it ends every process of the run, its Omni host included, and
 clears Python's user site.
 
+**Shared Sandboxes** (#315, ``use_reusable(box, join=True)``): with other runs in it, a run joins
+as its own worker: its own work dir, branch, Omni host (its own data dir and name) and session.
+It never starts, restarts or hardens the Sandbox again (it fails if it finds it so), and its
+prepare resets nothing and gives it skills of its own; every check, the hardening's included,
+stays. Ending a run there kills only its own processes unless it was the last
+(``codaf.worker.boxes.SharedBoxes.end_run``).
+
 Private-repo bundles (§8) and signed-out OBO runs (§6.4) are deferred past v1.
 """
 
@@ -85,6 +92,7 @@ from codaf.execution.reusable import (
     Hardening,
     ReusableBox,
     reused_reset_argv,
+    run_end_argv,
 )
 from codaf.execution.sandbox_sdk import (
     RunFolderReader,
@@ -206,6 +214,9 @@ fail() {
 }
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 mkdir -p "$run_folder" || exit 2
+# #315: the launcher, its clone and the wrapper work in the run's work dir (the repo's parent),
+# which is how the end of a run in a shared Sandbox finds them
+cd -- "${work%/*}" || fail no_work_dir 2
 git -c core.hooksPath=/dev/null clone --quiet -- "$url" "$work" || fail clone_failed 3
 if [ -n "$wip" ]; then
   git -C "$work" -c core.hooksPath=/dev/null -c transfer.fsckObjects=true fetch --quiet \\
@@ -429,7 +440,7 @@ def agent_argv(prepared: PreparedWorker, prompt: str) -> list[str]:
         "--setting-sources=",
         "--strict-mcp-config",
         "--plugin-dir",
-        CLAUDE_SKILLS_PLUGIN_DIR,
+        prepared.skills_plugin_dir,  # the Sandbox's, or the run's own in a shared one (#315)
         "--permission-mode",
         "bypassPermissions",
     ]
@@ -548,6 +559,18 @@ class SandboxTarget:
         self._box: ReusableBox | None = None
         self.box_hardening: Hardening | None = None
         self.box_retire: tuple[str, str] | None = None
+        # #315: other runs are in the box (join), this attempt prepares it alone (exclusive:
+        # its reset or restart must not meet a joining run), and the worker's shared-Sandbox
+        # view that decides how a run there ends
+        self._join = False
+        self.box_exclusive = False
+        # A joining run found the box's guardrails unconfirmed while the platform said nothing
+        # changed: the runs in it are in an unhardened Sandbox (the worker closes their chats)
+        self.box_unconfirmed = False
+        # This attempt prepared the box alone and passed every check (its reset ran)
+        self.box_confirmed = False
+        self._peers: Any = None
+        self._prepared: PreparedWorker | None = None
         # #313: the result opened the worker's chat: the wrapper (``worker_pid``) lives on
         self.chat_open = False
         # Omnigent sessions run claude-native only, and the session link needs the `?o=` id.
@@ -566,11 +589,39 @@ class SandboxTarget:
                 "Omnigent client; this run runs headless"
             )
 
-    def use_reusable(self, box: ReusableBox) -> None:
-        """#290: run in ``box`` (the owner's ready reusable Sandbox): never create, never delete."""
+    def use_reusable(self, box: ReusableBox, *, join: bool = False) -> None:
+        """#290: run in ``box`` (the owner's ready reusable Sandbox): never create, never delete.
+        ``join`` (#315): other runs are in it; otherwise this run prepares it on its own."""
         if box.hardening is None:
             raise ValueError(f"reusable Sandbox {box.name} has no hardening yet")
+        if join and not self.can_join:
+            raise ValueError("only a Claude run joins a shared Sandbox")
         self._box = box
+        self._join = join
+        self.box_exclusive = not join
+
+    @property
+    def can_join(self) -> bool:
+        """#315: a Claude run (headless or omni) can share a Sandbox; Codex reads the one
+        ``~/.agents/skills``."""
+        return self._harness is AgentHarness.CLAUDE
+
+    @property
+    def client(self) -> SandboxClient:
+        return self._client
+
+    def box_drifted(self, box: ReusableBox) -> bool:
+        """#315: this PartyFact, with its settings now, would install other root files in
+        ``box`` than its hardening did (a redeploy changed the hooks or the bootstrap)."""
+        drifted = getattr(self._prepare_slot, "drifted", None)
+        if box.hardening is None or not callable(drifted):
+            return False
+        return bool(drifted(box.hardening, sandbox_id=box.sandbox_id, workspace_host=self._host))
+
+    def set_box_peers(self, peers: Any) -> None:
+        """#315: the worker's ``SharedBoxes``; without it a run in a shared Sandbox ends alone
+        and never resets the whole Sandbox."""
+        self._peers = peers
 
     @property
     def reusable_box(self) -> ReusableBox | None:
@@ -745,9 +796,14 @@ class SandboxTarget:
             approved_commands=self._resume.approved_commands if self._resume else (),
         )
         if self._box is not None:
-            prepared = await self._prepare_in_reused(handle, attempt)
+            try:
+                prepared = await self._prepare_in_reused(handle, attempt)
+            finally:
+                self.box_exclusive = False  # #315: from now on other runs may join it
+            self.box_confirmed = not self._join
         else:
             prepared = await self._prepare_new(handle, attempt)
+        self._prepared = prepared
         self._mark(AttemptState.PREPARED)
         try:
             await self._bounded(handle, "launch", self._launch(handle, prepared, run_bundle_dir))
@@ -856,6 +912,8 @@ class SandboxTarget:
             )
         sid = handle.sandbox_id
         hardening = box.hardening
+        if self._join:
+            return await self._join_steps(sid, attempt, check, prepare, hardening)
         try:
             # Stopped (a Stop, the 24 h cap, or anyone's call): start it again
             restarted = await self._ensure_running(sid, box.name)
@@ -876,13 +934,56 @@ class SandboxTarget:
                 hardening = await self._harden_again(sid, attempt, harden, hardening)
             return await prepare(self._client, attempt, hardening)
         except HardeningFailedError as exc:
-            if not isinstance(exc.__cause__, SandboxClientError):  # not a Sandbox API hiccup
-                self.box_retire = (
-                    reusable.STATUS_FAILED,
-                    f"Its guardrails could not be confirmed before run {attempt.run_id} "
-                    f"({exc.detail or 'hardening_failed'}), so PartyFact no longer runs in it",
-                )
+            self._guardrails_failed(attempt, exc)
+            raise
+
+    def _guardrails_failed(self, attempt: WorkerAttempt, exc: HardeningFailedError) -> None:
+        """The box's guardrails could not be confirmed: PartyFact stops running in it, unless
+        that was a Sandbox API hiccup."""
+        if not isinstance(exc.__cause__, SandboxClientError):
+            self.box_retire = (
+                reusable.STATUS_FAILED,
+                f"Its guardrails could not be confirmed before run {attempt.run_id} "
+                f"({exc.detail or 'hardening_failed'}), so PartyFact no longer runs in it",
+            )
+            self._changed()
+
+    async def _join_steps(
+        self, sid: str, attempt: WorkerAttempt, check: Any, prepare: Any, hardening: Hardening
+    ) -> PreparedWorker:
+        """#315: other runs work in it, so it is never started, restarted or hardened again
+        here; one that stopped, restarted or drifted since the dispatch fails this run."""
+        info = await self._client.get(sid)
+        if info is None:
+            self._retire(reusable.STATUS_RETIRED, reusable.GONE)
+        unchanged = (
+            info.state is SandboxState.RUNNING
+            and info.updated_at == hardening.platform_updated_at
+        )
+        try:
+            state = await check(self._client, attempt, hardening) if unchanged else "restarted"
+        except HardeningFailedError as exc:
+            # Changed guardrails with sudo gone, not a Sandbox API hiccup: unconfirmed
+            self.box_unconfirmed = unchanged and not isinstance(exc.__cause__, SandboxClientError)
+            self._guardrails_failed(attempt, exc)
+            raise
+        if state != "intact":
+            # Another boot, or sudo back, though the platform says it did not stop: the runs in
+            # it work in an unhardened Sandbox. A drift (a redeploy since the dispatch) is not
+            # that: open chats keep the guardrails they started with.
+            if unchanged and state == "restarted":
+                self.box_unconfirmed = True
                 self._changed()
+            raise SandboxRunError(
+                "shared_sandbox_changed",
+                f"Sandbox {sid} stopped, restarted or changed as this run joined it. Retry it: "
+                "the next run gets a Sandbox of its own, or hardens this one again once it is "
+                "empty",
+            )
+        try:
+            return await prepare(self._client, attempt, hardening, join=True)
+        except HardeningFailedError as exc:
+            self._guardrails_failed(attempt, exc)
             raise
 
     async def _harden_again(
@@ -977,7 +1078,8 @@ class SandboxTarget:
                 "workspace_host": self._host,
                 "workspace_id": self._workspace_id,
                 "host_id": host_id,
-                "host_name": sid,
+                # #315: unique per host: a host that takes another's name takes its row (#311)
+                "host_name": omni.host_name(sid, host_id),
             }
             manifest["chat"] = {"max_seconds": CHAT_MAX_SECONDS}  # #313
             self.attempt.omni_host_id = host_id
@@ -1194,8 +1296,13 @@ class SandboxTarget:
                             "poll_failed", f"Sandbox polling failed: {exc}"
                         ) from exc
                 await self._sleep(OMNI_POLL_SECONDS)
+            plugin = self._prepared.skills_plugin_dir if self._prepared is not None else None
+            extra = (
+                {"plugin_dir": plugin} if plugin and plugin != CLAUDE_SKILLS_PLUGIN_DIR else {}
+            )
             session_id = await sessions.open_session(
-                host_id=host_id, workspace=f"{work}/repo", title=f"PartyFact run {handle.run_id}"
+                host_id=host_id, workspace=f"{work}/repo", title=f"PartyFact run {handle.run_id}",
+                **extra,  # #315: a joined run's own skills
             )
         except omni.OmniSessionError as exc:
             raise SandboxRunError(exc.failure_reason, str(exc)) from None
@@ -1270,7 +1377,7 @@ class SandboxTarget:
         if not handle.sandbox_id:
             return
         if self._box is not None:
-            await self._end_in_reused(handle.sandbox_id)
+            await self._end_in_reused(handle.sandbox_id, handle.run_id)
             return
         await self._client.delete(handle.sandbox_id)
         if self.attempt is not None:
@@ -1278,14 +1385,21 @@ class SandboxTarget:
             self.attempt.deleted_at = self.attempt.deleted_at or now
             self.attempt.ended_at = self.attempt.ended_at or now
 
-    async def _end_in_reused(self, sandbox_id: str) -> None:
+    async def _end_in_reused(self, sandbox_id: str, run_id: str) -> None:
         """#290: a reusable Sandbox is never deleted. The attempt ends and its host stops: every
-        process of the run (the Omni host included) is ended and Python's user site cleared, so
-        the next boot starts clean. Best effort: the next run's prepare does both again."""
+        process of the run (the Omni host included) is ended. #315: only the run's own while
+        other runs are in it; the last one's end also ends everything else and clears Python's
+        user site, so the next boot starts clean. Best effort: the next run's prepare does both
+        again once it is empty."""
+        host_id = self.attempt.omni_host_id if self.attempt is not None else None
         try:
             info = await self._client.get(sandbox_id)
             if info is not None and info.state is SandboxState.RUNNING:
-                await self._client.exec(sandbox_id, reused_reset_argv("end"), timeout_seconds=30)
+                if self._peers is not None:
+                    await self._peers.end_run(self._client, sandbox_id, run_id, host_id)
+                else:  # nobody to ask who else is in it: never every process
+                    await self._client.exec(sandbox_id, run_end_argv(run_id, host_id),
+                                            timeout_seconds=30)
         except Exception as exc:  # noqa: BLE001 - the next run's prepare resets it again
             logger.warning("Could not end the run in Sandbox %s (%s)", sandbox_id,
                            type(exc).__name__)

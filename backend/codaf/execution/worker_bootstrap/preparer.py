@@ -68,6 +68,7 @@ from codaf.interfaces.worker import (
     AGENT_BINARIES,
     BOOTSTRAP_SCRIPT_PATH,
     BOOTSTRAP_SENTINEL_PATH,
+    CLAUDE_SKILLS_PLUGIN_DIR,
     SKILLS_PLUGIN_HOME_RELATIVE,
     SKILLS_PLUGIN_NAME,
     AgentHarness,
@@ -76,6 +77,7 @@ from codaf.interfaces.worker import (
     PreparedWorker,
     WorkerAttempt,
     ensure_preflight_passed,
+    run_skills_plugin_dir,
 )
 from codaf.skills.archive import AddedSkill, SkillsArchive, build_worker_skills_archive
 
@@ -137,6 +139,18 @@ SKILLS_SH = (
     # No names (the pack off, nothing added): `find` alone would list the whole dir
     '(cd "$d" && { [ $# -eq 0 ] || find "$@" -type f -exec sha256sum {} +; }); done'
 )
+# #315, as sandbox-agent, for a run joining a shared Sandbox: $1 sha256, $2 staged tar, $3 the run's
+# own plugin dir (``run_skills_plugin_dir``), then the skill names. Nothing shared is touched.
+RUN_SKILLS_SH = (
+    'set -eu; umask 022; sum=$1; tar_path=$2; p=$3; shift 3; '
+    'printf "%s  %s\\n" "$sum" "$tar_path" | sha256sum -c --status; '
+    'rm -rf -- "$p"; mkdir -p "$p/skills" "$p/.claude-plugin"; '
+    'tar -x -z -f "$tar_path" -C "$p/skills" --no-same-owner --no-same-permissions; '
+    'rm -f -- "$tar_path"; '
+    f"printf '%s' '{_SKILLS_PLUGIN_MANIFEST}' > \"$p/.claude-plugin/plugin.json\"; "
+    'echo "DIR $p/skills"; '
+    '(cd "$p/skills" && { [ $# -eq 0 ] || find "$@" -type f -exec sha256sum {} +; })'
+)
 DISCOVER_WAREHOUSE_PY = """
 import json, subprocess, sys, urllib.request
 host, cli = sys.argv[1], sys.argv[2]
@@ -188,14 +202,17 @@ def _manifest_sha256(plan: BootstrapPlan) -> str:
     return hashlib.sha256(manifest.content).hexdigest()
 
 
-def check_skills_listing(listing: str, archive: SkillsArchive) -> None:
-    """``SKILLS_SH``'s output must list exactly the archive's files, by hash, in both dirs."""
+def check_skills_listing(
+    listing: str, archive: SkillsArchive, dirs: tuple[str, ...] = SKILL_DIRS
+) -> None:
+    """``SKILLS_SH``'s output must list exactly the archive's files, by hash, in both dirs (in
+    ``dirs``: ``RUN_SKILLS_SH``'s one, #315)."""
     want = {hashlib.sha256(data).hexdigest() + "  " + rel for rel, data in archive.files.items()}
     seen: dict[str, set[str]] = {}
     current: str | None = None
     for line in listing.splitlines():
         if line.startswith("DIR "):
-            current = next((d for d in SKILL_DIRS if line.endswith(f"/{d}")), None)
+            current = next((d for d in dirs if line.endswith(f"/{d}")), None)
             if current is None or current in seen:
                 raise ValueError("unexpected skills directory in the listing")
             seen[current] = set()
@@ -203,7 +220,7 @@ def check_skills_listing(listing: str, archive: SkillsArchive) -> None:
             seen[current].add(line)
         elif line:
             raise ValueError("skills listing has a line before its directory")
-    for d in SKILL_DIRS:
+    for d in dirs:
         if seen.get(d) != want:
             raise ValueError(f"skills do not match in ~/{d}")
 
@@ -311,13 +328,23 @@ class SandboxWorkerPreparer:
         return await self._mapped(attempt, [], state())
 
     async def prepare_reused(
-        self, sandbox_client: SandboxClient, attempt: WorkerAttempt, hardening: Hardening
+        self, sandbox_client: SandboxClient, attempt: WorkerAttempt, hardening: Hardening,
+        *, join: bool = False,
     ) -> PreparedWorker:
-        """Prepare ``attempt`` (a run) in a reused Sandbox whose ``hardening`` is intact."""
+        """Prepare ``attempt`` (a run) in a reused Sandbox whose ``hardening`` is intact.
+
+        ``join`` (#315): other runs are active in it. Every check stays (same boot, no drift,
+        the installed files, so ``hardening_present()`` holds, the preflight, the work dir), but
+        nothing another run uses changes: no reset (it ends every process and clears Python's
+        user site and the skill dirs), no shared skills or home config. The run gets its own
+        skills plugin. Claude only: Codex reads the one ``~/.agents/skills``.
+        """
         if attempt.approved_commands:
             raise HardeningFailedError(
                 attempt.attempt_id, (), "approved commands are installed as root: a new Sandbox"
             )
+        if join and attempt.harness is not AgentHarness.CLAUDE:
+            raise ValueError("only a Claude run joins a shared Sandbox")
         own = self._shared_attempt(attempt, hardening)
         checks: list[PreflightCheck] = []
 
@@ -331,12 +358,18 @@ class SandboxWorkerPreparer:
             checks.extend(await run_preflight(sandbox_client, attempt.sandbox_id))
             ensure_preflight_passed(attempt, tuple(checks))
             await self._check_workdir(sandbox_client, attempt)
+            if join:
+                await self._install_skills(sandbox_client, attempt, own_plugin=True)
+                return
             await self._reset_reused(sandbox_client, attempt, "start")
             await self._user_steps(sandbox_client, attempt)
 
         await self._mapped(attempt, checks, steps())
         return PreparedWorker(
-            attempt=attempt, preflight=tuple(checks), agent_binary=AGENT_BINARIES[attempt.harness]
+            attempt=attempt, preflight=tuple(checks), agent_binary=AGENT_BINARIES[attempt.harness],
+            skills_plugin_dir=(
+                run_skills_plugin_dir(attempt.run_id) if join else CLAUDE_SKILLS_PLUGIN_DIR
+            ),
         )
 
     @staticmethod
@@ -351,6 +384,16 @@ class SandboxWorkerPreparer:
             run_folder=hardening.run_folder,
             shared_sandbox=True,
         )
+
+    def drifted(self, hardening: Hardening, *, sandbox_id: str, workspace_host: str) -> bool:
+        """#315: whether a reusable Sandbox's guardrails are another PartyFact's, without a
+        call into it (the worker asks before a run joins one)."""
+        own = WorkerAttempt(
+            run_id=hardening.run_id, attempt_id=hardening.attempt_id, sandbox_id=sandbox_id,
+            harness=AgentHarness.CLAUDE, workspace_host=workspace_host,
+            run_folder=hardening.run_folder, shared_sandbox=True,
+        )
+        return self._drifted(own, hardening)
 
     def _drifted(self, own: WorkerAttempt, hardening: Hardening) -> bool:
         """This PartyFact, with its settings now, would install other root files."""
@@ -523,7 +566,9 @@ class SandboxWorkerPreparer:
         if out != "PF_OK":
             self._fail(attempt, f"worker work dir is not writable by the agent: {_short(out)}")
 
-    async def _install_skills(self, client: SandboxClient, attempt: WorkerAttempt) -> None:
+    async def _install_skills(
+        self, client: SandboxClient, attempt: WorkerAttempt, *, own_plugin: bool = False
+    ) -> None:
         extra: tuple[AddedSkill, ...] = ()
         if self.added_skills is not None:
             try:
@@ -540,10 +585,18 @@ class SandboxWorkerPreparer:
         archive = build_worker_skills_archive(attempt.track, extra, builtin=builtin)
         staged = skills_staging_path(attempt.attempt_id)
         await client.upload(attempt.sandbox_id, staged, archive.data, mode=0o600)
-        argv = ("/bin/sh", "-c", SKILLS_SH, "pf-skills", archive.sha256, staged, *archive.skills)
+        if own_plugin:  # #315: the run's own plugin dir, nothing shared
+            plugin = run_skills_plugin_dir(attempt.run_id)
+            argv = ("/bin/sh", "-c", RUN_SKILLS_SH, "pf-run-skills", archive.sha256, staged,
+                    plugin, *archive.skills)
+            dirs = (f"{plugin.removeprefix(fixed_files.WORKER_HOME + '/')}/skills",)
+        else:
+            argv = ("/bin/sh", "-c", SKILLS_SH, "pf-skills", archive.sha256, staged,
+                    *archive.skills)
+            dirs = SKILL_DIRS
         out = await self._exec(client, attempt, argv, "skills install")
         try:
-            check_skills_listing(out, archive)
+            check_skills_listing(out, archive, dirs)
         except ValueError as exc:
             self._fail(attempt, str(exc))
 

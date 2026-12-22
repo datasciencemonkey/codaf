@@ -117,9 +117,12 @@ def _stub_bin(tmp_path: Path, groups: str = "sandbox-agent root docker") -> Path
 
 
 def _run(tmp_path: Path, text: str) -> subprocess.CompletedProcess[str]:
+    """As the Sandbox runs it: a file (``bash <path>``); the script is over one argv's 128 KiB."""
     path_env = f"{tmp_path / 'bin'}:/usr/bin:/bin"
+    path = tmp_path / "pf-bootstrap.sh"
+    path.write_text(text, encoding="utf-8")
     return subprocess.run(  # noqa: S603
-        [BASH, "-c", text], env={"PATH": path_env}, capture_output=True, text=True, check=False
+        [BASH, str(path)], env={"PATH": path_env}, capture_output=True, text=True, check=False
     )
 
 

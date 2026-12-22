@@ -113,6 +113,10 @@ Probe: `pf-spike-290-probe-*`, persistence on, deleted after.
 
 ## A run in a reused Sandbox
 1. **Dispatch.** The worker reads the run owner's setting.
+   - **Superseded by #315** (`shared-sandbox-315.md`): runs share it, each its own worker, and
+     a run that cannot join gets a Sandbox of its own; nothing waits. What follows about one
+     run at a time, the hold and `waiting_for_sandbox`, and the end reset of every run, is #290
+     history.
    - A run waits, queued, while another run holds the Sandbox: dispatched, running or
      publishing in it (in Lakebase or in memory), being cancelled, or the Sandbox is still
      `creating`. `RunView.waiting_for_sandbox` gives its name.

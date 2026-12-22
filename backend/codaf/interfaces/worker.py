@@ -75,9 +75,19 @@ OMNI_HOST_PATH = f"{PARTYFACT_BIN_DIR}:/usr/local/bin:/usr/bin:/bin"  # every en
 SKILLS_PLUGIN_HOME_RELATIVE = ".pf-skills-plugin"
 SKILLS_PLUGIN_NAME = "partyfact-skills"
 CLAUDE_SKILLS_PLUGIN_DIR = f"/home/{WORKER_USER}/{SKILLS_PLUGIN_HOME_RELATIVE}"
+# #315: a run that joins a shared Sandbox gets its own skills plugin (``skills/`` in it), so no
+# run changes the skills of another active run. Not under ~/.partyfact either (see above).
+RUN_SKILLS_PLUGINS_RELATIVE = ".pf-skills-runs"
 
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
 _USER_RE = re.compile(r"^[A-Za-z0-9@._+-]{1,255}$")
+
+
+def run_skills_plugin_dir(run_id: str) -> str:
+    """#315: the skills plugin of a run that joined a shared Sandbox."""
+    if not _ID_RE.fullmatch(run_id):
+        raise ValueError(f"unsafe run_id for a skills dir: {run_id!r}")
+    return f"/home/{WORKER_USER}/{RUN_SKILLS_PLUGINS_RELATIVE}/{run_id}"
 
 
 class AgentHarness(StrEnum):
@@ -244,9 +254,16 @@ class PreparedWorker:
     preflight: tuple[PreflightCheck, ...]
     agent_binary: str
     run_as_user: str = WORKER_USER
+    # Where claude loads the worker skills from (``--plugin-dir``): the Sandbox's own, or the
+    # run's own when it joined a shared Sandbox (#315)
+    skills_plugin_dir: str = CLAUDE_SKILLS_PLUGIN_DIR
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "preflight", tuple(self.preflight))
+        if self.skills_plugin_dir not in {
+            CLAUDE_SKILLS_PLUGIN_DIR, run_skills_plugin_dir(self.attempt.run_id)
+        }:
+            raise ValueError("skills_plugin_dir must be the Sandbox's or this run's own")
         problem = _preflight_problem(self.preflight)
         if problem is not None:
             raise ValueError(f"PreparedWorker requires a passed preflight: {problem}")

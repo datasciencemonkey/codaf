@@ -93,6 +93,9 @@ SANDBOX_STOPPED = "The Sandbox stopped, so the chat closed."
 SANDBOX_DELETED = "You deleted the Sandbox, so its chats closed."
 SANDBOX_STOPPED_BY_OWNER = "You stopped the Sandbox, so its chats closed."
 WORKER_STOPPED = "The worker stopped, so the chat closed."
+SANDBOX_UNCONFIRMED = (  # #315: a run joining its shared Sandbox could not confirm its guardrails
+    "PartyFact could no longer confirm the guardrails of its shared Sandbox, so the chat closed."
+)
 STOPPED_IN_OMNI = "The chat was stopped in Omni, so it closed."
 SIGN_IN_EXPIRED = (
     "The sign-in ran out while the chat was open, so it closed. Sign in again to start a new run."
@@ -142,6 +145,7 @@ class _Chat:
     final_push_pending: bool
     issue_number: int
     base_sha: str
+    omni_host_id: str | None = None  # #315: its worker's host, to end only it in a shared one
 
 
 _CHATS_SQL = """
@@ -151,9 +155,11 @@ _CHATS_SQL = """
            c.tree_base_sha, c.tree_base_worker_head, c.follow_up_prs, c.pushes_stopped,
            c.blocked_seen, c.push_held_reason, c.worker_busy, c.repo, c.base_branch, c.title,
            c.ticket_paths, c.allowed_paths, c.last_bundle_sha256, c.final_push_pending,
-           r.issue_number, r.base_sha
+           r.issue_number, r.base_sha, a.omni_host_id
     FROM codaf.run_chats c
     JOIN codaf.runs r ON r.run_id = c.run_id
+    LEFT JOIN codaf.sandbox_attempts a
+      ON a.sandbox_id = c.sandbox_id AND a.attempt_id = c.attempt_id
     WHERE c.state IN ('open', 'closing') OR c.final_push_pending
 """
 
@@ -175,6 +181,7 @@ def _chat_from(row: Any) -> _Chat:
         base_branch=str(row[26]), title=str(row[27]), ticket_paths=list(row[28]),
         allowed_paths=list(row[29]), last_sha=row[30], final_push_pending=bool(row[31]),
         issue_number=int(row[32]), base_sha=str(row[33]),
+        omni_host_id=str(row[34]) if row[34] else None,
     )
 
 
@@ -243,10 +250,11 @@ def blocked_total(data: dict[str, Any] | None) -> int:
 class _Link:
     """The chat's Sandbox and run folder, through the dispatcher's client and reader."""
 
-    def __init__(self, dispatcher: Any, chat: _Chat) -> None:
+    def __init__(self, dispatcher: Any, chat: _Chat, boxes: Any = None) -> None:
         self.client = dispatcher.client
         self.reader = dispatcher.run_folder_reader
         self.chat = chat
+        self.boxes = boxes
         self.folder = run_folder_path(dispatcher.owner_workspace_user, chat.run_id)
 
     async def running(self) -> bool | None:
@@ -278,14 +286,21 @@ class _Link:
         await self.client.upload(self.chat.sandbox_id, path, b"{}", mode=0o644)
 
     async def end(self, running: bool | None) -> bool:
-        """Delete the run's own Sandbox (True), or end this run in the reused one (False)."""
+        """Delete the run's own Sandbox (True), or end this run in the reused one (False): only
+        its processes while other runs are in it (#315)."""
         if not self.chat.reusable:
             await self.client.delete(self.chat.sandbox_id)
             return True
         if running:  # never start a stopped one to end a run that is not in it any more
-            await self.client.exec(
-                self.chat.sandbox_id, reusable.reused_reset_argv("end"), timeout_seconds=30
-            )
+            chat = self.chat
+            if self.boxes is not None:
+                await self.boxes.end_run(self.client, chat.sandbox_id, chat.run_id,
+                                         chat.omni_host_id)
+            else:
+                await self.client.exec(
+                    chat.sandbox_id, reusable.run_end_argv(chat.run_id, chat.omni_host_id),
+                    timeout_seconds=30,
+                )
         return False
 
 
@@ -357,6 +372,8 @@ class ChatKeeper:
             and isinstance(record, SandboxAttemptRecord)
             and self._dispatcher() is not None
             and getattr(self._w._publisher, "push_update", None) is not None
+            # #315: never in a shared Sandbox whose guardrails a joining run found unconfirmed
+            and record.sandbox_id not in getattr(getattr(self._w, "_boxes", None), "suspect", ())
         )
 
     async def open(
@@ -648,7 +665,7 @@ class ChatKeeper:
         chat = next((c for c in await self._load() if c.run_id == run_id), None)
         if chat is None or chat.state != "closing" or dispatcher is None:
             return
-        link = _Link(dispatcher, chat)
+        link = _Link(dispatcher, chat, getattr(self._w, "_boxes", None))
         running: bool | None = None
         last_seq: int | None = None
         try:

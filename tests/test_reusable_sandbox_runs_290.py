@@ -1,9 +1,10 @@
-"""TDD (#290): runs in the owner's reusable Sandbox, one at a time, and it is never deleted.
+"""TDD (#290): runs in the owner's reusable Sandbox, and it is never deleted.
 
 Real embedded Postgres + ``InMemorySandboxClient`` (no live Sandboxes), with the worker and the
 SDK dispatcher of #139. The owner's setting reuses ``BOX``, a Sandbox PartyFact created and
 hardened. Every path that ends an attempt (finishing, failing, timing out, cancel, the worker's
-stop, a stall, a restart's recovery, the reaper) is pinned to leave it in place.
+stop, a stall, a restart's recovery, the reaper) is pinned to leave it in place. Runs sharing it
+(#315) are in ``test_shared_sandbox_runs_315.py``.
 """
 
 from __future__ import annotations
@@ -25,7 +26,6 @@ from tests.test_worker_sandbox_dispatch_139 import (
 )
 
 from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
-from codaf.db.pool import acquire_connection as worker_conn
 from codaf.db.repos import FactoryConfig, FactoryRepo, RunEventRepo
 from codaf.execution import approvals, reusable
 from codaf.execution import sandbox as sandbox_mod
@@ -154,53 +154,6 @@ def _kept(rig: _Rig, attempts: list[dict[str, Any]]) -> None:
     assert rig.client.deleted_reusable == []
     mine = [a for a in attempts if a["sandbox_id"] == BOX]
     assert mine and all(a["deleted_at"] is None for a in mine)
-
-
-async def test_runs_reuse_the_owners_sandbox_one_at_a_time_and_it_is_kept(
-    pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any
-) -> None:
-    await _seed(db_conn, 7, 8)
-    rig = _Rig(prepare=_ReusePrepare(), result={"status": "failed", "exit_code": 1})
-    await _reuse(db_conn, rig)
-    worker = await _worker(pg_dsn, db_conn, rig, tmp_path)
-    try:
-        t1 = await worker.tick()
-        assert t1["dispatched_runs"] == ["run_7"]  # run_8 waits for the Sandbox
-        assert (await _run(db_conn, "run_8"))[0] == "queued"
-        assert (await _run(db_conn, "run_7"))[2:] == (BOX, BOX)
-        assert await reusable.waiting_for(db_conn) == {OWNER: BOX}
-        assert worker.holds()["run_8"].check == "reusable_sandbox"  # #302: RunView.held_reason
-
-        await _settle(worker)
-        t2 = await worker.tick()  # run_7 ends, then run_8 goes to the same Sandbox
-        assert t2["dispatched_runs"] == ["run_8"]
-        assert "run_8" not in worker.holds()
-        assert (await _run(db_conn, "run_8"))[2] == BOX
-        await _settle(worker)
-        await worker.tick()
-
-        # A run still being cancelled holds it too: its reset must not hit the next run
-        box = await reusable.get_box_by_id(db_conn, BOX)
-        assert box is not None
-        async with worker_conn(db_conn) as db:
-            worker._cancelling_boxes["run_x"] = BOX
-            assert await worker._box_busy(db, box)
-            worker._cancelling_boxes.clear()
-            assert not await worker._box_busy(db, box)
-
-        attempts = await _attempts(db_conn)
-        assert [a["run_id"] for a in attempts] == ["run_7", "run_8"]
-        _kept(rig, attempts)
-        assert rig.prepare.calls == ["check", f"prepare:{HARDENING.attempt_id}"] * 2
-        assert _resets(rig) == ["end", "end"]  # each attempt ended, its host stopped
-        launches = [c.argv for c in rig.client.exec_calls if "pf-launch" in c.argv]
-        assert [a[11] for a in launches] == [
-            "/home/sandbox-agent/.partyfact/run_7/repo",
-            "/home/sandbox-agent/.partyfact/run_8/repo",
-        ]
-    finally:
-        await worker.stop()
-    _kept(rig, await _attempts(db_conn))
 
 
 @pytest.mark.parametrize(

@@ -124,7 +124,7 @@ async def test_omni_upgrades_ug_before_the_hardening_and_hands_the_wrapper_its_h
     assert record is not None and record.omni_host_id is not None
     assert manifest["omni"] == {
         "workspace_host": HOST, "workspace_id": WSID, "host_id": record.omni_host_id,
-        "host_name": record.sandbox_id,
+        "host_name": f"{record.sandbox_id}-{record.omni_host_id[:12]}",  # #315: unique
     }
     assert len(record.omni_host_id) == 32 and int(record.omni_host_id, 16) >= 0
 
