@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:ddcb6a31b2179911301479f78b0e0eab749a5051123699c7ba6b6496bbb21d86
+// shared/openapi.json sha256:589038b941d5a490f7f853237c8f095b75fdb3eecb152ef0b6adfa36a2251f20
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -1496,6 +1496,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/floor/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    /** @description Minutes east of UTC: a browser's -new Date().getTimezoneOffset() */
+                    utc_offset_minutes?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["FloorStatsView"];
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/floor/runs/{run_id}": {
         parameters: {
             query?: never;
@@ -2778,6 +2825,106 @@ export interface paths {
                 };
             };
         };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/runs/{run_id}/close": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    run_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["CloseRunRequest"] | null;
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["CloseRunReply"];
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/runs/{run_id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    run_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["WorkerMessageRequest"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["WorkerMessageView"];
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -4168,6 +4315,111 @@ export interface components {
             /** Enabled */
             enabled: boolean;
         };
+        /**
+         * ChatClosedView
+         * @description The run's chat closed (#312; live frame ``chat_closed``).
+         */
+        ChatClosedView: {
+            /** Run Id */
+            run_id: string;
+            /** At */
+            at: string;
+            /**
+             * Reason
+             * @description Why, in plain words: ChatView.closed_reason
+             */
+            reason: string;
+        };
+        /**
+         * ChatView
+         * @description The run's worker chat (#312). After its first task the run's Omni session stays live,
+         *     in the same folder and branch, until the owner closes the run, and each reply that changed
+         *     files is pushed to the same PR. One Omni session = one worker = one folder.
+         */
+        ChatView: {
+            /**
+             * State
+             * @description none: no chat yet or ever (queued, still on its first task, or it ended without one, as a failed run does). open: the first task ended without failing; the owner can keep chatting. closing: the app is making the final push and stopping this run's worker. closed: it was open and has ended, closed_reason says why
+             * @enum {string}
+             */
+            state: "none" | "open" | "closing" | "closed";
+            /** Opened At */
+            opened_at: string | null;
+            /**
+             * Closes At
+             * @description The latest it can stay open: its Sandbox's 24 h per-start cap. Null unless open
+             */
+            closes_at: string | null;
+            /**
+             * Closed Reason
+             * @description Why it closed, in plain words; app-written (the owner closed it, the Sandbox hit its 24 h cap or stopped, the worker died, the shared Sandbox was deleted, the sign-in ran out). Null unless closed
+             */
+            closed_reason: string | null;
+            /**
+             * Can Close
+             * @description POST /api/runs/{run_id}/close accepts it now
+             */
+            can_close: boolean;
+            /**
+             * Close Blocked Reason
+             * @description Why not, in plain words
+             */
+            close_blocked_reason: string | null;
+            /**
+             * Worker Busy
+             * @description true: the worker is mid-reply, so a message waits for it and Close asks first (it stops that reply and pushes only what the last finished reply left). Null: not known
+             */
+            worker_busy: boolean | null;
+            /**
+             * Can Message
+             * @description POST /api/runs/{run_id}/messages accepts it now: on a working run and on an open chat, while the worker is reachable
+             */
+            can_message: boolean;
+            /**
+             * Message Blocked Reason
+             * @description Why Message the worker is disabled, in plain words (starting, closed, Omni not reachable)
+             */
+            message_blocked_reason: string | null;
+            /** @description The owner's newest message to this worker, with how far it got */
+            latest_message: components["schemas"]["WorkerMessageView"] | null;
+            latest_reply: components["schemas"]["WorkerReplyView"] | null;
+            /**
+             * Last Push At
+             * @description When the app last pushed the chat's changes to the PR
+             */
+            last_push_at: string | null;
+            /**
+             * Push Held Reason
+             * @description Why the newest changes are not on the PR, in plain words: the bundle check failed, the PR changed on GitHub (ask the worker to pull it in), GitHub is disconnected, or the PR was closed without merging. Null when the PR is current
+             */
+            push_held_reason: string | null;
+            /**
+             * Follow Up Prs
+             * @description PRs opened after pr merged while the chat was open, oldest first; later pushes go to the newest
+             */
+            follow_up_prs: components["schemas"]["PullRequestLink"][];
+        };
+        /**
+         * CloseRunReply
+         * @description ``POST /api/runs/{run_id}/close`` (#312): the run's chat after the close.
+         */
+        CloseRunReply: {
+            /** Run Id */
+            run_id: string;
+            chat: components["schemas"]["ChatView"];
+        };
+        /**
+         * CloseRunRequest
+         * @description Close the run's chat.
+         */
+        CloseRunRequest: {
+            /**
+             * Stop Turn
+             * @description true: the owner confirmed closing while the worker is mid-reply (ChatView.worker_busy). Without it, a close then answers 409
+             * @default false
+             */
+            stop_turn: boolean;
+        };
         /** ConnectionsView */
         ConnectionsView: {
             owner: components["schemas"]["OwnerView"];
@@ -4231,6 +4483,16 @@ export interface components {
         DatabricksConnection: {
             background: components["schemas"]["DatabricksBackground"];
             flow: components["schemas"]["DeviceFlowView"] | null;
+        };
+        /** DayDone */
+        DayDone: {
+            /**
+             * Day
+             * @description YYYY-MM-DD, on the clock of the asked utc_offset_minutes
+             */
+            day: string;
+            /** Done */
+            done: number;
         };
         /**
          * DeviceFlowView
@@ -4426,6 +4688,46 @@ export interface components {
             /** Tps Ticket */
             tps_ticket?: string | null;
         };
+        /**
+         * FloorStatsView
+         * @description The Floor's status chart (#312): today's numbers and a 7-day trend, with the same for
+         *     each repo. The sections are the Floor's own (``RunView``'s docstring); archived runs are in
+         *     none of them.
+         */
+        FloorStatsView: {
+            /**
+             * In Work
+             * @description Runs in the Working section now
+             */
+            in_work: number;
+            /**
+             * Needs You
+             * @description Runs in the Needs you section now
+             */
+            needs_you: number;
+            /**
+             * Done Today
+             * @description The last day of done_per_day
+             */
+            done_today: number;
+            /**
+             * Done Per Day
+             * @description The last 7 days, oldest first, ending today. Done: the run shipped (a PR), counted on the day it shipped; archived runs still count
+             */
+            done_per_day: components["schemas"]["DayDone"][];
+            /** As Of */
+            as_of: string;
+            /**
+             * Utc Offset Minutes
+             * @description The clock the days are on, in minutes east of UTC (?utc_offset_minutes=, default 0: UTC); a browser sends -new Date().getTimezoneOffset()
+             */
+            utc_offset_minutes: number;
+            /**
+             * Repos
+             * @description Every repo with a run on the Floor or done in the 7 days, by name
+             */
+            repos: components["schemas"]["RepoFloorStats"][];
+        };
         /** GitHubConnection */
         GitHubConnection: {
             /**
@@ -4560,6 +4862,20 @@ export interface components {
             user_name: string;
             /** Display Name */
             display_name: string | null;
+        };
+        /**
+         * PrUpdatedView
+         * @description The app pushed the chat's changes to the run's PR (#312; live frame ``pr_updated``).
+         */
+        PrUpdatedView: {
+            /** Run Id */
+            run_id: string;
+            /** At */
+            at: string;
+            /** @description The PR it pushed to: pr, or a follow-up PR */
+            pr: components["schemas"]["PullRequestLink"];
+            /** @description That update's summary */
+            update: components["schemas"]["UpdateSummary"] | null;
         };
         /** PreferenceView */
         PreferenceView: {
@@ -4699,6 +5015,34 @@ export interface components {
              */
             note: string;
         };
+        /** RepoFloorStats */
+        RepoFloorStats: {
+            /**
+             * In Work
+             * @description Runs in the Working section now
+             */
+            in_work: number;
+            /**
+             * Needs You
+             * @description Runs in the Needs you section now
+             */
+            needs_you: number;
+            /**
+             * Done Today
+             * @description The last day of done_per_day
+             */
+            done_today: number;
+            /**
+             * Done Per Day
+             * @description The last 7 days, oldest first, ending today. Done: the run shipped (a PR), counted on the day it shipped; archived runs still count
+             */
+            done_per_day: components["schemas"]["DayDone"][];
+            /**
+             * Repo
+             * @description owner/name
+             */
+            repo: string;
+        };
         /**
          * RepoSummary
          * @description One repo's chip and lane header. Counts cover every run, whatever the filter.
@@ -4789,6 +5133,16 @@ export interface components {
              * @description DELETE /api/sandboxes/{name} accepts it: no run is using it and it is not being created. Deleting removes its files
              */
             can_delete: boolean;
+            /**
+             * Active Runs
+             * @description Runs in it now, open chats included (#312); null until the backend reports it
+             */
+            active_runs: number | null;
+            /**
+             * Capacity
+             * @description How many active runs it takes at once (4, #312): it is available to a new run only below this; null until the backend reports it
+             */
+            capacity: number | null;
         };
         /**
          * RunArchiveReply
@@ -4819,7 +5173,11 @@ export interface components {
             /** Deleted At */
             deleted_at: string;
         };
-        /** RunEndView */
+        /**
+         * RunEndView
+         * @description The run stream's last frame: the run will not change any more. A run whose chat is open
+         *     or closing (#312) gets it only after ``chat_closed``.
+         */
         RunEndView: {
             /** Run Id */
             run_id: string;
@@ -5004,6 +5362,13 @@ export interface components {
              * @description A queued run waits for this reusable Sandbox (#290): another run is using it (runs share it one at a time), or it is still being created. Show "Waiting for Sandbox <name>"; null otherwise
              */
             waiting_for_sandbox: string | null;
+            /** @description The worker chat (#312); null until the backend reports it */
+            chat: components["schemas"]["ChatView"] | null;
+            /**
+             * Updates
+             * @description One summary per update to the PR, newest first (#312); null until the backend reports them
+             */
+            updates: components["schemas"]["UpdateSummary"][] | null;
         };
         /**
          * RunsView
@@ -5058,6 +5423,12 @@ export interface components {
         /**
          * SandboxSettingsView
          * @description The global Sandbox setting (#290): a new Sandbox for each run (the default), or reuse one.
+         *
+         *     **"Prefer same Sandbox when available" (#312) is ``mode``:** on is ``reuse`` (with
+         *     ``sandbox_name``, the selected PartyFact Sandbox), off is ``new_each_run``. Once the #312
+         *     backend lands, a new run joins that Sandbox in its own folder, with its own Omni session,
+         *     while it is available, and otherwise gets its own new Sandbox, never waiting for another
+         *     run. Until then runs in it take turns (``RunView.waiting_for_sandbox``).
          *
          *     Every mutating reply (``PUT /api/sandboxes/setting``, ``POST /api/sandboxes``, ``POST
          *     /api/sandboxes/{name}/stop``, ``DELETE /api/sandboxes/{name}``) is this view.
@@ -5346,6 +5717,51 @@ export interface components {
             /** Run Ids */
             run_ids: string[];
         };
+        /**
+         * UpdateMatter
+         * @description One thing in an update that deserves a look. Computed by the app from the bundle it
+         *     checked and pushed, never taken from the worker's word.
+         */
+        UpdateMatter: {
+            /**
+             * Kind
+             * @description dependency: a dependency manifest or lockfile changed; migration: a database migration was added or changed; ci: a CI file changed; deletion: files were deleted; blocked_command: a guardrail blocked a command in this update
+             * @enum {string}
+             */
+            kind: "dependency" | "migration" | "ci" | "deletion" | "blocked_command";
+            /**
+             * Text
+             * @description One plain-words line, app-written ("Updates a dependency (httpx 0.27 -> 0.28)"). File and package names in it come from the repository: render as text
+             */
+            text: string;
+        };
+        /**
+         * UpdateSummary
+         * @description A human summary of one update to the PR: its first publish, or a push from the open chat
+         *     (#312). ``done`` and ``you`` come from the worker's ``summary.json``.
+         */
+        UpdateSummary: {
+            /**
+             * At
+             * @description When the update was pushed
+             */
+            at: string;
+            /**
+             * Done
+             * @description Untrusted: what the worker says it did
+             */
+            done: string | null;
+            /**
+             * You
+             * @description Untrusted: what the worker says the owner must do; null: nothing
+             */
+            you: string | null;
+            /**
+             * Matters
+             * @description Empty: nothing risky
+             */
+            matters: components["schemas"]["UpdateMatter"][];
+        };
         /** UpsertFactoryRequest */
         UpsertFactoryRequest: {
             /** Factory Id */
@@ -5371,6 +5787,64 @@ export interface components {
             input?: unknown;
             /** Context */
             ctx?: Record<string, never>;
+        };
+        /**
+         * WorkerMessageRequest
+         * @description A message from the owner to the run's worker.
+         */
+        WorkerMessageRequest: {
+            /** Text */
+            text: string;
+        };
+        /**
+         * WorkerMessageView
+         * @description One message the owner sent the run's worker from PartyFact (#312; ``POST
+         *     /api/runs/{run_id}/messages`` and live frame ``worker_message``).
+         *
+         *     The app posts it to that run's own Omni session as the owner, as it posts the task. Every
+         *     message is recorded on the run (who, when, its text), never with a token.
+         */
+        WorkerMessageView: {
+            /** Message Id */
+            message_id: string;
+            /** Run Id */
+            run_id: string;
+            /**
+             * Text
+             * @description What the owner sent, as sent; render as text
+             */
+            text: string;
+            /** Sent At */
+            sent_at: string;
+            /**
+             * State
+             * @description sent: posted to the run's Omni session; it waits there while the worker is busy. delivered: the worker took it (a turn started on it). failed: it never reached the session, reason says why
+             * @enum {string}
+             */
+            state: "sent" | "delivered" | "failed";
+            /**
+             * Reason
+             * @description Why it failed, in plain words; app-written. Null unless failed
+             */
+            reason: string | null;
+        };
+        /**
+         * WorkerReplyView
+         * @description The worker's latest reply in the run's Omni session (#312; live frame ``worker_reply``).
+         */
+        WorkerReplyView: {
+            /** Run Id */
+            run_id: string;
+            /**
+             * Text
+             * @description Untrusted: the start of the worker's reply, clipped to at most 240 characters. The whole reply is in Omni (omni_session.url)
+             */
+            text: string;
+            /**
+             * At
+             * @description When the worker finished it
+             */
+            at: string;
         };
         /** WorkerView */
         WorkerView: {

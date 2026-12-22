@@ -49,6 +49,9 @@ export function fakeRunView(over: Partial<RunView> = {}): RunView {
     chain_run_ids: [over.run_id ?? "run_08"],
     parent_run_id: null,
     waiting_for_sandbox: null,
+    // #312: null until the backend opens chats and writes update summaries
+    chat: null,
+    updates: null,
     ...over,
   } satisfies RunView;
 }
