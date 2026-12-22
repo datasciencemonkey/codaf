@@ -76,11 +76,14 @@ def test_hooks_in_a_shared_sandbox_log_into_the_runs_own_folder_only(
     assert common.log_folder({"run_folder": box}) == box  # a run Sandbox: its own folder only
     monkeypatch.setenv("CODAF_RUN_FOLDER", "/home/sandbox-agent/.bashrc.d/x")
     assert common.log_folder({"run_folder": box, "shared_sandbox": True}) == box
-    # An Omnigent session's hooks do not get the wrapper's env (live): the work dir names the run
+    # Without the wrapper's env (an older host's session, #290 live) the work dir names the run
     monkeypatch.delenv("CODAF_RUN_FOLDER")
     cfg = {"run_folder": box, "shared_sandbox": True, "user_home": "/home/sandbox-agent"}
     assert common.log_folder(cfg, "/home/sandbox-agent/.partyfact/run_two/repo/src") == mine
     assert common.log_folder(cfg, "/home/sandbox-agent/.partyfact/../.bashrc") == box
+    # #315: the run the wrapper's PF_RUN_ID names wins over a cwd the agent moved
+    monkeypatch.setenv("PF_RUN_ID", "run_two")
+    assert common.log_folder(cfg, "/home/sandbox-agent/.partyfact/run_one/repo") == mine
 
 
 async def test_a_run_in_a_hardened_reusable_sandbox_prepares_without_root() -> None:

@@ -180,8 +180,9 @@ def log_folder(cfg: dict[str, Any], cwd: str | None = None) -> str | None:
 
     A reused Sandbox (#290, ``shared_sandbox`` in its root config) hosts many runs, but its root
     config was written once, by its own bootstrap. So the run comes from the wrapper's
-    ``CODAF_RUN_FOLDER`` or, where the hook does not get the wrapper's env (an Omnigent session,
-    live), from the work dir the hook runs in (``<home>/.partyfact/<run_id>/…``, the payload's
+    ``PF_RUN_ID`` (#315: Omnigent passes it on to the session, as pf-guard reads it), then its
+    ``CODAF_RUN_FOLDER``, or, where the hook gets neither (a host started before #315, live in
+    #290), from the work dir the hook runs in (``<home>/.partyfact/<run_id>/…``, the payload's
     ``cwd``). Only a sibling of the configured folder is ever taken: these logs are convenience
     (the agent can write its run folder anyway), and never land anywhere else.
     """
@@ -191,6 +192,9 @@ def log_folder(cfg: dict[str, Any], cwd: str | None = None) -> str | None:
     if cfg.get("shared_sandbox") is not True:
         return folder
     parent = os.path.dirname(folder)
+    run_id = os.environ.get("PF_RUN_ID", "")
+    if _RUN_ID.fullmatch(run_id):
+        return os.path.join(parent, run_id)
     env = os.environ.get("CODAF_RUN_FOLDER", "")
     if env and os.path.dirname(env) == parent and _RUN_ID.match(os.path.basename(env)):
         return env

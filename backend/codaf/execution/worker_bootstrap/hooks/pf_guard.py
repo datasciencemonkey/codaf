@@ -786,6 +786,186 @@ def user_config_mention(text: str) -> bool:
     )
 
 
+# --- a shared Sandbox (#315) -----------------------------------------------------------------
+# Runs sharing a Sandbox (``shared_sandbox`` in the root guard.json) share one uid and home. Each
+# run is the one ``PF_RUN_ID`` names: the wrapper sets it when it starts the run's host, and
+# Omnigent passes it on to the session's claude (``OMNIGENT_RUNNER_ENV_PASSTHROUGH``). Never the
+# cwd, which the agent controls. A run writes (Write, Edit, patches) only in its own repo, run
+# folder and tmp, and a shell command may not name another run's folder or the folders that hold
+# them all. Without the env nothing counts as the run's own (fail closed). A script the agent
+# writes and runs is not seen here (accepted, as for every rule: the run's own bundle check
+# shows what it changed), nor is a path built at run time (`$x`), which the judge reads.
+RUN_ID_ENV = "PF_RUN_ID"
+_RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
+_PATH_SPLIT = re.compile(r"[\s;&|()<>`'\"=:,]+")
+_GLOB = re.compile(r"[*?\[{]")
+_HOME_VAR = re.compile(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)")
+_RUN_FOLDER_VAR = re.compile(r"^\$(?:CODAF_RUN_FOLDER|\{CODAF_RUN_FOLDER\})(?=/|$)")
+_REPO_VAR = re.compile(r"^\$(?:PF_REPO_DIR|\{PF_REPO_DIR\})(?=/|$)")
+
+
+@dataclass(frozen=True)
+class RunScope:
+    """This run in a shared Sandbox: ``run_id`` (None when the env names none), the folder of
+    every run's work dir (``work_root``) and of every run folder (``runs_root``)."""
+
+    run_id: str | None
+    home: str
+    work_root: str
+    runs_root: str
+
+    def _own(self, root: str) -> str:
+        return f"{root}/{self.run_id}" if self.run_id and root else ""
+
+    @property
+    def repo(self) -> str:
+        return self._own(self.work_root) + "/repo" if self.run_id else ""
+
+    @property
+    def run_folder(self) -> str:
+        return self._own(self.runs_root)
+
+    @property
+    def tmp(self) -> str:
+        return self._own(self.work_root) + "/tmp" if self.run_id else ""
+
+    def write_roots(self) -> list[str]:
+        """Where its Write and Edit calls may land; Claude's own notes for its repo too."""
+        if not self.run_id:
+            return []
+        notes = f"{self.home}/.claude/projects/{re.sub(r'[^A-Za-z0-9]', '-', self.repo)}/memory"
+        return [p for p in (self.repo, self.run_folder, self.tmp, notes) if p]
+
+    def other_run(self, path: str) -> bool:
+        """``path`` (absolute, normalized) is a runs folder itself or in another run's."""
+        low = path.lower()
+        for root in (self.work_root, self.runs_root):
+            if not root:
+                continue
+            base = root.lower()
+            if low == base:
+                return True
+            if low.startswith(base + "/"):
+                own = (self.run_id or "").lower()
+                first = low[len(base) + 1:].split("/", 1)[0]
+                return not own or first != own
+        return False
+
+    def names_other(self, word: str) -> bool:
+        """``word`` goes into a ``.partyfact`` folder from wherever the shell is: only this
+        run's work dir or run folder may follow it (a bare ``.partyfact`` is resolved instead,
+        so prose such as a commit message passes)."""
+        parts = [p.lower() for p in posixpath.normpath(word).split("/")]
+        own = (self.run_id or "").lower()
+        for i, part in enumerate(parts[:-1]):
+            if part != ".partyfact":
+                continue
+            rest = parts[i + 1:]
+            if rest[0] == "runs" and len(rest) > 1:
+                rest = rest[1:]
+            if not own or rest[0] != own:
+                return True
+        return False
+
+    def glob_reaches(self, path: str) -> bool:
+        """A glob whose fixed part is above a runs folder could expand into another run's."""
+        match = _GLOB.search(path)
+        if match is None:
+            return False
+        fixed = path[: match.start()].lower()
+        return any(root and root.lower().startswith(fixed) for root in (self.work_root,
+                                                                         self.runs_root))
+
+
+def run_scope(cfg: dict[str, Any], env: Any) -> RunScope | None:
+    """The run this hook works for in a shared Sandbox; None in a run's own Sandbox."""
+    if cfg.get("shared_sandbox") is not True:
+        return None
+    home, folder = cfg.get("user_home"), cfg.get("run_folder")
+    home = posixpath.normpath(home) if isinstance(home, str) and home.startswith("/") else ""
+    runs = (
+        posixpath.dirname(posixpath.normpath(folder))
+        if isinstance(folder, str) and folder.startswith("/") else ""
+    )
+    raw = env.get(RUN_ID_ENV, "") if env is not None else ""
+    run_id = raw if isinstance(raw, str) and _RUN_ID.fullmatch(raw) else None
+    if not home or not runs:
+        run_id = None  # nothing to place it in: nothing is its own
+    return RunScope(run_id, home, f"{home}/.partyfact" if home else "", runs)
+
+
+def outside_own_folders(paths: list[str], cwd: str, scope: RunScope) -> str | None:
+    """The first write target (relative ones against ``cwd``) outside the run's own folders."""
+    roots = _norm_prefixes(scope.write_roots())
+    for raw in paths:
+        full = raw if raw.startswith("/") else posixpath.join(cwd or "/", raw)
+        for form in (posixpath.normpath(full), os.path.realpath(full)):
+            if not roots or not _under(form, roots):
+                return form
+    return None
+
+
+def _expand(word: str, scope: RunScope) -> str:
+    word = _HOME_VAR.sub(scope.home, word, count=1) if scope.home else word
+    if scope.run_id:
+        word = _RUN_FOLDER_VAR.sub(scope.run_folder, word, count=1)
+        word = _REPO_VAR.sub(scope.repo, word, count=1)
+    return word
+
+
+_CD = re.compile(r"(?:^|[;&|(\s])(?:cd|pushd)(?:\s+(?!-)(\S+))?(?=$|[;&|)\s])")
+MAX_SHELL_DIRS = 16  # every word is resolved against each, so the check stays linear
+
+
+def _shell_dirs(form: str, here: str, scope: RunScope) -> list[str] | None:
+    """Where relative paths in ``form`` may resolve: its cwd and every `cd` target in it
+    (None: too many to check)."""
+    dirs = {here or "/"}
+    for match in _CD.finditer(form):
+        target = _expand(match.group(1) or "~", scope).strip("'\"")
+        if "$" in target:
+            continue
+        dirs.add(posixpath.normpath(posixpath.join(here or "/", target)))
+        if len(dirs) > MAX_SHELL_DIRS:
+            return None
+    return sorted(dirs)
+
+
+def names_other_run(command: str, cwd: str, scope: RunScope) -> str | None:
+    """A path in ``command`` (or its cwd) in another run's folder, or a runs folder itself."""
+    here = posixpath.normpath(cwd) if cwd.startswith("/") else ""
+    if here and scope.other_run(here):
+        return here
+    for form in variants(command):
+        dirs = _shell_dirs(form, here, scope)
+        if dirs is None:
+            return f"more than {MAX_SHELL_DIRS} directories"
+        for word in _PATH_SPLIT.split(form):
+            word = _expand(word, scope)
+            if not word or "$" in word:
+                continue  # built at run time: the judge reads it
+            if scope.names_other(word):
+                return word
+            for base in dirs if not word.startswith("/") else ["/"]:
+                path = posixpath.normpath(posixpath.join(base, word))
+                forms = [path]
+                if path.lower().startswith(_WORKSPACE_RELATIVE):
+                    forms.append("/Workspace" + path)  # the CLI's workspace paths drop it
+                for p in forms:
+                    if scope.other_run(p) or scope.glob_reaches(p):
+                        return p
+    return None
+
+
+def _other_run_reason(scope: RunScope) -> str:
+    own = ", ".join(scope.write_roots()[:3]) or "none: PartyFact could not tell which run this is"
+    return (
+        "PartyFact shared Sandbox (other_run_folder): other runs share this Sandbox, and their "
+        "folders are never touched. Write only in this run's own folders "
+        f"({own}), and never name another run's folder. Continue with other work."
+    )
+
+
 def omnigent_tool(tool: str, tool_input: dict[str, Any]) -> bool:
     """A call that reaches the Omnigent MCP server and is not a read-only allowlisted form."""
     if tool in _MCP_RESOURCE_TOOLS:
@@ -855,9 +1035,12 @@ _USER_CONFIG_DENIED = (
 
 
 def evaluate(
-    payload: dict[str, Any], cfg: dict[str, Any], approved: frozenset[str], judge: Judge
+    payload: dict[str, Any], cfg: dict[str, Any], approved: frozenset[str], judge: Judge,
+    *, env: Any = None,
 ) -> Decision:
-    """Decide one PreToolUse call. Pure apart from ``judge`` and ``realpath``."""
+    """Decide one PreToolUse call. Pure apart from ``judge``, ``realpath`` and ``env`` (the
+    hook's own environment by default: it says which run this is in a shared Sandbox)."""
+    scope = run_scope(cfg, os.environ if env is None else env)
     tool = payload.get("tool_name")
     tool_input = payload.get("tool_input")
     if not isinstance(tool, str) or not isinstance(tool_input, dict):
@@ -896,6 +1079,11 @@ def evaluate(
             or user_config_mention(command)
         ):
             return _deny("mandatory", _USER_CONFIG_DENIED, approvable=False)
+        if scope is not None and (
+            (targets and outside_own_folders(targets, cwd, scope))
+            or names_other_run(command, cwd, scope)
+        ):
+            return _deny("mandatory", _other_run_reason(scope), approvable=False)
         subject = command
         text = command
     elif tool in FILE_WRITE_TOOLS or tool in PATCH_TOOLS:
@@ -908,6 +1096,8 @@ def evaluate(
         if hit is not None:
             return _deny("mandatory", f"{_mandatory_reason('user_config')} ({hit})",
                          approvable=False)
+        if scope is not None and (not scope.run_id or outside_own_folders(targets, cwd, scope)):
+            return _deny("mandatory", _other_run_reason(scope), approvable=False)
         body = json.dumps(tool_input, sort_keys=True)
         subject = f"tool: {tool}\npaths: {', '.join(targets)}\ninput:\n{body}"
         # File content is code, not a command: a migration may say DROP TABLE and partner app
