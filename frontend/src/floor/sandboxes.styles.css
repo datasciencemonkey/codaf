@@ -77,12 +77,11 @@
   overflow-wrap: anywhere;
 }
 
-/* Its state in words, then how many runs are in it out of its room */
+/* Its state in words, then how many runs are in it out of its room, under it on every row */
 .fp-box-about {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0 var(--space-3);
+  flex-direction: column;
+  align-items: flex-start;
   min-width: 0;
 }
 
@@ -199,9 +198,14 @@
     grid-template-columns: minmax(0, 1fr) auto;
   }
 
+  /* On a phone the row's second line has room for both, side by side */
   .fp-box-about {
     grid-column: 1 / -1;
     grid-row: 2;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--space-3);
     padding-left: var(--space-5);
   }
 
