@@ -749,7 +749,8 @@ def _floor_counts(
     done = Counter(
         r["ended_at"].astimezone(clock).date()
         for r in rows
-        # As the Shipped section; ended_at is when the PR opened (the worker's in_review step)
+        # As the Shipped section. ended_at is when the PR opened (the worker's in_review step);
+        # closing a chat (#312) must leave it, or the run moves to the day it closed
         if r["state"] in _SHIPPED and r["ended_at"] is not None and _pr(r) is not None
     )
     per_day = [DayDone(day=d.isoformat(), done=done[d]) for d in days]
@@ -763,7 +764,13 @@ def _floor_counts(
 
 @router.get("/api/floor/stats", response_model=FloorStatsView)
 async def floor_stats(
-    request: Request, utc_offset_minutes: int = Query(default=0, ge=-840, le=840)
+    request: Request,
+    utc_offset_minutes: int = Query(
+        default=0,
+        ge=-840,
+        le=840,
+        description="Minutes east of UTC: a browser's -new Date().getTimezoneOffset()",
+    ),
 ) -> FloorStatsView:
     """The status chart (#312), from the same rows and grouping as ``GET /api/floor``."""
     async with request_db_connection(request) as conn:

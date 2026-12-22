@@ -479,7 +479,10 @@ class FloorStatsView(_FloorCounts):
 
     as_of: str
     utc_offset_minutes: int = Field(
-        description="The clock the days are on (?utc_offset_minutes=, default 0: UTC)"
+        description=(
+            "The clock the days are on, in minutes east of UTC (?utc_offset_minutes=, default 0:"
+            " UTC); a browser sends -new Date().getTimezoneOffset()"
+        )
     )
     repos: list[RepoFloorStats] = Field(
         description="Every repo with a run on the Floor or done in the 7 days, by name"
@@ -948,9 +951,10 @@ class SandboxSettingsView(View):
     """The global Sandbox setting (#290): a new Sandbox for each run (the default), or reuse one.
 
     **"Prefer same Sandbox when available" (#312) is ``mode``:** on is ``reuse`` (with
-    ``sandbox_name``, the selected PartyFact Sandbox), off is ``new_each_run``. On, a new run
-    joins that Sandbox in its own folder, with its own Omni session, while it is available, and
-    otherwise gets its own new Sandbox; it never waits for another run.
+    ``sandbox_name``, the selected PartyFact Sandbox), off is ``new_each_run``. Once the #312
+    backend lands, a new run joins that Sandbox in its own folder, with its own Omni session,
+    while it is available, and otherwise gets its own new Sandbox, never waiting for another
+    run. Until then runs in it take turns (``RunView.waiting_for_sandbox``).
 
     Every mutating reply (``PUT /api/sandboxes/setting``, ``POST /api/sandboxes``, ``POST
     /api/sandboxes/{name}/stop``, ``DELETE /api/sandboxes/{name}``) is this view.
@@ -1049,10 +1053,15 @@ class RunDeleteReply(View):
 # resume cursor (Last-Event-ID). These are the Floorplan streams' frames (#220): `run_event` and
 # `run_end` on GET /api/floor/runs/{run_id}/stream, `turn` on GET /api/a2ui/stream/{turn_id}.
 # The run stream also declares the open-chat frames (#312: `pr_updated`, `chat_closed`,
-# `worker_message`, `worker_reply`); nothing sends them until the backend builds the chat.
+# `worker_message`, `worker_reply`), each a codaf.events row (SSE id `<event_id>`). While a
+# run's chat is open or closing its stream stays open, and `run_end` follows `chat_closed`
+# (`api/floor_stream.py`). Nothing sends them until the backend keeps a chat open.
 
 
 class RunEndView(View):
+    """The run stream's last frame: the run will not change any more. A run whose chat is open
+    or closing (#312) gets it only after ``chat_closed``."""
+
     run_id: str
     state: RunState | None = Field(description="null when the run no longer exists")
 

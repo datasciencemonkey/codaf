@@ -8,7 +8,12 @@ the run folder's ``events.jsonl`` lines (SSE id ``f:<line>``) and the run's ``co
 with ``run_end`` and ``state: null``: an ``EventSource`` cannot see a 404, it only retries.
 
 The signature also declares the open-chat frames (#312): ``pr_updated``, ``chat_closed``,
-``worker_message`` and ``worker_reply``. Nothing sends them until the backend keeps a chat open.
+``worker_message`` and ``worker_reply``. While the run's chat is open or closing
+(``RunView.chat.state``), the stream does not end when the run ships: it keeps carrying the
+worker's activity and these frames, and ``run_end`` comes only after ``chat_closed``. Each chat
+frame is a ``codaf.events`` row, so its SSE id is ``<event_id>`` and ``Last-Event-ID`` resumes
+it like any other row. Nothing sends them until the backend keeps a chat open. A new frame goes
+at the end of the yield union: the compat check takes only an appended member as additive.
 
 The legacy route keeps its frames for the old UI until the Floor becomes the default (S9): both
 streams name their activity frame ``run_event``, so one stream cannot carry both shapes without

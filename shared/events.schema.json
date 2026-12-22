@@ -641,6 +641,7 @@
     },
     "RunEndView": {
       "additionalProperties": false,
+      "description": "The run stream's last frame: the run will not change any more. A run whose chat is open\nor closing (#312) gets it only after ``chat_closed``.",
       "properties": {
         "run_id": {
           "title": "Run Id",

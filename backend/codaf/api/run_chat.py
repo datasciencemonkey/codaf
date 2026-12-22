@@ -1,10 +1,10 @@
 """Auto-registered owner routes for a run's worker chat (#312).
 
-* ``POST /api/runs/{run_id}/close`` ``{"stop_turn": false}`` → ``CloseRunReply``: end the run's
-  open chat. The app makes a final push of anything new, stops that run's worker (its Omni host
-  and claude, never another run's) and deletes the run's own Sandbox or frees its place in the
-  shared one. While the worker is mid-reply it needs ``stop_turn: true`` (the owner confirmed):
-  that reply is stopped and only what the last finished reply left is pushed.
+* ``POST /api/runs/{run_id}/close`` (no body, or ``{"stop_turn": true}``) → ``CloseRunReply``:
+  end the run's open chat. The app makes a final push of anything new, stops that run's worker
+  (its Omni host and claude, never another run's) and deletes the run's own Sandbox or frees its
+  place in the shared one. While the worker is mid-reply it needs ``stop_turn: true`` (the owner
+  confirmed): that reply is stopped and only what the last finished reply left is pushed.
 * ``POST /api/runs/{run_id}/messages`` ``{"text": "..."}`` → ``WorkerMessageView``: post the
   owner's message to that run's own Omni session as the owner, as the task is posted. It waits
   there while the worker is busy and starts a turn while it is idle. Every message is recorded
@@ -50,7 +50,8 @@ class WorkerMessageRequest(BaseModel):
     """A message from the owner to the run's worker."""
 
     model_config = ConfigDict(extra="forbid")
-    text: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
+    # At least one character that is not whitespace (a pattern is a search, not a full match)
+    text: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS, pattern=r"\S")
 
 
 async def _require_owned_run(request: Request, run_id: str) -> None:
@@ -65,7 +66,9 @@ async def _require_owned_run(request: Request, run_id: str) -> None:
 
 
 @router.post("/api/runs/{run_id}/close", response_model=CloseRunReply)
-async def close_run(run_id: str, body: CloseRunRequest, request: Request) -> CloseRunReply:
+async def close_run(
+    run_id: str, request: Request, body: CloseRunRequest | None = None
+) -> CloseRunReply:
     await _require_owned_run(request, run_id)
     raise HTTPException(status_code=409, detail=NO_OPEN_CHAT)
 

@@ -1314,9 +1314,11 @@
               "type": "integer",
               "maximum": 840,
               "minimum": -840,
+              "description": "Minutes east of UTC: a browser's -new Date().getTimezoneOffset()",
               "default": 0,
               "title": "Utc Offset Minutes"
-            }
+            },
+            "description": "Minutes east of UTC: a browser's -new Date().getTimezoneOffset()"
           }
         ],
         "responses": {
@@ -2346,11 +2348,18 @@
           }
         ],
         "requestBody": {
-          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CloseRunRequest"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CloseRunRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
               }
             }
           }
@@ -5087,7 +5096,7 @@
           "utc_offset_minutes": {
             "type": "integer",
             "title": "Utc Offset Minutes",
-            "description": "The clock the days are on (?utc_offset_minutes=, default 0: UTC)"
+            "description": "The clock the days are on, in minutes east of UTC (?utc_offset_minutes=, default 0: UTC); a browser sends -new Date().getTimezoneOffset()"
           },
           "repos": {
             "items": {
@@ -6263,7 +6272,8 @@
           "run_id",
           "state"
         ],
-        "title": "RunEndView"
+        "title": "RunEndView",
+        "description": "The run stream's last frame: the run will not change any more. A run whose chat is open\nor closing (#312) gets it only after ``chat_closed``."
       },
       "RunEventView": {
         "properties": {
@@ -6953,7 +6963,7 @@
           "create_blocked_reason"
         ],
         "title": "SandboxSettingsView",
-        "description": "The global Sandbox setting (#290): a new Sandbox for each run (the default), or reuse one.\n\n**\"Prefer same Sandbox when available\" (#312) is ``mode``:** on is ``reuse`` (with\n``sandbox_name``, the selected PartyFact Sandbox), off is ``new_each_run``. On, a new run\njoins that Sandbox in its own folder, with its own Omni session, while it is available, and\notherwise gets its own new Sandbox; it never waits for another run.\n\nEvery mutating reply (``PUT /api/sandboxes/setting``, ``POST /api/sandboxes``, ``POST\n/api/sandboxes/{name}/stop``, ``DELETE /api/sandboxes/{name}``) is this view."
+        "description": "The global Sandbox setting (#290): a new Sandbox for each run (the default), or reuse one.\n\n**\"Prefer same Sandbox when available\" (#312) is ``mode``:** on is ``reuse`` (with\n``sandbox_name``, the selected PartyFact Sandbox), off is ``new_each_run``. Once the #312\nbackend lands, a new run joins that Sandbox in its own folder, with its own Omni session,\nwhile it is available, and otherwise gets its own new Sandbox, never waiting for another\nrun. Until then runs in it take turns (``RunView.waiting_for_sandbox``).\n\nEvery mutating reply (``PUT /api/sandboxes/setting``, ``POST /api/sandboxes``, ``POST\n/api/sandboxes/{name}/stop``, ``DELETE /api/sandboxes/{name}``) is this view."
       },
       "SandboxesReadout": {
         "properties": {
@@ -7793,6 +7803,7 @@
             "type": "string",
             "maxLength": 8000,
             "minLength": 1,
+            "pattern": "\\S",
             "title": "Text"
           }
         },
