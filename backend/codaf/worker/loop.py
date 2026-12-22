@@ -1526,7 +1526,10 @@ class FactoryWorker:
             await self._update_box(db, box.sandbox_id, status=reusable.STATUS_READY,
                                    hardening=hardening, reason=None)
             t.box_hardening = None
-            self._boxes.suspect.discard(box.sandbox_id)  # #315: hardened again
+        if getattr(target, "box_confirmed", False) is True:
+            # #315: a run prepared it alone (its reset ran) and every check passed
+            self._boxes.suspect.discard(box.sandbox_id)
+            t.box_confirmed = False
         if getattr(target, "box_unconfirmed", False) is True:
             # #315: a joining run could not confirm its guardrails: the runs in it work in an
             # unhardened Sandbox. Their chats close, and no run joins it until it is empty

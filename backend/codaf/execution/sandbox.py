@@ -567,6 +567,8 @@ class SandboxTarget:
         # A joining run found the box's guardrails unconfirmed while the platform said nothing
         # changed: the runs in it are in an unhardened Sandbox (the worker closes their chats)
         self.box_unconfirmed = False
+        # This attempt prepared the box alone and passed every check (its reset ran)
+        self.box_confirmed = False
         self._peers: Any = None
         self._prepared: PreparedWorker | None = None
         # #313: the result opened the worker's chat: the wrapper (``worker_pid``) lives on
@@ -798,6 +800,7 @@ class SandboxTarget:
                 prepared = await self._prepare_in_reused(handle, attempt)
             finally:
                 self.box_exclusive = False  # #315: from now on other runs may join it
+            self.box_confirmed = not self._join
         else:
             prepared = await self._prepare_new(handle, attempt)
         self._prepared = prepared
@@ -959,19 +962,27 @@ class SandboxTarget:
         )
         try:
             state = await check(self._client, attempt, hardening) if unchanged else "restarted"
-            if state != "intact":
-                if unchanged:
-                    self.box_unconfirmed = True
-                    self._changed()
-                raise SandboxRunError(
-                    "shared_sandbox_changed",
-                    f"Sandbox {sid} stopped, restarted or changed as this run joined it. Retry "
-                    "it: the next run gets a Sandbox of its own, or hardens this one again once "
-                    "it is empty",
-                )
+        except HardeningFailedError as exc:
+            # Changed guardrails with sudo gone, not a Sandbox API hiccup: unconfirmed
+            self.box_unconfirmed = unchanged and not isinstance(exc.__cause__, SandboxClientError)
+            self._guardrails_failed(attempt, exc)
+            raise
+        if state != "intact":
+            # Another boot, or sudo back, though the platform says it did not stop: the runs in
+            # it work in an unhardened Sandbox. A drift (a redeploy since the dispatch) is not
+            # that: open chats keep the guardrails they started with.
+            if unchanged and state == "restarted":
+                self.box_unconfirmed = True
+                self._changed()
+            raise SandboxRunError(
+                "shared_sandbox_changed",
+                f"Sandbox {sid} stopped, restarted or changed as this run joined it. Retry it: "
+                "the next run gets a Sandbox of its own, or hardens this one again once it is "
+                "empty",
+            )
+        try:
             return await prepare(self._client, attempt, hardening, join=True)
         except HardeningFailedError as exc:
-            self.box_unconfirmed = unchanged
             self._guardrails_failed(attempt, exc)
             raise
 

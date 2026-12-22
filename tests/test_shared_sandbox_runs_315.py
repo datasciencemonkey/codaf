@@ -36,7 +36,7 @@ from codaf.execution.reusable import Hardening
 from codaf.execution.sandbox import WORK_ROOT as WORK
 from codaf.execution.sandbox import SandboxDispatcher, SandboxTarget
 from codaf.interfaces.credentials import BrokerCredentialProvider
-from codaf.interfaces.sandbox import ExecResult
+from codaf.interfaces.sandbox import ExecResult, SandboxClientError
 from codaf.interfaces.worker import (
     CLAUDE_SKILLS_PLUGIN_DIR,
     REQUIRED_PREFLIGHT_CHECKS,
@@ -414,3 +414,68 @@ async def test_a_join_that_cannot_confirm_the_guardrails_closes_the_chats_and_st
     assert (await _run(db_conn, "run_c"))[2] == BOX
     assert rig.prepare.calls[-3:] == ["check", "harden:abcdef0123456789", "prepare:run_c"]
     assert BOX not in worker._boxes.suspect
+
+
+@pytest.mark.parametrize("how", ["api_hiccup", "drifted_meanwhile", "its_own_skills_fail"])
+async def test_a_join_that_fails_for_another_reason_leaves_the_chats_open(
+    how: str, pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any,
+) -> None:
+    """Only a check that finds the guardrails unconfirmed closes the others' chats: not a
+    Sandbox API hiccup, a redeploy between the dispatch and the check (open chats keep the
+    guardrails they started with), or the joining run's own prepare."""
+    rig = _Rig()
+    await _reuse(db_conn, rig)  # type: ignore[arg-type]
+    worker = await rig.worker(pg_dsn, db_conn, tmp_path)
+    try:
+        await _chatting(rig, worker, db_conn, "run_a", 7)
+        if how == "drifted_meanwhile":
+            rig.prepare.state = "drifted"
+        elif how == "api_hiccup":
+            async def hiccup(*_a: Any, **_k: Any) -> str:
+                try:
+                    raise SandboxClientError("exec timed out")
+                except SandboxClientError as exc:
+                    raise HardeningFailedError("att-x", (), "exec timed out") from exc
+
+            rig.prepare.check_reused = hiccup  # type: ignore[method-assign]
+        else:
+            async def broken(*_a: Any, **_k: Any) -> PreparedWorker:
+                raise HardeningFailedError("att-x", (), "skills do not match")
+
+            rig.prepare.prepare_reused = broken  # type: ignore[method-assign]
+        await _seed(db_conn, run_id="run_b", issue=8)
+        await _files(db_conn, 8, "b/**")
+        await _tick(worker)
+        await _settle(worker)
+        await _tick(worker)
+        assert (await _run(db_conn, "run_b"))[0] in {"failed", "needs_human"}
+        assert (await _chat(db_conn, "run_a"))["state"] == "open"
+        assert BOX not in worker._boxes.suspect
+    finally:
+        await worker.stop()
+
+
+async def test_a_run_in_a_sandbox_found_unconfirmed_opens_no_chat(
+    pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any
+) -> None:
+    """A run still on its first task when another run's join found the guardrails unconfirmed
+    publishes as usual, but its chat does not open there; it ends alone."""
+    rig = _Rig()
+    await _reuse(db_conn, rig)  # type: ignore[arg-type]
+    worker = await rig.worker(pg_dsn, db_conn, tmp_path)
+    try:
+        await _chatting(rig, worker, db_conn, "run_a", 7)
+        rig.prepare.block = asyncio.Event()
+        await _seed(db_conn, run_id="run_b", issue=8)
+        await _files(db_conn, 8, "b/**")
+        await _tick(worker)  # run_b joins and is still preparing
+        worker._boxes.suspect.add(BOX)
+        rig.prepare.block.set()
+        await _settle(worker)
+        await _tick(worker)
+        assert (await _run(db_conn, "run_b"))[0] == "in_review"
+        cur = await db_conn.execute("SELECT 1 FROM codaf.run_chats WHERE run_id = 'run_b'")
+        assert await cur.fetchone() is None
+        assert ("run", "run_b") in rig.ends()
+    finally:
+        await worker.stop()

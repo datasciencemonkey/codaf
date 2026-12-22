@@ -372,6 +372,8 @@ class ChatKeeper:
             and isinstance(record, SandboxAttemptRecord)
             and self._dispatcher() is not None
             and getattr(self._w._publisher, "push_update", None) is not None
+            # #315: never in a shared Sandbox whose guardrails a joining run found unconfirmed
+            and record.sandbox_id not in getattr(getattr(self._w, "_boxes", None), "suspect", ())
         )
 
     async def open(
