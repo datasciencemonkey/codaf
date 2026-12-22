@@ -627,10 +627,61 @@ def omni_data_dir(run_id: str) -> Path:
     return Path(_real_home()) / ".omnigent" / "pf-runs" / run_id
 
 
-def omni_host_env(cfg: dict[str, str], repo_dir: Path, run_folder: Path) -> dict[str, str]:
+# #332: Omnigent's runner shuts itself down after ``runner.idle_timeout_s`` with no agent work
+# (default 3600 s; 0 = off), read from ``$OMNIGENT_CONFIG_HOME/config.yaml``: an open chat's
+# worker went offline an hour into an idle chat (#311, live). Each run's host gets its own config
+# home in the run's work dir (pf-guard never lets the agent write or name it), and its runners
+# inherit it (Omnigent's runner env allowlist passes it, live).
+OMNI_CONFIG_DIRNAME = "omni-config"
+OMNI_CONFIG_MAX_BYTES = 1024 * 1024
+_RUNNER_NO_IDLE_STOP = "runner:\n  idle_timeout_s: 0\n"
+_YAML_RUNNER_KEY = re.compile(r"""^(?:runner|'runner'|"runner")\s*:""")
+
+
+def _without_runner_block(text: str) -> str:
+    """``text`` (YAML) without its top-level ``runner`` mapping: a duplicate key is ambiguous."""
+    out: list[str] = []
+    skipping = False
+    for line in text.splitlines():
+        if line and not line[0].isspace() and not line.startswith("#"):
+            skipping = _YAML_RUNNER_KEY.match(line) is not None
+        if not skipping:
+            out.append(line)
+    return "\n".join(out)
+
+
+def write_omni_config(config_home: Path) -> None:
+    """This run's host's own ``config.yaml`` (0600 in a 0700 dir): the Sandbox's
+    ``~/.omnigent/config.yaml`` (the host's settings), its runner block replaced by the idle
+    watchdog off. A link in place of the dir or the file is refused (``OSError``)."""
+    source = Path(_real_home()) / ".omnigent" / "config.yaml"
+    try:
+        fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        text = ""
+    else:
+        with os.fdopen(fd, "rb") as fh:
+            text = fh.read(OMNI_CONFIG_MAX_BYTES).decode("utf-8", errors="replace")
+    config_home.mkdir(mode=0o700, exist_ok=True)
+    if config_home.is_symlink() or not config_home.is_dir():
+        raise OSError(f"{config_home} is not a directory of its own")
+    config_home.chmod(0o700)
+    body = _without_runner_block(text).rstrip("\n")
+    data = ((body + "\n") if body else "") + _RUNNER_NO_IDLE_STOP
+    tmp = config_home / "config.yaml.tmp"
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(data)
+    os.replace(tmp, config_home / "config.yaml")
+
+
+def omni_host_env(
+    cfg: dict[str, str], repo_dir: Path, run_folder: Path, config_home: Path | None = None
+) -> dict[str, str]:
     """The host's env: the Sandbox's own (its DEFAULT profile), the hardened git settings for the
     agent's git calls, a root-owned PATH and the pinned claude launcher; its own data dir, and
-    the run's id for the session (#315)."""
+    the run's id for the session (#315); its own config home (#332)."""
     env = {k: v for k, v in os.environ.items() if k != ALLOW_UNHARDENED_ENV}
     env.update({k: v for k, v in _git_env(repo_dir).items() if k not in {"PATH", "HOME"}})
     env.update(
@@ -645,22 +696,28 @@ def omni_host_env(cfg: dict[str, str], repo_dir: Path, run_folder: Path) -> dict
         PF_REPO_DIR=str(repo_dir),
         PF_RUN_ID=run_folder.name,
     )
+    if config_home is not None:
+        env["OMNIGENT_CONFIG_HOME"] = str(config_home)
     return env
 
 
 def start_omni_host(
-    cfg: dict[str, str], repo_dir: Path, run_folder: Path, log_path: Path
+    cfg: dict[str, str], repo_dir: Path, run_folder: Path, log_path: Path,
+    config_home: Path | None = None,
 ) -> subprocess.Popen[bytes]:
+    """The run's host. ``config_home``: its own Omnigent config, written first (#332)."""
     argv = [OMNIGENT_BINARY, "host", "--server", omnigent_api_base(cfg), "--non-interactive",
             "--no-open"]
     omni_data_dir(run_folder.name).mkdir(mode=0o700, parents=True, exist_ok=True)
+    if config_home is not None:
+        write_omni_config(config_home)
     with log_path.open("ab") as log:
         return subprocess.Popen(  # noqa: S603
             argv,
             # Not the repo: the host's start-up `claude -p` probe must not leave a transcript in
             # the repo's project dir, where the run's transcript is looked up.
             cwd=str(log_path.parent),
-            env=omni_host_env(cfg, repo_dir, run_folder),
+            env=omni_host_env(cfg, repo_dir, run_folder, config_home),
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,
@@ -893,7 +950,8 @@ def run_omni_session(
     try:
         handoff.unlink(missing_ok=True)  # only the app's upload, after the host is up, counts
         (work_dir / CHAT_CLOSE_REQUEST_FILE).unlink(missing_ok=True)
-        host = start_omni_host(cfg, repo_dir, run_folder, work_dir / OMNI_HOST_LOG)
+        host = start_omni_host(cfg, repo_dir, run_folder, work_dir / OMNI_HOST_LOG,
+                               config_home=work_dir.parent / OMNI_CONFIG_DIRNAME)
     except OSError:
         return 1, False, "omni_host_exited"
     session_id: str | None = None
