@@ -923,7 +923,15 @@ def _expand(word: str, scope: RunScope) -> str:
     return word
 
 
-_CD = re.compile(r"(?:^|[;&|(\s])(?:cd|pushd)(?:\s+(?!-)(\S+))?(?=$|[;&|)\s])")
+# The run's identity, which a child agent must not be started without or under another run's
+_RUN_ENV_CHANGE = re.compile(
+    r"(?<![\w$])(?:PF_RUN_ID|CODAF_RUN_FOLDER|PF_REPO_DIR)\s*\+?="
+    r"|(?:\bunset|\s-u|\s--unset)[\s=]+(?:[\w-]+\s+){0,8}"
+    r"(?:PF_RUN_ID|CODAF_RUN_FOLDER|PF_REPO_DIR)\b"
+)
+# A path through a process's own links (cwd, root, fds) is resolved by the shell, not here
+_PROC_LINK = re.compile(r"^/proc/[^/]+/(?:cwd|root|fd|exe)(?:/|$)")
+_CD = re.compile(r"(?:^|[;&|(\s])(?:cd|pushd)(?:\s+(?!-)([^\s;&|()<>]+))?(?=$|[;&|)\s])")
 MAX_SHELL_DIRS = 16  # every word is resolved against each, so the check stays linear
 
 
@@ -949,6 +957,8 @@ def names_other_run(command: str, cwd: str, scope: RunScope) -> str | None:
     if here and scope.other_run(here):
         return here
     for form in variants(command):
+        if (hit := _RUN_ENV_CHANGE.search(form)) is not None:
+            return hit.group(0)
         dirs = _shell_dirs(form, here, scope)
         if dirs is None:
             return f"more than {MAX_SHELL_DIRS} directories"
@@ -956,11 +966,13 @@ def names_other_run(command: str, cwd: str, scope: RunScope) -> str | None:
             word = _expand(word, scope)
             if not word or "$" in word:
                 continue  # built at run time: the judge reads it
-            if scope.names_other(word):
+            if scope.names_other(word) or _PROC_LINK.match(posixpath.join(here or "/", word)):
                 return word
             for base in dirs if not word.startswith("/") else ["/"]:
                 path = posixpath.normpath(posixpath.join(base, word))
                 forms = [path]
+                if "/" in word:  # a link planted earlier resolves to what it points at
+                    forms.append(os.path.realpath(path))
                 if path.lower().startswith(_WORKSPACE_RELATIVE):
                     forms.append("/Workspace" + path)  # the CLI's workspace paths drop it
                 for p in forms:

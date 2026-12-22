@@ -108,6 +108,12 @@ def test_without_the_wrappers_env_a_run_writes_nothing(tmp_path: Path) -> None:
     f"cd {HOME} && ls .partyfact/run_b",
     "cd ~ && rm -rf .partyfact",
     "cd src; cd lib; cd ../../../.. && ls run_b",  # cd by cd, to the runs' folder
+    "cd ..; cd ..; cd run_b; echo x > repo/pwn",
+    "cd /home;cd sandbox-agent;cd .partyfact;ls",
+    "pushd /home/sandbox-agent; pushd .partyfact; ls",
+    "echo x > /proc/self/cwd/../../run_b/repo/pwn",  # a path the shell resolves, not the hook
+    "PF_RUN_ID=run_b /usr/local/libexec/claude -p 'fix it'",  # a child agent as another run
+    "unset PF_RUN_ID; claude -p hi",
     f"echo x >> {HOME}/.pf-skills-runs/run_b/skills/a/SKILL.md",  # a joined run's own skills
 ])
 def test_a_shell_command_naming_another_runs_folder_is_denied(
