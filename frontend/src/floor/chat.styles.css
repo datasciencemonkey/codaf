@@ -1,0 +1,483 @@
+/*
+ * Open worker chats (#316), Message the worker (#317) and the update summaries (#319): the run's
+ * chat on its row, the bubble next to the worker, and the summary card at the top of its console.
+ * Today's row anatomy (#293) is kept: these fill its links, actions and body. Plain words, ink
+ * and amber only; Lava stays the Next line's.
+ */
+
+/* ---------------------------------------------------------------- the row's chat links (#316) */
+
+/* An open chat's second line carries more than one link and maybe a sentence: it wraps */
+.fp-run[data-chat] .fp-row-links {
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+}
+
+.fp-chat-links {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+  min-width: 0;
+}
+
+.fp-chat-followup {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.fp-chat-pushed {
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.fp-chat-pushed time {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+/* A push that waits: its own line, an amber triangle and the backend's words */
+.fp-chat-held {
+  display: inline-flex;
+  flex-basis: 100%;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--warn);
+  overflow-wrap: anywhere;
+}
+
+.fp-chat-held svg {
+  flex: none;
+  margin-top: 3px;
+}
+
+/* ---------------------------------------------------------------- Close (#316) */
+
+.fp-chat-close {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+}
+
+/* Why Close can't, or didn't: the backend's words beside the button that stays */
+.fp-chat-why {
+  min-width: 0;
+  max-width: 44ch;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.fp-chat-confirm {
+  flex-basis: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.fp-chat-confirm .fp-chat-why {
+  flex: 1 1 24ch;
+  max-width: none;
+}
+
+/* The confirm is outlined in ink, as a lift is: it reads as the thing to press, never as Lava */
+.fp-chat-close .fp-run-action[data-confirm] {
+  padding: 0 var(--space-3);
+  --fp-btn-ink: var(--ink);
+  --fp-btn-border: var(--rule-strong);
+  --fp-btn-border-hover: var(--ink);
+}
+
+.fp-chat-facts-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+}
+
+/* A push or the chat's close in the feed keeps its word on a phone, as a guardrail line does */
+.fp-feed-row[data-chat] {
+  border-left-color: var(--rule-strong);
+}
+
+.fp-feed-row[data-chat] .fp-feed-kind {
+  color: var(--ink-secondary);
+}
+
+@media (max-width: 640px) {
+  .fp-feed-row[data-chat] .fp-feed-kind {
+    display: block;
+    grid-column: 2;
+  }
+
+  .fp-feed-row[data-chat] .fp-feed-text {
+    grid-column: 2;
+  }
+
+  .fp-chat-why {
+    max-width: none;
+  }
+}
+
+/* ---------------------------------------------------------------- Message the worker (#317) */
+
+.fp-bubble-toggle {
+  gap: 6px;
+}
+
+.fp-bubble-toggle[aria-expanded="true"] {
+  --fp-btn-ink: var(--ink);
+  --fp-btn-border: var(--rule-strong);
+}
+
+/* The bubble: a speech bubble whose tail points at the worker */
+.fp-bubble {
+  position: relative;
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  animation: fp-fade var(--dur-1) var(--ease-out) 1;
+}
+
+/* The tail: a square turned on its corner, its two outer sides drawn */
+.fp-bubble::before {
+  content: "";
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  background: var(--surface);
+  border: solid var(--rule-strong);
+  pointer-events: none;
+}
+
+/* In the focused bay the worker is the Cell on the left: the tail points at it */
+.fp-detail-main > .fp-bubble::before {
+  top: 18px;
+  left: -6px;
+  border-width: 0 0 1px 1px;
+  transform: rotate(45deg);
+}
+
+/* Under a row, the worker is its glyph, up and to the left */
+.fp-row-bubble {
+  margin-top: var(--space-2);
+}
+
+.fp-row-bubble > .fp-bubble::before {
+  top: -6px;
+  left: 14px;
+  border-width: 1px 0 0 1px;
+  transform: rotate(45deg);
+}
+
+.fp-bubble-form {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.fp-bubble-field {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 52px;
+  max-height: 160px;
+  margin: 0;
+  padding: 6px var(--space-2);
+  resize: vertical;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  background: var(--control);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.fp-bubble-field::placeholder {
+  color: var(--ink-muted);
+}
+
+.fp-bubble-field:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.fp-bubble-field:disabled {
+  cursor: not-allowed;
+  background: var(--surface-subtle);
+}
+
+.fp-bubble-send {
+  flex: none;
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  --fp-btn-ink: var(--ink);
+  --fp-btn-border: var(--rule-strong);
+  --fp-btn-bg-hover: var(--surface-subtle);
+  --fp-btn-border-hover: var(--ink);
+}
+
+.fp-bubble-send:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.fp-bubble-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+}
+
+.fp-bubble-note[data-tone="err"] {
+  color: var(--err);
+}
+
+.fp-bubble-sent,
+.fp-bubble-reply {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--rule);
+}
+
+.fp-bubble-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+/* The worker's words: behind the quotation rule, as every agent-written text is */
+.fp-bubble-clip {
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--rule-strong);
+}
+
+.fp-bubble-who {
+  margin-right: var(--space-2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+.fp-bubble-state,
+.fp-bubble-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ink-muted);
+}
+
+.fp-bubble-foot time {
+  font-family: var(--font-mono);
+}
+
+.fp-bubble-foot .fp-run-link {
+  margin-left: auto;
+}
+
+/* Sent is a hollow ring, delivered a check, failed a cross: shape and word, never colour alone */
+.fp-bubble-mark {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+
+.fp-bubble-sent[data-state="delivered"] .fp-bubble-state {
+  color: var(--ok);
+}
+
+.fp-bubble-sent[data-state="failed"] .fp-bubble-state {
+  color: var(--err);
+}
+
+@media (max-width: 640px) {
+  /* The Cell stands above the bubble in a phone's one column: the tail points up at it */
+  .fp-detail-main > .fp-bubble::before {
+    top: -6px;
+    left: calc(50% - 5px);
+    border-width: 1px 0 0 1px;
+  }
+
+  .fp-bubble-send {
+    min-height: 40px;
+  }
+}
+
+/* ---------------------------------------------------------------- the update summaries (#319) */
+
+.fp-summary {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-4);
+}
+
+.fp-summary-card {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+/* An older update folds to one line: its time and what it did */
+.fp-summary-older {
+  padding: var(--space-2) var(--space-4);
+  border-color: var(--rule);
+  background: transparent;
+}
+
+.fp-summary-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  min-width: 0;
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ink-muted);
+}
+
+.fp-summary-head time {
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+summary.fp-summary-head {
+  cursor: pointer;
+  list-style: none;
+}
+
+summary.fp-summary-head::-webkit-details-marker {
+  display: none;
+}
+
+summary.fp-summary-head .fp-chevron {
+  flex: none;
+  align-self: center;
+  transition: transform var(--dur-1) var(--ease-out);
+}
+
+.fp-summary-older[open] .fp-chevron {
+  transform: rotate(90deg);
+}
+
+.fp-summary-gist {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-secondary);
+}
+
+.fp-summary-older[open] .fp-summary-gist {
+  display: none;
+}
+
+.fp-summary-rows {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.fp-summary-rows dt {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 20px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-secondary);
+}
+
+.fp-summary-rows dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+/* Done and You are the worker's words: behind one quotation rule each */
+.fp-summary-quote {
+  display: block;
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--rule-strong);
+}
+
+.fp-summary-calm {
+  color: var(--ink-muted);
+}
+
+.fp-summary-matters {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fp-summary-matters li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--warn);
+}
+
+.fp-summary-matters svg {
+  flex: none;
+  margin-top: 3px;
+}
+
+@media (max-width: 640px) {
+  .fp-summary-card {
+    padding: var(--space-3);
+  }
+
+  .fp-summary-rows {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 0;
+  }
+
+  .fp-summary-rows dd + dt {
+    margin-top: var(--space-2);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fp-bubble {
+    animation: none;
+  }
+}

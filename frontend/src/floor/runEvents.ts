@@ -1,4 +1,4 @@
-import type { RunEventView, RunState } from "../api/types";
+import type { RunEventView, RunState, UpdateMatter, UpdateSummary, WorkerMessageView, WorkerReplyView } from "../api/types";
 import { bayLabel } from "./runsModel";
 
 /**
@@ -54,6 +54,51 @@ export function readRunEnd(payload: string): RunState | null {
   const parsed = parse(payload);
   const state = isObject(parsed) ? parsed.state : null;
   return typeof state === "string" && RUN_STATES.has(state) ? (state as RunState) : null;
+}
+
+/** An open chat's frames on the run stream (#312): each one a `codaf.events` row with its SSE id. */
+export type ChatFrame =
+  | { kind: "pr_updated"; at: string; pr: number; update: UpdateSummary | null }
+  | { kind: "chat_closed"; at: string; reason: string }
+  | { kind: "worker_message"; message: WorkerMessageView }
+  | { kind: "worker_reply"; reply: WorkerReplyView };
+
+export const CHAT_EVENTS = ["pr_updated", "chat_closed", "worker_message", "worker_reply"] as const;
+
+const MATTERS: ReadonlySet<string> = new Set<UpdateMatter["kind"]>(["dependency", "migration", "ci", "deletion", "blocked_command"]);
+const MESSAGE_STATES: ReadonlySet<string> = new Set<WorkerMessageView["state"]>(["sent", "delivered", "failed"]);
+const str = (v: unknown): v is string => typeof v === "string";
+const strOrNull = (v: unknown): v is string | null => v === null || typeof v === "string";
+
+function readUpdate(v: unknown): UpdateSummary | null | undefined {
+  if (v === null) return null;
+  if (!isObject(v) || !str(v.at) || !strOrNull(v.done) || !strOrNull(v.you) || !Array.isArray(v.matters)) return undefined;
+  const matters = v.matters.filter((m): m is UpdateMatter => isObject(m) && MATTERS.has(String(m.kind)) && str(m.text));
+  if (matters.length !== v.matters.length) return undefined;
+  return { at: v.at, done: v.done, you: v.you, matters: matters.map((m) => ({ kind: m.kind, text: m.text })) };
+}
+
+/** One of the chat's frames by its SSE event name, or null for anything this build can't read. */
+export function readChatFrame(event: string, payload: string): ChatFrame | null {
+  const d = parse(payload);
+  if (!isObject(d)) return null;
+  switch (event) {
+    case "pr_updated": {
+      const update = readUpdate(d.update);
+      const pr = isObject(d.pr) ? d.pr.number : null;
+      return str(d.at) && typeof pr === "number" && update !== undefined ? { kind: "pr_updated", at: d.at, pr, update } : null;
+    }
+    case "chat_closed":
+      return str(d.at) && str(d.reason) ? { kind: "chat_closed", at: d.at, reason: d.reason } : null;
+    case "worker_message":
+      return str(d.message_id) && str(d.run_id) && str(d.text) && str(d.sent_at) && MESSAGE_STATES.has(String(d.state)) && strOrNull(d.reason)
+        ? { kind: "worker_message", message: { message_id: d.message_id, run_id: d.run_id, text: d.text, sent_at: d.sent_at, state: d.state as WorkerMessageView["state"], reason: d.reason } }
+        : null;
+    case "worker_reply":
+      return str(d.run_id) && str(d.text) && str(d.at) ? { kind: "worker_reply", reply: { run_id: d.run_id, text: d.text, at: d.at } } : null;
+    default:
+      return null;
+  }
 }
 
 const primitive = (v: unknown): v is string | number | boolean =>

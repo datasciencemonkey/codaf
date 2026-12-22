@@ -4,19 +4,25 @@ import { trackInfo } from "./tracks";
 import { LiveCell } from "../cell/LiveCell";
 import { judgeScore, parseEvidence, type EvidencePackData } from "../runs/evidence";
 import { AgentText } from "./ApprovalCard";
+import { chatLive, updatesOf } from "./chatModel";
+import { ChatFacts, ChatLink } from "./OpenChat";
 import { guardrailsHashFor } from "./floorRoute";
 import { RunFeed } from "./RunFeed";
 import { OmniWatch, OutLink, PrState, RunLinks, safeUrl } from "./RunLinks";
 import { AGENT_LABEL, bayLabel, earlierCaption, guardrailWords } from "./runsModel";
 import { formatRelativeTime } from "./runText";
 import { StationTrack } from "./StationTrack";
+import { UpdateSummaries } from "./UpdateSummaries";
 import { useRunEvents } from "./useRunEvents";
+import { WorkerBubble, type MessageHandler } from "./WorkerBubble";
 import "./runs.styles.css";
 
 /**
  * A focused bay (Floorplan spec §2.3 Sketch C): what kind of run it is, the live Cell (S8,
  * `cell/LiveCell`), all five stations named, the live activity, what it
  * produced (outcome, pull request, evidence pack), what the guardrails did, and its links.
+ * An open chat (#312) leads with "Chat in Omni ↗" and the summary of each update (#319), puts
+ * "Message the worker" beside the Cell (#317), and says where the chat stands (#316).
  * Everything a run or an agent wrote is a text node; evidence links survive only as this run's
  * own downloads (`parseEvidence`).
  */
@@ -193,6 +199,7 @@ export function RunDetail({
   action,
   earlier = [],
   onOpenRun,
+  onMessage,
 }: {
   id: string;
   ref?: Ref<HTMLDivElement>;
@@ -204,8 +211,11 @@ export function RunDetail({
   /** The attempts this one retried or resumed, newest first. */
   earlier?: readonly RunView[];
   onOpenRun?: (runId: string) => void;
+  /** Message the worker (#317), on a working run and an open chat. */
+  onMessage?: MessageHandler;
 }) {
   const feed = useRunEvents(run.run_id);
+  const updates = updatesOf(run.updates, feed.chat.updates);
   const kind = [trackInfo(run.track)?.label, AGENT_LABEL[run.agent]].filter(Boolean).join(" · ");
   const asked = run.title && run.title !== run.intent ? run.intent : null;
   // The stream replays the run's whole history on open: only events newer than the last read of
@@ -214,7 +224,14 @@ export function RunDetail({
   const fresh = feed.events.filter((e) => Date.parse(e.at) > seenUntil).length;
   return (
     <div className="fp-detail" id={id} ref={ref} role="region" aria-label={`Run ${bayLabel(run.seq)}`} tabIndex={-1}>
-      <OmniWatch session={run.omni_session} allowedHosts={allowedHosts} />
+      {chatLive(run) ? (
+        <p className="fp-detail-watch">
+          <ChatLink run={run} allowedHosts={allowedHosts} />
+        </p>
+      ) : (
+        <OmniWatch session={run.omni_session} allowedHosts={allowedHosts} />
+      )}
+      <UpdateSummaries updates={updates} now={now} />
       <p className="fp-detail-meta">
         <span className="fp-label">{kind}</span>
         {" · "}
@@ -225,6 +242,7 @@ export function RunDetail({
           <LiveCell run={run} eventCount={run.event_count + fresh} />
         </div>
         <div className="fp-detail-main">
+          <WorkerBubble run={run} allowedHosts={allowedHosts} onSend={onMessage} frames={feed.chat} />
           <StationTrack run={run} now={now} eventCount={run.event_count + fresh} labelled />
           {asked && (
             <p className="fp-detail-text">
@@ -232,10 +250,11 @@ export function RunDetail({
               <AgentText text={asked} />
             </p>
           )}
-          <RunFeed {...feed} />
+          <RunFeed events={feed.events} status={feed.status} />
         </div>
       </div>
       <Outcome run={run} allowedHosts={allowedHosts} />
+      <ChatFacts run={run} allowedHosts={allowedHosts} />
       <Earlier runs={earlier} now={now} onOpen={onOpenRun} />
       <Guardrails run={run} />
       <div className="fp-detail-foot">

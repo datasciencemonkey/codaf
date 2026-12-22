@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { useApi } from "../api/context";
-import type { RunEventView, RunState } from "../api/types";
-import { readRunEnd, readRunEvent } from "./runEvents";
+import type { RunEventView, RunState, UpdateSummary } from "../api/types";
+import { latestMessage, latestReply } from "./chatModel";
+import { CHAT_EVENTS, readChatFrame, readRunEnd, readRunEvent } from "./runEvents";
+import type { ChatFrames } from "./WorkerBubble";
 
 /**
  * A focused run's activity, live (Floorplan spec §3.3 `useRunEvents`, #209). It follows the
@@ -12,17 +14,24 @@ import { readRunEnd, readRunEvent } from "./runEvents";
  * already shown is skipped by its SSE id (`<event_id>` for a row, `f:<n>` for an events.jsonl
  * line), or by its payload where a stream has no ids. Five failures in a row with nothing
  * received stop the retries: "Couldn't connect".
+ *
+ * An open chat (#312) keeps the stream open past the run's end, and its frames ride it: a push
+ * to the PR (`pr_updated`) and the chat's close (`chat_closed`) are lines in the feed; the
+ * owner's message and the worker's reply (`worker_message`, `worker_reply`) go to the bubble,
+ * and each push's summary to the summary card. `run_end` comes only after `chat_closed`.
  */
 export type FeedStatus = "connecting" | "live" | "reconnecting" | "ended" | "failed";
 
-/** An event with the key it keeps for as long as it is on screen. */
-export type FeedEvent = RunEventView & { key: string };
+/** An event with the key it keeps for as long as it is on screen; `chat` marks a chat frame's line. */
+export type FeedEvent = RunEventView & { key: string; chat?: "pr_updated" | "chat_closed" };
 
 export interface RunEvents {
   events: FeedEvent[];
   status: FeedStatus;
   /** The state the stream ended with; null until it ends (or when the run is gone). */
   endState: RunState | null;
+  /** The chat's newest message and reply, and the pushes' summaries, since the stream opened. */
+  chat: ChatFrames & { updates: UpdateSummary[] };
 }
 
 /** The newest events kept on screen: the feed is a tail, not an archive. */
@@ -30,7 +39,7 @@ const MAX_EVENTS = 500;
 /** The waits before each reopen; one more failure after the last gives up. */
 const RETRY_MS = [1_000, 2_000, 4_000, 8_000];
 
-const EMPTY: RunEvents = { events: [], status: "connecting", endState: null };
+const EMPTY: RunEvents = { events: [], status: "connecting", endState: null, chat: { message: null, reply: null, updates: [] } };
 
 export function useRunEvents(runId: string | null): RunEvents {
   const api = useApi();
@@ -65,6 +74,37 @@ export function useRunEvents(runId: string | null): RunEvents {
       }));
     };
 
+    /** A chat frame (#312): a feed line for a push or the close, the rest for the bubble. */
+    const chatFrame = (event: string, data: string, id: string) => {
+      const seenKey = id ? `id:${id}` : `raw:${event}:${data}`;
+      if (seen.has(seenKey)) return;
+      seen.add(seenKey);
+      const frame = readChatFrame(event, data);
+      if (!frame) return;
+      count += 1;
+      const seq = count;
+      const key = id ? `id:${id}` : `n:${seq}`;
+      update((f) => {
+        const line = (e: Omit<FeedEvent, "key" | "seq" | "guardrail">): RunEvents => ({
+          ...f,
+          status: "live",
+          events: [...f.events, { ...e, key, seq, guardrail: null }].slice(-MAX_EVENTS),
+        });
+        switch (frame.kind) {
+          case "pr_updated": {
+            const next = line({ at: frame.at, kind: "PR updated", text: `PR #${frame.pr}${frame.update?.done ? ` · ${frame.update.done}` : ""}`, chat: "pr_updated" });
+            return frame.update ? { ...next, chat: { ...next.chat, updates: [frame.update, ...next.chat.updates] } } : next;
+          }
+          case "chat_closed":
+            return line({ at: frame.at, kind: "Chat closed", text: frame.reason, chat: "chat_closed" });
+          case "worker_message":
+            return { ...f, chat: { ...f.chat, message: latestMessage(f.chat.message, frame.message) } };
+          case "worker_reply":
+            return { ...f, chat: { ...f.chat, reply: latestReply(f.chat.reply, frame.reply) } };
+        }
+      });
+    };
+
     const end = (payload: string) => {
       done = true;
       es?.close();
@@ -90,6 +130,13 @@ export function useRunEvents(runId: string | null): RunEvents {
         const msg = ev as MessageEvent;
         add([{ data: String(msg.data ?? ""), id: msg.lastEventId ?? "" }]);
       });
+      for (const event of CHAT_EVENTS) {
+        source.addEventListener(event, (ev) => {
+          failures = 0;
+          const msg = ev as MessageEvent;
+          chatFrame(event, String(msg.data ?? ""), msg.lastEventId ?? "");
+        });
+      }
       source.addEventListener("run_end", (ev) => end(String((ev as MessageEvent).data ?? "")));
       source.onerror = () => {
         source.close();

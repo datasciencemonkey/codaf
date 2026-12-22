@@ -39,6 +39,8 @@ const bayProps = (run: RunView, ctx: ListContext) => ({
   onCancel: ctx.onCancel,
   onRetry: ctx.onRetry,
   onArchive: ctx.onArchive,
+  onCloseChat: ctx.onCloseChat,
+  onMessage: ctx.onMessage,
   busy: ctx.busyRunId === run.run_id,
 });
 

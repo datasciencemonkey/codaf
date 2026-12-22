@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useApi } from "../api/context";
 import type { RunsView, RunView } from "../api/types";
+import type { CloseChatHandler } from "./OpenChat";
+import type { MessageHandler } from "./WorkerBubble";
 import type { Session } from "../state/useSession";
 import { announcement, bayLabel } from "./runsModel";
 
@@ -16,8 +18,15 @@ export interface BayActions {
   busyRunId: string | null;
   cancel(run: RunView): void;
   retry(run: RunView): void;
-  /** Archive the run's chain (#266); `then` gets the chain's ids once it has left the Floor. */
+  /**
+   * Archive the run's chain (#266); `then` gets the chain's ids once it has left the Floor. An
+   * open chat is closed first (#316); if it can't be, nothing is archived and the Floor says why.
+   */
   archive(run: RunView, then?: (runIds: string[]) => void): void;
+  /** Close the run's open chat (#316): null once the app took it, else why not. */
+  closeChat: CloseChatHandler;
+  /** Message the run's worker (#317): the message as the backend took it, or why not. */
+  message: MessageHandler;
 }
 
 /**
@@ -28,6 +37,7 @@ export interface BayActions {
 const BARE_STATUS = /^Request failed \(HTTP \d+\)$/;
 const failed = (kind: "cancel" | "retry" | "archive", run: RunView) =>
   `Couldn't ${kind} run ${bayLabel(run.seq)}. Try again.`;
+const said = (error: string, fallback: string) => (BARE_STATUS.test(error) ? fallback : error);
 
 /** What an archive says: the chain goes with the run (#266). */
 function archivedWords(run: RunView, moved: number): string {
@@ -59,10 +69,60 @@ export function useBayActions(session: Session): BayActions {
     [api, csrfToken, notify, refreshAll]
   );
 
+  /** The close write alone: null once the app took it, else the reason in plain words. */
+  const close = useCallback(
+    async (run: RunView, stopTurn: boolean): Promise<string | null> => {
+      const fallback = `Couldn't close run ${bayLabel(run.seq)}'s chat. Try again.`;
+      try {
+        const reply = await api.runs.closeChat(run.run_id, csrfToken, stopTurn);
+        return reply.ok ? null : said(reply.error, fallback);
+      } catch {
+        return fallback;
+      }
+    },
+    [api, csrfToken]
+  );
+
+  const closeChat = useCallback(
+    async (run: RunView, stopTurn: boolean): Promise<string | null> => {
+      setBusyRunId(run.run_id);
+      try {
+        const reason = await close(run, stopTurn);
+        if (reason === null) notify(`Closing run ${bayLabel(run.seq)}'s chat. Anything new goes to the PR first.`);
+        // Either way the Floor reads the run again: a refusal can mean the chat moved on
+        await refreshAll();
+        return reason;
+      } finally {
+        setBusyRunId(null);
+      }
+    },
+    [close, notify, refreshAll]
+  );
+
+  const message = useCallback<MessageHandler>(
+    async (run, text) => {
+      const fallback = `Couldn't send it to run ${bayLabel(run.seq)}'s worker. Try again.`;
+      try {
+        const reply = await api.runs.messageWorker(run.run_id, text, csrfToken);
+        if (reply.ok && reply.data) return { ok: true, message: reply.data };
+        return { ok: false, reason: reply.ok ? fallback : said(reply.error, fallback) };
+      } catch {
+        return { ok: false, reason: fallback };
+      }
+    },
+    [api, csrfToken]
+  );
+
   const archive = useCallback(
     async (run: RunView, then?: (runIds: string[]) => void) => {
       setBusyRunId(run.run_id);
       try {
+        // Archiving an open chat closes it first (#316); the owner already said yes to stopping
+        // a reply in progress (`ArchiveAction`)
+        if (run.chat?.state === "open") {
+          const reason = await close(run, run.chat.worker_busy === true);
+          if (reason !== null) return notify(reason, "err");
+        }
         const reply = await api.runs.archive(run.run_id, csrfToken);
         if (!reply.ok) return notify(BARE_STATUS.test(reply.error) ? failed("archive", run) : reply.error, "err");
         const ids = reply.data?.run_ids ?? run.chain_run_ids ?? [run.run_id];
@@ -75,7 +135,7 @@ export function useBayActions(session: Session): BayActions {
         setBusyRunId(null);
       }
     },
-    [api, csrfToken, notify, refreshAll]
+    [api, csrfToken, notify, refreshAll, close]
   );
 
   return {
@@ -83,6 +143,8 @@ export function useBayActions(session: Session): BayActions {
     cancel: useCallback((run: RunView) => void act(run, "cancel"), [act]),
     retry: useCallback((run: RunView) => void act(run, "retry"), [act]),
     archive: useCallback((run: RunView, then?: (runIds: string[]) => void) => void archive(run, then), [archive]),
+    closeChat,
+    message,
   };
 }
 

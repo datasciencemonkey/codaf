@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import type { RunView } from "../api/types";
 import { formatRelativeTime } from "./runText";
 import { CloseIcon } from "../components/Icons";
 import { ArchiveAction, DetailActions } from "./ArchiveAction";
+import { ChatLinks, CloseChat, type CloseChatHandler } from "./OpenChat";
 import { RowFrame, RowGlyph, RowNumber, RowTime, RowWhat } from "./Row";
 import { holdAction, runRow, type RowModel } from "./rowModel";
 import { RunDetail } from "./RunDetail";
@@ -10,6 +11,7 @@ import { parseEvidence } from "../runs/evidence";
 import { OutputLinks, RunLinks, Verdict } from "./RunLinks";
 import { bayLabel, runMark, shortDuration, type GitHubState } from "./runsModel";
 import { StationTrack } from "./StationTrack";
+import { BubbleToggle, WorkerBubble, type MessageHandler } from "./WorkerBubble";
 import "./runs.styles.css";
 
 /**
@@ -31,6 +33,10 @@ export interface BayHandlers {
   onLift?(kind: HoldLift): void;
   /** Archive the run with its attempt chain (#266); offered only when `can_archive`. */
   onArchive?(run: RunView): void;
+  /** Close the run's open chat (#316). */
+  onCloseChat?: CloseChatHandler;
+  /** Message the run's worker (#317). */
+  onMessage?: MessageHandler;
   /** A write for this run is in flight. */
   busy?: boolean;
 }
@@ -91,7 +97,7 @@ export function BayStatus({ run, now, onFocus }: Pick<BayProps, "run" | "now" | 
 export function rowClick(runId: string, focused: boolean, onFocus: (id: string | null) => void) {
   return (e: MouseEvent<HTMLElement>) => {
     const target = e.target as Element;
-    if (target.closest("a, button, input, select, textarea, summary, .fp-detail")) return;
+    if (target.closest("a, button, input, select, textarea, summary, .fp-detail, .fp-bubble")) return;
     onFocus(focused ? null : runId);
   };
 }
@@ -163,12 +169,36 @@ export type FloorSection = "working" | "shipped" | "stopped";
 
 const FLIP_KIND: Record<FloorSection, string> = { working: "bay", shipped: "shipped", stopped: "stopped" };
 
-export function RunRow({ section, run, now, allowedHosts, focused, showRepo, github, earlier, unreachable, onFocus, onLift, onCancel, onRetry, onArchive, busy }: BayProps & { section: FloorSection }) {
+export function RunRow({ section, run, now, allowedHosts, focused, showRepo, github, earlier, unreachable, onFocus, onLift, onCancel, onRetry, onArchive, onCloseChat, onMessage, busy }: BayProps & { section: FloorSection }) {
   const detailId = useId();
+  const bubbleId = useId();
   const { rowRef, detailRef } = useBayFocus(focused);
+  const [messaging, setMessaging] = useState(false);
+  const field = useRef<HTMLTextAreaElement | null>(null);
   const row = runRow(run, section, { now, showRepo, github, unreachable });
+  const canMessage = row.actions.includes("message") && Boolean(onMessage);
+  const bubbleOpen = messaging && canMessage && !focused;
+  useEffect(() => {
+    if (bubbleOpen) field.current?.focus();
+  }, [bubbleOpen]);
   const action = <BayAction run={run} github={github} onLift={onLift} onCancel={onCancel} onRetry={onRetry} busy={busy} />;
-  const offersAction = row.actions.some((a) => (a === "cancel" && onCancel) || (a === "retry" && onRetry));
+  const close = row.actions.includes("close") ? <CloseChat run={run} onClose={onCloseChat} busy={busy} /> : null;
+  const offersAction = row.actions.some((a) => (a === "cancel" && onCancel) || (a === "retry" && onRetry) || (a === "close" && onCloseChat)) || canMessage;
+  // Escape in the bubble folds it and gives focus back to the toggle
+  const onBubbleKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "Escape") return;
+    e.stopPropagation();
+    setMessaging(false);
+    rowRef.current?.querySelector<HTMLButtonElement>(".fp-bubble-toggle")?.focus();
+  };
+  const links = focused
+    ? []
+    : [
+        row.links.includes("places") && <RunLinks key="places" sandbox={run.sandbox} omniSession={run.omni_session} traceUrl={run.trace_url} allowedHosts={allowedHosts} />,
+        row.links.includes("output") && <OutputLinks key="output" run={run} allowedHosts={allowedHosts} />,
+        row.links.includes("verdict") && parseEvidence(run.evidence, run.run_id)?.status === "built" && <Verdict key="verdict" run={run} />,
+        row.links.includes("chat") && <ChatLinks key="chat" run={run} allowedHosts={allowedHosts} />,
+      ].filter(Boolean);
   return (
     <RowFrame
       ref={rowRef}
@@ -182,6 +212,7 @@ export function RunRow({ section, run, now, allowedHosts, focused, showRepo, git
       data-state={run.state}
       data-agent={run.agent}
       data-focused={focused || undefined}
+      data-chat={run.chat && run.chat.state !== "none" ? run.chat.state : undefined}
       onClick={rowClick(run.run_id, focused, onFocus)}
       number={<RowNumber seq={row.seq} />}
       glyph={<RowGlyph glyph={row.glyph} agent={run.agent} size={focused ? "bay" : "row"} seq={row.seq} />}
@@ -194,18 +225,18 @@ export function RunRow({ section, run, now, allowedHosts, focused, showRepo, git
           <span className="fp-row-word">{row.state.word}</span>
         )
       }
-      links={
-        focused ? null : row.links.includes("places") ? (
-          <RunLinks sandbox={run.sandbox} omniSession={run.omni_session} traceUrl={run.trace_url} allowedHosts={allowedHosts} />
-        ) : row.links.includes("output") ? (
-          <OutputLinks run={run} allowedHosts={allowedHosts} />
-        ) : row.links.includes("verdict") && parseEvidence(run.evidence, run.run_id)?.status === "built" ? (
-          <Verdict run={run} />
+      links={links.length ? links : null}
+      actions={
+        !focused && offersAction ? (
+          <>
+            {canMessage && <BubbleToggle run={run} open={bubbleOpen} controls={bubbleId} onToggle={() => setMessaging((m) => !m)} />}
+            {action}
+            {close}
+          </>
         ) : null
       }
-      actions={!focused && offersAction ? action : null}
       body={
-        focused && (
+        focused ? (
           <RunDetail
             id={detailId}
             ref={detailRef}
@@ -214,15 +245,21 @@ export function RunRow({ section, run, now, allowedHosts, focused, showRepo, git
             allowedHosts={allowedHosts}
             earlier={earlier}
             onOpenRun={onFocus}
+            onMessage={onMessage}
             action={
-              // An open bay's actions, side by side: Cancel or Try again, and Archive (#266)
+              // An open bay's actions, side by side: Cancel or Try again, Close (#316) and Archive (#266)
               <DetailActions>
                 {action}
+                {close}
                 <ArchiveAction run={run} onArchive={onArchive} busy={busy} />
               </DetailActions>
             }
           />
-        )
+        ) : bubbleOpen ? (
+          <div className="fp-row-bubble" onKeyDown={onBubbleKey}>
+            <WorkerBubble run={run} allowedHosts={allowedHosts} onSend={onMessage} id={bubbleId} fieldRef={field} />
+          </div>
+        ) : null
       }
     >
       {/* The ship's one Lava hairline (§4.2 #12): invisible at rest, swept once when the run lands */}

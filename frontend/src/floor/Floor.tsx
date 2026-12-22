@@ -134,6 +134,8 @@ export function Floor({ session, view, stats = null, repos: counts, working, shi
     onLift,
     onCancel: actions.cancel,
     onRetry: actions.retry,
+    onCloseChat: actions.closeChat,
+    onMessage: actions.message,
     // An archived run leaves the Floor, older Shipped pages included; its open bay closes, and
     // focus goes to the Archive link (the row it was on is gone)
     onArchive: (run) =>
@@ -266,6 +268,8 @@ function OrphanBay({ run, ctx }: { run: RunView; ctx: ListContext }) {
     onCancel: ctx.onCancel,
     onRetry: ctx.onRetry,
     onArchive: ctx.onArchive,
+    onCloseChat: ctx.onCloseChat,
+    onMessage: ctx.onMessage,
     busy: ctx.busyRunId === run.run_id,
   };
   if (run.pr) return <ShippedRow {...props} />;
