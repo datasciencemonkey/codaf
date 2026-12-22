@@ -2,6 +2,8 @@
   "openapi": "3.1.0",
   "info": {"title": "Fixture", "version": "1"},
   "paths": {
+    "/api/runs/{run_id}/stream": {"get": {"responses": {"200": {"description": "OK", "content": {"text/event-stream": {"itemSchema": {"type": "object", "properties": {"data": {"type": "string", "contentSchema": {"anyOf": [{"$ref": "#/components/schemas/RunEvent"}]}}}}}}}}}},
+    "/api/turns/{turn_id}/stream": {"get": {"responses": {"200": {"description": "OK", "content": {"text/event-stream": {"itemSchema": {"type": "object", "properties": {"data": {"type": "string", "contentSchema": {"anyOf": [{"$ref": "#/components/schemas/RunEvent"}]}}}}}}}}}},
     "/api/health": {"get": {"responses": {"200": {"description": "OK"}}}},
     "/api/turn": {
       "post": {
@@ -59,7 +61,8 @@
           "state": {"type": "string", "enum": ["queued", "running", "done"]},
           "track": {"anyOf": [{"type": "string", "enum": ["a", "b"]}, {"type": "null"}]},
           "title": {"anyOf": [{"type": "string"}, {"type": "null"}]},
-          "note": {"type": "string"}
+          "note": {"type": "string"},
+          "frame": {"oneOf": [{"$ref": "#/components/schemas/RunEvent"}]}
         }
       }
     }

@@ -7,6 +7,14 @@ the run folder's ``events.jsonl`` lines (SSE id ``f:<line>``) and the run's ``co
 (SSE id ``<event_id>``), resumed from ``Last-Event-ID``. A run that does not exist ends at once
 with ``run_end`` and ``state: null``: an ``EventSource`` cannot see a 404, it only retries.
 
+The signature also declares the open-chat frames (#312): ``pr_updated``, ``chat_closed``,
+``worker_message`` and ``worker_reply``. While the run's chat is open or closing
+(``RunView.chat.state``), the stream does not end when the run ships: it keeps carrying the
+worker's activity and these frames, and ``run_end`` comes only after ``chat_closed``. Each chat
+frame is a ``codaf.events`` row, so its SSE id is ``<event_id>`` and ``Last-Event-ID`` resumes
+it like any other row. Nothing sends them until the backend keeps a chat open. A new frame goes
+at the end of the yield union: the compat check takes only an appended member as additive.
+
 The legacy route keeps its frames for the old UI until the Floor becomes the default (S9): both
 streams name their activity frame ``run_event``, so one stream cannot carry both shapes without
 the old UI showing every line twice.
@@ -35,7 +43,14 @@ from codaf.api.runs import (
     listed_judge_flags,
     tail_run_events,
 )
-from codaf.api.views import RunEndView, RunEventView
+from codaf.api.views import (
+    ChatClosedView,
+    PrUpdatedView,
+    RunEndView,
+    RunEventView,
+    WorkerMessageView,
+    WorkerReplyView,
+)
 from codaf.execution.run_results import JUDGE_FLAG_OUTCOMES
 
 logger = logging.getLogger(__name__)
@@ -192,7 +207,9 @@ def row_view(row: TailRow) -> RunEventView:
 @router.get("/api/floor/runs/{run_id}/stream", response_class=EventSourceResponse)
 async def stream_floor_run(
     run_id: str, request: Request
-) -> AsyncIterator[RunEventView | RunEndView]:
+) -> AsyncIterator[
+    RunEventView | RunEndView | PrUpdatedView | ChatClosedView | WorkerMessageView | WorkerReplyView
+]:
     async for item in tail_run_events(request, run_id):
         if item is None:
             yield ServerSentEvent(comment="keepalive")  # type: ignore[misc]

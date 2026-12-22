@@ -116,6 +116,8 @@ async def settings_view(request: Request, conn: Any, owner: str) -> SandboxSetti
                 can_select=b.status in {reusable.STATUS_READY, reusable.STATUS_CREATING},
                 can_stop=free and states.get(b.sandbox_id) in {"running", "starting"},
                 can_delete=free,
+                active_runs=None,  # #312: until runs share a Sandbox
+                capacity=None,
             )
         )
     blocked = await _create_blocked(request, boxes)

@@ -1139,6 +1139,18 @@
                           },
                           {
                             "$ref": "#/components/schemas/RunEndView"
+                          },
+                          {
+                            "$ref": "#/components/schemas/PrUpdatedView"
+                          },
+                          {
+                            "$ref": "#/components/schemas/ChatClosedView"
+                          },
+                          {
+                            "$ref": "#/components/schemas/WorkerMessageView"
+                          },
+                          {
+                            "$ref": "#/components/schemas/WorkerReplyView"
                           }
                         ],
                         "title": "Streamitem Stream Floor Run Api Floor Runs  Run Id  Stream Get"
@@ -1271,6 +1283,51 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ArchivedRunsView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/floor/stats": {
+      "get": {
+        "tags": [
+          "floorplan"
+        ],
+        "parameters": [
+          {
+            "name": "utc_offset_minutes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 840,
+              "minimum": -840,
+              "description": "Minutes east of UTC: a browser's -new Date().getTimezoneOffset()",
+              "default": 0,
+              "title": "Utc Offset Minutes"
+            },
+            "description": "Minutes east of UTC: a browser's -new Date().getTimezoneOffset()"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FloorStatsView"
                 }
               }
             }
@@ -2257,6 +2314,113 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Get Run Api Runs  Run Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{run_id}/close": {
+      "post": {
+        "tags": [
+          "runs"
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CloseRunRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloseRunReply"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{run_id}/messages": {
+      "post": {
+        "tags": [
+          "runs"
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerMessageRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerMessageView"
                 }
               }
             }
@@ -3990,6 +4154,234 @@
         "title": "BuiltinSkillsSetting",
         "description": "``PUT /api/agent/builtin-skills``: the pack's stored switch (#280)."
       },
+      "ChatClosedView": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "at": {
+            "type": "string",
+            "title": "At"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "description": "Why, in plain words: ChatView.closed_reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "at",
+          "reason"
+        ],
+        "title": "ChatClosedView",
+        "description": "The run's chat closed (#312; live frame ``chat_closed``)."
+      },
+      "ChatView": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "none",
+              "open",
+              "closing",
+              "closed"
+            ],
+            "title": "State",
+            "description": "none: no chat yet or ever (queued, still on its first task, or it ended without one, as a failed run does). open: the first task ended without failing; the owner can keep chatting. closing: the app is making the final push and stopping this run's worker. closed: it was open and has ended, closed_reason says why"
+          },
+          "opened_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Opened At"
+          },
+          "closes_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closes At",
+            "description": "The latest it can stay open: its Sandbox's 24 h per-start cap. Null unless open"
+          },
+          "closed_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed Reason",
+            "description": "Why it closed, in plain words; app-written (the owner closed it, the Sandbox hit its 24 h cap or stopped, the worker died, the shared Sandbox was deleted, the sign-in ran out). Null unless closed"
+          },
+          "can_close": {
+            "type": "boolean",
+            "title": "Can Close",
+            "description": "POST /api/runs/{run_id}/close accepts it now"
+          },
+          "close_blocked_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Close Blocked Reason",
+            "description": "Why not, in plain words"
+          },
+          "worker_busy": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worker Busy",
+            "description": "true: the worker is mid-reply, so a message waits for it and Close asks first (it stops that reply and pushes only what the last finished reply left). Null: not known"
+          },
+          "can_message": {
+            "type": "boolean",
+            "title": "Can Message",
+            "description": "POST /api/runs/{run_id}/messages accepts it now: on a working run and on an open chat, while the worker is reachable"
+          },
+          "message_blocked_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message Blocked Reason",
+            "description": "Why Message the worker is disabled, in plain words (starting, closed, Omni not reachable)"
+          },
+          "latest_message": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkerMessageView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The owner's newest message to this worker, with how far it got"
+          },
+          "latest_reply": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkerReplyView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_push_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Push At",
+            "description": "When the app last pushed the chat's changes to the PR"
+          },
+          "push_held_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Push Held Reason",
+            "description": "Why the newest changes are not on the PR, in plain words: the bundle check failed, the PR changed on GitHub (ask the worker to pull it in), GitHub is disconnected, or the PR was closed without merging. Null when the PR is current"
+          },
+          "follow_up_prs": {
+            "items": {
+              "$ref": "#/components/schemas/PullRequestLink"
+            },
+            "type": "array",
+            "title": "Follow Up Prs",
+            "description": "PRs opened after pr merged while the chat was open, oldest first; later pushes go to the newest"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "state",
+          "opened_at",
+          "closes_at",
+          "closed_reason",
+          "can_close",
+          "close_blocked_reason",
+          "worker_busy",
+          "can_message",
+          "message_blocked_reason",
+          "latest_message",
+          "latest_reply",
+          "last_push_at",
+          "push_held_reason",
+          "follow_up_prs"
+        ],
+        "title": "ChatView",
+        "description": "The run's worker chat (#312). After its first task the run's Omni session stays live,\nin the same folder and branch, until the owner closes the run, and each reply that changed\nfiles is pushed to the same PR. One Omni session = one worker = one folder."
+      },
+      "CloseRunReply": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "chat": {
+            "$ref": "#/components/schemas/ChatView"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "chat"
+        ],
+        "title": "CloseRunReply",
+        "description": "``POST /api/runs/{run_id}/close`` (#312): the run's chat after the close."
+      },
+      "CloseRunRequest": {
+        "properties": {
+          "stop_turn": {
+            "type": "boolean",
+            "title": "Stop Turn",
+            "description": "true: the owner confirmed closing while the worker is mid-reply (ChatView.worker_busy). Without it, a close then answers 409",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "CloseRunRequest",
+        "description": "Close the run's chat."
+      },
       "ConnectionsView": {
         "properties": {
           "owner": {
@@ -4185,6 +4577,26 @@
           "flow"
         ],
         "title": "DatabricksConnection"
+      },
+      "DayDone": {
+        "properties": {
+          "day": {
+            "type": "string",
+            "title": "Day",
+            "description": "YYYY-MM-DD, on the clock of the asked utc_offset_minutes"
+          },
+          "done": {
+            "type": "integer",
+            "title": "Done"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "day",
+          "done"
+        ],
+        "title": "DayDone"
       },
       "DeviceFlowView": {
         "properties": {
@@ -4652,6 +5064,63 @@
         "title": "FactoryConfig",
         "description": "Versioned factory configuration a client sends (workers load no factory MCP services)."
       },
+      "FloorStatsView": {
+        "properties": {
+          "in_work": {
+            "type": "integer",
+            "title": "In Work",
+            "description": "Runs in the Working section now"
+          },
+          "needs_you": {
+            "type": "integer",
+            "title": "Needs You",
+            "description": "Runs in the Needs you section now"
+          },
+          "done_today": {
+            "type": "integer",
+            "title": "Done Today",
+            "description": "The last day of done_per_day"
+          },
+          "done_per_day": {
+            "items": {
+              "$ref": "#/components/schemas/DayDone"
+            },
+            "type": "array",
+            "title": "Done Per Day",
+            "description": "The last 7 days, oldest first, ending today. Done: the run shipped (a PR), counted on the day it shipped; archived runs still count"
+          },
+          "as_of": {
+            "type": "string",
+            "title": "As Of"
+          },
+          "utc_offset_minutes": {
+            "type": "integer",
+            "title": "Utc Offset Minutes",
+            "description": "The clock the days are on, in minutes east of UTC (?utc_offset_minutes=, default 0: UTC); a browser sends -new Date().getTimezoneOffset()"
+          },
+          "repos": {
+            "items": {
+              "$ref": "#/components/schemas/RepoFloorStats"
+            },
+            "type": "array",
+            "title": "Repos",
+            "description": "Every repo with a run on the Floor or done in the 7 days, by name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "in_work",
+          "needs_you",
+          "done_today",
+          "done_per_day",
+          "as_of",
+          "utc_offset_minutes",
+          "repos"
+        ],
+        "title": "FloorStatsView",
+        "description": "The Floor's status chart (#312): today's numbers and a 7-day trend, with the same for\neach repo. The sections are the Floor's own (``RunView``'s docstring); archived runs are in\nnone of them."
+      },
       "GitHubConnection": {
         "properties": {
           "state": {
@@ -5062,6 +5531,43 @@
         ],
         "title": "OwnerView"
       },
+      "PrUpdatedView": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "at": {
+            "type": "string",
+            "title": "At"
+          },
+          "pr": {
+            "$ref": "#/components/schemas/PullRequestLink",
+            "description": "The PR it pushed to: pr, or a follow-up PR"
+          },
+          "update": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UpdateSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "That update's summary"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "at",
+          "pr",
+          "update"
+        ],
+        "title": "PrUpdatedView",
+        "description": "The app pushed the chat's changes to the run's PR (#312; live frame ``pr_updated``)."
+      },
       "PreferenceView": {
         "properties": {
           "preference_id": {
@@ -5420,6 +5926,48 @@
         "type": "object",
         "title": "RejectCommandRequest"
       },
+      "RepoFloorStats": {
+        "properties": {
+          "in_work": {
+            "type": "integer",
+            "title": "In Work",
+            "description": "Runs in the Working section now"
+          },
+          "needs_you": {
+            "type": "integer",
+            "title": "Needs You",
+            "description": "Runs in the Needs you section now"
+          },
+          "done_today": {
+            "type": "integer",
+            "title": "Done Today",
+            "description": "The last day of done_per_day"
+          },
+          "done_per_day": {
+            "items": {
+              "$ref": "#/components/schemas/DayDone"
+            },
+            "type": "array",
+            "title": "Done Per Day",
+            "description": "The last 7 days, oldest first, ending today. Done: the run shipped (a PR), counted on the day it shipped; archived runs still count"
+          },
+          "repo": {
+            "type": "string",
+            "title": "Repo",
+            "description": "owner/name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "in_work",
+          "needs_you",
+          "done_today",
+          "done_per_day",
+          "repo"
+        ],
+        "title": "RepoFloorStats"
+      },
       "RepoSummary": {
         "properties": {
           "repo": {
@@ -5584,6 +6132,30 @@
             "type": "boolean",
             "title": "Can Delete",
             "description": "DELETE /api/sandboxes/{name} accepts it: no run is using it and it is not being created. Deleting removes its files"
+          },
+          "active_runs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Runs",
+            "description": "Runs in it now, open chats included (#312); null until the backend reports it"
+          },
+          "capacity": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capacity",
+            "description": "How many active runs it takes at once (4, #312): it is available to a new run only below this; null until the backend reports it"
           }
         },
         "additionalProperties": false,
@@ -5598,7 +6170,9 @@
           "selected",
           "can_select",
           "can_stop",
-          "can_delete"
+          "can_delete",
+          "active_runs",
+          "capacity"
         ],
         "title": "ReusableSandboxView",
         "description": "One reusable Sandbox PartyFact created and hardened for the owner (#290).\n\nOnly Sandboxes PartyFact recorded as created are ever listed: no other Sandbox in the\nworkspace is shown or touched. Runs in it share it one at a time and can see earlier runs'\nfiles. A deleted one is not listed."
@@ -5698,7 +6272,8 @@
           "run_id",
           "state"
         ],
-        "title": "RunEndView"
+        "title": "RunEndView",
+        "description": "The run stream's last frame: the run will not change any more. A run whose chat is open\nor closing (#312) gets it only after ``chat_closed``."
       },
       "RunEventView": {
         "properties": {
@@ -6140,6 +6715,32 @@
             ],
             "title": "Waiting For Sandbox",
             "description": "A queued run waits for this reusable Sandbox (#290): another run is using it (runs share it one at a time), or it is still being created. Show \"Waiting for Sandbox <name>\"; null otherwise"
+          },
+          "chat": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The worker chat (#312); null until the backend reports it"
+          },
+          "updates": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/UpdateSummary"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updates",
+            "description": "One summary per update to the PR, newest first (#312); null until the backend reports them"
           }
         },
         "additionalProperties": false,
@@ -6177,7 +6778,9 @@
           "can_archive",
           "chain_run_ids",
           "parent_run_id",
-          "waiting_for_sandbox"
+          "waiting_for_sandbox",
+          "chat",
+          "updates"
         ],
         "title": "RunView",
         "description": "One run (a bay on the Floor).\n\nFloor section, first match wins: **Needs you** when ``needs_you`` is not null; **Working**\nwhen ``state`` is queued, dispatched, running, publishing, awaiting_input or paused_auth;\n**Shipped** when ``state`` is in_review or done and ``pr`` is not null; else **Stopped**.\nAn archived run (``archived_at`` set) is in no section: only the Archive page lists it."
@@ -6360,7 +6963,7 @@
           "create_blocked_reason"
         ],
         "title": "SandboxSettingsView",
-        "description": "The global Sandbox setting (#290): a new Sandbox for each run (the default), or reuse one.\n\nEvery mutating reply (``PUT /api/sandboxes/setting``, ``POST /api/sandboxes``, ``POST\n/api/sandboxes/{name}/stop``, ``DELETE /api/sandboxes/{name}``) is this view."
+        "description": "The global Sandbox setting (#290): a new Sandbox for each run (the default), or reuse one.\n\n**\"Prefer same Sandbox when available\" (#312) is ``mode``:** on is ``reuse`` (with\n``sandbox_name``, the selected PartyFact Sandbox), off is ``new_each_run``. Once the #312\nbackend lands, a new run joins that Sandbox in its own folder, with its own Omni session,\nwhile it is available, and otherwise gets its own new Sandbox, never waiting for another\nrun. Until then runs in it take turns (``RunView.waiting_for_sandbox``).\n\nEvery mutating reply (``PUT /api/sandboxes/setting``, ``POST /api/sandboxes``, ``POST\n/api/sandboxes/{name}/stop``, ``DELETE /api/sandboxes/{name}``) is this view."
       },
       "SandboxesReadout": {
         "properties": {
@@ -7041,6 +7644,86 @@
         "title": "TurnView",
         "description": "One turn of the owner's conversation with the main agent (live frame ``turn``)."
       },
+      "UpdateMatter": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "dependency",
+              "migration",
+              "ci",
+              "deletion",
+              "blocked_command"
+            ],
+            "title": "Kind",
+            "description": "dependency: a dependency manifest or lockfile changed; migration: a database migration was added or changed; ci: a CI file changed; deletion: files were deleted; blocked_command: a guardrail blocked a command in this update"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "One plain-words line, app-written (\"Updates a dependency (httpx 0.27 -> 0.28)\"). File and package names in it come from the repository: render as text"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "text"
+        ],
+        "title": "UpdateMatter",
+        "description": "One thing in an update that deserves a look. Computed by the app from the bundle it\nchecked and pushed, never taken from the worker's word."
+      },
+      "UpdateSummary": {
+        "properties": {
+          "at": {
+            "type": "string",
+            "title": "At",
+            "description": "When the update was pushed"
+          },
+          "done": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Done",
+            "description": "Untrusted: what the worker says it did"
+          },
+          "you": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "You",
+            "description": "Untrusted: what the worker says the owner must do; null: nothing"
+          },
+          "matters": {
+            "items": {
+              "$ref": "#/components/schemas/UpdateMatter"
+            },
+            "type": "array",
+            "title": "Matters",
+            "description": "Empty: nothing risky"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "at",
+          "done",
+          "you",
+          "matters"
+        ],
+        "title": "UpdateSummary",
+        "description": "A human summary of one update to the PR: its first publish, or a push from the open chat\n(#312). ``done`` and ``you`` come from the worker's ``summary.json``."
+      },
       "UpsertFactoryRequest": {
         "properties": {
           "factory_id": {
@@ -7113,6 +7796,106 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "WorkerMessageRequest": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 8000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Text"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "WorkerMessageRequest",
+        "description": "A message from the owner to the run's worker."
+      },
+      "WorkerMessageView": {
+        "properties": {
+          "message_id": {
+            "type": "string",
+            "title": "Message Id"
+          },
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "What the owner sent, as sent; render as text"
+          },
+          "sent_at": {
+            "type": "string",
+            "title": "Sent At"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "sent",
+              "delivered",
+              "failed"
+            ],
+            "title": "State",
+            "description": "sent: posted to the run's Omni session; it waits there while the worker is busy. delivered: the worker took it (a turn started on it). failed: it never reached the session, reason says why"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason",
+            "description": "Why it failed, in plain words; app-written. Null unless failed"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "message_id",
+          "run_id",
+          "text",
+          "sent_at",
+          "state",
+          "reason"
+        ],
+        "title": "WorkerMessageView",
+        "description": "One message the owner sent the run's worker from PartyFact (#312; ``POST\n/api/runs/{run_id}/messages`` and live frame ``worker_message``).\n\nThe app posts it to that run's own Omni session as the owner, as it posts the task. Every\nmessage is recorded on the run (who, when, its text), never with a token."
+      },
+      "WorkerReplyView": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "Untrusted: the start of the worker's reply, clipped to at most 240 characters. The whole reply is in Omni (omni_session.url)"
+          },
+          "at": {
+            "type": "string",
+            "title": "At",
+            "description": "When the worker finished it"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "text",
+          "at"
+        ],
+        "title": "WorkerReplyView",
+        "description": "The worker's latest reply in the run's Omni session (#312; live frame ``worker_reply``)."
       },
       "WorkerView": {
         "properties": {
