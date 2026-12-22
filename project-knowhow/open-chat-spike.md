@@ -6,7 +6,7 @@ The live check before building the open-chat design
 `tests/test_open_chat_spike_311.py`. Reports land in `.factory/open-chat-spike-311*/report.json`,
 which is git-ignored and redacted.
 
-## Three things fail as the design stands
+## Three things fail as the design stands (the third has a verified fix, below)
 1. **A second worker cannot start in a Sandbox as the code is today.** The second `omnigent host`
    exits with "A host daemon is already running for this server". It works once each run's host
    has its own `OMNIGENT_DATA_DIR` **and** its own `OMNIGENT_HOST_NAME` (verified).
@@ -24,14 +24,18 @@ which is git-ignored and redacted.
      idle chat, while its host stayed online. The next message brought it back.
    - **Inferred, not checked:** that natural restart also lost the conversation, because run 4 did
      not record its transcripts.
-   - No fix was found. An owner decision is needed (options below).
+   - **Follow-up, both verified** (the reconnect run, below):
+     - The hourly drop is Omnigent's runner idle watchdog (`runner.idle_timeout_s`, default
+       3600 s), not a token.
+     - Storing `--resume <claude session id>` in the session's `terminal_launch_args` makes every
+       relaunch resume the same conversation, in the same Omni session.
 
 ## Verdicts
 | # | Check | Verdict | Evidence in one line |
 |---|---|---|---|
 | 1 | Two hosts side by side under one home; stopping one leaves the other working | **FAIL as the code stands; PASS with two changes** | As today, host B exits ("A host daemon is already running…"). With its own data dir and name, both hosts, sessions and clones ran side by side (runs 4 to 7). Stopping one (`stop_session`, `killpg`, `stop_session_claude`) left 0 of its processes and the other chat working. |
-| 2 | An idle session takes a second message and edits again, including after ≥ 65 min | **PASS as asked; FAIL for "keep steering"** | After 103 to 114 s idle, and after **66.0 min** idle (run 4), a message went busy → idle and edited `b.txt`. But the runner had gone offline by 65 min, and a relaunched runner starts a **new** Claude conversation (runs 6 and 7: the code word was "unknown"). |
-| 3 | What the owner's sign-in expiry would stop | **The app's Omnigent calls, and maybe the chat's runner; not the worker's own credential** | The worker and its host run on the Sandbox's own token (`client_id: databricks_service`). It rotated every ~30 min and still worked 71 min after create, past the creator token's `exp`. The session's runner went offline about an hour after launch; whether the owner token that launched it is the cause is not known. A token with only the app's OBO scopes gets **403** from Omnigent (read and post) but can still exec in the Sandbox. |
+| 2 | An idle session takes a second message and edits again, including after ≥ 65 min | **PASS as asked; FAIL for "keep steering" as the code is; PASS with the reconnect fix** | After 103 to 114 s idle, and after **66.0 min** idle (run 4), a message went busy → idle and edited `b.txt`. The runner had gone offline by 65 min, and a relaunched runner starts a **new** Claude conversation (runs 6 and 7: the code word was "unknown"). With `--resume` stored, the relaunch remembered it after a forced drop and after the natural drop at 75.6 min (reconnect run). |
+| 3 | What the owner's sign-in expiry would stop | **The app's Omnigent calls; not the worker** | The worker and its host run on the Sandbox's own token (`client_id: databricks_service`), which rotated every ~30 min and still worked 71 min after create, past the creator token's `exp`. The runner's hourly drop is its idle watchdog: an owner-launched runner with the watchdog off was still online 23 min past its launching owner token's `exp`. A token with only the app's OBO scopes gets **403** from Omnigent (read and post) but can still exec in the Sandbox. |
 | 4 | A second bundle to a PR branch | **Not live-checked** (by design) | A known code fix in #313 (`push_changes_via_git_data_api` parents on `base_sha` with `force: False`), tested there against a fake GitHub. Nothing was pushed to any GitHub repo. |
 | 5 | A message to a BUSY session is queued and delivered; busy → idle holds; the latest reply can be read | **Delivery and busy → idle: PASS. Reply from the session API: FAIL. Reply from the Sandbox: PASS** | The post answered 202 while the turn ran. Claude got it once, mid-turn, and did both tasks in one busy period (runs 4 to 7). Runs 5 to 7 recorded it arriving as a `queued_command`. `/items` held only `resource_event` items. `extract_summary` on the transcript gave `done-slow\n\ndone-queued`. |
 | + | Do exec polls keep a per-run Sandbox from idle-stopping? (asked during the run) | **Yes, exec counts; a bare idle host does not** (tested at a 180 s timeout, not at 250 min; no session was open) | An exec every 15 s kept it `RUNNING` for 355 s (24 samples). With no exec it was `STOPPING` between about 136 and 196 s after the last one, with the host connected. `inactivity_timeout` 0 with persistence off was accepted and read back as 0. |
@@ -52,24 +56,14 @@ which is git-ignored and redacted.
    Omnigent's `status`.
 3. **A message sent mid-turn joins the running turn**, so the idle after it covers both messages and
    one push covers both.
-4. **The conversation is lost when the runner restarts.** This is the open question for the owner.
-   Options, none of them verified:
-   - (a) Ask the Omnigent team why a host-launched claude-native runner relaunches without
-     `--resume` even with `external_session_id` set, and for a supported way to resume.
-   - (b) Find and prevent the runner's exit. It went offline between 60.1 and 65.1 min after
-     create. In run 4, two tokens expired in the same second just before that (60.0 min,
-     `exp` 1797919731): the first Sandbox token, and the owner token that launched the runner
-     (`POST /v1/hosts/<id>/runners`).
-     - Which one ends the runner is **not known**.
-     - If it is the owner's, a signed-out app cannot bring the chat back (OBO gets 403).
-     - To tell them apart, launch the runner on an owner token that expires well after the
-       Sandbox token.
-   - (c) Have PartyFact re-brief a relaunched worker (the task, the conversation so far, the branch
-     state).
-   - (d) Bring the bridge hooks back safely (#218), which is how Omnigent captures the claude session
-     id and the chat.
+4. **Keep the runner up, and make every reconnect resume the same conversation** (both verified
+   in the reconnect run; the recipe is under "Follow-up").
+   - Give each run's host `runner.idle_timeout_s: 0`, through its own `OMNIGENT_CONFIG_HOME`.
+   - After the first turn, `PATCH` the session's `terminal_launch_args` to add
+     `--resume <claude session id>`.
 5. **When the secure-code sign-in has expired, the app cannot reach the worker's Omnigent session**
-   (OBO 403). The worker keeps running. If messaging should still work while the owner has a page
+   (OBO 403). The worker keeps running, and with the watchdog off its runner stays up too; only
+   messages and status reads wait for the sign-in. If messaging should still work while the owner has a page
    open, the only path left is a Sandbox exec (OBO has `sandbox`) that posts from inside on the
    Sandbox's own token. That is an owner decision; it is not built or recommended here.
 6. **A per-run Sandbox with an open chat lives only as long as the app's exec polls.** An idle host
@@ -94,6 +88,7 @@ raw zero-timeout one. The cleanup gate passed every time, and none was left at t
 | 5 | `--skip-soak` | The reviewed script end to end. The script itself recorded `pending_inputs`, the prompt record kinds and the hook-log counts. 13 gates, exit 0. |
 | 6 | `--skip-soak --probe-relaunch` | The runner was ended and the next message relaunched it: a new transcript, no `--resume`, reply `unknown`. |
 | 7 | `… --probe-resume-fix` | The same, after `PATCH {"external_session_id": <claude session uuid>}` (200, and the field set): still no `--resume`, and reply `unknown`. |
+| reconnect | `--probe-reconnect --soak-minutes 73` | Three runs: A with the watchdog off, B with `--resume` stored, C launched on the Sandbox token. See "Follow-up". |
 | idle | `--idle-probe 180` | An exec every 15 s, then none: it stopped one timeout after the last exec. Then a raw create with `inactivity_timeout` 0 and persistence off, deleted at once. |
 
 **Command:**
@@ -149,6 +144,64 @@ session's host id>`.
   with `attachment.type: "queued_command"`, `commandMode: "prompt"` and `prompt: <text>`. The latest
   reply is the last assistant text, which `codaf_wrapper.extract_summary` reads. All of it is
   agent-writable, so it is untrusted text.
+
+## Follow-up: why the runner drops, and reconnecting to the same conversation
+Asked after run 4: "a dropped worker should simply reconnect, and the conversation must not be
+lost." The **reconnect run** used `--probe-reconnect --soak-minutes 73` on one Sandbox,
+`pf-spike-311-d9fad39149-af2a3cf21e` (persistence off, deleted in `finally`). Three runs shared it,
+each with its own host (its own `OMNIGENT_DATA_DIR` and name), session and clone. Each was told the
+code word `ORCHID-7` (`MEMO`), then left idle and asked for it (`RECALL`).
+
+| Run | How its runner was launched | Watchdog | Reconnect setup | Runner over 83 min | Final recall |
+|---|---|---|---|---|---|
+| A | by the owner (`OmniSessions.open_session`, as the app does) | **off**: `runner.idle_timeout_s: 0` | none | `runner_online: true` in all 15 samples, through **75.4 min idle**. Its launching owner token expired 60.0 min after create, and the runner was still up 23 min later (the last sample, at 83.3 min). | `ORCHID-7`, same claude and transcript |
+| B | by the owner | default (3600 s) | `--resume <uuid>` stored | **forced drop**: recalled `ORCHID-7` (relaunched with `--resume`, same transcript). Then a **natural drop**: online at 55.2 min idle (sample 63.2), offline at 60.2 min idle (sample 68.2) | `ORCHID-7` after the natural drop, relaunched with `--resume` (75.6 min idle) |
+| C | **on the Sandbox's own token**, from inside the Sandbox (`POST /v1/hosts/<id>/runners`, the token read the TOKEN_HELPER way, in a header only) | default | none | online at 56.5 min idle (sample 58.2), **offline at 61.5 min idle** (sample 63.2) | `unknown`: a new transcript, no `--resume` |
+
+### 1. Why the runner drops after about an hour: its idle watchdog
+**Verdict: Omnigent's runner inactivity watchdog, not a token.**
+- **In the source** (`omnigent/runner/_entry.py`), the runner shuts itself down after
+  `runner.idle_timeout_s` with no agent work. The default is `_DEFAULT_RUNNER_IDLE_TIMEOUT_S = 60 *
+  60`, and `0` disables it. It is read from `$OMNIGENT_CONFIG_HOME/config.yaml`, else
+  `~/.omnigent/config.yaml` (`_runner_config_path`).
+  - `host/daily_restart.py` notes that Isaac's own omni sets it to a full day.
+  - The host's daily restart is off for hosts with `OMNIGENT_HOST_ID` set, which includes ours.
+- **The token hypothesis is refuted live.**
+  - A was launched on the owner's 1 h token and, with the watchdog off, was still online 23 min
+    past that token's `exp`.
+  - C was launched on the Sandbox's own token and still dropped, about 61 min after its last
+    activity.
+  - B dropped about 60 min after its last turn.
+  - In run 4, the drop came about 56 to 61 min after B3, which fits the same rule.
+
+### 2. Reconnecting resumes the same conversation
+**Verdict: yes, in the same Omni session**, with `--resume <claude session id>` stored in the
+session's launch args.
+- Every relaunch afterwards started claude with `--resume`: the one after B's runner was ended, and
+  the one after its natural watchdog drop. Each continued the **same transcript file** and recalled
+  the code word.
+- Without it (C, and runs 6 and 7), a relaunch starts a new conversation.
+
+### The recipe that worked
+1. **The watchdog, per host.** Copy `~/.omnigent/config.yaml` (its top-level key here: `host`) to
+   `<work>/omni-config/config.yaml` (0600, dir 0700) and append
+   `runner:\n  idle_timeout_s: 0`. Start the host with `OMNIGENT_CONFIG_HOME=<work>/omni-config`
+   next to its own `OMNIGENT_DATA_DIR` (both through `omni_host_env`'s environment). Runners inherit
+   it. This keeps the chat from dropping on its own; it does not prevent other restarts.
+2. **Reconnect into the same conversation.** After the session's first turn:
+   1. Take the Claude session id: the uuid file name of the newest
+      `~/.claude/projects/<claude_project_dir(repo)>/*.jsonl`. It is agent-writable, so check it is
+      a uuid.
+   2. Store it: `PATCH /v1/sessions/{id}` `{"terminal_launch_args": [*OMNI_LAUNCH_ARGS, "--resume",
+      "<uuid>"]}` on the owner's token. It answered 200, and the snapshot's `terminal_launch_args`
+      showed it.
+   3. From then on, any message that relaunches the runner starts claude with `--resume <uuid>`, in
+      the same cwd and data dir and under the same Omni session and link.
+- **Not needed:** a new Omni session. The script keeps that as a fallback
+  (`resume_in_new_session`), and it did not run.
+- **Not tested:** `--continue` (it is cwd-scoped and would resume the newest conversation in the
+  repo).
+- **No effect:** `PATCH external_session_id` (run 7).
 
 ## Check 1: two hosts and two sessions in one Sandbox
 - **As today: refused** (runs 3 to 7). Host B was started like host A, through `start_omni_host`
@@ -257,10 +310,9 @@ session's host id>`.
   So, when the owner's sign-in expires, the evidence says:
   - the worker's host and its Sandbox credential keep working (they hold no owner token, and the
     Sandbox token rotates on its own);
-  - **but the session's runner went offline about an hour after it was launched** (check 2), and
-    the cause may be the owner token that launched it (see "What the design must change"). Only a
-    new message brings it back, and only the secure-code credential can post one, so a signed-out
-    app may not be able to revive the chat;
+  - the session's runner going offline about an hour in is its idle watchdog, not the owner's token
+    (see "Follow-up"). With the watchdog left on, only a new message brings the runner back, and
+    only the secure-code credential can post one;
   - the app **can no longer message the worker or read its Omnigent status**;
   - the app can still reach the Sandbox and the run folder, but only through OBO while the owner has
     a page open (`OBO_POLICY` allows no background work).
@@ -329,8 +381,10 @@ idle stop on a persistent Sandbox; on an ephemeral one only acceptance was check
   answered. Never read it as "not delivered yet".
 - **A mid-turn message has no turn of its own.** It is a `queued_command` inside the running turn,
   so counting idles does not count messages.
-- **`runner_online: false` with the host online is not a dead chat.** The next message relaunches
-  the runner, but with a fresh Claude conversation (check 2).
+- **`runner_online: false` with the host online is not a dead chat.** It is the runner's idle
+  watchdog: 60 min with no agent work by default. The next message relaunches the runner, with a
+  fresh Claude conversation unless `--resume <uuid>` is in the session's `terminal_launch_args`
+  ("Follow-up").
 - **`stop_session` once its host is gone usually answers 503** (and once answered 202 just after a
   Sandbox delete). End the session first if its state matters. The spike deletes first so that a
   second signal cannot leave a Sandbox behind.

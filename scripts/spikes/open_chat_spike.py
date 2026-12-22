@@ -177,11 +177,49 @@ from pathlib import Path
 work = Path(sys.argv[1]); sys.path.insert(0, str(work))
 import codaf_wrapper as w
 cfg = w.omni_settings(json.loads(sys.argv[2]))
-if len(sys.argv) > 4:
+if len(sys.argv) > 4 and sys.argv[4]:
     os.makedirs(sys.argv[4], mode=0o700, exist_ok=True)
     os.environ["OMNIGENT_DATA_DIR"] = sys.argv[4]
+if len(sys.argv) > 5 and sys.argv[5]:
+    os.environ["OMNIGENT_CONFIG_HOME"] = sys.argv[5]
 proc = w.start_omni_host(cfg, work / "repo", Path(sys.argv[3]), work / w.OMNI_HOST_LOG)
 print(proc.pid)
+"""
+# A host's own OMNIGENT_CONFIG_HOME: a copy of ~/.omnigent/config.yaml plus
+# `runner: {idle_timeout_s: <$2>}` (Omnigent's runner watchdog: default 3600 s, 0 = off,
+# `runner/_entry.py`). Only the copied file's top-level key names are printed.
+CONFIG_HOME_PY = """
+import json, os, sys
+dst = sys.argv[1]
+os.makedirs(dst, mode=0o700, exist_ok=True)
+src = os.path.expanduser("~/.omnigent/config.yaml")
+text = open(src).read() if os.path.exists(src) else ""
+keys = [ln.split(":")[0] for ln in text.splitlines() if ln and ln[0] not in " #-"]
+with open(os.path.join(dst, "config.yaml"), "w") as fh:
+    fh.write(text + "\\nrunner:\\n  idle_timeout_s: " + sys.argv[2] + "\\n")
+os.chmod(os.path.join(dst, "config.yaml"), 0o600)
+print(json.dumps({"source_exists": bool(text), "source_top_keys": keys}))
+"""
+# The runner launch done inside the Sandbox, on the Sandbox's own DEFAULT token (the token is
+# read as TOKEN_HELPER does and only goes into a request header). $1 api root, $2 workspace id,
+# $3 host id, $4 session id, $5 workspace. Prints the HTTP status only.
+SANDBOX_RUNNER_PY = """
+import json, subprocess, sys, urllib.error, urllib.request
+out = subprocess.run(["/usr/local/bin/databricks", "auth", "describe", "--profile", "DEFAULT",
+                      "--sensitive", "--output", "json"], capture_output=True, timeout=30).stdout
+tok = json.loads(out)["details"]["configuration"]["token"]["value"]
+body = json.dumps({"session_id": sys.argv[4], "workspace": sys.argv[5]}).encode()
+url = sys.argv[1] + "/v1/hosts/" + sys.argv[3] + "/runners"
+req = urllib.request.Request(url, method="POST", data=body)
+req.add_header("Authorization", "Bearer " + tok)
+req.add_header("X-Databricks-Org-Id", sys.argv[2])
+req.add_header("X-Databricks-Omnigent-Slice-Key", sys.argv[3])
+req.add_header("Content-Type", "application/json")
+try:
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        print(json.dumps({"http": resp.status}))
+except urllib.error.HTTPError as exc:
+    print(json.dumps({"http": exc.code}))
 """
 # Every process of this uid: pid, pgid, sid, name, its cwd under the work root, and its
 # OMNIGENT_HOST_ID (the only environ key read). Nothing else of argv or environ is printed.
@@ -453,7 +491,8 @@ class Spike:
         self.t0 = time.time()
         tag = secrets.token_hex(4)
         self.box_run_id = f"pf-spike-311-{tag}-box"
-        self.runs = {label: self._run(label, tag) for label in ("A", "B")}
+        labels = ("A", "B", "C") if args.probe_reconnect else ("A", "B")
+        self.runs = {label: self._run(label, tag) for label in labels}
 
     def _run(self, label: str, tag: str) -> Run:
         from codaf.execution.sandbox import WORK_ROOT
@@ -724,7 +763,8 @@ class Spike:
         self.save()
 
     async def start_host(
-        self, run: Run, host_name: str, *, data_dir: str = "", timeout: float | None = None
+        self, run: Run, host_name: str, *, data_dir: str = "", timeout: float | None = None,
+        config_home: str = "",
     ) -> dict[str, Any]:
         from codaf.execution.omni import new_host_id
 
@@ -732,7 +772,7 @@ class Spike:
         cfg = {"workspace_host": self.host, "workspace_id": self.wsid,
                "host_id": run.host_id, "host_name": host_name}
         t = time.monotonic()
-        extra = (data_dir,) if data_dir else ()
+        extra = (data_dir, config_home) if (data_dir or config_home) else ()
         out = await self.py(HOST_START_PY, run.work, json.dumps(cfg), run.run_folder, *extra)
         run.host_pid = int(out) if isinstance(out, int) else 0
         online = False
@@ -957,6 +997,193 @@ class Spike:
                                  "claude_after")},
             finding=not fix,
         )
+
+    async def wait_runner(self, run: Run) -> float:
+        from codaf.execution.codaf_wrapper import _has_claude_terminal
+
+        t = time.monotonic()
+        while time.monotonic() - t < 180:
+            snap = await self.snapshot(run)
+            if (snap.get("host_id") == run.host_id and snap.get("runner_online") is True
+                    and _has_claude_terminal(snap)):
+                await asyncio.sleep(3)
+                return round(time.monotonic() - t, 1)
+            await asyncio.sleep(2)
+        raise RuntimeError(f"session {run.label}'s runner never became ready")
+
+    async def claude_sid(self, run: Run) -> str:
+        found = await self.py(TRANSCRIPTS_PY, run.work)
+        names = found.get("files") if isinstance(found, dict) else None
+        sid = str(names[-1]).rsplit("/", 1)[-1].removesuffix(".jsonl") if names else ""
+        uuid_re = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+        return sid if re.fullmatch(uuid_re, sid) else ""
+
+    async def resume_on_relaunch(self, run: Run) -> dict[str, Any]:
+        """Store ``--resume <claude session id>`` in the session's ``terminal_launch_args``
+        (``PATCH /v1/sessions/{id}``), so whatever relaunches the runner resumes it."""
+        from codaf.execution.omni import OMNI_LAUNCH_ARGS
+
+        sid = await self.claude_sid(run)
+        if not sid:
+            return {"patched": None, "claude_sid": ""}
+        code, _ = await self.omni.call(
+            "PATCH", f"/v1/sessions/{run.session_id}", run.host_id,
+            {"terminal_launch_args": [*OMNI_LAUNCH_ARGS, "--resume", sid]})
+        snap = await self.snapshot(run)
+        return {"patched": code, "claude_sid": sid,
+                "stored_resume": "--resume" in (snap.get("terminal_launch_args") or [])}
+
+    async def resume_in_new_session(self, run: Run, claude_sid: str) -> dict[str, Any]:
+        """The fallback: a fresh Omni session on the run's host and repo whose claude starts
+        with ``--resume <claude session id>``. The run then points at the new session."""
+        import dataclasses
+
+        from codaf.execution.omni import CLAUDE_NATIVE_AGENT_ID, OMNI_LAUNCH_ARGS
+
+        code, body = await self.omni.call("POST", "/v1/sessions", run.host_id, {
+            "agent_id": CLAUDE_NATIVE_AGENT_ID,
+            "title": f"PartyFact spike #311 {run.label} resumed",
+            "initial_items": [],
+            "terminal_launch_args": [*OMNI_LAUNCH_ARGS, "--resume", claude_sid]})
+        new = dataclasses.replace(run, session_id=str(body.get("id"))
+                                  if isinstance(body, dict) else "")
+        launch, _ = await self.omni.call("POST", f"/v1/hosts/{run.host_id}/runners", run.host_id,
+                                         {"session_id": new.session_id, "workspace": run.repo})
+        out: dict[str, Any] = {"create_http": code, "runner_http": launch,
+                               "session_id": new.session_id}
+        try:
+            out["ready_s"] = await self.wait_runner(new)
+            out["recall"] = await self.recall(new)
+        except RuntimeError as exc:
+            out["error"] = str(exc)
+        self.gate("R2a': a new Omni session whose claude starts with --resume keeps the chat",
+                  bool(out.get("recall", {}).get("recalled")), out)
+        return out
+
+    async def recall(self, run: Run) -> dict[str, Any]:
+        post = await self.post(run, "RECALL")
+        turn = await self.wait_turn(run, timeout=300)
+        tr = await self.transcript(run)
+        claude = await self.py(CLAUDE_RESUME_PY, run.repo)
+        return {"post": post, "timeline": turn["timeline"], "files": tr.get("files"),
+                "reply": tr.get("latest_reply"), "claude": claude,
+                "recalled": "ORCHID-7" in str(tr.get("latest_reply") or "")}
+
+    async def reconnect_probe(self) -> None:
+        """Why the runner drops after about an hour, and whether a reconnect keeps the chat.
+
+        A: runner launched by the owner (as the app does), its host given
+           ``runner.idle_timeout_s: 0``. B: launched by the owner, Omnigent's default watchdog,
+           and ``--resume <claude session id>`` stored in its launch args. C: its runner launched
+           on the Sandbox's own token from inside the Sandbox, default watchdog. Each run has its
+           own data dir and host name. All three are told a code word, B's runner is ended once
+           at once (a forced reconnect), then all sit idle and are asked for the word."""
+        from codaf.execution.omni import (
+            CLAUDE_NATIVE_AGENT_ID,
+            OMNI_LAUNCH_ARGS,
+            session_web_url,
+        )
+
+        await self.create()
+        await self.prepare()
+        await self.versions()
+        res: dict[str, Any] = {}
+        self.report["reconnect"] = res
+        for label, run in self.runs.items():
+            config_home = ""
+            if label == "A":
+                config_home = f"{run.work}/omni-config"
+                res["A_config"] = await self.py(CONFIG_HOME_PY, config_home, "0")
+            res[f"host_{label}"] = await self.start_host(
+                run, f"{self.sid[:52]}-run-{label.lower()}", data_dir=f"{run.work}/omni-data",
+                config_home=config_home)
+            if not res[f"host_{label}"]["online"]:
+                raise RuntimeError(f"host {label} never came online")
+        for label, run in self.runs.items():
+            launch_token = jwt_claims(await self.creds.access_token())
+            if label == "C":
+                code, body = await self.omni.call("POST", "/v1/sessions", run.host_id, {
+                    "agent_id": CLAUDE_NATIVE_AGENT_ID,
+                    "title": "PartyFact spike #311 C", "initial_items": [],
+                    "terminal_launch_args": list(OMNI_LAUNCH_ARGS)})
+                run.session_id = str(body.get("id")) if isinstance(body, dict) else ""
+                launched = await self.py(SANDBOX_RUNNER_PY, f"{self.host}/api/2.0/omnigent",
+                                         self.wsid, run.host_id, run.session_id, run.repo)
+                res["C_launch"] = {"create_http": code, "runner_launch": launched,
+                                   "token": "sandbox"}
+            else:
+                run.session_id = await self.sessions.open_session(
+                    host_id=run.host_id, workspace=run.repo,
+                    title=f"PartyFact spike #311 {label}")
+                res[f"{label}_launch"] = {"token": "owner", "owner_token": launch_token}
+            res[f"{label}_ready_s"] = await self.wait_runner(run)
+            res[f"{label}_url"] = session_web_url(self.host, self.wsid, run.session_id)
+        self.save()
+        for run in self.runs.values():
+            await self.post(run, "MEMO")
+        for run in self.runs.values():
+            await self.wait_turn(run)
+        b = self.runs["B"]
+        res["B_resume_patch"] = await self.resume_on_relaunch(b)
+        res["B_forced_end"] = await self.py(END_RUNNER_PY, b.host_id, str(b.host_pid))
+        for _ in range(30):
+            if (await self.snapshot(b)).get("runner_online") is False:
+                break
+            await asyncio.sleep(2)
+        res["B_forced_recall"] = await self.recall(b)
+        self.gate("R2a: a forced reconnect with --resume in the launch args keeps the chat",
+                  res["B_forced_recall"]["recalled"], res["B_forced_recall"])
+        if not res["B_forced_recall"]["recalled"] and res["B_resume_patch"].get("claude_sid"):
+            res["B_new_session"] = await self.resume_in_new_session(
+                b, res["B_resume_patch"]["claude_sid"])
+        idle_from = {label: time.time() for label in self.runs}
+        samples: list[dict[str, Any]] = []
+        res["samples"] = samples
+        minutes = self.args.soak_minutes
+        while time.time() - idle_from["A"] < minutes * 60:
+            await asyncio.sleep(SAMPLE_SECONDS)
+            sample: dict[str, Any] = {"at_min": round(
+                (time.time() - self.report["sandbox"]["created_at"]) / 60, 1)}
+            for label, run in self.runs.items():
+                snap = await self.snapshot(run)
+                sample[label] = (snap.get("status"), snap.get("runner_online"))
+            sample["sandbox_token"] = await self.py(SANDBOX_JWT_PY, self.host, "")
+            samples.append(sample)
+            _log(f"reconnect sample {sample['at_min']} min: "
+                 f"{ {k: sample[k] for k in self.runs} }")
+            self.save()
+        for label, run in self.runs.items():
+            res[f"{label}_final_recall"] = await self.recall(run)
+            res[f"{label}_final_recall"]["idle_min"] = round(
+                (time.time() - idle_from[label]) / 60, 1)
+        self.save()
+
+        def went_offline(label: str) -> bool:
+            return any(smp[label][1] is False for smp in samples)
+
+        a_exp = (res["A_launch"]["owner_token"] or {}).get("exp") or 0
+        self.gate(
+            "R1a: with runner.idle_timeout_s 0, the owner-launched runner stays online past "
+            "70 min idle and past its launching owner token's exp",
+            not went_offline("A") and res["A_final_recall"]["recalled"]
+            and time.time() > a_exp and res["A_final_recall"]["idle_min"] >= 70,
+            {"offline_seen": went_offline("A"), "launch_token_exp": a_exp,
+             "recall": res["A_final_recall"]},
+        )
+        self.gate(
+            "R1b: with Omnigent's default watchdog, the runner goes offline after about an "
+            "hour idle, whether the owner (B) or the Sandbox token (C) launched it",
+            went_offline("B") and went_offline("C"),
+            {"B": [(smp["at_min"], smp["B"]) for smp in samples],
+             "C": [(smp["at_min"], smp["C"]) for smp in samples]},
+        )
+        self.gate(
+            "R2b: after its natural drop, B's relaunch resumes the chat (--resume in its "
+            "launch args)", went_offline("B") and res["B_final_recall"]["recalled"],
+            res["B_final_recall"],
+        )
+        self.gate("R2c: C (no --resume stored) after its natural drop remembers the chat",
+                  res["C_final_recall"]["recalled"], res["C_final_recall"], finding=True)
 
     async def check1_stop_one(self) -> None:
         a, b = self.runs["A"], self.runs["B"]
@@ -1306,6 +1533,16 @@ class Spike:
         return out
 
     async def run(self) -> int:
+        if self.args.probe_reconnect:
+            try:
+                await self.reconnect_probe()
+            except Exception as exc:
+                self.report["error"] = f"{type(exc).__name__}: {str(exc)[:500]}"
+                _log(f"ERROR {self.report['error']}")
+            finally:
+                await self.cleanup()
+            failed = [g.name for g in self.gates if g.verdict == "FAIL"]
+            return 1 if failed or "error" in self.report else 0
         if self.args.idle_probe:
             try:
                 await self.idle_probe()
@@ -1367,6 +1604,8 @@ def main() -> int:
                         help="with --probe-relaunch: PATCH external_session_id first")
     parser.add_argument("--idle-probe", type=int, default=0, metavar="SECONDS",
                         help="only the inactivity-timeout probe, with this timeout")
+    parser.add_argument("--probe-reconnect", action="store_true",
+                        help="only the runner-drop and reconnect probe (three runs, soak)")
     parser.add_argument("--probe-same-name", action="store_true",
                         help="host B with its own data dir but host A's name, then stop")
     args = parser.parse_args()
