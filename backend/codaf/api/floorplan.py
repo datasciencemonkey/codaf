@@ -587,7 +587,10 @@ def _run_view(
             None if results["evidence"] is None else EvidencePackView(**results["evidence"])
         ),
         can_cancel=row["state"] in _ACTIVE,
-        can_retry=not archived and row["latest"] and row["state"] in _RETRYABLE,
+        can_retry=(
+            not archived and row["latest"] and row["state"] in _RETRYABLE
+            and row.get("chat_state") not in _LIVE_CHAT  # #313: close the chat first
+        ),
         archived_at=_iso(row["archived_at"]),
         # As the archive route: every attempt of the chain the owner's, and finished
         can_archive=not archived and all(

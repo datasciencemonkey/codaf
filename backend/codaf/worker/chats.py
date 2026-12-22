@@ -50,7 +50,7 @@ from codaf.execution.sandbox import (
     SandboxAttemptRecord,
 )
 from codaf.interfaces.credentials import CredentialUnavailableError
-from codaf.interfaces.sandbox import SandboxClientError, SandboxState
+from codaf.interfaces.sandbox import SandboxClientError, SandboxFileTooLargeError, SandboxState
 from codaf.interfaces.worker import run_folder_path
 from codaf.publisher.github_publisher import (
     RECONNECT_GITHUB_REASON,
@@ -90,6 +90,10 @@ SIGN_IN_EXPIRED = (
 )
 # Why the newest changes are not on the PR (ChatView.push_held_reason)
 SIGN_IN_TO_KEEP = "Sign in again to keep this chat open"
+TOO_LARGE = (
+    "This update's bundle is larger than 10 MiB, which the Workspace API cannot serve, so it was"
+    " not pushed."
+)
 # The wrapper's own reasons (chat/closed.json, agent-writable): only ever mapped to these texts
 _WRAPPER_REASONS = {
     "omni_session_ended": STOPPED_IN_OMNI,
@@ -480,7 +484,12 @@ class ChatKeeper:
                 await self._set(chat, "push_held_reason = %s", (RECONNECT_GITHUB_REASON,))
                 chat.push_held_reason = RECONNECT_GITHUB_REASON
             return
-        data = await link.read(f"chat/{update.bundle}", RESULT_BUNDLE_MAX_BYTES)
+        try:
+            data = await link.read(f"chat/{update.bundle}", RESULT_BUNDLE_MAX_BYTES)
+        except SandboxFileTooLargeError:
+            await self._record_push(chat, update, PushOutcome("rejected", (TOO_LARGE,)),
+                                    chat.blocked_seen)
+            return
         if not data:
             return  # gone already: a newer update follows
         local = self._local_dir(chat, update.seq)

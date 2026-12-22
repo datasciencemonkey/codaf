@@ -95,6 +95,20 @@ async def test_close_asks_the_worker_and_mid_reply_needs_the_owners_confirmation
     assert (await _post(app, "/api/runs/run-a/messages", {"text": "hi"})).status_code == 409
 
 
+async def test_a_no_changes_run_is_retried_only_once_its_chat_closed(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    await _factory(db_conn)
+    await _run(db_conn, "run-a", state="needs_human", summary="No changes")
+    await _chat(db_conn, "run-a", pr_number=None, pr_url=None)
+    app = _app(db_conn)
+    assert (await _json(app, "/api/floor/runs/run-a"))["can_retry"] is False
+    refused = await _post(app, "/api/runs/run-a/retry")
+    assert refused.status_code == 409 and "chat" in refused.json()["detail"]
+    await db_conn.execute("UPDATE codaf.run_chats SET state = 'closed'")
+    assert (await _post(app, "/api/runs/run-a/retry")).status_code == 200
+
+
 async def test_the_run_shows_its_open_chat_its_updates_and_the_live_omni_link(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
