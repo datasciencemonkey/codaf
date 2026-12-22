@@ -52,7 +52,8 @@ This repo's MIT licence does not cover these files.
   server for this; the main agent's Skills MCP is a later issue (A2).
 
 ## Where the files go
-- Workers: `prepare_worker` unpacks a track's skills, together with the Databricks agent skills
+- Workers: `prepare_worker` unpacks a track's skills (all 18 for a run with no track, such as
+  every run started from chat, #334), together with the Databricks agent skills
   every worker gets (`skills/databricks/VENDORED.md`), into `~/.claude/skills/<skill>/` (Claude
   Code) and `~/.agents/skills/<skill>/` (Codex) as `sandbox-agent`. That bootstrap copy is the
   install. The track to skills mapping is in `backend/codaf/skills/partner.py`, the archive in

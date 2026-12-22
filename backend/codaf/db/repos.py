@@ -44,7 +44,8 @@ class FactoryConfig(BaseModel):
     max_concurrency: int = Field(default=4, ge=1, le=20)
     daily_spend_cap_usd: float = Field(default=25.0, gt=0)
     allowed_paths: list[str] = Field(default_factory=lambda: ["**"])
-    # Validation track (#181): picks the workers' partner skills and the evidence-pack template.
+    # Validation track (#181): picks the workers' partner skills (none: all 18, #334) and the
+    # evidence-pack template (none: no pack).
     track: Track | None = None
     # Evidence-pack file names (#181, PIRR "NN — Partner — Doc type — TPS-XXXX"); the partner
     # defaults to the repo owner and the TPS suffix is left out when unset.

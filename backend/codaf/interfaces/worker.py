@@ -19,8 +19,8 @@ What ``prepare_worker`` does, in order (§9.0):
 
 1. Upload ``BOOTSTRAP_SCRIPT_PATH``. It installs **only PartyFact's own fixed files** (settings,
    hook scripts, rules). No input from the run plan, the repo or the agent ever runs as root;
-   repo dependencies are installed later by the agent in user space. The track's partner skills
-   (also fixed files, #181) are unpacked after preflight as ``sandbox-agent``, never as root.
+   repo dependencies are installed later by the agent in user space. The partner skills (also
+   fixed files, #181) are unpacked after preflight as ``sandbox-agent``, never as root.
 2. Start it with ``nohup sudo …`` (``exec`` stops at ~45 s) and poll for
    ``BOOTSTRAP_SENTINEL_PATH``, whose content must equal ``attempt.attempt_id``. The script:
    writes the Claude drop-in ``CLAUDE_MANAGED_SETTINGS_DROPIN`` (hooks,
@@ -164,7 +164,7 @@ class WorkerAttempt:
     a hash without the text the owner saw; ``prepare_worker`` re-assesses each text and fails
     the attempt if one is never approvable.
     ``track`` (the factory's validation track, #181) picks the partner skills ``prepare_worker``
-    uploads; None uploads none.
+    uploads; None uploads all 18 (#334: every run started from chat has none).
     """
 
     run_id: str

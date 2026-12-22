@@ -384,7 +384,7 @@ This extends the CoDAF spec's Claude-only `ask_human` resume (§5.4) to Codex an
 - **Workers:** the dispatcher uploads the pinned skills into `~/.claude/skills` and `~/.agents/skills` at Sandbox bootstrap (Claude Code does not load `~/.agents/skills`; Codex does).
 - **Add skill any time:** the owner adds a skill by upload, git URL or UC name; PartyFact validates it, the owner approves, and it is published to the UC schema (visible to the main agent immediately, to workers on the next run).
 - **Validation:** `validate_pwaf` runs **in the app** on downloaded evidence, not in the Sandbox.
-- **Tracks:** Connected ISV (PIRR), MCPM, Built-On, Delta Sharing (PWAF). Each track is a skill bundle plus an evidence-pack template.
+- **Tracks:** Connected ISV (PIRR), MCPM, Built-On, Delta Sharing (PWAF). Each track is a skill bundle plus an evidence-pack template. A run with no track (every run started from chat) gets the whole Dev-Kit (all 18 skills) but no evidence pack, and nothing claims a check on it (#334).
 
 ---
 

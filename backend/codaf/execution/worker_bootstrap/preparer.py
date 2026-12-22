@@ -16,7 +16,7 @@
    failure.
 6. Check ``/workspace/codaf`` exists and is writable by ``sandbox-agent``.
 7. Upload the worker's skills archive (``codaf.skills.archive``: the Databricks agent skills,
-   plus the track's partner skills when the attempt has a track, #181, unless the run's owner
+   plus the track's partner skills, #181, or all 18 with no track, #334, unless the run's owner
    turned the built-in skill pack off, #280; then the owner's added skills) and unpack it **as**
    ``sandbox-agent`` into ``~/.claude/skills`` (Claude Code) and ``~/.agents/skills`` (Codex),
    then check every file's sha256 in both places. ``~/.pf-skills-plugin`` exposes the first as a
