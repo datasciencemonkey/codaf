@@ -82,7 +82,8 @@ async def test_list_skills_says_when_the_switch_could_not_be_read_and_keeps_uc(
 
 
 async def test_a_run_prepared_while_the_pack_is_off_gets_only_the_owners_added_skills() -> None:
-    """An added skill under a built-in's name still never takes its place."""
+    """An added skill under a built-in's name still never takes its place. The attempt has no
+    track, so on it would get the whole Dev-Kit too (#334)."""
     client, image, attempt = await _setup()
     md = b"---\nname: pf-hello\ndescription: Hi.\n---\nHi\n"
     asked: list[str] = []
