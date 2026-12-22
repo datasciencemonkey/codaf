@@ -154,5 +154,10 @@ A takes the box (`use_reusable(box)`), B joins while A's chat is open (`join=Tru
 | 5 B after A closed | message 202, a busy → idle, `chat/update.json` seq 1, `b.txt` = B1, B2 |
 | 6 close B, the last run | the whole reset (`end`), `PF_OK` |
 
-It ran on the branch before the `cd`-chain refinement of the shell rule (a later commit adds
-cumulative `cd` targets; the rule is otherwise the same).
+That first run was before review round 1. **Run 2 on the final code** (`pf-spike-315-21c606f6`,
+`--out .factory/shared-sandbox-cuj-315-r2`): 6 of 6 PASS again, Sandbox deleted, none left.
+
+**Codex** (`--codex`, `pf-spike-315-ebbc881e`, deleted): a headless Codex run took the shared
+Sandbox and committed `c.txt` in 25.6 s, its shell calls `pf-guard:Bash:allow`, no
+`other_run_folder` deny. So Codex hands `PF_RUN_ID` from `agent_env` on to its hooks (without
+it, every write and shell there would be denied). Codex still never joins (`can_join`).
