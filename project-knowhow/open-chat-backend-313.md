@@ -25,14 +25,18 @@ spike checks that an idle Omni session takes a second message and survives 65 mi
   `result_ready` but its `ended_at` stays unset until the chat closes, so `RunView.sandbox`
   reads running and the Omni link reads live.
 - **`codaf.run_chats`** (migration 193, `ON DELETE CASCADE` from `runs`). One row per chat: its
-  Sandbox, attempt, launcher pid, worker branch, `closes_at` (attempt start + 24 h − 10 min),
-  the newest update handled (`seq`), the push state, follow-up PRs, the held reason, and why it
+  Sandbox, attempt, launcher pid, worker branch, what the run published with (repo, default
+  branch, title, ticket and allowed paths: never re-read from the factory, which may change or
+  stop validating), `closes_at` (attempt start + 24 h − 10 min), the newest update handled (by
+  its bundle's sha256: the `seq` is agent-written, and a forged huge one must not freeze the
+  rest), the push state, follow-up PRs, the held reason, `final_push_pending`, and why it
   closed. It stores no token.
-- **`ChatKeeper`** (`worker/chats.py`). It runs on every tick and polls each chat at most every
-  15 s. Everything it needs is in the row, so a new leader re-attaches on its first tick with
-  no extra code. The dispatcher must expose `client`, `run_folder_reader` and
+- **`ChatKeeper`** (`worker/chats.py`). Each tick starts one background task per due chat (a
+  poll every 15 s, or its close), so a slow push never holds up dispatch or the heartbeat.
+  Everything it needs is in the row, so a new leader re-attaches on its first tick with no
+  extra code. The dispatcher must expose `client`, `run_folder_reader` and
   `owner_workspace_user`. In tests, pass the `SandboxDispatcher` itself as `target_resolver`,
-  not a bound method.
+  not a bound method, and `await worker._chats.settle()` after a tick.
 
 ## Pushes (`GitHubPublisher.push_update`)
 - Each update's bundle goes through the same `BundleChecker` as the first publish.
@@ -43,13 +47,15 @@ spike checks that an idle Omni session takes a second message and survives 65 mi
   `FileChange.old_sha` comes from `diff-tree`; it is full 40-hex output.
 - **The parent** is the PR branch's head where the app left it (`pushed_head`), so the
   `force: false` PATCH is a fast-forward. If GitHub moved the branch, the push goes ahead only
-  when that commit is in the worker's history (`checked.commits`): the worker "pulled it in".
-  Otherwise it is held with "The PR changed on GitHub. Ask the worker to pull it in." A 422
-  "not a fast forward" race reads the same.
+  when that commit is in the worker's history (`checked.commits`: the worker "pulled it in"),
+  or is this run's own push the app has no record of (its message carries `CoDAF-Run: <run>`:
+  the push landed, then opening the PR or recording it failed; without this, every later push
+  read "changed" for good). Otherwise it is held with "The PR changed on GitHub. Ask the
+  worker to pull it in." A 422 "not a fast forward" race reads the same.
 - **Merged → follow-up.** The follow-up comes from `codaf/<n>-<run>-<k+1>`, built on the
-  default branch's new head. Before that, every changed path's blob at the new head must equal
-  its blob at the merged worker head (contents API). Otherwise the follow-up PR would undo
-  someone else's change, so it is held. This uses at most 100 paths.
+  default branch's new head. On that push and every later one, each changed path's blob at
+  that head must equal its blob at the merged worker head (contents API). Otherwise the
+  follow-up PR would undo someone else's change, so it is held. This uses at most 100 paths.
 - **Closed unmerged** stops pushes for good (`pushes_stopped`).
 - **GitHub disconnected** holds the push, and `seq` does not advance, so it goes once GitHub
   reconnects. Every other hold or rejection advances `seq`, and the next update tries again.
@@ -68,11 +74,16 @@ spike checks that an idle Omni session takes a second message and survives 65 mi
   answers `closing` at once.
 - **Mid-reply.** `worker_busy` comes from the wrapper's `chat/status.json`, which is
   agent-writable and only a hint. While it is true, Close answers 409 until `stop_turn: true`.
-- **The task** uploads `close.json` and waits for the launcher to exit (≤ 60 s). It makes the
-  final push of the newest update not yet handled, then deletes the run's own Sandbox, or runs
-  `reused_reset_argv("end")` in a running reused one. Last, one statement sets `closed` and
-  inserts `chat_closed`. The stream ends as soon as the chat reads closed, so the row must
-  already be there; that is why it is one statement.
+- **The task** uploads `close.json` and waits for the launcher to exit (≤ 60 s). The wrapper,
+  if idle, writes the last finished reply's update first. The task reads `update.json` until
+  it shows `closed.json`'s `seq` (the run folder lags a poll), makes the final push, then
+  deletes the run's own Sandbox, or runs `reused_reset_argv("end")` in a running reused one.
+  Last, one statement sets `closed` and inserts `chat_closed`. The stream ends as soon as the
+  chat reads closed, so the row must already be there; that is why it is one statement.
+- **A final push that cannot go** (GitHub disconnected, which every redeploy does, or signed
+  out) does not hold the close up and is not dropped: the chat closes with
+  `final_push_pending`, and the keeper pushes it from the run folder (workspace files outlive
+  the Sandbox) once it can. The review caught the first version silently dropping it.
 - **Closing by itself.** `closes_at` passed: the 24 h cap. The Sandbox stopped or is gone. The
   launcher died: the wrapper's `closed.json` code maps only to fixed app texts. If the app was
   signed out meanwhile, the reason says the sign-in ran out.
@@ -96,7 +107,19 @@ spike checks that an idle Omni session takes a second message and survives 65 mi
 - **Sign-in.** An open chat in the sign-in's last hour (or signed out) is `needs_you: sign_in`.
   While signed out, `push_held_reason` reads "Sign in again to keep this chat open".
 
-## Limits to know
+## Limits to know (accepted, or left for later)
+- **Forged results and updates.** The run folder is agent-writable, and the owner's Sandbox
+  token can write every run's folder. A worker can forge its own first `result.json` with
+  `"chat": "open"` while the wrapper lives (it could already kill the wrapper and write one),
+  and a worker in another Sandbox could plant an update in this run's folder for up to 24 h.
+  Each still goes through this run's bundle check and ticket paths, and shows in its PR diff.
+  Narrowing the token (#238) is the real fix.
+- **A small restart window.** If the app dies between the first publish and the chat's row,
+  the wrapper keeps chatting with no record. A run Sandbox is reaped. A reusable one keeps it
+  until the next run's reset.
+- **Spend counting.** It counts an open chat's whole `usd_spent` on each day it is open.
+- **The Sandbox's idle timeout** stays the wall clock + 10 min. The chat relies on the app's
+  15 s exec polls counting as activity, which is worth confirming in the #311 spike.
 - Sandbox worker spend is not measured yet (`usd_spent` comes only from in-app LLM calls), so
   "chat spend counts" is the structure, not a number.
 - **The merge-commit trap.** "Update branch" on GitHub makes a merge commit, and
