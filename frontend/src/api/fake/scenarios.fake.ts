@@ -14,6 +14,7 @@ import { agentFixture, type AgentFixture } from "./agent.fake";
 import { emptyConversation, type FakeConversation } from "./conversation.fake";
 import type { FakeSandboxes } from "./sandboxes.fake";
 import type { FakeEarlier } from "./earlier.fake";
+import { seedChat, withHistory, type FakeChat } from "./chat.fake";
 
 /**
  * The Floorplan scenarios (spec §7.3; the GitHub-held two since #260, `archive` for #266, `everySection` for #293), as today's route payloads. Every payload is typed
@@ -33,6 +34,7 @@ export const SCENARIOS = [
   "reuseSandbox",
   "everySection",
   "statusWeek",
+  "chatOpen",
 ] as const;
 
 export type ScenarioName = (typeof SCENARIOS)[number];
@@ -120,6 +122,8 @@ export interface World {
   flagEvents: Record<string, number>;
   /** The conversations New conversation replaced, newest first (#303, `earlier.fake.ts`). */
   earlier?: FakeEarlier[];
+  /** Worker chats and update summaries by run id (#312, `chat.fake.ts`); unset: `chat: null`. */
+  chats?: Record<string, FakeChat>;
   seq: number;
   /** Runs queued here follow the first session's script (the `firstRun` scenario, S6). */
   firstSession?: boolean;
@@ -848,6 +852,107 @@ function reuseSandbox(now: number): World {
   };
 }
 
+/**
+ * Open worker chats (#312): after their first task the workers stay up until the owner closes
+ * them. Shipped with its chat open (two updates, the newest with two things that matter); no
+ * changes with its chat open while the worker is mid-reply (Close asks first; a message waits);
+ * a merged PR whose follow-up PR is held because the PR changed on GitHub; a working run whose
+ * worker takes messages, and one still starting, which can't yet; and a chat the owner closed.
+ */
+function chatOpen(now: number): World {
+  const w = withConversation(connected(baseWorld(now)));
+  const omni = (n: number, state: "live" | "ended", ago = 0): RunView["omni_session"] => ({
+    state,
+    url: `https://${w.me.app_host}/omnigent/c/sess_${n}?o=7474`,
+    ended_at: state === "ended" ? new Date(now - ago).toISOString() : null,
+  });
+  const at = (ago: number) => new Date(now - ago).toISOString();
+  const shippedOpen: FakeRun = {
+    ...seedRun(now, { n: 44, factory: CONNECTOR, state: "in_review", title: "retry on 429", ago: 25 * MIN, pr: 44, pr_state: "open", results: shippedResults("Opened PR #44 with the evidence pack") }),
+    omni_session: omni(44, "live"),
+  };
+  const noChanges: FakeRun = {
+    ...seedRun(now, { n: 45, factory: MCP, state: "done", title: "schema check on every tool", ago: 12 * MIN, summary: "Every tool's schema already matches the spec; nothing to change." }),
+    omni_session: omni(45, "live"),
+  };
+  const merged: FakeRun = {
+    ...seedRun(now, { n: 43, factory: CONNECTOR, state: "in_review", title: "pagination on list endpoints", ago: 2 * HOUR, pr: 40, pr_state: "merged", results: shippedResults("Opened PR #40 with the evidence pack") }),
+    omni_session: omni(43, "live"),
+  };
+  const working: FakeRun = { ...seedRun(now, { n: 46, factory: SHARE, state: "running", title: "recipient token docs", ago: 6 * SEC }), omni_session: omni(46, "live") };
+  const starting = seedRun(now, { n: 47, factory: CONNECTOR, state: "dispatched", title: "token refresh", ago: 2 * SEC });
+  const closed: FakeRun = {
+    ...seedRun(now, { n: 42, factory: MCP, state: "in_review", title: "OAuth instead of PATs", ago: 5 * HOUR, pr: 39, pr_state: "open", results: shippedResults("Opened PR #39 with the evidence pack") }),
+    omni_session: omni(42, "ended", 3 * HOUR),
+  };
+  const message = (run: FakeRun, n: number, text: string, ago: number, state: "sent" | "delivered") => ({
+    message_id: `msg_${n}`,
+    run_id: run.run_id,
+    text,
+    sent_at: at(ago),
+    state,
+    reason: null,
+  });
+  const runs = [starting, working, noChanges, shippedOpen, merged, closed];
+  const chats: Record<string, FakeChat> = {
+    [shippedOpen.run_id]: seedChat(now, {
+      openedAgo: 25 * MIN,
+      messages: [message(shippedOpen, 1, "Add a test for the 503 path too, and read the retry count from GENIE_RETRIES.", 9 * MIN, "delivered")],
+      reply: { text: "Added a test for the 503 path and moved the retry count into GENIE_RETRIES (default 3). All 24 tests pass, and I pushed it to the PR.", at: now - 3 * MIN },
+      last_push_at: now - 3 * MIN,
+      updates: [
+        {
+          at: at(3 * MIN),
+          done: "Added retries to the Genie client. 3 files changed, tests pass.",
+          you: "Set GENIE_RETRIES before merging.",
+          matters: [
+            { kind: "dependency", text: "Updates a dependency (httpx 0.27 -> 0.28)" },
+            { kind: "migration", text: "Adds migration 191" },
+          ],
+        },
+        { at: at(25 * MIN), done: "Retries 429 responses with backoff on every list call. 2 files changed, tests pass.", you: null, matters: [] },
+      ],
+    }),
+    [noChanges.run_id]: seedChat(now, {
+      openedAgo: 12 * MIN,
+      busy: true,
+      messages: [message(noChanges, 2, "Check the list_tables tool's schema too.", 40 * SEC, "sent")],
+      reply: { text: "Every tool's schema already matches the spec, so there was nothing to change. Tell me if you want stricter checks.", at: now - 11 * MIN },
+      plan: [
+        { at: 5 * SEC, kind: "deliver", messageId: "msg_2" },
+        { at: 14 * SEC, kind: "reply", text: "list_tables matches the spec too. Still nothing to change.", update: null },
+      ],
+    }),
+    [merged.run_id]: seedChat(now, {
+      openedAgo: 2 * HOUR,
+      last_push_at: now - 50 * MIN,
+      held: "The PR changed on GitHub. Ask the worker to pull it in.",
+      follow_ups: [{ url: "https://github.com/acme/connector/pull/47", number: 47, state: "open" }],
+      reply: { text: "Opened a follow-up PR for the cursor fix, since #40 is merged.", at: now - 50 * MIN },
+      updates: [
+        { at: at(50 * MIN), done: "Fixed the cursor on the last page, in follow-up PR #47.", you: null, matters: [{ kind: "deletion", text: "Deletes 2 files (legacy_pager.py, test_legacy_pager.py)" }] },
+        { at: at(2 * HOUR), done: "Paginated every list endpoint. 4 files changed, tests pass.", you: "Check the page size against your API's limit.", matters: [] },
+      ],
+    }),
+    [working.run_id]: seedChat(now, { state: "none", busy: true }),
+    [starting.run_id]: seedChat(now, { state: "none", busy: null, blocked: "The worker is still starting." }),
+    [closed.run_id]: seedChat(now, {
+      state: "closed",
+      openedAgo: 5 * HOUR,
+      busy: null,
+      closed_reason: "You closed the chat.",
+      last_push_at: now - 4 * HOUR,
+      updates: [{ at: at(5 * HOUR), done: "Replaced the PATs with the OAuth flow. 5 files changed, tests pass.", you: null, matters: [{ kind: "blocked_command", text: "A guardrail blocked 1 command" }] }],
+    }),
+  };
+  return {
+    ...w,
+    factories: [CONNECTOR, MCP, SHARE],
+    runs,
+    chats: Object.fromEntries(runs.map((r) => [r.run_id, withHistory(r, chats[r.run_id])])),
+  };
+}
+
 /** The world a scenario starts in, at `now`. */
 export function seedWorld(name: ScenarioName, now: number): World {
   switch (name) {
@@ -889,5 +994,7 @@ export function seedWorld(name: ScenarioName, now: number): World {
       return everySection(now);
     case "statusWeek":
       return statusWeek(now);
+    case "chatOpen":
+      return chatOpen(now);
   }
 }

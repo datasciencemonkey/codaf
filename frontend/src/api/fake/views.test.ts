@@ -117,6 +117,39 @@ describe("the fake's Floorplan views", () => {
     expect((await api.views.getFloorStats({ utcOffsetMinutes: offset })).done_per_day.reduce((n, d) => n + d.done, 0)).toBe(19);
   });
 
+  it("answers Close and Message the worker, and streams the chat's frames, as the contract says (#312)", async () => {
+    const failures: string[] = [];
+    const FRAMES: Record<string, string> = { pr_updated: "PrUpdatedView", chat_closed: "ChatClosedView", worker_message: "WorkerMessageView", worker_reply: "WorkerReplyView" };
+    const api = createFakeApi("chatOpen", { now: Date.parse("2026-12-21T14:00:00Z") });
+    const frames: string[] = [];
+    const listen = (runId: string) => {
+      const es = api.views.openRunStream(runId)!;
+      for (const [event, schema] of Object.entries(FRAMES)) {
+        es.addEventListener(event, (ev) => {
+          frames.push(event);
+          check(JSON.parse(String((ev as MessageEvent).data)), schemas[schema], `${runId} ${event}`, failures);
+        });
+      }
+    };
+    const runs = (await api.views.listRuns()).runs;
+    const open = runs.filter((r) => r.chat?.state === "open");
+    for (const r of runs) listen(r.run_id);
+    await Promise.resolve();
+    for (const r of open) {
+      const sent = await api.runs.messageWorker(r.run_id, "One more test, please.", "fake-csrf");
+      if (sent.ok) check(sent.data, schemas.WorkerMessageView, `${r.run_id} message`, failures);
+    }
+    api.fake.advance(30_000);
+    for (const r of open) {
+      const closed = await api.runs.closeChat(r.run_id, "fake-csrf", true);
+      expect(closed.ok, r.run_id).toBe(true);
+      if (closed.ok) check(closed.data, schemas.CloseRunReply, `${r.run_id} close`, failures);
+    }
+    api.fake.advance(30_000);
+    expect(failures).toEqual([]);
+    expect(new Set(frames)).toEqual(new Set(Object.keys(FRAMES)));
+  });
+
   it("serves the errors scenario's failed run list as an ApiError the Floor can word", async () => {
     const api = createFakeApi("errors");
     await expect(api.views.listRuns()).rejects.toMatchObject({

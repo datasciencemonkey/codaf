@@ -12,6 +12,7 @@ import { askOwner, firstSessionScript, holdForOwner } from "./firstSession.fake"
 import { FAKE_CODE_TTL, FAKE_CODES, seedWorld, type FakeRun, type ScenarioName, type World } from "./scenarios.fake";
 import { agentRoutes, agentView } from "./agent.fake";
 import { archiveRoutes } from "./archive.fake";
+import { chatBacklog, chatLive, chatRoutes, stepChats, type ChatSend } from "./chat.fake";
 import { sandboxRoutes } from "./sandboxes.fake";
 import { earlierRoutes, seedEarlier } from "./earlier.fake";
 import { approvalLookup, approvalsView, connectionsView, floorStatsView, runsView, runView, signInHolds } from "./views.fake";
@@ -138,6 +139,11 @@ export function createFakeBackend(
       if (es.url === `/api/floor/runs/${run.run_id}/stream`) es.emit("run_event", runEventFrame(line, n), `f:${n}`);
     }
   }
+
+  /** A chat frame to the run's contract streams (#312); the legacy stream has none. */
+  const sendChat: ChatSend = (run, event, data, id) => {
+    for (const es of streams) if (es.url === `/api/floor/runs/${run.run_id}/stream`) es.emit(event, data, id);
+  };
 
   function endStreams(run: FakeRun) {
     const end = JSON.stringify({ run_id: run.run_id, state: run.state });
@@ -454,6 +460,8 @@ export function createFakeBackend(
     ...archiveRoutes(world, () => iso()),
     // The Sandbox setting and reusable Sandboxes (#290)
     ...sandboxRoutes(world),
+    // Close a worker chat and message the worker (#312)
+    ...chatRoutes(world, sendChat),
   ];
 
   function answer(method: string, path: string, query: URLSearchParams, headers: Headers, body: Body): Answer {
@@ -509,7 +517,9 @@ export function createFakeBackend(
           const run = findRun(floorRunId);
           if (!run) return es.emit("run_end", JSON.stringify({ run_id: decodeURIComponent(floorRunId), state: null }));
           run.events.forEach((line, i) => es.emit("run_event", runEventFrame(line, i + 1), `f:${i + 1}`));
-          if (TERMINAL_STATES.has(run.state)) es.emit("run_end", JSON.stringify({ run_id: run.run_id, state: run.state }));
+          for (const f of chatBacklog(world, run)) es.emit(f.event, f.data, f.id);
+          // An open chat keeps the stream open past the run's end: run_end only after chat_closed
+          if (TERMINAL_STATES.has(run.state) && !chatLive(world, run)) es.emit("run_end", JSON.stringify({ run_id: run.run_id, state: run.state }));
           return;
         }
         const runId = url.match(/^\/api\/runs\/([^/]+)\/stream$/)?.[1];
@@ -541,6 +551,7 @@ export function createFakeBackend(
         endStreams(run);
         queueRun(run.factory_id, run.issue_number, run.title ?? "", run.attempt + 1, run);
       }
+      stepChats(world, sendChat);
       for (const turn of stepConversation(world)) {
         for (const es of streams) if (es.url === `/api/a2ui/stream/${turn.turn_id}`) es.emit("turn", JSON.stringify(turn));
       }

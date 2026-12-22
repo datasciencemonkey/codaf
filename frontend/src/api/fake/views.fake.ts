@@ -10,6 +10,7 @@ import type {
 } from "../views";
 import { FAKE_CODES, type FakeRun, type World } from "./scenarios.fake";
 import { reusableLink, waitingForSandbox } from "./sandboxes.fake";
+import { chatLive, chatView, updatesOf } from "./chat.fake";
 
 /**
  * The Floorplan views (#198) composed from the fake's world, the way `backend/codaf/api/
@@ -165,11 +166,13 @@ export function runView(world: World, run: FakeRun): RunView {
   const flags = results?.judge_flags ?? [];
   const queued = world.runs.filter((r) => r.state === "queued");
   const sandboxName = `pf-run-${run.issue_number}`;
+  // An open chat keeps its worker's Sandbox up past the run's end (#312)
+  const ended = TERMINAL.has(run.state) && !chatLive(world, run);
   const sandbox: RunView["sandbox"] =
     run.state === "queued"
       ? null
-      : (reusableLink(world, run, TERMINAL.has(run.state)) ??
-        (TERMINAL.has(run.state)
+      : (reusableLink(world, run, ended) ??
+        (ended
           ? { name: sandboxName, state: "deleted", url: null, deleted_at: iso(last), reusable: false }
           : {
               name: sandboxName,
@@ -223,9 +226,8 @@ export function runView(world: World, run: FakeRun): RunView {
     chain_run_ids: chain.map((r) => r.run_id),
     parent_run_id: run.parent_run_id ?? null,
     waiting_for_sandbox: archived ? null : waitingForSandbox(world, run),
-    // #312: null until the backend opens chats and writes update summaries
-    chat: null,
-    updates: null,
+    chat: chatView(world, run),
+    updates: updatesOf(world, run),
   } satisfies RunView;
 }
 
