@@ -168,8 +168,9 @@ A takes the box (`use_reusable(box)`), B joins while A's chat is open (`join=Tru
 | 5 B after A closed | message 202, a busy → idle, `chat/update.json` seq 1, `b.txt` = B1, B2 |
 | 6 close B, the last run | the whole reset (`end`), `PF_OK` |
 
-That first run was before review round 1. **Run 2 on the final code** (`pf-spike-315-21c606f6`,
-`--out .factory/shared-sandbox-cuj-315-r2`): 6 of 6 PASS again, Sandbox deleted, none left.
+That first run was before review round 1. Run 2 (after round 1, `pf-spike-315-21c606f6`) and
+**run 3 on the final code** (after round 2, `pf-spike-315-4893780c`, `--out
+.factory/shared-sandbox-cuj-315-r3`): 6 of 6 PASS each time, Sandbox deleted, none left.
 
 **Codex** (`--codex`, `pf-spike-315-ebbc881e`, deleted): a headless Codex run took the shared
 Sandbox and committed `c.txt` in 25.6 s, its shell calls `pf-guard:Bash:allow`, no
