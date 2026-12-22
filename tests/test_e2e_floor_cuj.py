@@ -2107,6 +2107,25 @@ def _check_sandboxes_290(browser: Any, origin: str, seen: _Seen, shots: Path) ->
 _FLOOR_READS = re.compile(r"/api/floor(/runs/[^/?]+)?(\?.*)?$")
 _CHAT_ROW = "section[data-section=shipped] li.fp-run[data-chat=open]"
 _REFUSED = "Failed to load resource: the server responded with a status of 409 (Conflict)"
+# A phone's focused bay is a fixed sheet over the Floor: what is in it stays in it, and neither
+# it nor the page scrolls sideways
+_BAY_VIOLATIONS_JS = """() => {
+    const bay = document.querySelector('.fp-run[data-focused]');
+    const b = bay.getBoundingClientRect();
+    const out = [];
+    for (const el of bay.querySelectorAll('*')) {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) continue;
+        if (r.left < b.left - 1 || r.right > b.right + 1) {
+            out.push(`${el.className?.baseVal ?? el.className ?? el.tagName}: `
+                + `${(el.textContent || '').trim().slice(0, 40)}`);
+        }
+    }
+    if (bay.scrollWidth > bay.clientWidth) out.push('the bay scrolls sideways');
+    const doc = document.documentElement;
+    if (doc.scrollWidth > doc.clientWidth) out.push('the page scrolls sideways');
+    return out;
+}"""
 
 
 def _open_chat(run: dict[str, Any], omni: str) -> None:
@@ -2214,7 +2233,7 @@ def _check_open_chat_316(browser: Any, origin: str, seen: _Seen, shots: Path) ->
             expect(pg.locator(".fp-detail .fp-bubble")).to_contain_text(
                 "Added the User-Agent to the retry path too."
             )
-            violations = pg.evaluate(_FLOOR_VIOLATIONS_JS)
+            violations = pg.evaluate(_FLOOR_VIOLATIONS_JS if size[0] > 640 else _BAY_VIOLATIONS_JS)
             assert violations == [], f"Open chat overflow {name}: {violations[:5]}"
             pg.wait_for_timeout(400)  # the bay's entry motion has landed
             pg.screenshot(path=str(shots / f"316-open-chat-{name}-{theme}.png"))
