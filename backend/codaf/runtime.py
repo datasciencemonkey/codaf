@@ -398,10 +398,10 @@ async def bootstrap_runtime(
         legacy_aead_keys = derive_legacy_sha256_keys(raw_key)
         row_hmac_key = hmac_keys[active_key_id]
         logger.info("Credential-encryption key source: %s", resolved_key.source)
-        if not settings.csrf_secret_from_env:
+        if not settings.csrf_secret_pinned:
             # #336: from the persisted key, so a restart keeps every open page's CSRF token
             # valid (a dev key, new on every start, still gives a new secret each time)
-            settings = replace(settings, csrf_secret=derive_csrf_secret(raw_key))
+            settings = replace(settings, csrf_secret=derive_csrf_secret(raw_key, app_name))
         async with pool.connection() as mig_conn:
             await run_migrations(
                 mig_conn,

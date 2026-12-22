@@ -80,16 +80,17 @@ def derive_key_checks(raw_key_spec: str) -> dict[str, str]:
     return {kid: _hkdf_32(sec, info=_KEY_CHECK_INFO).hex() for kid, sec in entries}
 
 
-def derive_csrf_secret(raw_key_spec: str) -> str:
+def derive_csrf_secret(raw_key_spec: str, app_name: str) -> str:
     """The CSRF HMAC secret, derived from the active credential key (#336).
 
     The credential key is persisted (bound resource, app secret scope or env) and checked
     against ``codaf.cred_key_checks`` at boot, so the CSRF secret is the same in every process
     of an install: a page's token outlives a restart. HKDF under its own label keeps it
-    independent of the AEAD, row-HMAC and check keys.
+    independent of the AEAD, row-HMAC and check keys; the app name in the label keeps two apps
+    bound to one secret from accepting each other's tokens.
     """
     _active_kid, active_secret = _parse_key_spec(raw_key_spec)[0]
-    return _hkdf_32(active_secret, info=_CSRF_INFO).hex()
+    return _hkdf_32(active_secret, info=_CSRF_INFO + b":" + app_name.encode("utf-8")).hex()
 
 
 def derive_legacy_sha256_keys(raw_key_spec: str) -> dict[str, bytes]:
