@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import psycopg
+import pytest
 import pytest_asyncio
 
 from codaf.agentbricks.tools import read_evidence, run_status
@@ -63,3 +64,21 @@ async def test_read_evidence_returns_the_stored_summary_without_contents(
     assert result["status"] == "built" and result["run_id"] == "r_ev"
     assert result["pwaf"]["overall"] == "PASS"
     assert "contents" not in json.dumps(result)
+
+
+@pytest.mark.parametrize(("track", "status"), [(None, "not_checked"), ("mcpm", "not_found")])
+async def test_read_evidence_never_suggests_a_check_ran_on_a_run_without_a_track(
+    factory: psycopg.AsyncConnection, track: str | None, status: str
+) -> None:
+    """#334: a run with no track (every run started from chat) gets the Dev-Kit but no evidence
+    pack, so validate_pwaf never ran on it. A tracked run's pack may still come."""
+    await factory.execute(
+        "UPDATE codaf.factories SET config = jsonb_set(config, '{track}', %s::jsonb)",
+        (json.dumps(track),),
+    )
+    launch = await enqueue_approved_ticket_run(
+        factory, factory_id="codaf-live", issue_number=7, launched_by=OWNER
+    )
+    result = await read_evidence(factory, run_id=launch.run_id or "")
+    assert result["status"] == status
+    assert ("validate_pwaf" in result["reason"]) == (track is None)

@@ -40,6 +40,7 @@ from codaf.github.parser import compute_ticket_hash
 from codaf.github.public_repo import PublicRepo, lookup_public_repo, repo_slug
 from codaf.memory.conversation import load_genie_conversation, save_genie_conversation
 from codaf.skills.mcp import skills_tool_call
+from codaf.skills.partner import Track
 
 logger = logging.getLogger(__name__)
 
@@ -475,17 +476,38 @@ async def run_status(conn: DbTarget, *, run_id: str) -> dict[str, Any]:
     }
 
 
+# #334: a run with no track gets the Dev-Kit (its build-report skill writes a "PWAF Checklist")
+# but no evidence pack, so the agent is told plainly that nothing checked it.
+NOT_CHECKED_REASON = (
+    "This run has no validation track (a run started from chat has none), so PartyFact built no"
+    " evidence pack for it: validate_pwaf, the URL scan and the User-Agent proof never ran. Never"
+    " say it passed them; a build report or checklist the run wrote is its own unchecked claim."
+)
+
+
 async def read_evidence(conn: DbTarget, *, run_id: str) -> dict[str, Any]:
     """A run's evidence pack summary (#187): ``load_evidence_summary``, never the file bytes.
 
-    Reads only the worker-recorded Lakebase rows (never the agent-writable run folder).
+    Reads only the worker-recorded Lakebase rows (never the agent-writable run folder). With no
+    pack, a run whose factory has no known track (the worker builds one only for a track, #181)
+    is ``not_checked`` (#334); any other run, or an unknown one, is ``not_found``.
     """
     rid = (run_id or "").strip()
     async with acquire_connection(conn) as db:
         summary = await load_evidence_summary(db, rid)
-    if summary is None:
-        return {"status": "not_found", "run_id": rid, "reason": "No evidence pack for this run."}
-    return {"run_id": rid, **summary}
+        if summary is not None:
+            return {"run_id": rid, **summary}
+        cur = await db.execute(
+            """
+            SELECT f.config ->> 'track' FROM codaf.runs r
+            JOIN codaf.factories f ON f.factory_id = r.factory_id WHERE r.run_id = %s
+            """,
+            (rid,),
+        )
+        row = await cur.fetchone()
+    if row is not None and row[0] not in {t.value for t in Track}:
+        return {"status": "not_checked", "run_id": rid, "reason": NOT_CHECKED_REASON}
+    return {"status": "not_found", "run_id": rid, "reason": "No evidence pack for this run."}
 
 
 def build_skills_tools(
@@ -616,7 +638,8 @@ def build_new_tools(
         _json_tool(
             "read_evidence",
             "Read a run's evidence pack summary: validate_pwaf result, URL scan, User-Agent proof, "
-            "build report and file list (no file contents). not_found when the run has none.",
+            "build report and file list (no file contents). not_found when the run has none; "
+            "not_checked for a run without a validation track, which never gets one.",
             run_id_prop,
             ["run_id"],
             _evidence,
