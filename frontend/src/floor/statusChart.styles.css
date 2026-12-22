@@ -1,0 +1,230 @@
+/* The status chart (#320, `StatusChart.tsx`): a tally under the Next line and, smaller, in each
+   repo lane's header. Ink only: today is Ink, the days before it Ink Muted, what is not read a
+   dashed hairline. No Lava (the Next line's action is the one fill), no box, no tinted tile. */
+
+.fp-sc {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  column-gap: var(--space-5);
+  padding: var(--space-4) 0 var(--space-3);
+  border-bottom: 1px solid var(--rule);
+}
+
+.fp-sc-tally,
+.fp-sc-row dt,
+.fp-sc-row dd,
+.fp-sc-trend-head {
+  margin: 0;
+  padding: 0;
+}
+
+/* ---------------------------------------------------------------- the tally */
+
+.fp-sc-tally {
+  display: grid;
+  row-gap: var(--space-1);
+  /* The last row stands on the days' baseline */
+  padding-bottom: 18px;
+}
+
+.fp-sc-row {
+  display: grid;
+  grid-template-columns: 124px minmax(0, 1fr);
+  align-items: center;
+  min-height: 24px;
+}
+
+.fp-sc-row dd {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.fp-sc-n {
+  flex: none;
+  width: 2ch;
+  font-family: var(--font-mono);
+  font-size: 15px;
+  line-height: 24px;
+  font-weight: 500;
+  text-align: right;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.fp-sc-units {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.fp-sc-unit {
+  flex: none;
+  color: var(--ink);
+}
+
+/* The your-turn ping belongs to a row's mark, not to a tally of them */
+.fp-sc-unit .fp-mark-ping {
+  display: none;
+}
+
+.fp-sc-unit[data-mark="queued"] {
+  color: var(--ink-muted);
+}
+
+/* As on the rows: a run in flight is drawn in its agent's colour */
+.fp-sc-unit[data-agent="claude"]:not([data-mark="queued"], [data-mark="waiting"], [data-mark="shipped"]) {
+  color: var(--agent-claude);
+}
+
+.fp-sc-unit[data-agent="codex"]:not([data-mark="queued"], [data-mark="waiting"], [data-mark="shipped"]) {
+  color: var(--agent-codex);
+}
+
+.fp-sc-more,
+.fp-sc-note {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------------------------------------------------------------- the seven days */
+
+.fp-sc-trend {
+  justify-self: end;
+  border-radius: var(--radius);
+}
+
+.fp-sc-trend:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 4px;
+}
+
+.fp-sc-trend-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-bottom: var(--space-1);
+  white-space: nowrap;
+}
+
+.fp-sc-days {
+  display: block;
+  overflow: visible;
+}
+
+.fp-sc-base {
+  stroke: var(--rule-strong);
+  stroke-width: 1;
+}
+
+.fp-sc-hit {
+  fill: transparent;
+}
+
+.fp-sc-fill {
+  fill: var(--ink-muted);
+}
+
+.fp-sc-day[data-today] .fp-sc-fill,
+.fp-sc-day[data-picked] .fp-sc-fill {
+  fill: var(--ink);
+}
+
+/* A day not read: dashed, as every unknown on the Floor is */
+.fp-sc-unknown {
+  stroke: var(--ink-muted);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+}
+
+.fp-sc-val,
+.fp-sc-dayname {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  fill: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.fp-sc-day[data-today] .fp-sc-val,
+.fp-sc-day[data-today] .fp-sc-dayname,
+.fp-sc-day[data-picked] .fp-sc-val,
+.fp-sc-day[data-picked] .fp-sc-dayname {
+  fill: var(--ink);
+  font-weight: 500;
+}
+
+/* A run shipped: its block drops onto today's stack, once (§4: motion follows real state) */
+.fp-sc-fill[data-new] {
+  animation: fp-sc-drop var(--dur-2) var(--ease-out) 1 backwards;
+}
+
+@keyframes fp-sc-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+}
+
+/* ---------------------------------------------------------------- a lane header's chart */
+
+.fp-sc-lane {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.fp-sc-lane-units {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.fp-sc-lane-units .fp-sc-units {
+  flex-wrap: nowrap;
+  gap: 2px;
+}
+
+.fp-sc-lane-units .fp-sc-units:empty {
+  display: none;
+}
+
+/* ---------------------------------------------------------------- phone */
+
+@media (max-width: 640px) {
+  .fp-sc {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--space-4);
+  }
+
+  .fp-sc-tally {
+    padding-bottom: 0;
+  }
+
+  .fp-sc-row {
+    grid-template-columns: 112px minmax(0, 1fr);
+  }
+
+  .fp-sc-trend {
+    justify-self: stretch;
+  }
+
+  .fp-sc-lane,
+  .fp-sc-lane-units {
+    gap: var(--space-2);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fp-sc-fill[data-new] {
+    animation: none;
+  }
+}

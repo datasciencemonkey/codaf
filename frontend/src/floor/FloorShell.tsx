@@ -10,6 +10,7 @@ import { useApprovals } from "../state/useApprovals";
 import { useConnectionFlows } from "../state/useConnectionFlows";
 import { useConnectionsView } from "../state/useConnectionsView";
 import { useEarlierConversations } from "../state/useEarlierConversations";
+import { useFloorStatsView } from "../state/useFloorStatsView";
 import { useRunsView } from "../state/useRunsView";
 import { useLiveSync, useSession } from "../state/useSession";
 import { AgentPanel } from "./AgentPanel";
@@ -32,6 +33,8 @@ import { NextLine } from "./NextLine";
 import { nextLine, type NextAction } from "./nextLine";
 import { Overlay } from "./Overlay";
 import { Section } from "./Section";
+import { StatusChart } from "./StatusChart";
+import { statusChart } from "./statusChartModel";
 import { TopBar } from "./TopBar";
 import { useFirstRun } from "./useFirstRun";
 import { useFloorRoute } from "./useFloorRoute";
@@ -51,6 +54,7 @@ const secondsSince = (iso: string | null | undefined, now: number) =>
 export function FloorShell() {
   const session = useSession({ live: true });
   const runs = useRunsView(session);
+  const stats = useFloorStatsView(session);
   const approvals = useApprovals(session);
   const connections = useConnectionsView(session);
   const flows = useConnectionFlows(session, connections);
@@ -68,7 +72,7 @@ export function FloorShell() {
   const notifications = useNotificationPreference();
   const { reconnecting } = useLiveSync(
     session,
-    [connections.slice, approvals.slice, runs.slice, agent.slice, ...firstRun.slices],
+    [connections.slice, approvals.slice, runs.slice, stats.slice, agent.slice, ...firstRun.slices],
     { pollWhileHidden: notifications.enabled }
   );
   const route = useFloorRoute();
@@ -291,6 +295,13 @@ export function FloorShell() {
 
           {ready && !route.archive && (
             <>
+              {/* The status chart (#320): once the Floor has runs, so never on the first-run stage */}
+              {!firstRun.stage && runs.view !== null && runs.view.runs.length > 0 && (
+                <StatusChart
+                  model={statusChart({ working: model.working, needsYou: model.waiting.length, stats: stats.view, now })}
+                  unread={stats.view === null && stats.error !== null}
+                />
+              )}
               <NeedsYou
                 approvals={approvals}
                 stoppedRuns={model.stoppedAsks}
@@ -304,6 +315,7 @@ export function FloorShell() {
                 <Floor
                   session={session}
                   view={runs.view}
+                  stats={stats.view}
                   repos={model.repos}
                   working={model.working}
                   shipped={model.shipped}
