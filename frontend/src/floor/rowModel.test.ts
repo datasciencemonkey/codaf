@@ -66,7 +66,7 @@ describe("the row model", () => {
     const run = fakeRunView({ state: "in_review", stage: "shipped", ended_at: ended, can_cancel: false, pr, chat: fakeChatView() });
     expect(runRow(run, "shipped", { now: FAKE_NOW })).toMatchObject({
       density: "open",
-      glyph: { kind: "mark", mark: "shipped", word: "Shipped · chat open" },
+      glyph: { kind: "mark", mark: "shipped", word: "Shipped" },
       state: { kind: "word", word: "Shipped · chat open" },
       links: ["chat"],
       actions: ["message", "close"],
@@ -74,10 +74,11 @@ describe("the row model", () => {
     // No changes, the worker mid-reply: under Working with no conveyor (the run is not working)
     const busy = { ...run, state: "done" as const, pr: null, chat: fakeChatView({ worker_busy: true }) };
     expect(runRow(busy, "working", { now: FAKE_NOW })).toMatchObject({
-      glyph: { kind: "mark", mark: "working", word: "No changes · chat open" },
+      glyph: { kind: "mark", mark: "working", word: "Worker replying" },
       state: { kind: "word", word: "No changes · chat open" },
       links: ["chat"],
     });
+    expect(runRow({ ...busy, chat: fakeChatView() }, "working", { now: FAKE_NOW }).glyph).toEqual({ kind: "mark", mark: "queued", word: "No changes" });
     // Closed: today's shipped line, with its read-only transcript among its links
     expect(runRow({ ...run, chat: fakeChatView({ state: "closed" }) }, "shipped", { now: FAKE_NOW })).toMatchObject({ density: "line", links: ["output", "chat"], actions: [] });
     // A working run takes messages too

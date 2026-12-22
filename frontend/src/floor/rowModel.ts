@@ -126,12 +126,17 @@ export function runRow(
   const actions: RowAction[] = [...(lift ? [lift] : []), ...message, ...(run.can_cancel ? (["cancel"] as const) : []), ...(run.can_retry ? (["retry"] as const) : [])];
   const open = section === "archived" ? null : chatWord(chat);
   if (open) {
-    // An open chat (#316): its own words, wherever it is listed; the working mark while the
-    // worker writes a reply (never the conveyor: the run itself is not working)
-    const { mark } = run.chat?.worker_busy ? { mark: "working" as const } : runMark(run);
+    // An open chat (#316): its own words, wherever it is listed. The glyph says what the run
+    // left (a ring for no changes), or the working mark while the worker writes a reply (never
+    // the conveyor: the run itself is not working)
+    const glyph = run.chat?.worker_busy
+      ? ({ mark: "working", word: "Worker replying" } as const)
+      : run.pr
+        ? ({ mark: "shipped", word: "Shipped" } as const)
+        : ({ mark: "queued", word: "No changes" } as const);
     return {
       ...base,
-      glyph: { kind: "mark", mark, word: open },
+      glyph: { kind: "mark", ...glyph },
       density: "open",
       state: { kind: "word", word: open },
       links: ["chat"],
