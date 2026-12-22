@@ -21,6 +21,7 @@ from codaf.execution.codaf_wrapper import message_event
 from codaf.interfaces.credentials import BrokerCredentialProvider
 from codaf.protocols import FakeCredentialBroker
 from codaf.worker import messaging
+from test_floorplan_asks_220 import _frames
 from test_floorplan_views_198 import BASE_URL, OWNER, _app, _factory, _json, _run
 from test_open_chat_routes_313 import PR, _chat
 
@@ -250,3 +251,44 @@ def test_a_message_that_claude_would_read_as_a_command_reaches_it_as_text() -> N
     for text in ("/clear", "  !rm -rf build", "# remember this"):
         assert messaging.posted_text(text) == messaging.OWNER_PREFIX + text.strip()
     assert messaging.posted_text("Add a retry too") == "Add a retry too"
+
+
+async def test_messages_and_replies_are_frames_on_the_run_stream_and_show_on_the_run(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    await _factory(db_conn)
+    await _run(db_conn, "run-a", state="running")
+    await _attempt(db_conn, "run-a", state="launched")
+    api = _Omni()
+    api.status["status"] = "running"
+    app = _messaging_app(db_conn, api)
+    app.state.sse_poll_interval = 0.02
+    sent = (await _send(app, "run-a", "Add a retry too")).json()
+    at = "2026-12-22T10:00:05+00:00"
+    for source, kind, data in (
+        ("worker", "worker_message", {**sent, "state": "delivered"}),
+        # agent-written: kept as untrusted text, folded and clipped for the bubble
+        ("worker", "worker_reply", {"text": "Done: retries\n\nadded.", "at": at,
+                                    "untrusted": True}),
+    ):
+        await db_conn.execute(
+            """
+            INSERT INTO codaf.events (team_id, launched_by, factory_id, run_id, source, type, data)
+            VALUES ('t1', %s, 'f1', 'run-a', %s, %s, %s::jsonb)
+            """,
+            (OWNER, source, kind, json.dumps(data)),
+        )
+    reply = {"run_id": "run-a", "text": "Done: retries added.", "at": at}
+    assert (await _json(app, "/api/floor/runs/run-a"))["chat"]["latest_reply"] == reply
+
+    await db_conn.execute("UPDATE codaf.runs SET state = 'failed'")  # the stream then ends
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("203.0.113.5", 44444)),
+        base_url=BASE_URL, timeout=10.0,
+    ) as client, client.stream(
+        "GET", "/api/floor/runs/run-a/stream", headers={"X-Forwarded-User": OWNER}
+    ) as sse:
+        frames = _frames("".join([chunk async for chunk in sse.aiter_text()]))
+    assert [(e, d) for e, d in frames if e.startswith("worker_")] == [
+        ("worker_message", sent), ("worker_message", {**sent, "state": "delivered"}),
+        ("worker_reply", reply)]
