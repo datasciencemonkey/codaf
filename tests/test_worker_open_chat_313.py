@@ -242,8 +242,9 @@ async def test_close_stops_the_worker_makes_the_final_push_then_deletes_its_sand
         rig.box.update(1)  # the last finished reply, not pushed yet
         assert await chats.request_close(db_conn, ["run_s1"], chats.OWNER_CLOSED) == ["run_s1"]
         assert "run_s1" in await chats.open_chat_runs_in(db_conn, box.sandbox_id)
-        await worker.tick()
+        worker._chats._start_close("run_s1")  # as the next tick does
         assert "run_s1" in worker.busy_run_ids()  # a delete waits for the close
+        await worker.tick()
         await worker._chats.settle()
         assert len(rig.publisher.pushes) == 1  # the final push
         assert rig.client.list_all() == []  # its own Sandbox, deleted

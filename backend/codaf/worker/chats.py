@@ -633,18 +633,27 @@ class ChatKeeper:
             (deleted, chat.sandbox_id, chat.attempt_id),
         )
         reason = chat.close_reason or WORKER_STOPPED
-        closed = await self._fenced(
+        # One statement: the run stream ends once the chat reads closed, so its chat_closed
+        # row must already be there
+        if not await self._w._require_live_lease():
+            return
+        async with acquire_connection(self._w._conn) as db:
+            await db.execute(
             """
-            UPDATE codaf.run_chats c
-            SET state = 'closed', closed_at = NOW(), close_reason = %s, worker_busy = NULL,
-                updated_at = NOW()
-            FROM codaf.leader l
-            WHERE c.run_id = %s AND c.state = 'closing' AND l.id = 1 AND l.epoch = %s
+            WITH closed AS (
+                UPDATE codaf.run_chats c
+                SET state = 'closed', closed_at = NOW(), close_reason = %s, worker_busy = NULL,
+                    updated_at = NOW()
+                FROM codaf.leader l
+                WHERE c.run_id = %s AND c.state = 'closing' AND l.id = 1 AND l.epoch = %s
+                RETURNING c.team_id, c.launched_by, c.factory_id, c.run_id
+            )
+            INSERT INTO codaf.events (team_id, launched_by, factory_id, run_id, source, type, data)
+            SELECT team_id, launched_by, factory_id, run_id, 'worker', 'chat_closed', %s::jsonb
+            FROM closed
             """,
-            (reason, run_id),
-        )
-        if closed:
-            await self._event(chat, "chat_closed", {"reason": reason})
+            (reason, run_id, self._w.epoch, json.dumps({"reason": reason})),
+            )
         self._next_poll.pop(run_id, None)
         self._signed_out.discard(run_id)
 

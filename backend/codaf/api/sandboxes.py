@@ -12,7 +12,8 @@
   starts it again and hardens it again. ``DELETE /api/sandboxes/{name}``: delete it, the only
   path that ever does (with an audit record; the setting falls back). Both 404 for anything
   that is not the owner's reusable Sandbox, and 409 while a run is using it or it is being
-  created. Idempotent.
+  created. Idempotent. An open worker chat in it (#313) does not refuse either: both close it
+  first, with the reason on its run (the UI warns how many first: ``active_runs``).
 
 Every reply is the ``SandboxSettingsView`` (also ``AgentView.sandboxes``). Guarded like every
 mutating route by ``TrustBoundaryMiddleware`` (owner + JWKS + Origin + CSRF); the Path A socket
@@ -36,6 +37,12 @@ from codaf.execution import reusable
 from codaf.interfaces.credentials import CredentialUnavailableError
 from codaf.interfaces.sandbox import SandboxClientError, SandboxState
 from codaf.observability import emit_security_audit
+from codaf.worker.chats import (
+    SANDBOX_DELETED,
+    SANDBOX_STOPPED_BY_OWNER,
+    open_chat_runs_in,
+    request_close,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +107,8 @@ async def settings_view(request: Request, conn: Any, owner: str) -> SandboxSetti
     mode, selected = await reusable.get_setting(conn, owner)
     boxes = await reusable.list_boxes(conn, owner)
     users = {b.sandbox_id: await reusable.in_use_by(conn, b.sandbox_id) for b in boxes}
+    # #313: open chats are in it too; Stop and Delete close them (the UI warns first)
+    chats = {b.sandbox_id: await open_chat_runs_in(conn, b.sandbox_id) for b in boxes}
     states = await _states(request, boxes)
     views = []
     for b in boxes:
@@ -116,8 +125,8 @@ async def settings_view(request: Request, conn: Any, owner: str) -> SandboxSetti
                 can_select=b.status in {reusable.STATUS_READY, reusable.STATUS_CREATING},
                 can_stop=free and states.get(b.sandbox_id) in {"running", "starting"},
                 can_delete=free,
-                active_runs=None,  # #312: until runs share a Sandbox
-                capacity=None,
+                active_runs=int(users[b.sandbox_id] is not None) + len(chats[b.sandbox_id]),
+                capacity=None,  # #315: runs share a Sandbox
             )
         )
     blocked = await _create_blocked(request, boxes)
@@ -235,6 +244,9 @@ async def stop_reusable(name: str, request: Request) -> SandboxSettingsView:
                 raise HTTPException(status_code=404, detail=NOT_FOUND)
             if client is None:
                 raise HTTPException(status_code=409, detail=NO_CLIENT)
+            # #313: its open chats close (the final push reads the run folder, not the Sandbox)
+            await request_close(conn, await open_chat_runs_in(conn, box.sandbox_id),
+                                SANDBOX_STOPPED_BY_OWNER)
             info = await _sandbox_call(request, client.get(box.sandbox_id))
             if info is not None and info.state is SandboxState.RUNNING:
                 # End every process in it and clear Python's user site first: at the next start
@@ -248,6 +260,7 @@ async def stop_reusable(name: str, request: Request) -> SandboxSettingsView:
                 await _sandbox_call(request, client.stop(box.sandbox_id))
         view = await settings_view(request, conn, owner)
     emit_security_audit("reusable_sandbox_stopped", actor=owner, details={"sandbox": box.name})
+    _wake(request)  # #313: the worker closes its chats
     return view
 
 
@@ -263,6 +276,9 @@ async def delete_reusable(name: str, request: Request) -> SandboxSettingsView:
             if box.status != reusable.STATUS_DELETED:
                 if client is None:
                     raise HTTPException(status_code=409, detail=NO_CLIENT)
+                # #313: its open chats close (the final push reads the run folder)
+                await request_close(conn, await open_chat_runs_in(conn, box.sandbox_id),
+                                    SANDBOX_DELETED)
                 await _sandbox_call(request, client.delete_reusable(box.sandbox_id))
                 await reusable.mark_deleted(conn, sandbox_id=box.sandbox_id, deleted_by=owner)
                 emit_security_audit(

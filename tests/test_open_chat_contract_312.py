@@ -1,7 +1,7 @@
 """The open-chat contract (#312), through the real app and real Postgres.
 
-The chat routes are declared before the worker can keep a chat open, so they refuse what the
-views already say cannot happen yet (``RunView.chat`` is null). The status chart's numbers are
+A run without a chat says so (``chat.state`` ``none``) and both chat routes refuse it; the
+open chat's own routes are in ``test_open_chat_routes_313.py``. The status chart's numbers are
 composed from the runs as the Floor groups them.
 """
 
@@ -23,14 +23,16 @@ async def _ended(db: psycopg.AsyncConnection, run_id: str, at: datetime) -> None
     ("route", "body"),
     [("close", {}), ("messages", {"text": "Add a retry to the Genie client too"})],
 )
-async def test_chat_routes_refuse_while_no_chat_can_be_open(
+async def test_chat_routes_refuse_a_run_without_a_chat(
     db_conn: psycopg.AsyncConnection, route: str, body: dict[str, object]
 ) -> None:
     await _factory(db_conn)
     await _run(db_conn, "run-a", state="in_review", pr_url="https://github.com/acme/conn/pull/4")
     app = _app(db_conn)
 
-    assert (await _json(app, "/api/floor/runs/run-a"))["chat"] is None
+    view = await _json(app, "/api/floor/runs/run-a")
+    assert (view["chat"]["state"], view["chat"]["can_close"], view["updates"]) == (
+        "none", False, [])
     refused = await _post(app, f"/api/runs/run-a/{route}", body)
     assert refused.status_code == 409, refused.text
     assert (await _post(app, f"/api/runs/run-gone/{route}", body)).status_code == 404

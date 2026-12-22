@@ -410,6 +410,10 @@ async def tail_run_events(
 ) -> AsyncIterator[TailRow | TailLine | TailEnd | None]:
     """A run's activity, resumed from ``Last-Event-ID`` and followed until the run ends.
 
+    A run whose chat is open or closing (#313) has not ended: it is followed past its terminal
+    state until the chat is closed (its ``chat_closed`` row is written with the close, so it
+    is always drained before the end).
+
     Shared by the legacy ``/api/runs/{id}/stream`` and the Floorplan's contract stream (#220).
     Yields None for a keepalive (first, then at most every 15 s), the run folder's new
     ``events.jsonl`` lines and the new ``codaf.events`` rows (100 a page, every page drained
@@ -445,12 +449,17 @@ async def tail_run_events(
 
         run_missing = False
         run_state = "queued"
+        chat_live = False
         run_folder: Path | None = None
         db_rows: list[Any] = []
         async with request_db_connection(request) as db:
             assert db is not None
             r_cur = await db.execute(
-                "SELECT state, run_folder FROM codaf.runs WHERE run_id = %s",
+                """
+                SELECT r.state, r.run_folder, c.state IN ('open', 'closing')
+                FROM codaf.runs r LEFT JOIN codaf.run_chats c ON c.run_id = r.run_id
+                WHERE r.run_id = %s
+                """,
                 (run_id,),
             )
             r_row = await r_cur.fetchone()
@@ -459,6 +468,7 @@ async def tail_run_events(
             else:
                 run_state = str(r_row[0])
                 run_folder = Path(r_row[1]) if r_row[1] else None
+                chat_live = r_row[2] is True
                 ev_cur = await db.execute(
                     """
                     SELECT event_id, at, source, type, data
@@ -510,7 +520,7 @@ async def tail_run_events(
         if has_more_db:
             continue
 
-        if run_state in TERMINAL_STREAM_STATES:
+        if run_state in TERMINAL_STREAM_STATES and not chat_live:
             yield TailEnd(run_state)
             return
 
