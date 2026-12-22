@@ -94,7 +94,7 @@ own code word (A `ORCHID-A7`, B `LOTUS-B9`).
 | Run | Code | Gates | Result |
 |---|---|---|---|
 | 1 | first cut (`O_NOFOLLOW` read of the config) | none reached | Both first tasks failed at once with `omni_host_exited`: the image's config is a link (Pitfalls). |
-| 2 | `16edf38e` (then: auto `retry_session`) | R0, R2, R3, then the **R1 soak** | R3 PASS (both recalled their own word). R0 and R2 "FAIL" were the script's: it read #315's process list (no host flag), and R2 found the killed runner's claude still alive beside the relaunched one, which led to the sweep. **R1: SOAK_RESULT** |
+| 2 | `16edf38e` (then: auto `retry_session`) | R0, R2, R3, then the **R1 soak** | R3 PASS (both recalled their own word). R0 and R2 "FAIL" were the script's: it read #315's process list (no host flag), and R2 found the killed runner's claude still alive beside the relaunched one, which led to the sweep. **R1 PASS: both runners `runner_online: true` (and hosts online) in all 14 samples, every 5 min, the last at 70.1 min idle**; the default watchdog dropped one at about 60 min (#311). (R1b, a recall after the soak, is inconclusive in this run: the reply was the same word as the one before, and the script then compared reply texts, so it timed out at 300 s; it counts replies now.) The idle path is the same in the final code. |
 | 3 | `f7983333` (sweep, then `retry_session`) | R0, R2, R3 | 3/3 PASS: both runners back in 7.4 / 7.6 s with no message, `--resume`, one claude each. |
 | 4 | `8a184a16` (no auto relaunch, review round 1) | R0, R2, R3 | 3/3 PASS. |
 | **5** | **`e450179c`+, the final code** (`pf-spike-332-846e3dac`) | R0, R2, R3 | **3/3 PASS** (below). |

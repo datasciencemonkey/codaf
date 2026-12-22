@@ -111,7 +111,7 @@ import codaf_wrapper as w
 repo = work / "repo"
 proj = Path(w._real_home()) / ".claude" / "projects" / w.claude_project_dir(repo)
 files = sorted(proj.glob("*.jsonl"), key=lambda p: p.stat().st_mtime) if proj.is_dir() else []
-prompts = 0  # what was typed into claude (the #314 watcher's kinds), in the newest transcript
+prompts = replies = 0  # typed into claude (the #314 watcher's kinds); its text replies
 for line in (files[-1].read_text(errors="replace").splitlines() if files else []):
     try:
         rec = json.loads(line)
@@ -121,8 +121,9 @@ for line in (files[-1].read_text(errors="replace").splitlines() if files else []
     msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
     prompts += (rec.get("type") == "user" and not rec.get("isMeta")
                 and isinstance(msg.get("content"), str)) or att.get("type") == "queued_command"
+    replies += rec.get("type") == "assistant" and w._message_text(rec) is not None
 print(json.dumps({"uuid": w.claude_session_uuid(repo, w._real_home()),
-                  "transcripts": [p.name for p in files], "prompts": prompts,
+                  "transcripts": [p.name for p in files], "prompts": prompts, "replies": replies,
                   "latest_reply": w.extract_summary(files[-1]) if files else None}))
 """
 # The forced restart, of both runs at once: every process carrying one of these host ids except
@@ -232,13 +233,15 @@ class Reconnect(Cuj):
             await asyncio.sleep(5)
             now = await self.conversation(label)
             snap = await self.snapshot(label)
-            if now.get("latest_reply") != before.get("latest_reply") and snap.get(
+            # a new text reply (the same words as the last one still count), and idle again
+            if (now.get("replies") or 0) > (before.get("replies") or 0) and snap.get(
                     "status") == "idle":
                 break
         self.last_activity = time.monotonic()
         return {"post": code, "reply": now.get("latest_reply"), "s": round(time.monotonic() - t),
                 "uuid_before": before.get("uuid"), "uuid_after": now.get("uuid"),
                 "prompts_before": before.get("prompts"), "prompts_after": now.get("prompts"),
+                "new_reply": (now.get("replies") or 0) > (before.get("replies") or 0),
                 "transcripts": now.get("transcripts")}
 
     # -- gates --
@@ -355,7 +358,8 @@ class Reconnect(Cuj):
             res["ok"] = (WORDS[label] in reply and WORDS[other] not in reply
                          and res["uuid_before"] == res["uuid_after"]
                          == self.report["r0"][label]["own_uuid"]
-                         and res["prompts_after"] == res["prompts_before"] + 1)
+                         and res["prompts_after"] == res["prompts_before"] + 1
+                         and res["new_reply"])
             r3[label] = res
         self.report["r3"] = r3
         self.gate("R3: after the restart the owner's message brings each worker back, and each "
@@ -373,7 +377,7 @@ class Reconnect(Cuj):
                          and res["uuid_before"] == res["uuid_after"] == uuid
                          # this message alone was typed in: nothing older came again
                          and res["prompts_after"] == res["prompts_before"] + 1
-                         and res["runner_online"] is True)
+                         and res["new_reply"] and res["runner_online"] is True)
             out[label] = res
         self.report[key] = out
         self.gate(name, out["A"]["ok"] and out["B"]["ok"], out)
