@@ -98,6 +98,7 @@ own code word (A `ORCHID-A7`, B `LOTUS-B9`).
 | 3 | `f7983333` (sweep, then `retry_session`) | R0, R2, R3 | 3/3 PASS: both runners back in 7.4 / 7.6 s with no message, `--resume`, one claude each. |
 | 4 | `8a184a16` (no auto relaunch, review round 1) | R0, R2, R3 | 3/3 PASS. |
 | **5** | **`e450179c`+, the final code** (`pf-spike-332-846e3dac`) | R0, R2, R3 | **3/3 PASS** (below). |
+| 6 | `968cf377`, the final code and script (replies counted) | R0, R2, R3 | 3/3 PASS again; each recall a new reply. |
 
 **Run 5, the final code** (`--soak-minutes 0`; harden 19.8 s, first tasks A 36.2 s, B 34.8 s
 joined with its own skills plugin):
