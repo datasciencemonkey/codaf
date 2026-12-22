@@ -4,7 +4,8 @@ conversation.
 The #217/#313 rigs (a stub ``omnigent`` host and an in-process fake of the workspace Omnigent
 API). Each run's host gets its own Omnigent config with the runner's idle watchdog off; after
 the first reply the wrapper stores ``--resume <claude session id>`` in the session's launch
-args (read only from the run's own transcripts); a runner that goes away is relaunched.
+args (read only from the run's own transcripts); a runner that goes away leaves the chat open
+for the owner's next message, and its lost claude is stopped.
 """
 
 from __future__ import annotations
