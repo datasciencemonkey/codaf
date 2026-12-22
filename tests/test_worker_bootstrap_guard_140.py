@@ -497,12 +497,6 @@ def test_judge_subject_is_json_encoded_so_it_cannot_close_the_wrapper() -> None:
     assert "\\n" in message
 
 
-def test_agent_gets_a_generic_judge_reason(tmp_path: Path) -> None:
-    decision, _ = _evaluate(tmp_path, _bash("ls"), judge=_Judge((False, "regex misses $X")))
-    assert "regex misses" not in decision.reason
-    assert "regex misses" in decision.detail
-
-
 def test_each_mandatory_label_has_its_own_reason(tmp_path: Path) -> None:
     decision, _ = _evaluate(tmp_path, _bash("CLAUDE_CODE_MANAGED_SETTINGS_PATH=/x echo hi"))
     assert "managed agent settings" in decision.reason

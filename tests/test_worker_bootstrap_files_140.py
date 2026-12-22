@@ -114,6 +114,8 @@ def test_claude_dropin_locks_managed_hooks_and_sets_otel(
     assert dropin["allowManagedHooksOnly"] is True  # kept under Omnigent too (#217)
     # The Omnigent MCP server's tools never reach the agent (verified live, #199 gate 13).
     assert dropin["permissions"]["deny"] == ["mcp__omnigent"]
+    # #335: a skill's inline `!` shell runs outside the Bash tool, so pf-guard would not see it.
+    assert dropin["disableSkillShellExecution"] is True
     pre = dropin["hooks"]["PreToolUse"]
     post = dropin["hooks"]["PostToolUse"]
     assert [h["command"] for m in pre for h in m["hooks"]] == [f"{HOOKS_DIR}/pf-guard"]

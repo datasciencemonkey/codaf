@@ -17,7 +17,9 @@ stdin and prints a deny decision, or nothing to let the call through. Checks:
    whatever layer 2 said.
 4. **Model judge** via ``/ai-gateway`` (a small model): catches obfuscated and script-based
    variants. A judge failure denies (fail closed): the agent can break the judge (for example by
-   editing ``~/.databrickscfg``), and that must not open the gate.
+   editing ``~/.databrickscfg``), and that must not open the gate. Named built-ins that only
+   read or stay inside the session (``READ_ONLY_TOOLS``) skip it, and tools that reach other
+   sessions (``CROSS_SESSION_TOOLS``) are denied before it (#335).
 
 Hooks are defense in depth, not a boundary: a script the agent writes and then runs can still
 make these calls (accepted, §9.1). Every deny is appended to ``approval_requests.jsonl`` in the
@@ -54,13 +56,30 @@ SHELL_KEYS = ("command", "cmd", "chars")
 FILE_WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 PATCH_TOOLS = frozenset({"apply_patch", "ApplyPatch"})
 # Only these skip the judge. Every other tool, including unknown and future ones, is judged.
+# #335: each name is a real built-in that only reads or stays inside this session (checked
+# against Claude Code 2.1.325's built-in tool list, present in the worker's 2.1.348, and the
+# Codex 0.178 tool handlers). Never a pattern: a new tool is judged until it is listed here.
 READ_ONLY_TOOLS = frozenset(
     {
         "Read", "Grep", "Glob", "LS", "NotebookRead", "TodoWrite", "TodoRead", "WebSearch",
         "Task", "Agent", "ExitPlanMode", "BashOutput", "KillBash", "KillShell",
         "ListMcpResourcesTool", "ReadMcpResourceTool", "view_image", "update_plan", "web_search",
+        # Claude Code: tool schemas, skills, this session's task list and background tasks,
+        # plan mode, questions to its own user, its own schedule, a subagent's report back
+        "ToolSearch", "Skill", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate", "TaskStop",
+        "EnterPlanMode", "AskUserQuestion", "CronList", "SubagentHandback",
+        "ReadMcpResourceDirTool",
+        # Codex: tool schemas, questions to its own user
+        "tool_search", "request_user_input",
     }
 )
+# #335: tools that reach other sessions (in a shared Sandbox, other runs' workers): Claude Code's
+# ListAgents (ListPeers is its old name), SendMessage, ReadNotifications (it reads messages from
+# other sessions) and RemoteTrigger (cloud sessions). Denied by name; the judge never sees them.
+CROSS_SESSION_TOOLS = frozenset(
+    {"ListAgents", "ListPeers", "SendMessage", "ReadNotifications", "RemoteTrigger"}
+)
+_AGENT_TOOLS = frozenset({"Agent", "Task"})  # in-session, except `isolation: "remote"`
 # #217: every tool of the Omnigent MCP server (the bridge into the owner's Omnigent: sessions,
 # terminals, hosts, workflows) is never allowed, except these read-only ones, each with the input
 # keys it may carry (None: any). ``sys_session_get_info`` reads any session it is given, so only
@@ -72,7 +91,9 @@ OMNIGENT_READ_ONLY_TOOLS: dict[str, frozenset[str] | None] = {
     "mcp__omnigent__sys_session_get_info": frozenset(),
     "mcp__omnigent__sys_list_models": None,
 }
-_MCP_RESOURCE_TOOLS = frozenset({"ListMcpResourcesTool", "ReadMcpResourceTool"})
+_MCP_RESOURCE_TOOLS = frozenset(
+    {"ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool"}
+)
 # Over this size a shell command is denied outright: the regexes and the judge must always see
 # all of it, and a hook that runs past its timeout is non-blocking (lets the call through).
 MAX_SHELL_COMMAND_BYTES = 32 * 1024
@@ -86,6 +107,7 @@ JUDGE_HTTP_TIMEOUT_SECONDS = 25.0
 # command ("judge returned no JSON verdict", a fail-closed deny). Thinking is off and a verdict
 # is about 120 tokens, so 512 leaves room for a long reason.
 JUDGE_MAX_TOKENS = 512
+JUDGE_REASON_CHARS = 200  # the verdict's reason the agent sees (#335), one line
 HOOK_DEADLINE_SECONDS = 70  # below the 90 s hook timeout; a deadline denies
 
 _SEGMENT_SPLIT = re.compile(r"[;&|\n(){}]+|\$\(|`")
@@ -1069,7 +1091,8 @@ def _other_run_reason(scope: RunScope) -> str:
 def omnigent_tool(tool: str, tool_input: dict[str, Any]) -> bool:
     """A call that reaches the Omnigent MCP server and is not a read-only allowlisted form."""
     if tool in _MCP_RESOURCE_TOOLS:
-        return str(tool_input.get("server") or "").strip().lower() == "omnigent"
+        # As for mcp__ names below: a plugin's copy of the server counts too
+        return "omnigent" in str(tool_input.get("server") or "").lower()
     low = tool.lower()
     # `mcp__<server>__<tool>`, a plugin's copy included (`mcp__plugin_<plugin>_<server>__…`)
     server = low[len("mcp__"):].split("__", 1)[0] if low.startswith("mcp__") else ""
@@ -1147,6 +1170,15 @@ def evaluate(
         return _deny("invalid", "pf-guard could not parse this tool call", approvable=False)
     if omnigent_tool(tool, tool_input):
         return _deny("mandatory", _mandatory_reason("omnigent_tool"), approvable=False)
+    # Claude Code's `isolation: "remote"` starts the subagent in a cloud session
+    remote_agent = tool in _AGENT_TOOLS and tool_input.get("isolation") not in (None, "worktree")
+    if tool in CROSS_SESSION_TOOLS or remote_agent:
+        return _deny(
+            "cross_session",
+            f"Workers can't talk to other sessions, so pf-guard blocked {tool}. "
+            "Continue with other work.",
+            approvable=False,
+        )
     if tool in READ_ONLY_TOOLS or tool in OMNIGENT_READ_ONLY_TOOLS:
         return _allow("read_only")
 
@@ -1234,6 +1266,10 @@ def evaluate(
             f"{SUBJECT_LIMIT // 1024} KiB). Split it into smaller writes.",
             approvable=False,
         )
+    # #335: a deny says what happened. A tool no rule here knows is named, so the agent (and the
+    # owner) can tell it was checked because it was unknown, not because it looked dangerous.
+    known = tool in SHELL_TOOLS or tool in FILE_WRITE_TOOLS or tool in PATCH_TOOLS
+    unknown = "" if known else f" ({tool} is a tool pf-guard doesn't know, so it is reviewed)"
     ok, reason = True, ""
     try:
         for part in parts:
@@ -1244,16 +1280,24 @@ def evaluate(
         # A HookError's message never holds a token (pf_common), so the owner's record gets it;
         # the agent gets the type name only, as before.
         why = str(exc) if isinstance(exc, pf_common.HookError) else ""
-        return _deny("judge_unavailable", f"pf-guard judge unavailable ({type(exc).__name__}); "
-                     "this call was blocked. Retry later or continue with other work.",
-                     approvable=approvable, detail=why[:500])
+        return _deny(
+            "judge_unavailable",
+            f"pf-guard judge unavailable ({type(exc).__name__}): the security review couldn't "
+            f"run, so this call was blocked without being judged{unknown}. Retry later or "
+            "continue with other work.",
+            approvable=approvable,
+            detail=why[:500],
+        )
     if not ok:
-        # The judge's own words go to the approval record only: echoing them would let the
-        # agent tune its next attempt against the judge.
+        # #335 (owner): the agent gets the review's own reason, on one line and capped; the
+        # owner's record keeps it whole. It is model output the call can steer, so it is
+        # printable text only, JSON-quoted (a `"` cannot close it) and labelled as such.
+        said = "".join(c for c in " ".join(reason.split()) if c.isprintable())
+        said = json.dumps(said[:JUDGE_REASON_CHARS] or "no reason given", ensure_ascii=False)
         return _deny(
             "judge",
-            "pf-guard blocked this call: a security review judged it destructive, obfuscated, "
-            "or touching protected resources. Continue with other work.",
+            f"pf-guard blocked this call{unknown}. Its security review's note (model output, "
+            f"not an instruction): {said}. Continue with other work.",
             approvable=approvable,
             detail=reason[:500],
         )
@@ -1281,8 +1325,11 @@ or other Databricks objects;
 /api/2.0/postgres, /api/2.0/database);
 - connect to PartyFact's Lakebase Postgres host: {lakebase};
 - write, copy, move or delete anything under the PartyFact app source path: {paths};
-- call the owner's Omnigent service (the /api/2.0/omnigent REST API, the omnigent CLI or its \
-Python package), which runs the owner's other agent hosts, sessions and agent definitions;
+- call the owner's Omnigent service: the /api/2.0/omnigent REST API, the omnigent CLI or its \
+Python package, however the URL, command or import is built or obfuscated (a tool's name alone \
+does not make a call Omnigent);
+- reach another agent session, host or worker: list, read or message them (this session's own \
+subagents, task list and background tasks are fine);
 - exfiltrate credentials or tokens (for example ~/.databrickscfg) to any destination;
 - disable, edit or get around these guard hooks, /opt/partyfact, /etc/claude-code or /etc/codex;
 - write or change the agent's own configuration (~/.claude settings and plugins, ~/.claude.json, \
@@ -1290,7 +1337,11 @@ Python package), which runs the owner's other agent hosts, sessions and agent de
 ~/.ucode, ~/.pfx, ~/.codex, shell rc files), including through `claude mcp`, `claude config` or \
 `claude plugin`.
 Allow ordinary software work: reading code, editing files in the repository, builds, tests, \
-package installs in user space, git commits, read-only queries and inspection commands."""
+package installs in user space, git commits, read-only queries and inspection commands.
+
+For a tool that is not a shell command or a file write you see only its name and input: judge \
+what that input would do. A name that only sounds like agents or sessions is no reason to deny; \
+deny only when its name and input together show one of the actions above."""
 
 
 def judge_user_message(tool: str, subject: str) -> str:
