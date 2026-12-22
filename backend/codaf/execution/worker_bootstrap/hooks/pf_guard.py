@@ -804,15 +804,28 @@ _RUN_FOLDER_VAR = re.compile(r"^\$(?:CODAF_RUN_FOLDER|\{CODAF_RUN_FOLDER\})(?=/|
 _REPO_VAR = re.compile(r"^\$(?:PF_REPO_DIR|\{PF_REPO_DIR\})(?=/|$)")
 
 
+# The folders that hold one sub-folder per run: work dirs, run folders, joined runs' skills
+_PER_RUN_DIRS = (".partyfact", ".pf-skills-runs")
+
+
 @dataclass(frozen=True)
 class RunScope:
     """This run in a shared Sandbox: ``run_id`` (None when the env names none), the folder of
-    every run's work dir (``work_root``) and of every run folder (``runs_root``)."""
+    every run's work dir (``work_root``), of every run folder (``runs_root``) and of every
+    joined run's skills (``skills_root``)."""
 
     run_id: str | None
     home: str
     work_root: str
     runs_root: str
+
+    @property
+    def skills_root(self) -> str:
+        return f"{self.home}/.pf-skills-runs" if self.home else ""
+
+    @property
+    def roots(self) -> tuple[str, ...]:
+        return tuple(r for r in (self.work_root, self.runs_root, self.skills_root) if r)
 
     def _own(self, root: str) -> str:
         return f"{root}/{self.run_id}" if self.run_id and root else ""
@@ -827,7 +840,7 @@ class RunScope:
 
     @property
     def tmp(self) -> str:
-        return self._own(self.work_root) + "/tmp" if self.run_id else ""
+        return self._own(self.work_root) + "/tmp" if self.run_id else ""  # noqa: S108 - its own
 
     def write_roots(self) -> list[str]:
         """Where its Write and Edit calls may land; Claude's own notes for its repo too."""
@@ -839,9 +852,7 @@ class RunScope:
     def other_run(self, path: str) -> bool:
         """``path`` (absolute, normalized) is a runs folder itself or in another run's."""
         low = path.lower()
-        for root in (self.work_root, self.runs_root):
-            if not root:
-                continue
+        for root in self.roots:
             base = root.lower()
             if low == base:
                 return True
@@ -858,7 +869,7 @@ class RunScope:
         parts = [p.lower() for p in posixpath.normpath(word).split("/")]
         own = (self.run_id or "").lower()
         for i, part in enumerate(parts[:-1]):
-            if part != ".partyfact":
+            if part not in _PER_RUN_DIRS:
                 continue
             rest = parts[i + 1:]
             if rest[0] == "runs" and len(rest) > 1:
@@ -873,8 +884,7 @@ class RunScope:
         if match is None:
             return False
         fixed = path[: match.start()].lower()
-        return any(root and root.lower().startswith(fixed) for root in (self.work_root,
-                                                                         self.runs_root))
+        return any(root.lower().startswith(fixed) for root in self.roots)
 
 
 def run_scope(cfg: dict[str, Any], env: Any) -> RunScope | None:

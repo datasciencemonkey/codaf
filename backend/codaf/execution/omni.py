@@ -19,6 +19,7 @@ import hashlib
 import logging
 import re
 import uuid
+from pathlib import PurePosixPath as Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -26,7 +27,7 @@ import httpx
 
 from codaf.execution.codaf_wrapper import CLAUDE_ISOLATION_ARGS, message_event
 from codaf.interfaces.credentials import CredentialProvider, CredentialUnavailableError
-from codaf.interfaces.worker import CLAUDE_SKILLS_PLUGIN_DIR
+from codaf.interfaces.worker import CLAUDE_SKILLS_PLUGIN_DIR, run_skills_plugin_dir
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +61,16 @@ OMNI_LAUNCH_ARGS = (
     *CLAUDE_ISOLATION_ARGS, "--plugin-dir", CLAUDE_SKILLS_PLUGIN_DIR,
     "--permission-mode", "bypassPermissions", "--disallowedTools=AskUserQuestion",
 )
+
+
+def launch_args(plugin_dir: str | None = None) -> list[str]:
+    """``OMNI_LAUNCH_ARGS``, with a joined run's own skills plugin when given (#315)."""
+    args = list(OMNI_LAUNCH_ARGS)
+    if plugin_dir is not None:
+        if plugin_dir != run_skills_plugin_dir(Path(plugin_dir).name):
+            raise ValueError("not a run's skills plugin dir")
+        args[args.index(CLAUDE_SKILLS_PLUGIN_DIR)] = plugin_dir
+    return args
 
 
 def new_host_id() -> str:
@@ -226,9 +237,12 @@ class OmniSessions:
         ``OmniCallError`` otherwise."""
         await self._session_call("POST", host_id, session_id, "/events", message_event(text))
 
-    async def open_session(self, *, host_id: str, workspace: str, title: str) -> str:
+    async def open_session(
+        self, *, host_id: str, workspace: str, title: str, plugin_dir: str | None = None
+    ) -> str:
         """Create the session for the pinned agent, check its definition, launch its runner on
         ``host_id`` in ``workspace``; the session id. ``OmniSessionError`` otherwise.
+        ``plugin_dir``: the run's own skills plugin, when it joined a shared Sandbox (#315).
 
         Created without a host, the session has no runner, so nothing runs the definition
         before it is checked (live, #253). A refused definition leaves that empty session in
@@ -242,7 +256,7 @@ class OmniSessions:
                     "agent_id": CLAUDE_NATIVE_AGENT_ID,
                     "title": title,
                     "initial_items": [],
-                    "terminal_launch_args": list(OMNI_LAUNCH_ARGS),
+                    "terminal_launch_args": launch_args(plugin_dir),
                 })
                 body = created.json() if created.status_code in {200, 201} else None
                 session_id = body.get("id") if isinstance(body, dict) else None

@@ -198,6 +198,7 @@ async def test_archiving_the_run_or_deleting_its_sandbox_closes_the_chat_first(
     await _chat(db_conn, "run-a", sandbox_id=BOX)
     [box] = (await _json(app, "/api/agent"))["sandboxes"]["sandboxes"]
     assert (box["active_runs"], box["can_delete"]) == (1, True)  # the UI warns: 1 open chat
+    assert box["capacity"] == 4  # #315: it takes runs while fewer than 4 are active
 
     if how == "archive":
         resp = await _post(app, "/api/runs/run-a/archive")

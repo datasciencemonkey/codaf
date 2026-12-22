@@ -107,6 +107,7 @@ def test_without_the_wrappers_env_a_run_writes_nothing(tmp_path: Path) -> None:
     f"ls {HOME}/*/run_b",
     f"cd {HOME} && ls .partyfact/run_b",
     "cd ~ && rm -rf .partyfact",
+    f"echo x >> {HOME}/.pf-skills-runs/run_b/skills/a/SKILL.md",  # a joined run's own skills
 ])
 def test_a_shell_command_naming_another_runs_folder_is_denied(
     tmp_path: Path, command: str
@@ -128,6 +129,7 @@ def test_a_shell_in_another_runs_folder_is_denied(tmp_path: Path) -> None:
     "ls .. && ls ../tmp",
     "git commit -qm 'Handle the .partyfact folder'",
     "rm -rf /tmp/build/*",
+    f"python3 {HOME}/.pf-skills-runs/run_a/skills/a/scripts/run.py",
 ])
 def test_a_shell_command_in_the_runs_own_folders_goes_on_to_the_judge(
     tmp_path: Path, command: str

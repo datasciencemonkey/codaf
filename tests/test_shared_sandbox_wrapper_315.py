@@ -18,9 +18,9 @@ import time
 from pathlib import Path
 
 import pytest
-from test_codaf_wrapper_omni_217 import FakeOmnigent, _claude, _run
 
 from codaf.execution import codaf_wrapper, reusable
+from test_codaf_wrapper_omni_217 import FakeOmnigent, _claude, _run
 
 
 def test_each_runs_host_has_its_own_data_dir_and_passes_the_run_on_to_its_session(
@@ -99,9 +99,8 @@ def test_ending_a_run_kills_only_the_processes_marked_as_that_runs(tmp_path: Pat
 
 def test_the_launcher_and_everything_it_starts_work_in_the_runs_work_dir(tmp_path: Path) -> None:
     """So the end of the run finds its launcher, clone and wrapper by their cwd."""
-    from test_sandbox_dispatcher_139 import _git
-
     from codaf.execution.sandbox import LAUNCH_SCRIPT
+    from test_sandbox_dispatcher_139 import _git
 
     origin = tmp_path / "origin"
     origin.mkdir()

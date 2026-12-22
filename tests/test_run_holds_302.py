@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from codaf.gate.evaluator import GateContext, GateEvaluator, TicketGateInput
-from codaf.gate.holds import GateHold, auth_runway_hold, base_commit_hold, gate_hold, sandbox_hold
+from codaf.gate.holds import GateHold, auth_runway_hold, base_commit_hold, gate_hold
 
 TICKET = TicketGateInput(
     factory_id="f1",
@@ -82,8 +82,6 @@ def test_each_gate_check_holds_a_run_in_plain_words(
          "Sign in to Databricks so this run can start."),  # signed out
         (base_commit_hold("acme/conn", "main"), "base_commit",
          "Waiting to read the newest commit of main on acme/conn. It tries again every minute."),
-        (sandbox_hold("pf-box-1a2b"), "reusable_sandbox",  # #290: one run at a time
-         "Waiting for Sandbox pf-box-1a2b: another run is using it, or it is still being set up."),
     ],
 )
 def test_the_holds_outside_the_gate_say_why(hold: GateHold, check: str, caption: str) -> None:

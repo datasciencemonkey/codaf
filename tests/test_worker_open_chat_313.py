@@ -17,10 +17,9 @@ import pytest
 from tests.fake_sandbox import ExecCall, InMemorySandboxClient
 
 from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
-from codaf.execution import reusable
 from codaf.execution.sandbox import SandboxDispatcher
 from codaf.interfaces.credentials import BrokerCredentialProvider
-from codaf.interfaces.sandbox import ExecResult, SandboxSpec, SandboxState
+from codaf.interfaces.sandbox import ExecResult, SandboxState
 from codaf.protocols import FakeCredentialBroker
 from codaf.publisher.github_publisher import ChatPushState, PublishOutcome, PushOutcome
 from codaf.publisher.matters import Matter
@@ -386,37 +385,5 @@ async def test_open_chats_count_toward_spend_not_concurrency_and_an_overlap_only
         await _tick(worker)
         assert (await _run(db_conn, "run_s3"))[0] == "queued"
         assert worker.holds()["run_s3"].check == "spend_cap"  # yesterday's chat counts today
-    finally:
-        await worker.stop()
-
-
-async def test_a_reusable_sandbox_with_an_open_chat_sends_the_next_run_to_a_new_one(
-    pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any
-) -> None:
-    rig = _Rig()
-    worker = await rig.worker(pg_dsn, db_conn, tmp_path)
-    try:
-        await _shipped_with_chat(rig, worker, db_conn)
-        # The chat runs in the owner's reusable Sandbox, which the setting picks
-        box = "pf-box-0123456789"
-        await rig.client.create(SandboxSpec(name=box, idle_timeout_seconds=0,
-                                            persistence_enabled=True, sandbox_id=box))
-        await db_conn.execute(
-            """
-            INSERT INTO codaf.reusable_sandboxes
-              (sandbox_id, owner_user, team_id, launched_by, status)
-            VALUES (%s, %s, 't1', %s, 'ready')
-            """,
-            (box, OWNER, OWNER),
-        )
-        await db_conn.execute("UPDATE codaf.run_chats SET sandbox_id = %s, reusable = TRUE",
-                              (box,))
-        await reusable.set_setting(db_conn, owner=OWNER, team_id="t1",
-                                   mode=reusable.MODE_REUSE, sandbox_id=box)
-        await _seed(db_conn, run_id="run_s2", issue=8)
-        t = await _tick(worker)
-        assert t["dispatched_runs"] == ["run_s2"]  # never held "waiting for Sandbox"
-        _state, _summary, sandbox_id, _name = await _run(db_conn, "run_s2")
-        assert sandbox_id not in (None, box)  # nor reset in the chat's Sandbox
     finally:
         await worker.stop()
