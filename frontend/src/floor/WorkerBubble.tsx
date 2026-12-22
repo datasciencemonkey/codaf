@@ -190,7 +190,8 @@ export function BubbleToggle({ run, open, controls, onToggle }: { run: RunView; 
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
         <path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2Z" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round" />
       </svg>
-      Message the worker
+      {/* Its name says the rest ("Message the worker: run 46"); a row's second line stays one line */}
+      Message
     </button>
   );
 }

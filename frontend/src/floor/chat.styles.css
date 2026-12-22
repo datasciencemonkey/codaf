@@ -7,11 +7,15 @@
 
 /* ---------------------------------------------------------------- the row's chat links (#316) */
 
-/* An open chat's second line carries more than one link and maybe a sentence: it wraps */
+/* An open chat's second line carries more than one link: it wraps. A held push's sentence takes
+   the line's whole width, under the links */
 .fp-run[data-chat] .fp-row-links {
-  flex: 1 1 auto;
   flex-wrap: wrap;
   row-gap: var(--space-1);
+}
+
+.fp-run[data-chat] .fp-row-links:has(.fp-chat-held) {
+  flex: 1 1 100%;
 }
 
 .fp-chat-links {
@@ -71,6 +75,14 @@
   max-width: 44ch;
   color: var(--ink-secondary);
   overflow-wrap: anywhere;
+}
+
+/* Asking, the actions take the line's whole width, and the question its own line in them */
+.fp-row-acts:has(.fp-chat-confirm) {
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: var(--space-2);
 }
 
 .fp-chat-confirm {

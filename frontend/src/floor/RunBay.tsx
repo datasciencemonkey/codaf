@@ -3,6 +3,7 @@ import type { RunView } from "../api/types";
 import { formatRelativeTime } from "./runText";
 import { CloseIcon } from "../components/Icons";
 import { ArchiveAction, DetailActions } from "./ArchiveAction";
+import { chatWord } from "./chatModel";
 import { ChatLinks, CloseChat, type CloseChatHandler } from "./OpenChat";
 import { RowFrame, RowGlyph, RowNumber, RowTime, RowWhat } from "./Row";
 import { holdAction, runRow, type RowModel } from "./rowModel";
@@ -79,7 +80,8 @@ export function BayOpen({
 
 /** Focused: the state in a word, how long it has been at it, and the close button. */
 export function BayStatus({ run, now, onFocus }: Pick<BayProps, "run" | "now" | "onFocus">) {
-  const { word } = runMark(run);
+  // An open chat says what the run left and that the chat is open (#316)
+  const word = chatWord(run) ?? runMark(run).word;
   const ended = run.ended_at ? formatRelativeTime(run.ended_at, now) : null;
   const since = Date.parse(run.started_at ?? run.created_at);
   const how = ended ?? (Number.isNaN(since) ? null : shortDuration(now - since));
