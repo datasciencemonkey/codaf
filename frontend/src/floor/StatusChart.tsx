@@ -138,7 +138,8 @@ function Trend({ m, unread }: { m: StatusChartModel; unread: boolean }) {
   };
   const day = picked === null ? null : m.days[picked];
   const note = day
-    ? `${dayName(day)} · ${day.shipped === null ? "not read" : `${day.shipped} shipped`}`
+    ? // Short enough to stand where the week's total stood: the chart must not move under the pointer
+      `${dayName(day)} · ${shown(day.shipped)}`
     : m.weekTotal === null
       ? unread
         ? "Couldn't read"

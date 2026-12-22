@@ -24,8 +24,6 @@
 .fp-sc-tally {
   display: grid;
   row-gap: var(--space-1);
-  /* The last row stands on the days' baseline */
-  padding-bottom: 18px;
 }
 
 .fp-sc-row {
@@ -96,6 +94,12 @@
 
 /* ---------------------------------------------------------------- the seven days */
 
+/* Room for every reading ("Couldn't read", "Today · 12"), so reading a day out moves nothing */
+.fp-sc-note {
+  min-width: 13ch;
+  text-align: right;
+}
+
 .fp-sc-trend {
   justify-self: end;
   border-radius: var(--radius);
@@ -111,7 +115,6 @@
   align-items: baseline;
   justify-content: space-between;
   gap: var(--space-4);
-  margin-bottom: var(--space-1);
   white-space: nowrap;
 }
 
@@ -203,10 +206,6 @@
   .fp-sc {
     grid-template-columns: minmax(0, 1fr);
     row-gap: var(--space-4);
-  }
-
-  .fp-sc-tally {
-    padding-bottom: 0;
   }
 
   .fp-sc-row {

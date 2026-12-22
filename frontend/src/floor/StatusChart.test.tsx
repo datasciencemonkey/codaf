@@ -60,10 +60,10 @@ describe("StatusChart", () => {
       const days = screen.getByRole("group", { name: /^Shipped a day/ });
       expect(note()).toBe("20 in 7 days");
       fireEvent.keyDown(days, { key: "ArrowLeft" });
-      expect(note()).toBe("Today · 3 shipped");
+      expect(note()).toBe("Today · 3");
       fireEvent.keyDown(days, { key: "ArrowLeft" });
       fireEvent.keyDown(days, { key: "ArrowLeft" });
-      expect(note()).toBe("Sun · 5 shipped");
+      expect(note()).toBe("Sun · 5");
       fireEvent.keyDown(days, { key: "Escape" });
       expect(note()).toBe("20 in 7 days");
       // The same seven days as words, for a screen reader
